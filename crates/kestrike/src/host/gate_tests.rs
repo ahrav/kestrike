@@ -17,6 +17,7 @@ use crate::host::serve::tests::{Wire, endpoint, inline, release, turns, unread};
 use crate::host::serve::{
     Attachment, Custody, Endpoint, Served, bring_up, serve, start_up, start_up_with_nonce,
 };
+use crate::host::time_namespace::Source;
 use crate::net::owner_tests::{Mux, OWNER, WIDE_OWNER};
 use crate::net::{DatagramError, Datagrams, Outgoing, Owner, PacketLease, PacketPool, Received};
 use crate::storage::device::sim::{
@@ -118,6 +119,14 @@ fn attachment(storage: &Storage<TestPlatform>, depth: u16) -> Attachment<'_, Tes
     }
 }
 
+fn label_store() -> crate::storage::store::sim::Shared {
+    fresh_tests::store(fresh_tests::shard_record(0), fresh_tests::volume_record())
+}
+
+fn issued(control: &SimControl) -> usize {
+    control.accepted(Operation::Read) + control.accepted(Operation::Write)
+}
+
 fn acquired<'a>(
     gate: &HostGate,
     disk: Reserving,
@@ -142,7 +151,7 @@ fn acquired_on<'a>(
     let fencer = Fencer::new(gate, connected(disk, fresh_own()), limits, arena, clock);
     let mut attempts = RecoveryStatus::NO_ATTEMPT;
     tenure(recover(
-        gate,
+        (gate, &Source::INITIAL),
         (Role::Fresh, reached_over(&store)),
         (&inputs(), &[]),
         Sources {
@@ -170,7 +179,7 @@ fn brought_up<'s, 'a, 'm>(
     let link = crate::host::link::Link::default();
     let brought = inline(|| {
         bring_up(
-            gate,
+            (gate, &Source::INITIAL),
             tenure,
             attachment,
             endpoint,
@@ -363,21 +372,21 @@ fn refused_before_the_attach(
     let (disk, control) = device(&registry, queue_depth, max_transfer);
     let clock = Driving::new(&control, []);
     let tenure = acquired(&gate, disk, arena, &clock);
-    let issued = |control: &SimControl| {
-        control.accepted(Operation::Read) + control.accepted(Operation::Write)
-    };
     let (sequence, medium) = (commands(&registry), issued(&control));
+    let labels = label_store();
+    let (mut held, asked) = (client(&labels), labels.0.borrow().asked());
     let started = start_up(
         &gate,
         tenure,
         attachment(storage, depth),
         endpoint(&wire, &receive),
         &mut budget,
-        None,
+        Some(&mut crate::host::renewal::Renewal::new(&mut held)),
     );
     let Err(unbrought) = started else {
         panic!("the start-up passed the shape's admission");
     };
+    assert_eq!(labels.0.borrow().asked(), asked, "no label request");
     assert_eq!(
         unbrought.exit,
         Exit::Fault(format!("attach shape: {refusal:?}"))
@@ -533,18 +542,71 @@ fn a_device_whose_atomic_unit_exceeds_its_command_is_refused_at_the_volume_attac
     let registry = shared_table(Vec::new());
     let (disk, control) = device(&registry, u32::from(shape.table_depth), 8192);
     let clock = Driving::new(&control, []);
-    let tenure = acquired(&gate, disk, &arena, &clock);
+    let store = fresh_tests::store(fresh_tests::shard_record(0), fresh_tests::volume_record());
+    let log = fresh_tests::Log::default();
+    let limits = disk.reservation_limits().expect("a reserving driver");
+    let mut attempts = RecoveryStatus::NO_ATTEMPT;
+    let looked = recover(
+        (&gate, &Source::INITIAL),
+        (Role::Fresh, reached_over(&store)),
+        (&inputs(), &[]),
+        Sources {
+            client: &mut client(&store),
+            local: &mut fresh_tests::records(&log),
+            plane: &mut fresh_tests::plane(),
+            refusals: &mut Refusals::default(),
+        },
+        Fencer::new(&gate, connected(disk, fresh_own()), limits, &arena, &clock),
+        Box::new(ZeroClock),
+        (&mut attempts, 0),
+    );
+    let crate::host::recover::Recovery::Ended(ended) = looked else {
+        panic!("a first acquisition activated over a device its attach refuses");
+    };
+    let area = crate::failover::fresh::Check::Activation(crate::storage::activation::Fault::Held(
+        crate::storage::Unwritten::Area,
+    ));
+    assert_eq!(
+        (&ended.exit, &ended.cause),
+        (
+            &Exit::Rerun(crate::host::Rerun::Unactivated),
+            &Some(crate::host::cause::Cause::Fresh(area))
+        )
+    );
+    assert_eq!(issued(&control), 0, "the look sends no medium command");
+    let crate::host::fencer::Release::Driver(disk) = ended.device else {
+        panic!("the look's end returns the driver");
+    };
+    let tenure = tenure(recover(
+        (&gate, &Source::INITIAL),
+        (Role::Restart, reached_over(&store)),
+        (&inputs(), &[]),
+        Sources {
+            client: &mut client(&store),
+            local: &mut fresh_tests::holding(&log, fresh_tests::local_record()),
+            plane: &mut fresh_tests::plane(),
+            refusals: &mut Refusals::default(),
+        },
+        Fencer::new(&gate, connected(disk, fresh_own()), limits, &arena, &clock),
+        Box::new(ZeroClock),
+        (&mut attempts, 0),
+    ));
+    let medium = issued(&control);
+    let labels = label_store();
+    let (mut held, asked) = (client(&labels), labels.0.borrow().asked());
     let started = start_up(
         &gate,
         tenure,
         attachment(&storage, shape.table_depth),
         endpoint(&wire, &receive),
         &mut EngineBudget::new(1 << 26),
-        None,
+        Some(&mut crate::host::renewal::Renewal::new(&mut held)),
     );
     let Err(unbrought) = started else {
         panic!("a unit of 16,384 bytes attached over commands of 8,192");
     };
+    assert_eq!(issued(&control), medium, "no medium command");
+    assert_eq!(labels.0.borrow().asked(), asked, "no label request");
     assert_eq!(
         unbrought.exit,
         Exit::Fault(format!(
@@ -819,7 +881,7 @@ fn a_geometry_that_unwinds_in_the_shape_s_admission_reaches_the_caller_behind_th
         let brought = catch_unwind(AssertUnwindSafe(|| {
             inline(|| {
                 bring_up(
-                    &gate,
+                    (&gate, &Source::INITIAL),
                     tenure,
                     attachment(&storage, EBS.table_depth),
                     endpoint(&wire, &receive),
@@ -901,6 +963,9 @@ fn reservation_limits_that_unwind_inside_the_attach_reach_the_caller_behind_the_
         let wire = Wire::new();
         let receive = wire.pool();
         let mut budget = EngineBudget::new(1 << 26);
+        let medium = issued(&control);
+        let labels = label_store();
+        let (mut held, asked) = (client(&labels), labels.0.borrow().asked());
         LIMITS_UNWIND_BEHIND.set(Some(passes));
         let started = catch_unwind(AssertUnwindSafe(|| {
             start_up(
@@ -909,12 +974,14 @@ fn reservation_limits_that_unwind_inside_the_attach_reach_the_caller_behind_the_
                 attachment(&storage, EBS.table_depth),
                 endpoint(&wire, &receive),
                 &mut budget,
-                None,
+                Some(&mut crate::host::renewal::Renewal::new(&mut held)),
             )
             .is_ok()
         }));
         let left = LIMITS_UNWIND_BEHIND.replace(None);
         let at = format!("{passes} {unwinds}");
+        assert_eq!(issued(&control), medium, "{at}: no medium command");
+        assert_eq!(labels.0.borrow().asked(), asked, "{at}: no label request");
         assert_eq!(
             left,
             Some(0),

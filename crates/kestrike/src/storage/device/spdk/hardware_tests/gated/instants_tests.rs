@@ -21,7 +21,7 @@ use super::instants::{
 };
 use super::ops::{Counts, Link, PLANT, Plant};
 use super::owner::Tenured;
-use super::owner_tests::{Doubled, Run, rig, shape, tenured_by};
+use super::owner_tests::{Doubled, Paced, Run, rig, shape, tenured_by};
 use crate::bind::authority_tests::{Setup, owner_setup};
 use crate::storage::checkpoint::LostTries;
 use crate::storage::device::sim::Stage;
@@ -159,13 +159,13 @@ struct Parked {
 }
 
 impl Parked {
-    /// The byte ranges of the held writes outside the delta region. The owner's turns submit the journal's
-    /// writes, so one of them may be held beside a fill's payload write.
+    /// The byte ranges of the held writes in the payload, which follows the delta region. The owner's turns
+    /// submit journal and checkpoint writes, so one of them may be held beside a fill's payload write.
     fn payloads(&self) -> Vec<[u64; 2]> {
-        let journal = delta_region(&acts());
+        let payload = delta_region(&acts()).end;
         let (writes, lengths) = (self.writes.borrow(), self.lengths.borrow());
         let held = writes.iter().zip(lengths.iter());
-        held.filter(|(unit, _)| !journal.contains(unit))
+        held.filter(|(unit, _)| **unit >= payload)
             .map(|(unit, length)| [unit * 4096, unit * 4096 + length])
             .collect()
     }
@@ -360,6 +360,7 @@ fn first_armed<T: Send>(
                 Some(instant) if instant.held() => 200_000,
                 _ => 10_000_000,
             },
+            serving_clock: &Paced::open,
             ..Run::of(1)
         };
         let tenured = tenured_by(rig, doubled, setup, run);

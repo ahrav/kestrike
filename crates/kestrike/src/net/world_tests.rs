@@ -48,7 +48,9 @@ use crate::sim::recovery::{Record as RecoveryRecord, Recovery};
 use crate::sim::trace::Event;
 use crate::sim::turn::{Defect, End, Hook, Limits, Report, World, run_hooked};
 use crate::storage::device::sim::Stage;
-use crate::storage::owner_fixture::{Commit, TestPlatform, last_sample, samples_taken, set_clock};
+use crate::storage::owner_fixture::{
+    Commit, TestPlatform, ask_sweep, last_sample, samples_taken, set_clock,
+};
 use crate::storage::{
     AllocationId, Decision, ExtentLease, Registration, RetireOutcome, SlotIndex, Storage,
     WorkBudget, WritableFill,
@@ -1419,6 +1421,7 @@ impl<'s, 'm> Mixed<'_, 's, 'm> {
     /// resident, whether it found no clock sample, and the slots it
     /// visited; `None` when the step was refused.
     fn expire_once(&self) -> Option<(bool, bool, usize)> {
+        ask_sweep(self.storage());
         let report = self.storage().expire_step(&mut budget()).ok()?;
         Some((
             removed(report.commit),
@@ -1912,6 +1915,10 @@ impl<'s, 'm> Mixed<'_, 's, 'm> {
         {
             self.scene.owner.transport_mut().swallow_next();
         }
+        let due = matches!(self.local, Local::Published { expires_us } if now >= expires_us);
+        if self.plan.fragmenting && due {
+            ask_sweep(self.storage());
+        }
         let (before, report, due, outcome) = poll_owner(&mut self.scene, now);
         self.swallowed |= uncounted && self.scene.owner.transport().swallowed();
         self.owner_polls += 1;
@@ -2282,6 +2289,7 @@ impl<'s, 'm> Mixed<'_, 's, 'm> {
                 }
             }
             ActionKind::Expire => {
+                ask_sweep(storage);
                 let gone = storage
                     .expire_step(&mut budget())
                     .is_ok_and(|report| removed(report.commit));
@@ -3246,6 +3254,7 @@ fn mixed_run(
         } else {
             OWNER.maintain_work
         },
+        caller_maintains: plan.manual_maintenance,
         batch: plan.owner_batch(),
         put: super::put::PutConfig {
             commands: plan.put_commands.unwrap_or(OWNER.put.commands),

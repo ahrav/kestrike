@@ -624,6 +624,10 @@ pub(super) const CLOSINGS: usize = 300;
 /// entering a task in the process table, and among its process's threads,
 /// and counting it, within this span of copying a descriptor table for it.
 pub(super) const ENTRY: Duration = Duration::from_millis(100);
+/// A test creates [`PLANTED_ENTRY`] in its fixture's `proc` directory to
+/// enable the closing pass's [`ENTRY`] wait.
+#[cfg(test)]
+pub(super) const PLANTED_ENTRY: &str = ".entry-wait";
 /// Interrupts in a row, each of which leaves a wait no less than the span
 /// it asked for, at which [`slept`] gives the wait up. The kernel reports
 /// what a sleep's timer had left on its clock, so a signal that ends a
@@ -684,7 +688,10 @@ pub(crate) enum Unanswered {
     Walker,
     /// Any other read failed or returned malformed data, the count of
     /// entered tasks among them, a listing found a process without a
-    /// start tick under an ID an earlier listing found without one, or the
+    /// start tick under an ID an earlier listing found without one, a
+    /// ring's record held a slot that the kernel prints as a root, `/` or
+    /// `/\040(deleted)` and no more, which shows no name, or a slot whose
+    /// last part is longer than 4,096 bytes, or the
     /// wait behind a closing pass failed, as [`slept`] states: the host
     /// refused it, or interrupted it to its bound with no fall of the span
     /// left.
@@ -1205,11 +1212,23 @@ pub(super) fn closed(
 /// them, whatever PID namespace `proc` numbers tasks in, and a sleep of
 /// [`ENTRY`] as [`slept`] makes it, which fails where the host refuses
 /// the sleep or interrupts it to the bound [`slept`] states.
+///
+/// In a test build the wait sleeps where `proc` is `/proc` or holds
+/// [`PLANTED_ENTRY`] when the guard is made, and returns at once over every
+/// other `proc`.
 pub(super) fn entry_guard(
     proc: &Path,
 ) -> (impl Fn() -> Option<u64>, impl FnMut() -> io::Result<()>) {
     let count = || Host::read(&proc.join("stat")).and_then(|stat| entered(&stat));
-    (count, || slept(ENTRY))
+    #[cfg(test)]
+    let sleeps = proc == Path::new("/proc") || proc.join(PLANTED_ENTRY).exists();
+    (count, move || {
+        #[cfg(test)]
+        if !sleeps {
+            return Ok(());
+        }
+        slept(ENTRY)
+    })
 }
 
 /// Sleeps `span` in `nanosleep(2)`, called directly, and sleeps on through

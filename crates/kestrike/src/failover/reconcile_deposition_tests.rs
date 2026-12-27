@@ -1839,26 +1839,40 @@ fn a_mark_counts_no_listed_instance_by_a_row_that_a_fresh_report_contradicts() {
     let held =
         cases.map(|(what, .., refused)| (what, refused, refused.is_none(), refused.is_some()));
     assert_eq!(read, held);
-    let newest_rows: [(&str, &[Peer], Option<ReconcileError>); 2] = [
-        ("the newest listing under no statement", &[], None),
+    type Newest<'a> = (&'a str, [bool; 3], &'a [Peer], Option<ReconcileError>);
+    let newest_rows: [Newest<'_>; 3] = [
+        (
+            "the newest listing under no statement",
+            [false, false, true],
+            &[],
+            None,
+        ),
         (
             "the newest listing under the contradicting statement",
+            [false, false, true],
+            &[row(d_host(), moved)],
+            mismatch,
+        ),
+        (
+            "the second settled listing alone under the contradicting statement",
+            [false, true, false],
             &[row(d_host(), moved)],
             mismatch,
         ),
     ];
-    for (what, stated, refused) in newest_rows {
+    for (what, shows, stated, refused) in newest_rows {
         let (store, mut steps, rows, listed) = row_accounted();
         let first = witness(&mut steps, &store).unwrap();
         let ended = steps.end_deposed(&gate, &first, Some(wrong), &rows, &listed, (&[], &[]));
         assert_eq!(ended, Ok(()), "{what}");
         let behind = witness(&mut steps, &store).unwrap();
         let before = volume_now(&store);
-        let settled = [15, 20].map(|at| Listing {
+        let listing = |shows: bool| if shows { &listed[..] } else { &listed[1..] };
+        let settled = [(15, shows[0]), (20, shows[1])].map(|(at, shows)| Listing {
             at,
-            instances: &listed[1..],
+            instances: listing(shows),
         });
-        let newest = || Ok(listed.to_vec());
+        let newest = || Ok(listing(shows[2]).to_vec());
         let wrote = steps.mark_deposed(&gate, &behind, &rows, &settled, stated, SETTLE, newest);
         let unwritten = volume_now(&store) == before;
         assert_eq!(
@@ -2181,7 +2195,26 @@ fn the_mark_at_the_cap_drops_the_leading_run_or_one_gone_entry_and_refuses_with_
         [&'a [String]; 2],
         Result<usize, ReconcileError>,
     );
-    let rows: [Row<'_>; 10] = [
+    let gone = |n: u64| event(Gone, generated(n), Some(instance_of(generated(n))));
+    let run = [gone(1), gone(2), gone(3)];
+    let paired = [gone(1), event(Detach, generated(1), None), gone(2), gone(3)];
+    let rows: [Row<'_>; 12] = [
+        (
+            "the oldest of a run of three gone entries",
+            &run,
+            &[],
+            16,
+            [shows_c; 2],
+            Ok(1),
+        ),
+        (
+            "the oldest gone entry of a run with the mark right behind it",
+            &paired,
+            &[],
+            16,
+            [shows_c; 2],
+            Ok(2),
+        ),
         ("an orphaned mark", &[mark_b], &[], 16, [shows_c; 2], Ok(1)),
         (
             "a gone entry and its mark",
@@ -2650,7 +2683,16 @@ fn a_fenced_end_takes_no_standby_row_that_another_host_s_report_contradicts() {
     };
     assert_eq!(ended(&[]), (Ok(()), false));
     let mismatch = Err(ReconcileError::RowMismatch);
-    assert_eq!(ended(&[row(b_host(), named)]), (mismatch, true));
+    let contradicting = [row(b_host(), named)];
+    assert_eq!(ended(&contradicting), (mismatch, true));
+
+    let held = volume_now(&planted().0);
+    let proves = |report: &[Peer]| {
+        let own = Some(own);
+        crate::failover::reconcile::standby_listed(&held, c_host(), own, &rows, &listing, report)
+    };
+    assert!(proves(&[]));
+    assert!(!proves(&contradicting));
 }
 
 #[test]
@@ -3190,7 +3232,7 @@ impl Owing {
                 let alone = alone.filter(|&(at, _)| picked >> at & 1 == 1);
                 let alone: Vec<Host> = alone.map(|(_, &host)| host).collect();
                 for shared in &gone {
-                    for (run, len) in (0..=2).flat_map(|run| (13..=16).map(move |len| (run, len))) {
+                    for (run, len) in (0..=3).flat_map(|run| (13..=16).map(move |len| (run, len))) {
                         let base = hosts.len() + 1 + 2 * alone.len() + run + shared.len();
                         if base > len {
                             continue;
@@ -3217,8 +3259,9 @@ impl Owing {
     fn stored(&self) -> Shared {
         use EventKind::{Attach, Detach, Gone};
         let owner = shard_record().owner;
-        let x = generated(2);
-        let run = [event(Gone, x, Some(instance_of(x))), event(Detach, x, None)];
+        let (w, x) = (generated(9), generated(2));
+        let gone = |host: Host| event(Gone, host, Some(instance_of(host)));
+        let run = [gone(w), gone(x), event(Detach, x, None)];
         let alone = self.alone.iter().flat_map(|&host| {
             let gone = event(Gone, host, Some(instance_of(host)));
             [event(Attach, host, None), gone]
@@ -3226,7 +3269,7 @@ impl Owing {
         let others: Vec<Host> = self.hosts.iter().copied().filter(|&h| h != owner).collect();
         let gone = self.shared.iter().zip(5..);
         let set = Set {
-            front: run[2 - self.run..].iter().copied().chain(alone).collect(),
+            front: run[3 - self.run..].iter().copied().chain(alone).collect(),
             behind: gone
                 .map(|(&bound, at)| event(Gone, generated(at), Some(bound)))
                 .collect(),
@@ -3277,8 +3320,17 @@ fn each_owed_mark_lands_in_every_order_exactly_where_the_shared_rows_cover_the_h
                 }
                 assert_eq!(ended, Ok(()), "{row}: the End of {host:?}");
                 listed.retain(|&instance| instance != instance_of(host));
+                let before = volume_now(&store);
                 let marked = mark(&mut steps, host, &listed);
-                let full = volume_now(&store).events.len() == 16;
+                let after = volume_now(&store);
+                let left = |entry: &&AttachmentEvent| after.event(entry.seq).is_none();
+                let bound = before.events.iter().filter(left);
+                let bound = bound.filter(|entry| entry.instance.is_some()).count();
+                assert!(
+                    bound <= 1,
+                    "{row}: {host:?}'s mark removed {bound} bound rows"
+                );
+                let full = after.events.len() == 16;
                 let waits =
                     marked == Err(ReconcileError::Conflict) && full && !owing.alone.contains(&host);
                 assert!(marked == Ok(()) || waits, "{row}: {host:?}: {marked:?}");
@@ -3757,6 +3809,7 @@ fn loss_attempt(store: &Shared, change: impl FnOnce(&mut crate::failover::loss::
         held: false,
         released: false,
         fence: None,
+        cause: crate::failover::loss::Cause::Loss,
         judged: None,
     };
     change(&mut receipt);

@@ -4,7 +4,7 @@ use crate::failover::arbiter::Partition;
 use crate::failover::detect::beat::BeatKey;
 use crate::failover::detect::probe::ProbeKey;
 use crate::failover::planned::RequestKey;
-use crate::failover::records::{Host, LayoutRefusal};
+use crate::failover::records::{Host, LayoutRefusal, Reach, VolumeId};
 use crate::failover::report::{MAX_ENTRIES, ReportKey};
 pub(crate) use crate::failover::sim::instance;
 use crate::failover::sim::{host, layout};
@@ -41,6 +41,7 @@ pub(crate) fn listing(hosts: u64, shards: u32) -> Listing {
         host_roles_max: 10,
         hosts: (1..=hosts).map(|n| entry(n, (n % 3) as u32)).collect(),
         shards: (1..=shards).map(shard_entry).collect(),
+        disks: Vec::new(),
     }
 }
 
@@ -331,6 +332,147 @@ fn the_first_refusal_in_the_documented_order_is_reported() {
         l.shards.push(copy);
     });
     assert_eq!(unsound_second, twice);
+}
+
+fn disk(number: u64, volume: &str, reach: Reach) -> DiskEntry {
+    DiskEntry {
+        host: host(number),
+        volume: VolumeId::new(volume).unwrap(),
+        reach,
+        units: 4096,
+    }
+}
+
+fn with_disks(disks: &[DiskEntry]) -> Listing {
+    Listing {
+        disks: disks.to_vec(),
+        ..listing(4, 2)
+    }
+}
+
+#[test]
+fn a_directory_holds_its_disks_of_both_single_host_reaches_in_volume_order() {
+    assert_eq!(directory(4, 2).disks(), []);
+    let first = disk(3, "vol-0a", Reach::Instance);
+    let second = disk(1, "vol-0b", Reach::Attached);
+    let third = disk(3, "vol-0c", Reach::Attached);
+    let held = build(with_disks(&[third, first, second])).unwrap();
+    assert_eq!(held.disks(), [first, second, third]);
+}
+
+#[test]
+fn each_unsound_disk_is_refused_by_a_name_of_its_own() {
+    let sound = disk(1, "vol-0a", Reach::Instance);
+    let refused = |second: DiskEntry| {
+        let mut listing = with_disks(&[sound, second]);
+        listing.hosts[2].placement.zone = Zone(2);
+        build(listing).map(|_| ()).unwrap_err()
+    };
+    assert_eq!(
+        refused(disk(5, "vol-0b", Reach::Instance)),
+        DirectoryRefusal::UnlistedDisk(host(5))
+    );
+    assert_eq!(
+        refused(disk(3, "vol-0b", Reach::Instance)),
+        DirectoryRefusal::ForeignDisk(host(3))
+    );
+    assert_eq!(
+        refused(disk(2, "vol-0b", Reach::Shared)),
+        DirectoryRefusal::SharedDisk(host(2))
+    );
+    let empty = DiskEntry {
+        units: 0,
+        ..disk(2, "vol-0b", Reach::Attached)
+    };
+    assert_eq!(refused(empty), DirectoryRefusal::EmptyDisk(host(2)));
+    let twice = [
+        sound,
+        disk(2, "vol-0a", Reach::Instance),
+        disk(2, "vol-0a", Reach::Attached),
+        disk(4, "vol-0a", Reach::Instance),
+    ];
+    for again in twice {
+        assert_eq!(refused(again), DirectoryRefusal::DuplicateDisk(again.host));
+    }
+}
+
+#[test]
+fn a_directory_holds_at_most_max_slots_disks() {
+    let numbered = |count: usize| {
+        let entry = |at: usize| disk(1, &format!("vol-{at:08x}"), Reach::Instance);
+        build(with_disks(&(1..=count).map(entry).collect::<Vec<_>>()))
+    };
+    assert_eq!(numbered(MAX_SLOTS).unwrap().disks().len(), MAX_SLOTS);
+    assert_eq!(
+        numbered(MAX_SLOTS + 1).unwrap_err(),
+        DirectoryRefusal::TooManyDisks
+    );
+}
+
+#[test]
+fn a_disk_is_judged_behind_the_shards_and_ahead_of_the_keys() {
+    let shared = with_disks(&[disk(2, "vol-0a", Reach::Shared)]);
+    let mut foreign = shared.clone();
+    foreign.shards[1].zone = Zone(2);
+    assert_eq!(
+        build(foreign).unwrap_err(),
+        DirectoryRefusal::ForeignShard(Shard::new(2).unwrap())
+    );
+    let unkeyed = Directory::<ReconcilerProjection>::new(shared, Vec::new());
+    assert_eq!(unkeyed.unwrap_err(), DirectoryRefusal::SharedDisk(host(2)));
+}
+
+#[test]
+fn a_change_of_one_disk_breaks_the_repeat_and_its_order_does_not() {
+    let (first, second) = (
+        disk(1, "vol-0a", Reach::Instance),
+        disk(2, "vol-0b", Reach::Attached),
+    );
+    let held = build(with_disks(&[first, second])).unwrap();
+    let reordered = build(with_disks(&[second, first])).unwrap();
+    assert!(reordered.repeats(&held));
+    let changed: [(&str, Vec<DiskEntry>); 6] = [
+        ("removed", vec![first]),
+        (
+            "added",
+            vec![first, second, disk(2, "vol-0c", Reach::Attached)],
+        ),
+        (
+            "host",
+            vec![
+                first,
+                DiskEntry {
+                    host: host(3),
+                    ..second
+                },
+            ],
+        ),
+        ("volume", vec![first, disk(2, "vol-0c", Reach::Attached)]),
+        ("reach", vec![first, disk(2, "vol-0b", Reach::Instance)]),
+        (
+            "units",
+            vec![
+                first,
+                DiskEntry {
+                    units: 4097,
+                    ..second
+                },
+            ],
+        ),
+    ];
+    for (what, disks) in changed {
+        let mut listing = with_disks(&disks);
+        let next = build(listing.clone()).unwrap();
+        assert!(!next.repeats(&held), "{what}");
+        assert!(!held.repeats(&next), "{what}");
+        assert_eq!(
+            next.succeeds(&held),
+            Err(SuccessionRefusal::Version),
+            "{what}"
+        );
+        listing.version = 2;
+        assert_eq!(build(listing).unwrap().succeeds(&held), Ok(()), "{what}");
+    }
 }
 
 #[test]

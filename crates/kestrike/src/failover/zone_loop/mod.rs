@@ -42,6 +42,7 @@ pub mod actuate;
 pub mod config;
 pub mod deploy;
 pub mod directory;
+pub mod disks;
 pub mod evidence;
 #[cfg(kani)]
 mod evidence_kani;
@@ -51,10 +52,15 @@ mod reclaim;
 pub mod replace;
 mod silent;
 #[cfg(test)]
-pub(crate) use silent::UNCOUNTED;
+pub(crate) use silent::{UNCOUNTED, UNWAITED};
 mod slot;
+#[cfg(test)]
+pub(crate) use slot::UNCOUNTED as MOVES_UNCOUNTED;
+#[cfg(test)]
+pub(crate) use slot::UNSHOWN;
 pub mod sources;
 pub mod status;
+pub(crate) mod succession;
 mod unserved;
 
 /// `ZoneLoop` retains one zone's observations across ticks.
@@ -92,6 +98,8 @@ pub struct ZoneLoop<S, L> {
     ticks: u64,
     counted_us: Option<u64>,
     resends: u32,
+    resent_us: u64,
+    marked: Option<(u64, u32)>,
     observed_us: Option<u64>,
     /// `ended_us` holds the first end timestamp that `ZoneLoop::ended` accepts for the tick of the last `observe`
     /// call. The next `observe` call consumes the timestamp.
@@ -103,14 +111,18 @@ pub struct ZoneLoop<S, L> {
     clean: reclaim::Clean,
     doubts: reclaim::Doubts,
     confirmed: reclaim::Confirmed,
+    retried: reclaim::Retried,
     /// The loop's last create of each shard's replacement, which spaces its creates.
     creates: replace::Creates,
     called: replace::Called,
-    deferred: std::collections::BTreeSet<Shard>,
+    early: actuate::Early,
     unissued: replace::Unissued,
     hold_barred: replace::HoldBarred,
     /// The volumes each shard's flips displaced, until their retirements settle.
     displaced: replace::Displaced,
+    swept: Option<BTreeMap<Shard, crate::failover::records::VolumeId>>,
+    omitted: BTreeMap<crate::failover::records::VolumeId, u64>,
+    named: std::collections::BTreeSet<crate::failover::records::VolumeId>,
     barriers: std::collections::BTreeMap<Shard, usize>,
     unread_now: std::collections::BTreeSet<crate::failover::records::VolumeId>,
     /// The replacement volumes a listing mismatch rejected, until their retirements settle.
@@ -137,6 +149,7 @@ pub struct ZoneLoop<S, L> {
     fences: reclaim::Fences,
     unfenced: reclaim::Unfenced,
     abandoned: reclaim::Abandoned,
+    attempts: reclaim::Attempts,
     deposing: reclaim::Deposing,
     nominated: reclaim::Nominated,
     tried: actuate::Tried,
@@ -183,6 +196,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             ticks: 0,
             counted_us: None,
             resends: observe::RESENDS_A_TICK,
+            resent_us: 0,
+            marked: None,
             observed_us: None,
             ended_us: None,
             latest: None,
@@ -195,12 +210,16 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             clean: reclaim::Clean::new(),
             doubts: reclaim::Doubts::default(),
             confirmed: reclaim::Confirmed::new(),
+            retried: reclaim::Retried::new(),
             creates: replace::Creates::new(),
             called: replace::Called::new(),
-            deferred: std::collections::BTreeSet::new(),
+            early: actuate::Early::default(),
             unissued: replace::Unissued::new(),
             hold_barred: replace::HoldBarred::new(),
             displaced: replace::Displaced::new(),
+            swept: None,
+            omitted: BTreeMap::new(),
+            named: std::collections::BTreeSet::new(),
             barriers: std::collections::BTreeMap::new(),
             unread_now: std::collections::BTreeSet::new(),
             rejected: replace::Rejected::new(),
@@ -214,6 +233,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             fences: reclaim::Fences::new(),
             unfenced: reclaim::Unfenced::new(),
             abandoned: reclaim::Abandoned::new(),
+            attempts: reclaim::Attempts::new(),
             deposing: reclaim::Deposing::new(),
             nominated: reclaim::Nominated::new(),
             tried: actuate::Tried::new(),

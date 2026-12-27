@@ -1,0 +1,38 @@
+{
+  "key": {
+    "command": [
+      "chaos-judge-invariant",
+      "ks-get-not-older-than-collected"
+    ],
+    "defect": "",
+    "detail": "no violation under the row's rule: no violation suspect of cluster-broad carries the rule \"a GET returned a version older than one collected or removed before it\" (obligation 2); valid: cluster-broad 362257 covered of 64 required, 75 replays; reached faults, hits, invalidated; 35731 control runs, 6175 caught",
+    "evidence": {
+      "findings.json": "b1ad033a239efa75bd330685f46f03117f82992da1169eefe7a84f59e1c50f8d",
+      "history.jsonl": "8f22e3f160c0ddc28b8f956f1c456c808ea526881aafc5d9199c20e38aaf2590",
+      "run.json": "12af3db9fff88293b877dc999b17f63269bef4954b0fd47d2f5aef6239f4bd50",
+      "suspects.jsonl": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "sweep-status.json": "0fc620b09da98eb4ce63ada9db0cafce4e770589c6f0bb055ba440292b2d3bdb"
+    },
+    "harness": {
+      "chaos-run-scenario": "b4b83def12824678d245df147704b4ea99ce8570cbbd70b54e1ba352b8bfffc6"
+    },
+    "judge": {
+      "chaos-judge-invariant": "b4b83def12824678d245df147704b4ea99ce8570cbbd70b54e1ba352b8bfffc6"
+    },
+    "mode": "live",
+    "outcome": "held",
+    "row": "ks-get-not-older-than-collected",
+    "rows": {
+      "ks-cluster-link-faults": "d9111e356750f14b3e93def1b735e8a8361c3729fecff5ad7222eed78dd59b5f",
+      "ks-get-not-older-than-collected": "04801b9d3b741afe3285ba9492448b7b711fa109527f9b1b229788889f2e4ed6"
+    },
+    "scenario": "ks-cluster-link-faults",
+    "system_build": "98674161cdfa61ac1e94bce8c49c9b1d1b81f466fd2fa83bb1db3cd69b025e7c"
+  },
+  "run": {
+    "interpreter": "chaos-judge-invariant 0.1.0",
+    "judged": "2026-12-27T12:53:30Z",
+    "run_id": "record-cluster-2-1227",
+    "started": "2026-12-27T12:51:24Z"
+  }
+}

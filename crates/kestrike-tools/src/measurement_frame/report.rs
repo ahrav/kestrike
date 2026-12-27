@@ -17,14 +17,14 @@ use super::records::{RecordKind, Records, evidence_problem, pin};
 use super::repository::{Sources, git_show};
 use super::samples::per_request;
 use super::values::VALUES;
-use super::verdict::{DECLARED, authority_gaps, bound_verdict, cited};
+use super::verdict::{DECLARED, authority_gaps, bound_verdict, cited, term};
 use super::vocabulary::{
-    CLASSES, DERIVED, ENVELOPE, FAMILY, HEADER, IDENTITY, KINDS, NO_PATCH, RECORDS_PATH,
-    REGRESSION, SIZING,
+    CLASSES, DERIVED, ENVELOPE, FAMILY, HEADER, IDENTITY, KINDS, LAST_TARGETLESS, NO_PATCH,
+    RECORDS_PATH, REGRESSION, SIZING,
 };
 use crate::hit_gate::judgment::reason;
 use crate::hit_gate::{Lane, ObligationIds, Refusal, parse, worst};
-use crate::json::{self, Object, Value};
+use crate::json::{self, Integer, Object, Value};
 use crate::python::{equal, repr, str_of, truthy};
 use crate::text::{Text, text};
 
@@ -69,6 +69,23 @@ const UNHELD: &str = "the campaign's policy record is not JSON: the JSON object 
 /// contrast. `hit_gate` is the binding's result with the report's demotions. For a revision
 /// contrast, `report` judges the `ticket` in `comparison` from the binding's undemoted result.
 ///
+/// `report` derives the id of a campaign that names a policy with [`campaign_id`], whatever the
+/// campaign's own `campaign` member holds, and a campaign it judges under the records' policy has
+/// every block's order seeded with that id. Where the campaign's policy pin names a version above
+/// `LAST_TARGETLESS`, the last version whose ids leave the target out, the id also takes the class,
+/// the field and the projected stratum of the cell key its `target` names, where that key passes the
+/// test [`cited`] applies to a cited cell's key. The pin decides the id's form, whatever policy
+/// `records` hold, so a later policy alone leaves a campaign's id as it was; a build that changes
+/// which strata are phases can change it. A pin whose version differs from the one the policy record
+/// at the campaign's commit states is a reason of the receipt, and so is a pin above
+/// `LAST_TARGETLESS` over a record that states none, so neither campaign reads `retained`. The
+/// derivation reads the key from the campaign and opens no receipt. A
+/// citation problem is a reason of the ticket of a revision contrast judged under the records'
+/// policy, and there the key still gives the id its words. The seeded order is held against the
+/// order in which the campaign lists its blocks, which is the driver's declaration: a block listed
+/// in another order is a reason of the comparison, and blocks in the seeded order show neither that
+/// they ran in it nor when the target was named.
+///
 /// `records` and `log` are what [`load`](super::load) returns; `document` is a manifest that passed
 /// the whole-manifest check of [`read_document`](crate::hit_gate::read_document) and the hit gate's
 /// [`check`](crate::hit_gate::check), and `manifest_sha256` is the SHA-256 of its bytes.
@@ -108,7 +125,10 @@ const UNHELD: &str = "the campaign's policy record is not JSON: the JSON object 
 /// becomes the cell's reason, and a refusal or a fault that the hit gate's judgment meets while it
 /// admits a gate cell's scheduled runs, checks them against one another and judges the cell, a
 /// fault of `lane` among them, becomes that gate cell's reason in
-/// `hit_gate.gate.cells`. `report` faults where a member it reads is missing or of another type than
+/// `hit_gate.gate.cells`. Among the callees' faults is that of [`campaign_id`] for a target's key
+/// that names a term and whose field or stratum holds a lone surrogate, under a policy pin above
+/// `LAST_TARGETLESS`. `report` faults
+/// where a member it reads is missing or of another type than
 /// the shape check admits; a header value off its type is a reason of the receipt. A fault while reading a
 /// control's evidence or a cell's samples ends the report. A refused read of a record in
 /// [`registration`], of a control's evidence or of a cell's samples, and a refusal of
@@ -439,11 +459,23 @@ fn report_with(
             )?,
         ]),
     };
+    let targeted = matches!(
+        index(get("policy"), "campaign's policy", "version")?,
+        Value::Integer(version) if *version > Integer::from(LAST_TARGETLESS)
+    );
+    let named = match fields.get("target") {
+        Some(Value::Object(target)) if targeted => match target.get("cell") {
+            Some(Value::String(cell)) => term(cell),
+            _ => None,
+        },
+        _ => None,
+    };
     let expected = campaign_id(
         [digests[0], digests[1], digests[2]],
         commit,
         patch,
         baseline,
+        named.as_ref().map(|term| term.words.each_ref()),
     )?;
     let mut provenance = registered.clone();
     if !equal(get("campaign"), &Value::String(expected.clone())) {
@@ -468,6 +500,29 @@ fn report_with(
             };
             if !(pinned("frame") && pinned("statistics")) {
                 return Err(another_frame());
+            }
+            // The pin's version selects the id's form, so the held record must state it. A record
+            // that states none passes under a pin at or below `LAST_TARGETLESS` alone.
+            let stated = match &policy_record {
+                Value::Object(members) => members.get("version"),
+                _ => None,
+            };
+            let label = index(get("policy"), "campaign's policy", "version")?;
+            let states = match stated {
+                Some(stated) if equal(stated, label) => None,
+                Some(stated) => Some(text!("version ", str_of(stated))),
+                None => targeted.then(|| Text::from("no version")),
+            };
+            if let Some(states) = states {
+                provenance.push(text!(
+                    "commit ",
+                    commit,
+                    " holds a policy record that states ",
+                    states,
+                    ", not version ",
+                    str_of(label),
+                    ", so nothing shows it preceded the runs"
+                ));
             }
         }
         if !provenance.is_empty() {

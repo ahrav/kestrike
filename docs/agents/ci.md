@@ -117,13 +117,37 @@ Pull requests and pushes to `main` run, in dependency order:
    test process holds `run.txt` open: the suite's standard output and
    error are a pipe, and the lane copies what arrives into `run.txt`,
    so a test process adds to that file by printing and changes no line
-   that stands there. The files
+   that stands there. A case that writes to its process's descriptors,
+   or starts a process that does, can put bytes between a case's name
+   and its outcome word, which breaks that line of `run.txt`. The judge
+   therefore takes the outcomes of each test binary that runs libtest's
+   harness from a record of the binary's own: the lane names the
+   evidence directory in `PEAK_RSS_OUTCOMES`, the runner gives such a
+   binary a file of the runner's private directory as libtest's
+   `--logfile` and copies it to
+   `<binary>.<the runner's process ID>.outcomes` in the evidence when
+   the binary ends, and the lane passes `--outcomes "$EVIDENCE"` to
+   `select-tests run`, as [The tool peak-rss](tools.md#the-tool-peak-rss)
+   and [The test selector](tools.md#the-test-selector) state. `judge`
+   removes the evidence's `.outcomes` files ahead of the suite, with
+   `run.txt`, so each record behind the suite is this run's. A record
+   stands under `EVIDENCE` once its binary has ended, so a held test
+   process changes none that stands; the log of a running binary stands
+   in the runner's directory under the temporary directory, where the
+   binary itself writes it. The
+   judge reads the `doc:` targets and the four targets with a harness
+   of their own (`sim_worker`, `sim_launch`, `custody` and `host`) from
+   `run.txt` as before: a case of one of them can still break its own
+   line there. The workspace receipt binds the digest of each record
+   its judgment read, and credit derives that judgment again over the
+   records the evidence holds; an evidence directory that holds no
+   record is judged on `run.txt` alone. The files
    outside `EVIDENCE` stay the suite's to write, among them the scripts
    the lane runs after it and the tools' binary and sources, the tool
    `select-tests` among them. A held process cannot mount, even in its
-   own user namespace, so the twenty-five cases that mount, `MOUNT_CASE`
+   own user namespace, so the thirty-one cases that mount, `MOUNT_CASE`
    in `scripts/rust-lane.sh`, twenty-one of the kernel crate's suite and
-   four of the reconciler's library, each take their
+   ten of the reconciler's library, each take their
    `not run` path held and pass without their bodies.
    The same holds for seven cases of
    `crates/kept-threads/src/descriptor_tests.rs`,
@@ -177,7 +201,8 @@ Pull requests and pushes to `main` run, in dependency order:
    `EVIDENCE`: the probe refuses a `TMPDIR` that is one, and a `TMPDIR`
    or a home directory that is `EVIDENCE` or below it, and a held lane
    makes `~/.tmp` before the suite, under which the bind, SPDK connect
-   and soak tests keep their state, and, where no entry stands under
+   and soak tests keep their state and the measurement cell's cases make
+   a scratch root where their two earlier bases refuse one, and, where no entry stands under
    that name, `target` at the checkout's top, below which the tools'
    launcher builds.
    Kestrike's unit tests build as five test targets from one module
@@ -191,7 +216,7 @@ Pull requests and pushes to `main` run, in dependency order:
    which those lanes run in the library's target by name, and the tests of
    `host`, whose `mod.rs` hands them to that target with no module that
    defines its own; and
-   `storage_unit`, which holds the tests of `storage` but those of the 36
+   `storage_unit`, which holds the tests of `storage` but those of the 37
    modules that define their own `unit_test!`: the SPDK hardware tests with
    the measurement cell and `warm_cycle`, which the hardware lane runs, and
    whose commands the binary `kestrike-measure` runs in each measurement once
@@ -208,7 +233,7 @@ Pull requests and pushes to `main` run, in dependency order:
    SPDK hardware tests, `batch`, `cell` and `gated`,
    each of whose `mod.rs` defines the tree's `unit_test!`. Nine modules of
    those trees define their own and hand their tests to
-   `command_unit_test!`: they hold the 35 ignored commands a cell starts
+   `command_unit_test!`: they hold the 43 ignored commands a cell starts
    by name, `cell::commands::*`, `cell::measure::*`, `cell::merge::merge`,
    `cell::binding::kinds::*`, `cell::plan_tests::composed::measure::measure`,
    `gated::commands::*`, `gated::crash::*`,
@@ -413,6 +438,12 @@ Pull requests and pushes to `main` run, in dependency order:
    `serde_derive`, `serde` and each target that takes them follow, and
    `build` compiled `sim_worker`, `net_unit` and `failover_unit` a second
    time. With one level in every selection `build` finds them built.
+   The lane also exports `CARGO_INCREMENTAL=0` and
+   `CARGO_PROFILE_DEV_CODEGEN_UNITS=256`. An incremental build raises the
+   peak memory of the compiler of the library's test target, and a lane
+   that starts from an empty target directory gains nothing from it. With
+   it off Cargo's dev profile would take 16 codegen units, so the lane
+   sets the 256 that it takes with it on.
    Clippy runs on one Cargo job (`--jobs 1`): on two it checks two of the
    kernel crate's six whole-tree targets at once, and the two checks
    together passed the 12,288 MiB that a runner's service then had: 12,443
@@ -540,8 +571,9 @@ Pull requests and pushes to `main` run, in dependency order:
    behind it 17; the step's 2 minutes hold above three times their sum. The
    suite's watchdog and `fmt` each gave the step one of its 2 minutes, so the lane's
    deadlines then still summed to 298 minutes. The census tool's check ahead of `clippy`
-   has 3 minutes for the same check and the start of
-   `classify-atomics --help`.
+   has 1 minute for the same check and the start of
+   `classify-atomics --help`; it gave the step `campaign-perf` 2 of the 3
+   minutes it had.
    The suite runs under a watchdog of 123 minutes. In a run on
    2026-12-11 on an aarch64 host of 32 CPUs, in a cgroup with a runner
    service's four-CPU quota and 12 GiB memory maximum and no swap, on
@@ -674,10 +706,42 @@ Pull requests and pushes to `main` run, in dependency order:
    pull request and `kestrike-ci-heavy` on the schedule and a dispatch,
    as [Runner roles](#runner-roles) lists them.
 
+   The step `campaign-perf` stands behind the census check and the
+   suite's peak bound. It runs, for `campaign-perf/bench/Cargo.toml` and
+   then for `campaign-perf/bench/check/Cargo.toml`,
+   `cargo clippy --locked --manifest-path <manifest> --all-targets -- -D warnings`
+   and `cargo test --locked --manifest-path <manifest>`: four commands in
+   one shell under the step's one deadline, started as the step `measure`
+   starts its two. The two packages are the driver and the check of the
+   performance contract `campaign-perf/`. Each is a Cargo workspace of its
+   own, so `clippy --workspace` and `test --workspace` build neither. A
+   case of the check holds `campaign-perf/bench/workload.json` to the
+   sealed `verification/measurement/targets/workload-ebs.json` but for
+   five values, so a change to that file's `inputs` fails the step until
+   the copy follows. The step's `env` unsets
+   `CARGO_PROFILE_DEV_BUILD_OVERRIDE_DEBUG`,
+   `CARGO_PROFILE_DEV_CODEGEN_UNITS` and `CARGO_INCREMENTAL`, which the
+   lane exports: the check's build refuses an environment that sets
+   `CARGO_INCREMENTAL` or a `CARGO_PROFILE_` variable other than the two
+   profile values, and a case of the check runs that build under the
+   environment of its test process. Neither package holds a build script
+   or a procedural macro, so the first variable changes no unit of theirs. In three runs of the step's text from an
+   empty target directory, on an aarch64 host of 32 CPUs (Neoverse V2),
+   at two Cargo jobs and four test threads in a cgroup with a four-CPU
+   quota, a 16 GiB memory maximum and no swap, the four commands took 22
+   seconds each time (22.2 to 22.5); the step's 2 minutes hold five
+   times that. The figure is an aarch64 host's, and neither x64 runner
+   class of the lane is measured.
+   The census tool's check ahead of `clippy` gave the step both minutes,
+   so the step adds nothing to the sum of the lane's deadlines. No
+   pre-push row starts the four commands: run them before pushing a
+   change under `campaign-perf/` or to that sealed file.
+
    The protocol contract case's target directory holds nothing the
    build steps built, so where that directory is empty the `contract`
    step compiles the worker's dependencies, the library and the worker.
-   In a hand run on the same host, from an empty directory at two Cargo
+   In a hand run on an m8g.4xlarge aarch64 host (Neoverse V2, 16 CPUs),
+   from an empty directory at two Cargo
    jobs, the step took 275 seconds, 264 of them its compile, at a peak
    of 5.1 GiB resident in its largest process. Its 10 minutes held
    twice that until 2026-12-26; the record of the steps behind the
@@ -1854,24 +1918,50 @@ when the step's test selection or the nightly pin changes.
   lane's header lists them. The artifact reference among those inputs
   (`KESTRIKE_GUEST_ARTIFACT`) is written by the hardware build's own
   program, which stands outside this repository. At its start the lane
-  copies the reference into a directory of its own, which `mktemp -d` makes
-  under `RUNNER_TEMP` and the lane removes behind the envelope or at its
-  exit, and each later read of the lane and of the
-  envelope writer takes that copy, so a reference replaced during a run
-  changes no field of that run's `pins.txt` or envelope. The evidence
-  directory holds no copy of the reference, and a refusal names the
-  provisioned path. The lane removes eighteen files of an earlier attempt
-  from the evidence directory at its start, `envelope.txt` among them, and
-  the directory `guest`. An inputs file, a reference, a kernel or an initrd
-  at one of those files or below `guest`, by its name or through
-  a symbolic link on the way to its target, ends the lane ahead of that
-  removal (the word `provisioned-apart` of the tool `lane-read`), and the
-  file stays in place; the script's own start has by then removed
-  `report.json` and `failure.txt`, so a file at either name reads as
-  missing. Where a start of `provisioned-apart` ends with another status
-  than 0 or 1, the lane removes the eighteen files and then fails with a
-  sentence that names the status. A start of `artifact-rows` that ends so
-  fails the lane with such a sentence, in place of a refusal's. Its member
+  copies the inputs file and then the reference into a directory of its
+  own, which `mktemp -d` makes under `RUNNER_TEMP` and the lane removes
+  behind the envelope or at its exit. The lane parses its copy of the
+  inputs file, and behind a start that the lane accepts each later read of
+  the lane and of the envelope writer takes the two copies, so an inputs
+  file or a reference replaced during such a run changes no field of that
+  run's `pins.txt` or envelope. The envelope's
+  `inputs.path` names the lane's copy of the inputs file, and `pins.txt`
+  names the provisioned file. The evidence directory holds no copy of
+  either, and a refusal names the provisioned path. The lane unlinks
+  twenty-four files of an earlier attempt in the evidence directory at its
+  start: each file it writes there by a fixed name, `envelope.txt`,
+  `build.txt` and `guest-initrd.img` among them, so a write of the lane
+  reaches no file that a link at such a name leads to, and that attempt's
+  `receipt.json` and `credit.json`. The script's own
+  start unlinks none of them for this lane, and a stop that arrives ahead
+  of the lane's unlink is held until it; a start that the lane
+  refuses ends with its refusal. Behind the unlink the lane takes a stop
+  it held; where none arrived, it removes that attempt's directory `guest`
+  with `rm --one-file-system --preserve-root=all`, and ends where `guest`
+  is a mount point or keeps an entry. Ahead of both removals the word
+  `provisioned-apart` of the tool `lane-read` judges the five provisioned
+  paths: the inputs file, the reference, the guest's kernel, its initrd
+  and its emulator, a bare emulator name as `PATH` resolves it. A path
+  whose lookup reads a name in the evidence directory ends the lane there:
+  a file of that directory or of a directory below it, a symbolic link in
+  it on the way to a file outside it, and a path through a bind mount of
+  it, which the word knows by the directory's device and inode. A start
+  of `provisioned-apart` that ends with another status than 0 or 1 judged
+  no path and ends the lane with a sentence that names the status, and an
+  inputs file that the lane refuses ends it with the refusal. In each of
+  the three cases the lane leaves the directory `guest` as it stands,
+  unlinks those of the twenty-four files that are
+  no symbolic link, no directory and no file of a provisioned path, and
+  then writes its sentence to `failure.txt`; where an entry still stands
+  at that name the lane prints the sentence alone, and it appends no line
+  to a step summary that is the file of a provisioned path. For a refused
+  inputs file the provisioned paths are the text behind the first `=` of
+  each of its lines; where the lane cannot read that file, it unlinks
+  nothing. An input under a bind mount of a directory below the evidence
+  directory passes the word. A start of
+  `artifact-rows` that ends with another status than 0 or 1
+  fails the lane with a sentence that names the status, in place of a
+  refusal's. Its member
   `archives_sha256` is a JSON string of 64 lowercase hexadecimal digits: the
   SHA-256 of the bytes of the `native-archive-rows.txt` that a successful
   `crates/spdk-sys/native/install.sh measure` wrote into its DIR. The file
@@ -2124,6 +2214,20 @@ when the step's test selection or the nightly pin changes.
   stand, each of those within 3.2 percent of its twin; thirty workers on
   those 32 vCPUs stretch every search, and `tenure-safety` took 1,056 seconds
   of its 1,100-second case deadline there, against 701 with 24 workers busy,
+  the 499 TLC cases of the tenure family over the model with the resume of a
+  first acquisition, which took 19,985 case-seconds at six workers, five at
+  a time, in one run on that host under those builds, with the restart
+  schedule's six searches at 6,327,461 distinct states and the takeover
+  schedule's twelve at 8,397,440, and `tenure-safety` at 913 seconds,
+  the eighteen tenure cases of that resume, which took 369 case-seconds one
+  case at a time beside that run: 130 in the fourteen directed cases at four
+  workers and 239 in the three witnesses and the variant
+  `tenure-mutant-resume-ignores-page-fence` at eight workers, all four on
+  shard 0, the variant taking 164,
+  the two tenure cases that read the takeover fence from the attach entries,
+  which took 389 case-seconds one case at a time at eight workers on that
+  host under those builds, beside a build: 383 in the search and 6 in its
+  control,
   the `creation-replay` and
   `detect-witness-replay` cases, whose tests took 21 and 18 seconds on 16
   cores of a 96-vCPU Graviton4 (Neoverse V2) host under Quint 0.33.0 and
@@ -2155,6 +2259,9 @@ when the step's test selection or the nightly pin changes.
   took 1,181 case-seconds at eight workers one case at a time on that host
   under the same versions, `loss-succession-safety-flights` 350 seconds for
   29,502,120 distinct states,
+  the 19 overlap cases of the configuration `W`, which took 93 case-seconds at
+  eight workers one case at a time on that host under the same versions,
+  `overlap-W-bound` 7 seconds for 367,190 distinct states,
   the `tenure-replay` case, whose test regenerated its 22 traces eight Quint
   runs at a time and replayed them in 21.1 to 21.7 seconds in three runs on an
   8-vCPU aarch64 host under Quint 0.33.0 and that host's aarch64 build of
@@ -2679,9 +2786,10 @@ their tenures run under fixture authority with a harness-built record and
 coverage copy, and the process-kill case kills a device-holding child outside
 the lane's kill custody. They move to `runs` once their tenures recover
 authority and coverage through the restart path on the SPDK driver and that
-kill runs under the lane's kill custody;
-`Lane.test_each_r8gb_size_has_its_own_unsupported_aarch64_row_and_every_profile_a_disposition_there`
-pins the hold. A profile credits only on a row where
+kill runs under the lane's kill custody; the case
+`recovery_packages::packages::tests::the_committed_packages_validate_and_list_what_keeps_them_uncredited`
+of the tools crate's library holds the two `pending` on the row
+`x86_64-nitro-ebs` of the committed manifest. A profile credits only on a row where
 it `runs`, and `judge` credits it only when every role's receipt names that
 one row: the receipt's `platform.row` selects the row, and the current
 manifest supplies its support, machine, envelope and disposition. A hardware
@@ -3282,9 +3390,10 @@ subsection below states each field's type, its writer and every refusal.
 | `package.json` | `id` (`GD-2`), `kind` (`staging` or `simulation`), `revision`, `date`, `clock`, `target` {`host`, `instance`}, `hosts`, `shards`, `witness` [{`key`, `shard`, `sha256`}], `baseline` and `run` {`start`, `end`}, `interval`, `reconciler_principal`, `working_budgets` {budget: value}, `outside` {observation: reason}, `clock_error_seconds`, optional `note` |
 | `injection/roles.json` | `package_sha256`, `time`, `shards` {shard: {`owner`, `standby`, `generation`, `volume`, `attempts`}}, `standbys` {host: {`instance`, `instance_state`, `host_report`}} |
 | `injection/stop.json` | `instance`, `time`, `identity` |
-| `injection/stopped.json` | `instance`, `state`, `time`, `request` {`instance`, `time`, `identity`} |
+| `injection/stopped.json` | `instance`, `state`, `time`, `request` {`instance`, `time`, `identity`}, `launch` |
 | `injection/abort.json` | `cause`, `guardrail`, `time`, `detail` |
 | `injection/restoration.json` | `instance`, `state`, `time`, `reviewed_sha256` (the SHA-256 of the operator's record of GD-2's abort steps after an abort, else null) |
+| `injection/watch.json` | `instance`, `state`, `from`, `to`, `reads`, `launch` |
 | `injection/collected.json` | `time`, `files` {file: SHA-256} for `coverage.json`, each collected file present and each other mark under `injection/` that stood when it was written |
 | `records/<shard>.jsonl` | `time`, `owner`, `standby`, `generation`, `volume`, `attempts` |
 | `records/receipts.jsonl` | `time`, `shard`, `principal` |
@@ -3296,7 +3405,7 @@ subsection below states each field's type, its writer and every refusal.
 | `coverage.json` | {file: {`from`, `to`, `lines`}} for each collected file present |
 
 `injection/roles.json` and `injection/collected.json` are required; the other
-four marks under `injection/` are optional. `collected.json` is the stop
+five marks under `injection/` are optional. `collected.json` is the stop
 controller's seal of the collections and the marks, written by its `seal`
 once the run window has ended; the judge refuses a collected file,
 `coverage.json` or a mark whose bytes differ from the digest it names, a file
@@ -3445,9 +3554,11 @@ stands in DIR, which the judge names by its last component and opens following n
                              each standby host of the target's owned shards (`running` when running) and the host's own
                              report (`healthy` when healthy). Required.
   injection/stop.json       {instance, time, identity}: the stop request. Optional.
-  injection/stopped.json    {instance, state, time, request}: the control plane's report, `state` "stopped" when the
-                             instance stopped, and its record of the stop request {instance, time, identity}, read apart
-                             from the stop request's reply. Its `time` is "the stop" when it names the target's
+  injection/stopped.json    {instance, state, time, request, launch}: the control plane's report, `state` "stopped"
+                             when the
+                             instance stopped, its record of the stop request {instance, time, identity}, read apart
+                             from the stop request's reply, and `launch`, the time of the instance's last launch
+                             as the record that showed the stop dates it. Its `time` is "the stop" when it names the target's
                              instance `stopped`: the injection has occurred when the instance is reported stopped, and
                              every window that starts at the stop starts there; any other report gives no stop.
                              Optional.
@@ -3461,6 +3572,16 @@ stands in DIR, which the judge names by its last component and opens following n
                              `abort.json` stands, null when it does not. A `time` at or after the run window's start and
                              less than `clock_error_seconds` after its end ends observation (the rules' common part
                              below). Optional.
+  injection/watch.json      {instance, state, from, to, reads, launch}: the controller's reads of the target's status
+                             behind
+                             its stop, `instance` the target's, `state` "stopped", `from` and `to` the times of the
+                             first and the last read that showed it stopped with no start since the stop, `reads`
+                             their number, at least 1, one read holding one time in both, `launch` the time of the
+                             instance's last launch as those reads date it, equal to the stopped report's `launch`.
+                             It follows a stopped report of the target's instance, at or
+                             before `from`, and its `to` is at or before the seal's `time`. A `to` less
+                             `clock_error_seconds` at or after the end of observation shows a staging day's target
+                             stopped to that end (the rules' common part below). Optional.
   injection/collected.json  {time, files}: the controller's seal of the collections, `time` at or after the run
                              window's end and each `coverage.json` span's `to`, `files` {file: sha256} for
                              `coverage.json`, each file `coverage.json` names and each other mark under `injection/`
@@ -3514,11 +3635,11 @@ stands in DIR, which the judge names by its last component and opens following n
                              the collected rows would contradict it. So do witness-first-hit and
                              no-origin-before-hit over a `witness.jsonl` that starts after it: they take a key's
                              first collected hit as its first, and the log may lack an earlier one. A hit or a miss
-                             that the stopped target answers at or after its stop reads one collected row, so
-                             over such a log it still contradicts witness-first-hit, with those answers alone as
+                             that the stopped target gives a GET sent at or after its stop reads one collected row,
+                             so over such a log it still contradicts witness-first-hit, with those answers alone as
                              the rule's detail.
 A file of an observation the package names in `outside` stands absent, with no coverage entry. Every other file above is
-required, except the four optional marks under `injection/`. The writers: `package.json` and `coverage.json` the
+required, except the five optional marks under `injection/`. The writers: `package.json` and `coverage.json` the
 operator; `injection/` the controller, `collected.json` by its `seal` once every collection is in DIR; `records/` the
 operator's collection of the store; `activations.jsonl` the hosts; `witness.jsonl` the client; `origin.jsonl` the
 origin; `provider.jsonl` the provider; `blockers.jsonl` the hosts and the reconciler. Stamps of one writer compare
@@ -3542,7 +3663,11 @@ refuses a file, host, shard or key outside the package's lists, a package off th
 coverage count other than its file's. Four statements it takes as their writers' declarations and checks for shape
 alone: that `hosts` and `shards` are every host and shard of the zone, that each collected file held every row of the
 span `coverage.json` names when the controller sealed it, that the run ran `revision` on `date`, and that
-`reviewed_sha256` names the operator's record. The seal binds each collected file, `coverage.json` and each mark that stood to the bytes the
+`reviewed_sha256` names the operator's record. `injection/watch.json` is a fifth, the controller's: the judge
+holds its instance, its times, its launch and its bytes to the stopped report and the seal, the evidence holds none of the
+provider's replies behind its reads, and the provider publishes no bound on how long after a start a reply still
+shows the instance stopped with its earlier launch, so a `HELD` staging day rests on those reads as the controller
+counted them. The seal binds each collected file, `coverage.json` and each mark that stood to the bytes the
 controller read after the run window's end: a row removed from a collection after the seal, with its count lowered to
 match, a span widened after it, or an abort or restoration mark removed, added or changed after it, changes what the
 seal names, and the judge refuses it. A restoration dated at or after the run window's end plus
@@ -3654,6 +3779,17 @@ no-origin-before-hit, where a requested key with no first hit before the end lea
 write or first hit that is not read counts as at the end of observation. Origin-load keeps the run window's intervals,
 the stop's cut interval joined to the next as planned. A restoration at or after the run window's end plus
 `clock_error_seconds` changes nothing.
+A `staging` day whose stop is reported before the end of observation is held over that end only where the target is
+read stopped to it: `injection/watch.json` stands and its `to` less `clock_error_seconds` is at or after the end of
+observation. One read is enough, a read long behind that end included: the mark's `launch` equals the stopped
+report's, the provider dates there the instance's last launch, and so no start lies between the stop and the read.
+Without the mark, or with one whose reads end earlier, each of the eight rules that read the run window
+to its end reads unobserved unless a line contradicts it, with the absent or short watch as its detail (takeover's
+end state is then not read, as under an earlier end of observation); the other
+three are judged as stated. A restoration at or after the run window's end shows the target running then and does not
+show it stopped before, so it stands in for no read. Under an earlier end of observation the eight rules read
+unobserved for the restoration, as above. A `simulation` export carries no watch mark and its rules read without
+one.
   takeover               clause 1: each owned shard's last version before the run window's end names its standby as
                          owner at the generation and volume of `roles.json`, and its takeover write and each later
                          version before that end name that generation and volume. The last version is one stamped
@@ -3667,7 +3803,7 @@ the stop's cut interval joined to the next as planned. A restoration at or after
                          principal".
   no-generation-change   clause 3: every version after its reference holds the reference's generation; guardrail "any
                          generation change".
-  one-owner-per-tenure   clause 3 and the expected outcome's last clause: the version `roles.json` pins and the versions
+  one-owner-per-tenure   clause 3 and the expected outcome's last two clauses: the version `roles.json` pins and the versions
                          of a shard before the run window's end name one owner per (generation, attempts); each
                          activation (shard, g, a) after the reference and before that end has an even epoch a >= 2, is
                          made by the host a version of that shard names owner at generation g and attempts a / 2, and
@@ -3717,7 +3853,7 @@ the stop's cut interval joined to the next as planned. A restoration at or after
                          interval with no possible request of its own included. The arithmetic is exact
                          over the decimal values; guardrail "the
                          zone's origin request rate above its baseline past the origin-load budget".
-  witness-first-hit      the witness sentence of `oracle.expected`: each requested witness key's first hit in the run
+  witness-first-hit      the witness sentence of `oracle.expected` and its last clause: each requested witness key's first hit in the run
                          window is served by its successor with the pinned digest, at or after its shard's takeover
                          write; a key requested and never hit in the window contradicts it (leaves it unobserved
                          under an earlier end of observation); a key never requested leaves it unobserved. A GET
@@ -3725,9 +3861,10 @@ the stop's cut interval joined to the next as planned. A restoration at or after
                          no request after it: a hit among such GETs, which may
                          be the first hit after the stop, or a key with no other GET leaves this rule and the next
                          unobserved, and any other key is judged on its GETs beyond the clock error. A hit or a miss
-                         that the stopped target answers at or after its stop contradicts the rule, whatever the
-                         key's first hit; one within the clock error of the stop leaves it unobserved, and a row
-                         whose outcome is `error` is no answer.
+                         that the stopped target gives a GET sent at or after its stop contradicts the rule, whatever
+                         the key's first hit; one sent within the clock error of the stop leaves it unobserved, and a
+                         row whose outcome is `error` is no answer. A row holds its GET's send time and no time of
+                         its answer, so the rule dates an answer by its request.
   no-origin-before-hit   the same sentence: no origin request for a requested key in [stop, its first hit), or [stop,
                          run.end) when it has none; a key never requested leaves it unobserved. It reads the first
                          hit's time alone: a first hit within the clock error of its shard's takeover write leaves
@@ -3756,8 +3893,10 @@ byte-equal:
   catalog_sha256          the library's `package_digest` over GD-2 with the run rule and budgets of the catalog the
                           tool read, the digest `readiness check` reports; a working budget leaves it
                           unchanged.
-  rules                   {rule: {result, text, guardrail, past_stop_condition, detail}}: `text` the GD-2 text the rule
-                          judges, `guardrail` the guardrail text whose condition the evidence meets or null,
+  rules                   {rule: {result, text, guardrail, past_stop_condition, detail}}: `text` the hypothesis clause,
+                          the guardrail or the witness sentence that names the rule (the rule table above names each
+                          further clause of `oracle.expected` that the rule judges), `guardrail` the guardrail text
+                          whose condition the evidence meets or null,
                           `past_stop_condition` true when that guardrail is met and `abort.json` names another cause or
                           stands absent, `detail` a list of the observations behind the result.
   reach                   {met, detail}; `abort` {cause, guardrail, before_stop} of `abort.json`, `before_stop` true
@@ -3775,7 +3914,11 @@ directory in DIR, a link or a special file; a package off the digest in `roles.j
 than its last version stamped before the read by more than the clock error and each version within the clock error
 of the read; a
 restoration mark of another instance, another state or a time
-before the stop request, the abort mark or the matching stopped report; a baseline window that ends before the run
+before the stop request, the abort mark or the matching stopped report; a watch mark of another instance than the
+target's or another state than `stopped`, one that counts no read, whose `to` precedes its `from`, that counts one
+read over two times, that follows no
+stopped report of the target's instance, that dates another launch than that report's or that reads past the seal's
+time; a baseline window that ends before the run
 window starts; a run window that is not a whole number of origin intervals, from 1 to
 MAX_INTERVALS; an owned shard with no witness key, or, with the reach met, a witness key of a shard the target did not
 own; a coverage entry missing, extra, backwards, with another line count or spanning past the seal's time; a seal
@@ -3813,16 +3956,45 @@ writer inside that directory.
 --evidence DIR` stops the one target instance of a GD-2 run and writes the
 marks under `DIR/injection/` in
 [the evidence layout](#the-evidence-layout-the-rules-and-the-record) of the
-game-day judge; `restore` records the instance
+game-day judge; `watch` reads the stopped instance to the run window's end
+and writes `watch.json`; `restore` records the instance
 running again after the operator starts it. `roles.json` holds the digest of
 the `--package` bytes, so the operator copies the same package to
 `DIR/package.json` before the run, and the controller refuses a run whose
 `DIR/package.json` holds other bytes. The operator file, kept outside the
 repository, names the
-region, the caller identity, the owner's approval of the package digest and
-target, the declared instance set, the snapshot of shard records and host
+region, the caller identity, the owner's approval of the package digest,
+the target and the evidence directory's name, the declared instance set, the snapshot of shard records and host
 reports, one CloudWatch metric alarm for each of GD-2's eight guardrail texts
-and four time bounds. Before the stop request the controller refuses a run
+and four time bounds. Two other files go by the same words and are no file of
+this controller: the FIS controller's operator contract, which its `--operator`
+names ([Hardware and FIS](#hardware-and-fis)), and the operator file that the
+failover runbooks resolve their names from
+([Parameters](../runbooks/failover/README.md#parameters)).
+One approval admits one run: `DIR` is the directory of
+the approved name in the operator file's directory, compared by device and
+inode number, and `run` writes the approval's spent mark, `<name>.spent` in
+that directory, once it holds the lock of `injection/` and ahead of
+`roles.json`. The operator file's directory is the one the kernel reads the
+file in, with every link of the path's directory part resolved, and an
+approved name does not end in `.spent`. `run` opens that directory and `DIR`
+in its first step and keeps both open to its end: it looks the approved name
+and the spent mark's name up, writes the spent mark, and makes, locks and
+removes `injection/` through those descriptors, and writes each mark through
+the directory its lock holds, so a path whose links change during the run
+moves none of them to another directory. It refuses an operator file's
+directory on tmpfs or ramfs, which would lose the spent mark at a restart of
+the host. A run under an approval whose spent mark stands, or cannot be
+looked up, is refused before any call, so an abort, one ahead of any stop
+request included, a recorded run and a refusal behind the spent mark each
+leave the approval spent, also where `DIR` is removed and made again. The
+rule rests on the operator where the controller reads nothing: the operator
+file stays in the directory of the owner's approval with the `.spent` files
+the controller wrote, no copy of it is run from another directory, and the
+`approval` member changes by the owner's word alone. Where step 1 refuses
+the operator file's directory, the approval is unspent, and the operator
+moves the operator file, `DIR` and each `.spent` file together to a directory
+on a disk file system and leaves no copy behind. Before the stop request the controller refuses a run
 while the catalog marks a GD-2 prerequisite `TBD - BLOCKS EXECUTION`, and a
 run that lacks the approval, a declared target, the caller, a fresh snapshot
 cut at or after the start of the package's baseline window, a run inside the
@@ -3881,8 +4053,8 @@ again and to sync `DIR` before it frees the lock; where the removal or the
 sync fails, its refusal names `injection/` as possibly standing. A run that
 never held the lock, since another command took it first or the directory
 cannot be opened, leaves `injection/` and names it in its refusal. The
-operator removes that directory before another run, once no run, restore or
-seal on `DIR` holds it, and starts no command on `DIR` until it is removed.
+operator removes that directory before another run, once no run, watch,
+restore or seal on `DIR` holds it, and starts no command on `DIR` until it is removed.
 The abort mark's `detail` holds each lone surrogate of its text,
 from a reply's field or a byte of `DIR` with no UTF-8 form, as the six
 characters `\udXXX`, written before the detail is cut to its length, so the
@@ -3938,7 +4110,41 @@ window's end may still end it before the run window's end; `run` prints that
 bound, a POSIX second on its wall clock, and, while that clock reads before
 the bound, the whole seconds left to it, rounded up and counted from that
 line, as a wait ahead of the start
-(`wait N s, then start the instance and run restore`). A record that dates no return (unread, of another state, without a
+(`start the instance and run restore once watch has exited 0 and N s have passed`),
+behind the words that say to run `watch` now, that no command reads the
+alarms from there on and that, where an alarm fires, the operator ends
+`watch` and follows GD-2's restoration steps before any start. `run` writes
+into `stopped.json`, as `launch`, the `LaunchTime` of the record that showed
+the stop, in POSIX seconds, and a record that names none shows no stop.
+`watch` reads the wall and the monotonic clock at its
+start, polls the target's status and, behind each read that shows `stopped`,
+the target's record: a read counts where both read `stopped`, its wall
+reading is at or after the stopped report and the record's `LaunchTime` is
+the `launch` of `stopped.json`: that time is the instance's last launch, so
+no start lies between the stop and the read. It ends
+at the first counted read whose wall reading, as an exact decimal, is at or
+after the run window's end plus `clock_error_seconds` and whose monotonic
+reading is at or after that time as the clocks stood
+at its start; it then writes `watch.json`, which holds that launch time, and
+exits 0. One counted read writes the mark, also one made long behind the
+window's end. A read that shows
+another state, a later launch or a wall reading before the stopped report, a
+signal, and its deadline with no read that ends it each end it at exit 1 with
+no mark; the deadline is `deadline_seconds` behind that end, or behind the
+watch's start where it starts later, and holds the caller check. After a
+signal, the deadline, an unwritten mark, a read of another state or a wall
+reading before the stopped report the operator runs `watch` again
+while the instance is still stopped; only after a read of a
+later launch no watch can be made good, and `restore` follows. `watch` reads
+no alarm: the operator keeps GD-2's alarms in view until the instance runs
+again and, where one fires or the host is needed back, ends `watch` with a
+signal, follows GD-2's restoration steps and only then starts the instance,
+and that day does not read `HELD`. It takes
+the lock of `injection/` first and holds it to its end, so a `restore` or a
+`seal` started before then is refused, reads each mark and writes its own
+through the directory it locked, and refuses evidence with no `stopped.json`
+or with a `watch.json`, a `restoration.json`, a `collected.json` or an
+`abort.json`. A record that dates no return (unread, of another state, without a
 `LaunchTime` in UTC, or one that shows no start after the stopped report or,
 where a stop request is open, after that request)
 ends `restore` with exit 1 and no mark; the judge reads the whole run window
@@ -3994,7 +4200,11 @@ stand-in pins the field, and no test reads a real control plane.
 that name finds another entry than the directory it locked, or fails. No
 command of the controller changes the name under a `restore`, so that refusal
 covers a change made outside the controller. `seal --operator F --evidence DIR`, run once the run window
-has ended and every collection named in `DIR/coverage.json` is in DIR, writes
+has ended, every collection named in `DIR/coverage.json` is in DIR and, behind
+a run that ended at exit 0, `watch` has written `watch.json` or can no longer
+write it (a standing seal refuses a later `watch`; while the instance is
+still stopped, the operator removes `collected.json`, runs `watch` for its
+one read and seals again), writes
 `collected.json`: the SHA-256 of `coverage.json`, of each collected file and
 of each mark under `injection/`, dated by the wall clock at its start, and prints the mark's own SHA-256,
 also for a mark it linked whose sync then failed (exit 1), whether that mark is
@@ -4470,9 +4680,13 @@ owner cases of the gated hardware tests, which build in `cell_unit`, include `ho
 `bind::authority_tests` reads `host/fencer.rs` and the simulation's source guard
 `sim::chaos_guard_tests` reads each source of the crate for a `chaos!` call and for a nonblocking
 attempt, of which its table of declined attempts names one in `host/link.rs` and one in
-`host/lane.rs`;
+`host/lane.rs`, and the case
+`program::each_value_the_programs_state_again_stands_once_in_its_rust_source_and_once_in_c` of
+`crates/kestrike-c/tests/c_client.rs`, which `cargo test -p kestrike-c --test c_client` runs, asserts
+one whole line of `host/keys.rs`, the declaration of `EPOCH`, and one of `host/config.rs`, the
+declaration of `FILE_BYTES`;
 each path here that opens with `host/` stands under `crates/kestrike/src/`,
-and the crate is `kestrike`.
+and the crate of every case but the last is `kestrike`.
 
 ## The test inventory and the obligation catalog
 
@@ -4617,7 +4831,13 @@ a ledger that comes to hold the other kind of entries over an
 entry under a credit; a row or a lane-backed property that enters above
 `open` or `unchecked`; a row of the base that comes to read neither `open`
 nor `credited`; and a status that rises beside another edit of an
-entry of a ledger the run reads. A property with no link is the formal
+entry of a ledger the run reads. A held property's compared items hold its
+`text`, `form`, `intent.kind` and `statement`, a member that a side lacks
+reading as `null`, at the commit its `check` names and against the merge
+base alike, so a change of one of them is refused by the property's id and
+the member's name unless the head resets the property to `unchecked` or
+brings a check at a commit that holds the change. A property with no link
+is the formal
 validator's where its `intent.ref` does not name the catalog and its `check`
 has no lane's form; one that does either is refused. A verification ledger
 is read with the `project.yaml` beside
@@ -4634,8 +4854,8 @@ name one on a row of another strength than `sampled`, or
 are no list of texts, is refused by name, and under a standing credit a
 `credited` row keeps each record its `assumptions` name as the base has
 it. A row whose judge holds an absolute path among its words, as the id
-of a record or of a row that opens with `/` or holds a `/` behind a `:`,
-is refused by name, and so is a row of exact tests of a `lib` for whose
+of a record or of a row that opens with `/` or holds a `/` directly behind
+a `:`, is refused by name, and so is a row of exact tests of a `lib` for whose
 package `scripts/test-inventory.json` lists no target of its own:
 the command `row` gives no verdict on either. The rule holds a row to
 that command's reading of its five members and of its mutant's one line:
@@ -4668,16 +4888,21 @@ the verification contract's specification by which a judge string keeps
 its form: the judge of a keyed job names its record's own module, and the
 judge of any other job names none. `row` refuses a keyed job with no
 module or an empty one, another job with a module and a second `--module`
-at exit 2 with no receipt, and hands the module to the read-only path of
-`credit`; `admit` refuses a row whose judge's module misfits its job or
+at exit 2 ahead of the receipt's placement, so it writes no receipt and a
+receipt of an earlier run at that path stays, and hands the module to the
+read-only path of `credit`; `admit` refuses a row whose judge's module
+misfits its job or
 is not its record's own. An arm of `row` serves each of the jobs `loom`
 and `tlc`, and none serves `genmc` or `kani`, so `row` ends on a row of
-one of those two at exit 2, and `admit` reads no link of a row to a
-record of one. `row` reads the lane run whose evidence
+one of those two at exit 2, and `admit` reads no link of a row's judge to
+a record of one; it does resolve such a record where the row's
+`assumptions` name it. `row` reads the lane run whose evidence
 directory `EVIDENCE` names, with the receipt the lane's receipt step saved
 there, through the read-only path of `credit`; with no `EVIDENCE` it runs
 the lane's own recipe in a clean scratch copy of `HEAD`, which takes the
-lane's whole time. A stored run of the `workspace` lane is made outside
+lane's whole time, but for a row of the job `quint`: that arm runs no
+recipe, and the command refuses the row and asks for the evidence
+directory of a stored lane run. A stored run of the `workspace` lane is made outside
 the workflow at the commit that `row` judges, in a clean checkout, by the
 commands of the workflow's `workspace` job under one `EVIDENCE` and the
 workflow's `env` values, with `SPDK_PKG_CONFIG_PATH` naming the host's own
@@ -4736,10 +4961,11 @@ toolchain pin or `RUSTUP_TOOLCHAIN` as a key; the one line
 that are places of a host stay
 the caller's: `SPDK_PKG_CONFIG_PATH`, `RUSTUP_HOME` and `CARGO_HOME`. It exits 0 for a credited row, 1 for a mismatch, 3 for
 an incomplete run and 2 for a tool failure. Every run records a signal
-that reaches the command behind the admission and its reading of the
-project file: a run that a signal interrupts there is an incomplete one,
-but for a signal that
-ends a Git child of a scratch copy, which is exit 2; where its closing
+that reaches the command from its read of `HEAD`'s commit on, which stands
+ahead of every read of the checkout's files: a run that a signal
+interrupts there is an incomplete one, but for a signal that
+ends a Git child of an opening read or of a scratch copy, or that the
+admission's census takes, which is exit 2; where its closing
 comparison of the checkout then
 fails, as under a signal that also ends that comparison's Git, it is exit
 3 still and writes no receipt. Ahead of that point a signal ends the
@@ -4758,12 +4984,19 @@ with the row's expected text, and exit 0 a surviving mutant. A rejection's
 detail, which its receipt's key holds, is `<test id> FAILED: <mutant.expect>`,
 the row's expected text as the ledger states it; the line of the failed
 test's output that holds the text stands in the run's report, as `said`, and
-on standard error, and in no receipt, so cite that line from the report. A rerun builds
+on standard error, and in no receipt, so cite that line from the report. A rerun of the
+workspace lane builds
 its target over the workspace's packages, as the lane's
 `cargo test --locked --workspace` does, so its test executable holds each
 package with the features that the workspace's members ask of it, and it
 runs the test executable of the test's own package and target: a build
-that names no one such executable is exit 2. A rerun holds
+that names no one such executable is exit 2. Ahead of the reruns of the
+workspace lane of a selection that holds a library's test it builds the
+workspace's library tests as the lane does, by the two selections that the
+judged commit's `scripts/rust-lane.sh` states in its arrays `library` and
+`tools_library`, so that the kernel library's test compiler and the tools
+library's never run in one build; a commit whose script states no such
+array, and a build that fails, are exit 2. A rerun holds
 `KESTRIKE_REQUIRE_BODY=1`, under which a case whose body cannot run on
 the host fails, so such a case gives no verdict. The head, the
 evidence and each scratch copy name one commit, the checkout holds no
@@ -4779,7 +5012,13 @@ entry elsewhere. The judge of a lane that lists its models by their names
 in the checkout still does: a model under `tla/` on a row of the TLC lane,
 as that lane's paragraph below states, and a `.qnt` or `.py` entry directly
 under `quint/` on a row of the Quint lane, where the row says that the saved
-receipt differs from the derived one. A judged commit that lists a link whose target is
+receipt differs from the derived one. So does the command itself, for a row
+of every lane, for a file of the declaration that the admission reads for a
+checker job that a record of the catalog names or that the workflow credits
+by profiles (the job's declaration under `verification/`, and for `kani`
+the Verus lane's declaration and trust inventory as well): the judged
+commit holds each such file as a regular file, and an untracked copy at
+its path, where the commit lacks the file, is exit 2. A judged commit that lists a link whose target is
 absolute, passes above the top or names no regular file or directory of
 that commit is exit 2 as well: a copy holds a link by its text and not by
 what it leads to. An exact test is held to an `ok`
@@ -7143,6 +7382,23 @@ The second and the four later refusals hold whatever the parents declare.
 Each of these exits before the acknowledgements are read, so no `Weakens-Test`
 line clears it. A range whose head holds no commit of its own judges no table.
 
+The deploy gate compares the declared sets of the builds at the two ends of
+one transfer and of one restart (`ends_read` in
+`crates/kestrike/src/failover/rollout/gate.rs`). It reads no device and no
+stored record: a form that an earlier owner's build left on a cache volume or
+in the store is outside the comparison, whether or not a host still reports
+that build. So a commit that raises a version that a build writes to a cache
+volume, in the family `Activation`, `RecordHeader`, `RecoveryBlock`,
+`CheckpointUnit` or `ClockContract`, adds in the same change a read of the
+forms that a volume holds, from its checkpoint slots and its suffix, and the
+gate's refusal of a transfer and of a restart onto a build that does not read
+one of them. No scan holds a commit to this paragraph; review does. Until that
+read stands, the stops for a person in
+`docs/runbooks/failover/RB-rollback.md` and
+`docs/runbooks/failover/RB-wave.md` compare the builds that attached a device
+with the release's target alone, and no stop covers a handoff onto a host on
+another build.
+
 ## Lane evidence and flaky tests
 
 Reviewers and authors apply these rules to CI results;
@@ -7253,10 +7509,13 @@ pull request that cites a mutation report, follow
   lanes, each with the evidence file its summary takes its credit from:
   `fuzz.json` for the two fuzz lanes and `report.json` for every other. A
   run of a listed lane unlinks that file and `failure.txt` ahead of its stop
-  handler's trap, a Quint lane behind its checks, so the summary of a run
+  handler's trap, a Quint lane behind its checks and the QEMU lane behind
+  its check of the provisioned inputs, each with a stop held until that
+  unlink, so the summary of a run
   that was stopped prints a red heading in an `EVIDENCE` an earlier run
   filled. A run under the guard that cannot unlink them ends with exit 1 and
-  one sentence, ahead of its lock digest.
+  one sentence, ahead of its lock digest; the QEMU lane, which unlinks them
+  in its own function, ends at the error trap's line.
   `failure.txt`, `unheld.txt` and the Miri lanes' `miri-env.txt` are
   published by `ln -LT` of a descriptor the lane holds, so `EVIDENCE` stands
   on a filesystem that supports hard links. Each is created at a staging name
@@ -7377,8 +7636,11 @@ pull request that cites a mutation report, follow
   `CARGO_PROFILE_DEV_OPT_LEVEL=1`,
   `CARGO_PROFILE_DEV_DEBUG=line-tables-only` and
   `CARGO_PROFILE_DEV_BUILD_OVERRIDE_DEBUG=line-tables-only`, which the lane
-  exports and which changes no code of a test binary, and for its protocol
-  contract
+  exports and which changes no code of a test binary (its other two exports,
+  `CARGO_INCREMENTAL=0` and `CARGO_PROFILE_DEV_CODEGEN_UNITS=256`, leave the
+  units built for the target from the workspace's own packages at the 256
+  codegen units that Cargo takes without them, and raise those of every other
+  package from 16), and for its protocol contract
   case also `CARGO_ENCODED_RUSTFLAGS` unset and
   `RUSTFLAGS="--cfg protocol_contract"`, with `CARGO_TARGET_DIR` set to the
   workspace target directory with `-contract` appended, as
@@ -7420,10 +7682,16 @@ pull request that cites a mutation report, follow
   because the base crashes as the declared defect, the pull request cites the
   `red-green refused:` line, or the `red-green rejected:` line when the fixed
   file is the only changed path, and states the red and green runs in prose.
-- Every ignored test has one row in `scripts/test-registry.json` with a class
+- Every ignored test of a target that `scripts/test-inventory.json` declares
+  has one row in `scripts/test-registry.json` with a class
   and a cause that repeats the source attribute's text;
   `bash scripts/tool.sh select-tests check` checks the match and the registry's
-  `baseline` revision. A flaky ignore needs a reviewed tracker ticket, an
+  `baseline` revision. The driver and the check of `campaign-perf/bench/`
+  are packages outside the workspace and the inventory, and the selector
+  refuses a row for a target the inventory does not declare: an ignored
+  case of theirs states its cause in its attribute, and the commit that
+  ignores it carries the `Weakens-Test` line of
+  [the pre-push checks](#pre-push-checks). A flaky ignore needs a reviewed tracker ticket, an
   expiry at most 90 days from the row's date, the reproducer recipe, and the
   first-failure reference. Its row has the class `flaky-quarantine` and
   the five members `ticket`, `date`, `expiry`, `recipe` and `first_failure`,

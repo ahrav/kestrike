@@ -103,10 +103,10 @@ fn commit(entry: &Object) -> Option<&str> {
     check(entry.get("check")).map(|named| named.commit)
 }
 
-/// `items` is what the comparison with the merge base holds of an entry: the items of its link,
-/// and behind them what else a credit rests on, a row whole without its `status`, member by
-/// member, and a property's `bounds`. The comparison at the commit a `check` names holds the
-/// link's items alone.
+/// `items` is what the comparison with the merge base holds of an entry: the items of
+/// [`row_items`] or of [`property_items`], and behind them what else a credit rests on, a row
+/// whole without its `status`, member by member, and a property's `bounds`. The comparison at
+/// the commit a `check` names holds the items of [`property_items`] alone.
 fn items(kind: Kind, side: &Registered, doc: &Value, entry: &Object) -> Result<Items, Fault> {
     let mut items = match kind {
         Kind::Verification => row_items(side, entry)?,

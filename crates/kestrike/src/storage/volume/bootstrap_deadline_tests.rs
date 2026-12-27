@@ -8,7 +8,7 @@ use super::super::device::sim::{Captured, Fault, Media, SimControl, media};
 use super::super::device::{BlockWrite, CommandToken, DeviceStatus, Disk, Operation};
 use super::super::owner::Storage;
 use super::super::readiness::State;
-use super::super::recovery::{Labeled, MetadataOutcome, Slot};
+use super::super::recovery::{Labeled, MetadataOutcome, Slot, StoreLabel};
 use super::super::test_platform::{IN_SAMPLE, TestPlatform};
 use super::super::volume_fixture::{MEDIA, OneBlock, fixture_format};
 use super::Volume;
@@ -171,9 +171,7 @@ fn held_past<D: Disk>(
     ticks(volume, control, 4);
     let at_bound = ended(storage, volume);
     at(storage, Some(T0 + BOUND + 1));
-    let _ = super::gate_fixture::pick_events();
-    tick(volume, control);
-    let picks = super::gate_fixture::pick_events();
+    let ((), picks) = super::gate_fixture::traced(|| tick(volume, control));
     if volume.table.reservation_limits().is_some() {
         assert!(
             behind_the_reading(&picks).is_some_and(|(_, raw, word)| raw == 0 && word),
@@ -252,11 +250,30 @@ fn cold<R>(
         &SimControl,
     ) -> R,
 ) -> R {
+    cold_under(store, ServingAuthority::fixture(), body)
+}
+
+const LAID: crate::failover::records::Layout = crate::failover::records::Layout {
+    units: 16,
+    slots: 3,
+    slot_units: 2,
+    entries: crate::failover::records::UNIT_ENTRIES as u32,
+};
+
+fn cold_under<R>(
+    store: &Media,
+    authority: ServingAuthority,
+    body: impl for<'s, 'a> FnOnce(
+        &'s Storage<TestPlatform>,
+        &mut super::super::volume_fixture::TestVolume<'s, 'a>,
+        &SimControl,
+    ) -> R,
+) -> R {
     let storage = plain(2);
     let arena = arena();
     let (disk, control) = over(store);
     at(&storage, Some(T0));
-    let mut volume = attach(&storage, &arena, disk);
+    let mut volume = attach_with(&storage, &arena, disk, authority);
     body(&storage, &mut volume, &control)
 }
 
@@ -453,6 +470,29 @@ fn each_kind_of_bootstrap_command_held_past_the_bound_ends_the_open_held_and_dec
                 })
             });
             held_as_it_stood(&format!("{area:?} RESET root write, late {late:?}"), seen);
+            let laid = ServingAuthority::fixture().laid_out(LAID);
+            let seen = cold_under(&media(MEDIA), laid, |storage, volume, control| {
+                unformatted(volume, control);
+                held_past(storage, volume, control, late, |volume, _, submitted| {
+                    let surveys = matches!(volume.metadata.phase, Phase::Survey { .. });
+                    submitted.reads && submitted.start == 15 * 4096 && surveys
+                })
+            });
+            held_as_it_stood(&format!("{area:?} survey read, late {late:?}"), seen);
+            let seen = cold(&media(MEDIA), |storage, volume, control| {
+                volume.authority.store_label = StoreLabel::Nothing;
+                volume.guard_first_format();
+                let seen = held_past(storage, volume, control, late, |volume, _, submitted| {
+                    submitted.reads && matches!(volume.metadata.phase, Phase::Look { .. })
+                });
+                assert_eq!(control.accepted(Operation::Write), 0, "{area:?}");
+                assert!(
+                    volume.first_format_held().is_some(),
+                    "{area:?}: an unended look"
+                );
+                seen
+            });
+            held_as_it_stood(&format!("{area:?} look read, late {late:?}"), seen);
         }
         drop(held);
         let warm_rows: &[WarmRow] = match area {
@@ -1450,6 +1490,7 @@ fn an_owner_stall_under_a_serving_window_that_ends_spends_none_of_the_bound_and_
 fn a_last_reset_write_taken_behind_a_stall_past_the_windows_end_opens_the_volume_with_its_window_closed_until_a_renewal()
  {
     use super::gate_fixture::{ZeroClock, bounds_with, limits, own};
+    use crate::failover::serving::{self, Denial, Operation};
     const START: u64 = 10;
     const WINDOW: u64 = 10_000;
     const {
@@ -1508,9 +1549,8 @@ fn a_last_reset_write_taken_behind_a_stall_past_the_windows_end_opens_the_volume
     let token = volume.serving_token();
     let asked = || registry.borrow().reports() - reports;
     let admits = |volume: &Successor<'_, '_>| {
-        use crate::failover::serving::Operation;
         [Operation::Get, Operation::Read, Operation::Fill]
-            .map(|operation| volume.admit_authority(operation, token).is_ok())
+            .map(|operation| volume.admit_authority(operation, token).map(|_| ()))
     };
     tick(&mut volume, &control);
     assert_eq!(
@@ -1523,16 +1563,22 @@ fn a_last_reset_write_taken_behind_a_stall_past_the_windows_end_opens_the_volume
         (MetadataOutcome::Open, false, false, false),
         "the next tick applies the write's terminal and the volume opens, while the window that ended across the stall admits no staging"
     );
+    let live = volume.begin_replay(storage.feed_contract(), 0);
+    assert!(
+        live == Ok(State::Live) && volume.authority.machine.state() == serving::State::Serving,
+        "premise: replay brings the open volume live and its tenure serving, so an admission reaches the window's check: {live:?}"
+    );
+    let expired = [Err(Denial::WindowExpired); 3];
     assert_eq!(
         (asked(), admits(&volume)),
-        (1, [false; 3]),
-        "WINDOW-IS-AVAILABILITY: the tick that finds the window closed asks its renewal, one Report, and the open volume admits no GET, no read and no fill"
+        (1, expired),
+        "WINDOW-IS-AVAILABILITY: the tick that finds the window closed asks its renewal, one Report, and the live volume refuses a GET, a read and a fill for its expired window"
     );
     let renewed = (0..ROUNDS).any(|_| {
         let closed = admits(&volume);
         tick(&mut volume, &control);
         assert_eq!(
-            closed, [false; 3],
+            closed, expired,
             "WINDOW-IS-AVAILABILITY: nothing is served between the open and the renewal"
         );
         volume.metadata_staging_admitted()
@@ -1543,6 +1589,11 @@ fn a_last_reset_write_taken_behind_a_stall_past_the_windows_end_opens_the_volume
             && volume.metadata_outcome() == MetadataOutcome::Open
             && !storage.is_closed(),
         "the Report asked in the closed window renews it, and the open volume admits staging again"
+    );
+    assert_eq!(
+        admits(&volume),
+        [Ok(()); 3],
+        "behind the renewal the live volume admits a GET, a read and a fill"
     );
 }
 
@@ -1794,7 +1845,7 @@ fn at_the_overdue_reading<R>(
     between: impl FnOnce(&SimControl, &super::gate_fixture::Control, CommandToken) + 'static,
     behind: impl for<'s> FnOnce(&'s Storage<TestPlatform>, &mut Successor<'s, '_>, &SimControl) -> R,
 ) -> ((bool, Vec<super::gate_fixture::PickEvent>, u64), R) {
-    use super::gate_fixture::pick_events;
+    use super::gate_fixture::traced;
     let arena = gate_arena();
     let storage = plain(2);
     let (mut volume, control, registry) =
@@ -1813,10 +1864,8 @@ fn at_the_overdue_reading<R>(
             act_ran.set(true);
         })))
     });
-    let _ = pick_events();
     let stale = volume.report().stale;
-    tick(&mut volume, &control);
-    let picks = pick_events();
+    let ((), picks) = traced(|| tick(&mut volume, &control));
     spend_picks(0);
     let stale_in_the_tick = volume.report().stale - stale;
     let seen = behind(&storage, &mut volume, &control);
@@ -1829,9 +1878,9 @@ fn behind_the_reading(events: &[super::gate_fixture::PickEvent]) -> Option<(usiz
         [
             PickEvent::Pick { limit, raw: 0 },
             PickEvent::Drained(true),
-            PickEvent::Pick { raw, .. },
+            PickEvent::Pick { limit: behind, raw },
             PickEvent::Drained(word),
-        ] if limit > 0 => Some((limit, raw, word)),
+        ] if limit > 0 && behind > 0 => Some((limit, raw, word)),
         _ => None,
     }
 }
@@ -1891,21 +1940,20 @@ fn a_terminal_the_pick_behind_the_overdue_reading_took_waits_out_a_tick_with_no_
             device.tick(64);
         },
         |storage, volume, control| {
-            use super::gate_fixture::{PickEvent, pick_events};
+            use super::gate_fixture::{PickEvent, traced};
             let done = volume.report().metadata_done;
             let taken = storage.platform.samples_taken();
-            let _ = pick_events();
-            let _ = volume.poll_storage(0, &mut Vec::with_capacity(1));
+            let (_, without_room) = traced(|| volume.poll_storage(0, &mut Vec::with_capacity(1)));
             let no_room = (
                 volume.report().metadata_done - done,
                 volume.holds_terminals(),
                 storage.platform.samples_taken() - taken,
-                pick_events().len(),
+                without_room.len(),
                 end(ended(storage, volume)),
             );
-            volume.poll_terminals(0, &Vec::with_capacity(16));
+            let (_, with_room) = traced(|| volume.poll_terminals(0, &Vec::with_capacity(16)));
             let picked = matches!(
-                pick_events()[..],
+                with_room[..],
                 [PickEvent::Pick { raw: 0, .. }, PickEvent::Drained(_)]
             );
             let terminals_call = (
@@ -2153,7 +2201,7 @@ impl super::authority::ServingClock for Acting {
 
 #[test]
 fn a_stall_between_the_readiness_checks_sample_and_the_step_is_judged_by_the_pick_behind_it() {
-    use super::gate_fixture::pick_events;
+    use super::gate_fixture::traced;
     const START: u64 = 10;
     for completes in [true, false] {
         let arena = gate_arena();
@@ -2187,11 +2235,9 @@ fn a_stall_between_the_readiness_checks_sample_and_the_step_is_judged_by_the_pic
                 })));
             })))
         });
-        let _ = pick_events();
         let taken = storage.platform.samples_taken();
-        tick(&mut volume, &control);
+        let ((), picks) = traced(|| tick(&mut volume, &control));
         let samples = storage.platform.samples_taken() - taken;
-        let picks = pick_events();
         let after = end(ended(&storage, &volume));
         assert!(
             stalled.get() && samples == 1,
@@ -2793,14 +2839,12 @@ const SKIPPED: Pick = Pick {
 };
 
 fn decisive(volume: &mut Successor<'_, '_>, out: usize) -> Pick {
-    use super::gate_fixture::{PickEvent, pick_events};
+    use super::gate_fixture::{PickEvent, traced};
     let mut events = Vec::with_capacity(out);
-    let _ = pick_events();
     let stale = volume.report().stale;
-    let _ = volume.poll_storage(0, &mut events);
+    let (_, recorded) = traced(|| volume.poll_storage(0, &mut events));
     let stale = usize::try_from(volume.report().stale - stale).unwrap();
     let eligible = volume.pick_drained.get();
-    let recorded = pick_events();
     let pick = match recorded[..] {
         [] => Pick {
             stale,
@@ -2823,7 +2867,7 @@ fn decisive(volume: &mut Successor<'_, '_>, out: usize) -> Pick {
                 picks: 2,
                 limit,
                 delivered: 0,
-                stale: 0,
+                stale,
                 drained: true,
                 eligible,
                 behind: Some((raw, word)),
@@ -2836,10 +2880,11 @@ fn decisive(volume: &mut Successor<'_, '_>, out: usize) -> Pick {
     if pick.picks == 0 {
         assert_eq!(pick, SKIPPED, "a tick that made no pick stays ineligible");
     }
+    let ahead = if pick.picks == 2 { 0 } else { pick.stale };
     assert_eq!(
         pick.eligible,
-        pick.limit > 0 && pick.delivered + pick.stale == 0 && pick.drained,
-        "the tick's eligibility is the conjunction over its poll report: {pick:?}"
+        pick.limit > 0 && pick.delivered + ahead == 0 && pick.drained,
+        "the tick's eligibility is the conjunction over the poll report of its pick ahead of the reading, which pushed nothing where a second pick followed: {pick:?}"
     );
     pick
 }
@@ -3588,6 +3633,8 @@ fn the_reserving_doubles_unrung_mode_rings_a_command_at_its_own_drivers_next_pic
     let (other_disk, other_control) = device_with(8, BUFFER);
     let mut driver = reserving_as(disk, &shared, own(), 10);
     let mut other = reserving_as(other_disk, &shared, c_pair(), 11);
+    driver.admit_medium(&crate::storage::Fenced::assumed_for(own()));
+    other.admit_medium(&crate::storage::Fenced::assumed_for(c_pair()));
     shared.borrow_mut().unrung = true;
     let tokens = [1, 2, 3, 4].map(CommandToken::from_raw);
     let posted = |control: &SimControl| {
@@ -3643,27 +3690,85 @@ fn the_reserving_doubles_unrung_mode_rings_a_command_at_its_own_drivers_next_pic
     // SAFETY: `pages[2]` backs this read alone, no reference to `pages` is live, and the page outlives `driver`, whose last pick below delivers the read's completion.
     unsafe { driver.submit_read(tokens[2], device, memory[2]) }
         .expect("premise: the driver accepts a second read");
-    // SAFETY: `pages[3]` backs this read alone, no reference to `pages` is live, and the page outlives `driver`, whose last pick below delivers the read's completion.
-    unsafe { driver.submit_read(tokens[3], device, memory[3]) }
-        .expect("premise: the driver accepts a third read");
+    // SAFETY: `pages[3]` backs this write alone, no reference to `pages` is live, and the page outlives `driver`, whose last pick below delivers the write's completion.
+    unsafe { driver.submit_write(tokens[3], device, memory[3]) }
+        .expect("premise: the driver accepts a write");
     control.hold(tokens[2]);
     control.release(tokens[2]);
     control.hold(tokens[3]);
     assert_eq!(
         (control.unrung(), posted(&control)),
         (vec![tokens[2], tokens[3]], 0),
-        "a case's hold and its release of a read ahead of the pick ring nothing: both reads stay unrung and neither posts"
+        "a case's hold and its release of a command ahead of the pick ring nothing: the read and the write both stay unrung and neither posts"
     );
     shared.borrow_mut().unrung = false;
     assert_eq!(
         (picked(&mut driver), control.unrung(), posted(&control)),
         (Vec::new(), Vec::new(), 1),
-        "with the mode switched off behind their submits, one pick still rings both reads; the released one posts and the case's own hold keeps the other back"
+        "with the mode switched off behind their submits, one pick still rings the read and the write; the released read posts and the case's own hold keeps the write back"
     );
     control.release(tokens[3]);
     assert_eq!(
         (posted(&control), picked(&mut driver)),
         (2, vec![tokens[2], tokens[3]]),
-        "released by the case, the second rung read posts as well and the next pick delivers both"
+        "released by the case, the rung write posts as well and the next pick delivers both"
+    );
+}
+
+#[test]
+fn the_reserving_double_keeps_a_pick_event_only_while_a_case_asks_for_its_trace() {
+    use super::gate_fixture::{PICK_EVENTS, PickEvent, traced};
+    let arena = gate_arena();
+    let storage = plain(2);
+    let (mut volume, control, _registry) =
+        attach_reserving(&storage, &arena, ServingAuthority::fixture());
+    at(&storage, Some(T0));
+    let kept = || PICK_EVENTS.with_borrow(|events| events.as_ref().map(Vec::len));
+    ticks(&mut volume, &control, 8);
+    assert_eq!(kept(), None, "the events of eight ticks outside a trace");
+    let ((), inside) = traced(|| {
+        tick(&mut volume, &control);
+        let ((), nested) = traced(|| tick(&mut volume, &control));
+        assert_eq!(nested.len(), 2, "the inner trace's tick: {nested:?}");
+    });
+    let one_tick = [
+        PickEvent::Pick { limit: 0, raw: 0 },
+        PickEvent::Drained(true),
+    ];
+    let kinds =
+        |events: &[PickEvent]| -> Vec<_> { events.iter().map(std::mem::discriminant).collect() };
+    assert_eq!(
+        kinds(&inside),
+        kinds(&one_tick),
+        "the outer trace holds its own tick's pick and word, and none of the inner trace's: {inside:?}"
+    );
+    ticks(&mut volume, &control, 8);
+    assert_eq!(kept(), None, "the events of eight ticks behind the traces");
+
+    let unwound = |act: &mut dyn FnMut()| {
+        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            traced(|| {
+                act();
+                std::panic::resume_unwind(Box::new("an unwinding trace"));
+            })
+        }));
+        assert!(caught.is_err(), "premise: the trace unwound");
+    };
+    unwound(&mut || tick(&mut volume, &control));
+    tick(&mut volume, &control);
+    assert_eq!(
+        kept(),
+        None,
+        "a tick behind an outermost trace that unwound"
+    );
+    let ((), outer) = traced(|| {
+        tick(&mut volume, &control);
+        unwound(&mut || ticks(&mut volume, &control, 3));
+        tick(&mut volume, &control);
+    });
+    assert_eq!(
+        outer.len(),
+        4,
+        "the outer trace holds its ticks ahead of and behind an inner trace that unwound, and none of the inner's: {outer:?}"
     );
 }

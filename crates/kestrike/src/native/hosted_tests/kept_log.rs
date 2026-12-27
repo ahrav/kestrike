@@ -113,8 +113,10 @@ fn a_served_start_whose_port_s_stop_stays_unproven_writes_the_kept_native_log_ah
                 run: RUN,
                 mappings: &mappings(false),
                 locks: (OwnerLock::acquire(&served).unwrap(), None),
+                swept: Vec::new(),
             };
-            let streams = Streams { out, err };
+            let swept = Box::new(std::io::sink());
+            let streams = Streams { out, err, swept };
             // A return is witnessed as a return: the start's status is bound, and only then is its return told.
             let _status = hosted_guarded(locked, prepare, &read, Some(socket.as_ref()), streams);
             let _ = returns.send(None);

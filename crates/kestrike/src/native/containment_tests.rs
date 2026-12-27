@@ -147,7 +147,7 @@ fn release(arena: BufferArena<TestPlatform>) -> String {
 
 /// The port's stop clears bus mastering, stalls before reading the clear back until the expired watchdog's request arrives, and withholds its proof. The port stands ahead of its stop, configured: the public stop makes no access to the function of a port whose stop is already proven.
 fn port_child(mut registration: ArenaRegistration<'_>) {
-    let dir = pci_tests::Dir::new(0x0406, None);
+    let dir = pci_tests::Dir::new(0x0406, Some(false));
     let lease = registration.device_attached();
     let mut port = EnaPort::detached(
         Function::file_backed(&dir.0).unwrap(),

@@ -410,6 +410,8 @@ fn the_retention_account_reads_each_loss_count_in_its_own_field() {
     let warm = &mut report.warm;
     warm.failed_units = 1;
     warm.unread_units = 2;
+    warm.disputed_units = 12;
+    warm.disputed_blocks = 13;
     warm.first_damage = Some(UnitDamage::Chunk { unit: 3 });
     warm.suffix_damage = 4;
     warm.suffix_tails = 5;
@@ -419,15 +421,19 @@ fn the_retention_account_reads_each_loss_count_in_its_own_field() {
     warm.slot_withheld = 10;
     warm.installed = 41;
     warm.omitted = 11;
+    warm.expired = 14;
     assert_eq!(
         Retention::of(&report),
         Retention {
             first_damage: Some(Damage::Chunk),
-            installed: 41,
-            omitted: 11,
+            installed: Some(41),
+            omitted: Some(11),
+            expired: Some(14),
             held_units: 7,
             failed_units: 1,
             unread_units: 2,
+            disputed_units: Some(12),
+            disputed_blocks: Some(13),
             suffix_damage: 4,
             suffix_tails: 5,
             suffix_dropped: 6,
@@ -438,20 +444,30 @@ fn the_retention_account_reads_each_loss_count_in_its_own_field() {
     );
 }
 
-/// `Retention::of` combines `report.warm.omitted` and `report.warm.expired` into `Retention::omitted`, saturating
-/// at `u64::MAX`.
 #[test]
-fn the_retention_account_s_omitted_holds_the_expired_entries_too() {
-    let rows = [(11, 12, 23), (0, 5, 5), (7, 0, 7), (u64::MAX, 1, u64::MAX)];
-    for (omitted, expired, read) in rows {
+fn the_retention_account_reads_the_omitted_and_the_expired_entries_apart_and_expired_stops_at_4_294_967_294()
+ {
+    let rows: [(u64, u64, u32); 6] = [
+        (0, 0, 0),
+        (11, 12, 12),
+        (0, 5, 5),
+        (7, 0, 0),
+        (u64::MAX, 4_294_967_294, 4_294_967_294),
+        (3, 4_294_967_295, 4_294_967_294),
+    ];
+    for (omitted, expired, sealed) in rows {
         let mut report = RecoveryReport::default();
         (report.warm.omitted, report.warm.expired) = (omitted, expired);
+        let account = Retention::of(&report);
         assert_eq!(
-            Retention::of(&report).omitted,
-            read,
+            (account.omitted, account.expired),
+            (Some(omitted), Some(u64::from(sealed))),
             "{omitted} and {expired}"
         );
     }
+    let mut report = RecoveryReport::default();
+    report.warm.expired = u64::MAX;
+    assert_eq!(Retention::of(&report).expired, Some(4_294_967_294));
 }
 
 /// A read defect is a header or chunk mismatch, and a first extent's key mismatch, which the owner answers missing,
@@ -534,5 +550,27 @@ fn absent_pairs_sum_the_five_clock_causes_and_leave_a_passed_live_deadline_uncou
             times
         };
         assert_eq!(absent_pairs(&one), counted, "{cause:?}");
+    }
+}
+
+#[test]
+fn the_retention_account_s_disputed_counts_stop_at_65_534() {
+    let rows: [(u32, u64, u16, u16); 5] = [
+        (0, 0, 0, 0),
+        (1, 2, 1, 2),
+        (65_534, 65_533, 65_534, 65_533),
+        (65_535, 65_536, 65_534, 65_534),
+        (u32::MAX, u64::MAX, 65_534, 65_534),
+    ];
+    for (units, blocks, sealed_units, sealed_blocks) in rows {
+        let mut report = RecoveryReport::default();
+        report.warm.disputed_units = units;
+        report.warm.disputed_blocks = blocks;
+        let account = Retention::of(&report);
+        assert_eq!(
+            (account.disputed_units, account.disputed_blocks),
+            (Some(sealed_units), Some(sealed_blocks)),
+            "{units} {blocks}"
+        );
     }
 }

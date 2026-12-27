@@ -1887,10 +1887,10 @@ fn a_size_outside_the_plain_numbers_of_gibibytes_leaves_the_zone_unlisted() {
 /// separator). The control row with one item of that text states its
 /// layout. A readable layout item with zero or two `value` fields, of
 /// equal or differing text, gives its row the reading `Some(None)`,
-/// also beside an item whose `key` holds `<k>Name</k>`: the zone is
-/// `Unlisted` where another copy of the volume states a layout, and the
-/// volume lists with the layout `None` beside copies that state none and
-/// where every copy holds that item.
+/// also beside a readable layout item or an item whose `key` holds
+/// `<k>Name</k>`: the zone is `Unlisted` where another copy of the volume
+/// states a layout, and the volume lists with the layout `None` beside
+/// copies that state none and where every copy holds that item.
 #[test]
 fn a_row_states_a_layout_only_through_one_tag_in_the_written_text() {
     let key = LAYOUT_TAG;
@@ -1972,9 +1972,8 @@ fn a_tag_set_of_another_shape_leaves_the_zone_unlisted() {
     }
 }
 
-/// Rows of one volume ID on two pages agree on capacity and stated
-/// layout, or the zone is `Unlisted` after the page that holds the
-/// second row.
+/// Two rows of one volume ID agree on capacity and stated layout, or the
+/// zone is `Unlisted` after the page that holds the second row.
 #[test]
 fn a_repeated_row_with_another_capacity_or_stated_layout_is_unlisted() {
     let id = "vol-00000000000000a01";
@@ -2123,9 +2122,9 @@ fn unstated() -> [Copies; 2] {
     [(Ok(vec![None; 3]), 2), (Ok(vec![None; 3]), 5)]
 }
 
-/// When `bare` precedes or follows both readable copies of `COPIED`, a
-/// one-field layout conflict leaves the zone `Unlisted` in either order of
-/// the readable copies.
+/// Two readable copies of `COPIED` whose layouts differ in one field leave
+/// the zone `Unlisted` beside a third copy with an unreadable item. Two
+/// that agree list the volume with no stated layout beside `unread`.
 #[test]
 fn an_unread_copy_among_two_readable_copies_of_another_layout_leaves_the_zone_unlisted() {
     let first = tag(LAYOUT_TAG, "64/3/2/1");
@@ -2162,9 +2161,8 @@ fn an_unread_copy_among_two_readable_copies_of_another_layout_leaves_the_zone_un
     }
 }
 
-/// The zone read returns `Err(Unlisted)` when two rows of `COPIED`
-/// identify different layouts, even if one row also contains an
-/// unreadable item.
+/// A copy of `COPIED` with an unreadable item ends the read `Unlisted`
+/// where its readable layout item differs from another copy's layout.
 #[test]
 fn a_copy_with_an_unreadable_item_conflicts_only_through_a_readable_layout_item() {
     let (first, second) = (tag(LAYOUT_TAG, "64/3/2/1"), tag(LAYOUT_TAG, "64/3/2/2"));
@@ -2678,4 +2676,39 @@ fn a_listing_refused_for_a_row_of_another_zone_keeps_the_sightings_it_read() {
         assert_eq!(taken, every[..kept], "{listing}");
         assert_eq!(again, Vec::new(), "{listing}");
     }
+}
+
+/// The replay records the deadline that the class gives its wire. The EC2 service deadline of 10 s stands for the
+/// zone's class, and a host's class ends at 1 s, or earlier under a shorter service deadline.
+#[test]
+fn a_host_s_one_volume_listing_ends_within_the_takeover_s_bound_whatever_the_service_deadline() {
+    let second = Duration::from_secs(1);
+    let short = Duration::from_millis(200);
+    let reply = || Replay::new([ok(&fixture("describe-volumes-attachments.xml"))]);
+    let zoned = |wire| {
+        let volumes = Volumes::new(client(wire, "fake", EC2.deadline)).unwrap();
+        volumes.for_zone(listing(1)).unwrap()
+    };
+    let hosted = |wire, deadline| Volumes::new(client(wire, "fake", deadline)).unwrap();
+    let rows = [(EC2.deadline, second), (second, second), (short, short)];
+    assert_eq!(EC2.deadline, 10 * second);
+    for (service, bound) in rows {
+        let replay = reply();
+        let start = Instant::now();
+        assert!(
+            hosted(replay.clone(), service)
+                .attachments(&volume())
+                .is_ok()
+        );
+        let end = Instant::now();
+        let deadline = replay.sent()[0].deadline;
+        assert!(
+            start + bound <= deadline && deadline <= end + bound,
+            "{service:?}"
+        );
+    }
+    let replay = reply();
+    let start = Instant::now();
+    assert!(zoned(replay.clone()).attachments(&volume()).is_ok());
+    assert!(replay.sent()[0].deadline >= start + EC2.deadline);
 }

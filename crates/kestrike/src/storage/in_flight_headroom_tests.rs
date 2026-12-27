@@ -1,9 +1,9 @@
 //! The unit clause of the eviction watermark: "in-flight evictions count as headroom, so while grace is blocked
-//! eviction stops once `placeable_units.saturating_sub(escrow_units) + in_flight_units` reaches `low_units`",
+//! eviction stops once `free_units.saturating_sub(escrow_units) + in_flight_units` reaches `low_units`",
 //! and "at most one call's victim overshoots the watermark as the read that drove it counts it".
 //!
 //! The test fills a 16-unit volume with fifteen one-unit objects, so one unit, the clean reserve, is
-//! placeable, the watermark `low_units = 5` reads four units short, and slots stay free above
+//! free, the watermark `low_units = 5` reads four units short, and slots stay free above
 //! `min_free_slots`. A registered reader enters its interval and stays inside it, so grace cannot move and no
 //! evicted extent returns. Sixty funded `Storage::maintain` calls follow, then twenty more. The first run
 //! must stop evicting once the units in flight cover the shortfall, less than one victim's units beyond it,
@@ -11,7 +11,7 @@
 //! never stops an eviction.
 //!
 //! The control runs the same calls with the reader outside its interval: every victim returns within the
-//! calls, so nothing stays in flight, the placeable units themselves reach the watermark and the further run
+//! calls, so nothing stays in flight, the free units themselves reach the watermark and the further run
 //! evicts nothing either.
 //!
 //! Each run decides its readings into values, lets the reader and the storage go, and asserts afterwards.
@@ -78,9 +78,9 @@ fn run(pinned: bool) -> Run {
     }
 }
 
-/// The placeable units less the escrow: the headroom the volume has without its in-flight units.
+/// `settled` measures the volume's contribution to eviction headroom from units already free.
 fn settled(domain: &DomainReport) -> u64 {
-    domain.placeable_units.saturating_sub(domain.escrow_units)
+    domain.free_units.saturating_sub(domain.escrow_units)
 }
 
 /// The premises of both runs, read from the filled volume and the calls: fifteen members, the volume four
@@ -138,12 +138,12 @@ fn with_grace_blocked_eviction_stops_once_in_flight_units_cover_the_shortfall() 
     }
     assert!(
         faults.is_empty(),
-        "while grace is blocked eviction stops once the placeable units less the escrow, plus the in-flight units, reach low_units: {faults:?}; after the first run {stopped:?}, after the further run {further:?}"
+        "while grace is blocked eviction stops once the free units less the escrow, plus the in-flight units, reach low_units: {faults:?}; after the first run {stopped:?}, after the further run {further:?}"
     );
 }
 
 /// The control: with the reader outside its interval every victim returns, so the same calls leave nothing in
-/// flight, bring the placeable units themselves to the watermark and then evict nothing.
+/// flight, bring the free units themselves to the watermark and then evict nothing.
 #[test]
 fn with_grace_free_the_same_calls_return_every_victim_and_stop_at_the_watermark() {
     let run = run(false);
@@ -163,6 +163,6 @@ fn with_grace_free_the_same_calls_return_every_victim_and_stop_at_the_watermark(
             further.members
         ),
         (0, LOW, 4, 4, 11),
-        "four victims return, the placeable units reach low_units and eviction stops: after the first run {stopped:?}, after the further run {further:?}"
+        "four victims return, the free units reach low_units and eviction stops: after the first run {stopped:?}, after the further run {further:?}"
     );
 }

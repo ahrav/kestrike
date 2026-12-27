@@ -16,9 +16,16 @@ use super::behind_open::Opened;
 use super::walk::{Directory, RECORDS};
 
 /// [`open`](Self::open) opens the directory with `O_PATH | O_DIRECTORY`, requiring only search permission on
-/// ancestor directories.
+/// ancestor directories. [`duplicate`](Self::duplicate) holds a directory the caller opened, through a second
+/// descriptor of the caller's open file description.
 #[derive(Debug)]
-pub(crate) struct HeldDirectory(File);
+pub struct HeldDirectory(File);
+
+impl AsFd for HeldDirectory {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        self.0.as_fd()
+    }
+}
 
 /// A directory's mount ID, device and inode, read by one `statx`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -31,9 +38,13 @@ pub(crate) struct Place {
 /// The `InvalidData` cause of [`HeldDirectory::regular_placed`]. Each variant holds the entry's name.
 #[derive(Debug)]
 pub(crate) enum Misplaced {
-    /// The opened file's mount ID differs from the directory's.
-    OtherMount(OsString),
-    /// [`HeldDirectory::shares_mount`] returned `Unsupported`; either descriptor's `statx` result can omit the
+    /// The opened file's mount ID, `file`, differs from the directory's, `directory`.
+    OtherMount {
+        name: OsString,
+        file: u64,
+        directory: u64,
+    },
+    /// [`HeldDirectory::mounts`] returned `Unsupported`; either descriptor's `statx` result can omit the
     /// mount ID or inode.
     NoMountId(OsString),
     /// The parent directory's open or a mount ID read failed with the held error.
@@ -49,9 +60,13 @@ impl Misplaced {
 impl std::fmt::Display for Misplaced {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::OtherMount(name) => write!(
+            Self::OtherMount {
+                name,
+                file,
+                directory,
+            } => write!(
                 f,
-                "the file {} stands on another mount than its directory",
+                "the file {} stands on another mount (mount ID {file}) than its directory (mount ID {directory})",
                 Path::new(name).display()
             ),
             Self::NoMountId(name) => write!(
@@ -200,22 +215,24 @@ impl HeldDirectory {
     }
 
     /// `try_clone` returns a second descriptor of the held directory, which keeps the directory open after `self` closes.
-    pub(crate) fn try_clone(&self) -> io::Result<Self> {
+    pub fn try_clone(&self) -> io::Result<Self> {
         self.0.try_clone().map(Self)
     }
 
+    /// # Errors
+    ///
+    /// `sync` returns `EBADF` for a directory held through `O_PATH` and propagates every other `fsync` error.
+    pub fn sync(&self) -> io::Result<()> {
+        self.0.sync_all()
+    }
+
     /// The returned `Self` keeps the directory open after the caller closes `directory`.
-    pub(crate) fn duplicate(directory: std::os::fd::BorrowedFd<'_>) -> io::Result<Self> {
+    pub fn duplicate(directory: std::os::fd::BorrowedFd<'_>) -> io::Result<Self> {
         let held = Self(File::from(directory.try_clone_to_owned()?));
         match held.metadata()?.is_dir() {
             true => Ok(held),
             false => Err(io::Error::from_raw_os_error(libc::ENOTDIR)),
         }
-    }
-
-    /// A second handle of the held directory, which names it by no path and outlives `self`.
-    pub(crate) fn shared(&self) -> io::Result<Self> {
-        Self::duplicate(self.0.as_fd())
     }
 
     /// The descriptor ties the file system check to the held directory even if its path changes. A failed read
@@ -290,12 +307,7 @@ impl HeldDirectory {
     /// `entry` returns `InvalidInput` if `name` is empty, equals `.` or `..`, or contains `/` or a NUL byte. It
     /// propagates errors from `openat`.
     /// `entry` returns `Interrupted` when `EINTR` ends the first `openat` call and each of its [`OPEN_RETRIES`] retries.
-    pub(crate) fn entry(
-        &self,
-        name: &OsStr,
-        flags: libc::c_int,
-        mode: libc::mode_t,
-    ) -> io::Result<File> {
+    pub fn entry(&self, name: &OsStr, flags: libc::c_int, mode: libc::mode_t) -> io::Result<File> {
         self.openat(&component(name)?, flags, mode)
     }
 
@@ -430,7 +442,7 @@ impl HeldDirectory {
     ///
     /// `link_metadata` propagates lookup errors from [`entry`](Self::entry), including `NotFound` for an absent
     /// entry and `PermissionDenied` when the held directory denies search.
-    pub(crate) fn link_metadata(&self, name: &OsStr) -> io::Result<Metadata> {
+    pub fn link_metadata(&self, name: &OsStr) -> io::Result<Metadata> {
         let entry = self.entry(name, libc::O_PATH | libc::O_NOFOLLOW, 0)?;
         Opened::Named(name).read("fstat", || entry.metadata())
     }
@@ -441,7 +453,7 @@ impl HeldDirectory {
     ///
     /// `target_metadata` propagates [`entry`](Self::entry)'s errors, including `NotFound` for an absent entry
     /// and for a dangling link.
-    pub(crate) fn target_metadata(&self, name: &OsStr) -> io::Result<Metadata> {
+    pub fn target_metadata(&self, name: &OsStr) -> io::Result<Metadata> {
         let entry = self.entry(name, libc::O_PATH, 0)?;
         Opened::Named(name).read("fstat", || entry.metadata())
     }
@@ -472,12 +484,23 @@ impl HeldDirectory {
         Place::of(&self.0)
     }
 
+    /// `mounts` returns the mount ID of `other` and then the held directory's.
+    ///
     /// # Errors
     ///
-    /// `shares_mount` propagates `statx` errors and returns `Unsupported` if the kernel omits the mount ID or
+    /// `mounts` propagates `statx` errors and returns `Unsupported` if the kernel omits the mount ID or
     /// inode for either descriptor.
+    pub(crate) fn mounts(&self, other: &File) -> io::Result<(u64, u64)> {
+        let directory = self.place()?.mount;
+        Ok((Place::of(other)?.mount, directory))
+    }
+
+    /// # Errors
+    ///
+    /// `shares_mount` propagates the errors of [`mounts`](Self::mounts).
     pub(crate) fn shares_mount(&self, other: &File) -> io::Result<bool> {
-        Ok(self.place()?.mount == Place::of(other)?.mount)
+        let (file, directory) = self.mounts(other)?;
+        Ok(file == directory)
     }
 
     pub(crate) fn placed(&self, name: &OsStr) -> io::Result<File> {
@@ -486,27 +509,30 @@ impl HeldDirectory {
         let failed = UNREAD.take().map(io::Error::from_raw_os_error);
         #[cfg(not(test))]
         let failed = None;
-        let cause = match failed.map_or_else(|| self.shares_mount(&pinned), Err) {
-            Ok(true) => return Ok(pinned),
-            Ok(false) => Misplaced::OtherMount(name.to_owned()),
-            Err(error) if error.kind() == io::ErrorKind::Unsupported => {
-                Misplaced::NoMountId(name.to_owned())
-            }
-            Err(error) => Misplaced::Unread(name.to_owned(), error),
+        let name = name.to_owned();
+        let cause = match failed.map_or_else(|| self.mounts(&pinned), Err) {
+            Ok((file, directory)) if file == directory => return Ok(pinned),
+            Ok((file, directory)) => Misplaced::OtherMount {
+                name,
+                file,
+                directory,
+            },
+            Err(error) if error.kind() == io::ErrorKind::Unsupported => Misplaced::NoMountId(name),
+            Err(error) => Misplaced::Unread(name, error),
         };
         Err(io::Error::new(io::ErrorKind::InvalidData, cause))
     }
 
     /// `regular_placed` pins `name`, requires the pinned entry to share this directory's mount
-    /// ([`shares_mount`](Self::shares_mount)), and then opens it for data as [`regular`](Self::regular) does. A
+    /// ([`mounts`](Self::mounts)), and then opens it for data as [`regular`](Self::regular) does. A
     /// file mounted at `name` stands on a different mount.
     ///
     /// # Errors
     ///
     /// `regular_placed` propagates errors from pinning `name`, including `NotFound` for a missing entry, and
-    /// from [`reopened_regular`]. It returns `InvalidData` carrying [`Misplaced::OtherMount`] when the mounts
-    /// differ, [`Misplaced::NoMountId`] when [`shares_mount`](Self::shares_mount) returns `Unsupported`, and
-    /// [`Misplaced::Unread`] for every other error of [`shares_mount`](Self::shares_mount).
+    /// from [`reopened_regular`]. It returns `InvalidData` carrying [`Misplaced::OtherMount`] with both mount
+    /// IDs when the mounts differ, [`Misplaced::NoMountId`] when [`mounts`](Self::mounts) returns
+    /// `Unsupported`, and [`Misplaced::Unread`] for every other error of [`mounts`](Self::mounts).
     /// `regular_placed` returns an error when the reopened file and the pinned file have different [`Place`] values.
     pub(crate) fn regular_placed(&self, name: &OsStr, write: bool) -> io::Result<File> {
         reopened_regular(name, &self.placed(name)?, write)
@@ -516,7 +542,7 @@ impl HeldDirectory {
     ///
     /// `unlink` returns `InvalidInput` if `name` is empty, equals `.` or `..`, or contains `/` or a NUL byte. It
     /// propagates `unlinkat` errors, including `EISDIR` when `name` identifies a directory.
-    pub(crate) fn unlink(&self, name: &OsStr) -> io::Result<()> {
+    pub fn unlink(&self, name: &OsStr) -> io::Result<()> {
         let name = component(name)?;
         // SAFETY: `name` is NUL-terminated and outlives the call, and the borrow of `self` keeps the directory's
         // descriptor open through it.
@@ -532,7 +558,7 @@ impl HeldDirectory {
     ///
     /// `rename` returns `InvalidInput` if either name is empty, equals `.` or `..`, or contains `/` or a NUL byte.
     /// It propagates `renameat` errors.
-    pub(crate) fn rename(&self, from: &OsStr, to: &OsStr) -> io::Result<()> {
+    pub fn rename(&self, from: &OsStr, to: &OsStr) -> io::Result<()> {
         let (from, to) = (component(from)?, component(to)?);
         let directory = self.0.as_raw_fd();
         // SAFETY: both names are NUL-terminated and outlive the call, and the borrow of `self` keeps the
@@ -642,7 +668,7 @@ impl HeldDirectory {
     /// # Errors
     ///
     /// `names_where` propagates errors from [`readable`](Self::readable) and [`Directory::rest`].
-    pub(crate) fn names_where(&self, keep: impl FnMut(&[u8]) -> bool) -> io::Result<Vec<OsString>> {
+    pub fn names_where(&self, keep: impl FnMut(&[u8]) -> bool) -> io::Result<Vec<OsString>> {
         self.names_within(usize::MAX, keep)
     }
 

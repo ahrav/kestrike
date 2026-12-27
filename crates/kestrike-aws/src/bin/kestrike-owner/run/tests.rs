@@ -60,10 +60,12 @@ use crate::lab_tests::{identity_host, lab_host, locking, snapshot, spawning, ver
 
 /// The usage text, whole.
 const USAGE: &str = concat!(
-    "usage: kestrike-owner run --config FILE --incarnation N --ended LABEL\n",
+    "usage: kestrike-owner run --config FILE --incarnation N --ended LABEL --takeover STATE\n",
     "  N      the incarnation the starter assigns this run, a whole number above zero\n",
     "  LABEL  the label of the volume's last end: none, stopped, rerun, held, deposed, retire, refused, ",
-    "retired, fault\n",
+    "retired, fault, role-changed, takeover\n",
+    "  STATE  the starter's reading of the takeovers of the volume's earlier runs: settled, or unsettled ",
+    "where it keeps one or does not know one's outcome\n",
     "exit status:\n",
     "  0  the incarnation ended stopped, as a stop request ends a tenure or a park; a stop request inside ",
     "a bring-up ends it held, with status 4\n",
@@ -86,13 +88,15 @@ const USAGE: &str = concat!(
     "taken and no device touched: a mark of this boot stands that no proven stop lifted, or the mark ",
     "cannot be read, told stale or removed; the run's line says which refusal it is, and names the reboot ",
     "where one is asked\n",
+    "  11  the serving tenure ended as planned: a roll at its bound, a restart request, or a transfer that ",
+    "left the records naming the tenure; the next incarnation resolves its role from the records\n",
     "  behind a start or a stop that leaves a device unproven the process does not end: it keeps its ",
     "custody and waits to be contained",
 );
 
 /// The words of `--ended`, each with the label it names, written out: `none` and the eight labels of the
 /// closed set.
-const PAIRS: [(&str, Option<Label>); 9] = [
+const PAIRS: [(&str, Option<Label>); 11] = [
     ("none", None),
     ("stopped", Some(Label::Stopped)),
     ("rerun", Some(Label::Rerun)),
@@ -102,17 +106,15 @@ const PAIRS: [(&str, Option<Label>); 9] = [
     ("refused", Some(Label::Refused)),
     ("retired", Some(Label::Retired)),
     ("fault", Some(Label::Fault)),
+    ("role-changed", Some(Label::RoleChanged)),
+    ("takeover", Some(Label::Takeover)),
 ];
 
-/// The usage text and the statuses are one table: the text is exact, the statuses are 0 to 10 in the table's
-/// order with each end listed once under its own status, and the table of the labels' words is the nine
-/// pairs this file writes out ([`PAIRS`]), each label read back as its word. A table that pairs a word with
-/// another label's value differs from the pairs.
 #[test]
 fn the_usage_text_and_the_statuses_are_one_table() {
     assert_eq!(usage(), USAGE);
     let statuses: Vec<u8> = ENDS.iter().map(|(_, status, _)| *status).collect();
-    assert_eq!(statuses, (0..=10).collect::<Vec<u8>>());
+    assert_eq!(statuses, (0..=11).collect::<Vec<u8>>());
     let named = [
         End::Stopped,
         End::Failed,
@@ -125,8 +127,9 @@ fn the_usage_text_and_the_statuses_are_one_table() {
         End::Unwritten,
         End::Cycle,
         End::Marked,
+        End::Planned,
     ];
-    let numbers = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+    let numbers = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
     assert_eq!(named.map(End::status), numbers, "each end by its number");
     let listed: Vec<End> = ENDS.iter().map(|(end, ..)| *end).collect();
     assert_eq!(listed, named, "each row holds the end of its number");
@@ -145,26 +148,24 @@ pub(crate) fn words(words: &[&str]) -> Vec<OsString> {
     words.iter().map(OsString::from).collect()
 }
 
-/// The one form reads into its three values, for each label's word, with the label the written pairs give
-/// it, and the incarnation reads through its whole type: the widest, 2^64 - 1, reads as itself. Every other
-/// command line reads as none: a word missing or added, the words in another order, an
-/// incarnation of zero, beyond its type or no number, a label outside the closed set, and the one form with
-/// one of its three flag words in another spelling and every other word as it reads.
+/// The one form reads into its four values, for each label's word with the label the written pairs give it
+/// and for each word of `--takeover`, and the incarnation reads through its whole type: the widest, 2^64 - 1,
+/// reads as itself. Every other command line reads as none: a word missing or added, the six words ahead of
+/// `--takeover` alone, the words in another order, an incarnation of zero, beyond its type or no number, a
+/// label or a takeover word outside its closed set, and the one form with one of its four flag words in
+/// another spelling and every other word as it reads.
 #[test]
 fn the_one_command_line_reads_into_its_words_and_every_other_reads_as_none() {
+    const HEAD: [&str; 4] = ["--config", "/etc/owner.conf", "--incarnation", "7"];
+    let with = |tail: &[&str]| words(&[&HEAD[..], tail].concat());
     for (named, label) in PAIRS {
-        let line = words(&[
-            "--config",
-            "/etc/owner.conf",
-            "--incarnation",
-            "7",
-            "--ended",
-            named,
-        ]);
-        let read = Words::read(&line).expect("the one form");
-        assert_eq!(read.config, PathBuf::from("/etc/owner.conf"));
-        assert_eq!(Some(read.incarnation), Incarnation::new(7));
-        assert_eq!(read.ended, label);
+        for (state, unsettled) in [("settled", false), ("unsettled", true)] {
+            let line = with(&["--ended", named, "--takeover", state]);
+            let read = Words::read(&line).expect("the one form");
+            assert_eq!(read.config, PathBuf::from("/etc/owner.conf"));
+            assert_eq!(Some(read.incarnation), Incarnation::new(7));
+            assert_eq!((read.ended, read.unsettled), (label, unsettled));
+        }
     }
     let widest = [
         "--config",
@@ -173,84 +174,48 @@ fn the_one_command_line_reads_into_its_words_and_every_other_reads_as_none() {
         "18446744073709551615",
         "--ended",
         "none",
+        "--takeover",
+        "unsettled",
     ];
     let read = Words::read(&words(&widest)).expect("the widest incarnation");
     assert_eq!(Some(read.incarnation), Incarnation::new(u64::MAX));
-    let refused: [&[&str]; 9] = [
-        &[],
-        &["--config", "/etc/owner.conf", "--incarnation", "7"],
-        &[
-            "--config",
-            "/etc/owner.conf",
-            "--incarnation",
-            "7",
-            "--ended",
-            "none",
-            "more",
-        ],
-        &[
-            "--incarnation",
-            "7",
-            "--config",
-            "/etc/owner.conf",
-            "--ended",
-            "none",
-        ],
-        &[
-            "--config",
-            "/etc/owner.conf",
-            "--incarnation",
-            "0",
-            "--ended",
-            "none",
-        ],
-        &[
-            "--config",
-            "/etc/owner.conf",
-            "--incarnation",
-            "18446744073709551616",
-            "--ended",
-            "none",
-        ],
-        &[
-            "--config",
-            "/etc/owner.conf",
-            "--incarnation",
-            "seven",
-            "--ended",
-            "none",
-        ],
-        &[
-            "--config",
-            "/etc/owner.conf",
-            "--incarnation",
-            "7",
-            "--ended",
-            "Stopped",
-        ],
-        &[
-            "--config",
-            "/etc/owner.conf",
-            "--incarnation",
-            "7",
-            "--ended",
-            "parked",
-        ],
+    let tail = ["--ended", "none", "--takeover", "settled"];
+    let numbered = |number: &'static str| {
+        let head = ["--config", "/etc/owner.conf", "--incarnation", number];
+        words(&[&head[..], &tail[..]].concat())
+    };
+    let refused: [Vec<OsString>; 13] = [
+        words(&[]),
+        words(&HEAD),
+        with(&["--ended", "none"]),
+        with(&["--ended", "none", "--takeover"]),
+        with(&["--ended", "none", "--takeover", "settled", "more"]),
+        with(&["--takeover", "settled", "--ended", "none"]),
+        words(&[&HEAD[2..], &HEAD[..2], &tail[..]].concat()),
+        numbered("0"),
+        numbered("18446744073709551616"),
+        numbered("seven"),
+        with(&["--ended", "Stopped", "--takeover", "settled"]),
+        with(&["--ended", "parked", "--takeover", "settled"]),
+        with(&["--ended", "none", "--takeover", "Settled"]),
     ];
-    for line in refused {
-        assert_eq!(Words::read(&words(line)), None, "{line:?}");
+    for line in &refused {
+        assert_eq!(Words::read(line), None, "{line:?}");
     }
-    let form = [
-        "--config",
-        "/etc/owner.conf",
-        "--incarnation",
-        "7",
-        "--ended",
-        "none",
-    ];
+    for state in ["", "true", "false", "kept", "unknown"] {
+        let line = with(&["--ended", "none", "--takeover", state]);
+        assert_eq!(Words::read(&line), None, "{line:?}");
+    }
+    let form = [&HEAD[..], &tail[..]].concat();
     assert!(Words::read(&words(&form)).is_some(), "the one form");
-    for (at, other) in [(0, "--conf"), (2, "--incarnations"), (4, "--end")] {
-        let mut line = form;
+    let others = [
+        (0, "--conf"),
+        (2, "--incarnations"),
+        (4, "--end"),
+        (6, "--takeovers"),
+    ];
+    for (at, other) in others {
+        let mut line = form.clone();
         line[at] = other;
         assert_eq!(Words::read(&words(&line)), None, "{line:?}");
     }
@@ -263,6 +228,11 @@ const BOOT: &str = "6f2a9a1c-0000-4000-8000-000000000001";
 const EARLIER: &str = "f0e1d2c3-b4a5-4968-8776-5a4b3c2d1e0f";
 /// The mark's name in a state directory.
 const MARK: &str = "cell-unstopped";
+/// The bytes the plan's budgets admit to one owner: 268,435,456 for the storage's engine, 1,073,741,824 for
+/// the start and 1,073,741,824 for the capture's headroom.
+const BUDGETS: u64 = 2_415_919_104;
+/// A `meminfo` text whose `MemAvailable` is [`BUDGETS`]: 2,359,296 kB.
+const HELD_MEMINFO: &str = "MemTotal:       16000000 kB\nMemAvailable:    2359296 kB\n";
 
 /// Held across each run of this module: a run installs the process's one stop guard.
 static RUNS: Mutex<()> = Mutex::new(());
@@ -333,6 +303,7 @@ fn ran_in(line: &[&str], boot: Option<&str>) -> Ran {
             identity: &identity,
             metadata: &Unread,
             cpus: &plan::recovery_cpus,
+            memory: &|| Ok(BUDGETS),
             err: &mut direct,
             lines: &handoffs,
         };
@@ -370,7 +341,7 @@ fn kept(dirs: [&Path; 2], line: &[&str]) -> (u8, String) {
 
 /// The command line that runs the configuration at `config` as incarnation `incarnation` behind the last end
 /// `ended`.
-fn line<'l>(config: &'l Path, incarnation: &'l str, ended: &'l str) -> [&'l str; 6] {
+fn line<'l>(config: &'l Path, incarnation: &'l str, ended: &'l str) -> [&'l str; 8] {
     let config = config.to_str().expect("the configuration's path is text");
     [
         "--config",
@@ -379,6 +350,8 @@ fn line<'l>(config: &'l Path, incarnation: &'l str, ended: &'l str) -> [&'l str;
         incarnation,
         "--ended",
         ended,
+        "--takeover",
+        "unsettled",
     ]
 }
 
@@ -552,6 +525,7 @@ fn a_run_behind_its_plan_binds_its_thread_to_one_cpu_it_was_permitted() {
             identity: &|| Some(("i-0123456789abcdef0".to_owned(), BOOT.to_owned())),
             metadata: &Unread,
             cpus: &|| sample.clone(),
+            memory: &|| Ok(BUDGETS),
             err: &mut direct,
             lines: &handoffs,
         };
@@ -584,6 +558,137 @@ fn a_run_behind_its_plan_binds_its_thread_to_one_cpu_it_was_permitted() {
     );
     assert_eq!(behind, [highest]);
     assert_eq!(snapshot([&files, &state]), before);
+    removed([files, state]);
+}
+
+/// If the available-memory reading fails or falls below [`BUDGETS`], the run ends with status 1 and one line
+/// on `Start::err` before handoff. The run preserves its thread's CPUs and the entries of both directories.
+/// A reading of exactly [`BUDGETS`] lets the run continue to the assignment's read. The run reads available
+/// memory exactly once if its plan is accepted and zero times if its plan is refused.
+#[test]
+fn a_run_holds_its_host_s_available_memory_to_the_plan_s_budgets_ahead_of_its_handoffs() {
+    let _locks = locking();
+    let (files, state, config) = keyed_host("run-memory");
+    drop(OwnerLock::acquire(&state).expect("the lock's entry is made"));
+    let before = snapshot([&files, &state]);
+    let given = |config: &Path, reading: Result<u64, String>| {
+        let _one = RUNS.lock().unwrap_or_else(PoisonError::into_inner);
+        let run = || {
+            let cpus = || CpuSet::current().map(|set| set.cpus().collect::<Vec<usize>>());
+            let ahead = cpus().expect("the thread's affinity mask");
+            let (host, mut direct) = (Host::system(), Vec::new());
+            let (out, err) = (Kept::default(), Kept::default());
+            let (readings, made) = (Cell::new(0u32), Cell::new(0u32));
+            let memory = || {
+                readings.set(readings.get() + 1);
+                reading.clone()
+            };
+            let handoffs = || {
+                made.set(made.get() + 1);
+                patient(out.clone(), err.clone())
+            };
+            let start = Start {
+                host: &host,
+                identity: &|| Some(("i-0123456789abcdef0".to_owned(), BOOT.to_owned())),
+                metadata: &Unread,
+                cpus: &plan::recovery_cpus,
+                memory: &memory,
+                err: &mut direct,
+                lines: &handoffs,
+            };
+            let status = start.run(&words(&line(config, "1", "none")));
+            let kept = cpus().expect("the thread's affinity mask") == ahead;
+            let direct = String::from_utf8(direct).expect("the lines are text");
+            let counts = (readings.get(), made.get(), kept);
+            (status, direct, err.text(), counts)
+        };
+        std::thread::scope(|scope| scope.spawn(run).join().expect("the run's thread"))
+    };
+    let said = |what: &str| format!("kestrike-owner: run: {what}\n");
+    let short = |available: u64| {
+        said(&format!(
+            "the host reports {available} bytes of memory available, fewer than the 2415919104 bytes the \
+             plan's budgets admit to one owner"
+        ))
+    };
+    let unstarted = (1, 0, true);
+    assert_eq!(
+        given(&config, Ok(BUDGETS - 1)),
+        (1, short(2_415_919_103), String::new(), unstarted),
+        "a start that admits a host one byte under the budgets, or that takes no reading, goes on"
+    );
+    assert_eq!(
+        given(&config, Ok(1_342_177_280)),
+        (1, short(1_342_177_280), String::new(), unstarted),
+        "a start that holds the reading to the engine's budget and the start's alone admits this host"
+    );
+    let failed = "meminfo: Permission denied (os error 13)";
+    assert_eq!(
+        given(&config, Err(failed.to_owned())),
+        (
+            1,
+            said(&format!(
+                "the host's available memory does not read: {failed}"
+            )),
+            String::new(),
+            unstarted
+        ),
+        "a start that takes a failed reading for enough goes on, and one that takes it for zero names a count"
+    );
+    assert_eq!(snapshot([&files, &state]), before);
+    let (status, direct, lines, counts) = given(&config, Ok(BUDGETS));
+    assert!(
+        status == 1 && direct.is_empty() && lines.starts_with(UNSTARTED),
+        "a start that asks one byte above the budgets ends this run short: {status}: {direct}{lines}"
+    );
+    assert_eq!(counts, (1, 1, false));
+    assert_eq!(snapshot([&files, &state]), before);
+    let unwired = changed(&config, "unwired.conf", "port=4000\n", "port=65535\n");
+    let (status, direct, _, counts) = given(&unwired, Ok(0));
+    let refused = "kestrike-owner: run: the configuration is refused: the values of port, client are refused: ";
+    assert!(
+        status == 2 && direct.starts_with(refused),
+        "a start that reads the host's memory ahead of its plan ends this run with status 1: {status}: {direct}"
+    );
+    assert_eq!(counts, (0, 0, true));
+    let own = |meminfo: Option<&str>| {
+        let (host, trees) = identity_host(Some(("i-0123456789abcdef0", BOOT)));
+        if let Some(meminfo) = meminfo {
+            std::fs::write(host.proc.join("meminfo"), meminfo).expect("the host's meminfo");
+        }
+        let run = || {
+            let mut direct = Vec::new();
+            let handoffs = || patient(Kept::default(), Kept::default());
+            let line = words(&line(&config, "1", "none"));
+            let status = on(&host, &line, &mut direct, &handoffs);
+            (
+                status,
+                String::from_utf8(direct).expect("the lines are text"),
+            )
+        };
+        let ended = {
+            let _one = RUNS.lock().unwrap_or_else(PoisonError::into_inner);
+            std::thread::scope(|scope| scope.spawn(run).join().expect("the run's thread"))
+        };
+        std::fs::remove_dir_all(trees).expect("the host's trees");
+        ended
+    };
+    assert_eq!(
+        own(None),
+        (
+            1,
+            said(
+                "the host's available memory does not read: No such file or directory (os error 2)"
+            )
+        ),
+        "a process's own run that reads another host's meminfo, or none, goes on"
+    );
+    assert_eq!(
+        own(Some("MemAvailable:    2359295 kB\n")),
+        (1, short(2_415_918_080)),
+        "a process's own run that reads no meminfo of its host goes on, and one that takes the kernel's \
+         count for bytes names 2359295"
+    );
     removed([files, state]);
 }
 
@@ -665,6 +770,8 @@ fn the_process_s_own_run_reads_its_boot_by_the_binder_s_reader_and_removes_no_ma
         .expect("a mark of another boot than the host's file names");
     let before = snapshot([&files, &state]);
     let (host, trees) = identity_host(Some(("i-0123456789abcdef0", BOOT)));
+    std::fs::write(host.proc.join("meminfo"), HELD_MEMINFO)
+        .expect("a meminfo that reports the plan's budgets exactly");
     let run = || {
         let mut direct = Vec::new();
         let (out, err) = (Kept::default(), Kept::default());
@@ -1141,9 +1248,8 @@ fn a_start_takes_an_assignment_that_permits_a_format_and_refuses_one_that_expect
 /// The lab configuration, which a lab host's owner starts from, names a largest object that rests in one
 /// extent, as the plan lays it out: the plan builds no sequence arena, and the storage refuses each fill of
 /// two extents or more. The size is an extent's payload, 62 units of 4,096 bytes, less the 64 bytes an
-/// object's metadata may take: 253,888 bytes. The plan's layout holds an entry for each extent a key may
-/// have and one more a key, so the lab configuration's 1,024 keys lay out 2,048 entries, and the same keys
-/// with an object of one byte more, which spans two extents, lay out 3,072; both worked by hand. A lab
+/// object's metadata may take: 253,888 bytes. The plan's layout holds an entry for each key and 64 spare
+/// entries, so the lab configuration's 1,024 keys lay out 1,088 entries. A lab
 /// configuration whose largest object spans two extents fails it.
 #[test]
 fn the_lab_configuration_s_largest_object_rests_in_one_extent() {
@@ -1155,12 +1261,16 @@ fn the_lab_configuration_s_largest_object_rests_in_one_extent() {
         let plan = Plan::of(config, recovery, None).map_err(|refused| refused.to_string());
         plan.map(|plan| plan.layout().entries)
     };
-    assert_eq!(entries(&loaded), Ok(2_048));
+    assert_eq!(entries(&loaded), Ok(1_088));
     let wider = Config {
         object_bytes: 253_889,
         ..loaded
     };
-    assert_eq!(entries(&wider), Ok(3_072));
+    let refused = "the values of object_bytes are refused: the largest object of 253889 bytes passes its limit of \
+                   253888 bytes: an owner caches objects of one extent, whose payload of 253952 bytes holds an \
+                   object with the 64 bytes of its metadata; set object_bytes to the limit, and over a volume \
+                   that a larger value laid out set keys_max to the volume record's entries less 64";
+    assert_eq!(entries(&wider), Err(refused.to_owned()));
     removed([files, state]);
 }
 
@@ -1180,6 +1290,7 @@ fn an_exit_ends_the_run_by_its_label_and_a_park_by_its_own_end() {
     let ended = [
         (Exit::Stopped, End::Stopped),
         (rerun.clone(), End::Rerun),
+        (Exit::Rerun(Rerun::Planned), End::Planned),
         (Exit::Held { recovery: target() }, End::Held),
         (Exit::Deposed, End::Deposed),
         (Exit::Fault("fault".to_owned()), End::Fault),
@@ -1679,6 +1790,7 @@ fn an_unwritten_line_takes_the_status_of_every_end_but_a_short_start_a_mark_and_
     let rows = [
         (End::Stopped, 8),
         (End::Rerun, 8),
+        (End::Planned, 8),
         (End::Cycle, 9),
         (End::Failed, 1),
         (End::Marked, 10),
@@ -1698,6 +1810,33 @@ fn an_unwritten_line_takes_the_status_of_every_end_but_a_short_start_a_mark_and_
         let said = err.text();
         let unwritten = "a line was not written whole: standard output";
         assert!(said.contains(unwritten), "{end:?}: {said}");
+    }
+}
+
+/// DRAINED where the one lost line is standard error's. Standard output's handoff is whole, and standard
+/// error's refuses a line of 4,097 bytes, one past its bound, as it refuses such a line of a port's reset
+/// log. A stop then ends with the unwritten status, 8, a store cycle's end keeps 9, and each run's standard
+/// error names the refusal in standard error's tally. A status rule that reads standard output's tally
+/// alone fails it, and so does a condition of the tally line that does. The written count of standard
+/// error's tally is not held: the drain thread may or may not have written the run's last line when the
+/// tally is read.
+#[test]
+fn a_line_that_standard_error_alone_refuses_takes_the_unwritten_status_and_is_named() {
+    for (end, status) in [(End::Stopped, 8), (End::Cycle, 9)] {
+        let err = Kept::default();
+        let lines = patient(io::sink(), err.clone()).expect("the handoffs");
+        let long = format!("{}\n", "x".repeat(4096));
+        let refused = (&lines.err).write(long.as_bytes());
+        assert!(refused.is_err(), "the handoff refuses the line");
+        assert_eq!(
+            finished(end, "the run's last line", lines),
+            status,
+            "{end:?}"
+        );
+        let said = err.text();
+        let named = "a line was not written whole: standard output Tally { taken: 0, refused: 0, \
+                     written: 0, failed: 0 }, standard error Tally { taken: 1, refused: 1, ";
+        assert!(said.contains(named), "{end:?}: {said}");
     }
 }
 
@@ -2118,6 +2257,7 @@ fn termed() {
         identity: &|| Some(("i-0123456789abcdef0".to_owned(), BOOT.to_owned())),
         metadata: &Unread,
         cpus: &plan::recovery_cpus,
+        memory: &|| Ok(BUDGETS),
         err: &mut direct,
         lines: &handoffs,
     };
