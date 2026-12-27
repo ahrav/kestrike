@@ -466,11 +466,14 @@ pub(crate) type Control = Rc<RefCell<Registry>>;
 ///
 /// Inside one pick the simulated device's completions go ahead of the reservation completions, which is one
 /// schedule a device may give: a reservation completion that was ready before a device completion still goes out
-/// behind it wherever both fit in one pick. A reservation completion that was eligible and that a pick left out for
-/// want of room is not left out twice: the next pick hands it over ahead of the device's completions, so a ready
-/// reservation completion waits through at most the pick that had no room for it. That is a bound in picks. It is
-/// no bound in time and no claim of the order in which a device completes its commands. A reservation command that
-/// the registry's `budget` holds is not left out and takes no place ahead of the device's completions.
+/// behind it wherever both fit in one pick. A reservation completion that the registry's `budget` let out and that
+/// a pick left out for want of room alone goes out ahead of the device's completions at a following pick, once.
+/// Where the completions a pick left out fit the next pick's room, each waits through one pick at the most;
+/// otherwise they go first, in the order of their submits, pick by pick. That is a bound in picks. It is no bound
+/// in time and no claim of the order in which a device completes its commands. A reservation command that the
+/// registry's `budget` holds is not left out, and neither is one submitted since the last pick: each takes no
+/// place ahead of the device's completions. A left-out completion that the `budget` holds at a later pick keeps
+/// its place for the pick that lets it out.
 #[cfg(test)]
 pub(crate) struct Reserving {
     inner: SimDisk,
@@ -486,9 +489,9 @@ pub(crate) struct Reserving {
     /// Set once the inner device proved its stop; every later reservation submit refuses `DeviceGone`.
     stopped: bool,
     drained: bool,
-    /// The last pick left a reservation completion out for want of room alone: the registry's `budget` let it out
-    /// and the sink had no place left for it.
-    left_out: bool,
+    /// How many reservation completions, at the front of `pending`, a pick left out for want of room alone and no
+    /// pick has handed over since: the registry's `budget` let each out and the sink had no place left for it.
+    left_out: usize,
 }
 
 #[cfg(test)]
@@ -592,7 +595,7 @@ pub(crate) fn reserving_as(
         pending: VecDeque::new(),
         stopped: false,
         drained: false,
-        left_out: false,
+        left_out: 0,
     }
 }
 
@@ -769,8 +772,8 @@ impl Reserving {
                 return;
             }
         }
-        if std::mem::take(&mut self.left_out) {
-            self.hand_over(sink);
+        if self.left_out > 0 {
+            self.hand_over(sink, self.left_out);
         }
         match PICK_CAP.with(Cell::get) {
             Some(cap) => {
@@ -785,21 +788,26 @@ impl Reserving {
             }
             None => self.inner.pick_completions(sink),
         }
-        self.hand_over(sink);
-        let held = self.registry.borrow().budget == Some(0);
-        self.left_out = !self.pending.is_empty() && !held;
-        self.drained = self.inner.drained() && (self.pending.is_empty() || held);
+        self.hand_over(sink, self.pending.len());
+        let budget = self.registry.borrow().budget;
+        // What the budget lets out and the hand-over above did not take found no room in the sink.
+        let ready = budget.map_or(self.pending.len(), |budget| budget.min(self.pending.len()));
+        self.left_out = self.left_out.max(ready);
+        self.drained = self.inner.drained() && (self.pending.is_empty() || budget == Some(0));
     }
 
-    /// Hands over the pending reservation completions that the registry's `budget` lets out, in the order of their
-    /// submits, for as long as the sink has room. Each command executes right before its push.
-    fn hand_over(&mut self, sink: &mut CompletionSink<'_>) {
+    /// Hands over at most `most` of the pending reservation completions that the registry's `budget` lets out, in
+    /// the order of their submits, for as long as the sink has room. Each command executes right before its push,
+    /// and each one taken lowers the count of the left-out completions, which stand at the front of `pending`.
+    fn hand_over(&mut self, sink: &mut CompletionSink<'_>, mut most: usize) {
         let mut registry = self.registry.borrow_mut();
         crate::instrument::unmeasured(|| {
-            while registry.budget != Some(0) && sink.remaining() > 0 {
+            while most > 0 && registry.budget != Some(0) && sink.remaining() > 0 {
                 let Some((token, command, memory)) = self.pending.pop_front() else {
                     break;
                 };
+                most -= 1;
+                self.left_out = self.left_out.saturating_sub(1);
                 if matches!(command, ReservationCommand::Report { .. })
                     && let Some((control, pair)) = registry.reach_at_report.take()
                 {
@@ -827,7 +835,7 @@ impl Reserving {
     }
 }
 
-// SAFETY: data commands pass unchanged to the simulated device, which keeps the contract. A reservation command writes its memory only while it is pending, before its completion posts; each accepted token gets exactly one completion unless a `Stopped` quiesce comes first, which drops the pending reservation commands, so no reservation memory is touched after `Stopped`, and every later reservation submit refuses `DeviceGone`. `single_reach` returns the simulated device's statement unchanged (I11), and `admit_medium` records the call and forwards none to that device, so medium commands stay refused while a scripted statement stands. I12 a pick takes each reservation command out of `pending` right before its one push, so each pushed completion is its token's one report and every command not pushed stays pending for a later pick. Where the pick before left a ready reservation completion out for want of room, the pick hands the pending reservation completions over first and runs the simulated device's pick behind them, so a pick of that device that unwinds there leaves those completions pushed, once; in every other pick the simulated device's pick runs first, and one that unwinds leaves every pending reservation command for a later pick. With `PICK_CAP` set, no case scripts that device's pick to unwind behind its pushes.
+// SAFETY: data commands pass unchanged to the simulated device, which keeps the contract. A reservation command writes its memory only while it is pending, before its completion posts; each accepted token gets exactly one completion unless a `Stopped` quiesce comes first, which drops the pending reservation commands, so no reservation memory is touched after `Stopped`, and every later reservation submit refuses `DeviceGone`. `single_reach` returns the simulated device's statement unchanged (I11), and `admit_medium` records the call and forwards none to that device, so medium commands stay refused while a scripted statement stands. I12 a pick takes each reservation command out of `pending` right before its one push, so each pushed completion is its token's one report and every command not pushed stays pending for a later pick. Where a pick left ready reservation completions out for want of room alone, a later pick hands those over first, as many as its room and the registry's `budget` take, and runs the simulated device's pick behind them, so a pick of that device that unwinds there leaves the completions handed over pushed, once, and every other reservation command pending for a later pick; in every other pick the simulated device's pick runs first, and one that unwinds leaves every pending reservation command for a later pick. With `PICK_CAP` set, no case scripts that device's pick to unwind behind its pushes.
 #[cfg(test)]
 unsafe impl Disk for Reserving {
     fn geometry(&self) -> DeviceGeometry {
@@ -1007,6 +1015,7 @@ unsafe impl Disk for Reserving {
         let status = self.inner.quiesce();
         if status == QuiesceStatus::Stopped {
             self.pending.clear();
+            self.left_out = 0;
             self.stopped = true;
         }
         status
