@@ -614,6 +614,7 @@
 //! that runs its words keeps the disposition and the mask it was started
 //! with, which those words inherit.
 //! For a stop asked for ahead of ready: the rest of the bring-up,
+//! the second count,
 //! the `ready` record's publication, up to two seconds for the `READY`
 //! line and up to two seconds of notify, four seconds at most for the two,
 //! all of which run before the release begins. Then the
@@ -621,8 +622,10 @@
 //! pending requests, then waits out the device's own admin timeout and, where
 //! a reset of the port is pending, the reset's register-read timeouts, and
 //! the pools' release, none under a deadline of the program; the
-//! `--teardown-ms` deadline, which is armed only behind those; the arena's
-//! release, the third count, the `end` record and up to two seconds for
+//! `--teardown-ms` deadline, which is armed only behind those; the count
+//! ahead of the arena's release, under no deadline of the program; the
+//! arena's release, the third count, the `end` record and up to two
+//! seconds for
 //! the last lines, with a
 //! margin. None of these bounds how long a stop takes: each waits on the
 //! host to schedule the process and on its I/O to make progress, the four
