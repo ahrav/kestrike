@@ -2623,8 +2623,14 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// instance or holds a row that [`InstanceId::new`] refuses, since an unreadable row may name the instance.
     /// While the takeover fence waits for the host, the reconciler leaves the volume record unchanged if the listing
     /// taken after the record read shows a marked host's instance or an instance that no attach or ended entry binds.
+    /// [`ReconcileError::Stale`] with no write while the takeover fence waits for the host and that listing omits the
+    /// instance that the awaited standby's live entry binds ([`standby_awaited`]). `awaited` names `record`'s standby
+    /// or is `None` if the caller observed that host as lost. When the write can complete the fence,
+    /// `release_attach` reads the stored shard record, and a standby it names that differs from `record`'s standby
+    /// is the awaited standby.
     /// [`ReconcileError::SingleReach`] for a shard record of `Instance` or `Attached` reach, and
-    /// [`ReconcileError::Conflict`] for one that names another active volume, each ahead of the volume read.
+    /// [`ReconcileError::Conflict`] if the shard record names another active volume or `awaited` names a host other
+    /// than `record`'s standby, each ahead of the volume read.
     /// [`ReconcileError::ForeignVolume`] with no write, and with no success for an entry that reads gone, when the
     /// volume's record names another shard than the shard record's (HOLD-UNDER-NAMED-SHARD in
     /// [`flip`](crate::failover::flip)) and the entry is not the exit of the shard's own candidate that
@@ -2637,6 +2643,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         &mut self,
         _gate: &StandbyGate,
         record: &ShardRecord,
+        awaited: Option<Host>,
         witness: &Detachable,
         listings: &[Listing<'_>],
         timing: Settle,
@@ -2645,6 +2652,9 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         newest: impl FnOnce() -> Result<Vec<String>, Unlisted>,
     ) -> Result<(), ReconcileError> {
         reclaims(record, witness.volume)?;
+        if awaited.is_some_and(|host| record.standby != Some(host)) {
+            return Err(ReconcileError::Conflict);
+        }
         let read = self
             .client
             .read::<VolumeRecord>(Key::Volume(witness.volume))?;
@@ -2679,14 +2689,21 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         let open: BTreeSet<Host> = hosts
             .filter(|&other| other != witness.host && !held.fenced(other))
             .collect();
-        let owner = if open.len() < 2 {
+        let (owner, standby) = if open.len() < 2 {
             let current = self.client.read::<ShardRecord>(Key::Shard(record.shard))?;
             reclaims(current.value(), witness.volume)?;
-            current.value().owner
+            let named = current.value().standby;
+            let standby = if named == record.standby {
+                awaited
+            } else {
+                named
+            };
+            (current.value().owner, standby)
         } else {
-            record.owner
+            (record.owner, awaited)
         };
-        if foreign(held, record.shard) || fence_waits(held, owner, witness.host) {
+        let waits = fence_waits(held, owner, witness.host);
+        if foreign(held, record.shard) || waits {
             let later = if first.at > second.at { first } else { second };
             if !clear(held, peers, later.instances, instance) {
                 return Err(ReconcileError::Conflict);
@@ -2696,7 +2713,11 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             if listings.iter().any(doubted) {
                 return Err(ReconcileError::RowMismatch);
             }
-            listed_last(held, peers, stated, instance, newest)?;
+            let newest = listed_last(held, peers, stated, instance, newest)?;
+            let unlisted = |standby: Host| standby_awaited(held, standby, &newest);
+            if waits && standby.is_some_and(unlisted) {
+                return Err(ReconcileError::Stale);
+            }
         }
         self.client.replace(&read, next)?;
         Ok(())
