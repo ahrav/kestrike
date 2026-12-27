@@ -5246,14 +5246,16 @@ fn the_capture_refuses_a_broadcast_entry_the_kernel_does_not_derive() {
 }
 
 /// A network namespace with no IPv6 address can hold an IPv6 route all the
-/// same. An ENI that is up with IPv6 enabled and its address generation
-/// off holds the kernel's `multicast ff00::/8` in the local table, and
-/// takes a route in the main table. The capture's IPv6 program looks the
+/// same. An ENI whose link is up and ready with IPv6 enabled and its
+/// address generation off can hold the kernel's `multicast ff00::/8` in
+/// the local table, and can take a route in the main table. The capture's
+/// IPv6 program looks the
 /// word `all` up on its own: where a names file gains a table of that
 /// name behind the IPv4 program's load, the IPv6 listings hold that one
 /// table, with no `table` word on any route, and leave the ENI's routes
-/// out. The bind would then remove a route no record holds. So where the
-/// IPv6 listings hold no route that lists its table and the namespace no
+/// out. The bind would then remove a route no record holds. So where no
+/// route of the IPv6 listings without an encapsulation block lists a
+/// table and the namespace holds no
 /// address, the capture reads the kernel's own listing of the routes of
 /// every IPv6 table, which takes no table's name, and refuses with
 /// `tables` where that listing holds a route.
@@ -5267,19 +5269,23 @@ fn the_capture_refuses_a_broadcast_entry_the_kernel_does_not_derive() {
 /// capture's record again, and the bind would go on.
 ///
 /// The kernel lists, with a table's routes, the entry it keeps at the
-/// table's root, and a namespace with nothing else in that listing holds
-/// no IPv6 route: its IPv6 listings refuse nothing, as on a host that has
+/// table's root while the table holds no route to `::/0`, and a namespace
+/// with nothing else in that listing holds
+/// no IPv6 route: no route that lists a table is asked of its IPv6
+/// listings, as on a host that has
 /// IPv6 disabled on every device. A line that differs from the root's
 /// entry in its destination, its prefix length, its metric or its flags,
 /// or that names no device, is a route. A listing that cannot be read
-/// refuses as one with a route does, and asks nothing beside a route that
-/// lists its table. A route of another device alone, in the main table,
+/// refuses as one with a route does, and asks nothing beside a route
+/// without an encapsulation block that
+/// lists a table. A route of another device alone, in the main table,
 /// refuses beside listings of every table: no route of them lists a
-/// table. The last row is a namespace whose only IPv6 address is
-/// tentative, on a device that is down, and holds no local-table entry:
+/// table. The last of these rows is a namespace whose only IPv6 address is
+/// tentative and holds no local-table entry:
 /// it refuses with `tables` beside listings of every table and a kernel
 /// listing with no route, since a namespace that holds an address is
-/// asked for the witness whatever the kernel lists.
+/// asked for the witness whatever the kernel lists. The rows behind it
+/// carry comments of their own.
 #[test]
 fn a_capture_in_a_namespace_with_no_ipv6_address_asks_the_ipv6_witness_where_the_kernel_lists_an_ipv6_route()
  {
