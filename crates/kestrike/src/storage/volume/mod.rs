@@ -30,22 +30,34 @@
 //! - `close` closes admission and advances quiesce; `release` consumes the volume only once the quiesce is proven, and a proven stop ends device access to host memory only: writes outstanding at the stop have unknown outcomes, and their sets fail.
 
 pub(crate) mod activation;
+crate::outside_net_unit! {
 #[cfg(test)]
 mod activation_tests;
+}
+crate::outside_net_unit! {
 #[cfg(test)]
 mod ahead_tests;
+}
+crate::outside_net_unit! {
 #[cfg(test)]
 mod arm_tests;
+}
 mod attach;
+crate::outside_net_unit! {
 #[cfg(test)]
 mod attach_claim_order_tests;
+}
+crate::outside_net_unit! {
 #[cfg(test)]
 mod attach_gate_tests;
+}
 mod authority;
 #[cfg(test)]
 mod authority_tests;
+crate::outside_net_unit! {
 #[cfg(test)]
 mod reclaim_tests;
+}
 #[cfg(test)]
 pub(crate) use authority::fault_plant;
 #[cfg(test)]
@@ -65,75 +77,127 @@ pub(crate) use bootstrap_deadline_tests::{
 #[cfg(test)]
 mod bootstrap_tests;
 pub(crate) mod checkpoint;
+crate::outside_net_unit! {
 #[cfg(test)]
 mod checkpoint_run_tests;
+}
 mod clock;
+crate::outside_net_unit! {
 #[cfg(test)]
 mod clock_step_back_tests;
+}
 #[cfg(test)]
 mod clock_tests;
+crate::outside_net_unit! {
 #[cfg(test)]
 mod closed_cursor_tests;
+}
 mod composed;
 mod config;
+crate::outside_net_unit! {
 #[cfg(test)]
 mod config_tests;
+}
+crate::outside_net_unit! {
 #[cfg(test)]
 mod coverage_tests;
+}
 mod cpus;
+crate::outside_net_unit! {
 #[cfg(test)]
 mod cursor_tests;
+}
+crate::outside_net_unit! {
 #[cfg(test)]
 mod deadline_tests;
+}
+crate::outside_net_unit! {
 #[cfg(test)]
 mod detached_gate_tests;
+}
+crate::outside_net_unit! {
 #[cfg(test)]
 mod effect_clock_tests;
+}
+crate::outside_net_unit! {
 #[cfg(test)]
 mod ended_read_custody_tests;
+}
+crate::outside_net_unit! {
 #[cfg(test)]
 mod ended_read_sweep_tests;
+}
+crate::outside_net_unit! {
 #[cfg(test)]
 mod expired_report_tests;
+}
 mod fence;
+crate::outside_net_unit! {
 #[cfg(test)]
 mod first_attach_tests;
+}
+crate::outside_net_unit! {
 #[cfg(test)]
 mod first_format_tests;
+}
 #[cfg(test)]
 mod label_tests;
 #[cfg(test)]
 pub(crate) use fence::gated;
 #[cfg(test)]
 pub(crate) use label_tests::place_lower_root;
+crate::outside_net_unit! {
 #[cfg(test)]
 mod fenced_invalidation_tests;
+}
 mod following;
+crate::outside_net_unit! {
 #[cfg(test)]
 mod following_tests;
+}
+crate::outside_net_unit! {
 #[cfg(test)]
 mod format_clear_tests;
+}
+crate::outside_net_unit! {
 #[cfg(test)]
 mod gate_command_wait_tests;
+}
 #[cfg(any(test, feature = "measure"))]
 pub(crate) mod gate_fixture;
+crate::outside_net_unit! {
 #[cfg(test)]
 mod generation_tests;
+}
+crate::outside_net_unit! {
 #[cfg(test)]
 mod generation_wait_tests;
+}
+crate::outside_net_unit! {
 #[cfg(test)]
 mod grant_exhausted_tests;
+}
+crate::outside_net_unit! {
 #[cfg(test)]
 mod grant_tests;
+}
+crate::outside_net_unit! {
 #[cfg(test)]
 mod handoff_span_tests;
+}
 mod helpers;
+crate::outside_net_unit! {
 #[cfg(test)]
 mod helpers_adoption_tests;
+}
+crate::outside_net_unit! {
 #[cfg(test)]
 mod helpers_cancel_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, loom))]
 mod helpers_model;
+}
 #[cfg(test)]
 mod helpers_tests;
 #[cfg(test)]
@@ -142,21 +206,35 @@ mod journal_tests;
 mod lifecycle_tests;
 mod loaded_ends;
 pub use loaded_ends::LoadedEnds;
+crate::outside_net_unit! {
 #[cfg(test)]
 mod loss_grant_tests;
+}
+crate::outside_net_unit! {
 #[cfg(test)]
 mod lost_volume_tests;
+}
+crate::outside_net_unit! {
 #[cfg(test)]
 mod lost_waiting_read_tests;
+}
+crate::outside_net_unit! {
 #[cfg(test)]
 mod maintain_below_live_tests;
+}
+crate::outside_net_unit! {
 #[cfg(test)]
 mod medium_admission_tests;
+}
 mod metadata;
+crate::outside_net_unit! {
 #[cfg(test)]
 mod metadata_submit_clock_tests;
+}
+crate::outside_net_unit! {
 #[cfg(test)]
 mod metadata_tests;
+}
 #[cfg(test)]
 pub(crate) use metadata::{Forwarded, PLANT, Plant};
 mod next_start;
@@ -167,8 +245,10 @@ pub use next_start::{
 };
 #[cfg(test)]
 pub(crate) mod next_start_tests;
+crate::outside_net_unit! {
 #[cfg(test)]
 mod no_room_order_tests;
+}
 mod open;
 pub(crate) use open::Coded;
 pub use open::OpenReason;
@@ -177,126 +257,222 @@ pub use placement::PlacementRefusal;
 pub(crate) use placement::place;
 #[cfg(test)]
 mod placement_tests;
+crate::outside_net_unit! {
 #[cfg(test)]
 mod queue_full_tick_tests;
+}
+crate::outside_net_unit! {
 #[cfg(test)]
 mod raw_read_damage_tests;
+}
 mod read;
+crate::outside_net_unit! {
 #[cfg(test)]
 mod read_ahead_bound_tests;
+}
+crate::outside_net_unit! {
 #[cfg(test)]
 mod read_ahead_hold_bound_tests;
+}
+crate::outside_net_unit! {
 #[cfg(test)]
 mod read_ahead_tests;
+}
+crate::outside_net_unit! {
 #[cfg(test)]
 mod read_closed_refusal_tests;
+}
+crate::outside_net_unit! {
 #[cfg(test)]
 mod read_drained_tests;
+}
+crate::outside_net_unit! {
 #[cfg(test)]
 mod read_end_tests;
+}
+crate::outside_net_unit! {
 #[cfg(test)]
 mod read_refused_submit_tests;
+}
+crate::outside_net_unit! {
 #[cfg(test)]
 pub(crate) mod read_replay_tests;
+}
+crate::outside_net_unit! {
 #[cfg(test)]
 mod read_share_tests;
+}
+crate::outside_net_unit! {
 #[cfg(test)]
 mod read_tests;
+}
 mod readiness;
+crate::outside_net_unit! {
 #[cfg(test)]
 mod readiness_tests;
+}
 mod ready;
 #[cfg(kani)]
 mod ready_kani;
+crate::outside_net_unit! {
 #[cfg(test)]
 mod release_driver_tests;
+}
+crate::outside_net_unit! {
 #[cfg(test)]
 mod removed_slot_tests;
+}
+crate::outside_net_unit! {
 #[cfg(test)]
 mod replay_subscription_tests;
+}
 mod report;
+crate::outside_net_unit! {
 #[cfg(test)]
 mod report_tests;
+}
+crate::outside_net_unit! {
 #[cfg(test)]
 mod reuse_tests;
+}
+crate::outside_net_unit! {
 #[cfg(test)]
 mod root_area_tests;
+}
+crate::outside_net_unit! {
 #[cfg(test)]
 mod sealed_bounds_tests;
+}
+crate::outside_net_unit! {
 #[cfg(test)]
 mod sealed_older_root_tests;
+}
+crate::outside_net_unit! {
 #[cfg(test)]
 mod sealed_older_slot_b_tests;
+}
+crate::outside_net_unit! {
 #[cfg(test)]
 mod sealed_probe_states_tests;
+}
 #[cfg(test)]
 mod sealed_sim_tests;
 #[cfg(test)]
 pub(crate) use sealed_sim_tests::wide_root;
+crate::outside_net_unit! {
 #[cfg(test)]
 mod single_reach_gate_tests;
+}
+crate::outside_net_unit! {
 #[cfg(test)]
 mod suffix_closed_end_tests;
+}
+crate::outside_net_unit! {
 #[cfg(test)]
 mod suffix_failed_tail_tests;
+}
+crate::outside_net_unit! {
 #[cfg(test)]
 mod suffix_remove_tests;
+}
+crate::outside_net_unit! {
 #[cfg(test)]
 mod suffix_retry_tests;
+}
 #[cfg(test)]
 mod suffix_rewrite_tests;
+crate::outside_net_unit! {
 #[cfg(test)]
 mod terminal_burst_tests;
+}
 mod tick;
+crate::outside_net_unit! {
 #[cfg(test)]
 mod tick_room_tests;
+}
+crate::outside_net_unit! {
 #[cfg(test)]
 mod tick_tests;
+}
+crate::outside_net_unit! {
 #[cfg(test)]
 mod unit_command_failure_tests;
+}
+crate::outside_net_unit! {
 #[cfg(test)]
 mod unit_staging_tests;
+}
+crate::outside_net_unit! {
 #[cfg(test)]
 mod unwound_submit_tests;
+}
+crate::outside_net_unit! {
 #[cfg(test)]
 mod unwritten_tests;
+}
 #[cfg(test)]
 mod volume_tests;
+crate::outside_net_unit! {
 #[cfg(test)]
 mod waiting_cursor_tests;
+}
 mod warm;
 pub use warm::WarmSource;
 #[cfg(any(test, feature = "measure"))]
 pub(crate) use warm::cycle_tests as warm_cycle;
 #[cfg(test)]
 pub(crate) use warm::sim_tests as warm_sim;
+crate::outside_net_unit! {
 #[cfg(test)]
 mod warm_encoding_tests;
+}
+crate::outside_net_unit! {
 #[cfg(test)]
 mod warm_helper_panic_tests;
+}
+crate::outside_net_unit! {
 #[cfg(test)]
 mod warm_intact_unit_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, loom))]
 mod warm_model;
+}
+crate::outside_net_unit! {
 #[cfg(test)]
 mod warm_named_capture_tests;
+}
+crate::outside_net_unit! {
 #[cfg(test)]
 mod withheld_report_gate_tests;
+}
 mod write;
+crate::outside_net_unit! {
 #[cfg(test)]
 mod write_charge_tests;
+}
 #[cfg(test)]
 pub(crate) mod write_guard;
+crate::outside_net_unit! {
 #[cfg(test)]
 mod write_guard_tests;
+}
+crate::outside_net_unit! {
 #[cfg(test)]
 mod write_join_tests;
+}
+crate::outside_net_unit! {
 #[cfg(test)]
 mod write_room_metadata_tests;
+}
+crate::outside_net_unit! {
 #[cfg(test)]
 mod write_room_read_share_tests;
+}
+crate::outside_net_unit! {
 #[cfg(test)]
 mod write_tests;
+}
 
 #[cfg(test)]
 pub(crate) use attach::Bound;

@@ -5429,5 +5429,9 @@ fn a_waiting_role_calls_the_vetting_step_in_no_view_period_that_neither_enrolls_
     );
 }
 
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[path = "standby_listing_tests.rs"]
 mod listing;
+}
+}

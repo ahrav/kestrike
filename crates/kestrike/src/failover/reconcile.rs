@@ -6004,6 +6004,10 @@ fn fenced(fence: &Fence<'_>) -> bool {
         && settled(fence.timing, at, later)
 }
 
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 #[path = "reconcile_supersession_tests.rs"]
 mod supersession_tests;
+}
+}

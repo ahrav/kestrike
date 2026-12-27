@@ -606,6 +606,8 @@ pub(super) fn succeeded(status: DeviceStatus, requested: u32) -> bool {
     matches!(status.classify(requested), Classification::Success)
 }
 
+crate::outside_net_unit! {
 #[cfg(test)]
 #[path = "fence_tests.rs"]
 mod tests;
+}

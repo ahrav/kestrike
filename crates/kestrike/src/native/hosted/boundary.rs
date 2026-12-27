@@ -6,16 +6,28 @@
 
 mod abi;
 mod calls;
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(all(test, not(loom)))]
 mod calls_tests;
+}
+}
 mod checks;
 mod configuration;
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(all(test, not(loom)))]
 mod configuration_tests;
+}
+}
 mod reads;
 mod requests;
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(all(test, not(loom)))]
 mod requests_tests;
+}
+}
 mod tables;
 
 #[cfg(kani)]

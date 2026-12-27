@@ -69,7 +69,9 @@ use crate::oracle::{
 use crate::sim::round::{Act, Actor, round, turn_until};
 
 pub(crate) mod long_run;
+crate::outside_net_unit! {
 pub(crate) mod scaled;
+}
 
 const READERS: usize = 16;
 /// Leases a churn holds across actions; every other lease ends within the

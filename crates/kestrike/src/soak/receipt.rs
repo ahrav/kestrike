@@ -1423,6 +1423,10 @@ type Refused = Box<dyn FnOnce(&File) -> io::Error>;
 #[cfg(test)]
 type Linked = Box<dyn FnOnce(io::Result<()>) -> io::Result<()>>;
 
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 #[path = "receipt_tests.rs"]
 pub(super) mod tests;
+}
+}

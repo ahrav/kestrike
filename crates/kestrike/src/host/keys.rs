@@ -193,6 +193,10 @@ impl PrincipalKeys {
     }
 }
 
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 #[path = "keys_tests.rs"]
 mod tests;
+}
+}

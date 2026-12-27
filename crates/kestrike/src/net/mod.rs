@@ -64,24 +64,36 @@
 mod auth_tests;
 #[cfg(test)]
 mod client_tests;
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod data_hash_tests;
+}
 #[cfg(test)]
 pub(crate) mod ena_hardware_tests;
 #[cfg(test)]
 mod frame_tests;
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod host_pair_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod q1_replay_tests;
+}
 #[cfg(test)]
 mod serve_tests;
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod sha_lanes_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod tag_compare_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod tag_group_tests;
+}
 
 // The tests of every module declared below this macro, and of the modules
 // below those, build in the `net_unit` test target, whose root keeps what
@@ -93,160 +105,284 @@ macro_rules! unit_test {
 }
 
 pub mod activation;
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod activation_tests;
+}
 #[cfg(test)]
 mod adapters;
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod adapters_tests;
+}
 #[cfg(test)]
 pub(crate) use adapters::fills_written_in;
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod attribution_tests;
+}
 #[cfg(test)]
 pub(crate) mod audit;
 mod auth;
 pub(crate) use auth::SHA256_IV;
 pub(crate) use auth::{Keyed, digest_bytes, keyed, outer_block, padded};
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod campaign_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod canonical_status_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod challenge_epoch_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod chunk_device_hold_tests;
+}
 mod client;
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod client_bootstrap_resend_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod client_close_sources_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod client_due_put_data_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod client_echo_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod client_high_water_tests;
+}
 mod client_namespace;
 #[cfg(kani)]
 mod client_namespace_kani;
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod client_namespace_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod client_repeated_ready_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod client_replacement_gets_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod client_response_high_water_tests;
+}
 #[cfg(test)]
 mod client_route_full_table_tests;
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod closed_put_drain_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod composed_custody_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod composed_down_link_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod composed_held_turn_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod composed_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod composed_uncertain_reply_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod confirm_repeat_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod coverage_room_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod coverage_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod covered_body_length_tests;
+}
 mod data_hash;
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod data_past_grant_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod data_receipt_window_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod data_tag_digest_tests;
+}
 mod datagram;
 pub mod driver;
 #[cfg(test)]
 pub(crate) mod driver_tests;
+crate::outside_storage_unit! {
 #[cfg(test)]
 pub(crate) mod entropy_tests;
+}
 pub mod envelope;
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod envelope_allowance_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod envelope_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod error_before_serial_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod exposed_end_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod failing_transport_tests;
+}
 mod fetch;
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod fetch_lease_reserve_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod fetch_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod fill_claim_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod former_core_lease_tests;
+}
 mod frame;
+crate::outside_storage_unit! {
 #[cfg(any(test, fuzzing))]
 mod frame_differential;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod frame_differential_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod frame_kind_set_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod frame_put_ack_grant_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod frame_put_begin_duration_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod frame_put_result_tests;
+}
 #[cfg(any(test, fuzzing))]
 mod frame_reference;
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod frame_seed_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod frame_vector_tests;
+}
 mod geometry;
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod geometry_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod get_bound_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod get_retry_wait_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod held_get_retry_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod hello_active_session_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod history_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod host_loss_recovery_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod hot_cold_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod left_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod lifecycle_tests;
+}
 pub(crate) mod linear_probe;
 #[cfg(test)]
 pub(crate) mod link;
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod link_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod lost_link_close_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod manifest_grant_tests;
+}
 mod memory;
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod memory_rebuild_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod memory_tests;
+}
 #[cfg(test)]
 mod missing_collision_tests;
 mod namespace;
@@ -254,283 +390,507 @@ mod namespace;
 mod namespace_kani;
 #[cfg(kani)]
 mod namespace_route_kani;
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod namespace_tests;
+}
 #[cfg(test)]
 mod observe;
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod orphan_lease_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod owner_purge_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod owner_put_begin_unavailable_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod owner_repeat_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod owner_turn_write_commands_tests;
+}
 pub mod ownership;
+crate::outside_storage_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod read_share_tests;
+}
 #[cfg(test)]
 pub(crate) use observe::teardowns;
 #[cfg(test)]
 mod observe_tests;
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod old_nonce_stale_tests;
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod oracle_endpoint_tests;
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod other_nonce_floor_tests;
+}
 mod owner;
 #[cfg(test)]
 pub(crate) use owner::tests as owner_tenure_tests;
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod overload_allowance_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod owner_deep_read_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod owner_device_return_tests;
+}
 #[cfg(test)]
 pub(crate) mod owner_drain_tests;
 #[cfg(test)]
 mod owner_entry_tests;
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod owner_grant_bound_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod owner_maintain_rest_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod owner_peer_queue_pressure_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod owner_start_maintenance_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod owner_start_refusal_budget_tests;
+}
 #[cfg(test)]
 pub(crate) mod owner_tests;
 mod owner_view;
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod owner_view_contradiction_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod owner_window_order_tests;
+}
 mod pace;
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod pace_model_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod paced_resend_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod packed_scene_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod packed_tests;
+}
 mod packet;
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod packet_data_cap_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod packet_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod pad_block_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod paid_resend_tests;
+}
 mod parked;
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod parked_joins_off_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod parked_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod path_limit_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod peer_get_reserve_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod peer_share_tests;
+}
 mod permit;
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod permit_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod poll_alternation_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod poll_time_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod prepare_ttl_tests;
+}
 mod put;
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod put_at_get_row_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod put_attempt_serials_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod put_buffer_wait_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod put_command_quota_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod put_conflict_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod put_expired_clock_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod put_fragment_length_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod put_permission_rekey_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod put_receipt_base_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod put_replay_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod put_resend_key_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod put_retained_success_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod put_run_wait_end_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod put_saturated_page_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod put_terminal_window_tests;
+}
 #[cfg(test)]
 pub(crate) mod put_tests;
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod put_waiter_bound_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod read_answer_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod read_grant_bound_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod receipt_mask_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod refused_admission_slot_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod rekey_refusal_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod replacement_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod replay_window_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod request_share_tests;
+}
 mod requests;
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod reserve_tests;
+}
 #[cfg(test)]
 mod restart;
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod restart_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod retired_upload_reply_tests;
+}
 #[cfg(test)]
 pub(crate) mod rules;
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod same_ack_backoff_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod same_boot_replacement_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod serial_kind_tests;
+}
 mod serve;
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod serve_clone_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod serve_data_crc_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod serve_linger_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod serve_logical_end_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod serve_search_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod serve_unsent_fragment_tests;
+}
 mod served;
 pub(crate) mod serving;
+crate::outside_storage_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod serving_sigterm_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod serving_terminal_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod serving_tests;
+}
 mod session;
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod session_bootstrap_floor_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod session_older_boot_hello_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod session_rekey_nonce_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod session_rekey_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod session_repeat_confirm_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod settle_replay_tests;
+}
 mod sha_lanes;
 #[cfg(all(target_arch = "aarch64", target_endian = "little", not(miri)))]
 pub(crate) mod sha_one;
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod shaper_held_count_tests;
+}
 mod slot_index;
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod sources_refusal_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod stale_session_data_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod status_literal_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod tag_input_tests;
+}
 #[cfg(test)]
 mod tag_reference;
+crate::outside_storage_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod takeover_damaged_unit_tests;
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) mod takeover_history_tests;
+crate::outside_storage_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod takeover_serve_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod terminal_censor_tests;
+}
 #[cfg(test)]
 pub(crate) mod terminal_tests;
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod timer_last_timestamp_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod transport_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod unknown_late_reply_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod unknown_version_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod unpublished_upload_tests;
+}
 mod upload;
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod upload_close_abandon_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod upload_early_supply_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod upload_full_receipt_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod upload_grant_take_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod upload_not_started_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod upload_outcome_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod upload_publication_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod upload_read_back_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod upload_resend_count_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod upload_retention_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod upload_retire_nic_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod upload_sent_prefix_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod upload_source_slot_tests;
+}
 #[cfg(test)]
 mod upload_tests;
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod upload_unknown_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod upload_untaken_begin_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod window_tests;
+}
 #[cfg(test)]
 pub(crate) mod witness;
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod witness_tests;
+}
 #[cfg(test)]
 #[warn(clippy::disallowed_methods)]
 pub(crate) mod world_tests;
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod write_tiling_tests;
+}
 
 pub use auth::{
     AuthError, Authenticated, EntropyError, KEY_LEN, KeyEntry, KeyError, KeyRing, TAG_LEN,

@@ -3156,8 +3156,12 @@ pub(crate) mod alarm_tests;
 #[cfg(test)]
 pub(crate) mod form_tests;
 mod sha256;
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod sha256_tests;
+}
+}
 pub mod status;
 #[cfg(test)]
 pub(crate) mod tests;

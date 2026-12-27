@@ -277,17 +277,33 @@
 //!   (`supervise`, `descriptor`).
 
 mod aside;
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod aside_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod attachment_change_tests;
+}
+}
 mod authority;
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod authority_mounts_tests;
+}
+}
 #[cfg(test)]
 pub(crate) mod authority_tests;
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod available_memory_tests;
+}
+}
 mod behind_open;
 #[cfg(test)]
 mod behind_open_tests;
@@ -295,217 +311,535 @@ mod binder;
 #[cfg(test)]
 mod binder_tests;
 mod block_device;
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod block_device_tests;
+}
+}
 mod boot_mark;
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod boot_mark_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod capture_closing_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod changed_pci_identity_tests;
+}
+}
 mod changes;
 mod checkpoint;
 #[cfg(test)]
 pub(crate) mod configfs_pin_tests;
 mod count;
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod count_cut_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod cut_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod derived_flags_tests;
+}
+}
 mod descriptor;
+crate::outside_net_unit! {
 #[cfg(test)]
 pub(crate) mod descriptor_tests;
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod earlier_boot_tests;
+}
+}
 mod eni;
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod eni_classes_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod eni_listings_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod eni_preflight_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod eni_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod eni_thread_view_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod entering_ring_tests;
+}
+}
 #[cfg(test)]
 mod entering_task_tests;
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod equated_names_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod expected_identity_tests;
+}
+}
 #[cfg(test)]
 mod fake_disk;
 #[cfg(test)]
 mod fake_links;
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod fault_tests;
+}
+}
 #[cfg(any(test, feature = "measure"))]
 pub(crate) mod fixture;
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod fixture_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod fuse_base_tests;
+}
+}
 mod group;
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod group_hardware_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod guest_tests;
+}
+}
 mod held_directory;
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 pub(crate) mod held_directory_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod held_sysfs_tests;
+}
+}
 mod host;
 mod identity;
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod identity_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod identity_thread_view_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod interrupted_listing_tests;
+}
+}
 mod joined_threads;
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod joined_threads_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod judged_walk_tests;
+}
+}
 mod kind;
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod kind_guard_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod kind_tests;
+}
+}
 mod listing;
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod listing_tests;
+}
+}
 pub(crate) mod local_fs;
 mod lock;
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod lock_contention_tests;
+}
+}
 #[cfg(test)]
 mod lock_directory_tests;
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod lock_file_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod lock_held_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod lock_link_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod lock_name_tests;
+}
+}
 #[cfg(test)]
 mod lock_state_path_tests;
 mod mappings;
 #[cfg(test)]
 pub(crate) mod mappings_tests;
 mod metadata;
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod metadata_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod mount_order_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod network_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod next_hop_recheck_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod next_hop_refusal_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod other_format_tests;
+}
+}
 #[cfg(test)]
 mod reading_label_tests;
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod reading_order_tests;
+}
+}
 mod record_create;
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod record_exchange_tests;
+}
+}
 mod record_reads;
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod record_reads_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod record_removal_tests;
+}
+}
 pub(crate) mod record_step;
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod refusal_marker_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod release_listing_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod release_record_states_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod release_replay_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod release_retry_record_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod release_same_key_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod release_two_owners_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod reloaded_module_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod rename_tests;
+}
+}
 #[cfg(test)]
 mod replay_control;
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod replay_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod restore_second_read_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod restore_target_tests;
+}
+}
 mod rings;
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod rings_closing_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod rings_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod round_trip_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod route_step_lock_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod shown_ids_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod staging_sweep_tests;
+}
+}
 mod starts;
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod starts_tests;
+}
+}
 // The supervisor's shell compiles for tests and under the lab cfg alone: outside its cases its one caller is a
 // lab build of the owner binary, whose word `supervise` runs it and whose word `status` reads its record.
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(any(test, kestrike_lab))]
 pub mod supervise;
+}
+}
 mod tool;
 #[cfg(test)]
 pub(crate) mod tool_tests;
 #[cfg(test)]
 mod unused_again_tests;
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod uptime_tests;
+}
+}
 mod walk;
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod walk_thread_capability_tests;
+}
+}
 mod wc;
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod wc_bar_rows_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod wc_first_check_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod wc_kernel_release_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod wc_loaded_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod wc_manifest_link_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod wc_manifest_scope_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod wc_module_digest_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod wc_module_srcversion_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod wc_repeated_module_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod wc_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod wc_value_equals_tests;
+}
+}
 
 pub use aside::{ESCALATE, Unmoved, move_kept};
 pub(crate) use aside::{kept_record, kept_stage};

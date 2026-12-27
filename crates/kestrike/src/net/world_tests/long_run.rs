@@ -761,5 +761,7 @@ pub(crate) fn mixed_phase(root: u64, marks: &mut Marks) -> Result<Vec<String>, S
     Ok(report)
 }
 
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod tests;
+}

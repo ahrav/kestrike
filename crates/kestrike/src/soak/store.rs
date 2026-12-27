@@ -3153,17 +3153,29 @@ fn tenure_session(lock: &mut OwnerLock) -> Session {
 #[path = "store_tests.rs"]
 pub(super) mod tests;
 
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 #[path = "store_placement_tests.rs"]
 mod placement_tests;
+}
+}
 
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 #[path = "store_instance_tests.rs"]
 mod instance_tests;
+}
+}
 
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 #[path = "store_own_record_tests.rs"]
 mod own_record_tests;
+}
+}
 
 const LABEL: &str = "label";
 const LABEL_HEAD: &str = "kestrike-soak-label 1\n";

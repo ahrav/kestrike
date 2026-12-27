@@ -157,70 +157,134 @@ pub(crate) mod volumes;
 pub(crate) mod waves;
 pub(crate) mod zones;
 
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod alarm_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod cut_standby_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod degraded_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod driven;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod ended_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod exit_end_loss_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod fallback_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod handoff_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod handoff_wave_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod held_attach_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod hold_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod host_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod kept_shard_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod lost_owner_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod own_build_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod owner_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod park_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod planned_handoff_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod queue_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod reaches_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod repair_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod rerun_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod restarting_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod returned_owner_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod serving_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod successive_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 pub(super) mod tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod undelivered_transfer_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod unlisted_standby_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod volume_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod wave_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod zone_tests;
+}
 
 use self::draws::{Draws, Refusal, Tag};
 use self::faults::{Faults, Hostile, Reach};

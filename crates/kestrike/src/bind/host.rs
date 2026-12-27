@@ -1373,6 +1373,10 @@ pub(crate) fn volume_id_of(volume: &str) -> Option<String> {
     serial_of(volume).map(|serial| format!("vol-{}", &serial["vol".len()..]))
 }
 
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 #[path = "host_batch_tests.rs"]
 mod batch_tests;
+}
+}

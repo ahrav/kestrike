@@ -1982,6 +1982,8 @@ mod releases_kani;
 #[cfg(kani)]
 mod wire_generation_kani;
 
+crate::outside_storage_unit! {
 #[cfg(test)]
 #[path = "fetch_close_tests.rs"]
 mod close_tests;
+}

@@ -73,8 +73,12 @@ pub mod net;
 mod records;
 #[cfg(all(kani, target_os = "linux", target_pointer_width = "64"))]
 mod records_kani;
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod records_tests;
+}
+}
 
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod scratch;
@@ -82,14 +86,22 @@ mod scratch;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 use bind::local_fs;
 
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod scratch_tests;
+}
+}
 
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod lease;
 
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod lease_tests;
+}
+}
 
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod seccomp;
@@ -100,14 +112,26 @@ mod seccomp_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod exact_child;
 
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod exact_child_tests;
+}
+}
 
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64", not(miri)))]
 mod own_peak;
+}
+}
 
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64", not(miri)))]
 mod own_peak_tests;
+}
+}
 
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 #[warn(clippy::disallowed_methods)]
@@ -116,11 +140,19 @@ mod oracle;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod clients_closed_tests;
 
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod gates_closed_tests;
+}
+}
 
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod sequences_closed_tests;
+}
+}
 
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 #[cfg_attr(test, warn(clippy::disallowed_methods))]
@@ -134,14 +166,22 @@ mod sim;
 )]
 pub mod soak;
 
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod soak_tests;
+}
+}
 
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub mod version;
 
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod version_tests;
+}
+}
 
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub mod host;

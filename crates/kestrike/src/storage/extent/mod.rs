@@ -20,42 +20,70 @@
 //! - An [`ExtentLocator`] packs a start below `2^37` and a length below `2^24` units and decodes to exactly those values; its record-end tail changes neither.
 
 mod allocator;
+crate::outside_net_unit! {
 #[cfg(test)]
 mod allocator_tests;
+}
+crate::outside_net_unit! {
 #[cfg(test)]
 mod best_fit_tests;
+}
 mod bitmap;
+crate::outside_net_unit! {
 #[cfg(test)]
 mod bitmap_tests;
+}
+crate::outside_net_unit! {
 #[cfg(test)]
 mod chunk_split_tests;
+}
 #[cfg(test)]
 mod free_runs;
 mod index;
+crate::outside_net_unit! {
 #[cfg(test)]
 mod index_drop_tests;
+}
+crate::outside_net_unit! {
 #[cfg(test)]
 mod index_tests;
+}
 mod locator;
 mod partition;
+crate::outside_net_unit! {
 #[cfg(test)]
 mod partition_tests;
+}
+crate::outside_net_unit! {
 #[cfg(test)]
 mod placeable_join_tests;
+}
 mod plan;
+crate::outside_net_unit! {
 #[cfg(test)]
 mod replay_tests;
+}
+crate::outside_net_unit! {
 #[cfg(test)]
 mod return_refusal_tests;
+}
+crate::outside_net_unit! {
 #[cfg(test)]
 mod saturated_key_tests;
+}
 mod summary;
+crate::outside_net_unit! {
 #[cfg(test)]
 mod summary_tests;
+}
+crate::outside_net_unit! {
 #[cfg(test)]
 mod unfunded_reserve_tests;
+}
+crate::outside_net_unit! {
 #[cfg(test)]
 mod work_limit_tests;
+}
 
 pub(crate) use allocator::{
     ExtentAllocator, ExtentRefusal, ExtentRoot, HOLD_LIMIT, HoldFloor, empty_placeable,

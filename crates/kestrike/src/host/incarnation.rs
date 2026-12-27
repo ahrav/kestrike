@@ -2408,6 +2408,10 @@ fn at(point: Point) {
     });
 }
 
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 #[path = "incarnation_tests.rs"]
 mod tests;
+}
+}

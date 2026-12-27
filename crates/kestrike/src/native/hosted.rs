@@ -370,17 +370,33 @@ use crate::storage::{
 
 pub mod boundary;
 mod config;
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(all(test, not(loom)))]
 mod config_tests;
+}
+}
 mod handle;
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(all(test, not(loom)))]
 mod handle_tests;
+}
+}
 mod lock;
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(all(test, not(loom)))]
 mod lock_tests;
+}
+}
 pub(super) mod runtime;
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(all(test, not(loom)))]
 mod runtime_tests;
+}
+}
 pub(crate) mod trust;
 mod words;
 #[cfg(test)]

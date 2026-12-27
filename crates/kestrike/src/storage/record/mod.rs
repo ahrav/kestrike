@@ -13,71 +13,117 @@
 mod arithmetic;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod claim_fuzz_tests;
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod claim_session_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod context_crc_cover_tests;
+}
 mod crc32c;
+crate::outside_net_unit! {
 #[cfg(test)]
 mod crc32c_arms_tests;
+}
 #[cfg(test)]
 mod crc32c_tests;
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod crc_reference_tests;
+}
+crate::outside_net_unit! {
 #[cfg(test)]
 mod division_rule_tests;
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) mod fuzz_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod geometry_fuzz_tests;
 mod header;
+crate::outside_net_unit! {
 #[cfg(test)]
 mod header_check_order_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod header_tests;
+}
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod inspect;
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod inspect_chunk_len_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod inspect_offset_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod inspect_read_error_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod inspect_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod inspect_unit_advance_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod inspect_verified_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod inspect_window_end_tests;
+}
+crate::outside_net_unit! {
 #[cfg(test)]
 mod key_bits_tests;
+}
 mod layout;
+crate::outside_net_unit! {
 #[cfg(test)]
 mod layout_tests;
+}
+crate::outside_net_unit! {
 #[cfg(test)]
 mod layout_total_tests;
+}
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod opened;
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod opened_tests;
+}
 mod predicate;
+crate::outside_net_unit! {
 #[cfg(test)]
 mod predicate_tests;
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod scan_fuzz_tests;
+crate::outside_net_unit! {
 #[cfg(test)]
 mod sealed_header_tests;
+}
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod stream;
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod stream_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod vector_tests;
+}
 mod window;
+crate::outside_net_unit! {
 #[cfg(test)]
 mod window_tests;
+}
 
 #[cfg(test)]
 pub(crate) use crc32c::take_zero_run_builds;

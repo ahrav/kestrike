@@ -31,8 +31,12 @@ thread_local! {
     static BUDGET: std::cell::Cell<usize> = const { std::cell::Cell::new(1 << 26) };
 }
 
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[path = "fallback_envelope_tests.rs"]
 mod envelope;
+}
+}
 
 fn under<R>(budget: usize, case: impl FnOnce() -> R) -> R {
     let before = BUDGET.replace(budget);

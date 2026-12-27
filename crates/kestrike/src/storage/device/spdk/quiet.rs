@@ -372,6 +372,8 @@ impl Registers for DeviceFile {
     }
 }
 
+crate::outside_net_unit! {
 #[cfg(test)]
 #[path = "quiet_tests.rs"]
 pub(crate) mod tests;
+}

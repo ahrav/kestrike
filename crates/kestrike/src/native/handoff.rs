@@ -346,6 +346,10 @@ pub fn ignore_write_signals() -> io::Result<()> {
     Ok(())
 }
 
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 #[path = "handoff_tests.rs"]
 pub(super) mod tests;
+}
+}

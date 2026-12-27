@@ -482,9 +482,13 @@ pub(crate) mod plant {
     }
 }
 
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 #[path = "flip_drop_tests.rs"]
 mod drop_tests;
+}
+}
 
 #[cfg(test)]
 mod tests {

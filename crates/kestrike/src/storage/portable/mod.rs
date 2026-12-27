@@ -9,30 +9,43 @@
 
 mod clock;
 mod clock_record;
+crate::outside_net_unit! {
 #[cfg(test)]
 mod clock_record_tests;
+}
 mod clock_writer;
+crate::outside_net_unit! {
 #[cfg(test)]
 mod clock_writer_tests;
+}
 mod contract;
+crate::outside_net_unit! {
 #[cfg(test)]
 mod contract_provider_tests;
+}
 mod expiry;
+crate::outside_net_unit! {
 #[cfg(test)]
 mod expiry_tests;
+}
 pub(crate) mod owner_clock;
 mod pair;
 #[cfg(test)]
 pub(crate) mod plant;
 mod reason;
+crate::outside_net_unit! {
 #[cfg(test)]
 mod reason_tests;
+}
 pub(crate) mod recovery;
+crate::outside_net_unit! {
 #[cfg(test)]
 mod recovery_tests;
+}
 #[cfg(any(test, feature = "measure", kestrike_lab))]
 pub(crate) mod scripted;
 mod segment_v2;
+crate::outside_net_unit! {
 #[cfg(all(
     test,
     target_arch = "aarch64",
@@ -41,8 +54,11 @@ mod segment_v2;
     not(loom)
 ))]
 mod segment_v2_barrier_tests;
+}
+crate::outside_net_unit! {
 #[cfg(test)]
 mod segment_v2_tests;
+}
 
 #[cfg(test)]
 pub(crate) use clock::sealed as clock_seal;

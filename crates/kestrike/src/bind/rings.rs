@@ -1356,6 +1356,10 @@ fn numeric(name: &std::ffi::OsStr) -> bool {
 #[path = "rings_thread_listing_tests.rs"]
 pub(super) mod thread_listing_tests;
 
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 #[path = "rings_record_tests.rs"]
 mod record_tests;
+}
+}

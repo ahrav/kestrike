@@ -382,5 +382,7 @@ fn shortfall(
     })
 }
 
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod tests;
+}

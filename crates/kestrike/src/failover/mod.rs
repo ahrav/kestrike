@@ -88,125 +88,345 @@ pub mod withhold;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub mod zone_loop;
 
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod add_spare_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod admission_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod admitted_record_tests;
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) mod assignment_tests;
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod attach_event_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod earlier_volume_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod fence_search;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod fence_search_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod fencing_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod flip_for_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod flip_tenure_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod late_ended_preempt_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod poll_no_observation_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod poll_own_ended_tests;
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) mod poll_tests;
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod reconcile_deposition_tests;
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) mod reconcile_tests;
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod reconcile_witness_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod record_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod request_shard_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod restart_local_fault_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod retained_refusal_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod search;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod serving_boundary_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod serving_record_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod serving_window_tests;
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) mod sim;
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod tenure_replay_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod tenure_search;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod tenure_search_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod unfenced_exit_tests;
+}
+}
 
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod attachment_key_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod bounds_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod bounds_window_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod encoded_key_order_tests;
+}
+}
 #[cfg(test)]
 mod evidence_tests;
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod field_lanes_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod identity_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod registrants_holder_tests;
+}
+}
 
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod admission_rerun_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod arbiter_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod census_live_attach_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod create_first_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod create_shard_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod detect_route_replay_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod detect_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod flip_record_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod nominate_pure_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod reach_readers_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod report_gauge_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod restart_warm_source_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod route_conflict_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod route_high_water_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod route_order_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod route_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod stale_suspicion_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod successor_rule_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) mod supersede_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod superseded_flip_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod token_admission_tests;
+}
+}

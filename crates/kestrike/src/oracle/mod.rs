@@ -48,24 +48,88 @@ mod search;
 mod tenure;
 mod verdict;
 
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 mod continuation_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 mod corrupted_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 mod custody_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 mod delivery_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 mod domain_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 mod drop_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 mod enumeration_tests;
+}
+}
 mod golden;
 pub(crate) mod guard_tests;
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 mod history_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 mod obligation_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 mod ownership_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 mod qualified_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 mod reach_guard_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 mod recovery_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 mod refused_load_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 mod tenure_golden;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 mod vocabulary_tests;
+}
+}
 
 pub(crate) use self::action::ActionKind;
 pub(crate) use self::attempt::{PutOutcome, Serial};

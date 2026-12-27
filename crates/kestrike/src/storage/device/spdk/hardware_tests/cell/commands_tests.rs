@@ -19471,7 +19471,11 @@ fn fill_and_check_hold_the_lifecycle_lock_through_the_ledger_s_creation_alone() 
     assert!(lifecycle(cell.dir()).is_ok(), "the check freed the lock");
 }
 
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 mod lease_tests;
+}
+}
 
 #[test]
 fn the_lock_file_case_takes_its_lease_request_from_the_cell_s_own_directory() {
@@ -24213,9 +24217,21 @@ fn a_stop_request_in_an_exercise_open_s_warm_wait_refuses_the_open_and_keeps_the
     assert_eq!(usage.matches(said).count(), 1, "{said}");
 }
 
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 mod refused;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 mod replaced;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 mod takeover;
+}
+}
 
 /// The three lines are written out here by hand, for the run `made-run-1` and cycle 4 of the base.
 #[test]

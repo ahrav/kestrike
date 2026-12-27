@@ -52,8 +52,10 @@ mod config;
 pub(in crate::net) mod hub;
 mod invalidates;
 mod occupied;
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod occupied_tests;
+}
 mod operation;
 mod policy;
 mod router;
@@ -61,10 +63,14 @@ mod stops;
 pub(crate) mod table;
 #[cfg(kani)]
 mod table_kani;
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod table_sequences_tests;
+}
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod table_tests;
+}
 
 #[cfg(test)]
 use super::client::Invalidated;

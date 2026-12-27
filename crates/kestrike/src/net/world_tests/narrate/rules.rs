@@ -448,5 +448,7 @@ pub(crate) fn resolve(hash: &[u8]) -> Option<&'static str> {
     texts().find(|text| Sha256::digest(text.as_bytes())[..] == *hash)
 }
 
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod tests;
+}

@@ -852,5 +852,7 @@ pub(super) fn run_planted(
     ran.expect("the recovery scene ran")
 }
 
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod tests;
+}

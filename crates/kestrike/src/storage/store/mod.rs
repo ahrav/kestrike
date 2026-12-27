@@ -10,13 +10,17 @@ pub mod contract;
 pub mod dynamo;
 #[cfg(any(test, feature = "measure"))]
 pub(crate) mod sim;
+crate::outside_net_unit! {
 #[cfg(test)]
 mod sim_tests;
+}
 #[cfg(test)]
 pub(crate) mod tally_tests;
 mod watermark;
+crate::outside_net_unit! {
 #[cfg(test)]
 mod watermark_tests;
+}
 
 pub(crate) use client::Naming;
 #[cfg(test)]

@@ -30,49 +30,97 @@
 //! invalidation that returned `Ok` and advances coverage to it.
 
 mod acceptance;
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod acceptance_tests;
+}
+}
 mod bound;
 mod failure;
 mod inputs;
 mod monitor;
 mod open;
 mod output;
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod output_tests;
+}
+}
 mod partial;
 mod policy;
 
 use monitor::{Publication, Read};
 #[cfg(test)]
 mod bound_tests;
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod first_format_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod full_ledger_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod held_lease_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod monitor_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod reach_tests;
+}
+}
 mod receipt;
 mod run_lines;
 #[cfg(test)]
 mod scripted;
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod second_failure_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod second_store_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod shared_store_tests;
+}
+}
 #[cfg(test)]
 mod stepped;
 pub(crate) mod store;
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod unserving_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux"))]
 mod writer_tests;
+}
+}
 
 pub use acceptance::{
     Judged, Selected, Unjudged, device_acceptance, exit_status, helped, limits_as_errors, selected,

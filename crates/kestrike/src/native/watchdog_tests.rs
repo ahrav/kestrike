@@ -971,4 +971,8 @@ fn a_child_that_exits_after_entry_lacks_the_blocked_drop_witness_and_fails() {
     assert!(matches!(stall.outcome, Outcome::Failed { .. }), "{stall:?}");
 }
 
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 mod replay;
+}
+}

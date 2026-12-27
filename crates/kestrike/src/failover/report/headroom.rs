@@ -331,6 +331,10 @@ impl Headroom {
     }
 }
 
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 #[path = "headroom_tests.rs"]
 mod tests;
+}
+}

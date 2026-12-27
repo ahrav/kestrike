@@ -2231,5 +2231,9 @@ fn a_view_refreshes_the_freshness_clock_on_the_serving_clock() {
     });
 }
 
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[path = "duties_view_exposure_tests.rs"]
 mod exposure_tests;
+}
+}

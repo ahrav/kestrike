@@ -23,43 +23,155 @@ use crate::failover::zone_loop::sources::ListedVolume;
 use crate::failover::zone_loop::status::{Blocker, EnrollPhase, ShardState};
 use crate::net::ownership::{ActivatedEpoch, Shard, session_of};
 
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 mod abandoned;
+}
+}
 mod baseline;
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 mod changed;
+}
+}
 mod complete;
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 mod debt;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 mod detail;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 mod ended;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 mod ends;
+}
+}
 mod gate;
 mod handed;
 mod handover;
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 mod histories;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 mod host_move;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 mod landed;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 mod left;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 mod moved;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 mod moves;
+}
+}
 mod names;
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 mod operator_hold;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 mod order;
+}
+}
 mod own_build;
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 mod parked;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 mod presumed;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 mod readings;
+}
+}
 mod refused;
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 mod release;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 mod reopen;
+}
+}
 mod rules;
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 mod send;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 mod stood;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 mod succession;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 mod sweep;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 mod unhealthy;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 mod unknown_build;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 mod wait;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 mod ways_on;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 mod wide;
+}
+}
 
 pub(crate) use self::gate::{admitted_pairs, solo, tick, with_row};
 pub(crate) use self::own_build::{reads_above, writes_above};

@@ -533,6 +533,10 @@ impl From<&fresh::Check> for RecoveryCheck {
     }
 }
 
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 #[path = "recovery_tests.rs"]
 mod tests;
+}
+}

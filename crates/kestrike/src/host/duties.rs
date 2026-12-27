@@ -2018,24 +2018,48 @@ pub(crate) mod capture_tests;
 #[cfg(test)]
 #[path = "duties_cover_tests.rs"]
 pub(super) mod cover_tests;
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 #[path = "duties_earlier_volume_tests.rs"]
 mod earlier_volume_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 #[path = "duties_lapse_tests.rs"]
 mod lapse_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 #[path = "duties_loss_grant_tests.rs"]
 mod loss_grant_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 #[path = "duties_margin_tests.rs"]
 mod margin_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 #[path = "duties_observed_tests.rs"]
 mod observed_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 #[path = "duties_read_fault_tests.rs"]
 mod read_fault_tests;
+}
+}
 #[cfg(test)]
 #[path = "duties_reclaim_tests.rs"]
 mod reclaim_tests;
@@ -2045,12 +2069,20 @@ pub use roll::Composes;
 #[cfg(test)]
 #[path = "duties_roll_tests.rs"]
 pub(crate) mod roll_tests;
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 #[path = "duties_spent_tests.rs"]
 pub(crate) mod spent_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 #[path = "duties_status_tests.rs"]
 mod status_tests;
+}
+}
 #[cfg(test)]
 #[path = "duties_step_tests.rs"]
 pub(crate) mod step_tests;
@@ -2063,6 +2095,10 @@ pub(crate) mod transfer_tests;
 #[cfg(test)]
 #[path = "duties_view_tests.rs"]
 pub(super) mod view_tests;
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 #[path = "duties_write_fault_tests.rs"]
 mod write_fault_tests;
+}
+}

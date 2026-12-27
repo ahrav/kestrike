@@ -799,5 +799,7 @@ fn a_sealed_cold_attach_under_a_committed_label_resets_over_a_lower_root_of_anot
     }
 }
 
+crate::outside_net_unit! {
 #[path = "label_position_tests.rs"]
 mod positions;
+}

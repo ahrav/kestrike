@@ -162,6 +162,10 @@ fn entry(ns: &crate::bind::HeldDirectory, name: &str) -> io::Result<u64> {
     Ok(ns.target_metadata(std::ffi::OsStr::new(name))?.ino())
 }
 
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 #[path = "time_namespace_tests.rs"]
 mod tests;
+}
+}

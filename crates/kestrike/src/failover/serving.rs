@@ -973,6 +973,10 @@ fn authorize(standing: &Standing, submitted: &Token, now: u64) -> Result<(), Den
 
 #[cfg(kani)]
 mod record_window_kani;
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 #[path = "serving_tests.rs"]
 mod tests;
+}
+}

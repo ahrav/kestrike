@@ -78,71 +78,111 @@
 //!   a pair with no admission compile for tests and under the feature
 //!   `measure`, whose binary reaches both, and in no other build.
 
+crate::outside_net_unit! {
 #[cfg(test)]
 mod accepted_submit_tests;
+}
 mod admin;
 #[cfg(test)]
 mod attach_tests;
+crate::outside_net_unit! {
 #[cfg(test)]
 mod authority_tests;
+}
 mod certify;
 mod checks;
+crate::outside_net_unit! {
 #[cfg(test)]
 mod checks_tests;
+}
 pub mod connect;
 #[cfg(test)]
 mod connect_tests;
+crate::outside_net_unit! {
 #[cfg(test)]
 mod ctratt_attach_tests;
+}
+crate::outside_net_unit! {
 #[cfg(test)]
 mod deposition_tests;
+}
+crate::outside_net_unit! {
 #[cfg(test)]
 mod device_request_tests;
+}
 mod disk;
 #[cfg(test)]
 mod disk_tests;
 #[cfg(any(test, feature = "measure"))]
 mod hardware_tests;
+crate::outside_net_unit! {
 #[cfg(test)]
 mod host_id_tests;
+}
+crate::outside_net_unit! {
 #[cfg(test)]
 mod inline_refusal_tests;
+}
 mod limits;
+crate::outside_net_unit! {
 #[cfg(test)]
 mod limits_tests;
+}
 mod native;
+crate::outside_net_unit! {
 #[cfg(test)]
 mod notice_tests;
+}
 #[cfg(test)]
 mod outstanding_tests;
 #[cfg(any(test, feature = "measure"))]
 mod quiet;
+crate::outside_net_unit! {
 #[cfg(test)]
 mod reach_tests;
+}
+crate::outside_net_unit! {
 #[cfg(test)]
 mod record_tests;
+}
+crate::outside_net_unit! {
 #[cfg(test)]
 mod report_share_tests;
+}
 #[cfg(test)]
 mod reservation_tests;
+crate::outside_net_unit! {
 #[cfg(test)]
 mod rollback_tests;
+}
 mod staging;
+crate::outside_net_unit! {
 #[cfg(test)]
 mod staging_tests;
+}
 mod statistics;
+crate::outside_net_unit! {
 #[cfg(test)]
 mod statistics_picks_tests;
+}
 #[cfg(test)]
 mod statistics_tests;
+crate::outside_net_unit! {
 #[cfg(test)]
 mod stop_register_tests;
+}
+crate::outside_net_unit! {
 #[cfg(test)]
 mod stop_tests;
+}
+crate::outside_net_unit! {
 #[cfg(any(test, kestrike_lab))]
 pub(crate) mod withheld;
+}
+crate::outside_net_unit! {
 #[cfg(test)]
 mod withheld_tests;
+}
 
 #[cfg(test)]
 pub(crate) use attach_tests::{

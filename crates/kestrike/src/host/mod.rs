@@ -136,16 +136,24 @@ pub mod lab;
 pub mod lane;
 pub mod link;
 pub mod plan;
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(any(test, kestrike_lab))]
 mod provision;
+}
+}
 pub mod recover;
 pub mod renewal;
 pub mod serve;
 pub mod supervise;
 #[cfg(kani)]
 mod supervise_kani;
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(any(test, kani))]
 mod supervise_rules;
+}
+}
 pub mod time_namespace;
 
 pub use agent::Agent;
@@ -168,20 +176,40 @@ pub use serve::{
     teardown, wait,
 };
 
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod agent_composed_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod agent_hosts_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod agent_restart_tests;
+}
+}
 #[cfg(test)]
 pub(crate) mod exit_tests;
 #[cfg(test)]
 pub(crate) mod fencer_tests;
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod first_end_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod held_shape_key_tests;
+}
+}
 #[cfg(test)]
 mod inputs_tests;
 #[cfg(test)]
@@ -190,7 +218,11 @@ pub(crate) mod recover_reach_tests;
 mod recover_tests;
 #[cfg(test)]
 mod standby_tests;
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod starting_replay_tests;
+}
+}
 #[cfg(test)]
 mod wait_tests;

@@ -1075,6 +1075,10 @@ pub(crate) fn check(
     (holds.into_iter().find(|(_, holds)| !holds)).map(|(code, _)| code)
 }
 
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(all(test, not(loom)))]
 #[path = "words_tests.rs"]
 mod tests;
+}
+}

@@ -288,6 +288,10 @@ pub fn open(
     Ok((sender, boot, message))
 }
 
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 #[path = "probe_tests.rs"]
 mod tests;
+}
+}

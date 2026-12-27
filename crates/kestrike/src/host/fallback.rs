@@ -371,9 +371,13 @@ fn planted() -> Option<Plant> {
     PLANT.with(std::cell::Cell::get)
 }
 
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 #[path = "fallback_handover_tests.rs"]
 mod handover_tests;
+}
+}
 #[cfg(test)]
 #[path = "fallback_reach_tests.rs"]
 pub(crate) mod reach_tests;

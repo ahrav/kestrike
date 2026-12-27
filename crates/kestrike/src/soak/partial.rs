@@ -237,6 +237,10 @@ impl Partial {
     }
 }
 
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 #[path = "partial_tests.rs"]
 mod tests;
+}
+}

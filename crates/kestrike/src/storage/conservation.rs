@@ -55,9 +55,11 @@ use super::slot::Record;
 use super::tables::{SlotIndex, Tables};
 use super::word::{self, SlotState};
 
+crate::outside_net_unit! {
 #[cfg(test)]
 #[path = "conservation_tests.rs"]
 mod tests;
+}
 
 /// One extent a held slot names, in payload units.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]

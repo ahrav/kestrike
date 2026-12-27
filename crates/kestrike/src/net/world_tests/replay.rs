@@ -987,8 +987,12 @@ fn candidates((edit, manifest): &(Edit, Manifest), turns: u64) -> Vec<(Change, E
     out
 }
 
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod tests;
+}
 
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod recovery_tests;
+}

@@ -807,6 +807,10 @@ impl<'a> Builder<'a> {
     }
 }
 
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 #[path = "../status_build_tests.rs"]
 mod tests;
+}
+}

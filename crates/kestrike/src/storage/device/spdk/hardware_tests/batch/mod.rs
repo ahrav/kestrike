@@ -8,17 +8,73 @@ macro_rules! unit_test {
     ($($test:tt)*) => { $crate::cell_unit_test! { $($test)* } };
 }
 
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 mod given;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 mod given_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 mod judged;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 mod judged_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 mod kept;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 mod measure;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 mod measure_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 mod record;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 mod record_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 mod requests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 mod run;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 mod run_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 mod sums;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 mod sums_tests;
+}
+}

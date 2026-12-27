@@ -1578,21 +1578,37 @@ pub fn wait_with<S: Store, L: WatermarkLog, X>(
     }
 }
 
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 #[path = "serve_clock_line_tests.rs"]
 pub(super) mod clock_line_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 #[path = "serve_deadline_tests.rs"]
 mod deadline_tests;
+}
+}
 #[cfg(test)]
 #[path = "serve_loop_tests.rs"]
 pub(super) mod loop_tests;
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 #[path = "serve_progress_tests.rs"]
 mod progress_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 #[path = "serve_record_tests.rs"]
 pub(crate) mod record_tests;
+}
+}
 #[cfg(test)]
 #[path = "serve_tests.rs"]
 pub(crate) mod tests;

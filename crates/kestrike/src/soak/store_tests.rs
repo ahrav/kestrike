@@ -15,8 +15,12 @@ use crate::bind::record_step::{RecordStep, Scripted, scripted_run};
 use crate::failover::records::Record;
 use crate::storage::store::Tracked;
 
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[path = "store_aside_tests.rs"]
 mod aside;
+}
+}
 #[path = "store_failed_sync_tests.rs"]
 pub(super) mod failed_sync;
 #[path = "store_record_mount_tests.rs"]

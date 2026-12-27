@@ -228,6 +228,10 @@ fn answered(result: libc::c_int) -> io::Result<()> {
     Ok(())
 }
 
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 #[path = "device_file_tests.rs"]
 mod tests;
+}
+}

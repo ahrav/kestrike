@@ -799,18 +799,38 @@ impl Core {
     }
 }
 
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 #[path = "supervise_grace_tests.rs"]
 mod grace_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 #[path = "supervise_keeper_tests.rs"]
 mod keeper_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 #[path = "supervise_planned_tests.rs"]
 mod planned_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 #[path = "supervise_sequence_tests.rs"]
 mod sequence_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 #[path = "supervise_table_tests.rs"]
 mod table_tests;
+}
+}

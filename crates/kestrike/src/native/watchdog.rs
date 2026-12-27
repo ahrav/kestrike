@@ -519,14 +519,26 @@ impl Drop for Watchdog {
     }
 }
 
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 #[path = "watchdog_hold_tests.rs"]
 mod hold_tests;
+}
+}
 
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 #[path = "watchdog_latch_tests.rs"]
 mod latch_tests;
+}
+}
 
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 #[path = "watchdog_rearm_tests.rs"]
 mod rearm_tests;
+}
+}

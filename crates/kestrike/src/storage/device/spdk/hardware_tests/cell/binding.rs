@@ -38,8 +38,12 @@ pub(crate) use kinds::kinds_subcommand;
 
 pub(crate) mod proof;
 pub(crate) use proof::quiet;
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod quiet_tests;
+}
+}
 
 pub(crate) const KIND: &str = "ebs";
 const KERNEL_DRIVER: &str = "nvme";
@@ -437,8 +441,12 @@ macro_rules! forward_single_reach {
 }
 pub(crate) use forward_single_reach;
 
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod forward_tests;
+}
+}
 
 #[cfg(test)]
 macro_rules! refusal_cases {

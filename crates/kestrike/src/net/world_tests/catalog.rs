@@ -280,5 +280,7 @@ pub(crate) fn listing() -> String {
     out
 }
 
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod tests;
+}

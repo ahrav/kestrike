@@ -391,37 +391,97 @@ use super::host::{Host, STATUS_BYTES};
 use super::joined_threads::joined;
 use super::tool::{Word, raw};
 
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(all(test, not(loom)))]
 mod closing_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(all(test, not(loom)))]
 mod early_id_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(all(test, not(loom)))]
 mod exec_window_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(all(test, not(loom)))]
 mod fd_move_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(all(test, not(loom)))]
 mod id_order_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(all(test, not(loom)))]
 mod late_join_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(all(test, not(loom)))]
 mod leader_unshare_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(all(test, not(loom)))]
 mod listing_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(all(test, not(loom)))]
 mod refused_attributes_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(all(test, not(loom)))]
 mod reused_id_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(all(test, not(loom)))]
 mod task_change_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(all(test, not(loom)))]
 mod task_stat_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(all(test, loom))]
 mod walk_model;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(all(test, not(loom)))]
 mod walk_tests;
+}
+}
 
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(all(test, not(loom)))]
 mod tests;
+}
+}
 
 /// The count of work not yet finished: [`AtomicUsize`] in a walk.
 trait Count: Default + Sync {

@@ -4278,6 +4278,10 @@ impl std::error::Error for UnreadMountTable {
     }
 }
 
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 #[path = "function_left_tests.rs"]
 mod function_left_tests;
+}
+}

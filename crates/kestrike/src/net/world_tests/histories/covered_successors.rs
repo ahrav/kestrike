@@ -807,5 +807,7 @@ pub(super) const COVERED_SUCCESSORS: [History; 13] = [
     ),
 ];
 
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod tests;
+}

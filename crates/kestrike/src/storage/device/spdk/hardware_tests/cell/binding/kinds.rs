@@ -6,11 +6,19 @@
 #[path = "kinds_tests.rs"]
 mod tests;
 
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod gated;
+}
+}
 
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod gated_tests;
+}
+}
 
 #[cfg(test)]
 macro_rules! unit_test {

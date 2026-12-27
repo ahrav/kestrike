@@ -1930,9 +1930,13 @@ impl LogReading {
     }
 }
 
+crate::outside_net_unit! {
 #[cfg(test)]
 #[path = "watermark_decode_tests.rs"]
 mod decode_tests;
+}
+crate::outside_net_unit! {
 #[cfg(test)]
 #[path = "watermark_formats_tests.rs"]
 mod formats_tests;
+}

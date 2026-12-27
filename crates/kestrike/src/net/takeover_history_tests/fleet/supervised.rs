@@ -1098,6 +1098,8 @@ pub(super) fn kill_witnesses(report: &Report) -> Vec<(bool, &'static str)> {
     ]
 }
 
+crate::outside_storage_unit! {
 #[cfg(test)]
 #[path = "supervised_tests.rs"]
 mod tests;
+}

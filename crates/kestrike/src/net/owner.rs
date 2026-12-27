@@ -130,13 +130,17 @@ impl OwnerConfig {
 #[path = "owner_tenure_tests.rs"]
 pub(crate) mod tests;
 
+crate::outside_storage_unit! {
 #[cfg(test)]
 #[path = "owner_loss_grant_tests.rs"]
 mod loss_grant_tests;
+}
 
+crate::outside_storage_unit! {
 #[cfg(test)]
 #[path = "owner_kept_reply_tests.rs"]
 mod kept_reply_tests;
+}
 
 #[cfg(kani)]
 mod verification {

@@ -1443,13 +1443,21 @@ pub(crate) fn enrolled(holder: &Holder, volume: &VolumeRecord, pair: Pair) -> Re
     }
 }
 
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 #[path = "restart_lineage_tests.rs"]
 mod lineage_tests;
+}
+}
 #[cfg(test)]
 #[path = "restart_tests.rs"]
 pub(crate) mod tests;
 
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 #[path = "restart_request_tests.rs"]
 mod request_tests;
+}
+}

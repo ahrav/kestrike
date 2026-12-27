@@ -283,11 +283,15 @@ pub(crate) fn stop_event(end: End, composed: Option<Composed>) -> Event {
     )
 }
 
+crate::outside_storage_unit! {
 #[cfg(test)]
 pub(crate) mod tests;
+}
 
+crate::outside_storage_unit! {
 #[cfg(test)]
 pub(crate) mod chaos_tests;
+}
 
 /// How far the world's emission has reached.
 #[derive(Debug, Default)]

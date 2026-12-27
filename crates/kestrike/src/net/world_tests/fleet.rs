@@ -270,5 +270,7 @@ pub(super) fn judge(ran: &Ran) -> (Terminal, Option<Violated>) {
     }
 }
 
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod tests;
+}

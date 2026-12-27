@@ -56,25 +56,45 @@
 //! The bucket's size, 128 bytes and fourteen pairs, is set by index bytes
 //! per visible key under churn at the configured load.
 
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod activation_order_tests;
+}
+}
 mod bucket;
 #[cfg(kani)]
 mod bucket_kani;
 mod geometry;
 mod hash;
 mod lanes;
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod reduce_oracle_tests;
+}
+}
 mod scan;
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(all(test, loom))]
 mod scan_model;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod scan_pending_pair_tests;
+}
+}
 mod sequence;
 mod summary;
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod summary_rate_tests;
+}
+}
 
 pub use bucket::{
     BucketLayout, BucketLayoutMismatch, CONTROL_MASK, FILTER_MASK, Identity, LANE_BITS,

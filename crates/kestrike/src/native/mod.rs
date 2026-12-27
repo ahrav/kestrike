@@ -155,25 +155,57 @@
 //!   controller leaves that controller to its caller's stage: under the
 //!   claim the release makes no stop of it.
 
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod arena_pool_charge_tests;
+}
+}
 mod bringup;
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod bringup_tests;
+}
+}
 mod burst;
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod burst_poison_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod burst_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod bus_master_clear_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod chain_tests;
+}
+}
 mod containment;
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod containment_lost_channel_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod containment_tests;
+}
+}
 mod dataplane;
 #[cfg(test)]
 mod dataplane_tests;
@@ -181,26 +213,54 @@ mod dataplane_tests;
 mod device_file;
 mod dma;
 mod ena;
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod ena_reset_log_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod ena_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod ended_watch_tests;
+}
+}
 mod env;
 #[cfg(test)]
 mod env_latch_tests;
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod env_tests;
+}
+}
 mod handoff;
 pub mod hosted;
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod hosted_tests;
+}
+}
 mod mempool;
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod mempool_forget_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod mempool_tests;
+}
+}
 #[cfg(test)]
 pub(crate) mod mock;
 mod pci;
@@ -214,12 +274,24 @@ mod watchdog;
 #[cfg(test)]
 pub(crate) mod watchdog_tests;
 mod wire;
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod wire_checksum_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 pub(crate) mod wire_fuzz_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod wire_tests;
+}
+}
 
 pub use bringup::{
     CallerStage, Cause, Dataplane, DataplaneConfig, Ended, Held, Release, ReleaseReport,

@@ -351,6 +351,8 @@ impl fmt::Display for OpenReason {
     }
 }
 
+crate::outside_net_unit! {
 #[cfg(test)]
 #[path = "open_tests.rs"]
 mod tests;
+}

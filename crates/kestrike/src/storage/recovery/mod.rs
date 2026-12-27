@@ -80,30 +80,46 @@ pub use load_guard::{
     load_guard,
 };
 mod block;
+crate::outside_net_unit! {
 #[cfg(test)]
 mod capture_membership_tests;
+}
 #[cfg(test)]
 pub(crate) mod capture_tests;
 #[cfg(test)]
 #[path = "capture_trace_tests.rs"]
 pub(crate) mod capture_trace;
+crate::outside_net_unit! {
 #[cfg(test)]
 mod capture_unrecorded_leave_tests;
+}
+crate::outside_net_unit! {
 #[cfg(test)]
 mod cause_tests;
+}
 pub mod checkpoint;
 #[cfg(test)]
 pub(crate) mod checkpoint_tests;
+crate::outside_net_unit! {
 #[cfg(test)]
 pub(crate) mod compact_unit_tests;
+}
+crate::outside_net_unit! {
 #[cfg(test)]
 mod confirm_read_tests;
+}
+crate::outside_net_unit! {
 #[cfg(test)]
 mod confirm_rule_tests;
+}
+crate::outside_net_unit! {
 #[cfg(test)]
 mod corruption_tests;
+}
+crate::outside_net_unit! {
 #[cfg(test)]
 mod damaged_slot_tests;
+}
 pub(crate) mod delta;
 pub(crate) mod delta_replay;
 #[cfg(test)]
@@ -111,59 +127,91 @@ pub(crate) mod delta_replay_tests;
 #[cfg(test)]
 pub(crate) mod delta_tests;
 mod durable;
+crate::outside_net_unit! {
 #[cfg(test)]
 mod first_landing_tests;
+}
+crate::outside_net_unit! {
 #[cfg(test)]
 mod guarded_load_cold_tests;
+}
 pub(crate) mod io_share;
+crate::outside_net_unit! {
 #[cfg(test)]
 mod io_share_tests;
+}
 pub use io_share::HostShare;
 pub(crate) use io_share::{IoClass, IoShare};
 mod journal;
+crate::outside_net_unit! {
 #[cfg(test)]
 pub(crate) mod key_pair_tests;
+}
 #[cfg(test)]
 pub(crate) mod label_tests;
 mod layout;
+crate::outside_net_unit! {
 #[cfg(test)]
 mod layout_tests;
+}
+crate::outside_net_unit! {
 #[cfg(test)]
 mod load_guard_tests;
+}
 pub(crate) mod look;
 mod persisted;
+crate::outside_net_unit! {
 #[cfg(test)]
 mod persisted_tests;
+}
 mod root;
+crate::outside_net_unit! {
 #[cfg(test)]
 mod root_tests;
+}
 #[cfg(test)]
 pub(crate) mod sealed_tests;
 mod sector;
 #[cfg(kani)]
 mod sector_kani;
+crate::outside_net_unit! {
 #[cfg(test)]
 mod sector_tests;
+}
 mod session;
+crate::outside_net_unit! {
 #[cfg(test)]
 mod session_move_tests;
+}
 #[cfg(test)]
 mod session_tests;
+crate::outside_net_unit! {
 #[cfg(test)]
 mod slot_counts_tests;
+}
+crate::outside_net_unit! {
 #[cfg(test)]
 mod stale_root_tests;
+}
+crate::outside_net_unit! {
 #[cfg(test)]
 mod stored_generation_tests;
+}
 pub(crate) mod suffix;
+crate::outside_net_unit! {
 #[cfg(test)]
 mod suffix_margin_tests;
+}
+crate::outside_net_unit! {
 #[cfg(test)]
 mod suffix_refusal_tests;
+}
 #[cfg(test)]
 pub(crate) mod suffix_tests;
+crate::outside_net_unit! {
 #[cfg(test)]
 mod tail_confirm_tests;
+}
 #[cfg(test)]
 pub(crate) mod unwritten_tests;
 #[cfg(test)]

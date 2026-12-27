@@ -236,6 +236,10 @@ impl std::fmt::Display for InForce {
     }
 }
 
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 #[path = "inputs_tests.rs"]
 mod tests;
+}
+}

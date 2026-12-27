@@ -19,8 +19,10 @@ use super::store_tests::{
 use crate::failover::flip::FlipRefusal;
 use crate::failover::records::{CoveragePage, ShardRecord};
 
+crate::outside_net_unit! {
 #[path = "marklog_replay_tests.rs"]
 mod marklog_replay;
+}
 
 /// A new process of the host: a client that starts at the watermark in the host's durable `log`.
 fn process(store: &Shared, log: &MemLog) -> Client<Shared, MemLog> {

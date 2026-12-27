@@ -528,8 +528,10 @@ pub(crate) fn order_loads() {
 #[cfg(all(test, target_os = "linux"))]
 mod fault_tests;
 
+crate::outside_net_unit! {
 #[cfg(test)]
 mod raw_words_tests;
+}
 
 #[inline(always)]
 fn linux_open(path: &CStr, flags: i32) -> i32 {

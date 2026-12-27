@@ -1449,9 +1449,13 @@ unsafe fn set_lengths(
     }
 }
 
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 #[path = "burst_expiry_tests.rs"]
 mod expiry_tests;
+}
+}
 
 #[cfg(test)]
 mod tests {

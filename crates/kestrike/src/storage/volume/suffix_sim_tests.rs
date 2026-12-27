@@ -6471,8 +6471,12 @@ fn a_failed_clock_sample_keeps_the_flush_interval_between_unstaged_tries() {
 #[path = "suffix_entry_cap_tests.rs"]
 mod entry_cap;
 
+crate::outside_net_unit! {
 #[path = "admitted_layout_tests.rs"]
 mod admitted_layout;
+}
 
+crate::outside_net_unit! {
 #[path = "suffix_lost_try_tests.rs"]
 mod lost_tries;
+}

@@ -37,8 +37,12 @@ thread_local! {
     pub(crate) static SCRIPTED_US: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
 }
 
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(all(test, loom))]
 mod hosted_model;
+}
+}
 #[cfg(all(test, not(loom)))]
 pub(crate) mod probe;
 

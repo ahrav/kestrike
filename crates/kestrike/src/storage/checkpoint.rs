@@ -2211,9 +2211,11 @@ impl SlotReader {
     }
 }
 
+crate::outside_net_unit! {
 #[cfg(test)]
 #[path = "checkpoint_key_pair_tests.rs"]
 mod key_pair_tests;
+}
 #[cfg(test)]
 #[path = "checkpoint_tests.rs"]
 pub(crate) mod tests;

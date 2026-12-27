@@ -622,6 +622,8 @@ impl ShardRoutes {
 #[path = "route_tests.rs"]
 pub(in crate::net) mod tests;
 
+crate::outside_storage_unit! {
 #[cfg(all(test, loom))]
 #[path = "route_model.rs"]
 mod route_model;
+}

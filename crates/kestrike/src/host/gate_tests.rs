@@ -1172,5 +1172,9 @@ fn an_unwind_inside_the_owner_s_start_reaches_the_caller_behind_the_bundle_s_dro
     }
 }
 
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[path = "gate_served_tests.rs"]
 mod served;
+}
+}

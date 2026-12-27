@@ -1237,5 +1237,7 @@ pub(crate) fn branch(
     })
 }
 
+crate::outside_storage_unit! {
 #[cfg(test)]
 pub(crate) mod tests;
+}

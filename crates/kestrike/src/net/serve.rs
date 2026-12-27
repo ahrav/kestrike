@@ -3260,10 +3260,14 @@ fn next_clear_of(words: &[u64], mask: &[u64], from: u32) -> Option<u32> {
     Some(((start + 1 + n) * 64) as u32 + word.trailing_zeros())
 }
 
+crate::outside_storage_unit! {
 #[cfg(test)]
 #[path = "serve_chunk_tests.rs"]
 mod chunk_tests;
+}
 
+crate::outside_storage_unit! {
 #[cfg(test)]
 #[path = "serve_rows_tests.rs"]
 mod rows_tests;
+}

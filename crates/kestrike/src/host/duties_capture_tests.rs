@@ -5665,8 +5665,12 @@ fn a_stage_under_the_other_encoding_ends_the_pass_abandoned_with_its_slot_free_a
     );
 }
 
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[path = "duties_capture_fallback_tests.rs"]
 mod fallback_tests;
+}
+}
 
 struct UnitWritten {
     step: (u8, Option<Unit>),
@@ -6385,8 +6389,16 @@ fn a_stopped_open_under_an_accepted_restart_leaves_the_end_of_a_tenure_with_a_lo
     });
 }
 
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[path = "duties_capture_side_list_tests.rs"]
 mod side_list_tests;
+}
+}
 
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[path = "duties_capture_absent_pair_tests.rs"]
 mod absent_pair_tests;
+}
+}

@@ -2302,15 +2302,19 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     }
 }
 
+crate::outside_net_unit! {
 #[cfg(test)]
 #[path = "apart_sim_tests.rs"]
 mod apart_sim_tests;
+}
 #[cfg(any(test, feature = "measure"))]
 #[path = "warm_cycle_tests.rs"]
 pub(crate) mod cycle_tests;
+crate::outside_net_unit! {
 #[cfg(test)]
 #[path = "warm_read_tests.rs"]
 mod read_tests;
+}
 #[cfg(test)]
 #[path = "warm_sim_tests.rs"]
 pub(crate) mod sim_tests;

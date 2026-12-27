@@ -1,7 +1,11 @@
 //! The ignored case `measure`: inputs, identity and bind, the tape, five phases, release, the judge and `RECORD`.
 
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 mod recovery_tests;
+}
+}
 
 #[cfg(test)]
 macro_rules! unit_test {

@@ -119,8 +119,10 @@ use super::{
 pub(crate) mod census;
 pub(crate) mod ledger;
 pub(crate) mod tape;
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod tests;
+}
 
 use self::ledger::{Accounted, Conservation, Sample};
 use self::tape::{Arrival, Buckets, Kind, Mix, PhaseReport, Tape};

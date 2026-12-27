@@ -1868,11 +1868,17 @@ fn whole<T>(mut results: Vec<T>, asked: usize) -> Vec<T> {
     }
     results
 }
+crate::outside_net_unit! {
 #[cfg(test)]
 mod successor_control_tests;
+}
 #[cfg(test)]
 pub(super) mod tally_saturation_tests;
+crate::outside_net_unit! {
 #[cfg(test)]
 mod volume_mark_tests;
+}
+crate::outside_net_unit! {
 #[cfg(test)]
 mod volume_memo_tests;
+}

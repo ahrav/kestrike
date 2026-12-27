@@ -703,6 +703,10 @@ fn completable(record: &ShardRecord, layout: &Layout) -> Result<(), Check> {
 #[path = "takeover_tests.rs"]
 pub(crate) mod tests;
 
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 #[path = "takeover_listing_tests.rs"]
 mod listing_tests;
+}
+}

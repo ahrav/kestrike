@@ -247,6 +247,10 @@ pub(super) fn recount<K: Kernel>(
     Ok((claim, (logical, bytes)))
 }
 
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 #[path = "count_tests.rs"]
 mod tests;
+}
+}

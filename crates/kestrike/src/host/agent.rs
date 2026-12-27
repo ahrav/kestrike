@@ -1884,12 +1884,20 @@ fn reading(liveness: Liveness) -> Reading {
     }
 }
 
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 #[path = "agent_health_tests.rs"]
 mod health_tests;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 #[path = "agent_keys_tests.rs"]
 mod keys_tests;
+}
+}
 #[cfg(test)]
 #[path = "agent_tests.rs"]
 pub(crate) mod tests;

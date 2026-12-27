@@ -184,6 +184,10 @@ impl Host {
     }
 }
 
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 #[path = "group_tests.rs"]
 mod tests;
+}
+}

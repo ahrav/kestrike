@@ -1006,6 +1006,10 @@ pub(crate) fn census(tape: &[u8]) -> Option<[Census; Point::ALL.len()]> {
     Some(out)
 }
 
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 #[path = "chaos_tests.rs"]
 pub(super) mod tests;
+}
+}

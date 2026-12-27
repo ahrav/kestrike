@@ -3699,8 +3699,12 @@ fn the_start_s_budget_holds_a_coverage_of_the_stated_entries_beside_a_plan_at_th
     );
 }
 
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[path = "outside_used_media_tests.rs"]
 mod outside_used_media;
+}
+}
 /// The plan's 10 s cap ends the sixth tenure's first roll before its pass finishes, and the next roll takes that
 /// pass's checkpoint. The script publishes up to 995 changes per tenure after the suffix log opens, and each tenure
 /// ends in a roll. The sixth tenure's pass covers 5,200 resident entries in 128 units. From that tenure's first

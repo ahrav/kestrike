@@ -1692,5 +1692,7 @@ const _: () = assert!(
         && BODY_CRC_AT == HEADER_CRC_AT + 4
 );
 
+crate::outside_storage_unit! {
 #[cfg(test)]
 pub(super) mod tests;
+}

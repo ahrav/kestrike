@@ -150,3 +150,17 @@ pub(crate) use command_unit_test;
 #[cfg(any())]
 #[path = "mod.rs"]
 mod tree;
+
+// A declaration under `outside_storage_unit!` is a test-only module that nothing the target `storage_unit`
+// compiles names. That target's root expands the macro to nothing; this root keeps the declaration.
+macro_rules! outside_storage_unit {
+    ($($modules:tt)*) => { $($modules)* };
+}
+pub(crate) use outside_storage_unit;
+
+// A declaration under `outside_net_unit!` is a test-only module that nothing the target `net_unit`
+// compiles names. That target's root expands the macro to nothing; this root keeps the declaration.
+macro_rules! outside_net_unit {
+    ($($modules:tt)*) => { $($modules)* };
+}
+pub(crate) use outside_net_unit;

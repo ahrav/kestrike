@@ -1875,6 +1875,10 @@ impl<'s, P: Platform, S: Stages<P>> Start<'s, P, S> {
     }
 }
 
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 #[path = "bringup_custody_tests.rs"]
 mod custody_tests;
+}
+}

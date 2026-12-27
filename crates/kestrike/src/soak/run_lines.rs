@@ -88,6 +88,10 @@ pub(super) fn concluded_line(outcome: &Result<Option<SoakFailure>, String>) -> S
     )
 }
 
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 #[path = "run_lines_tests.rs"]
 mod tests;
+}
+}

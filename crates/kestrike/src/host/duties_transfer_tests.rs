@@ -12,14 +12,26 @@ use crate::failover::planned::{Binding, Kind, PlannedRequest, RequestKey, Sequen
 use crate::failover::records::ShardRecord;
 use crate::failover::report::ExitOperation;
 
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[path = "duties_transfer_target_tests.rs"]
 mod target_tests;
+}
+}
 
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[path = "duties_finding_controls_tests.rs"]
 mod finding_tests;
+}
+}
 
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[path = "duties_restart_admission_tests.rs"]
 mod admission_tests;
+}
+}
 
 /// A driver defect a control plants.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

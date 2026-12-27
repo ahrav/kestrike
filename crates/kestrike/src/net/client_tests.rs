@@ -4122,9 +4122,21 @@ fn sent_frames(net: &Rc<RefCell<Net<'_>>>) -> Vec<(Kind, u64, u64)> {
     frames
 }
 
+crate::outside_storage_unit! {
 mod accepted;
+}
+crate::outside_storage_unit! {
 mod conforming_replies;
+}
+crate::outside_storage_unit! {
 mod first_send;
+}
+crate::outside_storage_unit! {
 mod packed;
+}
+crate::outside_storage_unit! {
 mod policy_items;
+}
+crate::outside_storage_unit! {
 mod request_numbers;
+}

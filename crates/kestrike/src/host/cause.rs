@@ -65,6 +65,10 @@ impl fmt::Display for Cause {
     }
 }
 
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 #[path = "cause_tests.rs"]
 mod tests;
+}
+}

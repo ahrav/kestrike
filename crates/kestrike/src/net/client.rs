@@ -59,8 +59,10 @@ thread_local! {
     pub(super) static NO_ROUTE_CHECK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+crate::outside_storage_unit! {
 #[cfg(test)]
 mod early_retire;
+}
 pub mod route;
 
 /// The owner, the client's only peer.
@@ -1977,6 +1979,8 @@ impl Sent {
     }
 }
 
+crate::outside_storage_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 #[path = "client_inbox_tests.rs"]
 mod inbox_tests;
+}

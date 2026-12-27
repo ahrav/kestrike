@@ -65,16 +65,26 @@ use crate::failover::records::{CoveragePage, Record, ShardRecord};
 use crate::net::ownership::Shard;
 use crate::storage::{CacheVersion, Session};
 
+crate::outside_net_unit! {
 #[cfg(test)]
 mod ack_tests;
+}
+crate::outside_net_unit! {
 #[cfg(test)]
 mod crash_tests;
+}
+crate::outside_net_unit! {
 #[cfg(test)]
 mod index_tests;
+}
+crate::outside_net_unit! {
 #[cfg(test)]
 mod saturated_tests;
+}
+crate::outside_net_unit! {
 #[cfg(test)]
 mod tests;
+}
 
 /// The bytes of one encoded entry: the 32-byte key, then the interval's low and high bounds, each a little-endian
 /// `u64`. A page's entry bytes are its entries' encodings in order; the page record's format version covers this

@@ -502,123 +502,198 @@ macro_rules! unit_test {
 }
 
 mod block_order;
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod blocked_reading_tests;
+}
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod blocks;
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod blocks_push_full_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod blocks_tests;
+}
 mod budget;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod builder;
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod builder_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod certify_pass_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod claim_preflight_tests;
+}
 mod config;
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod coverage_rejected_write_tests;
+}
 #[cfg(any(all(target_os = "linux", target_pointer_width = "64"), all(test, loom)))]
 mod credit;
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod credit_lost_attempt_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, loom))]
 mod credit_model;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, loom))]
 mod credit_steps;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, loom))]
 mod escrow_model;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod extent_census_churn_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod facade_drop_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, loom, target_os = "linux", target_pointer_width = "64"))]
 mod failed_write_model;
+}
 #[cfg(any(all(target_os = "linux", target_pointer_width = "64"), all(test, loom)))]
 mod fill;
+crate::outside_net_unit! {
 #[cfg(all(test, loom))]
 mod fill_model;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod fill_replay_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod fixture_ledger_tests;
+}
 mod geometry;
 pub(crate) use geometry::EXTENT_PAYLOAD;
+crate::outside_net_unit! {
 #[cfg(all(test, loom, target_os = "linux", target_pointer_width = "64"))]
 mod durable_prefix_model;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod geometry_tests;
+}
 #[cfg(any(all(target_os = "linux", target_pointer_width = "64"), all(test, loom)))]
 mod grace;
 #[cfg(all(kani, target_os = "linux", target_pointer_width = "64"))]
 mod grace_kani;
+crate::outside_net_unit! {
 #[cfg(all(test, loom))]
 mod grace_model;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod grace_replay_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod gray_read_tests;
+}
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod held;
 #[cfg(all(kani, target_os = "linux", target_pointer_width = "64"))]
 mod held_kani;
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod held_successor_eviction_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod later_header_key_tests;
+}
 mod layout;
 mod ledger;
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod lookup_deadline_oracle_tests;
+}
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod place_claim;
+crate::outside_net_unit! {
 #[cfg(all(test, loom))]
 mod publication_model;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod reclaim_replay_tests;
+}
 #[cfg(any(all(target_os = "linux", target_pointer_width = "64"), all(test, loom)))]
 mod row;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod sequence_read_tests;
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod sequence_replay_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod sequence_reserve_abort_tests;
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod sequence_tests;
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod sequence_write_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod visit_replay_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod visit_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, loom))]
 mod writable_model;
+}
 
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod acquire;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod admission;
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod admit_claim_tests;
+}
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod allocation;
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod anchor_certificate_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod anchor_grace_ledger_tests;
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod area_listing;
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod arena_owner_refusal_tests;
+}
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod attempt;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod attempt_tests;
+crate::outside_net_unit! {
 #[cfg(all(
     test,
     target_arch = "aarch64",
@@ -627,24 +702,39 @@ mod attempt_tests;
     not(loom)
 ))]
 mod barrier_tests;
+}
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod batch;
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod batch_elements_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod batch_lookahead_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod batch_prepayment_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod batch_spent_budget_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod batch_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod begin_fill_gate_tests;
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod boundary_tests;
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod budget_exhaustion_tests;
+}
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod cache;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
@@ -653,14 +743,20 @@ pub(crate) use cache::coverage as page_coverage;
 pub(crate) mod churn_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod claim_exit_tests;
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod claimable_units_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod clean_reserve_tests;
+}
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod closing;
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod closing_tests;
+}
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod completed;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
@@ -669,467 +765,795 @@ pub(crate) mod conservation;
 mod control;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod coverage;
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod departed_attempt_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod departed_record_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod depth_bound_tests;
+}
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub mod device;
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod drain_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod drop_unmap_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) mod entropy_tests;
+}
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod evict;
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod evict_departed_attempt_tests;
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod evict_invalidated_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod evict_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod expire;
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod expire_clock_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod expire_incumbent_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod expire_tests;
+}
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod extent;
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod extent_census_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod extent_payload_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod extent_return_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod failed_tries_tests;
+}
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod failed_writes;
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod held_extents_tests;
+}
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub mod store;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod store_crash_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) mod store_tests;
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod store_transfer_tests;
+}
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use extent::work_bound;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod capture;
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod capture_replay_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod capture_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod check_bound_policy_tests;
+}
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub mod checkpoint;
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod chunk_defect_page_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod claim_reserve_bound_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod clean_service_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod clock_sample_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod colliding_header_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod config_index_limit_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod config_reserve_fit_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod coverage_advance_refusal_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod coverage_hull_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod fill_close_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod final_return_tests;
+}
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod finalize;
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod first_pass_refusal_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) mod foreign_images;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod foreign_return_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod fragmented_refusal_tests;
+}
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod free;
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod funded_interval_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod funded_recovery_tests;
+}
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod gate;
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod grace_reader_tests;
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod grace_tests;
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod hand_refused_commit_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod header_mismatch_tests;
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod hit_tests;
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod holder_panic_tests;
+}
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod image;
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod in_flight_headroom_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod incarnation_retire_tests;
+}
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod init;
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod insert_summary_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod invalidate_full_key_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod invalidate_refusal_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod invalidate_sparing_tests;
+}
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod join;
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod join_refusal_tests;
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod join_tests;
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod keyops_replay_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod leaked_guard_tests;
+}
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod lease;
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod lease_deadline_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod lease_fault_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod lease_limit_tests;
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) mod lenses;
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod locator_start_tests;
+}
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod lookup;
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod lookup_excluded_charge_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod lookup_excluded_tag_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod lookup_missing_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, loom))]
 mod lookup_model;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod lookup_replay_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod lookup_shared_tag_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod lookup_short_budget_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod lookup_stale_candidate_tests;
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod lookup_tests;
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod lost_capacity_tests;
+}
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod maintain;
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod maintain_closed_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod maintain_minimum_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod maintain_repeat_tests;
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) mod maintain_tests;
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod maintain_unconfigured_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod maintain_unfunded_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod maintenance_tests;
+}
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod mapping;
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod media_fault_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod new_session_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod no_enabled_shard_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod node_list_descriptor_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod omitted_read_custody_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod oracle_custody_tests;
+}
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod os;
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod outstanding_tests;
+}
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod owner;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) mod owner_fixture;
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod owner_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod page_node_defect_index_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod park_decision_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod parked_cancel_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, loom))]
 mod parked_model;
+}
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod pending;
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod pending_walk_reads_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod placed_claim_hint_tests;
+}
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod placement;
 #[cfg(any(all(target_os = "linux", target_pointer_width = "64"), all(test, loom)))]
 mod policy;
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod policy_bit_write_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, loom))]
 mod policy_model;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod policy_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod pool_index_drops_tests;
+}
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub mod portable;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) mod prefetch;
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod prefix_tests;
+}
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod prepare;
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod prepare_ahead_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod prepare_answer_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod prepare_take_route_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod prepare_tests;
+}
 #[cfg(any(all(target_os = "linux", target_pointer_width = "64"), all(test, loom)))]
 mod probe;
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod promise_clean_reserve_tests;
+}
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod publication;
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod publication_close_tests;
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod publication_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod publish;
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod publish_refund_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod publish_refusal_cause_tests;
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod publish_tests;
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod read_lease_credit_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod read_refusal_lease_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod read_right_bound_tests;
+}
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod readiness;
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod readiness_table_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod readiness_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod ready_held_command_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod reclaim_certified_era_tests;
+}
 #[cfg(not(test))]
 mod record;
 #[cfg(test)]
 pub(crate) mod record;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod recovery;
+crate::outside_net_unit! {
 #[cfg(all(any(test, fuzzing), target_os = "linux", target_pointer_width = "64"))]
 mod recovery_judge;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod refund_bound_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod refused_unmap_retained_tests;
+}
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod register;
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod register_close_pin_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod register_replay_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod rekey_index_tests;
+}
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod release;
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod release_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod release_unwind_tests;
+}
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod remove;
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod remove_absent_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod remove_fingerprint_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod remove_overflow_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod remove_pool_gate_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod remove_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod reservation_cutoff_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod reservation_pinned_extent_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod reservation_refusal_tests;
+}
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod reserve;
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod reserve_clean_first_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod reserve_readiness_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod reserve_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod retire_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod retirement_era_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod retry_unwind_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod return_phase_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod reused_victim_slot_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod revoked_producer_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod run_bound_return_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod sector_damage_tests;
+}
 #[cfg(any(test, all(target_os = "linux", target_pointer_width = "64")))]
 pub(crate) mod seeded;
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod service_held_slot_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod service_malformed_row_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod service_sequence_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod service_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod service_underfunded_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod service_visit_sequence_tests;
+}
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod shards;
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod short_budget_service_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod short_budget_submit_tests;
+}
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod slot;
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod slot_publication_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod slot_tests;
+}
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod snapshot;
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod stale_return_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod strength_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod suffix_replay_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod superseded_session_tests;
+}
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod tables;
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod tables_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod terminal_era_pin_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod terminal_invalidate_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod terminal_replace_tests;
+}
 #[cfg(all(
     any(test, feature = "measure"),
     target_os = "linux",
     target_pointer_width = "64"
 ))]
 pub(crate) mod test_platform;
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod timed_out_terminal_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod visited_tests;
+}
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod volume;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use volume::activation;
+crate::outside_net_unit! {
 #[cfg(all(test, not(loom), target_os = "linux", target_pointer_width = "64"))]
 mod litmus_tests;
+}
 #[cfg(all(
     any(test, feature = "measure"),
     target_os = "linux",
     target_pointer_width = "64"
 ))]
 pub(crate) mod volume_fixture;
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod waiting_flag_progress_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod waiting_flag_refusal_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod walk_link_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, not(loom), target_os = "linux", target_pointer_width = "64"))]
 mod weak_memory_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod witness_tests;
+}
 mod word;
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod word_stale_park_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod word_tests;
+}
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod writable;
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod writable_extent_header_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod writable_layout_cutoff_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod writable_revoked_receive_tests;
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod writable_tests;
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod write_hold_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod write_quota_held_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod write_quota_refused_tests;
+}
+crate::outside_net_unit! {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod write_right_interval_tests;
+}
 
 pub use budget::{
     BudgetDimension, BudgetExhausted, BudgetShort, WorkBudget, WorkCounters, WorkKind,

@@ -7104,13 +7104,21 @@ mod tests {
     }
 }
 
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 #[path = "records_reach_tests.rs"]
 mod reach_tests;
+}
+}
 
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 #[path = "records_width_tests.rs"]
 mod width_tests;
+}
+}
 
 #[cfg(kani)]
 mod verification {

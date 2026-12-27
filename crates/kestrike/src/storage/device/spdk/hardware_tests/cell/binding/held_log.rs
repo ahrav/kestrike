@@ -128,6 +128,10 @@ impl Drop for HeldLog {
     }
 }
 
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 #[path = "held_log_tests.rs"]
 mod tests;
+}
+}

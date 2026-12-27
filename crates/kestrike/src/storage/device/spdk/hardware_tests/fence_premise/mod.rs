@@ -244,10 +244,18 @@
 //! failure and never as a landing. The record's header states what a run does not show; `session` holds those
 //! limits in words.
 
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 mod cases;
+}
+}
 mod handoff;
 mod issue;
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 mod own_key;
+}
+}
 mod pace;
 mod reading;
 mod record;
@@ -256,7 +264,11 @@ mod scan;
 mod session;
 mod stamp;
 pub(super) mod tap;
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 mod tests;
+}
+}
 mod writer;
 
 pub(super) use record::LINE_BOUND;

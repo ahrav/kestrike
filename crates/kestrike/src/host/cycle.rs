@@ -100,6 +100,10 @@ impl fmt::Display for CycleEnd {
     }
 }
 
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 #[path = "cycle_tests.rs"]
 mod tests;
+}
+}

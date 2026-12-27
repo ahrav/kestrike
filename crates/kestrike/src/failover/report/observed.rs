@@ -263,6 +263,10 @@ pub fn absent_pairs(absent: &AbsentCounts) -> u64 {
         .fold(0, |sum, cause| sum.saturating_add(absent.of(cause)))
 }
 
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[cfg(test)]
 #[path = "observed_tests.rs"]
 mod tests;
+}
+}

@@ -8621,16 +8621,36 @@ fn a_create_stopped_between_its_two_writes_still_holds_beside_another_shard_s_im
     assert_eq!(record_of(&cell, made).state, VolumeState::Provisioning);
 }
 
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[path = "replace_attach_host.rs"]
 mod attach_host;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[path = "replace_barrier.rs"]
 mod barrier;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[path = "replace_fence.rs"]
 pub(super) mod fence;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[path = "replace_foreign.rs"]
 mod foreign;
+}
+}
+crate::outside_storage_unit! {
+crate::outside_net_unit! {
 #[path = "replace_stage.rs"]
 mod stage;
+}
+}
 
 /// The directory states for shard 1 a layout that passes `Layout::check_floor` and fails `Layout::check_created`.
 /// The zone starts and names a standby for each shard. Shard 1's active volume then reads lost: each tick's replace

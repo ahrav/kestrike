@@ -48,83 +48,137 @@ mod area;
 #[cfg(kani)]
 mod area_kani;
 mod arena;
+crate::outside_net_unit! {
 #[cfg(test)]
 mod arena_tests;
+}
 mod config;
 mod custody;
 #[cfg(test)]
 pub(crate) mod custody_witness;
+crate::outside_net_unit! {
 #[cfg(test)]
 mod custody_witness_tests;
+}
+crate::outside_net_unit! {
 #[cfg(test)]
 mod device_answer_bytes_tests;
+}
 mod disk;
 #[cfg(test)]
 mod disk_contract;
+crate::outside_net_unit! {
 #[cfg(test)]
 mod disk_contract_control_tests;
+}
+crate::outside_net_unit! {
 #[cfg(test)]
 mod dropped_posting_tests;
+}
+crate::outside_net_unit! {
 #[cfg(test)]
 mod fault_tests;
+}
+crate::outside_net_unit! {
 #[cfg(test)]
 mod fidelity_tests;
+}
+crate::outside_net_unit! {
 #[cfg(test)]
 mod fit_tests;
+}
 mod geometry;
 mod identify;
+crate::outside_net_unit! {
 #[cfg(test)]
 mod identify_bytes_tests;
+}
+crate::outside_net_unit! {
 #[cfg(test)]
 mod identify_capture_tests;
+}
 #[cfg(any(test, feature = "measure"))]
 pub(crate) mod identify_fixture;
+crate::outside_net_unit! {
 #[cfg(test)]
 mod identify_saved_pages_tests;
+}
 #[cfg(test)]
 mod identify_tests;
+crate::outside_net_unit! {
 #[cfg(test)]
 pub(crate) mod loss_pairing;
+}
+crate::outside_net_unit! {
 #[cfg(test)]
 mod nic_held_return_tests;
+}
+crate::outside_net_unit! {
 #[cfg(test)]
 mod nic_tests;
+}
+crate::outside_net_unit! {
 #[cfg(test)]
 mod nvme_status_table_tests;
+}
+crate::outside_net_unit! {
 #[cfg(test)]
 mod own_record_count_tests;
+}
 mod packet;
 #[cfg(test)]
 mod persistence_contract;
+crate::outside_net_unit! {
 #[cfg(test)]
 mod persistence_tests;
+}
 mod pool;
+crate::outside_net_unit! {
 #[cfg(test)]
 mod pool_census_tests;
+}
+crate::outside_net_unit! {
 #[cfg(test)]
 mod pool_replay_tests;
+}
+crate::outside_net_unit! {
 #[cfg(test)]
 mod pool_tests;
+}
+crate::outside_net_unit! {
 #[cfg(test)]
 mod power_cut_tests;
+}
 mod profile;
+crate::outside_net_unit! {
 #[cfg(test)]
 mod profile_tests;
+}
 mod reach;
+crate::outside_net_unit! {
 #[cfg(test)]
 mod refused_report_bytes_tests;
+}
+crate::outside_net_unit! {
 #[cfg(test)]
 mod report_over_bound_tests;
+}
 mod reservation;
+crate::outside_net_unit! {
 #[cfg(test)]
 mod reserved_completion_tests;
+}
 mod shape;
+crate::outside_net_unit! {
 #[cfg(test)]
 mod shape_tests;
+}
 #[cfg(test)]
 pub(crate) mod sim;
+crate::outside_net_unit! {
 #[cfg(test)]
 mod sim_tests;
+}
 #[allow(
     clippy::disallowed_methods,
     clippy::disallowed_types,
@@ -133,24 +187,42 @@ mod sim_tests;
 mod spdk;
 mod status;
 mod table;
+crate::outside_net_unit! {
 #[cfg(test)]
 mod table_admit_tests;
+}
+crate::outside_net_unit! {
 #[cfg(test)]
 mod table_cancel_closed_tests;
+}
+crate::outside_net_unit! {
 #[cfg(test)]
 mod table_capacity_tests;
+}
+crate::outside_net_unit! {
 #[cfg(test)]
 mod table_charge_tests;
+}
+crate::outside_net_unit! {
 #[cfg(test)]
 mod table_custody_tests;
+}
+crate::outside_net_unit! {
 #[cfg(test)]
 mod table_driver_refusal_tests;
+}
+crate::outside_net_unit! {
 #[cfg(test)]
 mod table_stopped_drain_tests;
+}
+crate::outside_net_unit! {
 #[cfg(test)]
 mod table_tests;
+}
+crate::outside_net_unit! {
 #[cfg(test)]
 mod table_unaligned_tests;
+}
 mod torn_write;
 #[cfg(test)]
 mod write_cache;
