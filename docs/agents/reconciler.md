@@ -1724,12 +1724,18 @@ file of a higher `version` whose `layout` of the shard is the `layout:` line
 that `kestrike-record` prints for the lost volume. The same count rises, with
 the same row, where the adapter's volume spec refuses the layout
 (`Provider::admits`): the step asks the adapter ahead of its write credit and
-of the receipt, and starts the replacement on the first tick the adapter
+of the receipt, and starts the replacement once the adapter
 admits the layout. A shard that stands at either stop holds no receipt, and
 the loop keeps its refusal: from the survey behind the first alarm on, the
 shard's step takes no unit of `replacements_inflight_max`, so another shard's
 replacement starts beside it, and the step raises the alarm on each tick, a
-tick whose budgets are spent included. Beside another impaired volume the step writes the
+tick whose budgets are spent included. The step that finds its stop ended
+clears it and starts no unheld receipt, since it holds no unit: the start
+takes a unit on the next survey. A layout that can be created for no volume
+is a third stop of the same kind, with the refusal of
+`Layout::check_created`: the record's own layout and the directory's both
+hold fewer than six delta blocks, and the edit that ends it is the
+directory's. Beside another impaired volume the step writes the
 receipt held under the layout it takes, the record's or, for a record whose
 own layout can be created for no volume, the directory's, ahead of both
 stops and whatever the adapter answers for it, so the shard
@@ -2215,7 +2221,9 @@ that neither the witness binds nor a contradicted row names alarms
 the instance that each host of a contradicted row states
 (`Displacement::stated`): a sighting of it writes the barrier as a
 sighting of the witness's own instances does, so a flip parked at its
-commit fails its condition, and no detach takes it. The loop counts a
+commit fails its condition. No detach takes that instance by the
+statement alone; where another entry of the displaced record binds it,
+the fence's detach of that entry takes it. The loop counts a
 third sighting from the survey's own statements (`reclaim::sights`): a
 listed instance that a report gives to a host with an attach, ended or
 gone entry in the displaced record, whatever that entry binds. The
@@ -2228,13 +2236,39 @@ of the shard and so asks the fence's kept witness
 read the census reads the shard
 record, the receipt and the displaced record there, with no read of the
 spare's record, and writes the shard record back where the tick sights
-that witness (`Reconciler::pending_witness`). The fence also keeps the
+that witness (`Reconciler::pending_witness`). Where the tick lists nothing
+on the shard's active volume, that loop reads the shard record and, where
+it names a spare, the receipt, and no further record. Where the receipt
+reads held with that spare recorded as created, the loop writes the hold's
+barrier once for the receipt's attempt (`Reconciler::latch`), listing or
+none: the hold stops a detach and a flip and leaves the shard record's
+write-back to run. The fence also keeps the
 instances that an earlier witness of the same shard version bound, so a
 relisting by an instance whose gone entry a flip's mark shed from a full
 record still writes the barrier while that flip's commit can land
-(`ZoneLoop::fence_sights`). The write-back behind a refused barrier writes
+(`ZoneLoop::fence_sights`). It keeps the hosts of that earlier witness as
+well, so the statement of a host whose only entry such a mark shed still
+gives the sighting. Both count for the shard version they were kept for
+and for no later one. The loop keeps them in memory: a loop that starts
+behind such a mark reads its first witness there and holds no binding
+that the mark shed, so that instance's relisting gives it no sighting. The
+write-back behind a refused barrier writes
 nothing where the shard record names another active volume than the
-displaced one (`Reconciler::hold_barrier`). Where no entry of the displaced record accounts
+displaced one (`Reconciler::hold_barrier`). One barrier stands for one
+sighting. A barrier that no detach follows, one for a statement, for an
+earlier witness's instance, for a contradicted row, on a wait, behind the
+tick's steps or from a loop with no witness, is written where the shard
+record holds another version than the one this loop's last barrier left,
+or the tick lists other entries on the displaced volume than that barrier's
+tick did, or a survey between the two listed other entries or none, or
+stood `detach_settle_us` or more behind the survey ahead of it
+(`ZoneLoop::bar_stands`). While the same entries stand listed on each
+survey and the version stands, the loop writes neither record again: a
+flip parked ahead of that barrier has lost its condition, and a flip made
+behind it needs two clean listings of its own. The barrier of a fence step
+whose listing shows instances that the witness binds and none beside them,
+and the one owed behind a detach's return, are written on each such step.
+Where no entry of the displaced record accounts
 for the instance, the step alarms `Foreign` and sends no detach of it;
 where an entry binds it, the step goes the listed instance's road, with its
 detach. So the instance that a displaced
