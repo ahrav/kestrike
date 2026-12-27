@@ -1374,7 +1374,8 @@ fn the_reader_passes_a_whole_record_beside_the_peer_s_two_records_and_refuses_ea
         "premise"
     );
     let unstated = line(&json!({
-        "run": RUN, "cycle": CYCLE, "ordinal": 1, "start": "takeover", "successor": {}, "former": {},
+        "run": RUN, "cycle": CYCLE, "ordinal": 1, "start": "takeover", "open": "warm",
+        "successor": {"session": FIRST_SESSION}, "former": {"instance": INSTANCE},
     }));
     let restart = successor.replace("\"takeover\"", "\"restart\"");
     let refused_open = successor.replace("\"warm\"", "\"refused\"");
