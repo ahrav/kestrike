@@ -1785,6 +1785,66 @@ fn a_nomination_a_returned_owner_a_changed_record_and_a_new_loop_each_start_the_
 }
 
 #[test]
+fn a_survey_that_leaves_the_shard_s_records_unread_ends_the_wait_by_its_hosts() {
+    use crate::failover::zone_loop::observe::HostView;
+    use crate::storage::store::sim::Arm;
+    type Turn = fn(&mut Cell, Host, bool);
+    type Reads = fn(&HostView) -> bool;
+    let runs: Turn = |cell, host, up| match up {
+        true => {
+            list(cell, host, InstanceState::Running);
+            cell.silent.retain(|silent| *silent != host.get());
+        }
+        false => cell.lose(host.get()),
+    };
+    let suspects: Turn = |cell, host, on| {
+        cell.fixture.suspects.remove(&host.get());
+        if on {
+            let left_us = super::observe::S;
+            cell.fixture.suspects.insert(host.get(), left_us);
+        }
+    };
+    let suspecting: Reads = |view| {
+        let report = view.report.as_ref();
+        let left = report.and_then(|report| report.host.detector.self_suspect_us);
+        left.is_some_and(|left| left > 0)
+    };
+    let live: Reads = |view| view.verdict == HostEvidence::Live;
+    let lost: Reads = |view| view.verdict == HostEvidence::Lost;
+    let seen = |survey: &Survey, host: Host, reads: Reads| {
+        let view = survey.observation().zone.as_ref().unwrap();
+        (view.hosts.iter()).any(|seen| seen.entry.host == host && reads(seen))
+    };
+    let unread = |cell: &mut Cell| {
+        cell.store().schedule(Arm::Pass);
+        cell.store().schedule(Arm::Unavailable);
+        let (survey, _) = cell.tick();
+        let state = state_of(survey.plan(), 1).0;
+        assert!(matches!(state, ShardState::Unobserved(_)), "{state:?}");
+        survey
+    };
+    let cases: [(&str, bool, Turn, bool, Reads); 3] = [
+        ("returned owner", true, runs, true, live),
+        ("lost standby", false, runs, false, lost),
+        ("suspecting standby", false, suspects, true, suspecting),
+    ];
+    for (name, of_owner, turn, first, ends) in cases {
+        let (mut cell, owner, standby) = orphaned();
+        assert_eq!(rows(&mut cell, 10), [PROTECTED; 10], "{name}");
+        let host = if of_owner { owner } else { standby };
+        turn(&mut cell, host, first);
+        let ended = (0..40).any(|_| seen(&unread(&mut cell), host, ends));
+        assert!(ended, "{name}: read beside the unread records");
+        turn(&mut cell, host, !first);
+        let left = (0..40).any(|_| !seen(&unread(&mut cell), host, ends));
+        assert!(left, "{name}: no longer read");
+        let stands = |survey: &Survey| seen(survey, owner, lost) && seen(survey, standby, live);
+        assert!((0..40).any(|_| stands(&cell.tick().0)), "{name}");
+        assert_eq!(rows(&mut cell, DUE), due_rows(), "{name}");
+    }
+}
+
+#[test]
 fn an_ended_attach_of_the_owner_ends_the_wait() {
     let (mut cell, owner, standby) = orphaned();
     assert_eq!(rows(&mut cell, 10), [PROTECTED; 10]);

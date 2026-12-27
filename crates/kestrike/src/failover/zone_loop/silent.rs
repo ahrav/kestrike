@@ -149,6 +149,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             _ => false,
         };
         let lost = |host: Host| !owner_unread && verdict(host) == Some(HostEvidence::Lost);
+        let live = |host: Host| verdict(host) == Some(HostEvidence::Live);
+        let ended = |owner: Host, standby: Host| {
+            live(owner) || lost(standby) || seen(standby).is_none_or(suspects_itself)
+        };
         for held in &view.shards {
             let Ok(records) = &held.records else {
                 let kept = runs.get(&held.shard).is_some_and(|run| {
@@ -157,6 +161,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 });
                 if !kept {
                     runs.remove(&held.shard);
+                }
+                let over = |wait: &Wait| ended(wait.standing.0.owner, wait.standing.1);
+                if owed.get(&held.shard).is_some_and(over) {
+                    owed.remove(&held.shard);
                 }
                 continue;
             };
@@ -190,14 +198,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             let run = run.filter(|run| {
                 (run.owner, run.standby, run.volume, run.enrolled) == named && !rebooted(run)
             });
-            let live = |host: Host| verdict(host) == Some(HostEvidence::Live);
             let standing = (Target::of(&records.record), standby, volume);
             let wait = owed.get(&held.shard).copied();
             let wait = wait.filter(|wait| wait.standing == standing);
-            let taken = |view: &HostView| {
-                suspects_itself(view) || takes_over(&self.bounds, view, records, true)
-            };
-            let ends = live(holder) || lost(standby) || seen(standby).is_none_or(taken);
+            let taken = |view: &HostView| takes_over(&self.bounds, view, records, true);
+            let ends = ended(holder, standby) || seen(standby).is_some_and(taken);
             let read = seen(standby).is_some_and(|view| view.answered);
             if !ends && read && live(standby) && lost(holder) {
                 let since = |wait: Wait| now_us.saturating_sub(wait.stood_us);
