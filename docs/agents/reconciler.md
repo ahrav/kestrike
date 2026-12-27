@@ -1229,9 +1229,13 @@ head comes within 32 blocks of the reserved end, and a step sends at most
 two writes: one that certifies the suffix's durable prefix, where that prefix
 passed the
 certified end, and one that extends the reserved end, where the head came
-within the margin of it (`suffix_step` in
-`crates/kestrike/src/storage/checkpoint.rs`). Each checkpoint the owner
-publishes is one write more. So an owner's writes follow its changes, about
+within the margin of it or the step certifies because 32 blocks stand
+uncertified (`suffix_step` in
+`crates/kestrike/src/storage/checkpoint.rs`). A step is due behind each
+checkpoint the owner publishes as well, and writes only where it finds blocks
+to certify or room to reserve. A handoff or a publication that comes due makes
+one step due too. Each checkpoint the owner
+publishes is one write more, beside those of the step behind it. So an owner's writes follow its changes, about
 one for each change while they come further apart than a view period, and
 stay at or below two a view period while the journal grows by fewer than 32
 blocks in it, and come to about two for each 32 blocks under a faster load,
