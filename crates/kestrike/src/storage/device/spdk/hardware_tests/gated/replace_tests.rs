@@ -1460,7 +1460,7 @@ fn a_change_cut_behind_the_flip_keeps_the_identity_of_the_volume_ahead_and_a_sta
         let former = identity(&cell.base, &serial(&cell.ahead_volume()), NODES.0);
         let state = cell.base.state.clone();
         let cut = |volumes, units| {
-            std::fs::write(state.join(staging), b"").unwrap();
+            std::fs::write(state.join(staging), b"x").unwrap();
             faithful(volumes, units)
         };
         let refused = act_with(&mut cell, cut).unwrap_err();
