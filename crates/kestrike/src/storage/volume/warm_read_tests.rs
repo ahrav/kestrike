@@ -2613,7 +2613,7 @@ fn attach_charges_the_warm_envelope_to_the_engine_budget() {
     for (pool, taken) in rows {
         let storage = sourced();
         let buffers = arena_maintaining(pool, 4096);
-        let _taken: Vec<_> = (0..taken)
+        let held: Vec<_> = (0..taken)
             .map(|_| buffers.acquire(PoolKind::Maintenance).expect("premise"))
             .collect();
         let maintenance = pool - taken;
@@ -2676,7 +2676,7 @@ fn attach_charges_the_warm_envelope_to_the_engine_budget() {
             "premise: the limits hold four window charges of 4,096 input and 98,304 output bytes"
         );
         let command = size_of::<Option<super::super::metadata::Command<'static>>>();
-        let cells = (maintenance as usize).min(READ_DEPTH) - 1;
+        let cells = (pool as usize).min(READ_DEPTH) - 1;
         let expected = charge(true);
         let beyond = expected - charge(false) - cells * command;
         assert!(
@@ -2688,6 +2688,13 @@ fn attach_charges_the_warm_envelope_to_the_engine_budget() {
             (4 * 4096..=4 * (4096 + 98_304)).contains(&once),
             "the four windows are charged once: {once} bytes of the envelope stand in the limits' sum, at least the \
              windows' buffers and at most their charges, over {maintenance} free buffers of {pool}"
+        );
+        drop(held);
+        assert_eq!(buffers.report(PoolKind::Maintenance).free, pool);
+        assert_eq!(
+            charge(true),
+            expected,
+            "the charge over {pool} buffers is one with {taken} of them taken and with none"
         );
         let spare = sourced();
         let attach = |storage, limit: usize| {
@@ -2744,7 +2751,7 @@ fn attach_charges_the_warm_envelope_to_the_engine_budget() {
         assert_eq!(
             volume.metadata.commands.len(),
             super::super::metadata::READS + 1 + cells,
-            "command cells over {maintenance} free buffers of {pool}"
+            "command cells over a pool of {pool} buffers"
         );
         assert_eq!(budget.used(), expected);
         assert_eq!(charge(true), expected, "the estimate after attach");
