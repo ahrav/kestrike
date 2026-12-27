@@ -46,8 +46,9 @@ pub const FILE_BYTES: u64 = 64 << 10;
 /// principals, in the spelling the ceiling assumes. In that spelling a line ends in a bare line feed and its
 /// principal is written in at most ten digits, with no sign and no leading zero, so a line needs no more than
 /// 76 bytes: the 10 digits of the longest principal, `=`, the 64 hexadecimal digits of a key and the line feed.
-/// 65,536 bytes hold 862 such lines, 862 × 76 = 65,512, and not 863. The key loader takes two more spellings,
-/// and each lengthens a line: a carriage return ahead of the line feed, and a sign or leading zeros on a
+/// 65,536 bytes hold 862 such lines, 862 × 76 = 65,512, and not 863, with or without a line feed behind the
+/// last: the key loader takes a last line with no line feed, which is one byte shorter. It takes two spellings
+/// that lengthen a line as well: a carriage return ahead of the line feed, and a sign or leading zeros on a
 /// principal. With the carriage return a line of a ten-digit principal is 77 bytes, and 65,536 bytes hold 851
 /// such lines, 851 × 77 = 65,527, and not 852: a key file of 852 ten-digit principals in that spelling is
 /// refused as [`FileError::Size`], though a configuration of as many clients loads. The longest line the key
