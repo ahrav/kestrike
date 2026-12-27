@@ -788,8 +788,8 @@ fn select_within_allowance(
 /// unit it holds, beyond the whole charges of its own extent. The hand then
 /// rests on `first`, which the next step examines first, so `first` and the
 /// members between keep their place and their clear visited bit, and a
-/// member is passed over only for one whose return frees a whole charge at
-/// an eighth of its units or less. The read ends in front of the head and
+/// member is passed over only for one that holds at most an eighth of the
+/// units its return completes. The read ends in front of the head and
 /// does not wrap to the tail: the charge beside the newest member is the one
 /// its own placement split, and a step that took that member would undo
 /// each publication that splits a charge while the hand stands near the
