@@ -915,6 +915,18 @@ fn release_refuses_a_stale_record_or_a_device_it_did_not_bind() {
 
 pub(super) const PEERS: [Ipv4Addr; 2] = [Ipv4Addr::new(10, 0, 1, 9), Ipv4Addr::new(10, 0, 2, 7)];
 pub(super) const SECONDARY_BDF: &str = "0000:00:07.0";
+/// When `release` restores the fixture's ENI, it runs these commands in order.
+pub(super) const ENI_REPLAY: [&str; 9] = [
+    fake_links::VERSION,
+    fake_links::LINKS,
+    "ip link set dev if6 mtu 9001",
+    "ip link set dev if6 up",
+    "ip addr replace 10.0.1.5/24 brd 10.0.1.255 metric 1003 dev if6",
+    ROUTE_READ[0],
+    ROUTE_READ[1],
+    ROUTE_READ[2],
+    "ip route replace 10.0.1.0/24 proto kernel scope link src 10.0.1.5 metric 1003 dev if6",
+];
 
 /// Binds the fixture's ENI, with the volume when `volume` is set.
 pub(super) fn bind_eni(
@@ -1279,20 +1291,7 @@ fn release_restores_the_eni_and_its_network_state() {
         (Some("ena".into()), Some("ena".into()))
     );
     assert_eq!(observed(&fixture, BDF), (Some("nvme".into()), None));
-    assert_eq!(
-        *binder.kernel.runs.borrow(),
-        [
-            fake_links::VERSION,
-            fake_links::LINKS,
-            "ip link set dev if6 mtu 9001",
-            "ip link set dev if6 up",
-            "ip addr replace 10.0.1.5/24 brd 10.0.1.255 metric 1003 dev if6",
-            ROUTE_READ[0],
-            ROUTE_READ[1],
-            ROUTE_READ[2],
-            "ip route replace 10.0.1.0/24 proto kernel scope link src 10.0.1.5 metric 1003 dev if6",
-        ]
-    );
+    assert_eq!(*binder.kernel.runs.borrow(), ENI_REPLAY);
     assert!(!mappings_path(&fixture.state_dir()).exists());
 
     let fixture = Fixture::new(4096);

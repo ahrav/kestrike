@@ -10093,29 +10093,6 @@ fn the_controller_scan_refuses_an_entry_that_fails_to_read_behind_a_good_one() {
     );
 }
 
-/// Installs a seccomp filter that returns `EIO` for every `getdents64` call of the calling thread, so a directory
-/// the thread opens yields a failed read. The filter lasts for the thread's life.
-fn fail_directory_reads() {
-    let statement = |code: u32, jt: u8, k: u32| libc::sock_filter {
-        code: code as u16,
-        jt,
-        jf: 0,
-        k,
-    };
-    // The system call's number is the first word of `seccomp_data`.
-    let filter = [
-        statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0, 0),
-        statement(
-            libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K,
-            1,
-            libc::SYS_getdents64 as u32,
-        ),
-        statement(libc::BPF_RET, 0, libc::SECCOMP_RET_ALLOW),
-        statement(libc::BPF_RET, 0, libc::SECCOMP_RET_ERRNO | libc::EIO as u32),
-    ];
-    crate::seccomp::install(&filter, 0);
-}
-
 /// `resolve` returns `Err(IdentityError::Unverifiable("controllers"))` when the controller listing opens and its
 /// first read fails. A fresh child runs this case alone, so a host that refuses the filter ends that child.
 #[test]
@@ -10137,7 +10114,7 @@ fn a_listing_read_under_the_filter_is_unverifiable() {
     let listing = fixture.host.sys.join("class/nvme");
     let (first, resolved) = thread::scope(|scope| {
         let filtered = scope.spawn(|| {
-            fail_directory_reads();
+            super::tool_tests::refuse(libc::SYS_getdents64, libc::EIO);
             let first = fs::read_dir(&listing).map(|mut entries| {
                 let first = entries.next().map(|entry| entry.map(|entry| entry.path()));
                 first.map(|entry| entry.map_err(|error| error.raw_os_error()))
