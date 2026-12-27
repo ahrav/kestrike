@@ -35,30 +35,53 @@
 //!
 //! Exit 0 lists the file. Exit 2 reports, on standard error, a file that is
 //! unreadable or that does not parse as Rust, and lists nothing.
+//! If `print` returns an error, `source-anchors` attempts to write
+//! `source-anchors: standard output: <error>` to standard error, then exits
+//! with status 2. `complain` ignores a write that standard error refuses, so
+//! the exit status remains 2.
 
 mod gating;
 mod listing;
 mod value;
 
-use std::io::Read;
+use std::fmt;
+use std::fs::File;
+use std::io::{Read, Write};
+use std::os::fd::AsFd;
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
     let mut source = String::new();
     if let Err(error) = std::io::stdin().read_to_string(&mut source) {
-        eprintln!("source-anchors: standard input is unreadable: {error}");
+        complain(format_args!("standard input is unreadable: {error}"));
         return ExitCode::from(2);
     }
-    match listing::declarations(&source) {
-        Ok(declarations) => {
-            for declaration in declarations {
-                println!("{declaration}");
-            }
-            ExitCode::SUCCESS
-        }
+    let declarations = match listing::declarations(&source) {
+        Ok(declarations) => declarations,
         Err(error) => {
-            eprintln!("source-anchors: the source does not parse as Rust: {error}");
+            complain(format_args!("the source does not parse as Rust: {error}"));
+            return ExitCode::from(2);
+        }
+    };
+    let listing: String = declarations
+        .iter()
+        .map(|declaration| format!("{declaration}\n"))
+        .collect();
+    match print(listing.as_bytes()) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            complain(format_args!("standard output: {error}"));
             ExitCode::from(2)
         }
     }
+}
+
+fn complain(message: fmt::Arguments<'_>) {
+    let _ = writeln!(std::io::stderr().lock(), "source-anchors: {message}");
+}
+
+/// `print` propagates descriptor duplication failures and errors returned by `File::write_all`.
+fn print(text: &[u8]) -> std::io::Result<()> {
+    let duplicate = std::io::stdout().as_fd().try_clone_to_owned()?;
+    File::from(duplicate).write_all(text)
 }
