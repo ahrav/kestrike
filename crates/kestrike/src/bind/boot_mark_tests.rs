@@ -1224,11 +1224,14 @@ fn a_link_to_a_removal_s_own_file_is_another_entry_than_the_file() {
 
 /// Each of the three acts goes through the lock's held descriptor of the state directory, and none by the
 /// directory's path. The locked directory is renamed aside, and a stand-in takes its path with a mark of the
-/// running boot of its own. Under the lock an admission finds no mark and admits; a lay links its mark in the
+/// running boot of its own. Under the lock an admission finds no mark and admits. Its listing is the locked
+/// directory's too: an entry of the running boot at a process's aside name there refuses the start in that
+/// name, and the same entry in the stand-in alone refuses none. A lay links its mark in the
 /// locked directory and reports a directory sync that is scripted to fail for that directory's device and
 /// inode alone; the lift removes the laid mark; and an admission removes a stale mark of the locked directory.
 /// The stand-in keeps its one entry through all of it. An act by the lock's saved path meets the stand-in's
-/// mark and fails it: its admission is refused as `Current`.
+/// mark and fails it: its admission is refused as `Current`. An admission that lists by that path, or that
+/// opens a listed name by it, reads no aside entry of the locked directory and fails it as well.
 #[test]
 fn each_act_goes_through_the_held_directory_and_none_by_its_path() {
     /// Puts the locked directory back at its path, in the stand-in's place, so that the state's own drop
@@ -1259,6 +1262,22 @@ fn each_act_goes_through_the_held_directory_and_none_by_its_path() {
         "ok",
         "no mark stands in the locked directory"
     );
+    let [_, other] = asides();
+    fs::write(held.join(&other), BOOT).unwrap();
+    let before = (entries_of(&held), state.entries());
+    assert_eq!(
+        said(state.lock.admit_boot(Some(BOOT))),
+        format!("{other} {CURRENT}"),
+        "an aside entry of the locked directory"
+    );
+    assert_eq!((entries_of(&held), state.entries()), before);
+    fs::rename(held.join(&other), state.dir.join(&other)).unwrap();
+    assert_eq!(
+        told(state.lock.admit_boot(Some(BOOT))),
+        "ok",
+        "an aside entry of the stand-in alone"
+    );
+    fs::remove_file(state.dir.join(&other)).unwrap();
     let on_locked = Scripted::ErrnoOn {
         errno: libc::ENOSPC,
         device: locked.dev(),
