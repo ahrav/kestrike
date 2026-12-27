@@ -1232,8 +1232,6 @@ struct Round<'r, 'm> {
     write_room: usize,
     /// The read commands the device answered ahead of the tenure's first poll.
     reads: usize,
-    /// `threaded` is true when the tenure's lane runs its jobs on the lane thread.
-    threaded: bool,
 }
 
 /// The rounds a tenure of the cases may run: two time ceilings of the plan's capture policy and the rounds of
@@ -1732,7 +1730,6 @@ fn served<D: Disk, S: Store, L: WatermarkLog>(
                         installed,
                         write_room,
                         reads,
-                        threaded: held.is_some(),
                     });
                     for net in &nets {
                         net.borrow_mut().advance(turn.get());
@@ -2905,7 +2902,6 @@ fn put_each_waiting(
     (object, keys, behind): (&[u8], u64, u64),
 ) -> (u64, u64, u64) {
     let (mut published, mut refused, mut waiting) = (0, 0, 0);
-    let threaded = round.threaded;
     for (peer, client) in round.clients.iter_mut().enumerate() {
         if behind < 3 * peer as u64 {
             continue;
@@ -2920,11 +2916,10 @@ fn put_each_waiting(
         match put(client, &mut uploads[peer], named, object, round.now).0 {
             None => continue,
             Some(UploadOutcome::Published) => published += 1,
-            Some(UploadOutcome::Failed(Status::ObjectPressure)) => refused += 1,
-            // Publication returns `Contended` if the capture mutex stays busy through all `tries` attempts.
-            Some(UploadOutcome::Failed(Status::Contended)) if threaded => refused += 1,
-            // A PUT that the suffix log cannot record is refused at its reservation, as contended, on either lane.
-            Some(UploadOutcome::Failed(Status::Contended)) => refused += 1,
+            // A PUT ends `Contended` from two sources: a publication that finds the capture mutex busy through all
+            // its tries, on the lane thread, and a PUT that the suffix log cannot record, at its reservation, on
+            // either lane.
+            Some(UploadOutcome::Failed(Status::ObjectPressure | Status::Contended)) => refused += 1,
             Some(other) => panic!("client {peer}'s PUT {n} ended {other:?}"),
         }
         turned[peer] = refused > before;
