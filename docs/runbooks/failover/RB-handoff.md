@@ -756,8 +756,9 @@
   session its requests end `OwnerUnavailable`, and it serves the shard from the target's first READY. It
   holds for this one move: the shard's next standby is another host at another address.
 - **Timeout:** `{wave_progress_us}` from the admission of the handoff's action, shared with step 4.
-- **Deviation:** no holder, or one of the five things is missing: the clients stay at the former owner and
-  the target completes no read. The action then stays unreleased, past `{wave_progress_us}` the gate halts
+- **Deviation:** no holder for a client whose slot does not list the target, or one of the five things is
+  missing, the hop or the line of a client whose slot lists the target among them: those clients stay at the
+  former owner, and where no client of the shard reaches the target it completes no read. The action then stays unreleased, past `{wave_progress_us}` the gate halts
   `progress-unverified`, and it then refuses every handoff of the zone `halted` (step 3's Deviation states the
   `Abandon` and the `Resume` that end it). Escalate to `{escalation_owner}` with the record and the clients'
   words. A client the target does not admit, for its address, its principal or its endpoint identifier, opens
