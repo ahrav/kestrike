@@ -202,6 +202,9 @@ fn reported() -> std::sync::mpsc::Receiver<Attempt> {
     let (steps, reached) = std::sync::mpsc::channel();
     AHEAD.set(Some(Box::new(move |attempt| {
         let _ = steps.send(attempt);
+        if attempt == Attempt::Part && std::env::var_os("N_HOLD").is_some() {
+            std::thread::sleep(Duration::from_millis(30));
+        }
         Ok(())
     })));
     reached
