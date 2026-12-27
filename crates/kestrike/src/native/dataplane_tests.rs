@@ -206,6 +206,7 @@ const RECORDED_MAC: [u8; 6] = [0x0a, 0x11, 0x22, 0x33, 0x44, 0x55];
 /// The network function, on `vfio-pci`, by the reading of the port at its recorded address, which the stop asks once and of that address alone, each row with the caller's hold of a controller given as held:
 ///
 /// - A port of the ENA driver, with the recorded MAC or with another: cleared, and the stop is proven.
+/// - On no driver the rule is the same one: with a port of the ENA driver the function is cleared, and with no port it takes no write and the stop is unproven.
 /// - No port, a reading that failed, and a port of another driver's name: no write. With bus mastering on the stop is unproven; with it off the function counts as stopped and the stop is proven; with a register that reads all zeroes, which no read takes for a register, the stop is unproven.
 ///
 /// The volume's controller, on `vfio-pci` beside the ENI, by the caller's hold alone, each row with the start's own port at the ENI's address:
@@ -213,7 +214,7 @@ const RECORDED_MAC: [u8; 6] = [0x0a, 0x11, 0x22, 0x33, 0x44, 0x55];
 /// - Held: cleared.
 /// - Not held: no write. With bus mastering on the stop is unproven, and the ENI behind that controller is cleared all the same; with it off the controller counts as stopped.
 ///
-/// The case rejects a stop that clears a function by its driver link alone, which writes a function another holder drives; one that takes the caller's hold for the network function, or a port for the controller; one that asks the recorded MAC of the port, which leaves enabled the function of a start whose port's attach refused for its MAC; one that takes any port's name for the ENA driver's; one that counts a function with no control shown as stopped whatever its register reads; and one that ends at the first function with no control shown.
+/// The case rejects a stop that clears a function by its driver link alone, which writes a function another holder drives; one that takes the caller's hold for the network function, or a port for the controller; one that asks the recorded MAC of the port, which leaves enabled the function of a start whose port's attach refused for its MAC; one that takes any port's name for the ENA driver's; one that counts a function with no control shown as stopped whatever its register reads; one that ends at the first function with no control shown; and one that clears a function on no driver whatever shows of the start's control.
 #[test]
 fn the_stop_of_the_allowed_functions_writes_one_only_where_the_start_is_shown_to_control_it() {
     let recorded = mappings(false);
@@ -244,6 +245,22 @@ fn the_stop_of_the_allowed_functions_writes_one_only_where_the_start_is_shown_to
         );
         assert_eq!(seen, (stopped, Some(ends)), "row {row}: {reading:?}");
         assert_eq!(asked.get(), 1, "row {row}: the port is read once");
+    }
+
+    // On no driver the rule of control is the same one: a function the start is not shown to control takes no write.
+    for (reading, stopped, ends) in [
+        (ena_port(RECORDED_MAC), Ok(()), QUIET),
+        (PortReading::Absent, Err(Unproven), LIVE),
+    ] {
+        let scratch = Scratch::new("");
+        let host = scratch.host();
+        function_files(&host.pci(BDF), LIVE, Some(true));
+        let port = |_: &str| reading.clone();
+        let seen = (
+            stop_allowed(host, &recorded, port, true, file_backed),
+            command_at(&host.pci(BDF)),
+        );
+        assert_eq!(seen, (stopped, Some(ends)), "on no driver: {reading:?}");
     }
 
     let owner = mappings(true);

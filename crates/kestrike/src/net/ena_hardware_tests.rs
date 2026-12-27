@@ -57,9 +57,13 @@
 //! calls the bring-up itself under a configuration that admits a host with
 //! no IOMMU. The runner keeps the direct caller's rule of the bring-up by
 //! the function's stop: it claims the recorded function ahead of its
-//! start, and where the start ends at or behind its environment's native
+//! start. Under that claim a start that its registration, its caller's
+//! attach or its port's attach refuses has the function shown stopped
+//! inside its release, at the port's stop stage, ahead of everything the
+//! release gives back, or its release is held there. Where the start
+//! ends otherwise at or behind its environment's native
 //! initialization with no stop of the port proven, by a refused stage, a
-//! held release or an unwind, it has the function's bus mastering shown
+//! held release or an unwind, the runner has the function's bus mastering shown
 //! off before the case fails, as a hosted start does where its bring-up
 //! returns. Where that is not shown, the case's thread parks for good in
 //! place of failing, through the storage side's `hold`: the park attempts
@@ -115,7 +119,7 @@ use crate::native::{
     DataplaneError, DeviceStopped, DmaPolicy, EnaPort, Ended, Handoff, Link, Native, OpsReport,
     Port, PortError, RecoveryStage, RecoveryWatch, ReleaseStage, Returned, Role, Stages,
     StartError, StartupReport, Station, StopFailure, Supervisor, Unregistered, Watchdog, Wire,
-    bring_up, ignore_write_signals, in_reach, probed, run, watched,
+    bring_up, ignore_write_signals, in_reach, run, watched,
 };
 use crate::storage::device::connect::hold;
 use crate::storage::owner_fixture::{
@@ -804,14 +808,20 @@ const HELD_IN_REACH: &str = "the hardware case's network function may still reac
 /// where `caller` brings its device, and over that copy where it brings
 /// none, which is a client's stage: its environment is then given the
 /// port's address alone.
-/// Where the bring-up's call ends, it
+/// Under that claim a start that its registration, its caller's attach or
+/// its port's attach refuses is asked for the function's stop inside the
+/// bring-up's release, at the port's stop stage, ahead of everything that
+/// release gives back, and a stop that is not shown holds the release
+/// there. Where the bring-up's call ends, the runner
 /// asks whether the function is in reach, by the reading a hosted start
 /// makes where its bring-up returns ([`in_reach`]): nothing is asked for a
-/// start that ended ahead of its environment's native initialization or
-/// whose release shows the port's stop proven, and every other end gets
+/// start that ended ahead of its environment's native initialization,
+/// whose release shows the port's stop proven or whose release asked the
+/// claim's stop itself, and every other end gets
 /// the stages' checked stop, once. An unwind out of the bring-up returns
 /// no release to read and tells nothing of where it began, so it is read
-/// as one behind the probe with no stop proven. Where the stop is not
+/// as one behind the probe with no stop proven, and gets the stages'
+/// stop whether or not its release had asked one. Where the stop is not
 /// shown, the calling thread parks for good with [`HELD_IN_REACH`] as its
 /// notice, and so keeps the process and what it holds: the device may
 /// still write memory that an exit would hand back. Where it is shown, the
@@ -832,7 +842,8 @@ const HELD_IN_REACH: &str = "the hardware case's network function may still reac
 /// stage's stop, or the stop refuses, the start still ends as its outcome
 /// says, with the controller's stop unproven. Under the runner's claim
 /// the release makes no stop of the functions the environment was
-/// allowed, so the release shows nothing of that controller either.
+/// allowed: its port's stop stage speaks of the network function alone,
+/// so the release shows nothing of that controller either.
 ///
 /// # Panics
 ///
@@ -888,10 +899,9 @@ where
         )
     }));
     let unstopped = match &ended {
-        Ok(Ended { body, release }) => {
-            let probed = body.as_ref().err().is_none_or(probed);
-            in_reach(probed, release, || Stages::<P>::stop_function(stages))
-        }
+        Ok(Ended { body, release }) => in_reach(body.as_ref().err(), release, || {
+            Stages::<P>::stop_function(stages)
+        }),
         Err(_) => Stages::<P>::stop_function(stages).is_err(),
     };
     if unstopped {
