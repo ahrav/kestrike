@@ -173,6 +173,31 @@ impl Interval {
     fn within(self, other: Self) -> bool {
         other.low <= self.low && self.high <= other.high
     }
+
+    /// Whether `self` and `other` overlap or touch: each starts at most one version after the other ends, so their
+    /// hull equals their union.
+    fn meets(self, other: Self) -> bool {
+        other.low.0 <= self.high.0.saturating_add(1) && self.low.0 <= other.high.0.saturating_add(1)
+    }
+}
+
+/// `joined` returns the union of `interval` with every interval of `others` that the union [meets](Interval::meets),
+/// and the count of `others` outside that union. The union holds exactly the versions of `interval` and of the
+/// intervals it took in.
+fn joined(interval: Interval, others: impl Iterator<Item = Interval> + Clone) -> (Interval, usize) {
+    let mut union = interval;
+    loop {
+        let (before, mut kept) = (union, 0);
+        for other in others.clone() {
+            if union.meets(other) {
+                union = union.hull(other);
+            }
+            kept += usize::from(!other.within(union));
+        }
+        if union == before {
+            return (union, kept);
+        }
+    }
 }
 
 /// A key and an interval of its versions that an INVALIDATE covers.
@@ -345,10 +370,10 @@ pub(crate) fn well_formed(
 }
 
 /// The value a coverage write of `entry` puts over `page`: `page` itself when it is saturated or already blocks
-/// `entry`; otherwise `page` with `entry` added in place of the key's intervals it contains, the key's intervals
-/// replaced by their hull past `limits.intervals`, and the whole page saturated when its encoding would exceed
-/// `limits.page_bytes`. The result's blocked set contains `page`'s, and its fence is `page`'s. `None` when `page`'s
-/// entries do not decode.
+/// `entry`; otherwise the write uses [`joined`] to merge `entry` with the key's intervals that overlap or touch the
+/// growing union, with the key's intervals replaced by their hull past `limits.intervals`, and the whole page
+/// saturated when its encoding would exceed `limits.page_bytes`. The result's blocked set contains `page`'s, and
+/// its fence is `page`'s. `None` when `page`'s entries do not decode.
 pub fn merged(page: &CoveragePage, entry: Entry, limits: Limits) -> Option<CoveragePage> {
     let (chunks, rest) = page.entries.as_chunks::<ENTRY_LEN>();
     let decodes = rest.is_empty()
@@ -513,12 +538,16 @@ fn merge(draft: &mut Draft<'_>, entry: Entry, limits: Limits, held: Held<'_>) ->
     let head = key_head(&key);
     let keyed =
         |chunk: &[u8; ENTRY_LEN]| key_head(entry_key(chunk)) == head && entry_key(chunk) == &key;
-    let (mut blocked, mut count, mut kept, mut hull) = (false, 0, 0, interval);
+    let (mut blocked, mut count, mut hull) = (false, 0, interval);
+    let (mut union, mut kept) = (interval, 0);
     let mut meet = |other: Interval| {
         count += 1;
         blocked |= interval.within(other);
         hull = hull.hull(other);
-        kept += usize::from(!other.within(interval));
+        if union.meets(other) {
+            union = union.hull(other);
+        }
+        kept += usize::from(!other.within(union));
     };
     let (stated, reads) = match held {
         Held::None => (&[][..], false),
@@ -527,17 +556,25 @@ fn merge(draft: &mut Draft<'_>, entry: Entry, limits: Limits, held: Held<'_>) ->
         Held::Unread => (&[][..], true),
     };
     stated.iter().for_each(|&(_, other)| meet(other));
+    let mut appended = Vec::new();
     if reads {
         let (chunks, _) = draft.tail.as_chunks::<ENTRY_LEN>();
         #[cfg(test)]
         visit(chunks.len());
         for chunk in chunks.iter().filter(|chunk| keyed(chunk)) {
             let (low, high) = bounds(chunk);
+            appended.push(Interval { low, high });
             meet(Interval { low, high });
         }
     }
     if draft.saturated || blocked {
         return Change::Entry;
+    }
+    // The pass in which the union grew judged earlier intervals against a smaller union, so `joined` judges them
+    // all against the grown one.
+    if union != interval {
+        let others = (stated.iter().map(|&(_, other)| other)).chain(appended.iter().copied());
+        (union, kept) = joined(union, others);
     }
     let hulled = kept + 1 > limits.intervals;
     let removed = if hulled { count } else { count - kept };
@@ -547,7 +584,7 @@ fn merge(draft: &mut Draft<'_>, entry: Entry, limits: Limits, held: Held<'_>) ->
         (draft.dropped, draft.tail) = (Vec::new(), Vec::new());
         return Change::Saturated;
     }
-    let removes = |other: Interval| hulled || other.within(interval);
+    let removes = |other: Interval| hulled || other.within(union);
     if removed != 0 {
         let gone = stated.iter().filter(|(_, other)| removes(*other));
         draft.dropped.extend(gone.map(|&(index, _)| index));
@@ -568,7 +605,7 @@ fn merge(draft: &mut Draft<'_>, entry: Entry, limits: Limits, held: Held<'_>) ->
     let (added, change) = if hulled {
         (hull, Change::Hull(hull))
     } else {
-        (interval, Change::Entry)
+        (union, Change::Entry)
     };
     draft.tail.extend_from_slice(&key);
     draft.tail.extend(added.low.0.to_le_bytes());
@@ -716,6 +753,10 @@ fn saturated(fence: u64) -> CoveragePage {
 /// holds their hull, and a page whose held intervals would encode past `limits.page_bytes` saturates, dropping its
 /// keys.
 ///
+/// [`Coverage::adding`] merges the incoming interval with each held interval of the same key that overlaps or
+/// touches the growing union. The union covers exactly the versions in the incoming interval and the held
+/// intervals it absorbs.
+///
 /// The held intervals are one entry per `(key, interval)` in an open-addressing table of groups of eight slots.
 /// Each group has one control word of eight bytes, one per slot: [`EMPTY`], [`DELETED`], or the control byte of
 /// a full slot's [`KeyHash`]. A key's probe sequence visits groups triangularly from its hash's group and ends at the
@@ -757,8 +798,15 @@ const EMPTY: u8 = 0xFF;
 /// page byte limit.
 enum Adding {
     Held,
-    Hull { hull: Interval, on_page: usize },
-    Beside { inside: bool, on_page: usize },
+    Hull {
+        hull: Interval,
+        on_page: usize,
+    },
+    Beside {
+        union: Interval,
+        inside: bool,
+        on_page: usize,
+    },
 }
 /// A slot's control byte after its entry was removed from a group that held no [`EMPTY`] byte.
 const DELETED: u8 = 0x80;
@@ -1396,14 +1444,18 @@ impl Coverage {
                 self.place((key, hull), hash);
                 on_page
             }
-            Adding::Beside { inside, on_page } => {
+            Adding::Beside {
+                union,
+                inside,
+                on_page,
+            } => {
                 if inside {
-                    while let Some(slot) = self.find(&key, hash, |other| other.within(interval)) {
+                    while let Some(slot) = self.find(&key, hash, |other| other.within(union)) {
                         self.remove(slot);
                     }
                 }
                 self.reserve(1);
-                self.place((key, interval), hash);
+                self.place((key, union), hash);
                 on_page
             }
         };
@@ -1414,15 +1466,16 @@ impl Coverage {
     }
 
     fn adding(&self, at: usize, key: &[u8; 32], hash: KeyHash, interval: Interval) -> Adding {
-        let (mut held, mut kept, mut hull, mut inside) = (0, 0, interval, false);
+        let (mut held, mut kept, mut hull, mut union) = (0, 0, interval, interval);
+        // The held intervals of one key lie a version or more apart, so each one that meets the union meets
+        // `interval`, and one pass takes them all in.
         let contained = self.find(key, hash, |other| {
             held += 1;
             hull = hull.hull(other);
-            if other.within(interval) {
-                inside = true;
-            } else {
-                kept += 1;
+            if union.meets(other) {
+                union = union.hull(other);
             }
+            kept += usize::from(!other.within(union));
             interval.within(other)
         });
         if contained.is_some() {
@@ -1434,7 +1487,8 @@ impl Coverage {
             }
         } else {
             Adding::Beside {
-                inside,
+                union,
+                inside: kept < held,
                 on_page: self.on_page[at] - held + kept + 1,
             }
         }
