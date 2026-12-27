@@ -83,6 +83,9 @@ enum Read {
     Capture,
     /// A capture's IPv6 listings.
     Capture6,
+    /// A capture's address listing, the JSON of the device's addresses and
+    /// names.
+    Addresses,
     /// A bind's listing of the ENI's neighbor entries.
     Neighbors,
 }
@@ -179,6 +182,7 @@ impl StoodIn {
 /// The run is told by its words once it is fed: the read of the tool's
 /// version and the restore's link listings
 /// by their arguments, a
+/// capture's address listing by its arguments as well, a
 /// capture's IPv6 program by its family, the neighbor listing and a
 /// capture's IPv4 program by their input, which lists the neighbors or the
 /// rules, and the route listings of a restore's route read as the
@@ -199,6 +203,7 @@ impl Started for Relisted<'_> {
         let read = match (args.as_slice(), self.stdout) {
             (["-V"], _) => Read::Version,
             (["-json", "-details", "link", "show"], _) => Read::Links,
+            (["-json", "-details", "-N", "-batch", "-"], _) => Read::Addresses,
             (args, _) if args.contains(&"-6") => Read::Capture6,
             _ if input.starts_with("neigh ") => Read::Neighbors,
             _ if input.contains("rule show") => Read::Capture,
@@ -748,14 +753,15 @@ fn unverifiable(what: &'static str) -> Result<(), String> {
     ))
 }
 
-/// A capture admits a bind by what its listings hold: a route or a rule a
+/// A capture admits a bind by what its listings hold: a route, a rule or
+/// an address a
 /// flagged listing left out is state the bind would not record and the
-/// release would not restore. The capture's IPv4 listing and its IPv6
-/// listing each refuse the bind where `ip` flags them, as a failed run of
+/// release would not restore. The capture's IPv4 listing, its IPv6
+/// listing and its address listing each refuse the bind where `ip` flags them, as a failed run of
 /// `ip` does, before any driver write and with no record.
 #[test]
 fn a_bind_whose_capture_ip_flags_as_interrupted_is_refused_before_any_driver_write() {
-    for read in [Read::Capture, Read::Capture6] {
+    for read in [Read::Capture, Read::Capture6, Read::Addresses] {
         refused_on_the_flag(read, &bound_through(&[(read, DUMP_INTERRUPTED)]));
     }
 }
@@ -873,12 +879,12 @@ fn a_bind_whose_neighbor_listing_ip_flags_as_interrupted_is_refused_with_no_reco
 }
 
 /// Text on a listing's standard error that is none of `ip`'s sentences
-/// refuses a bind as `ip`'s sentence does: beside either listing of the
+/// refuses a bind as `ip`'s sentence does: beside each listing of the
 /// capture and beside the neighbor listing, before any driver write and
 /// with no record.
 #[test]
 fn a_bind_whose_listings_print_other_text_on_standard_error_is_refused_as_one_ip_flags() {
-    for read in [Read::Capture, Read::Capture6] {
+    for read in [Read::Capture, Read::Capture6, Read::Addresses] {
         refused_on_the_flag(read, &bound_through(&[(read, OTHER_TEXT)]));
     }
     let seen = bound_through(&[(Read::Neighbors, OTHER_TEXT)]);
@@ -914,6 +920,7 @@ fn a_bind_whose_listings_print_nothing_on_standard_error_succeeds() {
     let seen = bound_through(&[
         (Read::Capture, ""),
         (Read::Capture6, ""),
+        (Read::Addresses, ""),
         (Read::Neighbors, ""),
     ]);
     assert_eq!(
@@ -932,6 +939,7 @@ fn a_bind_whose_listings_print_nothing_on_standard_error_succeeds() {
             &[
                 (Read::Capture, Ended::Listed),
                 (Read::Capture6, Ended::Listed),
+                (Read::Addresses, Ended::Listed),
                 (Read::Neighbors, Ended::Listed)
             ][..]
         ),

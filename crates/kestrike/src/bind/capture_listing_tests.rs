@@ -72,18 +72,25 @@ fn the_words_altname_eth9_in_an_alias_give_the_eni_no_alternative_name() {
 /// The kernel takes an alternative name that holds a space, and `ip`
 /// prints the name a rule selects by as it stands in the rule's line,
 /// which the capture reads word by word. A rule that selects by the ENI's
-/// alternative name `up link` refuses the capture with `rules`. The
+/// alternative name `up link` refuses the capture with `rules`, and so does
+/// a rule that holds the name's later word alone, `iif link`: the capture
+/// holds a rule's line against each word of each alternative name. The
 /// control: beside a link with no such name the same rules name no name
 /// of the ENI, and the capture gives its state.
 #[test]
 fn a_rule_that_selects_by_an_alternative_name_with_a_space_refuses_the_capture() {
     let rules = "0:\tfrom all lookup local\n32765:\tfrom all iif up link lookup 100\n\
                  32766:\tfrom all lookup main\n32767:\tfrom all lookup default\n";
-    assert_eq!(captured_beside(&fake_links::ens6(), rules), Ok(()));
-    assert_eq!(
-        captured_beside(&fake_links::ens6().altname("up link"), rules),
-        Err(EniError::Unverifiable("rules"))
-    );
+    let later = rules.replace("iif up link", "iif link");
+    assert_ne!(later, rules);
+    for rules in [rules, later.as_str()] {
+        assert_eq!(captured_beside(&fake_links::ens6(), rules), Ok(()));
+        assert_eq!(
+            captured_beside(&fake_links::ens6().altname("up link"), rules),
+            Err(EniError::Unverifiable("rules")),
+            "{rules}"
+        );
+    }
 }
 
 /// An alternative name that holds a line feed lets a rule that selects by

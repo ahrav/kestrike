@@ -528,7 +528,9 @@ fn an_address_of_addr_info_is_taken_member_by_member_with_its_recorded_words() {
 /// `scope` and every other member outside the row, or of another type or
 /// range than the row's, as `addresses`; a missing scope (`scope`); a
 /// missing prefix length (`addresses`). The rows with
-/// two faults hold the order. Behind them, the listing's own object: one
+/// two faults hold the order: a prefix length of 33 answers `addresses`
+/// where the scope is missing as well, since the member is judged where
+/// it is printed and the missing scope behind every member. Behind them, the listing's own object: one
 /// object, of the device's name, with `addr_info` an array.
 #[test]
 fn an_address_outside_its_row_refuses_under_the_word_of_its_first_fault() {
@@ -621,6 +623,10 @@ fn an_address_outside_its_row_refuses_under_the_word_of_its_first_fault() {
             "addresses",
         ),
         (inet(",\"local\":\"10.0.1.5\",\"label\":\"ens6\""), "scope"),
+        (
+            inet(",\"local\":\"10.0.1.5\",\"prefixlen\":33,\"label\":\"ens6\""),
+            "addresses",
+        ),
         (less("local"), "addresses"),
         (less("prefixlen"), "addresses"),
     ];
