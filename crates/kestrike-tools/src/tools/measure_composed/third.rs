@@ -34,6 +34,7 @@ pub struct Run {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Row {
+    pub line: usize,
     pub intended_us: u64,
     pub start_us: u64,
     pub end_us: u64,
@@ -157,6 +158,7 @@ fn row(items: &[Value]) -> Option<Row> {
     let outcome = text(outcome).filter(|word| ["acked", "refused", "error"].contains(word))?;
     let outcome = OUTCOMES.iter().position(|word| *word == outcome)?;
     (intended_us <= start_us && start_us <= end_us).then_some(Row {
+        line: 0,
         intended_us,
         start_us,
         end_us,
@@ -288,7 +290,10 @@ impl Composed {
         for (at, line) in lines.enumerate() {
             let number = at + 2;
             match value(line, number)? {
-                Value::Array(items) => rows.push(row(&items).ok_or_else(|| refuse(number))?),
+                Value::Array(items) => rows.push(Row {
+                    line: number,
+                    ..row(&items).ok_or_else(|| refuse(number))?
+                }),
                 read => {
                     let read = phase(&read, std::mem::take(&mut rows));
                     let read = read.ok_or_else(|| refuse(number))?;

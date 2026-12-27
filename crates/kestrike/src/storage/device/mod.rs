@@ -56,6 +56,8 @@ mod custody;
 pub(crate) mod custody_witness;
 #[cfg(test)]
 mod custody_witness_tests;
+#[cfg(test)]
+mod device_answer_bytes_tests;
 mod disk;
 #[cfg(test)]
 mod disk_contract;
@@ -169,7 +171,7 @@ pub use acceptance::{
 pub(crate) use acceptance::{Assumed, assume_label};
 pub use acceptance::{Exclusion, exclusion};
 pub(crate) use acceptance::{Named, OpenReport, Unreported};
-pub(crate) use arena::charged as arena_charged;
+pub(crate) use arena::admitted as arena_admitted;
 pub use arena::{
     ArenaBacking, ArenaFailure, BufferArena, RegistrationHold, ReleaseBlocked, Released,
 };
