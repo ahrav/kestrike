@@ -61,6 +61,16 @@ pub(super) fn remote(dir: &std::path::Path) -> Result<Clocked, String> {
     Remote::adopt(dir, (RUN, CYCLE), largest(), (clock, SPAN))
 }
 
+pub(super) const UNBOUNDED_US: u64 = u64::MAX;
+
+pub(super) fn awaiting<'e>(
+    dir: &std::path::Path,
+    ended: &'e AtomicBool,
+) -> Result<Remote<impl FnMut() -> Option<u64> + use<'e>>, String> {
+    let clock = move || (!ended.load(Ordering::Acquire)).then_some(0);
+    Remote::adopt(dir, (RUN, CYCLE), largest(), (clock, SPAN))
+}
+
 pub(super) fn based(dir: &std::path::Path) -> super::super::cell::inputs::Base {
     let state = dir.to_str().unwrap().to_owned();
     let cycle = CYCLE.to_string();
@@ -218,15 +228,17 @@ pub(super) fn killed<'a, W: Inside<'a, Sim<'a>>>(
     PLANT.with(|planted| {
         *planted.borrow_mut() = Plant {
             link: Some(link),
+            wait_us: Some(UNBOUNDED_US),
             ..Plant::default()
         }
     });
     super::super::cell::commands::taken(&setup.state, 1, FIRST_BOOT, true).unwrap();
     let dir = setup.state.clone();
+    let ended = AtomicBool::new(false);
     let (tenured, filled) = std::thread::scope(|threads| {
         let client = threads.spawn(|| {
             let _stop = Raised(&stop);
-            let mut remote = remote(&dir)?;
+            let mut remote = awaiting(&dir, &ended)?;
             let session = opening(&dir, 1).session.ok_or("no session")?;
             fill(&mut remote, &dir, (&header(), session), &acts)
         });
@@ -237,7 +249,10 @@ pub(super) fn killed<'a, W: Inside<'a, Sim<'a>>>(
             patience_us: 200_000,
             ..Run::of(1)
         };
-        let tenured = tenured_by(rig, doubled, setup, run);
+        let tenured = {
+            let _ended = Raised(&ended);
+            tenured_by(rig, doubled, setup, run)
+        };
         (tenured, client.join().unwrap())
     });
     unhooked();
