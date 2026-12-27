@@ -199,6 +199,9 @@ thread_local! {
         const { std::cell::RefCell::new(Vec::new()) };
     /// Makes the next [`Mux`] reclaim on this thread unwind.
     pub(crate) static RECLAIM_UNWINDS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Makes the next [`Mux`] reclaim on this thread read as one that recovered its device and left it open
+    /// ([`Datagrams::recovered`]), until the reclaim behind it.
+    pub(crate) static RECLAIM_RECOVERS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// While a swallow is pending, the next [`Mux`] receive that fills a slot
@@ -222,6 +225,8 @@ pub(crate) struct Mux<'a> {
     pub(super) receives_after_reclaim: u64,
     pub(super) egress_reads: u64,
     reclaimed: bool,
+    /// Whether the latest reclaim took [`RECLAIM_RECOVERS`].
+    recovered: bool,
     swallow: Swallow,
 }
 
@@ -238,6 +243,7 @@ impl<'a> Mux<'a> {
             receives_after_reclaim: 0,
             egress_reads: 0,
             reclaimed: false,
+            recovered: false,
             swallow: Swallow::Unset,
         }
     }
@@ -342,10 +348,15 @@ impl<'a> Datagrams<'a> for Mux<'a> {
         );
         self.reclaims += 1;
         self.reclaimed = true;
+        self.recovered = RECLAIM_RECOVERS.replace(false);
         self.ends
             .iter_mut()
             .chain(&mut self.strangers)
             .for_each(Datagrams::reclaim);
+    }
+
+    fn recovered(&self) -> bool {
+        self.recovered
     }
 
     fn egress_exceeded(&mut self) -> Option<u64> {
@@ -5677,6 +5688,10 @@ impl<'a> Datagrams<'a> for Panicking<'a> {
         self.0.reclaim();
     }
 
+    fn recovered(&self) -> bool {
+        self.0.recovered()
+    }
+
     fn send(&mut self, batch: &[Outgoing<'_, 'a>]) -> Result<usize, DatagramError> {
         assert!(!self.1.get(), "the transport unwinds");
         self.0.send(batch)
@@ -8184,6 +8199,71 @@ fn a_withheld_get_answers_missing_and_an_admitted_read_completes() {
     collect(&mut client, served, &mut bytes);
     assert_eq!(client.outcome(served), Some(Outcome::Complete));
     assert_eq!(bytes, object);
+}
+
+#[test]
+fn an_owner_given_one_peer_read_answers_missing_until_it_is_ten_seconds_old_and_then_serves() {
+    use crate::failover::serving::Event;
+    let object = payload(40_000, 63);
+    let storage = storage(8);
+    let buffers = arena(8);
+    let receive = pool();
+    let client_pool = pool();
+    let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
+    let (client_end, owner_end, net) = network(64, 8384, 63, [Faults::default(); 2]);
+    let (mut owner, control) = start(
+        &storage,
+        &buffers,
+        &receive,
+        &[(key(1), 0, &object)],
+        vec![owner_end],
+    );
+    let time = Rc::new(std::cell::Cell::new(0));
+    owner.set_serving_clock(Box::new(Clock(Rc::clone(&time))));
+    let mut client = client(0, &client_pool, &releases, client_end);
+    let nets = [net];
+    let mut turn = open(&mut client, &mut owner, &control, &nets, 0);
+    owner.authority_event(Event::Refresh { at: 0 }, turn * 100);
+    owner.authority_event(Event::ReadFailed { sent_at: 2_500_000 }, turn * 100);
+    time.set(4_200_000);
+    let peer = Event::Peer {
+        read_at: Some(4_000_000),
+    };
+    owner.authority_event(peer, turn * 100);
+    let mut answers = Vec::new();
+    for at in [
+        5_000_000,
+        5_000_001,
+        14_000_000,
+        14_000_001,
+        61_500_000,
+        3_600_000_000,
+    ] {
+        time.set(at);
+        let get = client
+            .get(key(1), 0, 1 << 20, turn * 100, 30_000_000)
+            .unwrap();
+        let mut bytes = Vec::new();
+        turn = drive(
+            &mut [&mut client],
+            &mut owner,
+            &control,
+            &nets,
+            turn,
+            50_000,
+            |clients| {
+                collect(clients[0], get, &mut bytes);
+                clients[0].outcome(get).is_some()
+            },
+        );
+        collect(&mut client, get, &mut bytes);
+        let withheld = owner.authority_report().withheld;
+        answers.push((client.outcome(get), bytes == object, withheld));
+        assert!(client.retire(get), "the GET at {at} us releases its slot");
+    }
+    let served = (Some(Outcome::Complete), true, false);
+    let missed = (Some(Outcome::Missing), false, true);
+    assert_eq!(answers, [served, missed, missed, served, served, served]);
 }
 
 /// When `withhold` is true, the owner starts withholding after the device holds the GET's read. After 180 ms of turns, the helper samples `(withheld, (owner PARKED answer total, client parked_answers))` before releasing the read.

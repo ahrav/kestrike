@@ -15,15 +15,17 @@ use crate::failover::records::{LabelState, Reach, ShardRecord, VolumeId};
 use crate::failover::restart::tests::shard_now;
 use crate::failover::restart::{Local, LocalSource};
 use crate::failover::retire::Target;
-use crate::failover::single_reach::tests::{fenced_under, fresh_store, single};
-use crate::failover::single_reach::{HoldRecords, HoldSource};
+use crate::failover::single_reach::tests::{fenced_under, first_generation, fresh_store, single};
+use crate::failover::single_reach::{HoldRecords, HoldSource, WINDOW_MAX_US};
 use crate::failover::supersede_tests::{Disk, replace};
 use crate::host::recover::{Role, survey};
-use crate::host::recover_reach_tests::{recovered, recovered_as, tenure};
+use crate::host::recover_reach_tests::{
+    recovered, recovered_past_the_wait, recovered_under, tenure,
+};
 use crate::host::serve::Rising;
 use crate::host::{Exit, Inputs};
 use crate::storage::device::sim::{Media, SimControl, SimDisk, media};
-use crate::storage::gate_fixture::{arena_with, bounds_of, limits};
+use crate::storage::gate_fixture::{ZeroClock, arena_with, bounds_with, limits};
 use crate::storage::page_coverage::{Interval, Progress};
 use crate::storage::store::sim::{AsReconciler, MemLog, Shared};
 use crate::storage::store::{Client, Key};
@@ -107,7 +109,8 @@ pub(crate) fn successor_inputs() -> Inputs {
         volume: successor_volume(),
         ..*crate::host::recover_tests::inputs().holder()
     };
-    Inputs::new(shard(), holder, bounds_of(limits()), limits(), 4).unwrap()
+    let bounds = bounds_with(limits(), WINDOW_MAX_US, 0);
+    Inputs::new(shard(), holder, bounds, limits(), 4).unwrap()
 }
 
 pub(crate) fn successor() -> Disk {
@@ -153,7 +156,10 @@ fn lost_then<T>(
     arena: &crate::storage::BufferArena<TestPlatform>,
     then: impl FnOnce(&Lost, Evidence) -> T,
 ) -> (Lost, T) {
-    let store = fresh_store(single(fresh_tests::shard_record(0), reach));
+    let store = fresh_store(first_generation(single(
+        fresh_tests::shard_record(0),
+        reach,
+    )));
     let old = media(MEDIA);
     let (recovery, control) = recovered(&store, (&old, true), arena);
     let mut first = tenure(recovery);
@@ -232,10 +238,10 @@ fn successor_tenure<'a>(
     local: &mut Locals,
     arena: &'a crate::storage::BufferArena<TestPlatform>,
 ) -> (Owned<'a>, SimControl) {
-    let (recovery, control) = recovered_as(
+    let (recovery, control) = recovered_past_the_wait(
         &lost.store,
         (device, true),
-        arena,
+        (arena, Box::new(ZeroClock)),
         (&successor_inputs(), |_| local.clone()),
     );
     (tenure(recovery), control)
@@ -285,6 +291,108 @@ fn a_stop_and_start_reads_blank_device_and_one_write_starts_a_generation_that_en
         let now = shard_now(&lost.store);
         assert_eq!(now.generation, next.generation, "{reach:?}");
         assert_eq!((now.checkpoint, now.cut), (None, 0), "{reach:?}");
+    }
+}
+
+#[test]
+fn a_stop_inside_the_wait_leaves_no_label_and_the_next_owner_waits_the_whole_length() {
+    use super::super::{World, turn};
+    use crate::failover::serving::State;
+    use crate::host::HostGate;
+    use crate::host::renewal::Renewal;
+    use crate::host::serve::start_up;
+    use crate::host::serve::tests::{Wire, attachment, endpoint, inline};
+    use crate::storage::Operation;
+    use crate::storage::gate_fixture::{OwnerClock, Strategy};
+    const READ_PERIOD: u64 = 100;
+    let arena = arena_with(16, 9);
+    let (lost, _) = lost_then(Reach::Instance, &arena, superseded);
+    let local = Locals::default();
+    let now = Rc::new(Cell::new(0));
+    for (attempts, mark, inside) in [
+        (1, 20_001_000, &[1_000][..]),
+        (2, 35_000_000, &[15_000_000, 34_999_900, 35_000_000]),
+    ] {
+        now.set(inside[0]);
+        let strategy = Strategy::Honest {
+            offset_us: 0,
+            error_us: 0,
+        };
+        let serving = OwnerClock {
+            strategy,
+            now: Rc::clone(&now),
+        };
+        let clocked: (_, Box<dyn crate::storage::ServingClock>) = (&arena, Box::new(serving));
+        let sources = (&successor_inputs(), |_| local.clone());
+        let (recovery, control) =
+            recovered_under(&lost.store, (&lost.blank, true), clocked, sources);
+        let world = World::over(lost.store.clone());
+        let mut client = world.client();
+        let mut renewal = Renewal::new(&mut client);
+        let (storage, wire) = (crate::storage::warm_sim::storage(1), Wire::new());
+        let receive = wire.pool();
+        let mut budget = crate::storage::EngineBudget::new(1 << 26);
+        let gate = HostGate::qualified();
+        let started = start_up(
+            &gate,
+            tenure(recovery),
+            attachment(&storage),
+            endpoint(&wire, &receive),
+            &mut budget,
+            Some(&mut renewal),
+        );
+        let mut owner =
+            started.unwrap_or_else(|unbrought| panic!("the start ended {:?}", unbrought.exit));
+        inline(|| {
+            let interval = Interval::new(CacheVersion(0), CacheVersion(5)).unwrap();
+            let entry = (key_bytes(), interval);
+            let mut work = crate::storage::WorkBudget::new(1 << 20);
+            let held = owner.invalidate_interval(&entry.0, interval, 4, &mut work);
+            assert!(held.is_ok(), "premise: the INVALIDATE is held: {held:?}");
+            let mut pages = world.client();
+            let mut acknowledged = Vec::new();
+            for &at in inside {
+                now.set(at);
+                for _ in 0..64 {
+                    let rising = turn(&mut owner, &control, &gate, Some(&mut renewal), &world);
+                    assert_eq!(rising, Rising::Initializing, "E = {attempts}, at {at}");
+                }
+                assert_eq!(
+                    owner.serving_window(),
+                    (None, None, Some(mark)),
+                    "E = {attempts}, at {at}"
+                );
+                assert_eq!(renewal.sent_at(), Some(at), "a naming read was sent");
+                assert_eq!(owner.authority_state(), State::Recovering);
+                let covered = owner.cover_pending(&mut pages, &mut acknowledged, at);
+                assert_eq!(covered, Ok(()));
+                assert_eq!(
+                    (owner.held_invalidations(), acknowledged.len()),
+                    (1, 0),
+                    "E = {attempts}, at {at}: no acknowledgment inside the wait"
+                );
+                let record = shard_now(&lost.store);
+                assert_eq!((record.attempts, record.label), (attempts, None));
+                let commands = [Operation::Read, Operation::Write].map(|op| control.accepted(op));
+                assert_eq!(commands, [0, 0], "no device command inside the wait");
+            }
+            if attempts == 1 {
+                return;
+            }
+            now.set(mark + READ_PERIOD);
+            let risen = (0..4_000)
+                .map(|_| turn(&mut owner, &control, &gate, Some(&mut renewal), &world))
+                .find(|rising| *rising != Rising::Initializing);
+            assert_eq!(risen, Some(Rising::Live), "the wait ends by the clock");
+            let covered = owner.cover_pending(&mut pages, &mut acknowledged, now.get());
+            assert_eq!((covered, acknowledged), (Ok(()), vec![entry]));
+            let label = shard_now(&lost.store).label;
+            assert_eq!(
+                label.map(|label| label.state),
+                Some(LabelState::Committed),
+                "the label is written behind the wait"
+            );
+        });
     }
 }
 
@@ -599,7 +707,7 @@ fn a_write_back_ahead_of_each_label_write_ends_that_start_and_the_next_one_serve
  {
     for committing in [false, true] {
         let arena = arena_with(16, 9);
-        let record = single(fresh_tests::shard_record(0), Reach::Instance);
+        let record = first_generation(single(fresh_tests::shard_record(0), Reach::Instance));
         let store = fresh_store(record);
         let device = media(MEDIA);
         let (recovery, control) = recovered(&store, (&device, true), &arena);

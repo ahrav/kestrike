@@ -10,7 +10,7 @@ use crate::failover::report::{Ended, Phase, RecoveryStatus};
 use crate::failover::restart::tests::{host as a_host, shard_now, volume_id};
 use crate::failover::sim::host;
 use crate::failover::takeover::tests::{c_host, holder_of};
-use crate::host::agent::tests::{boot_of, keys, reporting};
+use crate::host::agent::tests::{boot_of, directory, keys, reporting};
 use crate::host::agent::{Agent, Inputs, PROGRESS_US, RESTART_GRACE_US, Synced};
 use crate::host::duties::STATUS_US;
 use crate::host::fencer_tests::commands;
@@ -88,7 +88,7 @@ fn agent() -> Agent {
         (&HostGate::qualified(), &Source::INITIAL),
         (a_host(), boot_of(a_host()), 1_000),
         bounds,
-        keys(a_host(), &[c_host(), host(21), host(22)]),
+        keys(a_host()),
         reporting(a_host(), 3 * WINDOW_US),
     )
     .unwrap()
@@ -151,6 +151,7 @@ fn risen_over(
         (host(21), Partition(2)),
         (host(22), Partition(3)),
     ];
+    let listed = directory(1, &placement);
     let mut agent = agent();
     let link = Link::default();
     let time = Rc::new(Cell::new(0_u64));
@@ -161,7 +162,7 @@ fn risen_over(
         let records = [shard_now(&store)];
         let sync = synced.then_some(Synced {
             records: &records,
-            placement: &placement,
+            directory: &listed,
         });
         let inputs = Inputs {
             statuses: &statuses,

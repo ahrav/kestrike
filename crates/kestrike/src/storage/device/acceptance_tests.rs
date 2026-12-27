@@ -1179,7 +1179,7 @@ fn a_sealed_verdict_holds_a_derived_unit_of_whole_512_byte_sectors_below_4096_by
                     assert_eq!(
                         reading == Observation::Undecodable(IdentifyMalformed::SectorSize(8)),
                         lbads == 8,
-                        "{name}"
+                        "{name}: the decode refuses a 256-byte logical block and no other"
                     );
                     let unit_bytes = match reading {
                         Observation::Read(AtomicReading {
@@ -1190,18 +1190,33 @@ fn a_sealed_verdict_holds_a_derived_unit_of_whole_512_byte_sectors_below_4096_by
                         Observation::Read(_) | Observation::Undecodable(_) => None,
                     };
                     if lbads == 13 {
-                        assert_eq!(unit_bytes, None, "{name}");
+                        assert_eq!(
+                            unit_bytes, None,
+                            "{name}: an 8,192-byte logical block derives no unit"
+                        );
                     }
                     let sealed = record.block_write() == BlockWrite::Sealed;
-                    assert_eq!(sealed, record.verdicts()[1] == SEALED, "{name}");
+                    assert_eq!(
+                        sealed,
+                        record.verdicts()[1] == SEALED,
+                        "{name}: the block-write mode is Sealed exactly where S2 accepts the sealed mechanism"
+                    );
                     let credited = unit_bytes
                         .is_some_and(|bytes| (512..4096).contains(&bytes) && bytes % 512 == 0);
-                    assert_eq!(sealed, kind != DeviceKind::Ebs && credited, "{name}");
+                    assert_eq!(
+                        sealed,
+                        kind != DeviceKind::Ebs && credited,
+                        "{name}: S2 is Sealed exactly for a unit of whole 512-byte sectors below 4,096 bytes on nvme and hdd"
+                    );
                     if sealed {
                         sealed_units.insert(unit_bytes.unwrap());
                     }
                     if unit_bytes == Some(4096) && kind != DeviceKind::Ebs {
-                        assert_eq!(record.verdicts()[1], ACCEPTED_S2, "{name}");
+                        assert_eq!(
+                            record.verdicts()[1],
+                            ACCEPTED_S2,
+                            "{name}: a unit of 4,096 bytes takes the atomic mechanism"
+                        );
                         atomic_at_boundary = true;
                     }
                 }
@@ -1882,7 +1897,11 @@ fn a_set_sharing_bit_refuses_s3_of_every_single_reach_row_and_ends_the_attach_un
         }
         assert_eq!(clear.ownership().verdict(), SINGLE_REACH, "{at}");
         assert!(clear.accepted() && !clear.unsupplied(), "{at}: {clear}");
-        assert_eq!(set.ownership().verdict(), shared_namespace, "{at}");
+        let verdict = set.ownership().verdict();
+        assert_eq!(
+            verdict, shared_namespace,
+            "{at}: with the sharing bit set S3 reads {verdict:?}"
+        );
         assert!(set.unsupplied(), "{at}: the attach ends unsupplied");
         assert_eq!(
             [0, 1, 3].map(|slot| set.verdicts()[slot]),
@@ -2719,4 +2738,57 @@ fn the_direct_seek_disk_on_1d0f_cd02_stays_refused_by_s1_with_and_without_the_la
         "S1 ProfileRefusal::VolatileWriteCache volatile_write_cache=true"
     );
     assert!(text.ends_with("verdict=refused"), "{text}");
+}
+
+#[test]
+fn an_area_on_the_shared_reach_is_atomic_at_every_atomic_unit() {
+    use crate::failover::records::Reach;
+    let below = |fields: Fields| Fields {
+        nsfeat: 0,
+        awun: 0,
+        awupf: 0,
+        nawun: 0,
+        nawupf: 0,
+        nabo: 0,
+        nabspf: 0,
+        vendor: None,
+        ..fields
+    };
+    let write = |key: Key, fields: Fields, assumed: bool| {
+        let _assumed = assumed.then(|| super::acceptance::assume_supplies(key.0));
+        record_at(key.0, key.1, &facts(fields), true).block_write()
+    };
+    let (mut shared, mut sealed) = (Vec::new(), Vec::new());
+    for key in identities() {
+        let fields = fields_of(key.0, key.1);
+        let at_floor = Fields {
+            awun: 7,
+            awupf: 7,
+            ..below(fields)
+        };
+        if crate::bind::identity_reach(key.0, key.1) != Reach::Shared {
+            sealed.push(write(key, below(fields), true) == BlockWrite::Sealed);
+            continue;
+        }
+        shared.push(key);
+        for (name, fields) in [
+            ("below", below(fields)),
+            ("floor", at_floor),
+            ("own", fields),
+        ] {
+            for assumed in [false, true] {
+                let area = write(key, fields, assumed);
+                assert_eq!(area, BlockWrite::Atomic, "{key:?} {name} {assumed}");
+            }
+        }
+    }
+    assert_eq!(
+        shared,
+        [(DeviceKind::Ebs, EBS_PCI)],
+        "the rows of shared reach"
+    );
+    assert!(
+        sealed.iter().any(|&sealed| sealed),
+        "a row of single reach reads Sealed under the same facts below the unit: {sealed:?}"
+    );
 }

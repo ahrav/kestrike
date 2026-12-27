@@ -2,7 +2,8 @@
 //! and the [`Store`] trait each class implements.
 //!
 //! A class gives linearizable reads and conditional writes on one record, every commit raising the record's
-//! version by one, and one reply per request that is a commit, a documented "not committed" refusal, or unknown.
+//! version by one, and one reply per request that is a commit, a documented "not committed" refusal, a throttled
+//! reply, or unknown.
 //! Every write is a create or an exact-version compare-and-swap of a whole value, so the client knows the value
 //! each of its commits holds.
 //!
@@ -10,6 +11,8 @@
 //!   A class that sends its writes to a service returns it only when a request byte may have reached the service.
 //!   Such a class returns [`Refusal::Unsent`] for a write whose call ended at its credential refresh or its
 //!   connection setup.
+//! - THROTTLED-MAY-COMMIT: The class returns [`Outcome::Throttled`] when the store replies that the request exceeds
+//!   its rate limit. The write may have committed.
 
 use core::num::NonZeroU64;
 
@@ -77,6 +80,8 @@ pub enum Outcome {
     NotCommitted(Refusal),
     /// The write may or may not have committed: a timeout, a failure that may commit, or a lost reply.
     Unknown,
+    /// The store replied that the request exceeds its rate limit. The write may have committed.
+    Throttled,
 }
 
 /// The largest record value a store class accepts, 400 KiB. The simulated and soak stores accept a value of this

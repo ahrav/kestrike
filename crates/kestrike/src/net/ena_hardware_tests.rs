@@ -107,10 +107,10 @@ use crate::native::mock::{self, Forged, MockPort, iova};
 use crate::native::registration_tests::Recorder;
 use crate::native::{
     ArenaRegistration, BUS_MASTER, Burst, CAUSE_TURNS, CallerStage, Dataplane, DataplaneConfig,
-    DataplaneError, DeviceStopped, DmaPolicy, EnaPort, Ended, Link, Native, OpsReport, Port,
-    PortError, RecoveryStage, RecoveryWatch, ReleaseStage, Returned, Role, Stages, StartError,
-    StartupReport, Station, StopFailure, Supervisor, Unregistered, Watchdog, Wire, bring_up,
-    ignore_write_signals, in_reach, probed, run, watched,
+    DataplaneError, DeviceStopped, DmaPolicy, EnaPort, Ended, Handoff, Link, Native, OpsReport,
+    Port, PortError, RecoveryStage, RecoveryWatch, ReleaseStage, Returned, Role, Stages,
+    StartError, StartupReport, Station, StopFailure, Supervisor, Unregistered, Watchdog, Wire,
+    bring_up, ignore_write_signals, in_reach, probed, run, watched,
 };
 use crate::storage::device::connect::hold;
 use crate::storage::owner_fixture::{
@@ -607,6 +607,10 @@ impl<C: CallerStage<TestPlatform>> CallerStage<TestPlatform> for Edges<'_, C> {
     fn completed(&mut self, stage: crate::native::Stage) {
         self.0.completed(stage);
     }
+
+    fn ahead_of_arena_release(&mut self, view: bool) {
+        self.0.ahead_of_arena_release(view);
+    }
 }
 
 /// One host's dataplane through the one bring-up, with `caller` as the
@@ -804,6 +808,7 @@ where
             mappings,
             None,
             supervisor,
+            None,
             platform,
             &mut budget,
             caller,
@@ -1098,11 +1103,16 @@ fn started<C: CallerStage<TestPlatform>>(
     lock: &OwnerLock,
     caller: &mut C,
 ) -> Ended<(), C::Error> {
+    // No case that starts through this polls its port or runs a recovery, so the writer takes no line. A
+    // sink would drop the reset log of a case that did.
+    let lines =
+        Handoff::over(std::io::sink(), "hardware-case-lines", 1, 1).expect("a drain thread");
     bring_up(
         config,
         mappings,
         lock,
         Arc::new(Unexpected),
+        &lines,
         TestPlatform::linux(),
         &mut EngineBudget::unlimited(),
         caller,
