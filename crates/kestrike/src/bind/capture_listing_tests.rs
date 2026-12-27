@@ -192,8 +192,8 @@ fn a_listing_without_addr_info_refuses_the_capture_and_an_empty_one_gives_no_add
 }
 
 /// From 6.4.0 on iproute2 prints the member `protocol` for an address that
-/// holds one. The address row has no word for it, as the printed reader
-/// had none for `proto`: the capture refuses with `addresses`. iproute2
+/// holds one. The address row has no word for it: the capture refuses with
+/// `addresses`. iproute2
 /// 6.1.0 prints the same address with no such member, and the capture
 /// records it.
 #[test]

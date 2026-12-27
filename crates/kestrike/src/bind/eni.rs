@@ -2330,8 +2330,7 @@ fn derived_entry6(listed: &[&str], link_local: Option<Ipv6Addr>) -> bool {
 /// rule's line, so a rule that selects by such a name prints over two
 /// lines, and where an index leads the second, as behind the name of a line
 /// feed and `7:`, both read as rules' lines and no word of either is a
-/// word of the name: the rules would name no name of the device. The
-/// printed link line refused such a name the same way.
+/// word of the name: the rules would name no name of the device.
 fn addressed(output: &str, netdev: &str) -> Result<listing::Addressed, EniError> {
     let read = || {
         let [devices] = listing::arrays(output)?;
