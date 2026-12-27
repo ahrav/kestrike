@@ -54,6 +54,7 @@ mod rules;
 mod send;
 mod stood;
 mod succession;
+mod sweep;
 mod unhealthy;
 mod unknown_build;
 mod wait;
@@ -336,7 +337,7 @@ impl World {
                     fresh: true,
                     reported: true,
                     recovery: Gauge::known(0, 1),
-                    schema: crate::failover::report::SCHEMA,
+                    schema: crate::failover::report::READS.0,
                 };
                 (host(number), hosted)
             })

@@ -2473,7 +2473,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             let authority = self.volume.authority_report();
             let shard = shard.map(crate::storage::store::Read::value);
             match self.handoff {
-                Some(_) => exit.observe_handoff(&authority, shard),
+                Some(Handoff::Outstanding { .. }) => exit.observe_outstanding(&authority, shard),
+                Some(Handoff::Committed) => exit.observe_handoff(&authority, shard),
                 None => exit.observe(&authority, shard),
             }
         }
@@ -5313,6 +5314,18 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.volume.label()
     }
 
+    pub(crate) fn volume_guard_first_format(&mut self) {
+        self.volume.guard_first_format();
+    }
+
+    pub(crate) fn volume_first_format_held(&mut self) -> Option<crate::storage::HeldBack> {
+        self.volume.first_format_held()
+    }
+
+    pub(crate) fn volume_first_format_check(&self) -> Option<crate::storage::HeldBack> {
+        self.volume.first_format_check()
+    }
+
     /// Replaces every peer's key with `entries` at key epoch `epoch` in place while no request is live, retiring every session and drawing a fresh boot nonce; the bundle, its attachment and every charge stay, so resident objects serve again once peers bootstrap under the new keys.
     ///
     /// # Errors
@@ -5641,6 +5654,12 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             self.observe_shard_view(volume, Some(transferred.committed()), None, None, now);
         }
         named
+    }
+
+    pub fn transfer_answered(&mut self, refused: bool) {
+        if let Some(exit) = self.exit.as_mut() {
+            exit.transfer_answered(refused);
+        }
     }
 
     /// Clears the planned transfer once its driver decided the exit or the restart.

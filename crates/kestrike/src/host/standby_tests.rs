@@ -176,9 +176,11 @@ struct Standby<'t> {
     time: Source<'static>,
     /// Each read of the wait's clock advances `now` by `step_us` microseconds.
     step_us: u64,
+    unsettled: bool,
     /// The refusal the host-local record's read returns in a view period; the record `local` where it returns
     /// `None`.
     refusal: &'t dyn Fn(u32) -> Option<restart::Local>,
+    settling: Option<&'t Cell<super::Settling>>,
     /// Runs at each read of the host's local record.
     on_local: Option<&'t dyn Fn()>,
     listed: Option<&'t dyn Fn() -> Result<Vec<String>, Unlisted>>,
@@ -261,7 +263,9 @@ fn standby<'t>(
         refused: None,
         time: Source::INITIAL,
         step_us: 0,
+        unsettled: false,
         refusal: &|_| None,
+        settling: None,
         on_local: None,
         listed: None,
     }
@@ -350,6 +354,9 @@ fn stood(
         (run.sees)(periods.get())
     };
     let inputs = Inputs::new(shard(), holder, bounds_of(limits()), limits(), 4).unwrap();
+    let mut settling = run
+        .settling
+        .map_or(super::Settling::new(run.unsettled), Cell::get);
     let recovery = stand_by(
         (&HostGate::qualified(), &StandbyGate::qualified(), &run.time),
         (&inputs, &|peer| {
@@ -371,6 +378,7 @@ fn stood(
         fencer,
         Box::new(ZeroClock),
         Signals {
+            settling: &mut settling,
             stop: &stop,
             period: |bound| {
                 if let Some(on_wait) = run.on_wait {
@@ -413,6 +421,9 @@ fn stood(
             recovery: &mut attempts,
         },
     );
+    if let Some(kept) = run.settling {
+        kept.set(settling);
+    }
     let (exit, tenure, device, class, cause) = match recovery {
         Ok(tenure) => (
             None,
@@ -437,7 +448,8 @@ fn stood(
         ),
     };
     // Only a takeover refusal that ends the incarnation carries a class; every other exit of the wait carries none.
-    if exit != Some(Exit::Rerun(Rerun::Takeover)) {
+    let refused = matches!(cause, Some(super::cause::Cause::Takeover(_)));
+    if exit != Some(Exit::Rerun(Rerun::Takeover)) && !refused {
         assert_eq!(class, None, "{exit:?} carries no refusal class");
     }
     Stood {
@@ -1080,6 +1092,98 @@ fn an_unknown_takeover_write_reruns_with_no_device_command() {
             standby_role(&store)
         };
         assert_eq!(next, Ok(expected), "{commit}");
+    }
+}
+
+#[test]
+fn a_wait_stepped_a_period_a_call_settles_on_two_records_of_one_target_read_in_two_calls() {
+    let stepped = |unsettled: bool, rewritten: bool, retargets: bool| {
+        let store = store(shard_record(), with_c());
+        let registry = own_holds();
+        let now = Cell::new(0);
+        let settling = Cell::new(super::Settling::new(unsettled));
+        let run = Standby {
+            settling: Some(&settling),
+            ..standby(c_host(), c_record(), &registry, &now)
+        };
+        let call = || {
+            let mut one = |period, stop: &AtomicBool| {
+                stop.store(period > 1, Ordering::Release);
+                None
+            };
+            let stood = stood(&store, &run, &mut one, &no_persist);
+            assert!(writes(&stood.calls).is_empty(), "a wait with no witness");
+            stood.exit
+        };
+        assert_eq!(call(), Some(Exit::Stopped), "the first period");
+        if rewritten {
+            rewrite(&store, |record| ShardRecord {
+                cut: record.cut + 1,
+                ..record
+            });
+        }
+        if retargets {
+            rewrite(&store, |record| ShardRecord {
+                attempts: record.attempts + 1,
+                ..record
+            });
+        }
+        assert_eq!(call(), Some(Exit::Stopped), "the second period");
+        rewrite(&store, |record| taken(&record, c_host()));
+        call()
+    };
+    let changed = Some(Exit::Rerun(Rerun::RoleChanged));
+    let unsettled = Some(Exit::Rerun(Rerun::RoleUnsettled));
+    assert_eq!(
+        stepped(true, true, false),
+        changed,
+        "a write under the target"
+    );
+    assert_eq!(stepped(true, false, false), unsettled, "equal reads");
+    assert_eq!(
+        stepped(true, false, true),
+        unsettled,
+        "another target alone"
+    );
+    assert_eq!(
+        stepped(false, false, false),
+        changed,
+        "a run told it is settled"
+    );
+}
+
+#[test]
+fn a_takeover_whose_first_read_names_this_host_owner_writes_nothing_and_ends_as_its_wait_settled() {
+    use super::cause::Cause;
+    use crate::failover::takeover::Check;
+    for (unsettled, rerun) in [(false, Rerun::RoleChanged), (true, Rerun::RoleUnsettled)] {
+        let store = store(shard_record(), with_c());
+        fence_owner(&store);
+        let registry = own_holds();
+        let witness = witness_of(&store);
+        let (handed, committed) = (Cell::new(false), store.clone());
+        let transferred = |_: u64| {
+            let first = !handed.replace(true);
+            if first {
+                rewrite(&committed, |record| taken(&record, c_host()));
+            }
+            first.then_some(witness)
+        };
+        let now = Cell::new(0);
+        let run = Standby {
+            sends: Some(&transferred),
+            unsettled,
+            ..standby(c_host(), c_record(), &registry, &now)
+        };
+        let stood = stood(&store, &run, &mut |_, _| None, &no_persist);
+        assert_eq!(stood.exit, Some(Exit::Rerun(rerun)), "{unsettled}");
+        let restart = Some(Cause::Takeover(Check::Restart));
+        assert_eq!(stood.cause, restart, "{unsettled}: the refusal's cause");
+        assert!(stood.class.is_some(), "{unsettled}: the refusal's class");
+        assert_eq!(stood.periods, 1, "{unsettled}");
+        assert_eq!(writes(&stood.calls), [], "{unsettled}: no store write");
+        assert!(stood.device == "unconnected" && commands(&registry).is_empty());
+        assert_eq!(shard_now(&store), taken(&shard_record(), c_host()));
     }
 }
 
@@ -3178,6 +3282,7 @@ fn a_refused_publication_is_retried_and_a_stale_read_is_published_no_more() {
     let publisher = Publisher {
         cell: &link.status,
         last: Cell::new(None),
+        announced: Cell::new(false),
     };
     let standing = c_standing(&store);
     let held = link.status.hold();
@@ -3204,6 +3309,7 @@ fn a_republished_takeover_attempt_carries_its_age_with_the_clock_reading_of_the_
     let publisher = Publisher {
         cell: &link.status,
         last: Cell::new(None),
+        announced: Cell::new(false),
     };
     let mut standing = c_standing(&store);
     let target = Target::of(&shard_record());
@@ -4384,18 +4490,30 @@ fn a_wait_entered_once_in_each_view_period_counts_its_refusals_across_the_calls(
 
 #[test]
 fn a_local_check_that_unwinds_ends_the_wait_with_the_unwound_rerun() {
-    let store = store(shard_record(), with_c());
-    let registry = own_holds();
-    let now = Cell::new(0);
-    let run = Standby {
-        refusal: &|_| panic!("the local source unwinds"),
-        ..standby(c_host(), c_record(), &registry, &now)
-    };
-    let stood = stood(&store, &run, &mut |_, _| None, &no_persist);
-    assert_eq!(stood.exit, Some(Exit::Rerun(Rerun::Unwound)));
-    assert_eq!((stood.periods, stood.locals), (1, 1));
-    assert_eq!((stood.device, stood.status.refusals()), ("unconnected", 0));
-    assert!(writes(&stood.calls).is_empty());
+    let expired = witness_of(&store(shard_record(), with_c()));
+    for (witness, start_us) in [(None, 0), (Some(expired), expired.until_us)] {
+        let store = store(shard_record(), with_c());
+        let registry = own_holds();
+        let now = Cell::new(start_us);
+        let run = Standby {
+            refusal: &|_| panic!("the local source unwinds"),
+            ..standby(c_host(), c_record(), &registry, &now)
+        };
+        let stood = stood(
+            &store,
+            &run,
+            &mut |period, stop| {
+                stop.store(period == 3, Ordering::Release);
+                witness
+            },
+            &no_persist,
+        );
+        assert_eq!(stood.exit, Some(Exit::Rerun(Rerun::Unwound)), "{witness:?}");
+        assert_eq!((stood.periods, stood.locals), (1, 1), "{witness:?}");
+        assert_eq!((stood.device, stood.status.refusals()), ("unconnected", 0));
+        assert!(writes(&stood.calls).is_empty(), "{witness:?}");
+        assert!(commands(&registry).is_empty(), "{witness:?}");
+    }
 }
 
 #[test]
@@ -4495,14 +4613,6 @@ fn a_retry_at_the_mark_that_refuses_at_its_local_check_counts_its_view_period_on
     assert_eq!(roles, expected, "locals {}", stood.locals);
 }
 
-/// The takeover of a view period that took a witness is that period's check of the host-local record, in both
-/// directions. C's check refuses in periods 1 to 3, and period 3 publishes the entry of a refused check. From
-/// period 4 the local source reads C's record and a witness arrives in each period, of an earlier target in
-/// period 4 and of the record's target from period 5. No mark of the owner stands. The takeover of period 4
-/// refuses `Stale` at step 1, ahead of the local check, and leaves the count, so period 5 publishes the entry of
-/// a refused check. The takeover of period 5 passes the local check and refuses `Unfenced` with no write, which
-/// clears the count: periods 6 and 7 publish the standing entry with the `Unfenced` attempt at the record's
-/// target, the entry the zone loop reads as the standby's nomination.
 #[test]
 fn a_takeover_that_passes_its_local_check_and_refuses_unfenced_clears_the_count_of_refused_checks()
 {
@@ -4519,7 +4629,7 @@ fn a_takeover_that_passes_its_local_check_and_refuses_unfenced_clears_the_count_
     };
     let link = super::Link::default();
     let now = Cell::new(0);
-    let unreadable = |period: u32| (period <= 3).then_some(restart::Local::Unreadable);
+    let unreadable = |period: u32| (period <= 4).then_some(restart::Local::Unreadable);
     let run = Standby {
         link: Some(&link),
         refusal: &unreadable,
@@ -4561,6 +4671,123 @@ fn a_takeover_that_passes_its_local_check_and_refuses_unfenced_clears_the_count_
     ];
     assert_eq!(published, expected, "periods 1 to 7");
     assert_eq!(stood.status.refusals(), 0);
+}
+
+#[test]
+fn a_view_period_whose_nomination_ends_ahead_of_a_local_check_runs_the_wait_s_own_check() {
+    use crate::failover::report::{RecordedRole, RecoveryOutcome};
+    let live = witness_of(&store(shard_record(), with_c()));
+    let earlier = Revalidated {
+        target: Target {
+            attempts: live.target.attempts - 1,
+            ..live.target
+        },
+        ..live
+    };
+    let refused = |check| (Some(RecoveryOutcome::Refused), Some(check));
+    let stale = refused(RecoveryCheck::Stale);
+    let cases = [
+        ("expired", (live, live), live.until_us, 0, (None, None)),
+        ("an earlier target", (earlier, earlier), 0, 5, stale),
+        (
+            "filtered",
+            (live, earlier),
+            0,
+            1,
+            refused(RecoveryCheck::Local),
+        ),
+    ];
+    for (name, (first, later), start_us, attempts, attempt) in cases {
+        let store = store(shard_record(), with_c());
+        let registry = own_holds();
+        let link = super::Link::default();
+        let now = Cell::new(start_us);
+        let run = Standby {
+            link: Some(&link),
+            refusal: &|_| Some(restart::Local::Absent),
+            ..standby(c_host(), c_record(), &registry, &now)
+        };
+        let mut published = Vec::new();
+        let stood = stood(
+            &store,
+            &run,
+            &mut |period, stop| {
+                now.set(start_us + u64::from(period) * 10);
+                let entry = link.status.take().and_then(|status| status.entry);
+                published.extend(entry.map(|entry| (entry.role, entry.local_refused())));
+                stop.store(period == 6, Ordering::Release);
+                Some(match period {
+                    1 => first,
+                    _ => later,
+                })
+            },
+            &no_persist,
+        );
+        let standing = (Some(RecordedRole::Standby), false);
+        let refusing = (Some(RecordedRole::Unrecorded), true);
+        let expected = [standing, standing, standing, refusing, refusing];
+        assert_eq!(published, expected, "{name}: periods 1 to 5");
+        assert_eq!((stood.locals, stood.status.refusals()), (5, 5), "{name}");
+        let part = stood.recovery;
+        assert_eq!(part.attempts, Some(attempts), "{name}");
+        assert_eq!((part.outcome, part.check), attempt, "{name}");
+        assert_eq!(stood.exit, Some(Exit::Stopped), "{name}");
+        assert_eq!(shard_now(&store), shard_record(), "{name}");
+        assert!(writes(&stood.calls).is_empty(), "{name}");
+        assert!(commands(&registry).is_empty(), "{name}");
+    }
+}
+
+#[test]
+fn the_wait_s_own_check_behind_a_nomination_that_passes_clears_the_count_of_refused_checks() {
+    use crate::failover::report::RecordedRole;
+    let live = witness_of(&store(shard_record(), with_c()));
+    let earlier = Revalidated {
+        target: Target {
+            attempts: live.target.attempts - 1,
+            ..live.target
+        },
+        ..live
+    };
+    let cases = [
+        ("expired", live, live.until_us, None),
+        ("an earlier target", earlier, 0, Some(RecoveryCheck::Stale)),
+    ];
+    for (name, witness, start_us, attempt) in cases {
+        let store = store(shard_record(), with_c());
+        let registry = own_holds();
+        let link = super::Link::default();
+        let now = Cell::new(start_us);
+        let unreadable = |period: u32| (period <= 3).then_some(restart::Local::Unreadable);
+        let run = Standby {
+            link: Some(&link),
+            refusal: &unreadable,
+            ..standby(c_host(), c_record(), &registry, &now)
+        };
+        let mut published = Vec::new();
+        let stood = stood(
+            &store,
+            &run,
+            &mut |period, stop| {
+                now.set(start_us + u64::from(period) * 10);
+                let entry = link.status.take().and_then(|status| status.entry);
+                published.extend(entry.map(|entry| (entry.role, entry.recovery.check)));
+                stop.store(period == 6, Ordering::Release);
+                (period >= 4).then_some(witness)
+            },
+            &no_persist,
+        );
+        let standing = (Some(RecordedRole::Standby), None);
+        let refusing = (Some(RecordedRole::Unrecorded), Some(RecoveryCheck::Local));
+        let cleared = (Some(RecordedRole::Standby), attempt);
+        let expected = [standing, standing, refusing, refusing, cleared];
+        assert_eq!(published, expected, "{name}: periods 1 to 5");
+        assert_eq!((stood.locals, stood.status.refusals()), (5, 0), "{name}");
+        assert_eq!(stood.exit, Some(Exit::Stopped), "{name}");
+        assert_eq!(shard_now(&store), shard_record(), "{name}");
+        assert!(writes(&stood.calls).is_empty(), "{name}");
+        assert!(commands(&registry).is_empty(), "{name}");
+    }
 }
 
 #[test]
@@ -4705,6 +4932,81 @@ fn a_wait_behind_an_unwound_takeover_publishes_it_running_until_a_witness_starts
     let refused = (Some(RecoveryOutcome::Refused), unfenced, Some(2));
     assert_eq!(entries.first().map(read), Some(running), "{entries:?}");
     assert_eq!(entries.last().map(read), Some(refused), "{entries:?}");
+}
+
+#[test]
+fn a_wait_whose_status_the_cell_refused_sends_no_takeover_until_the_cell_takes_one() {
+    for held_periods in [0, 1] {
+        let store = store(shard_record(), with_c());
+        fence_owner(&store);
+        let registry = own_holds();
+        let witness = witness_of(&store);
+        let now = Cell::new(0);
+        let link: &'static super::Link = Box::leak(Box::default());
+        let guard = RefCell::new(None);
+        let stood = stood(
+            &store,
+            &Standby {
+                link: Some(link),
+                ..standby(c_host(), c_record(), &registry, &now)
+            },
+            &mut |period, _| {
+                let held = period <= held_periods;
+                *guard.borrow_mut() = held.then(|| link.status.hold());
+                (period == 1).then_some(witness)
+            },
+            &no_persist,
+        );
+        drop(guard);
+        assert!(stood.tenure.is_some(), "held for {held_periods} periods");
+        assert_eq!(stood.periods, 1 + held_periods, "the takeover's period");
+        let written = writes(&stood.calls);
+        assert_eq!(written.first(), Some(&Key::Shard(shard())), "the one CAS");
+        let cas = (stood.calls.iter())
+            .position(|(write, _)| *write)
+            .expect("the takeover's write");
+        let behind = stood.marks[held_periods as usize];
+        assert!(
+            cas >= behind,
+            "the write follows the period that took a status"
+        );
+    }
+}
+
+#[test]
+fn a_wait_whose_cell_took_one_status_takes_over_in_the_period_whose_refresh_the_cell_refused() {
+    let store = store(shard_record(), with_c());
+    let registry = own_holds();
+    let witness = witness_of(&store);
+    let now = Cell::new(0);
+    let link: &'static super::Link = Box::leak(Box::default());
+    let guard = RefCell::new(None);
+    let fenced = store.clone();
+    let stood = stood(
+        &store,
+        &Standby {
+            link: Some(link),
+            ..standby(c_host(), c_record(), &registry, &now)
+        },
+        &mut |period, _| {
+            let nominated = period == 2;
+            if nominated {
+                fence_owner(&fenced);
+            }
+            *guard.borrow_mut() = nominated.then(|| link.status.hold());
+            nominated.then_some(witness)
+        },
+        &no_persist,
+    );
+    drop(guard);
+    assert!(stood.tenure.is_some(), "the takeover");
+    assert_eq!(stood.periods, 2, "the nomination's own period");
+    let written = writes(&stood.calls);
+    assert_eq!(written.first(), Some(&Key::Shard(shard())), "the one CAS");
+    let cas = (stood.calls.iter())
+        .position(|(write, _)| *write)
+        .expect("the takeover's write");
+    assert!(cas >= stood.marks[1], "the write follows the nomination");
 }
 
 #[test]
