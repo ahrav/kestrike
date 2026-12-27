@@ -85,14 +85,17 @@ pub(crate) struct ShapeHeld {
 }
 
 impl AttachShape {
-    /// The `ebs` shape serves 32 whole-object reads of single-extent objects that one client holds live at once.
+    /// The `ebs` shape backs 32 whole-object reads of single-extent objects held live at once. One client holds that
+    /// width where its peer share and its session's slots hold it; the entry HOST-GATE of `docs/DECISIONS.md`
+    /// states the conditions.
     ///
     /// - `buffer_bytes` matches [`EXTENT_CHARGE_LIMIT`] (256 KiB), so one buffer holds a whole extent and one table
     ///   command of at most 256 KiB reads or writes it.
     /// - `read_ops`, 40: one read operation record for each live read. An owner admits a GET only while its live
     ///   GET records, the draining ones among them, number fewer than the reads its volume backs, so the count of
-    ///   40 admits a client's 32 GETs in flight and 8 GET records that drain while its next GETs arrive. Nothing
-    ///   holds the draining records to 8: a GET that finds 40 GET records live is refused for request pressure.
+    ///   40 admits 32 GETs in flight and 8 GET records that drain while the next GETs arrive. Nothing holds the
+    ///   draining records to 8: an otherwise admissible fresh GET that finds 40 GET records live is refused for
+    ///   request pressure.
     /// - `read_commands`, 32: each single-extent read needs one table slot, so 32 reads hold a command at once and a read past them holds its read operation and waits for a slot. [`Volume::write_room`](crate::storage::Volume::write_room) counts lent read slots toward fill-write capacity: 37 table slots at the most on an idle volume that lends its read share under a driver of two reservation commands, with no read live and no metadata cell claimed.
     /// - `read_ahead`, 0: a read's one command carries its whole extent.
     /// - `metadata_commands`, 1: the least attach admits.

@@ -4814,7 +4814,7 @@ fn wide_under(members: crate::storage::AttachShape) -> Shape {
     }
 }
 
-/// The endpoint at the width of the workload that the `ebs` kind's first seal fixes: a concurrency of 32 under the product's attach shape, over an arena of 16 response buffers and 33 receive-write buffers. Each start check of the owner holds on the endpoint's values, the storage the sizing builds and the receive pool, with both sides stated. Under the cell's own pools for that shape the read-backed count is 22 and the receive-write buffers hold the fill records and one. The two cases below run a tenure over each arena, and the one behind them holds the tenure's `bounds` refusal to the cell's pools for a record of 8 read operations.
+/// The endpoint of a synthetic start at a PUT width of 32 under the product's attach shape, over an arena of 16 response buffers and 33 receive-write buffers. Each start check of the owner holds on the endpoint's values, the storage the sizing builds and the receive pool, with both sides stated. Under the cell's own pools for that shape the read-backed count is 22 and the receive-write buffers hold the fill records and one. The two cases below run a tenure over each arena, and the one behind them holds the tenure's `bounds` refusal to the cell's pools for a record of 8 read operations.
 #[test]
 fn the_endpoint_at_a_concurrency_of_thirty_two_under_the_product_s_shape_holds_each_start_check() {
     let ebs = crate::storage::AttachShape::EBS;

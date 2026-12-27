@@ -141,11 +141,16 @@ limits do not hold the reservation share: a queue that grants 2 commands or
 fewer, or a largest transfer below the Report's bytes. That refusal reads
 `kestrike-soak: attach: SpdkAttachError::ReservationLimits` and exits 2
 once the attach's rollback has disabled and detached the controller; where
-the rollback leaves the controller attached, the process parks. A run
-attaches once where the driver's largest usable transfer is 262,144 bytes
-or more. Under a smaller transfer whose buffer holds the record chunk it
-stops its first controller, attaches a second time under the selected
-shape, and serves under that attach. A line that starts
+the rollback leaves the controller attached, the process parks. A run's
+first attach asks for the table of the first shape of its recorded kind:
+40 commands on kind `ebs`, whose first shape holds buffers of 262,144
+bytes, and 24 on kind `nvme`, whose first shape holds buffers of 131,072
+bytes. A run attaches once where the driver's largest usable transfer
+holds that buffer: 262,144 bytes or more on `ebs`, and 131,072 bytes or
+more on `nvme`, 196,608 and 262,144 among them. Under a smaller transfer
+whose buffer holds the record chunk it stops its first controller,
+attaches a second time under the selected shape, at 24 commands on either
+kind, and serves under that attach. A line that starts
 `kestrike-soak: identity: ` says that the second attach did not name the
 serial and the namespace that the first named: the run served nothing and
 exits 2. Start no further run, keep the line and escalate.
@@ -554,10 +559,11 @@ arena before it maps the next one, so the two do not add: for buffers of
 131,072 bytes and two reservation buffers of 4 KiB it maps two hugepages.
 DPDK's own allocations draw from the same hugepage pool. In IOMMU mode the
 arena's registration requires a memlock limit of at least the arena's extent,
-24 MiB for the twelve hugepages of the `ebs` build. The limit is the soft
-`RLIMIT_MEMLOCK` of the running thread. A thread that holds `CAP_IPC_LOCK`
-effective in the initial user namespace has no such limit; the capability in
-a child user namespace keeps the soft limit.
+24 MiB for the twelve hugepages of the `ebs` build, with room beside it for
+the memory DPDK itself locks for the device, which no run has measured. The
+limit is the soft `RLIMIT_MEMLOCK` of the running thread. A thread that holds
+`CAP_IPC_LOCK` effective in the initial user namespace has no such limit; the
+capability in a child user namespace keeps the soft limit.
 
 The device acceptance mode:
 

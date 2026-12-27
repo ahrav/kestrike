@@ -2171,10 +2171,14 @@ exit status, which the receipt does not hold. A receipt that ends `passed` is a 
   of the order of two runs or of a run and another event; one cut line for each window; the
   lifecycle line, whose `metadata_failed` counts the metadata commands that ended failed, a write the volume
   then wrote again among them, so that a count above 0 beside a pass says the device failed a write; and last, behind the teardown, the `concluded` line, which reads `passed`, `failed` with the
-  failure, or `error` with the error. A run may attach twice: under a largest transfer below 262,144 bytes
-  whose buffer holds the record chunk it stops its first controller and attaches again under the shape that
-  transfer selects, writes one run line, behind the second attach, and writes none where it is refused ahead
-  of that line, between the two attaches or behind the second. A receipt of a build that wrote no `attach` member holds the other members alone. A line
+  failure, or `error` with the error. A run may attach twice: under a largest transfer that is below the buffer
+  of the first shape of the record's kind and whose own buffer holds the record chunk, it stops its first
+  controller and attaches again under the shape that transfer selects, writes one run line, behind the second
+  attach, and writes none where it is refused ahead of that line, between the two attaches or behind the
+  second. For a volume of kind `ebs` that is a largest transfer below 262,144 bytes, and the second attach
+  asks for 24 commands where the first asked for 40; an instance's NVMe disk, kind `nvme`, attaches once, at
+  24, under a largest transfer of 131,072 bytes or more, 196,608 and 262,144 among them, and twice, at 24 both
+  times, under a smaller one. A receipt of a build that wrote no `attach` member holds the other members alone. A line
   `kestrike-soak: identity:` says that the second attach did not name the serial and the namespace that the
   first named: the run served nothing and exits 2; start no further run, keep the line and escalate to
   `{escalation_owner}`. A run refused ahead of its run line writes nothing to its receipt, and a
@@ -2286,11 +2290,13 @@ exit status, which the receipt does not hold. A receipt that ends `passed` is a 
   limit), and run again. Every other `arena:` line states its failure with no act: escalate
   with it, and with a line that holds those words as well. A `registration:` line with `Capacity`
   names each cause that held: no free external memseg list (escalate) or, in IOMMU mode, a memlock limit below
-  the extent (raise it to the extent and run again); where both held, run again only once a list is free as
-  well.
+  the extent (raise it to at least the extent, with room beside it for the memory DPDK itself locks for the
+  device, and run again); where both held, run again only once a list is free as well.
 - An `attach shape:` line words a largest transfer of the driver's whose buffer is below the record chunk, and an
-  effective queue that takes fewer commands than the selected shape's table, which holds 40 at a largest
-  transfer of 262,144 bytes or more and 24 at a smaller one whose buffer holds the record chunk; where both hold, the
+  effective queue that takes fewer commands than the selected shape's table: for a volume of kind `ebs` the
+  table holds 40 at a largest transfer of 262,144 bytes or more and 24 at a smaller one whose buffer holds the
+  record chunk, and for an instance's NVMe disk, kind `nvme`, it holds 24 at each transfer whose buffer holds
+  the record chunk; where both hold, the
   transfer's line stands. No input changes the
   shape, and each run spends a soak store attempt: stop soaking this volume, keep the line and escalate to
   `{escalation_owner}`.

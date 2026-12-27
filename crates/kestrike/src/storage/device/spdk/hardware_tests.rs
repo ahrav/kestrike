@@ -987,7 +987,7 @@ fn the_attached_driver_s_grant_selects_a_shape_that_attaches_again_at_its_table_
     };
     let refused = Refused::Stops(PATIENCE);
     let first = arena_on(TestPlatform::linux(), 16, 5);
-    // The first attach asks for the table of `AttachShape::EBS`, the deeper of the two a grant selects, as the soak's first attach does.
+    // The first attach asks for the table of `AttachShape::EBS`, the deeper of the two a grant selects, as the soak's first attach does for a record of kind `ebs` or `hdd`; for a record of kind `nvme` the soak asks for 24.
     let deepest = u32::from(AttachShape::EBS.table_depth);
     let (registration, disk) =
         attach_as(&lock, &env, &first, config(deepest), (own, limits), refused)

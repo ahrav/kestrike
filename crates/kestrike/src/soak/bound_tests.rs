@@ -1395,7 +1395,7 @@ fn the_smoke_ledger_leaves_a_read_past_every_held_entry_to_the_volume_s_own_refu
             failure: None,
             closed_with: None,
         },
-        "the capacity `admit` refuses is one the ledger refuses a read at"
+        "the capacity `admit_reads` refuses under the `ebs` shape is one the ledger refuses a read at"
     );
 }
 
@@ -1598,7 +1598,7 @@ fn a_run_whose_thread_pauses_past_its_patience_keeps_its_read_and_its_fill() {
     assert_eq!(drain(&mut storage), Ok(()));
 }
 
-/// The tick delivers at most eight terminals a call and validates at most 1,048,576 bytes, so a poll retires at most eight of the reads the device completed. Over this case's small bodies, which fit eight to a tick's validation, each poll retires eight, and four polls retire a read on each of the shape's 32 read commands.
+/// A poll applies at most eight newly taken terminals and verifies at most 1,048,576 bytes of the reads that arrived. The two budgets stand apart: a poll also finishes a read whose verification an earlier poll left, so the terminal burst alone bounds no count of reads a poll retires. Over this case's small bodies, which fit eight to a tick's verification and leave none behind, each poll retires eight, and four polls retire a read on each of the shape's 32 read commands.
 #[test]
 fn four_polls_retire_a_read_on_every_read_command_of_the_shape_eight_a_poll() {
     let mut storage = soak_storage(&SMALL_BODIES, TestPlatform::heap(4096));
