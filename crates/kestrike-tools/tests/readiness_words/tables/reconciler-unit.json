@@ -264,7 +264,7 @@
   {
    "case": "the_reconciler_unit_bounds_a_core_at_one_byte_and_a_dump_stays_on_its_host",
    "document": "crates/kestrike-reconciler/kestrike-reconciler.service",
-   "region": [],
+   "region": [{"after": "\n[Service]\n"}, {"before": "\n[Install]\n"}],
    "in": ["\nLimitCORE=1\n"],
    "out": ["\nEnvironment=", "\nEnvironmentFile=", "\nPassEnvironment="]
   },

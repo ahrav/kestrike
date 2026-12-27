@@ -9,12 +9,21 @@ const CATALOG: &str = include_str!("../../kestrike/src/failover/report/alarms.js
 const CPU_CHECK: &str = include_str!("../../spdk-sys/native/cpu.c");
 
 fn setting<'a>(unit: &'a str, name: &str) -> Result<&'a str, String> {
+    let mut service = false;
     let mut values = unit
         .lines()
+        .filter(|line| {
+            if line.starts_with('[') {
+                service = *line == "[Service]";
+            }
+            service
+        })
         .filter_map(|line| line.split_once('='))
         .filter(|(key, _)| *key == name)
         .map(|(_, value)| value);
-    let value = values.next().ok_or(format!("the unit holds no {name}"))?;
+    let value = values
+        .next()
+        .ok_or(format!("the unit's [Service] section holds no {name}"))?;
     match values.next() {
         None => Ok(value),
         Some(_) => Err(format!("the unit holds {name} twice")),
@@ -126,6 +135,17 @@ fn the_unit_restarts_every_exit_but_the_four_that_wait_for_an_operator() {
 #[test]
 fn the_unit_bounds_a_core_at_one_byte() {
     assert_eq!(setting(UNIT, "LimitCORE"), Ok("1"));
+    let line = "\nLimitCORE=1\n";
+    assert_eq!(UNIT.matches(line).count(), 1);
+    for section in ["[Unit]\n", "[Install]\n"] {
+        assert_eq!(UNIT.matches(section).count(), 1, "{section}");
+        let moved = (UNIT.replace(line, "\n")).replace(section, &format!("{section}LimitCORE=1\n"));
+        assert_eq!(
+            setting(&moved, "LimitCORE"),
+            Err("the unit's [Service] section holds no LimitCORE".to_owned()),
+            "{section}"
+        );
+    }
 }
 
 #[test]
