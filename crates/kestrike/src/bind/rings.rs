@@ -904,8 +904,9 @@ fn record(info: &Path) -> io::Result<File> {
     Host::regular(info)
 }
 
-/// `name` as text, each run of bytes outside UTF-8 as one replacement
-/// character, as [`String::from_utf8_lossy`] reads it. A name is the
+/// `name` as text, each invalid sequence of its bytes as one replacement
+/// character, a byte that starts no character being one such sequence, as
+/// [`String::from_utf8_lossy`] reads it. A name is the
 /// kernel's copy of a path component and can hold any bytes. The text of a
 /// name outside UTF-8 is allocated once, at three bytes for each byte of
 /// the name, the most the replacement takes.
@@ -933,8 +934,12 @@ pub(super) enum Table {
     Whole,
     /// The record ends at a line's end with no `UserFiles` count, or may
     /// list the table short: the count is above zero, no slot-shaped line
-    /// follows it, and the kernel prints the count outside the ring's
-    /// lock. A later read can list the table whole.
+    /// follows it, and the release does not read as one of a kernel that
+    /// prints the count only under the ring's lock, as
+    /// [`counts_under_lock`] states. A later read can list the table
+    /// whole. On a released 6.15.0, which prints the count under the lock
+    /// while its release does not read so, each read of such a record
+    /// shows the same.
     Short,
     /// The record cannot be read as a table: its count does not parse or
     /// passes [`COUNTED`] bytes, a slot's text is `/` or `/\040(deleted)` and
@@ -1015,8 +1020,13 @@ enum At {
 /// prints the slots of `UserBufs` under the same lock taken once, so one
 /// slot-shaped line of either table after the count shows the file listing
 /// whole. A table whose slots are all empty then shows only its count, and
-/// from Linux 6.15 the kernel prints that count only under the lock, which
-/// `counted_under_lock` states, so the count alone shows the listing whole.
+/// from Linux 6.15 the kernel prints that count only under the lock.
+/// `counted_under_lock` is what the reading takes from the kernel's
+/// release text, as [`counts_under_lock`] states, and where it is set the
+/// count alone shows the listing whole. A released 6.15.0 prints the count
+/// under the lock while the field is false for it, since a candidate's
+/// build can print the same release: its count alone reads as
+/// [`Table::Short`].
 ///
 /// The kernel prints a registered name raw, so a name that holds a line
 /// break can supply slot-shaped lines of its own and any line that would
