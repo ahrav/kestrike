@@ -25,7 +25,8 @@ const RUN: Duration = Duration::from_secs(60);
 /// `probed` runs the tool with `words` behind its name, from the checkout's top as a tool's top
 /// level, and returns its ending. The commands of these cases are `bash` programs, which take the
 /// tool's environment: the helper takes out of it the variables by which an environment gives a
-/// noninteractive `bash` a startup file or a trace, and no other.
+/// noninteractive `bash` a startup file or a trace, and each variable whose name starts with
+/// `BASH_FUNC_`, by which it gives one an exported function, and no other.
 fn probed(words: &[&str]) -> Output {
     let mut command = Command::new(BINARY);
     command
@@ -34,6 +35,11 @@ fn probed(words: &[&str]) -> Output {
         .args(words);
     for name in ["BASH_ENV", "SHELLOPTS", "BASHOPTS", "BASH_XTRACEFD"] {
         command.env_remove(name);
+    }
+    for (name, _) in std::env::vars_os() {
+        if name.to_string_lossy().starts_with("BASH_FUNC_") {
+            command.env_remove(name);
+        }
     }
     bounded(command, RUN)
 }
