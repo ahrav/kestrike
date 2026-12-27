@@ -2340,11 +2340,7 @@ fn unended(pattern: &Pattern, ledger: &Ledger, session: u64) -> Option<String> {
 fn scanned(exercise: &Exercise) -> Result<Ledger, String> {
     let unread = |error: std::io::Error| format!("the ledger: {:?}", error.kind());
     let file = state::unfollowed(&exercise.base.state, LEDGER).map_err(unread)?;
-    let file = file.ok_or("the cycle holds no ledger")?;
-    if !file.metadata().map_err(unread)?.is_file() {
-        return Err("the ledger is no regular file".to_owned());
-    }
-    let rows = std::io::BufReader::new(file);
+    let rows = std::io::BufReader::new(file.ok_or("the cycle holds no ledger")?);
     let header = exercise.header();
     let read = super::super::cell::ledger::streamed(rows, Some(&header), BOUNDS, &mut Vec::new());
     read.map(|read| read.ledger).map_err(refusal)

@@ -181,6 +181,13 @@ the cache's own owner.
   and the step that `check` runs under this event.
 - **`release`**, the cell's act of that name, is the cycle's last step: the cache's own owner leaves a
   reservation on the volume that no gated case releases.
+- A clean stop of the cell's own owner that is cut with `owner-authorization AlreadyExists`,
+  `owner-scope AlreadyExists` or `owner-file AlreadyExists` met an entry at the staging name of one of that
+  owner's three custody records, which a stop that was killed between its link and its rename left there with
+  the record's bytes: `<SHA-256 of the device's serial>.tmp` in the device directory
+  (`/var/lib/kestrike-cell`), or `cell-owner-scope.tmp` or `cell-owner.tmp` in the state directory. With no
+  unit of the cycle active on the device, the operator compares the entry with the record at the name without
+  `.tmp`, where one stands, removes the entry and syncs its directory.
 - The exercise sets `KESTRIKE_CELL_KEYS=32` on each command that reads the pattern: both starts, `fill`,
   `reuse` and `check`. The workload file gives the pattern's classes and weights and no key count. Unset, the
   count is 2048, which a gated `start` refuses with 2.

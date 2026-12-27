@@ -1482,15 +1482,11 @@ impl Mappings {
         Self::kept_in(directory, name, bytes, false, None)
     }
 
-    fn cleared(
-        directory: &HeldDirectory,
-        name: &OsStr,
-        shown: &Path,
-    ) -> io::Result<Option<KeptStaging>> {
+    fn cleared(directory: &HeldDirectory, name: &OsStr, shown: &Path) -> io::Result<()> {
         let mut staging = name.to_owned();
         staging.push(STAGING_SUFFIX);
         match directory.link_metadata(&staging) {
-            Err(absent) if absent.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(absent) if absent.kind() == io::ErrorKind::NotFound => return Ok(()),
             _ => {}
         }
         let judged = filesystem_user()
@@ -1525,15 +1521,15 @@ impl Mappings {
                 if locked.len() > 0 {
                     return Err(Keeping::Bytes(locked.len()));
                 }
-                unlinked(directory, &staging, &pinned).map(|()| users.0)
+                unlinked(directory, &staging, &pinned)
             });
         let shown = shown.display();
         match judged {
-            Ok(user) => Ok(Some(KeptStaging(Kept::Removed(staging, user, 0)))),
+            Ok(()) => Ok(()),
             Err(Keeping::Unopened(absent) | Keeping::Unlinked(absent))
                 if absent.kind() == io::ErrorKind::NotFound =>
             {
-                Ok(None)
+                Ok(())
             }
             Err(
                 Keeping::Unopened(error) | Keeping::Unexamined(error) | Keeping::Unlinked(error),
@@ -1725,20 +1721,14 @@ impl Mappings {
     pub(crate) fn write_kept_answered(
         path: &Path,
         bytes: &[u8],
-        told: &mut dyn FnMut(String),
     ) -> io::Result<(File, io::Result<()>)> {
         let (parent, name) = HeldDirectory::split(path)?;
         check_record_name(name)?;
         let directory = HeldDirectory::open(parent)?;
-        let removed = Self::cleared(&directory, name, parent)?;
-        let written = Self::installed_in(&directory, name, bytes, false, None).map(|file| {
-            let installed = directory.links(name, &file);
-            (file, Self::settled(directory, installed))
-        });
-        if let Some(removed) = removed {
-            told(removed.located(parent, "").to_string());
-        }
-        written
+        Self::cleared(&directory, name, parent)?;
+        let file = Self::installed_in(&directory, name, bytes, false, None)?;
+        let installed = directory.links(name, &file);
+        Ok((file, Self::settled(directory, installed)))
     }
 
     /// Replaces the entry `name` of `directory` with `bytes` through the steps of
