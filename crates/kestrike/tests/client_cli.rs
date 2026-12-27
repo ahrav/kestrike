@@ -497,6 +497,13 @@ fn end_record(path: &Path, (word, run): (&str, &str), counts: [&str; 3], held: &
     written(path, &text);
 }
 
+/// The `serve` ready-record fixture preserves both count fields even when `first` and `second` match.
+fn ready_text(run: &str, first: &str, second: &str) -> String {
+    format!(
+        "format=1\nword=serve\nrun={run}\nfirst={first}\nsecond={second}\nstart_us=1500\nus.Arena=700\nus.Burst=40\n"
+    )
+}
+
 /// Writes `text` at `path` as a record the program takes: a file of this
 /// user's that no other user can write, whatever the process's umask.
 fn written(path: &Path, text: &str) {
@@ -1159,16 +1166,9 @@ fn stop_runs_its_words_and_reads_the_end_record_they_left() {
     let good = [ten, six, ten];
     let plant = |run: &str| end_record(&planted, ("serve", run), good, "none", true);
     // A ready record as a `serve` publishes it: its word, its run, both counts, its start's time and the stages' times, the last stage's last.
-    let whole = |run: &str| {
-        format!(
-            "format=1\nword=serve\nrun={run}\nfirst={ten}\nsecond={six}\nstart_us=1500\nus.Arena=700\nus.Burst=40\n"
-        )
-    };
+    let whole = |run: &str| ready_text(run, ten, six);
     let is_ready = |run: &str| written(&ready, &whole(run));
-    let ready_with = |first: &str, second: &str| {
-        let up = whole(A).replacen(ten, first, 1).replacen(six, second, 1);
-        written(&ready, &up);
-    };
+    let ready_with = |first: &str, second: &str| written(&ready, &ready_text(A, first, second));
     plant(A);
     // No ready record: the unit is still coming up and its stop reaches it, and the end record the words leave is bound to no start.
     let unbound = |what: &str| {
@@ -2657,10 +2657,7 @@ fn stop_holds_the_end_record_to_the_two_counts_of_the_ready_record_it_found() {
     let (seven, five) = ("2048kB:7,1048576kB:0", "2048kB:5,1048576kB:0");
     end_record(&planted, ("serve", A), [ten, six, ten], "none", true);
     let stopped = |first: &str, second: &str| {
-        let up = format!(
-            "format=1\nword=serve\nrun={A}\nfirst={first}\nsecond={second}\nstart_us=1500\nus.Arena=700\nus.Burst=40\n"
-        );
-        written(&ready, &up);
+        written(&ready, &ready_text(A, first, second));
         let output = client(&[
             "stop".as_ref(),
             "--state".as_ref(),
