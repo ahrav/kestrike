@@ -4765,6 +4765,9 @@ bash scripts/tool.sh measure-host judge --owners N --unit DIR=SERIAL [--unit DIR
 or `kinds-measure` on a drive of its own. Run it on that host in that boot, behind the last owner, as the user
 who owns the state directories. It starts no owner, and no program of the repository starts several in step.
 
+- The figure of `load`, `steady` and `saturation` is the sum of the bytes of the gets that hit, which were
+  verified, and of the acknowledged fills of all owners that ended in the phase's shared window, over that
+  window. The window runs from the latest `begin_us` to the earliest `end_us` of the owners.
 - It reads the owners' own files. `kestrike-measure merge` writes a file of all rows, which no judge reads:
   each owner loads the same keys from 0, and the tape check takes one copy of each key.
 - A `HOST` line is a figure of the whole host over the window that the owners shared, and exit 0 says that no
@@ -4776,7 +4779,8 @@ who owns the state directories. It starts no owner, and no program of the reposi
   `<kind>.steady-delivered-ppm` beside them: an owner that falls behind its load delivers fewer requests than
   were due.
 - A refusal prints one word, the unit's serial and the reason at exit 1. The record then holds the refusal and
-  no figure. `measure-host` without words prints the list of the words, the lines and the exit codes.
+  no figure. The words are `missing`, `doubled`, `another-drive`, `stale`, `unlike`, `generator`, `judge`,
+  `apart` and `idle`. `measure-host` without words prints what each refuses, the lines and the exit codes.
 - The record holds, for each phase of the shared window, each owner's `bytes` and `bytes_per_s` in the order of
   `owners` and their sums, and under `steady` the latencies of the hits, the largest object's hits and the
   fills. Its stamps are microseconds of `CLOCK_MONOTONIC`.
