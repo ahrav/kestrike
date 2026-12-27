@@ -1579,6 +1579,48 @@ fn a_waiting_successor_that_each_zone_listing_omits_and_each_read_of_the_volume_
     assert_ne!(cell.shard(1).standby, Some(first));
 }
 
+/// The scene of the case above on the last survey inside the attach bound, with a second loop. This loop's
+/// survey reads the silent standby named and plans the successor's `Attach`. Behind the survey and ahead of the
+/// step a second loop designates the successor. The step reads the record that names the successor and a
+/// listing that shows its instance, so the slot's clock counts from that read as it does for each such read of
+/// an enrolled named standby. The next zone listing omits the instance again: the successor keeps its slot and
+/// its role and takes its `Attach` request. A step that credits the read to the name its survey read counts
+/// the successor as unnamed, leaves the clock where it stood, and the next omission fails a healthy standby.
+#[test]
+fn a_read_that_shows_a_successor_named_behind_the_survey_counts_for_the_name_the_step_read() {
+    use crate::failover::records::ShardRecord;
+    use crate::failover::retire::Target;
+    use crate::storage::store::Key;
+    let (mut cell, silent, first) = succeeding(9);
+    cell.run_until(4, |cell| cell.volume(1).enrolled(first).is_some());
+    let ticks = (cell.bounds.config().attach_stuck_us / (10 * super::observe::S)) as usize;
+    for at in 0..ticks {
+        super::unlisted_standby::omit_from_zone_listing(&mut cell, first);
+        let (survey, named, _) = tick(&mut cell);
+        assert_eq!(named, Some(silent), "tick {at}");
+        assert!(kinds(&survey).contains(&("attach", first)), "tick {at}");
+    }
+    super::unlisted_standby::omit_from_zone_listing(&mut cell, first);
+    let survey = cell.survey();
+    assert!(kinds(&survey).contains(&("attach", first)));
+    let mut second = super::actuate::owner(cell.store());
+    let read = second.read::<ShardRecord>(Key::Shard(shard(1))).unwrap();
+    let target = Target::of(read.value());
+    second.designate(&read, target, first).unwrap();
+    cell.actuate(&survey);
+    cell.after_actuate();
+    for at in 0..3 {
+        super::unlisted_standby::omit_from_zone_listing(&mut cell, first);
+        let (survey, named, slot) = tick(&mut cell);
+        assert!(
+            !survey.failed().contains(&(shard(1), first)),
+            "tick {at}: the named successor's slot failed"
+        );
+        assert_eq!(kinds(&survey), [("attach", first)], "tick {at}");
+        assert_eq!((named, slot), (Some(first), Some(first)), "tick {at}");
+    }
+}
+
 #[test]
 fn an_enrolled_successor_beside_an_unhealthy_owner_keeps_its_slot_and_is_designated_once_it_waits()
 {
@@ -1789,6 +1831,38 @@ fn a_slot_whose_host_holds_on_a_device_fault_fails_at_the_bound_and_another_host
         let named = cell.shard(1).standby;
         assert!(named.is_some_and(|host| host != held), "{named:?}");
     }
+}
+
+/// The slot of a host that holds on a device fault fails at the attach bound, and the host seals no wait entry
+/// behind it, so neither a new volume, a new instance nor a wait ends the failure. Its time ranks the host
+/// behind the untried ones (`Slots::failed_us`) for the move window of one hour from the survey that failed
+/// it, and ends there: the 360th survey behind that one, 3,600 s later, holds no time for the host. A rank
+/// with no end keeps the host behind every untried one for as long as it keeps its instance.
+#[test]
+fn a_failure_s_time_ranks_its_host_for_one_hour_from_the_survey_that_failed_it() {
+    let mut cell = Cell::new(6, 1);
+    cell.run_until(20, |cell| slot_host(cell, 1).is_some());
+    let held = slot_host(&cell, 1).unwrap();
+    let mut rounds = 0;
+    while held_round(&mut cell, held) == Some(held) {
+        rounds += 1;
+        assert!(rounds < 100, "the slot fails at the attach bound");
+    }
+    let ranks = |cell: &Cell| cell.zone.survey.slots.failed_us(shard(1), held).is_some();
+    assert!(ranks(&cell), "the failed host is ranked");
+    let mut ended = None;
+    for at in 1..=370 {
+        cell.tick();
+        if !ranks(&cell) {
+            ended = Some(at);
+            break;
+        }
+    }
+    assert_eq!(
+        ended,
+        Some(360),
+        "3,600 s behind the survey that failed the slot"
+    );
 }
 
 #[test]

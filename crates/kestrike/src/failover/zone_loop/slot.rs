@@ -225,6 +225,19 @@ impl Slots {
     }
 
     #[cfg(test)]
+    pub(crate) fn failed_at(
+        mut self,
+        slot: (Shard, Host),
+        volume: VolumeId,
+        at_us: u64,
+        out: bool,
+    ) -> Self {
+        let passed = self.passed.entry(slot).or_default();
+        (passed.timed, passed.out) = (Some((at_us, volume, None)), out);
+        self
+    }
+
+    #[cfg(test)]
     pub(crate) fn moved_to(
         (shard, volume): (Shard, VolumeId),
         count: u32,
@@ -356,8 +369,12 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             }
         }
         for passed in passed.values_mut() {
-            let young = |&(at_us, ..): &Failure| now_us.saturating_sub(at_us) < out_us;
-            passed.out &= passed.timed.as_ref().is_some_and(young);
+            let age_us = |&(at_us, ..): &Failure| now_us.saturating_sub(at_us);
+            passed.out &= (passed.timed.as_ref()).is_some_and(|failure| age_us(failure) < out_us);
+            // When `MOVE_WINDOW_US` exceeds `out_us`, `passed.timed` retains the failure after `passed.out` clears,
+            // until its age reaches `MOVE_WINDOW_US`.
+            let ranks = |failure: &Failure| age_us(failure) < out_us.max(MOVE_WINDOW_US);
+            passed.timed = passed.timed.filter(ranks);
         }
         settle(passed, walks, |_, _| true);
         let Ok(view) = &observation.zone else {
