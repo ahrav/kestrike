@@ -87,7 +87,7 @@ impl DataHash {
 
 /// Hands `absorb` the stream of `body`'s two slices in up to three nonempty runs, each but the last a whole number of blocks: the first slice's whole blocks, then the block that straddles the slices, assembled in a stack buffer when the first slice ends inside a block, then the rest of the second slice.
 #[inline(always)]
-fn stream(body: [&[u8]; 2], mut absorb: impl FnMut(&[u8])) {
+pub(super) fn stream(body: [&[u8]; 2], mut absorb: impl FnMut(&[u8])) {
     let [first, second] = body;
     let (whole, tail) = first.split_at(first.len() / BLOCK * BLOCK);
     if !whole.is_empty() {

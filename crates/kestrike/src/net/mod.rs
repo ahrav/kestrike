@@ -454,6 +454,7 @@ mod sha_lanes;
 pub(crate) mod sha_one;
 #[cfg(test)]
 mod shaper_held_count_tests;
+mod siv_tag;
 mod slot_index;
 #[cfg(test)]
 mod sources_refusal_tests;
@@ -598,6 +599,7 @@ pub use session::{
     Activation, Admitted, Bootstrap, CONFIRM_REPEATS, Caps, RekeyError, Replaced, Role,
     SessionReject, SessionReport, Sessions,
 };
+pub use siv_tag::{SIV_NONCE_LEN, SivKey};
 pub use upload::{
     PrepareRefused, SourceSlot, SupplyRefused, Upload, UploadConfig, UploadCore, UploadOutcome,
 };

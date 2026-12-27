@@ -66,7 +66,7 @@ const MIDSTATES: usize = 13;
 const PAD_DIGEST: [u8; BLOCK_LEN] = padded(32, 32);
 
 /// Three 16-byte words and the body CRC form the suffix of the 180-byte MAC input.
-const SUFFIX_LEN: usize = 52;
+pub(super) const SUFFIX_LEN: usize = 52;
 
 /// FIPS 180-4 padding follows the 52 suffix bytes in the final inner hash block of a 180-byte MAC input.
 const PAD_SUFFIX: [u8; BLOCK_LEN] = padded(SUFFIX_LEN, 2 * BLOCK_LEN + SUFFIX_LEN);
@@ -1189,7 +1189,7 @@ fn body_passes<'b, const N: usize>(
 
 /// Assembles the final inner hash block of a 180-byte MAC input: the suffix's three 16-byte words, the body CRC and the padding of [`PAD_SUFFIX`]. Returns `None` for every other input.
 #[inline(always)]
-fn last_block(input: &MacInput<'_>) -> Option<Block> {
+pub(super) fn last_block(input: &MacInput<'_>) -> Option<Block> {
     let header = input.header;
     let words: [[u8; 16]; 3] = match input.suffix() {
         Suffix::Header => [
