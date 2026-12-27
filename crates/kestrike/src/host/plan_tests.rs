@@ -56,16 +56,19 @@ use crate::net::{
     Client, FRAGMENT_LEN, Keys, Outcome as Fetched, Owner, PrepareRefused, Releases, RequestId,
     Status, UploadOutcome,
 };
-use crate::storage::checkpoint::SlotReader;
+use crate::storage::checkpoint::{Checkpoint, SlotReader, encode};
 use crate::storage::device::identify_fixture::{NVME_CD01, facts_sized};
 use crate::storage::device::sim::{
-    Media, Mode, SCRIPT, SimConfig, SimControl, Stage, StatusForm, media, sim_attached,
+    Captured, Fault, Media, Mode, SCRIPT, SimConfig, SimControl, Stage, StatusForm, media,
+    sim_attached,
 };
-use crate::storage::device::{DeviceAcceptance, assume_label, assume_supplies};
+use crate::storage::device::{
+    DeviceAcceptance, DeviceStatus, Operation, assume_label, assume_supplies,
+};
 use crate::storage::gate_fixture::{Control, OwnerClock, Strategy, reserving_as};
 use crate::storage::owner_fixture::{set_clock, storage_watched, storage_watched_over};
 use crate::storage::page_coverage::{Coverage, ENTRY_LEN, Fencing, page_len};
-use crate::storage::portable::scripted::ScriptedClock;
+use crate::storage::portable::scripted::{ScriptedClock, TEST_EARLIEST};
 use crate::storage::store::sim::{AsProvisioner, MemLog, Shared, SimStore};
 use crate::storage::store::{
     Client as StoreClient, ITEM_LIMIT, Item, Key, Outcome, Store, StoreError, Unavailable, Version,
@@ -73,12 +76,13 @@ use crate::storage::store::{
 };
 use crate::storage::store_tests::{client, record as store_record};
 use crate::storage::test_platform::TestPlatform;
-use crate::storage::volume_fixture::{MEDIA, arena_with, attached, facts_for};
+use crate::storage::volume_fixture::{MEDIA, arena_with, attached, facts_for, fenced};
 use crate::storage::warm_sim::{carrying, object_key};
 use crate::storage::{
-    AttachError, AttachFacts, AttachShape, BufferArena, CacheVersion, CapturePolicy, CpuSet, Disk,
-    EngineBudget, IO_UNIT, LoadLimits, PoolKind, Readiness, ReservationLimits, ServingAuthority,
-    ShapeMember, ShapeRefusal, Storage, Volume as Attached, VolumeWatermarks, WarmSource,
+    AttachError, AttachFacts, AttachShape, BufferArena, BufferConfig, CacheVersion, CaptureEntry,
+    CapturePolicy, CpuSet, Crc32c, Disk, EngineBudget, ExtentLocator, IO_UNIT, LoadLimits,
+    MetadataOutcome, PoolKind, Readiness, ReservationLimits, ServingAuthority, ShapeMember,
+    ShapeRefusal, Storage, Volume as Attached, VolumeWatermarks, WarmSource,
 };
 
 /// The lab configuration of the plan's cases, built by the constructors the owner binary's loader calls, with the
@@ -832,8 +836,9 @@ fn a_sizing_value_its_constructor_refuses_is_refused_with_the_sizing_keys() {
     let slots = "the warm load's guard for 600000064 object slots and ";
     let named = "a smaller `keys_max` lowers the slots";
     assert!(words.starts_with(slots) && words.contains(named), "{words}");
-    let guard = |payload| super::recovery(cpus(), 12, payload).map(|limits| limits.input_bytes);
-    assert_eq!(guard((1 << 29) - 64), Ok(67_108_864 + 2 * 16_384));
+    let guard =
+        |payload| super::recovery(cpus(), (12, payload), 262_144).map(|limits| limits.input_bytes);
+    assert_eq!(guard((1 << 29) - 64), Ok(67_108_864 + 2 * 262_144));
     let past = guard((1 << 29) - 63).expect_err("a word past the limit");
     let words = "the warm load's guard for 12 object slots and 536870849 payload units passes its limit of \
         67108864 bytes";
@@ -3420,18 +3425,20 @@ fn a_full_journal_at_the_ceiling_fits_the_starts_budget_beside_the_warm_attachs_
         end: blocks,
     };
     let manifest = (named, 0, &[full][..]);
-    // The estimate reads in windows of the plan's maintenance buffer, which the plan's arena holds at 16 KiB.
     let arena = plan.dataplane().arena.validate();
     let window = arena
         .expect("the arena validates")
         .pool(PoolKind::Maintenance);
-    assert_eq!(window.buffer_len, 16_384);
-    // The plan budgets two 16 KiB input windows at 24 output bytes per input byte.
-    let funds = super::recovery(cpus(), 12, 0).expect("the smallest guard");
-    assert_eq!((funds.input_bytes, funds.output_bytes), (32_776, 786_432));
-    let read = SlotReader::estimate(&layout, manifest, (&limits, 1), (16_384, 2));
+    assert_eq!(window.buffer_len, 262_144);
+    // The plan budgets two 256 KiB input windows at 24 output bytes per input byte.
+    let funds = super::recovery(cpus(), (12, 0), 262_144).expect("the smallest guard");
+    assert_eq!(
+        (funds.input_bytes, funds.output_bytes),
+        (524_296, 12_582_912)
+    );
+    let read = SlotReader::estimate(&layout, manifest, (&limits, 1), (262_144, 2));
     let read = read.expect("an estimate inside its type");
-    let warm = 1_835_008 * 136 + 2 * (1 << 26) + 2 * 16_384;
+    let warm = 1_835_008 * 136 + 2 * (1 << 26) + 2 * 262_144;
     let mut side = EngineBudget::new(BUDGET);
     // The side list is the plan's own policy, an entry for each of the layout's entries.
     let widest = plan.capture;
@@ -4243,27 +4250,282 @@ fn two_clients_puts_of_each_cap_s_size_through_a_warm_tenure_s_journal_are_refus
 }
 
 #[test]
-fn the_recovery_s_input_holds_the_guard_beside_two_read_windows() {
+fn the_recovery_s_input_holds_the_guard_beside_two_read_windows_of_the_attach_shape_s_length() {
     let plan = planned(&configured()).expect("the lab configuration plans");
     let limits = plan.storage.volume().recovery;
-    assert_eq!(limits.input_bytes, 32_768 + 2 * 16_384);
-    assert_eq!(limits.output_bytes, 2 * 16_384 * 24);
-    let small = super::recovery(cpus(), 12, 640).expect("a guard under the limit");
-    assert_eq!(small.input_bytes, 88 + 2 * 16_384);
+    assert_eq!(limits.input_bytes, 32_768 + 2 * 262_144);
+    assert_eq!(limits.output_bytes, 2 * 262_144 * 24);
+    let small = super::recovery(cpus(), (12, 640), 262_144).expect("a guard under the limit");
+    assert_eq!(small.input_bytes, 88 + 2 * 262_144);
+    let pools = plan
+        .dataplane()
+        .arena
+        .validate()
+        .expect("the arena validates");
+    let maintenance = pools.pool(PoolKind::Maintenance);
+    assert_eq!((maintenance.count, maintenance.buffer_len), (2, 262_144));
+    assert_eq!(pools.backing_len(), 19 << 21);
 }
 
 #[test]
 fn the_recovery_s_two_bounds_fund_the_same_read_windows_at_each_window_length() {
     let rows = [
-        (4_096, 32_768),
-        (8_192, 32_768),
+        (4_096, 8_192),
         (16_384, 32_768),
-        (32_768, 32_768),
-        (65_536, 65_536),
+        (131_072, 262_144),
+        (262_144, 524_288),
     ];
     for (window, funded) in rows {
         assert_eq!(super::windows(window), (funded, funded * 24), "{window}");
     }
+}
+
+#[derive(Debug)]
+struct WarmOpen {
+    held: (usize, u32),
+    reads: u64,
+    installed: u64,
+    unread: (u32, Option<u32>),
+    micros: u64,
+}
+
+fn warm_open(
+    plan: &Plan,
+    arena: &BufferArena<TestPlatform>,
+    (bytes, members): (u64, u32),
+    (hold_us, unreadable): (u64, std::ops::Range<u32>),
+) -> WarmOpen {
+    const STEP_US: u64 = 50;
+    let platform = TestPlatform::heap(4096);
+    platform.ticks(&[Some(1)]);
+    let mut storage = plan.storage(platform).expect("the storage");
+    let (k0, k1) = HASH_PAIRS[1];
+    storage.install_hasher(KeyHasher::with_key_pair(k0, k1));
+    let layout = plan.layout();
+    let sim = SimConfig {
+        seed: 7,
+        capacity: bytes,
+        queue_depth: 16,
+        max_transfer: 262_144,
+        form: StatusForm::Kernel,
+        mode: Mode::Direct,
+        script: SCRIPT,
+    };
+    let store = media(bytes);
+    let device = || sim_attached(sim, Rc::clone(&store), facts_for(bytes, 262_144));
+    let formatter = ServingAuthority::fixture();
+    let writer = formatter.session().get();
+    inline(|| {
+        let formatted = plan.storage(TestPlatform::heap(4096)).expect("the storage");
+        let (disk, control) = device();
+        let attach = Attached::attach(
+            &formatted,
+            arena,
+            disk,
+            ScriptedClock::trusted(),
+            formatter,
+            plan.depth(),
+            TICK,
+            &mut EngineBudget::new(BUDGET),
+        );
+        let mut volume = attach.map_err(|(error, _)| error).expect("the attach");
+        let (mut asked, mut out) = (false, Vec::with_capacity(16));
+        for round in 0..100_000 {
+            match volume.metadata_outcome() {
+                MetadataOutcome::Open => break,
+                MetadataOutcome::Unformatted if !asked => {
+                    volume.format().expect("the format");
+                    asked = true;
+                }
+                _ => {}
+            }
+            control.tick(64);
+            let _ = volume.poll_storage(round, &mut out);
+        }
+        assert_eq!(volume.metadata_outcome(), MetadataOutcome::Open);
+    });
+    let authority = ServingAuthority::fixture();
+    let session = authority.session();
+    let entry = |at: u32| {
+        let mut key = [0xC7_u8; 32];
+        key[..4].copy_from_slice(&at.to_le_bytes());
+        CaptureEntry {
+            key,
+            allocation: u64::from(at) << 32 | 1,
+            session: writer,
+            version: 1,
+            deadline_ns: TEST_EARLIEST + 1_800_000_000_000,
+            lifetime_ms: 3_600_000,
+            extents: vec![ExtentLocator::new(u64::from(at), 1).unwrap().bits()],
+            ..CaptureEntry::default()
+        }
+    };
+    let entries: Vec<CaptureEntry> = (0..members).map(entry).collect();
+    let checkpoint = Checkpoint {
+        shard: session.shard(),
+        session: writer,
+        capture: 1,
+    };
+    let units = encode(Crc32c::detect(), checkpoint, &entries, layout.slot_units);
+    let units = units.expect("the entries encode");
+    for (unit, encoded) in (0..).zip(&units) {
+        let at = layout.prefix_unit(0, unit).expect("a unit of slot 0") as usize * IO_UNIT;
+        store.borrow_mut()[at..at + IO_UNIT].copy_from_slice(&encoded[..]);
+    }
+    let record = ShardRecord {
+        shard: session.shard(),
+        generation: session.generation(),
+        checkpoint: Some(NamedCheckpoint {
+            slot: 0,
+            session: writer,
+            capture: 1,
+            units: units.len() as u32,
+        }),
+        ..fresh_tests::shard_record(0)
+    };
+    let source = WarmSource::new(&record, layout, session, &fenced(&[])).unwrap();
+    let mut authority = carrying(authority, source);
+    authority.capturing(true);
+    let byte = |unit: u32| layout.prefix_unit(0, unit).expect("a unit of slot 0") * IO_UNIT as u64;
+    let unreadable = byte(unreadable.start)..byte(unreadable.end);
+    let (disk, control) = device();
+    inline(|| {
+        let clock = ScriptedClock::trusted();
+        let mut budget = EngineBudget::new(BUDGET);
+        let attach = Attached::attach(
+            &storage,
+            arena,
+            disk,
+            clock,
+            authority,
+            plan.depth(),
+            TICK,
+            &mut budget,
+        );
+        let mut volume = attach.map_err(|(error, _)| error).expect("the attach");
+        let (mut now, mut reads, mut held) = (0_u64, 0_u64, 0_usize);
+        let (mut holds, mut out, mut read_end) = (Vec::new(), Vec::with_capacity(16), 0_u64);
+        while volume.readiness().initializing() {
+            assert!(now < 60_000_000, "the load never ended");
+            now += STEP_US;
+            holds.retain(|&(token, due)| {
+                let ended = now >= due;
+                if ended {
+                    control.release(token);
+                }
+                !ended
+            });
+            if control.outstanding() > 0 {
+                read_end = now;
+            }
+            control.tick(64);
+            set_clock(&storage, &[Some(now * 1_000)]);
+            let _ = volume.poll_storage(now, &mut out);
+            for event in control.capture().events {
+                let Captured::Submitted {
+                    token,
+                    operation: Operation::Read,
+                    device,
+                    ..
+                } = event
+                else {
+                    continue;
+                };
+                reads += 1;
+                if device.start() < unreadable.end && unreadable.start < device.end() {
+                    control.fault(token, Fault::Status(UNRECOVERED_READ));
+                }
+                if hold_us > 0 {
+                    control.hold(token);
+                    holds.push((token, now + hold_us));
+                }
+            }
+            control.clear_capture();
+            held = held.max(control.outstanding());
+        }
+        let report = volume.recovery_report();
+        assert_eq!(volume.metadata_outcome(), MetadataOutcome::Open);
+        WarmOpen {
+            held: (held, report.warm_reads_peak),
+            reads,
+            installed: report.warm.installed,
+            unread: (report.warm.unread_units, report.warm.first_unread_unit),
+            micros: read_end,
+        }
+    })
+}
+
+#[test]
+fn a_warm_start_of_the_plan_reads_its_checkpoint_slot_in_commands_of_256_kib_two_at_a_time() {
+    let config = Config {
+        keys_max: 131_072,
+        object_bytes: 1 << 10,
+        ..configured()
+    };
+    let plan = planned(&config).expect("the sizing plans");
+    let sized = (config.volume_bytes, 131_072);
+    let open = warm_open(&plan, &arena_of(&plan), sized, (1_000, 0..0));
+    assert_eq!((open.reads, open.installed), (53, 131_072), "{open:?}");
+    assert!(open.micros <= 300_000, "{open:?}");
+    let slow = warm_open(&plan, &arena_of(&plan), sized, (10_000, 0..0));
+    assert_eq!((slow.reads, slow.installed), (53, 131_072), "{slow:?}");
+    assert_eq!(slow.held, (2, 2), "{slow:?}");
+    assert!(slow.micros <= 300_000, "{slow:?}");
+    let one = warm_open(&plan, &one_maintenance_buffer(&plan), sized, (10_000, 0..0));
+    assert_eq!((one.reads, one.installed), (53, 131_072), "{one:?}");
+    assert_eq!(one.held, (1, 1), "{one:?}");
+    assert!(one.micros > 500_000, "{one:?}");
+}
+
+fn one_maintenance_buffer(plan: &Plan) -> BufferArena<TestPlatform> {
+    let mut pools = plan.dataplane().arena.pools.to_vec();
+    for pool in &mut pools {
+        if pool.kind == PoolKind::Maintenance {
+            pool.count = 1;
+        }
+    }
+    let config = BufferConfig {
+        pools: &pools,
+        ..plan.dataplane().arena
+    };
+    let config = config
+        .validate()
+        .expect("the arena of one maintenance buffer");
+    let mut unbounded = EngineBudget::new(usize::MAX);
+    BufferArena::initialize(&config, TestPlatform::heap(4096), &mut unbounded).expect("the arena")
+}
+
+const UNRECOVERED_READ: DeviceStatus = DeviceStatus::Nvme((2 << 9) | (0x81 << 1));
+
+#[test]
+fn a_unit_the_device_cannot_read_costs_its_rows_alone_in_a_command_of_64_units() {
+    let config = Config {
+        keys_max: 131_072,
+        object_bytes: 1 << 10,
+        ..configured()
+    };
+    let plan = planned(&config).expect("the sizing plans");
+    let sized = (config.volume_bytes, 8_200);
+    let lost = warm_open(&plan, &arena_of(&plan), sized, (1_000, 100..101));
+    assert_eq!(lost.held, (2, 2), "{lost:?}");
+    assert_eq!(lost.reads, 2 + 4 + 64 + 4, "{lost:?}");
+    assert_eq!(lost.installed, 8_200 - 41, "{lost:?}");
+    assert_eq!(lost.unread, (1, Some(100)), "{lost:?}");
+    let one = warm_open(
+        &plan,
+        &one_maintenance_buffer(&plan),
+        sized,
+        (1_000, 100..101),
+    );
+    assert_eq!(one.held, (1, 1), "{one:?}");
+    assert_eq!(
+        (one.reads, one.installed, one.unread),
+        (lost.reads, lost.installed, lost.unread)
+    );
+    let whole = warm_open(&plan, &arena_of(&plan), sized, (1_000, 55..119));
+    assert_eq!(whole.reads, 2 + 4 + 64 + 64 * 4, "{whole:?}");
+    assert_eq!(whole.installed, 8_200 - 64 * 41, "{whole:?}");
+    assert_eq!(whole.unread, (64, Some(55)), "{whole:?}");
 }
 
 fn of_keys(keys: u64) -> (Config, Plan) {
@@ -4627,7 +4889,7 @@ fn one_owner_s_plan_admits_the_table_s_keys_at_one_tib_and_no_payload_past_the_g
             assert!(!plans, "{object}: {keys} keys and {more} more plan");
         }
     }
-    let guard = |payload| super::recovery(cpus(), 1, payload).is_ok();
+    let guard = |payload| super::recovery(cpus(), (1, payload), 262_144).is_ok();
     assert!(guard(GUARD_PAYLOAD_UNITS) && !guard(GUARD_PAYLOAD_UNITS + 1));
     assert_eq!((GUARD_PAYLOAD_UNITS * IO_UNIT) as u64, 2 * TIB - 256 * KIB);
     for keys in (3..=4096).chain((13..29).map(|step| 1 << step)) {
@@ -4681,9 +4943,9 @@ fn the_start_s_budget_holds_a_coverage_of_the_stated_entries_beside_a_plan_at_th
             end: blocks,
         };
         let read =
-            SlotReader::estimate(&layout, (named, 0, &[full][..]), (&limits, 1), (16_384, 2));
+            SlotReader::estimate(&layout, (named, 0, &[full][..]), (&limits, 1), (262_144, 2));
         let read = read.expect("an estimate inside its type");
-        let guard = super::recovery(cpus(), entries, limits.payload_end as usize);
+        let guard = super::recovery(cpus(), (entries, limits.payload_end as usize), 262_144);
         let guard = guard.expect("the plan's own guard").input_bytes;
         let mut side = EngineBudget::new(BUDGET);
         CapturePolicy::new(plan.capture, 0, &mut side).expect("the plan's side list alone");
