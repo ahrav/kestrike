@@ -2090,7 +2090,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         // A panic in the fold found the tables malformed, and the fold's unwind poisons the capture, also in a tick
         // made while its thread already unwinds.
         let walk = PoisonOnUnwind(&mut capture);
-        let folded = tables.fold_lanes(pool, walk.0, folds);
+        let folded = tables.fold_lanes(pool, walk.0, folds, spent.then_some(writer));
         walk.returned();
         if folded {
             pool.publish_deadline_bound(tables.state.earliest_deadline);
