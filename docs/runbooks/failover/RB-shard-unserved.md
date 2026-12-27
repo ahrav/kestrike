@@ -63,16 +63,20 @@ counted time until 30 surveys have read the shard served.
 A store that no host can read can move a shard on its host's own word. For a shard whose record names a standby on
 another host, the owner's host reports itself unhealthy in its heartbeat (HOST-HEALTH in `host/agent.rs`) while its
 owner process holds, and from the third or a later start that comes more than 60 s (`RESTART_GRACE_US`) behind the
-first where each start ends on a failed record read. The standby nominates on that declaration while its own record
-reads fail as well: its detector reads heartbeats and probe votes, and its last accepted sync names its targets.
-Through the outage each takeover ends at its first record read, ahead of its compare-and-swap. The standby's agent
-sends a fresh witness each detector window, and the first takeover whose requests the store answers takes the shard
-([RB-store-degraded](RB-store-degraded.md#what-the-code-does-during-an-outage)). The shard's clock counts until its
-new owner serves. While three declarations stand at one standby's detector (`SELF_SUSPECT` of `host/agent.rs`), that
-standby's own among them, a declaration nominates there only with votes of a second observer class, and the host
-agents are the one class of a deployment (DECLARED-BRAKE in `failover/detect/host.rs`). Those hosts' shards count
-here until fewer than three stand: a host whose heartbeat reads healthy again, or that sends none for the onset
-count of windows, leaves the count ([RB-blocker](RB-blocker.md#a-held-owner-on-a-live-host)).
+first where each start ends on a failed record read. Two holds leave the bit as it stands: one of a shard that this
+host took over and has not served since ([RB-blocker](RB-blocker.md#a-held-owner-on-a-live-host)), and one under the
+withdrawal label `suspend`. The standby nominates on that declaration while its own record reads fail as well: its
+detector reads heartbeats and probe votes, and its last accepted sync names its targets. The standby's agent
+sends a fresh witness each detector window. Through the outage the standby's role read fails and no takeover starts.
+Once the store answers, a takeover ends `unfenced` while the owner's attach stands, the standby's
+report states the nomination, and the zone loop ends that attach: the shard can move once the fence's mark stands
+([RB-store-degraded](RB-store-degraded.md#what-the-code-does-during-an-outage)). The shard's clock counts from the
+first survey that reads the record again until its new owner serves. While three
+declarations stand at one standby's detector (`SELF_SUSPECT` of `host/agent.rs`), that standby's own among them, a
+declaration nominates there only with votes of a second observer class, and the host agents are the one class of a
+deployment (DECLARED-BRAKE in `failover/detect/host.rs`). Those hosts' shards count here in the same way until fewer
+than three stand: a host whose heartbeat reads healthy again, or that sends none for the onset count of windows,
+leaves the count ([RB-blocker](RB-blocker.md#a-held-owner-on-a-live-host)).
 
 The bound is `ZoneBounds::unserved_us` (`failover/zone_loop/config.rs`): one silent window, 63 s for a restart, three
 detach settle times for a takeover's fence, and one more silent window. At the default configuration it is 1083 s, 18
