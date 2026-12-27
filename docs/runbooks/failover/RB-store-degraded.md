@@ -1077,8 +1077,8 @@ store, so it is no ground for the steps of [a store restore](#store-restore).
   `store-regression` is quiet on a missing entry, and that end of the alarm shows no repair of the log either.
   Record the last report that held the entry and the shard record's `ver`, or the lines its read printed where
   the record cannot be read or decoded, and escalate as step L2 states. A later report's entry for the volume
-  is a held restart's diagnostic entry (`entries.phase` held, `entries.ended` `held`; `VolumeEntry::held_shape`
-  in `failover/report.rs`): that entry reads `entries.watermark` unavailable at every check, so the watermark is
+  is a held restart's diagnostic entry (`entries.phase` held, `entries.ended` `held`):
+  that entry reads `entries.watermark` unavailable at every check, so the watermark is
   unread, and neither that reading nor a quiet `store-regression` shows a repair of the log. Where its
   `entries.recovery.store` reads `log` at check `bump`, the store can hold that bump, and the shard record can
   then stand one attempt above this step's first reading. Record that entry's `entries.recovery.check`,

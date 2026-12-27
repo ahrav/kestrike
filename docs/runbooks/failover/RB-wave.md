@@ -1354,8 +1354,8 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   may be in flight.
   Read 1 does not close while the gate holds the volume's name and every listing of that volume in the held
   reports is the final entry of an owner process that ended held, with `entries.role` `owner`, `entries.phase`
-  `held`, `entries.ended` `held` and `entries.serving` `null` (`VolumeEntry::held_shape` in
-  `failover/report.rs`): a held restart's diagnostic entry, or the final entry of a bring-up held on a warm
+  `held`, `entries.ended` `held` and `entries.serving` `null` (`VolumeEntry::held_shape`):
+  a held restart's diagnostic entry, or the final entry of a bring-up held on a warm
   load, one whose `entries.metadata` reads `collided` or `metadata-failed` among them. Such an entry shows that
   one process ended held and shows no serving state of the process behind it: the host agent seals it from its
   latch through the next incarnation's `Starting` status (HELD-RESTART-LATCH in `host/agent.rs`), and that
