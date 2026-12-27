@@ -142,6 +142,7 @@ fn an_owed_abandon_runs_on_a_tick_whose_overdue_detach_of_the_owner_alarms_fence
     let sent = Sent {
         at_us: 0,
         returned_us: Some(0),
+        undated: false,
     };
     cell.now_us += cell.bounds.fence_us();
     cell.zone.deposing.insert(wait, sent);
@@ -466,12 +467,6 @@ enum Since {
     Unread,
 }
 
-/// ONE-ATTEMPT at `writes_per_tick = 1`: shard 1's owed step runs ahead of shard 2's attach record, which is due
-/// a write. With the receipt as the survey read it, the owed write takes the tick's write, returns unknown and
-/// leaves its mark, and shard 2's step waits `Budget`. Where another reconciler moved the receipt after the
-/// survey, or the step's receipt read fails, the owed step returns ahead of its spend: it takes no write and
-/// leaves no mark, shard 2's step advances on the same tick, and the entry keeps its witness. The next survey
-/// reads the moved receipt and ends the entry.
 #[test]
 fn an_owed_step_that_its_receipt_read_stops_leaves_the_tick_s_write_to_the_next_shard() {
     let mut rows = Vec::new();
@@ -530,17 +525,17 @@ fn an_owed_step_that_its_receipt_read_stops_leaves_the_tick_s_write_to_the_next_
     let wanted = [
         (
             Since::Unchanged,
-            UNKNOWN,
             stopped(Reason::Budget),
-            (0, 1),
+            recorded,
+            (1, 1),
             kept,
         ),
-        (Since::Moved, stopped(Reason::Moved), recorded, (1, 0), kept),
+        (Since::Moved, stopped(Reason::Moved), recorded, (1, 1), kept),
         (
             Since::Unread,
             stopped(Reason::Store),
             recorded,
-            (1, 0),
+            (1, 1),
             kept,
         ),
     ];
@@ -998,6 +993,115 @@ fn a_failing_latch_keeps_yielding_while_its_shard_record_s_spare_slot_alternates
     assert_eq!(failed.count(), turns.len(), "{turns:?}");
     let kept = receipt(&cell, 1).map(|held| (held.attempt, held.phase, held.held));
     assert_eq!(kept, Some((1, Phase::Created(replacement), false)));
+}
+
+#[test]
+fn a_failing_latch_keeps_yielding_while_its_shard_record_s_attempts_rise() {
+    let (mut cell, before) = two_shards_at_one_write();
+    let layout = crate::failover::sim::layout();
+    open_with(&mut cell, &before[0], layout, false);
+    cell.fixture.world.volume(before[0].active, error());
+    let replacement = attached(&mut cell);
+    let failing = Key::Replacement(shard(1));
+    cell.faults.borrow_mut().unwritten.push(failing);
+    open_with(&mut cell, &before[1], layout, true);
+    cell.fixture.world.volume(before[1].active, error());
+    let marked = (0..40).any(|_| {
+        cell.tick();
+        replace_marked(&cell, 1)
+    });
+    assert!(marked, "the latch spends a write");
+    let flipped = before[1].generation.get() + 1;
+    let mut turns = Vec::new();
+    for _ in 0..16 + FENCE_TICKS {
+        if cell.shard(2).generation.get() == flipped {
+            break;
+        }
+        plant_shard(&cell, 1, |record| record.attempts += 1);
+        turns.push(turn(&mut cell, replacement));
+    }
+    assert_eq!(starved_and_unmarked(&turns), NO_TICKS, "{turns:?}");
+    assert!(turns.len() >= 4, "{turns:?}");
+    assert_eq!(cell.shard(2).generation.get(), flipped, "{turns:?}");
+    let unknown = Some(Verdict::Wait(Reason::Unknown));
+    let failed = turns.iter().filter(|(steps, ..)| steps[0] == unknown);
+    assert_eq!(failed.count(), turns.len(), "{turns:?}");
+    let kept = receipt(&cell, 1).map(|held| (held.attempt, held.phase, held.held));
+    assert_eq!(kept, Some((1, Phase::Created(replacement), false)));
+}
+
+#[test]
+fn a_failing_owed_write_keeps_yielding_while_its_shard_record_s_spare_slot_alternates() {
+    let (mut cell, before) = two_shards_at_one_write();
+    let layout = crate::failover::sim::layout();
+    open_with(&mut cell, &before[0], layout, true);
+    cell.fixture.world.volume(before[0].active, error());
+    let replacement = attached(&mut cell);
+    let host = record_of(&cell, replacement).events[0].host;
+    cell.fixture.world.volume(replacement, error());
+    let failing = Key::Replacement(shard(1));
+    cell.faults.borrow_mut().unwritten.push(failing);
+    let witnessed = |cell: &Cell| {
+        let owing = cell.zone.owed.get(&shard(1));
+        owing.is_some_and(|owing| owing.retired.is_some())
+    };
+    let owed = (0..40).any(|_| {
+        cell.tick();
+        witnessed(&cell) && replace_marked(&cell, 1)
+    });
+    assert!(owed, "the abandon keeps its witness and its mark");
+    open_with(&mut cell, &before[1], layout, true);
+    cell.fixture.world.volume(before[1].active, error());
+    let flipped = before[1].generation.get() + 1;
+    let mut turns = Vec::new();
+    for tick in 0..16 + FENCE_TICKS {
+        if cell.shard(2).generation.get() == flipped {
+            break;
+        }
+        let spare = (tick % 2 == 0).then_some((replacement, host));
+        plant_shard(&cell, 1, |record| record.spare = spare);
+        turns.push(turn(&mut cell, replacement));
+    }
+    assert_eq!(starved_and_unmarked(&turns), NO_TICKS, "{turns:?}");
+    assert!(turns.len() >= 4, "{turns:?}");
+    assert_eq!(cell.shard(2).generation.get(), flipped, "{turns:?}");
+    assert!(witnessed(&cell), "{turns:?}");
+}
+
+#[test]
+fn a_failing_owed_write_keeps_yielding_while_its_shard_record_s_attempts_rise() {
+    let (mut cell, before) = two_shards_at_one_write();
+    let layout = crate::failover::sim::layout();
+    open_with(&mut cell, &before[0], layout, true);
+    cell.fixture.world.volume(before[0].active, error());
+    let replacement = attached(&mut cell);
+    cell.fixture.world.volume(replacement, error());
+    let failing = Key::Replacement(shard(1));
+    cell.faults.borrow_mut().unwritten.push(failing);
+    let witnessed = |cell: &Cell| {
+        let owing = cell.zone.owed.get(&shard(1));
+        owing.is_some_and(|owing| owing.retired.is_some())
+    };
+    let owed = (0..40).any(|_| {
+        cell.tick();
+        witnessed(&cell) && replace_marked(&cell, 1)
+    });
+    assert!(owed, "the abandon keeps its witness and its mark");
+    open_with(&mut cell, &before[1], layout, true);
+    cell.fixture.world.volume(before[1].active, error());
+    let flipped = before[1].generation.get() + 1;
+    let mut turns = Vec::new();
+    for _ in 0..16 + FENCE_TICKS {
+        if cell.shard(2).generation.get() == flipped {
+            break;
+        }
+        plant_shard(&cell, 1, |record| record.attempts += 1);
+        turns.push(turn(&mut cell, replacement));
+    }
+    assert_eq!(starved_and_unmarked(&turns), NO_TICKS, "{turns:?}");
+    assert!(turns.len() >= 4, "{turns:?}");
+    assert_eq!(cell.shard(2).generation.get(), flipped, "{turns:?}");
+    assert!(witnessed(&cell), "{turns:?}");
 }
 
 fn plant_receipt(cell: &Cell, number: u32, change: impl FnOnce(&mut Receipt)) {

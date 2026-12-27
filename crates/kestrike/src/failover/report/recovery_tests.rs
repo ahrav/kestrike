@@ -633,6 +633,15 @@ fn each_check_variant_reads_the_label_of_its_name() {
             "a record past the last LSN reads records and stops"
         );
     }
+    let unvetted = RecoveryRefusal::from(&takeover::Refused {
+        check: takeover::Check::Unvetted("the caller's reason".to_owned()),
+        recovery: None,
+    });
+    assert_eq!(
+        (unvetted.check, unvetted.next, unvetted.store),
+        (RecoveryCheck::Records, RecoveryNext::Stop, None),
+        "a takeover whose vetting step refused its records reads as a record of another reach does"
+    );
 }
 
 fn census<C: core::fmt::Debug>(

@@ -91,6 +91,7 @@ pub(crate) use open::{Step, begin_replay, format, read_step, window_open};
 #[cfg(test)]
 pub(crate) use output::writers_joined;
 pub use receipt::Receipt;
+pub(crate) use receipt::digested;
 #[cfg(test)]
 pub(crate) use scripted::{FAULT, Fault, SHARD_WRITES};
 #[cfg(test)]

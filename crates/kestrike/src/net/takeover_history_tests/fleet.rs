@@ -2503,12 +2503,7 @@ type SharedRuns = Vec<(Config, Arc<std::sync::OnceLock<Result<Report, Stopped>>>
 #[cfg(test)]
 pub(crate) fn run_shared(config: &Config) -> Result<Report, Stopped> {
     refuse_armed_controls();
-    held_attach::refuse_armed("a shared run");
-    let seeded = volumes::SEEDED.get();
-    assert!(
-        seeded.is_none(),
-        "the replacement media are seeded, and a shared run stands for zeroed media: {seeded:?}"
-    );
+    refuse_armed_cases("a shared run");
     static RUNS: std::sync::Mutex<SharedRuns> = std::sync::Mutex::new(Vec::new());
     let once = {
         let mut runs = RUNS
@@ -2526,6 +2521,24 @@ pub(crate) fn run_shared(config: &Config) -> Result<Report, Stopped> {
     once.get_or_init(|| run(config)).clone()
 }
 
+#[cfg(test)]
+fn refuse_armed_cases(entry: &str) {
+    held_attach::refuse_armed(entry);
+    ended::refuse_armed(entry);
+    owners::refuse_armed(entry);
+    handoff_faults::refuse_armed(entry);
+    let seeded = volumes::SEEDED.get();
+    assert!(
+        seeded.is_none(),
+        "the replacement media are seeded, and {entry} stands for zeroed media: {seeded:?}"
+    );
+    let no_retry = crate::host::recover::NO_RETRY.with(std::cell::Cell::get);
+    assert!(
+        !no_retry,
+        "NO_RETRY is armed, and {entry} stands for a run whose recoveries retry"
+    );
+}
+
 /// Runs `config` with the decisions of `recording`.
 ///
 /// # Errors
@@ -2536,13 +2549,13 @@ pub(crate) fn run_shared(config: &Config) -> Result<Report, Stopped> {
 ///
 /// As `play_within` states.
 pub(crate) fn replay(config: &Config, recording: &Recording) -> Result<Report, Stopped> {
-    #[cfg(test)]
-    held_attach::refuse_armed("a replay");
     let replayed = config.identity();
     if replayed != recording.identity {
         let recorded = recording.identity.clone();
         return Err(Stopped::Identity { recorded, replayed });
     }
+    #[cfg(test)]
+    refuse_armed_cases("a replay");
     #[cfg(test)]
     REPLAYS.with(|count| count.set(count.get() + 1));
     play(config, || Draws::replay(recording.tape.clone()))

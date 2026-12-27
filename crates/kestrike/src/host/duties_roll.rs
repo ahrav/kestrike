@@ -98,7 +98,7 @@ use crate::failover::planned::{
     AuthenticatedRequest, Binding, Certified, Deadline, ExitKind, Input, Ledger, Planned, Position,
     Published, RequestKey, State as PlannedState, Step, Then, Transferred,
 };
-use crate::failover::records::{ATTEMPTS_MAX, ShardRecord};
+use crate::failover::records::{ATTEMPTS_MAX, Reach, ShardRecord};
 use crate::failover::report::Resume;
 use crate::failover::restart;
 use crate::failover::serving::{Cause, Event, State};
@@ -330,6 +330,9 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
                         counted,
                         ..next.next_start()
                     };
+                    if record.reach == Reach::Shared {
+                        owner.admit_reserving(&start)?;
+                    }
                     owner.admit_restart(&start, record)
                 })
                 .unwrap_or(Err(StartRefusal::Unwound)),
@@ -463,6 +466,7 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
                 | StoreError::Withdrawn,
             ) => return Some(Exit::Rerun(Rerun::Withdrawn)),
         };
+        owner.transfer_answered(outcome == Transferred::Refused);
         if let Some(roll) = self.rolling.as_mut() {
             roll.transferred = Some(outcome);
             if outcome != Transferred::Acknowledged {
@@ -541,6 +545,11 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
     pub(super) fn roll_certify_held(&self) -> bool {
         (self.rolling.as_ref())
             .is_some_and(|roll| matches!(roll.certified, Some(Certified::Acknowledged { .. })))
+    }
+
+    #[cfg(test)]
+    pub(super) fn roll_certifying(&self) -> bool {
+        (self.rolling.as_ref()).is_some_and(|roll| roll.certifying.is_some())
     }
 
     /// Whether the roll asked for a capture start that has yet to run.
