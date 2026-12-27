@@ -151,10 +151,10 @@ form refuses the change itself with exit 2.
 A check of a replace reads the open record of the start before the judged one and cell-generation.<ordinal>
 of the judged start, or of the first of the starts ahead of it that left neither an open record nor a
 tenure record, ahead of its connect, and exits 2 where either stands and is refused. It reads the generation
-record's nine members by name and value, and the record may hold further members. In the event arm check
+record's nine members by name and value, and the record may hold further members. In either arm check
 exits 2 ahead of its first request where cell-check.<ordinal> of the judged start stands, so a start is
-checked once and the first report stays, and where the ledger does not hold the pattern's whole fill or
-leaves no key invalidated or no key live. Each key whose last ledger line is
+checked once and the first report stays, and in the event arm where the ledger does not hold the pattern's
+whole fill or leaves no key invalidated or no key live. Each key whose last ledger line is
 an invalidation and whose first read missed is read once more behind the last refill, and rules 1 and 2
 judge a hit there. In the event arm the check reads check:4 where rules 1 to 4 hold and one of these does:
 the generation record is absent; its successor generation is not its former generation and one, its

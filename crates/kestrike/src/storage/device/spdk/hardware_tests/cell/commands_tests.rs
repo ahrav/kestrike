@@ -22293,6 +22293,38 @@ fn a_check_with_no_publisher_writes_the_report_s_bytes_under_the_final_name_in_e
     }
 }
 
+#[test]
+fn a_control_check_behind_an_event_check_of_one_replace_start_exits_2_and_the_first_report_stands()
+{
+    use super::rules::Arm;
+    let mut cell = Cell::new(Opened::Warm);
+    let mut mem = Mem::new();
+    assert_eq!(cell.fill(&mut mem), 0);
+    cell.exercise.event = Event::Replace;
+    // The fill uses session `OWN`; the judged open and the check's replies use `OWN + 2`.
+    let session = OWN + 2;
+    let planted = OpenRecord {
+        generation: Some(session >> 32),
+        session: Some(session),
+        ..opened(Opened::Warm)
+    };
+    let line = open_record(&cell.exercise.base, 1, &planted);
+    state::publish(&cell.held(), &record_name("open", 1), line.as_bytes()).unwrap();
+    mem.session = session;
+    let (exit, out) = cell.check(&seen("b1", true), Some(&mut mem));
+    assert_eq!(exit, 0, "the event arm's check: {out}");
+    let name = record_name("check", 1);
+    let first = state::read(cell.dir(), &name).unwrap();
+    let report: Value = serde_json::from_str(first.as_deref().unwrap().trim_end()).unwrap();
+    assert_eq!(report["arm"], "event", "{report}");
+    let before = (mem.asked, cell.connects.get());
+    cell.exercise.arm = Arm::Control;
+    let (exit, out) = cell.check(&seen("b1", true), Some(&mut mem));
+    assert_eq!((exit, out.as_str()), (2, ""), "the control arm's check");
+    assert_eq!((mem.asked, cell.connects.get()), before, "no connect");
+    assert_eq!(state::read(cell.dir(), &name).unwrap(), first);
+}
+
 /// A caller's publisher takes the place of the check's own publication, in the event arm and in the control arm,
 /// and in the event arm under `cut`, whose report states the replacement member.
 /// The check hands it the state directory, the record's name and the bytes it would have written, as a replacing
