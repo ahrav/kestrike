@@ -2589,12 +2589,30 @@ mod format_words {
     #[test]
     fn format_compare_refuses_a_set_with_no_generation_wait_row_and_one_whose_window_this_build_s_wait_does_not_cover()
      {
-        const WAIT: &str = "family=GenerationWait reads=1-1 writes=1-1\n";
+        let family = Family::GenerationWait;
+        let wait = format!("{}\n", version::both(family));
+        let (low, high) = FormatSet::current().versions(family).reads;
+        let above = high + 1;
         let dir = scratch("format-wait");
         let own = String::from_utf8(inspect(&["format-set".as_ref()]).stdout).unwrap();
-        assert_eq!(own.matches(WAIT).count(), 1, "this build's own row");
-        let rowless = own.replace(WAIT, "");
-        let ahead = own.replace(WAIT, "family=GenerationWait reads=1-2 writes=2-2\n");
+        assert_eq!(own.matches(&wait).count(), 1, "this build's own row");
+        let rowless = own.replace(&wait, "");
+        let later = format!("family=GenerationWait reads={low}-{above} writes={above}-{above}\n");
+        let ahead = own.replace(&wait, &later);
+        let written = FormatSet::current().versions(family).writes;
+        let wider = own.replace(
+            &wait,
+            &format!(
+                "family=GenerationWait reads={low}-{above} writes={}-{}\n",
+                written.0, written.1
+            ),
+        );
+        for (present, target) in [(&wider, &ahead), (&ahead, &wider)] {
+            assert_eq!(
+                compared(&dir, present, target),
+                (Some(0), "compatible\n".to_owned(), String::new())
+            );
+        }
         let (old, new) = (dir.join("present.set"), dir.join("target.set"));
         let missing = "the family GenerationWait is missing";
         let unread = |side: &str| {

@@ -9,7 +9,9 @@ use super::gate::{Make, with_row};
 use super::*;
 use crate::failover::report::{Hold, Refusal};
 use crate::failover::rollout::grade;
-use crate::failover::single_reach::{GENERATION_WAIT_US, WAIT_COVERS, WAIT_VERSION, WINDOW_MAX_US};
+use crate::failover::single_reach::{
+    GENERATION_WAIT_US, WAIT_CEILINGS, WAIT_COVERS, WAIT_VERSION, WINDOW_MAX_US,
+};
 use crate::storage::LoadRefusal;
 
 const WAIT: Family = Family::GenerationWait;
@@ -21,15 +23,33 @@ fn waits(reads: (u32, u32), version: u32) -> FormatSet {
 
 #[test]
 fn the_window_ceiling_and_the_generation_wait_stand_beside_their_version() {
-    const PAIRS: [(u32, u64, u64, (u32, u32)); 1] = [(1, 10_000_000, 20_000_000, (1, 1))];
-    let kept = (WAIT_VERSION, WINDOW_MAX_US, GENERATION_WAIT_US, WAIT_COVERS);
-    let row = PAIRS.iter().find(|row| row.0 == WAIT_VERSION);
+    const CEILINGS: [(u32, u64); 1] = [(1, 10_000_000)];
     assert_eq!(
-        row,
-        Some(&kept),
-        "`WINDOW_MAX_US`, `GENERATION_WAIT_US` or `WAIT_COVERS` differs from the row of \
-         `single_reach::WAIT_VERSION` {WAIT_VERSION}: raise `WAIT_VERSION` where the ceiling rose or the wait \
-         fell, and write the row of the version this build keeps"
+        WAIT_CEILINGS, CEILINGS,
+        "a row of `single_reach::WAIT_CEILINGS` changed: a version keeps the ceiling it was declared with, a \
+         higher ceiling takes a new row and a new `WAIT_VERSION`"
+    );
+    let kept = (WAIT_VERSION, WINDOW_MAX_US, GENERATION_WAIT_US, WAIT_COVERS);
+    assert_eq!(
+        kept,
+        (1, 10_000_000, 20_000_000, (1, 1)),
+        "`WINDOW_MAX_US`, `GENERATION_WAIT_US` or `WAIT_COVERS` changed under `single_reach::WAIT_VERSION` \
+         {WAIT_VERSION}: a ceiling above the version's row takes a new version, and a wait that no longer \
+         outlasts a row leaves that version out of `WAIT_COVERS`"
+    );
+    let (fastest, slowest) = (1_000_000 - 226_000, 1_000_000 + 226_000);
+    for version in WAIT_COVERS.0..=WAIT_COVERS.1 {
+        let row = CEILINGS.iter().find(|row| row.0 == version);
+        let (_, ceiling) = row.expect("each covered version has its literal ceiling");
+        assert!(
+            20_000_000_u64 * fastest > ceiling * slowest,
+            "version {version}: a wait of 20 s on the fastest clock outlasts {ceiling} us on the slowest"
+        );
+    }
+    let (_, own) = CEILINGS[0];
+    assert!(
+        WINDOW_MAX_US <= own,
+        "this build's ceiling stays within its version's row"
     );
     let versions = FormatSet::current().versions(WAIT);
     assert_eq!((versions.reads, versions.writes), ((1, 1), (1, 1)));
@@ -43,16 +63,17 @@ fn uncovered() -> [Uncovered; 2] {
         FormatRefusal::PresentReads(WAIT),
         FormatRefusal::TargetReads(WAIT),
     );
+    let above = WAIT_COVERS.1 + 1;
     [
         (
             "a build whose window ceiling this build's wait does not cover",
-            waits((1, 2), 2),
+            waits((WAIT_COVERS.0, above), above),
             present,
             target,
         ),
         (
             "a build whose wait covers its own ceiling alone",
-            waits((2, 2), 2),
+            waits((above, above), above),
             present,
             present,
         ),
@@ -96,11 +117,18 @@ fn wait_failures() -> Vec<String> {
                     && outcome.details == [Some(detail)]
                     && outcome.admitted.is_empty()
                     && !installed;
-                if !refused {
-                    failures.push(format!(
-                        "{ADMITTED}: {kind} with the other build as {role}: {name}"
-                    ));
-                }
+                let admitted = outcome.decisions == [Decision::Accepted]
+                    && outcome.details == [None]
+                    && admitted_pairs(&outcome) == [(1, 1)]
+                    && installed;
+                let read = match (refused, admitted) {
+                    (true, _) => continue,
+                    (false, true) => ADMITTED,
+                    (false, false) => "the command read neither the row's refusal nor an admission",
+                };
+                failures.push(format!(
+                    "{read}: {kind} with the other build as {role}: {name}"
+                ));
             }
         }
     }
@@ -120,8 +148,16 @@ fn two_host_builds_of_which_one_s_wait_does_not_cover_the_other_s_window_are_ref
         }
     }
     assert_eq!(wait_failures(), Vec::<String>::new());
-    let wider = waits((1, 2), 1);
-    for (present, target) in [(current, wider), (wider, current)] {
+    let above = WAIT_COVERS.1 + 1;
+    let wider = waits((WAIT_COVERS.0, above), WAIT_VERSION);
+    let later = waits((WAIT_COVERS.0, above), above);
+    let pairs = [
+        (current, wider),
+        (wider, current),
+        (wider, later),
+        (later, wider),
+    ];
+    for (present, target) in pairs {
         for (command, kind) in commands() {
             let rollback = kind == "rollback";
             assert_eq!(compatible(&present, &target, rollback), Ok(()), "{kind}");
@@ -151,23 +187,18 @@ fn control_the_generation_wait_s_row_taken_out_admits_each_pair_that_this_row_al
     assert_eq!(failures, expected);
     let kept = with_plant(Plant::HostRowOut(Family::Probe), wait_failures);
     assert_eq!(kept, Vec::<String>::new());
-    let current = FormatSet::current();
-    for (name, other, ..) in uncovered() {
-        let (outcome, installed) = with_plant(Plant::HostRowOut(WAIT), || {
-            decided(|release| start(A, release), current, other)
-        });
-        assert_eq!(outcome.decisions, [Decision::Accepted], "{name}");
-        assert_eq!(admitted_pairs(&outcome), [(1, 1)], "{name}");
-        assert!(installed, "{name}");
-    }
 }
 
 type Arrange = fn(&mut World, &Action);
 
-fn graded_behind(arrange: Arrange) -> Grade {
+fn graded_behind(saved: bool, arrange: Arrange) -> Grade {
     let (mut gate, mut world) = (gate(), solo());
+    if saved {
+        super::handed::checkpoint_shard_1(&mut world);
+    }
     let action = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]).admitted[0];
     assert_eq!((action.host, action.shard.0), (host(1), shard(1)));
+    assert_eq!(action.saved, saved);
     world.later(20);
     world.complete(&action);
     arrange(&mut world, &action);
@@ -180,6 +211,18 @@ fn record_of(world: &mut World) -> &mut ShardRecord {
 
 fn account(world: &mut World) -> &mut crate::failover::report::Retention {
     world.entry(1).retention.as_mut().unwrap()
+}
+
+fn at_admitted_tenure(world: &mut World, action: &Action) {
+    let record = record_of(world);
+    (record.attempts, record.checkpoint) = (action.shard.2, None);
+    let record = *record;
+    world.entries.insert(shard(1), serving_entry(&record));
+}
+
+fn unaccounted(world: &mut World, metadata: Option<Metadata>) {
+    let entry = world.entry(1);
+    (entry.retention, entry.metadata) = (None, metadata);
 }
 
 const FULL: Grade = Grade::Healthy { full: true };
@@ -218,6 +261,26 @@ fn grade_rows() -> Vec<(&'static str, Arrange, Grade)> {
             SHORT,
         ),
         (
+            "a served count of one",
+            |world, _| world.entry(1).served = Some(1),
+            FULL,
+        ),
+        (
+            "at the end of the observation window of 10 us",
+            |world, action| world.now_us = action.admitted_us + 10,
+            FULL,
+        ),
+        (
+            "an open entry with no account, no checkpoint named at the admission",
+            |world, _| unaccounted(world, Some(Metadata::Open)),
+            FULL,
+        ),
+        (
+            "no metadata outcome and no account, no checkpoint named at the admission",
+            |world, _| unaccounted(world, None),
+            FULL,
+        ),
+        (
             "a served count of zero",
             |world, _| world.entry(1).served = Some(0),
             SHORT,
@@ -252,13 +315,17 @@ fn grade_rows() -> Vec<(&'static str, Arrange, Grade)> {
             SHORT,
         ),
         (
-            "the record at the admitted attempt count",
-            |world, _| record_of(world).attempts -= 1,
+            "the record and the entry at the admitted tenure",
+            at_admitted_tenure,
             SHORT,
         ),
         (
-            "the record names another owner",
-            |world, _| record_of(world).owner = host(3),
+            "the record names another owner than the host that reports the entry",
+            |world, _| {
+                let claim = world.entries[&shard(1)];
+                world.departed.push((host(1), claim));
+                record_of(world).owner = host(2);
+            },
             SHORT,
         ),
     ]
@@ -375,10 +442,10 @@ fn unhealthy_rows() -> Vec<(&'static str, Arrange, Grade)> {
             DAMAGED,
         ),
         (
-            "slot damage at the admitted attempt count",
-            |world, _| {
+            "slot damage at the admitted tenure",
+            |world, action| {
+                at_admitted_tenure(world, action);
                 world.entry(1).retention = damaged();
-                record_of(world).attempts -= 1;
             },
             SHORT,
         ),
@@ -397,10 +464,25 @@ fn the_wave_grade_s_answers_stand_beside_its_version() {
         1,
         "the tables hold the answers of wave grade 1: write the answers of the version this build keeps"
     );
-    let rows = [grade_rows(), standby_rows(), unhealthy_rows()].concat();
-    let changed: Vec<String> = (rows.into_iter())
-        .filter_map(|(name, arrange, expected)| {
-            let read = graded_behind(arrange);
+    let saved: Vec<(&'static str, Arrange, Grade)> = vec![
+        ("a checkpoint named at the admission", |_, _| {}, FULL),
+        (
+            "an open entry with no account, a checkpoint named at the admission",
+            |world, _| unaccounted(world, Some(Metadata::Open)),
+            DAMAGED,
+        ),
+        (
+            "no metadata outcome and no account, a checkpoint named at the admission",
+            |world, _| unaccounted(world, None),
+            SHORT,
+        ),
+    ];
+    let unsaved = [grade_rows(), standby_rows(), unhealthy_rows()].concat();
+    let rows = (unsaved.into_iter().map(|row| (false, row)))
+        .chain(saved.into_iter().map(|row| (true, row)));
+    let changed: Vec<String> = rows
+        .filter_map(|(saved, (name, arrange, expected))| {
+            let read = graded_behind(saved, arrange);
             (read != expected)
                 .then(|| format!("{name}: {read:?}, where grade 1 reads {expected:?}"))
         })

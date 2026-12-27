@@ -5282,7 +5282,7 @@ mod tests {
         };
         let paired = [recorded(12, 0xE2, 1)];
         let unmarked = Err(Unmarked::Host(other));
-        let cases: [(&str, Vec<AttachmentEvent>, &[RecordedPair], _); 19] = [
+        let cases: [(&str, Vec<AttachmentEvent>, &[RecordedPair], _); 20] = [
             (
                 "a gone entry",
                 vec![event(1, Gone, other, bound)],
@@ -5292,6 +5292,16 @@ mod tests {
             (
                 "an ended entry and its mark, the pair kept",
                 vec![event(1, Ended, other, bound), event(2, Detach, other, None)],
+                &paired,
+                Ok(()),
+            ),
+            (
+                "an ended entry, a third host's gone entry, then the mark",
+                vec![
+                    event(1, Ended, other, bound),
+                    event(2, Gone, third, Some(instance(23))),
+                    event(3, Detach, other, None),
+                ],
                 &paired,
                 Ok(()),
             ),
@@ -5417,6 +5427,17 @@ mod tests {
                 held.fenced_beside(own),
                 expected,
                 "{what}: the fence's rule changed under `takeover::FENCE` {fence}: raise `FENCE` in \
+                 `failover/takeover.rs` where a takeover requires a further mark, and write the new answer"
+            );
+            let pinned = [
+                "an ended entry and its mark, the pair kept",
+                "an ended entry, a third host's gone entry, then the mark",
+            ];
+            let mark = pinned.contains(&what).then_some((1, instance(22)));
+            assert_eq!(
+                held.deposed(other),
+                mark,
+                "{what}: the owner's mark changed under `takeover::FENCE` {fence}: raise `FENCE` in \
                  `failover/takeover.rs` where a takeover requires a further mark, and write the new answer"
             );
             assert_eq!(

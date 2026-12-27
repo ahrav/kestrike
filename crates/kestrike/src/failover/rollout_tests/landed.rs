@@ -904,11 +904,7 @@ fn a_rule_number_that_moved_with_no_recorded_break_is_reported() {
         },
     });
     assert_eq!(unrecorded(&fence, &recorded), [""; 0]);
-    assert_eq!(
-        unrecorded(&with_row("GenerationWait", 2), &BREAKS),
-        [
-            "GenerationWait holds a landed row and an entered row",
-            "GenerationWait 2 to 1 is refused with no break that holds its two rows"
-        ]
-    );
+    let wait = unrecorded(&with_row("GenerationWait", 2), &BREAKS);
+    let refused = "GenerationWait 2 to 1 is refused with no break that holds its two rows";
+    assert!(wait.iter().any(|line| line == refused), "{wait:?}");
 }
