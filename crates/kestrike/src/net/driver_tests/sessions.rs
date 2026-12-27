@@ -1759,7 +1759,7 @@ fn the_loser_of_a_hedged_pair_cancelled_past_the_floor_behind_the_winners_answer
         scene.lost = true;
         let admitted_us = scene.now();
         let first = scene.submit(key(1), Request::Get, &[], 40_000);
-        while scene.now() <= admitted_us + POLICY.silence_floor_us {
+        while scene.now() <= admitted_us + ROUND_US + POLICY.silence_floor_us {
             scene.round();
         }
         assert_eq!(

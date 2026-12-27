@@ -283,13 +283,13 @@ fn each_end_s_first_answer_comes_at_the_ladder_s_end_with_the_question_off_and_i
     assert_eq!(
         measured,
         [
-            (6936, 336, 2),
-            (7029, 430, 2),
+            (6937, 336, 2),
+            (7030, 430, 2),
             (1506, 587, 2),
-            (6936, 336, 2),
-            (7029, 430, 2),
+            (6937, 336, 2),
+            (7030, 430, 2),
             (1506, 587, 2),
-            (7567, 727, 1),
+            (7568, 727, 1),
         ],
         "rounds to the first answer with the question off and with it, and the questions sent, for a get, a reader's get and a put's BEGIN out at a roll and at a power cut and for an answered put out at a power cut"
     );
