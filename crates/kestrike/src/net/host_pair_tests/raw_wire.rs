@@ -2251,30 +2251,42 @@ fn created(path: &Path) -> std::io::Result<std::fs::File> {
 /// replacement. The directory is opened first and its handle kept, so two steps that can fail follow the
 /// link: the second name's removal and a sync of the directory, behind which the final name is kept. The link
 /// is a hard link, which fails where an entry stands at `samples`. `removed` removes an entry, as
-/// [`std::fs::remove_file`] does. The final name stands from the link on, while those two steps can still
-/// fail: where one does, the final name is removed again and the directory synced once more, and the refusal
-/// says whether both were done. A case that is stopped behind the link leaves the file at `samples`.
+/// [`std::fs::remove_file`] does, and `synced` syncs the directory, as [`std::fs::File::sync_all`] does. The
+/// final name stands from the link on, while those two steps can still fail. Where the second name's removal
+/// fails, the file still stands under that name: the final name is removed again and the directory synced
+/// once more, and the refusal says whether both were done. Where the removal passed and the sync fails, the
+/// final name is the file's one name: it is kept, so a run that passed does not lose its samples, and the
+/// refusal says that the name stands with its directory not synced. A case that is stopped behind the link
+/// leaves the file at `samples`.
 ///
 /// # Errors
 ///
 /// A directory that is not opened and a link that is not made, each with no entry made at `samples`. A
-/// removal or a sync that fails behind the link, with what became of the final name: removed again with the
-/// directory synced, or possibly still there, with the error of the step that did not take it back.
+/// removal that fails behind the link, with what became of the final name: removed again with the
+/// directory synced, or possibly still there, with the error of the step that did not take it back. A sync
+/// that fails behind the removal, with the file at `samples` alone.
 fn named(
     second: &Path,
     samples: &Path,
     removed: impl Fn(&Path) -> std::io::Result<()>,
+    synced: impl Fn(&std::fs::File) -> std::io::Result<()>,
 ) -> Result<(), String> {
     let unnamed =
         |error: std::io::Error| format!("the samples file does not take its final name: {error}");
     let directory = std::fs::File::open(samples.parent().unwrap_or(samples)).map_err(unnamed)?;
     std::fs::hard_link(second, samples).map_err(unnamed)?;
-    let settled = removed(second).and_then(|()| directory.sync_all());
-    let Err(error) = settled else {
-        return Ok(());
+    let Err(error) = removed(second) else {
+        // The final name is the file's one name from here on: a sync that fails leaves it standing.
+        return synced(&directory).map_err(|error| {
+            format!(
+                "the samples file's final name is not settled: {error}; the file stands under that name \
+                 alone, and its directory is not synced"
+            )
+        });
     };
-    // The link stands and a step behind it failed: the name is taken back, and the refusal says whether it was.
-    let undone = removed(samples).and_then(|()| directory.sync_all());
+    // The link stands beside the second name, whose removal failed: the final name is taken back, and the
+    // refusal says whether it was.
+    let undone = removed(samples).and_then(|()| synced(&directory));
     Err(match undone {
         Ok(()) => format!(
             "the samples file's final name is not settled: {error}; the name is removed again and its \
@@ -2296,7 +2308,8 @@ fn named(
 /// The verdict's refusal, and what [`named`] refuses.
 fn concluded(passed: Result<(), String>, second: &Path, samples: &Path) -> Result<(), String> {
     passed?;
-    named(second, samples, |entry| std::fs::remove_file(entry))
+    let removed = |entry: &Path| std::fs::remove_file(entry);
+    named(second, samples, removed, std::fs::File::sync_all)
 }
 
 /// The samples file behind a buffer. A flush hands the buffered bytes to the file and returns once the file's
