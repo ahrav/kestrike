@@ -275,7 +275,7 @@ fn a_first_format_over_media_that_hold_no_block_reads_the_delta_region_in_runs_o
 }
 
 #[test]
-fn a_cold_open_under_the_plan_s_layout_reads_4206592_bytes_in_257_commands_of_its_16384_byte_buffer_and_writes_its_two_roots_alone()
+fn a_cold_open_over_1027_delta_blocks_reads_them_in_257_commands_of_its_16384_byte_buffer_and_writes_its_two_roots_alone()
  {
     for write in [BlockWrite::Atomic, BlockWrite::Sealed] {
         let _facts = (write == BlockWrite::Sealed).then(|| OneBlock::hold(write));

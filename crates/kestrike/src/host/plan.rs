@@ -113,7 +113,7 @@
 //! not roll either, whatever the record names.
 //!
 //! The delta region holds a block for each of four changes a key, no fewer than the 256 blocks of the suffix
-//! bounds' margins and no more than 1,024, and for every sizing three blocks more, by which the root's unit
+//! bounds' margins, and for every sizing three blocks more, by which the root's unit
 //! rounds the prefix up. A tenure's suffix holds at most the region's blocks from its own start, whatever the
 //! tenure publishes, and under the plan's flush interval of one nanosecond a block is sealed at the poll behind
 //! its first record: the records that one poll gathers, or that wait behind a journal write in flight, share a
@@ -125,10 +125,8 @@
 //! blocks ahead of the bound, where one starts, and otherwise by the process's stop. The next incarnation's log
 //! opens behind a checkpoint of its own, which the capture policy starts for the publication the suffix asks,
 //! and its tenure then holds the region's blocks again from the predecessor's end, as far as the shard's
-//! sequence of blocks reaches; a case of this module holds a restart at the bound that takes a PUT again. A
-//! sizing of 256 keys or fewer therefore holds four changes a key of one client in one tenure that does not
-//! roll. A larger sizing, the lab configuration's 1,024 keys among them, takes 1,027 such changes a tenure, and
-//! four changes a key take it one tenure for each 256 keys. The ceiling stands where the warm attach's bounds
+//! sequence of blocks reaches; a case of this module holds a restart at the bound that takes a PUT again.
+//! The ceiling stands where the warm attach's bounds
 //! fit the start's budget, as the text on that charge above states.
 //!
 //! A session holds four request slots and a peer's share of the owner's table of eight is four, so the share
@@ -220,7 +218,7 @@ const CHANGES_A_KEY: u64 = 4;
 /// stays where that bound, the warm attach's other bounds and the capture policy's side list fit the budget
 /// together; a case of this module holds the sum with the storage's own estimate of the slot decode and the
 /// replay.
-const JOURNAL_MAX: u64 = 1024;
+const JOURNAL_MAX: u64 = 16_384;
 /// The layout reserves capacity for `SPARE` objects beyond `keys_max`.
 const SPARE: u32 = 64;
 /// The widest guard a warm load's input holds, in bytes.
@@ -1008,7 +1006,11 @@ impl Plan {
             let (recorded, planned) = (volume.layout, self.layout);
             let way = match self.keys_of(&recorded) {
                 Some(keys) => format!("a `keys_max` of {keys} plans the recorded layout"),
-                None => "no `keys_max` plans the recorded layout at this `object_bytes`".to_owned(),
+                None => format!(
+                    "no `keys_max` plans the recorded layout at this `object_bytes`; its delta region holds {} \
+                     blocks",
+                    crate::failover::records::delta_blocks(&recorded)
+                ),
             };
             return Err(format!(
                 "the volume record holds another layout than the plan's: {recorded:?} against {planned:?}; {way}"

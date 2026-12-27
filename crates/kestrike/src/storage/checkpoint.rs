@@ -1752,11 +1752,13 @@ impl SlotReader {
         (limits, destinations): (&LoadLimits, usize),
         (read_len, windows): (u64, usize),
     ) -> Result<usize, ReaderRefusal> {
-        let blocks = replayed(ancestry, cut, layout)
-            .try_fold(0u64, |sum, lsns| {
-                sum.checked_add(lsns.end.saturating_sub(lsns.start))
-            })
+        let runs =
+            || replayed(ancestry, cut, layout).map(|lsns| lsns.end.saturating_sub(lsns.start));
+        runs()
+            .try_fold(0u64, u64::checked_add)
             .ok_or(ReaderRefusal::Slot)?;
+        let suffixes =
+            runs().try_fold(0usize, |sum, blocks| sum.checked_add(replay_bytes(blocks)?));
         let windows = (windows, read_len as usize);
         SlotDecode::bytes(
             (named.units, layout.slot_units),
@@ -1764,7 +1766,7 @@ impl SlotReader {
             destinations,
             windows,
         )
-        .zip(replay_bytes(blocks))
+        .zip(suffixes)
         .and_then(|(slot, suffix)| slot.checked_add(suffix))
         .ok_or(ReaderRefusal::Memory)
     }

@@ -3193,7 +3193,8 @@ read failed at a warm open is unread, and the warm gate's rule for an unread slo
 
 A first format and a cold reset over a valid root read the delta region of the layout the attach bound ahead of
 their root writes (`stage_survey` in `storage/volume/metadata.rs`), one command of the maintenance buffer's length
-behind the other: 257 reads of 4,206,592 bytes under the plan's layout. A unit is zeroed only where it holds a
+behind the other: at the plan's 16,387 delta blocks on an EBS volume 257 reads of up to 262,144 bytes, 67,121,152
+bytes in all. A unit is zeroed only where it holds a
 delta block of the shard, in either key form, at or above the start's session, or where its read failed, so a new
 device and a cold reset under a record whose sessions only rose write nothing there. A start that zeroed a unit
 reads the region a second time and writes no root. Where that reading finds no such unit the incarnation ends

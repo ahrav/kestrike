@@ -507,7 +507,7 @@ free of a `0x8005` root.
   ([RB-activation step 3](RB-activation.md#step-3-every-host-runs-on-storage-with-no-sequence-arena)). The gate
   restarts a host and changes no owner file, so a host restarted with its file unchanged ends its start as a fault
   at the vetting of the volume record. Over a volume that a build of this revision laid out, the earlier
-  artifact's key is half of the record's `entries`, a record with an odd count of entries, or with 129 to 511, has no such key, and
+  artifact's key is half of the record's `entries`, a record with an odd count of entries, or with more than 128, has no such key, and
   that artifact's maintenance evicts down to its key.
   Where a listed build's declared format set cannot be read, the procedure ends here the same way: a set that
   was not read shows none of that build's writes. The stop on a list that cannot be read holds whatever the
