@@ -3767,7 +3767,7 @@ fn a_changed_duplicate_ends_the_upload_with_conflicting_data() {
 }
 
 #[test]
-fn a_consumed_short_final_fragment_compares_by_its_retained_digest() {
+fn a_consumed_short_final_fragment_compares_by_its_retained_bytes() {
     scene(&PRINCIPALS, |mut scene| {
         let object = payload(2 * FRAGMENT_LEN as usize + 100, 14);
         let (at, serial) = ready_upload(&mut scene, &object);
@@ -7505,7 +7505,7 @@ crate::sim::round::generated_corpus!(generated_orders_keep_every_listed_outcome:
     a_changed_duplicate_ends_the_upload_with_conflicting_data,
     a_changed_prepare_conflicts_and_keeps_the_authority,
     a_configuration_over_the_put_caps_refuses_start,
-    a_consumed_short_final_fragment_compares_by_its_retained_digest,
+    a_consumed_short_final_fragment_compares_by_its_retained_bytes,
     a_duplicate_prepare_keeps_the_sampled_expiry,
     a_failed_final_header_write_ends_the_upload_unpublished,
     a_forged_fragment_in_a_pair_drops_alone_and_the_upload_completes_exact,

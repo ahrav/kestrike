@@ -23443,7 +23443,7 @@
       "id": "remote-put-histories-publish-only-complete-current-bytes",
       "property": "P-N-148",
       "transition": "remote PUT receipt, write completion, publication and RESULT through the client, owner and simulated device",
-      "invariant": "input waits for authority and READY, a duplicate adds no credit, RESEND-KEY: the owner compares a resend of a consumed fragment by the fragment's digest under its resend key, the second draw of its start, so an equal resend is acknowledged and the object reads back equal, and a second body that shares the first one's length, crc32c and digest under the session's data key, which any holder of the peer's key can build and one PUT DATA tag seals, ends the upload ConflictingData and its key reads missing; full receipt with a write held stays undecided and unreadable until the header write's terminal, a header-only upload and a short final fragment publish exact bytes, and a claimed success without publication fails the byte oracle",
+      "invariant": "input waits for authority and READY, a duplicate adds no credit, RESEND-KEY: the owner compares a resend of a consumed fragment by the fragment's bytes while its lane holds them and by the fragment's digest under its resend key, the second draw of its start, once the lane let them go, so an equal resend is acknowledged and the object reads back equal, and a second body that shares the first one's length, crc32c and digest under the session's data key, which any holder of the peer's key can build and one PUT DATA tag seals, ends the upload ConflictingData and its key reads missing; full receipt with a write held stays undecided and unreadable until the header write's terminal, a header-only upload and a short final fragment publish exact bytes, and a claimed success without publication fails the byte oracle",
       "job": "workspace",
       "tests": [
         "net::upload_tests::input_waits_for_authority_and_ready",
@@ -23452,9 +23452,12 @@
         "net::upload_tests::resent_fragments_add_no_credit",
         "net::upload_tests::mixed_gets_and_lossy_uploads_hold_every_bound",
         "net::upload_tests::a_zero_byte_upload_publishes_after_its_header_write",
-        "net::put_tests::a_consumed_short_final_fragment_compares_by_its_retained_digest",
+        "net::put_tests::a_consumed_short_final_fragment_compares_by_its_retained_bytes",
         "net::put_resend_key_tests::a_second_body_of_one_session_digest_and_crc_ends_the_upload_and_the_key_reads_missing",
         "net::put_resend_key_tests::an_equal_resend_is_acknowledged_and_a_body_changed_behind_its_seal_is_dropped",
+        "net::put_resend_key_tests::a_resend_of_a_fragment_the_lane_holds_is_compared_by_its_bytes_and_takes_no_digest",
+        "net::put_resend_key_tests::a_resend_of_a_fragment_the_lane_released_is_compared_by_the_digest_taken_then",
+        "net::put_resend_key_tests::a_refused_data_lease_releases_every_lane_s_copied_fragments_and_their_resends_compare_by_digest",
         "net::upload_tests::a_full_receipt_with_its_final_write_held_publishes_only_after_the_release"
       ],
       "controls": [
