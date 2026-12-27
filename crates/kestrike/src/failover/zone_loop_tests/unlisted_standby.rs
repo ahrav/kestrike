@@ -395,3 +395,128 @@ fn a_standby_the_zone_listing_omits_keeps_its_slot_while_its_attach_step_reads_i
         "the read shows the attach"
     );
 }
+
+/// LISTED-STANDBY on a volume at `MAX_ATTACHED` live attaches: the owner's, the named standby's and that of an
+/// earlier standby whose process is stopped. The provider lands no attach of the named standby, so behind the
+/// stuck bound the standby keeps its `Attach` step and every other host reads the volume closed. The capacity
+/// end ends the earlier standby's attach, and a host with a waiting process takes the role. A plan that judges
+/// the capacity end by the row of the kept `Attach` step ends no attach and names no other host.
+#[test]
+fn a_standby_past_the_stuck_bound_on_a_full_volume_frees_a_place_for_a_host_that_waits() {
+    let mut cell = Cell::new(9, 1);
+    cell.fixture.waiting = true;
+    cell.run_until(80, Cell::designated);
+    let record = cell.shard(1);
+    let first = record.standby.unwrap();
+    cell.fixture.stopped.insert((first.get(), 1));
+    let replaced = |cell: &Cell| cell.shard(1).standby.is_some_and(|named| named != first);
+    cell.run_until(40, replaced);
+    let second = cell.shard(1).standby.unwrap();
+    let live = |cell: &Cell| cell.volume(1).live_hosts().collect::<Vec<_>>();
+    assert_eq!(live(&cell), [record.owner, first, second]);
+    assert_eq!(live(&cell).len(), crate::failover::records::MAX_ATTACHED);
+    let listed = instance(second.get());
+    let bound = (cell.bounds.config().attach_stuck_us / (10 * S)) as usize;
+    let mut ended = None;
+    for tick in 0..bound + 20 {
+        cell.fixture.world.detach(record.active, listed);
+        let (survey, _) = cell.tick();
+        let ends = |step: &Step| matches!(*step, Step::End { host, .. } if host == first);
+        if survey.plan().steps.iter().any(ends) {
+            ended.get_or_insert(tick);
+        }
+    }
+    assert!(
+        ended.is_some_and(|at| (bound..=bound + 1).contains(&at)),
+        "{ended:?}: the capacity end behind the bound"
+    );
+    let named = cell.shard(1).standby.unwrap();
+    assert!(named != first && named != second, "{named:?}");
+    assert_eq!(live(&cell), [record.owner, second, named]);
+}
+
+fn omit_from_zone_listing(cell: &mut Cell, of: Host) {
+    let (active, listed) = (cell.shard(1).active, instance(of.get()));
+    let mut rows = cell.fixture.world.volumes.clone();
+    for row in rows.iter_mut().filter(|row| row.volume == active) {
+        row.attachments.retain(|id| id != listed.as_str());
+    }
+    cell.fixture.world.faults.surveys.push_back(rows);
+}
+
+/// A reserved host holds a live attach that never enrolls. A new loop holds no request time for the entry, every
+/// zone listing omits the host's instance and every read of the volume by the `Attach` step shows it. The slot
+/// fails at the stuck bound behind the first such read and another host is reserved. A clock that every such
+/// read starts anew keeps the slot on that host for as long as the zone listing omits it.
+#[test]
+fn a_reserved_host_that_never_enrolls_yields_its_slot_though_each_read_of_the_volume_shows_it() {
+    let mut cell = Cell::new(6, 1);
+    cell.fixture.waiting = true;
+    cell.unenrolled = (1..=6).collect();
+    let owner = cell.shard(1).owner;
+    let attached = |cell: &Cell| cell.listed(1).len() == 2;
+    cell.run_until(20, attached);
+    let first = cell.volume(1).live_hosts().find(|&live| live != owner);
+    let first = first.unwrap();
+    assert!(cell.volume(1).enrolled(first).is_none());
+    cell.restart();
+    let bound = (cell.bounds.config().attach_stuck_us / (10 * S)) as usize;
+    let mut reserved = None;
+    for tick in 0..3 * bound {
+        omit_from_zone_listing(&mut cell, first);
+        let (survey, _) = cell.tick();
+        if let Some(&Step::Reserve { host, .. }) = survey.plan().steps.first() {
+            reserved.get_or_insert((tick, host));
+        }
+    }
+    let (at, host) = reserved.expect("the slot fails behind one bound of reads");
+    assert!(host != first && host != owner, "{host:?}");
+    assert!((bound..2 * bound).contains(&at), "tick {at}");
+}
+
+/// LISTED-STANDBY in a zone of three hosts whose third host sends no report: the named standby fails by its
+/// slot's clock and keeps its `Attach` step. The provider then lands the attach, and the step's read of the
+/// volume shows the standby while the zone listing still omits it. That read ends the failure, so the third
+/// host, once it reports, is reserved for nothing. A failure that stands until it expires reserves the third
+/// host against a standby that the volume shows attached.
+#[test]
+fn a_read_that_shows_a_timed_out_standby_attached_ends_its_failure() {
+    let (mut cell, standby) = protected(3);
+    let owner = cell.shard(1).owner;
+    let third = (1..=3)
+        .map(host)
+        .find(|&other| other != owner && other != standby);
+    cell.silent.push(third.unwrap().get());
+    cell.fixture
+        .world
+        .faults
+        .attach
+        .extend([AttachFault::Refuse; 512]);
+    unlist(&mut cell, standby);
+    let bound = (cell.bounds.config().attach_stuck_us / (10 * S)) as usize;
+    let mut blocked = None;
+    for _ in 0..bound + 3 {
+        let (survey, _) = cell.tick();
+        blocked = survey.plan().shards[0].blocker;
+    }
+    assert!(blocked.is_some(), "the slot's clock has failed the standby");
+    cell.fixture.world.faults.attach.clear();
+    let mut shown = false;
+    for _ in 0..bound + 2 {
+        omit_from_zone_listing(&mut cell, standby);
+        let (_, outcomes) = cell.tick();
+        shown = verdicts(&outcomes) == [Verdict::Advance] && outcomes[0].reply.is_none();
+        if shown {
+            break;
+        }
+    }
+    assert!(shown, "the step's read of the volume shows the standby");
+    cell.silent.clear();
+    for tick in 0..8 {
+        omit_from_zone_listing(&mut cell, standby);
+        let (survey, _) = cell.tick();
+        let steps = &survey.plan().steps;
+        assert_eq!(*steps, [attach_of(&cell, standby)], "tick {tick}");
+    }
+    assert_eq!(cell.shard(1).standby, Some(standby));
+}

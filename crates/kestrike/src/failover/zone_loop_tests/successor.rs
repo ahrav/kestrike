@@ -786,6 +786,66 @@ fn an_owner_s_second_return_keeps_the_bound_of_the_standby_s_silence() {
 }
 
 #[test]
+fn a_return_behind_a_wait_entry_whose_stamp_expired_starts_the_bound_anew() {
+    use crate::failover::zone_loop::evidence::InstanceState;
+    let mut cell = Cell::new(6, 1);
+    cell.fixture.waiting = true;
+    cell.run_until(80, Cell::designated);
+    let record = cell.shard(1);
+    let (owner, standby) = (record.owner.get(), record.standby.unwrap());
+    let turn = |cell: &mut Cell, gone: bool| {
+        let mut found = cell.fixture.world.instances.iter_mut();
+        let listed = found.find(|listed| listed.instance == super::directory::instance(owner));
+        listed.unwrap().state = match gone {
+            true => InstanceState::Terminated,
+            false => InstanceState::Running,
+        };
+        cell.silent.retain(|silent| *silent != owner);
+        if gone {
+            cell.silent.push(owner);
+        }
+    };
+    let reserves = |survey: &Survey| kinds(survey).iter().any(|(kind, _)| *kind == "reserve");
+    let stamp = |cell: &Cell| cell.zone.reports.waited(standby, shard(1), record.active);
+    cell.fixture.stopped.insert((standby.get(), 1));
+    turn(&mut cell, true);
+    for at in 0..8 {
+        let (survey, ..) = tick(&mut cell);
+        assert!(!reserves(&survey), "the first loss, tick {at}");
+    }
+    turn(&mut cell, false);
+    for at in 0..3 {
+        let (survey, ..) = tick(&mut cell);
+        assert!(!reserves(&survey), "the first return, tick {at}");
+    }
+    cell.fixture.stopped.clear();
+    for at in 0..3 {
+        let (survey, ..) = tick(&mut cell);
+        assert_eq!(state_of(survey.plan(), 1), PROTECTED, "waiting, tick {at}");
+    }
+    assert!(
+        stamp(&cell).is_some(),
+        "a wait entry behind the first return"
+    );
+    cell.fixture.stopped.insert((standby.get(), 1));
+    turn(&mut cell, true);
+    for at in 0..14 {
+        let (survey, ..) = tick(&mut cell);
+        assert!(!reserves(&survey), "the second loss, tick {at}");
+    }
+    assert_eq!(stamp(&cell), None, "the stamp of that entry expired");
+    turn(&mut cell, false);
+    let mut reserved_at = None;
+    for at in 0..30 {
+        let (survey, ..) = tick(&mut cell);
+        if reserves(&survey) {
+            reserved_at.get_or_insert(at);
+        }
+    }
+    assert!(reserved_at.is_some_and(|at| at >= 8), "{reserved_at:?}");
+}
+
+#[test]
 fn a_standby_whose_wait_seals_the_entry_of_a_refused_local_check_is_succeeded_and_the_successor_takes_over()
  {
     let mut cell = designated(6);

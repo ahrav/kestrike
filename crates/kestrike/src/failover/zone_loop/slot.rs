@@ -66,6 +66,8 @@ struct Clock {
     unready: bool,
     waited: bool,
     withheld: bool,
+    /// An `Attach` step's volume read has restarted this entry's clock.
+    read: bool,
 }
 
 type Failure = (u64, Reached, VolumeId, Option<InstanceId>);
@@ -114,7 +116,13 @@ impl Slots {
     /// so the clock of `host`'s slot counts from that read.
     pub(super) fn attached(&mut self, shard: Shard, host: Host, now_us: u64) {
         if let Some(clock) = (self.clocks.get_mut(&shard)).filter(|clock| clock.host == host) {
-            clock.since_us = clock.since_us.max(now_us);
+            if clock.reached >= Reached::Enrolled || !clock.read {
+                clock.since_us = clock.since_us.max(now_us);
+            }
+            clock.read = true;
+        }
+        if let Some(passed) = self.passed.get_mut(&(shard, host)) {
+            passed.timed = None;
         }
     }
 
@@ -440,11 +448,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 Some(_) if waits_on(report(host), record.shard, record.active) => Reached::Waits,
                 Some(_) => Reached::Enrolled,
             };
-            let kept = (clocks.get(&held.shard).copied())
-                .filter(|clock| {
-                    (clock.host, clock.volume, clock.attempt) == (host, record.active, attempt)
-                })
-                .filter(|clock| reached <= clock.reached);
+            let kept = (clocks.get(&held.shard).copied()).filter(|clock| {
+                (clock.host, clock.volume, clock.attempt) == (host, record.active, attempt)
+            });
+            let read = kept.is_some_and(|clock| clock.read);
+            let kept = kept.filter(|clock| reached <= clock.reached);
             let sighted = kept.is_some_and(|clock| clock.reached == Reached::Attached);
             let enrolled = record.standby == Some(host) && volume.enrolled(host).is_some();
             let bare = record.standby == Some(host)
@@ -460,6 +468,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 unready: false,
                 waited: false,
                 withheld: false,
+                read,
             });
             if bare {
                 clock.since_us = now_us;

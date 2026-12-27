@@ -1374,6 +1374,72 @@ fn a_withdrawal_on_a_conflict_behind_the_fence_s_mark_is_an_exit_of_the_fence() 
     );
 }
 
+/// Writes the takeover of the shard at `at` by `successor` behind the record's own tenure: the next attempt under
+/// the new owner, with no standby named.
+fn take_over_record(fleet: &Fleet<'_>, at: usize, successor: Host) {
+    let cell = &fleet.cells[at];
+    let key = Key::Shard(cell.placement.shard);
+    let stored = fleet.store.0.borrow().current(&key).cloned();
+    let item = stored.expect("a stored shard record");
+    let read = cell.decoded(&item);
+    let taken = ShardRecord {
+        owner: successor,
+        attempts: read.attempts + 1,
+        standby: None,
+        ..read
+    };
+    let write = Write::Exact {
+        expect: item.version,
+        value: taken.encode(),
+    };
+    let committed = Store::write(&mut fleet.store.clone(), &key, &write);
+    assert!(matches!(committed, Outcome::Committed(_)), "{committed:?}");
+}
+
+/// The fence marks the owner's ended entry, another host's takeover commits, and a command of the old owner then
+/// meets the conflict: the exit's turn samples a shard record that names the successor, and the exit is the
+/// fence's. A judge that asks the sampled record to name the tenure itself fails the run for an unscripted exit.
+#[test]
+fn a_withdrawal_on_a_conflict_behind_the_successor_s_write_is_an_exit_of_the_fence() {
+    use crate::failover::serving::{Cause, Deposing};
+    use crate::host::{Exit, Rerun};
+    driven(
+        &six(),
+        (&ALL, &[2]),
+        |_| {},
+        |mut fleet| {
+            restarted(&mut fleet, 2);
+            let mut serving = fleet.live[2].take().expect("a live tenure");
+            assert!(
+                duties_opened(&mut serving, &mut actors::duties),
+                "the duties' open"
+            );
+            let own = fleet.fleet.cells[2].record_read();
+            fleet.fleet.end_owner_entry(2);
+            let marked = mark_ended_entry(&fleet.fleet, 2);
+            let successor = fleet.fleet.cells[3].record_read().owner;
+            assert_ne!(successor, own.owner);
+            take_over_record(&fleet.fleet, 2, successor);
+            assert!(serving.detached(), "the device reads the fence's mark");
+            let n = fleet.fleet.config.shape.objects + 1;
+            let world = &mut fleet.fleet.cells[2].world;
+            let published = filled(world, &mut serving, n, &mut actors::duties_alone);
+            assert!(!published, "the fenced device completes no write");
+            assert!(!serving.conflicted.is_empty(), "a command met the conflict");
+            let exit = Exit::Rerun(Rerun::Withdrawn);
+            assert_eq!(serving.duty_exit, Some(exit));
+            let conflict = Some(Cause::Status(Deposing::Conflict));
+            assert_eq!(serving.owner.authority_report().withdrawal, conflict);
+            let seen = serving.exit_seen.expect("the exit's sample");
+            let later = (own.generation.get(), u64::from(own.attempts + 1) * 2);
+            assert_eq!((seen.0, seen.3), (later, Some(marked)));
+            let _ = fleet.fleet.tear_down(2, serving);
+            let report = fleet.fleet.report(&fleet.live, 0, Vec::new());
+            assert_eq!(hosts::unscripted_exit(&report), None);
+        },
+    );
+}
+
 #[test]
 fn a_withdrawal_of_a_lapse_verified_behind_the_fence_s_end_is_an_exit_of_the_fence() {
     use crate::failover::identity::Exhid;

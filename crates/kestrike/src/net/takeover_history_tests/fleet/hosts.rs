@@ -2349,12 +2349,24 @@ pub(crate) fn unscripted_exit(report: &super::Report) -> Option<super::Verdict> 
                 let lapse = records.withdrawal == Some(Cause::Unverified) && records.lapse_verified;
                 let conflict = records.withdrawal == Some(Cause::Status(Deposing::Conflict));
                 let left = *exit == withdrawn;
+                let own = (tenure.g, tenure.a);
+                let names = |version: &ShardRecord| {
+                    (version.generation.get(), u64::from(version.attempts) * 2) == own
+                };
+                // When a withdrawn turn reports a conflict and `records.named` names a later tenure, `fenced`
+                // requires the shard version immediately before `met` to name `own`.
+                let succeeded = left && conflict && records.named.is_some_and(|named| named > own);
                 let fenced = (*exit == holder || (left && (lapse || conflict)))
-                    && records.named == Some((tenure.g, tenure.a))
+                    && (records.named == Some(own) || succeeded)
                     && (records.version.zip(records.fenced)).is_some_and(|(met, look)| {
                         let (versions, stored) = paired(report, *at).unwrap_or_default();
                         let read = stored.iter().position(|&version| version == met);
-                        let read = read.and_then(|read| versions.get(read));
+                        let read = read.and_then(|read| match succeeded {
+                            true => versions
+                                .get(read.checked_sub(1)?)
+                                .filter(|&before| names(before)),
+                            false => versions.get(read),
+                        });
                         read.is_some_and(|read| {
                             let read = std::slice::from_ref(read);
                             if left && conflict {
@@ -2367,7 +2379,6 @@ pub(crate) fn unscripted_exit(report: &super::Report) -> Option<super::Verdict> 
                 let scripted = regression || foreign || planned || handed || rolled || fenced;
                 // A write after the exit's turn, such as a later takeover of the shard or the same host's rerun,
                 // excuses nothing: the successor stands in the records the duties met.
-                let own = (tenure.g, tenure.a);
                 let superseded = match exit {
                     crate::host::Exit::Deposed => records.named.is_some_and(|named| own < named),
                     crate::host::Exit::Rerun(crate::host::Rerun::RecordedHolder) => {
