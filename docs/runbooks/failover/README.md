@@ -749,9 +749,10 @@ consistent, and take the item's `ver` and its `val` from the same reply
 of the bytes decoded. `kestrike-record "$pk"`, a binary of the `kestrike` crate,
 decodes the `val` that `base64 -d` gives it on standard input, in bash. A read
 has three parts, in this order: the decoder's build, one decode of a record
-this tree tracks, and the commands that read the store.
+this tree tracks, and the commands, the bash block that reads the store.
 
-Build the
+The block under this paragraph is the build: enter it whole at the checkout's
+root, and enter the command it holds in no other form. Build the
 decoder in a clean checkout of `main`'s head: remove the file
 `target/release/kestrike-record` where the checkout holds one, then run
 `cargo build --release -p kestrike --bin kestrike-record --target-dir target`,
@@ -760,9 +761,8 @@ names it where it is missing). Give the build the checkout's commit in
 `KESTRIKE_SOURCE_REVISION`, the variable from which the decoder answers
 `--version`: the lines below read the commit as
 `crates/kestrike/help/kestrike-bind.md` reads it for the binder's build, remove
-the file and run that command. Enter them whole at the checkout's root, and
-enter no other build: the command without the variable builds a decoder that
-records no commit.
+the file and run that command; the command without the variable builds a
+decoder that records no commit.
 `--target-dir` puts the build under the
 checkout's `target` directory whatever target directory the shell or Cargo's
 configuration names, so behind a build that ends with status 0 a file at
@@ -786,7 +786,8 @@ Record that
 checkout's commit (`git rev-parse HEAD`) when it builds, and put the checkout's
 `target/release` directory on `PATH`, since the
 commands call the decoder by its name: at the checkout's root,
-`PATH="$PWD/target/release:$PATH"` puts it ahead of the other entries.
+`PATH="$PWD/target/release:$PATH"` puts it ahead of the other entries, in
+each new shell.
 The recorded commit names the decoder that ran only where that name resolved
 to the built file: the commands run what the shell finds under the bare name,
 a function or an alias of that name or an earlier entry of `PATH` among them.
@@ -798,7 +799,7 @@ when it was entered, and a file replaced behind it is not shown. Where it
 names a function, an alias or another file, the decode is of an unknown
 build: correct the shell or `PATH`, and decode again. Behind that line enter
 `kestrike-record --version`, and go on only where it ends with status 0 and
-its first line reads `kestrike-record` and then the recorded commit, with
+its first line reads `kestrike-record`, one space and the recorded commit, with
 nothing behind it on that line; record that first line with each decode. The
 lines under it name the record formats the build reads. A first line that
 holds the word `unrecorded` in the commit's place, at status 1, is a build whose
@@ -813,8 +814,8 @@ names no library of the install: a build on aarch64 names seven,
 `libc.so.6`, `libm.so.6`, `libgcc_s.so.1`, `libcrypto.so.3`, `libssl.so.3`,
 `libuuid.so.1` and `libnuma.so.1`, and the loader takes each from the host
 that runs the file, with what those name in turn, as `libz.so.1` where the
-host's `libcrypto.so.3` names it. `ldd` on the file, entered on the host that
-runs it, lists them: go on
+host's `libcrypto.so.3` names it. On the host that takes the copy, `ldd` on the
+file lists them: go on
 only where it names a file for each. No command of this tree brings the file
 to such a host: copy `target/release/kestrike-record` there, hold `sha256sum`
 of the copy to that of the built file, put the copy's directory on `PATH`, and
@@ -825,8 +826,9 @@ commands below print that line ahead of `no decoder`, and a step that reads a
 store record there stops at the read and escalates to its runbook's
 escalation owner.
 
-Then, behind those two reads, decode once the volume record this tree tracks,
-ahead of a record that a step reads. At the checkout's root the command below
+Then, behind the reads of `type -a` and of `--version`, decode once the volume
+record this tree tracks, ahead of any record of the store. At the checkout's
+root the command below
 reads no store, prints the lines under it and ends with status 0; a host that
 holds a copy of the decoder takes a copy of that record's file. Other lines or
 another status show a decoder that is not this build or a file that is not the
