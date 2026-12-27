@@ -306,12 +306,23 @@ impl Comparison {
 }
 
 /// A measurement-frame receipt of the campaign `measure-0000000000000000` that holds the judged
-/// rto cell [`TARGET`].
+/// rto cell [`TARGET`]. Its entry is the one a report writes for an rto cell of hardware evidence
+/// on an admitted host with a trusted clock: the evidence kind, the effective hardware header,
+/// the degraded flag, the verdict and the reason of a field that no judge reads.
 pub(crate) fn cited_receipt() -> Value {
-    let mut cell = Object::new();
-    cell.insert("verdict", word("inconclusive"));
+    let cell = parsed(&format!(
+        r#"{{"evidence": "hardware",
+            "header": {{"rate": 1000, "locality": "zipf 1.1", "b_pages": 1, "k_slots": 1,
+                "s_units_per_slot": 1, "n_max": 1, "e_max": 268435456, "device_model": "nvme",
+                "cpu_family": "Graviton", "objects_measured": 1, "always_miss_saturates": false,
+                "volume_size_bytes": 1, "iops": 1, "host_sharing": "dedicated",
+                "platform_row": "x86_64-nitro-ebs", "workload_sha256": "{}"}},
+            "degraded": false, "verdict": "inconclusive",
+            "reasons": ["no judge on this revision reads rto evidence"]}}"#,
+        "d".repeat(64)
+    ));
     let mut cells = Object::new();
-    cells.insert(TARGET.as_str(), Value::Object(cell));
+    cells.insert(TARGET.as_str(), cell);
     let mut receipt = Object::new();
     receipt.insert("envelope", ENVELOPE.clone());
     receipt.insert("campaign_sha256", word(&"e".repeat(64)));

@@ -12,8 +12,8 @@ use super::columns::identity_values;
 use super::records::evidence_problem;
 use super::values::{digest, text};
 use super::vocabulary::{
-    CLASSES, ENVELOPE, H, NO_PATCH, PASS, PROVISIONAL, REGRESSION, TAIL, UNDECIDED, VERDICT_NAMES,
-    string,
+    CLASSES, ENVELOPE, EVIDENCE, H, NO_PATCH, PASS, PROVISIONAL, REGRESSION, TAIL, UNDECIDED,
+    VERDICT_NAMES, string,
 };
 use crate::hit_gate::{Kind, Refusal, parse, positive, safety_gaps};
 use crate::json::{Integer, Object, Value};
@@ -172,10 +172,12 @@ pub(super) struct Term {
 /// [`identity_values`] are empty, whose `class`, `field` or `stratum` is no [`text()`], or whose class
 /// is none of [`CLASSES`].
 ///
-/// `term` is the one test of a key that a target may cite. [`cited`] applies it to the cell its
-/// target names in the receipt it read and gives a citation problem for a key with no term. A report
-/// applies it to the cell of the campaign's own target, with no file read, for the words that
-/// [`campaign_id`](super::campaign_id) takes. Dropping the parsed key recurses through its levels, as
+/// `term` is the test of the class, the field and the stratum of a key that a target may cite, and
+/// it carries the key's `campaign` as the key holds it. [`cited`] applies it to the cell its target
+/// names in the receipt it read, gives a citation problem for a key with no term, and tests the
+/// campaign of a key with one itself. A report applies `term` to the cell of the campaign's own
+/// target, with no file read, for the words that [`campaign_id`](super::campaign_id) takes, so an id
+/// depends on those three words alone. Dropping the parsed key recurses through its levels, as
 /// [`identity_values`] states.
 pub(super) fn term(cell: &Text) -> Option<Term> {
     let named = identity_values(cell);
@@ -195,30 +197,47 @@ pub(super) fn term(cell: &Text) -> Option<Term> {
 /// citation, an object of `campaign_sha256`, `receipt_sha256`, `cell`, `class`, `field` and `stratum`
 /// in that order. `Ok(Err(problem))` reports the first citation problem.
 ///
+/// `targeted` states whether the citing campaign's own policy pin names a version above
+/// `LAST_TARGETLESS`. The two problems below that name `targeted` are problems of such a campaign
+/// alone.
+///
 /// A citation shows that the receipt's bytes match the `sha256` in `target.receipt` and that the
 /// receipt and the cell pass the checks below. `cited` takes `campaign_sha256` from the receipt and
 /// checks its format with [`digest`]; the receipt is the one file `cited` reads, so that digest is
-/// the receipt's own claim about its campaign.
+/// the receipt's own claim about its campaign. The receipt stands at its own word: an entry that
+/// holds a listed verdict and a listed evidence kind passes whoever wrote it, and a key and a receipt
+/// that name one campaign text agree with each other and show no more of the entry's origin.
 ///
 /// The problems, in order: a null target; the problem [`evidence_problem`] gives for the target's
 /// `receipt`; bytes [`parse()`] refuses; a receipt that is no object, whose `envelope` differs from
 /// [`ENVELOPE`], whose `campaign_sha256` is no [`digest`] or whose `cells` is no object; a cell the
 /// cells lack; a cell key whose [`identity_values`] are empty or whose `class`, `field` or `stratum`
-/// is no [`text()`], or whose class is none of [`CLASSES`]; an entry that is no object or whose `verdict`
-/// is none of [`VERDICT_NAMES`]; and a key's `campaign` unequal to the receipt's, null where the
-/// receipt holds none. [`parse()`] refuses a receipt nested past [`crate::json::MAX_DEPTH`] levels
-/// or holding an integer of more than 4,300 digits (`json::MAX_INTEGER_DIGITS`).
+/// is no [`text()`], or whose class is none of [`CLASSES`]; an entry that is no object, whose `verdict`
+/// is none of [`VERDICT_NAMES`] or, with `targeted`, whose `evidence` is none of [`EVIDENCE`]; with
+/// `targeted`, a key whose `campaign` is no [`text()`]; and a key's `campaign` unequal to the
+/// receipt's, null where the receipt holds none. [`parse()`] refuses a receipt nested past
+/// [`crate::json::MAX_DEPTH`] levels or holding an integer of more than 4,300 digits
+/// (`json::MAX_INTEGER_DIGITS`).
 ///
-/// The test of the cell key is `term`, which a report applies to the same text: a key that names a
-/// citable cell is a key whose class, field and stratum [`campaign_id`](super::campaign_id) takes
-/// for a campaign whose id holds its target.
+/// The `evidence` member tells the entry of a cell a report judged from every other entry:
+/// [`judge_cell`](super::judge_cell) writes the kind into the entry of a cell whose field, class and
+/// kind it knows and whose field admits that kind, and writes `verdict` and `reasons` alone for
+/// every other cell. The test reads the entry's own `evidence` member alone. A key whose `campaign`
+/// is no text gets the problem of a key with no term, since a report writes its campaign id, a
+/// text, into every key of its cells; the comparison reads a receipt with no `campaign` as naming
+/// null, which equals a null in the key.
+///
+/// The test of the key's class, field and stratum is `term`, which a report applies to the same
+/// text: a key that names a citable cell is a key whose class, field and stratum
+/// [`campaign_id`](super::campaign_id) takes for a campaign whose id holds its target. The test of
+/// the key's campaign stands in `cited`, behind the entry's, and the id takes the three words alone.
 ///
 /// # Errors
 ///
 /// `cited` returns a fault when a non-null `target` is not an object, a lookup of `receipt` or `cell`
 /// finds the key missing, or the `cell` lookup yields a list or an object. `cited` propagates faults
 /// from [`evidence_problem`] and [`parse()`].
-pub fn cited(target: &Value) -> Result<Result<Object, Text>, Refusal> {
+pub fn cited(target: &Value, targeted: bool) -> Result<Result<Object, Text>, Refusal> {
     if matches!(target, Value::Null) {
         return Ok(Err(Text::from(NO_TARGET)));
     }
@@ -262,16 +281,26 @@ pub fn cited(target: &Value) -> Result<Result<Object, Text>, Refusal> {
     let Some(entry) = cells.get_text(cell) else {
         return Ok(Err(text!("the target receipt holds no cell ", cell)));
     };
+    let unnamed = || text!("the target cell ", cell, " is no cell identity");
     let Some(named) = term(cell) else {
-        return Ok(Err(text!("the target cell ", cell, " is no cell identity")));
+        return Ok(Err(unnamed()));
+    };
+    let among = |entry: &Object, member: &str, names: &[&str]| {
+        names
+            .iter()
+            .any(|name| is_word(entry.get(member).unwrap_or(&NULL), name))
     };
     let judged = matches!(entry, Value::Object(entry)
-        if VERDICT_NAMES.iter().any(|name| is_word(entry.get("verdict").unwrap_or(&NULL), name)));
+        if among(entry, "verdict", &VERDICT_NAMES)
+            && (!targeted || among(entry, "evidence", &EVIDENCE)));
     if !judged {
         return Ok(Err(text!(
             "the target receipt holds no judged entry for cell ",
             cell
         )));
+    }
+    if targeted && !text(&named.campaign) {
+        return Ok(Err(unnamed()));
     }
     let campaign = receipt.get("campaign").unwrap_or(&NULL);
     if !equal(&named.campaign, campaign) {

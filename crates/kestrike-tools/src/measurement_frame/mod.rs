@@ -284,6 +284,10 @@
 //! - `target`, a revision contrast's optional `{receipt: {path, sha256}, cell}`: the
 //!   measurement-frame receipt and the cell key of the binding term the optimization attacks; the
 //!   receipt must hold that cell, whose identity values name the target's class and field. Under a
+//!   policy version above 6, the receipt's entry for that cell must also hold one of the four
+//!   evidence kinds, which a report writes for a cell it judged and leaves out for a cell whose
+//!   field or evidence kind it does not recognize, and the cell key must name the receipt's
+//!   campaign as a nonempty text. Under a
 //!   policy version whose campaign id takes the target, the target must be named before the blocks
 //!   are scheduled, since the id that seeds their orders holds its class, field and posture
 //!   selection. For a campaign judged under the records' policy, a block that the campaign lists in
