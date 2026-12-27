@@ -143,8 +143,9 @@ fn shell(script: &str, arguments: &[&str], variables: &[(&str, &str)]) -> Ran {
 
 /// The ring scan prints each registered file whose name is one of the looked-for names, with or without
 /// the kernel's escaped ` (deleted)` behind it, and no other slot: the kernel prints an unlinked file's
-/// name with that suffix, and the bind tool strips the suffix before it compares the name. The case runs
-/// the scan's own `grep` over a ring's listing of eight slots and expects the first four.
+/// path with that suffix. The bind tool takes the suffix off a slot's text that holds a `/` and leaves a
+/// text with no `/` as it stands, which this case does not exercise: it runs the scan's own `grep` over
+/// a ring's listing of eight slots and expects the first four.
 #[test]
 fn a_committed_bind_runbook_s_ring_scan_prints_the_unlinked_file_a_ring_holds_registered() {
     let block = read(SCRIPT);
