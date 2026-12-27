@@ -1,6 +1,8 @@
 //! [`run`] reads its first argument as a command word: `check`, `samples`, `inventory`, `registry`,
 //! `summaries`, `harness` and `judged` each take their own options, and any other first argument goes to
-//! the judge's reader, whose one positional word is `listing` or `run`.
+//! the judge's reader, whose one positional word is `listing` or `run`. Where that reader refuses a line
+//! whose first argument opens with no dash and is none of [`WORDS`], the refusal names that argument and
+//! the words, ahead of any other fault of the line.
 //!
 //! `listing` and `run` judge a listing and a run against the declared inventory and write one report: a
 //! JSON object of `cfg`, `baseline`, `code`, `verdict`, `credited`, `reason`, `targets`, `policy_gaps`,
@@ -51,6 +53,20 @@ const CFGS: [&str; 7] = [
 ];
 const ARCHES: [&str; 2] = ["x86_64", "aarch64"];
 const COMMANDS: [&str; 2] = ["listing", "run"];
+/// The words a first argument can be: the eight that [`serve`] gives a command of their own, in the order
+/// the help names them, and the judge's two.
+const WORDS: [&str; 10] = [
+    "check",
+    "samples",
+    "sections",
+    "inventory",
+    "registry",
+    "summaries",
+    "harness",
+    "judged",
+    "listing",
+    "run",
+];
 
 const USAGE: &str = concat!(
     "usage: select-tests [-h] --cfg\n",
@@ -141,6 +157,18 @@ fn arch_choice(text: &Text) -> Result<(), String> {
     choice(text, &ARCHES)
 }
 
+/// `mistyped` is the refusal of a first argument that opens with no dash and is none of [`WORDS`]. No
+/// option stands ahead of a first argument to take it as a value, so it is the line's command word, and a
+/// reader's refusal for the judge's options would send a caller who mistyped `check` to those options.
+fn mistyped(args: &[OsString]) -> Option<String> {
+    let word = Text::from_os(args.first()?);
+    if word.to_str().is_none_or(|word| word.starts_with('-')) {
+        return None;
+    }
+    let words = choice(&word, &WORDS).err()?;
+    Some(format!("argument command: {words}"))
+}
+
 /// `run` resolves default input paths relative to `top`.
 pub fn run(top: &Path, args: &[OsString]) -> u8 {
     let (stdout, stderr) = (io::stdout(), io::stderr());
@@ -184,7 +212,12 @@ pub(super) fn parse_args(args: &[OsString]) -> Parsed<Args> {
     let values = match reader.parse(args) {
         Parsed::Run(values) => values,
         Parsed::Help(help) => return Parsed::Help(help),
-        Parsed::Refused { code, text } => return Parsed::Refused { code, text },
+        Parsed::Refused { code, text } => {
+            return match mistyped(args) {
+                Some(words) => reader.refuse(words),
+                None => Parsed::Refused { code, text },
+            };
+        }
     };
     let text_of = |name: &str| values.get(name).map(Text::from_os);
     let path_of = |name: &str| values.get(name).map(PathBuf::from);

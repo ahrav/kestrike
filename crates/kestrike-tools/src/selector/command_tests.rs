@@ -169,6 +169,18 @@ fn an_argument_fault_writes_the_usage_and_exits_2() {
             "the following arguments are required: command, --cfg, --list, --ignored",
         ),
         (
+            &["chek"][..],
+            "argument command: invalid choice: 'chek' (choose from 'check', 'samples', 'sections', 'inventory', 'registry', 'summaries', 'harness', 'judged', 'listing', 'run')",
+        ),
+        (
+            &["chek", "--cfg", "x"][..],
+            "argument command: invalid choice: 'chek' (choose from 'check', 'samples', 'sections', 'inventory', 'registry', 'summaries', 'harness', 'judged', 'listing', 'run')",
+        ),
+        (
+            &["listing"][..],
+            "the following arguments are required: --cfg, --list, --ignored",
+        ),
+        (
             &["foo", "--cfg", "loom", "--list", "a", "--ignored", "b"][..],
             "argument command: invalid choice: 'foo' (choose from 'listing', 'run')",
         ),
