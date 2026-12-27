@@ -225,7 +225,8 @@ fn data_due_behind_an_uncertain_post_stays_staged_and_leaves_behind_the_recovery
     c.turn();
     let (station, kept) = set_aside(&mut c);
     let quarantined = c.owner.transport().report().quarantined;
-    let failed_behind = c.owner.report().failed - before.0.failed;
+    let behind = c.owner.report();
+    let counted_behind = (behind.failed - before.0.failed, behind.sent - before.0.sent);
     open(&mut c);
     c.tap();
     c.turn();
@@ -233,6 +234,7 @@ fn data_due_behind_an_uncertain_post_stays_staged_and_leaves_behind_the_recovery
         .filter(|chain| chain[30..34] == PEER.ip)
         .map(|chain| offered(chain))
         .collect();
+    let sent_with = c.owner.report().sent - behind.sent;
     let recovered = recovered(&c);
     let mut bytes = Vec::new();
     for _ in 0..400 {
@@ -266,13 +268,16 @@ fn data_due_behind_an_uncertain_post_stays_staged_and_leaves_behind_the_recovery
         "premise: the uncertain post set the second peer's CHALLENGE aside"
     );
     assert_eq!(
-        failed_behind, 0,
-        "the turn's data round counts no failed send"
+        counted_behind,
+        (0, 1),
+        "the turn's data round counts no failed send, and the uncertain CHALLENGE alone counts sent in it"
     );
+    let kept_frames = staged.len() as u64;
     assert_eq!(
-        (left, recovered),
-        (staged, (1, 1, Link::Up)),
-        "the poll that runs the recovery sends the staged frames, each once and in order"
+        (left, sent_with, recovered),
+        (staged, kept_frames, (1, 1, Link::Up)),
+        "the poll that runs the recovery sends the staged frames, each once and in order, and they count sent \
+         there"
     );
     assert_eq!(
         (outcome, bytes == object, failed, again),
