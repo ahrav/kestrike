@@ -35,6 +35,7 @@ use crate::storage::{
 };
 
 mod gates;
+mod null_tests;
 
 const OFF: Given<bool> = Given {
     value: false,

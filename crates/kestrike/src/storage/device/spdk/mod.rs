@@ -114,6 +114,8 @@ mod native;
 #[cfg(test)]
 mod notice_tests;
 #[cfg(test)]
+mod null_series_tests;
+#[cfg(test)]
 mod outstanding_tests;
 #[cfg(test)]
 mod quiet;
