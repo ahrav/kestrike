@@ -12,6 +12,7 @@ use kestrike::failover::zone_loop::sources::{ListedVolume, VolumeSource};
 use super::{Volumes, ZONE_VOLUMES};
 use crate::client::{Client, Stage};
 use crate::config::EC2;
+use crate::credentials::Role;
 use crate::ec2::LAYOUT_TAG;
 use crate::ec2::error_code;
 use crate::ec2::pages::{Refusal, ZoneListing};
@@ -21,7 +22,7 @@ use crate::ec2::replay::{
     listing_of, ok, prepended, unusable,
 };
 use crate::loopback::{
-    Answer as LoopbackAnswer, Manual, Resend, origin, reply, reset, serve, silent,
+    Answer as LoopbackAnswer, Manual, Resend, origin, reply, reset, serve, silent, slow_metadata,
 };
 use crate::wire::{Https, LostAt, Wire};
 
@@ -2460,6 +2461,8 @@ fn an_error_code_is_held_only_as_64_letters_digits_and_periods() {
         code: None,
     };
     let refused_codes = [
+        "Unauthorized&#10;Operation".to_owned(),
+        "Unauthorized\u{9b}31mOperation".to_owned(),
         "A".repeat(65),
         "Unauthorized Operation".to_owned(),
         "Unauthorized\u{1b}[31m".to_owned(),
@@ -2524,11 +2527,15 @@ fn a_200_outside_the_reads_shape_is_held_with_its_action() {
     assert_eq!(refused(vec![other], 3), unusable);
     let unset = fixture("describe-volumes-zone-1.xml").replace("volumeSet", "volumes");
     assert_eq!(refused(vec![ok(&unset)], 3), unusable);
-    let mut repeated = zone_pages();
-    let second = fixture("describe-volumes-zone-2.xml")
-        .replace("eyJ2IjoyLCJjIjoiYTA0In0+/=", "eyJ2IjoyLCJjIjoiYTAyIn0+/=");
-    repeated[1] = ok(&second);
-    assert_eq!(refused(repeated, 3), unusable);
+    let repeated = |pages: u16| {
+        let mut answers = zone_pages();
+        let second = fixture("describe-volumes-zone-2.xml")
+            .replace("eyJ2IjoyLCJjIjoiYTA0In0+/=", "eyJ2IjoyLCJjIjoiYTAyIn0+/=");
+        answers[1] = ok(&second);
+        refused(answers, pages)
+    };
+    assert_eq!(repeated(3), unusable);
+    assert_eq!(repeated(2), unusable);
 }
 
 /// A page behind the page bound is held with its action and the bound, and the refusal's text names both.
@@ -2576,6 +2583,60 @@ fn a_listing_that_reads_whole_holds_no_refusal() {
     ));
     assert_eq!(volumes.volumes(ZONE).unwrap(), authored());
     assert_eq!(volumes.refused(), None);
+}
+
+fn unwarmed(
+    replay: &Replay,
+    delay: Duration,
+    deadline: Duration,
+) -> (
+    Volumes<Replay, Manual, ZoneListing>,
+    crate::loopback::Server,
+) {
+    let metadata = slow_metadata([delay; 3]);
+    let role = Role::at(metadata.address);
+    let clock = Manual::at(origin());
+    let client = client_in(
+        "us-east-1",
+        replay.clone(),
+        "fake",
+        deadline,
+        1024 * 1024,
+        role,
+        clock,
+    );
+    (zoned(client, 3), metadata)
+}
+
+#[test]
+fn a_listing_whose_first_call_ends_at_the_credential_wait_sends_its_page_once_more() {
+    let replay = Replay::new(zone_pages());
+    let (mut volumes, metadata) = unwarmed(&replay, Duration::from_millis(200), EC2.deadline);
+    assert_eq!(volumes.volumes(ZONE).unwrap(), authored());
+    assert_eq!(volumes.refused(), None);
+    assert_eq!(replay.count(), 5);
+    assert_eq!(metadata.served.requests(), 3);
+}
+
+#[test]
+fn a_page_called_once_more_stays_under_the_listings_one_deadline() {
+    let ms = Duration::from_millis;
+    let replay = Replay::new([]);
+    let (mut volumes, _metadata) = unwarmed(&replay, ms(400), ms(700));
+    let start = Instant::now();
+    assert_eq!(volumes.volumes(ZONE), Err(Unlisted));
+    let elapsed = start.elapsed();
+    let fault = match volumes.refused() {
+        Some(Refusal::Call(fault)) => *fault,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(
+        (fault.action, fault.stage, fault.kind),
+        ("DescribeVolumes", Stage::Credentials, ErrorKind::TimedOut)
+    );
+    assert!(elapsed >= ms(700), "{elapsed:?}");
+    assert!(elapsed < ms(950), "{elapsed:?}");
+    assert_eq!(replay.count(), 0);
 }
 
 /// A read of a zone other than the listing's is held as `Refusal::Zone` and sends no request.

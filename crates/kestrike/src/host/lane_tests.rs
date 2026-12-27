@@ -17,7 +17,7 @@ use crate::storage::store::{
 use crate::storage::store_tests::{client, record, shard};
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::warm_sim::{layout, storage};
-use crate::storage::{Bomb, CpuSet, Dropped, Storage};
+use crate::storage::{Bomb, CpuSet, Dropped, LoadedEnds, Storage};
 
 /// Returns once the lane thread of `lane` has sent the completion of every job outstanding, or its body ended, and
 /// adopts none: the next [`Lane::poll`] finds each, and the lane thread is between jobs until the next submit. An
@@ -199,6 +199,10 @@ fn set() -> PossiblyNamed {
     PossiblyNamed::new((shard(), 2), layout(), None)
 }
 
+fn raised_none(session: u64) -> LoadedEnds {
+    LoadedEnds::assumed((shard(), session), record().active, &[])
+}
+
 fn view() -> Job {
     Job::View {
         volume: volume_id(),
@@ -224,7 +228,7 @@ fn open(store: &Locked) -> Job {
         possible: set(),
         read,
         own,
-        ends: Vec::new(),
+        ends: raised_none(2),
         bounds: bounds(),
     }
 }
@@ -382,7 +386,7 @@ fn each_job_kind_runs_on_the_lane_thread_and_completes_once() {
             possible,
             read: confirmed,
             own,
-            ends: Vec::new(),
+            ends: raised_none(SESSION),
             bounds: bounds(),
         })
         .unwrap();
@@ -1424,17 +1428,7 @@ fn a_transfer_behind_another_shard_s_name_on_the_volume_record_writes_nothing_an
     ];
     for (named, commits, by_the_role_read) in rows {
         let shared = crate::failover::restart::tests::store(shard_record(), with_c());
-        if named.is_some() {
-            let mut writer = client(&shared);
-            let held = writer
-                .read::<VolumeRecord>(Key::Volume(volume_id()))
-                .unwrap();
-            let next = VolumeRecord {
-                shard: named,
-                ..held.value().clone()
-            };
-            writer.replace(&held, next).unwrap();
-        }
+        crate::failover::restart::tests::rename(&shared, named);
         let stored = client(&shared)
             .read::<VolumeRecord>(Key::Volume(volume_id()))
             .unwrap();

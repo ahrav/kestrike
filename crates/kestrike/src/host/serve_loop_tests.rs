@@ -18,6 +18,7 @@ use crate::failover::takeover::tests::{
 use crate::host::fencer_tests::{Driving, commands, fencer_of, shared_table};
 use crate::host::recover::{Recovery, Role};
 use crate::host::recover_tests::{own_holds, recovered, recovered_on, tenure};
+use crate::host::time_namespace::Source;
 use crate::host::{Exit, HostGate, Rerun};
 use crate::net::link::{Faults, Landed, LinkEnd, Net, network};
 use crate::net::owner_tests::{Mux, collect, sourced_client};
@@ -292,13 +293,16 @@ pub(crate) fn staged_over_on<R>(
     make: fn() -> Storage<TestPlatform>,
     body: impl for<'w> FnOnce(Stage<'w>) -> R,
 ) -> R {
-    staged_as(
-        Role::Restart,
-        registry,
-        volume,
-        (make, 0, TRUSTED),
-        |staged| live(staged, body),
-    )
+    staged_short_on(volume, registry, make, |staged| live(staged, body))
+}
+
+pub(crate) fn staged_short_on<R>(
+    volume: (Shared, Media),
+    registry: Control,
+    make: fn() -> Storage<TestPlatform>,
+    body: impl for<'w> FnOnce(Result<Stage<'w>, Short>) -> R,
+) -> R {
+    staged_as(Role::Restart, registry, volume, (make, 0, TRUSTED), body)
 }
 
 /// [`staged`] over a fresh first acquisition of `store`'s shard on blank media, which formats the media and serves
@@ -673,7 +677,7 @@ fn staged_on<D: crate::storage::Disk, C, R>(
     let mut budget = EngineBudget::new(1 << 26);
     let owner = inline(|| {
         bring_up(
-            &HostGate::qualified(),
+            (&HostGate::qualified(), &Source::INITIAL),
             tenure,
             Attachment {
                 clock,

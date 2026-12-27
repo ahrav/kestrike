@@ -124,23 +124,30 @@ fn version_answers_with_the_build_s_revision_and_the_formats_of_its_commands_ahe
     assert!(probe.stdout.is_empty());
     let dir = scratch("version-record");
     let read = kestrike::failover::rollout::FormatSet::current().versions(Family::Mappings);
-    let other = read.reads.1.checked_add(1).unwrap();
-    fs::write(dir.join("mappings"), format!("format={other}\n")).unwrap();
-    let record = inspect(&[
-        "bind-record".as_ref(),
-        "--state-dir".as_ref(),
-        dir.as_os_str(),
-        "--volume".as_ref(),
-        "vol-0123456789abcdef0".as_ref(),
-        "--address".as_ref(),
-        "0000:00:1f.0".as_ref(),
-    ]);
-    assert_eq!(
-        String::from_utf8_lossy(&record.stdout),
-        "record: unread: Version\n",
-        "the word reads the mappings record and refuses one of format {other}: {}",
-        String::from_utf8_lossy(&record.stderr)
-    );
+    let above = read.reads.1.checked_add(1).unwrap();
+    let below = read.reads.0.checked_sub(1).unwrap();
+    assert!(below >= 1, "premise: a format below this build's stands");
+    for other in [below, above] {
+        fs::write(dir.join("mappings"), format!("format={other}\n")).unwrap();
+        let record = inspect(&[
+            "bind-record".as_ref(),
+            "--state-dir".as_ref(),
+            dir.as_os_str(),
+            "--volume".as_ref(),
+            "vol-0123456789abcdef0".as_ref(),
+            "--address".as_ref(),
+            "0000:00:1f.0".as_ref(),
+        ]);
+        assert_eq!(
+            String::from_utf8_lossy(&record.stdout),
+            format!(
+                "record: unread: OtherVersion {{ record: {other}, build: {} }}\n",
+                read.reads.1
+            ),
+            "the word reads the mappings record and refuses one of format {other}: {}",
+            String::from_utf8_lossy(&record.stderr)
+        );
+    }
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -2710,6 +2717,7 @@ mod plan_word {
     const PLAN: &str = "give plan --volume-bytes <n> --keys-max <n> --object-bytes <n>
   each value is a decimal count with no sign and no leading zero, as an owner's configuration holds it under volume_bytes, keys_max and object_bytes
   builds the start plan of the three values with no device, store or port, and prints a first line, sizing, with the values
+  every other key of an owner's configuration is held at the values of an owner of one client, so exit 0 judges the three values alone
   for a sizing the plan admits, three lines follow: layout, with units, slots, slot_units and entries of the volume record's layout and its delta_blocks; engine, with charge_bytes, the engine bytes of the storage and its index, and budget_bytes, their limit; rest, with objects, the most objects that rest while maintenance can evict, and placed_bytes, the bytes of each with its metadata, which is the largest object the storage places
   for a sizing the plan refuses, one line follows: the plan's refusal, which names the keys
   exit 0: the plan's figures are printed
@@ -2746,7 +2754,7 @@ mod plan_word {
     fn plan_prints_the_layout_the_engine_charge_and_the_objects_at_rest_of_an_admitted_sizing() {
         let one_extent = format!(
             "sizing volume_bytes=1073741824 keys_max=1024 object_bytes=253888\n\
-             layout units=1144 slots=4 slot_units=27 entries=1026 delta_blocks=1027\n\
+             layout units=1144 slots=4 slot_units=27 entries=1056 delta_blocks=1027\n\
              engine charge_bytes={} budget_bytes=268435456\n\
              rest objects=1024 placed_bytes=253952\n",
             charge(1 << 30, 1024, 253_888)
@@ -2757,7 +2765,7 @@ mod plan_word {
         );
         let five_extents = format!(
             "sizing volume_bytes=1073741824 keys_max=64 object_bytes=1048576\n\
-             layout units=308 slots=4 slot_units=10 entries=330 delta_blocks=259\n\
+             layout units=320 slots=4 slot_units=13 entries=480 delta_blocks=259\n\
              engine charge_bytes={} budget_bytes=268435456\n\
              rest objects=64 placed_bytes=253952\n",
             charge(1 << 30, 64, 1 << 20)
@@ -2770,6 +2778,16 @@ mod plan_word {
         assert_eq!(
             units_bind.lines().last(),
             Some("rest objects=4126 placed_bytes=253952")
+        );
+        let (ended, bodiless, _) = plan("1073741824", "1024", "0");
+        let lines: Vec<&str> = bodiless.lines().collect();
+        assert_eq!(
+            (ended, lines[1], lines[3]),
+            (
+                Some(0),
+                "layout units=1144 slots=4 slot_units=27 entries=1056 delta_blocks=1027",
+                "rest objects=1024 placed_bytes=64"
+            )
         );
     }
 
@@ -2795,6 +2813,18 @@ mod plan_word {
             plan("1073741824", "1024", "18446744073709551615"),
             (Some(1), typed.to_owned(), String::new())
         );
+        let unheld = "sizing volume_bytes=0 keys_max=1024 object_bytes=4096\n\
+            the values of volume_bytes, keys_max, object_bytes are refused: layout: TooWide { units: 1144, max: 0 }\n";
+        assert_eq!(
+            plan("0", "1024", "4096"),
+            (Some(1), unheld.to_owned(), String::new())
+        );
+        let (ended, widest, said) = plan("18446744073709547520", "1024", "4096");
+        assert_eq!((ended, said.as_str()), (Some(1), ""));
+        let guard = "the values of volume_bytes, keys_max, object_bytes are refused: the warm load's guard for \
+            1056 object slots and 4503599627369351 payload units passes its limit of 67108864 bytes";
+        let refusal = widest.lines().nth(1).expect("the refusal's line");
+        assert!(refusal.starts_with(guard), "{refusal}");
     }
 
     #[test]

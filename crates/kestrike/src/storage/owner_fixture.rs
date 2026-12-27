@@ -299,6 +299,31 @@ fn storage_sized(
     )
 }
 
+pub(crate) fn storage_apart(
+    shape: Shape,
+    read_ops: u32,
+    body_cap: usize,
+    (allowance, apart, spare_rights): (u64, u64, usize),
+    object_rights: usize,
+) -> Storage<TestPlatform> {
+    let mut config = sized_config((object_rights, CHUNK_LEN, 0, 64), read_ops, shape);
+    config.body_cap = body_cap;
+    config.volume.maintenance = None;
+    let largest = largest_charge(&config);
+    config.volume.maintenance = Some(super::VolumeWatermarks {
+        apart_units: apart * largest,
+        read_units: largest,
+        spare_rights,
+        ..floor_marks(&config, PUTS, allowance * largest)
+    });
+    sharded(
+        &config,
+        super::publish_tests::BATCH_MAX,
+        &[shape.slots],
+        &[PUTS as usize],
+    )
+}
+
 pub(crate) fn storage_leasing(lease_limit: usize) -> Storage<TestPlatform> {
     let config = StorageConfig {
         lease_limit,
@@ -357,6 +382,9 @@ pub(crate) fn floor_marks(
             .placeable_ceiling(),
         min_free_slots: 1,
         retired_units,
+        apart_units: u64::MAX,
+        read_units: 0,
+        spare_rights: 0,
     };
     probe.volume.maintenance = Some(marks);
     marks.low_units = probe
@@ -393,9 +421,17 @@ pub(crate) fn storage_marked(
 pub(crate) fn storage_watched(
     marks: impl FnOnce(super::VolumeWatermarks) -> Option<super::VolumeWatermarks>,
 ) -> Storage<TestPlatform> {
-    let mut config = sized_config((8, CHUNK_LEN, 0, 64), 4, FIXTURE);
+    storage_watched_over(FIXTURE.slots, marks)
+}
+
+pub(crate) fn storage_watched_over(
+    slots: usize,
+    marks: impl FnOnce(super::VolumeWatermarks) -> Option<super::VolumeWatermarks>,
+) -> Storage<TestPlatform> {
+    let shape = Shape { slots, ..FIXTURE };
+    let mut config = sized_config((8, CHUNK_LEN, 0, 64), 4, shape);
     config.volume.maintenance = config.volume.maintenance.and_then(marks);
-    indexed(&config, super::publish_tests::BATCH_MAX, FIXTURE.slots)
+    indexed(&config, super::publish_tests::BATCH_MAX, slots)
 }
 
 /// The engine charges of [`storage`]'s configuration, and that storage
