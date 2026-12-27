@@ -1254,13 +1254,11 @@ fn scan(args: impl Iterator<Item = OsString>, image: Option<(String, Read)>) -> 
     };
     let len = opened.identity().bytes();
     let (start, end) = words.range.unwrap_or((0, len));
-    let window = match Window::new(start, end, len) {
-        Ok(window) => window,
-        Err(error) => {
-            return usage(&format!(
-                "the range needs start <= end <= the image length: {error:?}"
-            ));
-        }
+    let Ok(window) = Window::new(start, end, len) else {
+        return usage(&format!(
+            "the range needs start <= end <= the image length: the range is {start}:{end} and the image \
+             holds {len} bytes"
+        ));
     };
     let compared = match &words.stated {
         None => "nothing compared".to_owned(),

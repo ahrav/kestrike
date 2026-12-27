@@ -219,7 +219,10 @@ fn every_exit_class_is_reached_by_a_deterministic_case() {
     ]);
     assert_eq!(status(&past), Some(2), "a range past the image");
     assert!(
-        stderr(&past).contains("the range needs"),
+        stderr(&past).starts_with(
+            "kestrike-inspect: the range needs start <= end <= the image length: the range is 0:8192 and \
+             the image holds 4096 bytes; give --image "
+        ),
         "{}",
         stderr(&past)
     );
