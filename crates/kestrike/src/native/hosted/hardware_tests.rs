@@ -434,7 +434,10 @@ fn a_detached_port_s_stalled_stop_contains_the_client_before_the_controller_answ
                 let arena = heap_arena(dataplane.arena.pools, budget);
                 // The mock pools reach the arena's buffers by address.
                 arena.backing().base().as_ptr().expose_provenance();
-                ((Environment::detached(), Dir::new(PROBED, None)), arena)
+                (
+                    (Environment::detached(), Dir::new(PROBED, Some(false))),
+                    arena,
+                )
             },
             |(env, function), arena, dataplane, supervisor, _| {
                 let mut registration = registration_tests::ready(env, arena);
