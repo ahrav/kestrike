@@ -42,12 +42,15 @@ A build needs Linux on x86-64 or AArch64 and, on the host:
   `.github/workflows/agent-checks.yml` names, as rustup's default or selected
   through `RUSTUP_TOOLCHAIN`. The commands below name no toolchain.
   `grep -m 1 'STABLE:' .github/workflows/agent-checks.yml` prints that name,
-  and `rustup show active-toolchain` the toolchain a build here takes.
+  a version number, and `rustup show active-toolchain` prints the toolchain a
+  build here takes, whose name opens with that number where the two agree.
 - The pinned SPDK install with its bundled DPDK, which
   `crates/spdk-sys/src/lib.rs` states under "Prerequisite install". The build
   reads it at `/usr/local`. For an install at another prefix, set
   `SPDK_PKG_CONFIG_PATH` to its `lib/pkgconfig`: where the variable is set,
-  the build reads the install it names and nothing at `/usr/local`. A build
+  the build reads the install it names and nothing at `/usr/local`, and
+  `printenv SPDK_PKG_CONFIG_PATH` prints it where a host's environment sets
+  it. A build
   without the install stops at `spdk-sys` and names the prerequisite, so the
   first build command below shows whether a host holds it.
 - `cc`, `pkg-config`, and `ar`, `nm` and `objdump` of GNU binutils, which the
@@ -152,7 +155,15 @@ directory and prints one `RESULT` line. `DIR` is an absolute path to a
 directory that exists. The calling user owns `DIR`, root or the calling user
 owns each directory above it, none of them is writable by its group or by
 others, and each stands on a local file system type, which
-`crates/kestrike/src/bind/local_fs.rs` lists. The commands below make a new
+`crates/kestrike/src/bind/local_fs.rs` lists.
+
+`check` takes the directory's lock, as a start and a
+bind do, and each taking removes whole or empty staging files of the
+directory's records: ahead of a first `check` of a directory that an earlier
+build wrote, read the entry conditions of
+[the runbook of the bind](docs/runbooks/failover/RB-bind-volume.md).
+
+The commands below make a new
 directory under the home directory, with the mode 0700 that `mktemp -d` gives
 it, and pass it as `DIR`. Where the home directory and each directory above
 it meet that rule, on a host whose free hugepage counts can be read, `check`
@@ -172,10 +183,15 @@ system type. A directory that `mktemp -d` makes under `/tmp` is such a `DIR`
 where others may write `/tmp`, and so is each one below a directory whose
 owner reads as neither root nor the calling user: under a user namespace that
 maps the calling user alone, root's `/home` reads so. `namei -l "$DIR"`
-prints the owner and the mode of each directory on the way. Make `DIR` with
-`mktemp -d` below another directory, one whose path meets the rule, and run
-`check` again. Where the root directory itself breaks the rule, no `DIR` of
-the host meets it, and the `check:state` line is the result there.
+prints the owner and the mode of each directory on the way. Remove the
+refused directory with `rmdir "$DIR"`, make `DIR` with `mktemp -d` below
+another directory, one whose path meets the rule, and run `check` again: a
+directory below a mount point that the calling user owns is a candidate, and
+a run that still reads `check:state` names the directory that breaks the rule
+there.
+Where the root directory itself breaks the rule, no `DIR` of the host meets
+it, and the `check:state` line is the result there. Where the host's free
+hugepage counts cannot be read, the line reads `check:count`.
 
 `check:record` says that `check` found no whole `end` record it accepts in the
 directory. A start publishes that record there as it ends, with its own
@@ -189,17 +205,12 @@ in its third count's place. The exit status is no part of that answer:
 whatever the line reads, 1 where standard output does not take the line, and
 2, with its usage on the error stream and no `RESULT` line, for words it
 refuses, as a relative `DIR` is.
-The head comment of `kestrike-client` lists the other reason codes in the
+The head comment of `kestrike-client`, in
+`crates/kestrike/src/bin/kestrike-client.rs`, lists the other reason codes in the
 order `check` tries them. The `RESULT` line is the standard output. `check`
 also writes one line on the error stream that states what it read, here
 `kestrike-client: check:record: no end record and no ready record stand`;
 [docs/client-host.md](docs/client-host.md) lists those lines.
-
-`check` takes the directory's lock, as a start and a
-bind do, and each taking removes whole or empty staging files of the
-directory's records: ahead of a first `check` of a directory that an earlier
-build wrote, read the entry conditions of
-[the runbook of the bind](docs/runbooks/failover/RB-bind-volume.md).
 
 The steps of this section leave `first.c` and `first` in the repository's
 root, which `git status` lists as untracked, and the directory `DIR`, which
