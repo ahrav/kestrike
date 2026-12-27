@@ -181,9 +181,9 @@ impl std::io::Write for Refusing {
     }
 }
 
-/// A write the error stream refuses changes nothing else: the write of the kept log comes back to its caller, which then parks, and the log went to that one write.
+/// A write the error stream refuses changes nothing else: the write of the kept log comes back to its caller, which then parks, and the log went to that one write. The refused line ends the write: of the log's two lines the stream is offered the first alone.
 ///
-/// The case rejects a write that unwinds its caller, or that keeps the log for a second try, where the stream refuses a line.
+/// The case rejects a write that unwinds its caller, or that keeps the log for a second try, where the stream refuses a line, and a helper that goes on to the next line behind a refused one, which would follow whatever part of that line the stream took.
 #[test]
 fn a_write_of_the_kept_log_that_the_error_stream_refuses_comes_back_to_its_caller() {
     let kept = KeptLog::default();
@@ -192,7 +192,7 @@ fn a_write_of_the_kept_log_that_the_error_stream_refuses_comes_back_to_its_calle
     let supervisor = Logged::over(kept.clone(), Box::new(Refusing(Arc::clone(&refused))));
     supervisor.write_log();
     let refused = refused.load(Ordering::SeqCst);
-    assert_ne!(refused, 0, "the premise: the stream refused a line");
+    assert_eq!(refused, 1, "the write ends at the line the stream refused");
     assert_eq!(kept.take(), None, "the write took the log");
 }
 

@@ -1688,7 +1688,10 @@ impl Logged {
     /// ([`within`]): a stream that takes no byte, a write the stream
     /// refuses and a helper that could not start each leave the log cut
     /// or unwritten and keep the asking thread from its park no longer
-    /// than that. The bound cuts the log as well: the helper begins no
+    /// than that. A line the stream refuses ends the write: the helper
+    /// begins no line behind it, since the stream can have taken a part
+    /// of the refused line, which the next line would then follow on the
+    /// same line. The bound cuts the log as well: the helper begins no
     /// line past it, by its own clock. A helper still inside a line's
     /// write at the bound is left running, with its handle kept and never
     /// joined inside its write, so that one line can go out behind the
@@ -1718,7 +1721,9 @@ impl Logged {
                 if Instant::now() > until {
                     break;
                 }
-                let _ = err.write_all(format!("{line}\n").as_bytes());
+                if err.write_all(format!("{line}\n").as_bytes()).is_err() {
+                    break;
+                }
             }
             let _ = err.flush();
         });
