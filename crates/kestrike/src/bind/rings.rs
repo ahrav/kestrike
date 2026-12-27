@@ -264,14 +264,16 @@ impl Host {
     /// The pass rests on `matches` accepting no name above [`CARRY`] less
     /// the 13 bytes of the suffix a kernel appends to an unlinked file's
     /// path, 4,083 bytes. A reader holds at most [`CARRY`] bytes of a
-    /// slot's last path component and hands `matches` no name for a longer
-    /// one, which a FUSE mount can hold. A file registered under such a
-    /// name is passed over, as a file under any name that `matches` does
-    /// not accept is, so a device's node under one is not reported. The
-    /// bind's check asks for the names of devices, which are short.
+    /// slot's last path component as the kernel prints it, that suffix
+    /// among them, and its scan hands over no name for a longer one, which
+    /// a FUSE mount can hold. A file registered under such a name is
+    /// passed over, as a file under any name that `matches` does not
+    /// accept is, so a device's node under one is not reported. The bind's
+    /// check asks for the names of devices, which are short.
     ///
-    /// The readers call `matches` concurrently, for each slot whose name
-    /// they have not kept, and copy a name only when `matches` accepts it.
+    /// The readers call `matches` concurrently, each for every name its
+    /// scan hands over that it has not kept, and copy a name only when
+    /// `matches` accepts it.
     /// Each reader keeps an accepted name once, so the pass holds at most
     /// one copy of each accepted name per reader and one in the result,
     /// beside each reader's scratch for a ring's record, at most
@@ -776,10 +778,11 @@ impl<'m, M: Fn(&str) -> bool> Reader<'m, M> {
     ///
     /// A name that names the volume is never read as absent: the call
     /// answers [`Table::Whole`] or [`Table::Short`] only for a record read
-    /// to its end. The one slot it hands `matches` no name for, a slot
-    /// whose last path component passes [`CARRY`] bytes, holds no name
-    /// that `matches` accepts, on the premise that `matches` accepts no
-    /// name above [`CARRY`] less the 13 bytes of [`DELETED`], as
+    /// to its end. In such a record the scan hands over the name of every
+    /// slot but one whose last path component, as printed, passes
+    /// [`CARRY`] bytes, and that slot holds no name that `matches`
+    /// accepts, on the premise that `matches` accepts no name above
+    /// [`CARRY`] less the 13 bytes of [`DELETED`], as
     /// [`Host::registered_through`] states.
     ///
     /// # Errors
