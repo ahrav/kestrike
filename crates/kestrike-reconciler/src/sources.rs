@@ -122,6 +122,7 @@ pub struct Marks<C>(RefCell<Readings<C>>, Cell<Spans>);
 struct Readings<C> {
     clock: C,
     last: Option<u64>,
+    began: Option<u64>,
     longest: Result<u64, String>,
 }
 
@@ -161,6 +162,7 @@ impl<C: FnMut() -> io::Result<u64>> Marks<C> {
         let readings = Readings {
             clock,
             last: None,
+            began: None,
             longest: Ok(0),
         };
         Rc::new(Self(RefCell::new(readings), Cell::default()))
@@ -206,7 +208,14 @@ impl<C: FnMut() -> io::Result<u64>> Marks<C> {
     ///
     /// `take` returns the error text from the first failed clock reading since the previous `take`.
     pub fn take(&self) -> Result<u64, String> {
-        std::mem::replace(&mut self.0.borrow_mut().longest, Ok(0))
+        let readings = &mut *self.0.borrow_mut();
+        readings.began = readings.last;
+        std::mem::replace(&mut readings.longest, Ok(0))
+    }
+
+    pub fn spent(&self) -> Option<u64> {
+        let readings = self.0.borrow();
+        Some(readings.last?.saturating_sub(readings.began?))
     }
 
     pub fn late(&self, bound_us: u64) -> bool {
@@ -373,6 +382,10 @@ where
 
     fn late(&mut self) -> bool {
         self.marks.late(self.late_us)
+    }
+
+    fn spent_us(&mut self) -> Option<u64> {
+        self.marks.spent()
     }
 }
 

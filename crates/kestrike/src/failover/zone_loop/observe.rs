@@ -766,8 +766,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             Err(_) => self.none_listed(),
         }
         let hosts = self.verdicts(&directory, &unanswered, tick, now_us);
-        let census = present(self.reconciler.read_census_resent(zone, &mut self.resends))
-            .map(|held| held.unwrap_or_else(|| Census::empty(zone)));
+        self.clocked(sources);
+        let census =
+            present(self.census(zone)).map(|held| held.unwrap_or_else(|| Census::empty(zone)));
         let entries = match census {
             Ok(_) => entries_by_shard(&hosts),
             Err(_) => BTreeMap::new(),
@@ -781,6 +782,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let (ahead, from) = listed.split_at(first_read(tick, listed.len()));
         let mut read = |entry: &ShardEntry| {
             let held = entries.get(&entry.shard).map_or(&[][..], Vec::as_slice);
+            self.clocked(sources);
             ShardView {
                 shard: entry.shard,
                 records: (census.as_ref().map_err(|&source| source))
@@ -806,6 +808,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let viewed =
             (census.as_ref()).is_ok_and(|census| shards.iter().all(|shard| !shard.unread(census)));
         let countable = store && volumes.is_ok();
+        self.clocked(sources);
         let (looked_up, unnamed) = self.judge(&mut shards, (viewed, countable), tick, !advanced);
         let unnamed = unnamed.filter(|_| store && volumes.is_ok());
         let counted = unnamed.is_some() || volumes.is_err();
@@ -971,8 +974,27 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         directory.zone_hosts().map(view).collect()
     }
 
+    pub(super) fn clocked(&mut self, sources: &mut impl VolumeSource) {
+        let half_us = self.bounds.config().tick_us / 2;
+        let spent_us = sources.spent_us();
+        self.late = spent_us.is_some_and(|spent_us| spent_us >= half_us);
+    }
+
+    fn census(
+        &mut self,
+        zone: crate::failover::standbys::Zone,
+    ) -> Result<Read<Census>, StoreError> {
+        match self.late {
+            true => self.reconciler.read_census_resent(zone, &mut 0),
+            false => (self.reconciler).read_census_resent(zone, &mut self.resends),
+        }
+    }
+
     fn read<R: Tracked>(&mut self, key: Key) -> Result<Read<R>, StoreError> {
-        self.reconciler.read_resent(key, &mut self.resends)
+        match self.late {
+            true => self.reconciler.read_resent(key, &mut 0),
+            false => self.reconciler.read_resent(key, &mut self.resends),
+        }
     }
 
     fn volume(&mut self, id: VolumeId) -> Result<VolumeRecord, Source> {

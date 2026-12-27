@@ -1078,7 +1078,15 @@ A tick makes at most 16 second sends (`RESENDS_A_TICK` in
 reads, the restart read and the lookups among them. Behind the sixteenth,
 a lost read fails at its first send. The count bounds what the loop adds
 to a store that fails widely: 16 requests a tick, 0.5 % of the 3,001 reads
-of 1,000 shards, and 16 s where each second send runs to its deadline.
+of 1,000 shards. Their time has a bound of its own: once half of `tick_us`
+has passed on the run's clock since the tick began, the loop sends once
+each read that it starts. It reads the clock ahead of the census read,
+of each shard's records, of the lookups and the count, and of the restart
+read (`ZoneLoop::clocked`). Where each lost read runs to its deadline of
+1 s at both sends, a tick of 10 s makes a second send for the shards it
+starts inside its first 5 s, at most three of them, where the count alone
+allowed 16 s. A zone whose reads run past half of `tick_us` sends its
+later reads once.
 The second sends run inside the tick: its duration, its overrun line and
 its marks of progress hold them, and an overrun line ends with their
 count ([A tick that runs over](#a-tick-that-runs-over)). Each failed send
@@ -1227,6 +1235,8 @@ three in 1,000 that leave a shard unread lose a read at both sends. With
 each read sent once, the same zone read every shard on one tick in twenty.
 A zone of 4,096 shards loses 12.3 reads a tick in the mean and more than
 16 on 12 ticks in 100, so it reads every shard on 87 ticks in 100.
+Both shares are of a tick whose store reads all start inside the first
+half of `tick_us`.
 Failures with one cause cluster, so the same rate can give another share,
 and a second send that follows its first within a read's time meets the
 same cause more often than an independent chance gives.

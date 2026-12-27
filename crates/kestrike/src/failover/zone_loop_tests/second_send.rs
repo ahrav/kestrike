@@ -2,13 +2,19 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, VecDeque};
 use std::rc::Rc;
 
+use crate::failover::attachments::Unlisted;
 use crate::failover::reconcile::Reconciler;
+use crate::failover::records::Host;
 use crate::failover::records::{Namespace, VolumeId};
 use crate::failover::sim::layout;
+use crate::failover::standbys::Zone as ZoneId;
 use crate::failover::zone_loop::ZoneLoop;
+use crate::failover::zone_loop::evidence::Instance;
 use crate::failover::zone_loop::evidence::{ListedVolumeState, VolumeStatus};
 use crate::failover::zone_loop::observe::{Observation, Source};
-use crate::failover::zone_loop::sources::ListedVolume;
+use crate::failover::zone_loop::sources::{
+    InstanceSource, ListedVolume, ReportSource, Unreachable, VolumeSource,
+};
 use crate::failover::zone_loop::status::{Blocker, ShardState};
 use crate::storage::store::dynamo::{Dynamo, Fault};
 use crate::storage::store::sim::{AsReconciler, Faulting, MemLog, Shared};
@@ -31,6 +37,9 @@ struct Script {
     /// Matching reads use this fault after the key exhausts its `next` faults.
     every: Option<(Admits, Fault)>,
     sends: Vec<Key>,
+    took_us: u64,
+    spent_us: u64,
+    later: Option<(Key, usize, Fault)>,
 }
 
 struct Scripted {
@@ -46,10 +55,19 @@ impl Store for Scripted {
     fn read_cause(&mut self, key: &Key) -> Result<Option<Item>, ReadFailure> {
         let fault = {
             let mut script = self.script.borrow_mut();
+            let sent = script.sends.iter().filter(|sent| *sent == key).count();
+            let due = |(of, at, _): &(Key, usize, Fault)| (of, *at) == (key, sent);
+            let later = script
+                .later
+                .take_if(|later| due(later))
+                .map(|(.., fault)| fault);
             script.sends.push(*key);
+            script.spent_us += script.took_us;
             let next = script.next.get_mut(key).and_then(VecDeque::pop_front);
             let every = (script.every.as_ref()).filter(|(admits, _)| admits(key));
-            next.or_else(|| every.map(|(_, fault)| fault.clone()))
+            later
+                .or(next)
+                .or_else(|| every.map(|(_, fault)| fault.clone()))
         };
         match fault {
             Some(fault) => Dynamo(Faulting(fault)).read_cause(key),
@@ -329,4 +347,147 @@ fn the_reads_of_unnamed_volumes_draw_on_the_tick_s_sixteen_second_sends() {
         assert_eq!(view.unnamed, None, "erring {erring}");
         assert!(!observation.complete.store, "erring {erring}");
     }
+}
+
+struct Clocked<'a> {
+    world: &'a mut super::world::World,
+    script: Rc<RefCell<Script>>,
+}
+
+impl ReportSource for Clocked<'_> {
+    fn latest(&mut self, host: Host) -> Result<Option<Vec<u8>>, Unreachable> {
+        self.world.latest(host)
+    }
+}
+
+impl InstanceSource for Clocked<'_> {
+    fn instances(&mut self, zone: ZoneId) -> Result<Vec<Instance>, Unlisted> {
+        self.world.instances(zone)
+    }
+
+    fn late(&mut self) -> bool {
+        InstanceSource::late(self.world)
+    }
+}
+
+impl VolumeSource for Clocked<'_> {
+    fn volumes(&mut self, zone: ZoneId) -> Result<Vec<ListedVolume>, Unlisted> {
+        self.world.volumes(zone)
+    }
+
+    fn sighted(&mut self) -> Vec<(VolumeId, Vec<String>)> {
+        self.world.sighted()
+    }
+
+    fn late(&mut self) -> bool {
+        VolumeSource::late(self.world)
+    }
+
+    fn spent_us(&mut self) -> Option<u64> {
+        Some(self.script.borrow().spent_us)
+    }
+}
+
+#[test]
+fn a_shard_whose_reads_start_behind_half_a_tick_takes_no_second_send() {
+    const SHARDS: u32 = 20;
+    let mut fixture = Fixture::new(2, SHARDS);
+    let (mut zone, script) = scripted(&fixture, SHARDS);
+    script.borrow_mut().every = Some((behind_the_census, Fault::Transport));
+    script.borrow_mut().took_us = S;
+    let directory = Ok(fixture.directory());
+    let mut sources = Clocked {
+        world: &mut fixture.world,
+        script: Rc::clone(&script),
+    };
+    let observation = zone.observe(directory, &mut sources, START);
+    assert!((0..SHARDS as usize).all(|at| failed(&observation, at) == Some(UNAVAILABLE)));
+    assert_eq!(
+        sends(&script),
+        lost_tick(1..=SHARDS, 2),
+        "the census answers at 1 s, shards 1 and 2 start at 1 s and 3 s, and shard 3 at 5 s of a tick of 10 s"
+    );
+    assert_eq!(zone.resent(), 2);
+    assert_eq!(script.borrow().spent_us, 23 * S);
+}
+
+fn open_receipt(fixture: &Fixture, shard: u32) {
+    use crate::failover::loss::{Cause, Decision, Health, Phase, Receipt, decide};
+    use crate::failover::records::ShardRecord;
+    let store = AsReconciler(fixture.store.clone());
+    let mut client = Client::open(store, MemLog::default()).unwrap();
+    let read = client.read::<ShardRecord>(shard_record(shard)).unwrap();
+    let record = read.into_value();
+    let Decision::Provision(request) = decide(&record, (record.active, Health::Lost), 0) else {
+        panic!("the loss of the shard's volume provisions");
+    };
+    let open = Receipt {
+        request,
+        layout: layout(),
+        attempt: 1,
+        phase: Phase::Open,
+        held: false,
+        released: true,
+        fence: None,
+        cause: Cause::Loss,
+        judged: None,
+    };
+    client.create(Key::Replacement(id(shard)), open).unwrap();
+}
+
+#[test]
+fn the_receipt_of_an_issuer_the_directory_omits_lost_once_answers_at_its_second_send() {
+    let mut fixture = Fixture::new(2, 2);
+    open_receipt(&fixture, 2);
+    let (mut zone, script) = scripted(&fixture, 2);
+    let first = observed(&mut zone, &mut fixture, START);
+    assert!(first.complete.store);
+    sends(&script);
+    let mut listed = super::directory::listing(fixture.hosts, fixture.shards);
+    listed.version += 1;
+    listed.shards.retain(|entry| entry.shard != id(2));
+    fixture.listing = Some(listed);
+    let active = volume(1);
+    let rows = fixture.world.volumes.iter_mut();
+    let row = rows.filter(|row| row.volume == active).last().unwrap();
+    row.condition = error();
+    let receipt = Key::Replacement(id(2));
+    lose(&script, receipt, &[Fault::Transport]);
+    let observation = observed(&mut zone, &mut fixture, START + 10 * S);
+    let mut expected = vec![Key::Standbys(ZONE)];
+    expected.extend(shard_reads(1));
+    expected.extend([receipt, receipt]);
+    assert_eq!(sends(&script), expected);
+    assert_eq!(zone.resent(), 1);
+    assert!(observation.complete.store && observation.answered);
+}
+
+#[test]
+fn the_restart_pass_s_receipt_read_lost_once_answers_at_its_second_send() {
+    use crate::failover::records::{ERA, Reach};
+    let mut fixture = Fixture::new(2, 2);
+    let due = VolumeId::new("vol-0e").unwrap();
+    fixture.world.volumes.push(ListedVolume {
+        volume: due,
+        condition: condition(ListedVolumeState::Available, VolumeStatus::Ok),
+        attachments: Vec::new(),
+        units: UNITS,
+        layout: Some(layout()),
+    });
+    let mut other = super::observe::reconciler(&fixture.store);
+    other
+        .provision(id(1), due, layout(), Reach::Shared)
+        .unwrap();
+    let debtor = crate::failover::sim::host(2);
+    other.record_attach(due, debtor, ERA).unwrap();
+    let (mut zone, script) = scripted(&fixture, 2);
+    let receipt = Key::Replacement(id(1));
+    script.borrow_mut().later = Some((receipt, 1, Fault::Transport));
+    let survey = zone.survey(Ok(fixture.directory()), &mut fixture.world, START);
+    assert!(survey.observation().complete.store);
+    let mut expected = tick_reads();
+    expected.extend([Key::Volume(due), receipt, receipt]);
+    assert_eq!(sends(&script), expected);
+    assert_eq!(zone.resent(), 1);
+    assert_eq!(unavailable(&zone), 1);
 }

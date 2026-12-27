@@ -4917,6 +4917,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         self.returned(now_us);
         let observation = self.observe(directory, sources, now_us);
         let started_us = *self.survey.started_us.get_or_insert(now_us);
+        self.clocked(sources);
         self.recall(&observation, (started_us, now_us));
         let stuck = self.stuck(&observation, now_us);
         let overdue = self.overdue(&observation, now_us);

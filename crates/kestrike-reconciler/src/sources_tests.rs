@@ -221,3 +221,22 @@ fn a_store_line_names_the_first_read_whose_fault_differs_from_the_first_failed_r
         ]
     );
 }
+
+#[test]
+fn the_sources_count_a_tick_s_time_from_the_reading_ahead_of_its_take_to_their_last_reading() {
+    let mut sources = tick(3, 40, 500);
+    assert_eq!(sources.spent_us(), Some(0), "no reading behind the take");
+    sources.instances(ZONE).unwrap();
+    assert_eq!(
+        sources.spent_us(),
+        Some(43),
+        "3 us ahead of the listing and 40 us in it"
+    );
+    sources.volumes(ZONE).unwrap();
+    assert_eq!(sources.spent_us(), Some(543));
+    sources.marks.mark().unwrap();
+    let _ = sources.marks.take();
+    assert_eq!(sources.spent_us(), Some(0), "the next tick's take");
+    let unread = Marks::new(|| Ok(7));
+    assert_eq!(unread.spent(), None, "no reading and no take");
+}
