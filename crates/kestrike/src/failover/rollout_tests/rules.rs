@@ -3081,7 +3081,7 @@ fn a_delivery_on_a_view_no_tick_read_is_refused_for_each_standing_halt_input_of_
     const HELD: (ShardState, Option<Blocker>) = (ShardState::ReplacementHeld, None);
     const HOLDER: (ShardState, Option<Blocker>) =
         (ShardState::Protected, Some(Blocker::RecordedHolderHold));
-    let cases: [(&str, Spoil, Result<(), Reason>); 11] = [
+    let cases: [(&str, Spoil, Result<(), Reason>); 14] = [
         (
             "a held replacement on another shard",
             |world| {
@@ -3157,6 +3157,30 @@ fn a_delivery_on_a_view_no_tick_read_is_refused_for_each_standing_halt_input_of_
                 world.states.insert(shard(2), HELD);
             },
             Err(Reason::ReplacementHeld),
+        ),
+        (
+            "a withdrawal by conflict on a host that reports the target digest",
+            |world| {
+                world.hosts.get_mut(&host(3)).unwrap().digest = Some(NEW);
+                world.entry(3).withdrawal = Some(Withdrawal::Conflict);
+            },
+            Err(Reason::Withdrawal),
+        ),
+        (
+            "the operator's zone hold beside the store alarm",
+            |world| {
+                world.inputs.operator = true;
+                world.inputs.store_alarm = true;
+            },
+            Err(Reason::OperatorHold),
+        ),
+        (
+            "the store alarm beside a record at a later tenure",
+            |world| {
+                world.inputs.store_alarm = true;
+                world.records.get_mut(&shard(1)).unwrap().attempts += 1;
+            },
+            Err(Reason::StoreRegression),
         ),
     ];
     for (name, spoil, expected) in cases {
