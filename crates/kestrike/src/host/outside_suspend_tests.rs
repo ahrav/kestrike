@@ -184,3 +184,6 @@ fn a_suspend_inside_a_restart_over_a_zeroed_certified_block_delays_the_drop_by_o
     }
     assert!(delays > 0, "no suspend fell ahead of the load's refusal");
 }
+
+#[path = "outside_suspend_status_tests.rs"]
+mod status;
