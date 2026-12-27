@@ -693,8 +693,8 @@ lock_check() {
 
 commit_changes() {
   local status marks
-  status=$(git -C "$1" -c core.fsmonitor=false -c core.fileMode=true --no-optional-locks status --porcelain --untracked-files=no 2> /dev/null) \
-    && marks=$(git -C "$1" ls-files -v 2> /dev/null) || return 1
+  status=$(deadline 60s git -C "$1" -c core.fsmonitor=false -c core.fileMode=true --no-optional-locks status --porcelain --untracked-files=no 2> /dev/null) \
+    && marks=$(deadline 60s git -C "$1" ls-files -v 2> /dev/null) || return 1
   marks=$(grep -v '^H ' <<< "$marks" || true)
   if [ -n "$status" ]; then
     printf 'git status shows %s' "${status%%$'\n'*}"
@@ -707,11 +707,11 @@ commit_record() {
   local top=${LAUNCHER%/scripts/tool.sh} found changed why=
   local -x GIT_NO_REPLACE_OBJECTS=1
   LANE_COMMIT=
-  if ! found=$(git -C "$top" rev-parse --show-toplevel 2> /dev/null); then
+  if ! found=$(deadline 60s git -C "$top" rev-parse --show-toplevel 2> /dev/null); then
     why="Git reads no repository at the lane's start"
   elif [ ! "$found" -ef "$top" ]; then
     why="the lane starts below the top of its repository"
-  elif ! found=$(git -C "$top" rev-parse --verify --quiet 'HEAD^{commit}' 2> /dev/null) \
+  elif ! found=$(deadline 60s git -C "$top" rev-parse --verify --quiet 'HEAD^{commit}' 2> /dev/null) \
     || [[ ! $found =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]; then
     why="HEAD names no commit"
   elif ! changed=$(commit_changes "$top"); then
@@ -731,7 +731,7 @@ commit_check() {
   local top=${LAUNCHER%/scripts/tool.sh} found changed
   local -x GIT_NO_REPLACE_OBJECTS=1
   [ -n "$LANE_COMMIT" ] || return 0
-  found=$(git -C "$top" rev-parse --verify --quiet 'HEAD^{commit}' 2> /dev/null) || found=
+  found=$(deadline 60s git -C "$top" rev-parse --verify --quiet 'HEAD^{commit}' 2> /dev/null) || found=
   changed=$(commit_changes "$top") || changed="Git cannot read the checkout's status or index"
   [ "$found" != "$LANE_COMMIT" ] || [ -n "$changed" ] || return 0
   rm -f -- "$EVIDENCE/commit.txt" || true
