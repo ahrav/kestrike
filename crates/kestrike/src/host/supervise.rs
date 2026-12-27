@@ -718,7 +718,7 @@ impl Core {
                 return None;
             }
         };
-        let held = now_us.saturating_sub(started_us) > self.policy.terms.start_us;
+        let held = now_us.saturating_sub(started_us) > RESTART_GRACE_US;
         let moved = label == Some(Ended::RoleChanged) && self.ended != Some(Ended::RoleChanged);
         self.streak = if served || planned || held {
             0

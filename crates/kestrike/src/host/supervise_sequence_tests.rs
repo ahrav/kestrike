@@ -108,9 +108,8 @@ impl Model {
                     self.stop = Stop::Done;
                     return Some(Output::Exit);
                 }
-                let past_the_start =
-                    now_us > started_us && now_us - started_us > self.terms.start_us;
-                let cleared = served || planned || past_the_start;
+                let past_the_grace = now_us > started_us && now_us - started_us > 60 * S;
+                let cleared = served || planned || past_the_grace;
                 let first_move = matches!(label, Some(Ended::RoleChanged))
                     && !matches!(self.ended, Some(Ended::RoleChanged));
                 self.failures = match (cleared, first_move) {
@@ -357,7 +356,6 @@ fn runs(plant: Option<Plant>) -> Result<Reached, (&'static str, u64, u64)> {
                 ) if running == incarnation
             ));
             let first = run.core().ended() != Some(Ended::RoleChanged);
-            let start_us = policy().terms().start_us;
             reached.moved += u32::from(matches!(
                 (before, event),
                 (
@@ -369,7 +367,7 @@ fn runs(plant: Option<Plant>) -> Result<Reached, (&'static str, u64, u64)> {
                         planned: false,
                         ..
                     },
-                ) if running == incarnation && first && now_us.saturating_sub(started_us) <= start_us
+                ) if running == incarnation && first && now_us.saturating_sub(started_us) <= 60 * S
             ));
             if let (State::Backoff { .. }, Event::Tick { now_us }, Some(due_us)) =
                 (before, event, due_us)

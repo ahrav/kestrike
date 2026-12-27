@@ -562,13 +562,25 @@ fn early_rows() -> Vec<Row> {
             ),
         ),
         row(
-            "the end of a run one microsecond past the start bound resets the streak",
+            "the end of a run one microsecond past the restart grace resets the streak",
             (rules::BACKOFF, Arm::End),
             (
-                core(begun(7, 60 * S - 1), 7, 3, held),
+                core(begun(7, 40 * S - 1), 7, 3, held),
                 end(7, 100 * S, Some(Ended::Fault), None),
             ),
             (core(backoff(Some(U)), 7, 0, Some(Ended::Fault)), wake(U)),
+        ),
+        row(
+            "the end of a run at the restart grace counts in the streak",
+            (rules::BACKOFF, Arm::End),
+            (
+                core(begun(7, 40 * S), 7, 3, held),
+                end(7, 100 * S, Some(Ended::Fault), None),
+            ),
+            (
+                core(backoff(Some(108 * S)), 7, 4, Some(Ended::Fault)),
+                wake(108 * S),
+            ),
         ),
     ]);
     rows.extend(LABELS.map(|label| {

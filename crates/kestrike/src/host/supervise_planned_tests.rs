@@ -31,6 +31,7 @@ enum Ends {
 }
 
 const START_US: u64 = 10 * S;
+const GRACE_US: u64 = 60 * S;
 const HOUR_US: u64 = 3_600 * S;
 
 fn started(run: &mut Run, now_us: u64) -> u64 {
@@ -46,10 +47,20 @@ fn seconds_waited_and_streak_behind_each_end(script: &[Ends], ran_us: u64) -> Ve
 }
 
 fn waited_behind(script: &[(Ends, u64)]) -> Vec<(u64, u32)> {
+    stepped(script).0
+}
+
+fn microseconds_between_starts(ends: Ends, ran_us: u64) -> Vec<u64> {
+    let starts = stepped(&[(ends, ran_us); 6]).1;
+    starts.windows(2).map(|pair| pair[1] - pair[0]).collect()
+}
+
+fn stepped(script: &[(Ends, u64)]) -> (Vec<(u64, u32)>, Vec<u64>) {
     let mut run = Run::under(policy(), None, None);
     let mut now_us = S;
     let mut child = started(&mut run, now_us);
     let mut waited = Vec::new();
+    let mut starts = vec![now_us];
     for (ends, ran_us) in script {
         now_us += ran_us;
         let event = match ends {
@@ -64,8 +75,9 @@ fn waited_behind(script: &[(Ends, u64)]) -> Vec<(u64, u32)> {
         waited.push(((at_us - now_us) / S, run.subject.core.streak()));
         now_us = at_us;
         child = started(&mut run, now_us);
+        starts.push(now_us);
     }
-    waited
+    (waited, starts)
 }
 
 #[test]
@@ -132,18 +144,33 @@ fn a_child_that_ends_inside_the_start_bound_again_and_again_climbs_to_the_cap() 
 }
 
 #[test]
-fn a_run_one_microsecond_past_the_start_bound_held_and_its_end_waits_one_second() {
+fn a_child_that_ends_past_the_start_bound_inside_the_restart_grace_climbs_to_the_cap() {
+    let climbs = [(1, 1), (2, 2), (4, 3), (8, 4), (8, 5), (8, 6)];
     for ends in [Ends::Fault, Ends::RerunOfAnotherKind] {
-        for ran_us in [START_US + 1, 75 * S, HOUR_US] {
+        for ran_us in [START_US + 1, 11 * S, 59 * S, GRACE_US] {
+            let waited = seconds_waited_and_streak_behind_each_end(&[ends; 6], ran_us);
+            assert_eq!(waited, climbs, "{ends:?} behind runs of {ran_us} us");
+        }
+        let apart = microseconds_between_starts(ends, 11 * S);
+        assert_eq!(apart, [12 * S, 13 * S, 15 * S, 19 * S, 19 * S, 19 * S]);
+    }
+}
+
+#[test]
+fn a_run_one_microsecond_past_the_restart_grace_held_and_its_end_waits_one_second() {
+    for ends in [Ends::Fault, Ends::RerunOfAnotherKind] {
+        for ran_us in [GRACE_US + 1, 75 * S, HOUR_US] {
             let waited = seconds_waited_and_streak_behind_each_end(&[ends; 6], ran_us);
             assert_eq!(waited, [(1, 0); 6], "{ends:?} behind runs of {ran_us} us");
         }
+        let apart = microseconds_between_starts(ends, GRACE_US + 1);
+        assert_eq!(apart, [61 * S + 1; 6]);
     }
     let mixed = [
         (Ends::Fault, 0),
-        (Ends::Fault, START_US),
+        (Ends::Fault, GRACE_US),
         (Ends::Fault, 0),
-        (Ends::Fault, START_US + 1),
+        (Ends::Fault, GRACE_US + 1),
         (Ends::Fault, 0),
         (Ends::Fault, 0),
     ];
@@ -166,7 +193,7 @@ fn an_end_that_changes_the_role_leaves_the_streak_as_it_stood() {
 fn a_process_that_loops_between_two_roles_climbs_to_the_cap() {
     use Ends::{Fault, RoleChanged};
     let waited = seconds_waited_and_streak_behind_each_end;
-    for ran_us in [0, START_US] {
+    for ran_us in [0, START_US, GRACE_US] {
         assert_eq!(
             waited(&[RoleChanged; 7], ran_us),
             [(1, 0), (1, 1), (2, 2), (4, 3), (8, 4), (8, 5), (8, 6)]

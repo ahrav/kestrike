@@ -338,7 +338,7 @@ fn working_policy() -> Policy {
         backoff_us: BACKOFF_US,
         cap_us: BACKOFF_CAP_US,
         run_behind_us: S,
-        start_us: 10 * S,
+        start_us: S,
         tries: PUBLISH_TRIES,
     };
     Policy::new(terms, None).unwrap()
