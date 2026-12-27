@@ -1132,7 +1132,7 @@ fn optional<'v>(of: &'v Members, name: &str) -> Option<&'v Value> {
     of.get(name).filter(|value| !value.is_null())
 }
 
-fn unhex(text: &str) -> Option<Vec<u8>> {
+pub(super) fn unhex(text: &str) -> Option<Vec<u8>> {
     let digit = |byte: u8| match byte {
         b'0'..=b'9' => Some(byte - b'0'),
         b'a'..=b'f' => Some(byte - b'a' + 10),

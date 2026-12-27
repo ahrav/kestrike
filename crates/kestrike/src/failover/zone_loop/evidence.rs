@@ -351,6 +351,11 @@ fn stopping(state: InstanceState) -> bool {
     matches!(state, InstanceState::Stopping | InstanceState::Stopped)
 }
 
+pub fn instance_healthy(instance: InstanceEvidence) -> bool {
+    let running = InstanceState::Running;
+    matches!(instance, InstanceEvidence::Listed { state, checks: StatusCheck::Ok, .. } if state == running)
+}
+
 fn status_ok(status: VolumeStatus) -> Option<bool> {
     match status {
         VolumeStatus::InsufficientData => None,
@@ -645,6 +650,22 @@ impl ReportMemory {
     /// WAITS-SEEN: the loop time of the last report the memory recorded for `host`, `None` when it recorded none.
     pub(crate) fn taken_us(&self, host: Host) -> Option<u64> {
         self.hosts.get(&host)?.taken_us
+    }
+
+    /// An unanswered or refused read resets the quiet interval for `host`.
+    pub(crate) fn quiet_us(&self, host: Host, now_us: u64) -> u64 {
+        let Some(seen) = self.hosts.get(&host) else {
+            return 0;
+        };
+        let marks = [
+            seen.taken_us,
+            seen.advanced_us,
+            seen.unanswered_us,
+            seen.restarted_us,
+            seen.refused_us,
+        ];
+        let spoke_us = marks.into_iter().flatten().fold(seen.baseline_us, u64::max);
+        now_us.saturating_sub(spoke_us)
     }
 
     /// WAITS-SEEN: the loop time of the last report the memory took for `host` that holds a wait entry of `shard`

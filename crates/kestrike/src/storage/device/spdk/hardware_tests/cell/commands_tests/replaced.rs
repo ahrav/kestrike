@@ -7,21 +7,15 @@ use super::super::binding::{Binder, Host, INSTANCE, Unbound};
 use super::super::commands::{Var, launched};
 use super::super::inputs::{Base, Reader};
 use super::super::record::{IDENTITY, identity};
-use super::super::replace::{
-    GENERATION, INTENT, Intent, Unsuperseded, changed, finished_of, intended, observed_by,
-    recorded, started_by, unfinished,
-};
+use super::super::replace::{GENERATION, INTENT, intended, unfinished};
 use super::super::replace_tests::act::{
-    Medium, REACHES, Reached, STORE, admitted_on, cycle_of, first_open, handed_back, mapped,
-    served, shard,
+    REACHES, Reached, cycle_of, handed_back, mapped, served, shard,
 };
-use super::super::replace_tests::{exercise, opening, session, started};
-use super::super::rules::Arm;
 use crate::bind::authority_tests::Setup;
 
 const NAME: &str = "KESTRIKE_CELL_VOLUME";
 const NODE: &str = "nvme1n1";
-const CUT: &str = "stands with no generation record of its change: the cycle is cut";
+const CUT: &str = "and any other step begins again at a wipe";
 
 /// `Stood` pairs the owner's soak store with a test host that presents the successor's disk on its kernel
 /// driver. `binds` counts bind calls.
@@ -117,6 +111,7 @@ fn start(stood: &RefCell<Stood>, var: Var<'_>, kinded: bool) -> i32 {
         let seams = Seams {
             bind: Some(&refused),
             stated: volume.as_deref().filter(|_| kinded),
+            case: kinded.then_some(super::super::binding::PARKS),
             ..Seams::default()
         };
         let binder = Binder::new(stood.host.clone(), exercise.base.state.clone());
@@ -143,28 +138,11 @@ fn start(stood: &RefCell<Stood>, var: Var<'_>, kinded: bool) -> i32 {
     exit
 }
 
-/// `command` composes one start as the start command of `nvme` and `hdd` does: `started_by` over a pass that
-/// calls `launched`.
-fn command(stood: &RefCell<Stood>, successor: Option<&str>) -> i32 {
-    let words = stood.borrow().words.clone();
-    let var = |name: &str| {
-        let own = words.iter().find(|(word, _)| word == name);
-        own.map(|(_, value)| OsString::from(value))
-    };
-    let pass = |var: Var<'_>| start(stood, var, true);
-    let finished = || finished_of(&base(stood.borrow().dir()));
-    let between = |_: &Intent| -> Result<(), Unsuperseded> {
-        panic!("a start whose bind refuses reports no open")
-    };
-    let named = (NAME, Ok(successor.map(str::to_owned)));
-    started_by(&var, &pass, named, (&finished, &between))
-}
-
 fn former_served(reached: &Reached) -> (Setup, Base) {
     let mut setup = Setup::new();
     mapped(&mut setup, reached, reached.a);
     let a = served(&mut setup, reached.reach);
-    let base = cycle_of(&setup, reached.a.0, &a.open);
+    let base = cycle_of(&setup, reached.a.0, &a);
     handed_back(&setup);
     (setup, base)
 }
@@ -176,22 +154,8 @@ fn named(stood: &Stood, base: &Base) -> Option<String> {
     serials.into_iter().find(own).map(str::to_owned)
 }
 
-/// The successor's accepted open at start `ordinal`, drawn by an owner over the store, is judged a replace's
-/// open by the generation record.
-fn opened_on_b(stood: RefCell<Stood>, reached: &Reached, base: &Base, ordinal: u64) {
-    let mut stood = stood.into_inner();
-    mapped(&mut stood.setup, reached, reached.b);
-    let b = served(&mut stood.setup, reached.reach);
-    let read = (b.open.open, b.open.generation, b.open.session);
-    assert_eq!(read, (Opened::Cold, Some(2), Some(session(2, 1))));
-    started(stood.dir(), base, ordinal, &b.open, None);
-    let event = exercise(base, Event::Replace, Arm::Event);
-    let judged = opening(Opened::Cold, 2, 1);
-    assert_eq!(recorded(&event, ordinal, &judged), Ok(Some(true)));
-}
-
 #[test]
-fn a_bind_refused_in_the_first_pass_leaves_the_intent_and_the_next_start_reaches_its_bind() {
+fn a_bind_refused_on_another_disk_leaves_the_intent_and_the_next_start_reaches_its_bind() {
     let _gated = crate::storage::gated();
     let reached = &REACHES[0].serials(REACHES[1].a.0, REACHES[1].b.0);
     let _assumed = crate::storage::device::assume_supplies(reached.kind);
@@ -202,7 +166,12 @@ fn a_bind_refused_in_the_first_pass_leaves_the_intent_and_the_next_start_reaches
     assert_eq!(former, (1, 1, reached.a.1.to_owned()));
     let stood = RefCell::new(stood);
     for (starts, binds) in [(2, 1), (3, 2)] {
-        assert_eq!(command(&stood, Some(reached.b.1)), 1, "start {starts}: the bind's exit");
+        let words = stood.borrow().words.clone();
+        let var = |name: &str| {
+            let own = words.iter().find(|(word, _)| word == name);
+            own.map(|(_, value)| OsString::from(value))
+        };
+        assert_eq!(start(&stood, &var, true), 1, "start {starts}: the bind's exit");
         let stood = stood.borrow();
         assert_eq!(stood.binds.get(), binds, "start {starts} reached its bind");
         let started: Vec<String> = (1..=starts).map(|start| format!("cell-start.{start}")).collect();
@@ -216,75 +185,23 @@ fn a_bind_refused_in_the_first_pass_leaves_the_intent_and_the_next_start_reaches
         let cut = unfinished(&base).expect_err("the intent stands");
         assert!(cut.ends_with(CUT), "{cut}");
     }
-    let stood = stood.borrow();
+    let read = stood.borrow();
     let under = Some(reached.a.1.to_owned());
-    assert_eq!(*stood.volumes.borrow(), [under.clone(), under], "each pass ran under the cache's name");
-    let intent = intended(stood.dir(), 2, &base).unwrap().expect("the intent record");
-    assert_eq!((intent.successor.as_str(), intent.volume.as_str()), reached.b);
-}
-
-#[test]
-fn a_bind_refused_in_the_second_pass_leaves_the_generation_record_and_the_next_start_opens_the_successor()
-{
-    let _gated = crate::storage::gated();
-    let reached = &REACHES[0].serials(REACHES[1].a.0, REACHES[1].b.0);
-    let _assumed = crate::storage::device::assume_supplies(reached.kind);
-    let mut setup = Setup::new();
-    let (base, _, admitted) = admitted_on(&mut setup, reached);
-    first_open(&mut setup, reached, &base, Medium::Blank);
-    let now = Some(7_000_001);
-    assert_eq!(observed_by(&base, &setup.lock, &admitted, (BOOT, now), &STORE), Ok(()));
-    let mut stood = Stood::over(setup, reached.b.0);
-    stood.words.push((NAME.to_owned(), reached.a.1.to_owned()));
-    let stepped = stood.tenure();
-    assert_eq!(stepped, (2, 0, reached.b.1.to_owned()));
-    let stood = RefCell::new(stood);
-    for (starts, binds) in [(3, 1), (4, 2)] {
-        assert_eq!(command(&stood, Some(reached.b.1)), 1, "start {starts}: the bind's exit");
-        let stood = stood.borrow();
-        assert_eq!(stood.binds.get(), binds, "start {starts} reached its bind");
-        let started: Vec<String> = (1..=starts).map(|start| format!("cell-start.{start}")).collect();
-        assert_eq!(stood.records("start"), started);
-        assert_eq!(stood.records(GENERATION), ["cell-generation.3"], "start {starts}");
-        assert_eq!(stood.records("open"), ["cell-open.1", "cell-open.2"], "start {starts}");
-        assert_eq!(stood.records("tenure"), ["cell-tenure.1", "cell-tenure.2"]);
-        assert_eq!(stood.tenure(), stepped, "start {starts}: the shard record");
-        assert_eq!(unfinished(&base), Ok(()));
+    assert_eq!(*read.volumes.borrow(), [under.clone(), under], "each start ran under the cache's name");
+    let intent = intended(read.dir(), 2, &base).unwrap().expect("the intent record");
+    assert_eq!(intent.successor.as_str(), reached.b.0);
+    drop(read);
+    for (parks, name) in [(false, reached.a.1), (true, reached.b.1)] {
+        let words = stood.borrow().words.clone();
+        let var = |word: &str| {
+            let own = words.iter().find(|(own, _)| own == word);
+            own.map(|(own, value)| OsString::from(if own == NAME { name } else { value.as_str() }))
+        };
+        let standing = stood.borrow().listed();
+        assert_eq!(start(&stood, &var, parks), 2, "parks {parks} under {name}");
+        assert_eq!(stood.borrow().listed(), standing, "parks {parks} under {name}");
+        assert_eq!(stood.borrow().binds.get(), 2, "parks {parks} under {name}");
     }
-    assert!(changed(stood.borrow().dir(), 3, &base).unwrap().is_some());
-    let under = Some(reached.b.1.to_owned());
-    let ran = stood.borrow().volumes.borrow().clone();
-    assert_eq!(ran, [under.clone(), under], "each pass ran under the successor's name");
-    opened_on_b(stood, reached, &base, 5);
-}
-
-#[test]
-fn a_bind_refused_behind_a_played_change_leaves_one_generation_record_and_the_next_start_opens_the_successor()
-{
-    let _gated = crate::storage::gated();
-    let reached = &REACHES[1];
-    let _assumed = crate::storage::device::assume_supplies(reached.kind);
-    let (setup, base) = former_served(reached);
-    let mut stood = Stood::over(setup, reached.b.0);
-    stood.words.push((NAME.to_owned(), reached.b.1.to_owned()));
-    let stood = RefCell::new(stood);
-    for (starts, binds) in [(2, 1), (3, 2)] {
-        assert_eq!(command(&stood, None), 1, "start {starts}: the bind's exit");
-        let stood = stood.borrow();
-        assert_eq!(stood.binds.get(), binds, "start {starts} reached its bind");
-        let started: Vec<String> = (1..=starts).map(|start| format!("cell-start.{start}")).collect();
-        assert_eq!(stood.records("start"), started);
-        assert_eq!(stood.records(INTENT), ["cell-intent.2"], "start {starts}");
-        assert_eq!(stood.records(GENERATION), ["cell-generation.2"], "start {starts}");
-        assert_eq!(stood.records("open"), ["cell-open.1"], "start {starts}");
-        assert_eq!(named(&stood, &base).as_deref(), Some(reached.b.0));
-        assert_eq!(stood.tenure(), (2, 0, reached.b.1.to_owned()), "start {starts}");
-        assert_eq!(unfinished(&base), Ok(()));
-    }
-    let under = Some(reached.b.1.to_owned());
-    let ran = stood.borrow().volumes.borrow().clone();
-    assert_eq!(ran, [under.clone(), under], "each pass ran under the volume's own name");
-    opened_on_b(stood, reached, &base, 4);
 }
 
 #[test]
@@ -335,6 +252,37 @@ fn a_gated_probe_of_an_owner_of_another_session_frees_the_lifecycle_lock_ahead_o
     assert_eq!(text, "cell: the reply is of session 5\n");
     let exit = std::fs::read_to_string(root.join("ended"));
     assert_eq!(exit.as_deref().ok(), Some("1"), "the child's end: {ended}");
+    assert!(ended.success(), "{ended}");
+}
+
+#[test]
+fn a_gated_probe_frees_the_lifecycle_lock_ahead_of_the_stalled_line_of_a_leftover_it_cleared() {
+    use std::os::unix::ffi::OsStringExt;
+    const ROOT: &str = "KESTRIKE_CELL_CASE_STALLED_LEFTOVER";
+    if let Some(root) = stalled_child_root(ROOT) {
+        super::super::super::gated::boundary_tests::probed_over_an_empty_leftover(&root);
+        return;
+    }
+    let case = concat!(
+        "storage::device::spdk::hardware_tests::cell::commands_tests::replaced::",
+        "a_gated_probe_frees_the_lifecycle_lock_ahead_of_the_stalled_line_of_a_leftover_it_cleared",
+    );
+    let scratch = Scratch::new();
+    let root = scratch.path();
+    let state = || {
+        let path = std::fs::read(root.join("state"))?;
+        Ok::<_, std::io::Error>(std::path::PathBuf::from(OsString::from_vec(path)))
+    };
+    let (text, ended) = stalled(case, (ROOT, root), || lifecycle(&state()?));
+    let opening = "removed the staging entry \"cell-boundary.1.tmp\" in ";
+    let closing = format!(": a file of user {} with one name, empty\n", euid());
+    let one_line = text.matches('\n').count() == 1;
+    assert!(
+        text.starts_with(opening) && text.ends_with(&closing) && one_line,
+        "the probe's error stream: {text:?}"
+    );
+    let exit = std::fs::read_to_string(root.join("ended"));
+    assert_eq!(exit.as_deref().ok(), Some("0"), "the child's end: {ended}");
     assert!(ended.success(), "{ended}");
 }
 }

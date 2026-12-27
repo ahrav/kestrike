@@ -2302,6 +2302,14 @@ impl crate::bind::Kernel for Moved<'_> {
         SysfsKernel.start(program, args)
     }
 
+    fn start_settled_listing<'k>(
+        &'k self,
+        program: &str,
+        args: &[&str],
+    ) -> std::io::Result<Box<dyn crate::bind::Started + 'k>> {
+        SysfsKernel.start_settled_listing(program, args)
+    }
+
     fn solicit(&self, netdev: &str, hop: std::net::Ipv4Addr) -> std::io::Result<()> {
         SysfsKernel.solicit(netdev, hop)
     }
@@ -5253,7 +5261,9 @@ fn the_release_its_guard_the_admission_and_the_read_follow_the_binding_file_s_in
     assert_eq!(between(kinds, "\n    fn held(", "\n    }\n"), held);
 }
 
-/// `Unbinding` returns `bind`'s result for each bind and records each release it forwards to `kind`. When `stands` is set and `release` receives an absolute deadline, the recorded step and `kind.release` use that deadline's end and a clock that caps its readings at `stands` and preserves `None`.
+/// `Unbinding` returns `bind`'s result for each bind and records each release it forwards to `kind`. When
+/// `stands` is set and `release` receives an absolute deadline, the recorded step and `kind.release` use that
+/// deadline's end and a clock that caps its readings at `stands` and preserves `None`.
 struct Unbinding<'k> {
     kind: &'k dyn Owner,
     bind: &'k dyn Fn() -> Result<Option<Recorded>, super::super::Unbound>,
@@ -7175,35 +7185,6 @@ fn a_start_wrapped_for_a_hold_states_the_volume_that_its_kind_states() {
     let binder = Binder::new(Host::system(), scratch.path().to_owned());
     let owner = super::super::super::holds::owning(&words, &kind)(binder, Some("nvme")).unwrap();
     assert_eq!(owner.stated_volume(), Some(CACHE_NAME.to_owned()));
-}
-
-#[test]
-fn the_successor_s_cache_name_is_read_under_replace_beside_a_stated_serial_alone() {
-    let read = |pairs: &[(&str, &str)]| {
-        let named = |(name, value): &(&str, &str)| (Reader::name(name), (*value).to_owned());
-        let vars: std::collections::HashMap<String, String> = pairs.iter().map(named).collect();
-        super::successor(&|name| vars.get(name).map(std::ffi::OsString::from))
-    };
-    let event = ("EVENT", "replace");
-    let serial = (SERIAL, "AWS1F2E3D4C5B6A7980");
-    let named = ("SUCCESSOR_VOLUME", "vol-0b");
-    assert_eq!(read(&[event, serial, named]), Ok(Some("vol-0b".to_owned())));
-    assert_eq!(read(&[serial, named]), Ok(None), "no event");
-    assert_eq!(read(&[("EVENT", "cut"), serial, named]), Ok(None));
-    assert_eq!(
-        read(&[event, named]),
-        Ok(None),
-        "a volume ID names its device"
-    );
-    let refused = concat!(
-        "KESTRIKE_CELL_SUCCESSOR_VOLUME: ",
-        "the successor's cache name, vol- and 1 to 17 lowercase hexadecimal digits",
-    );
-    assert_eq!(read(&[event, serial]), Err(refused.to_owned()), "unset");
-    for other in ["vol-0B", "vol-", "0b", "vol-0123456789abcdef01"] {
-        let read = read(&[event, serial, ("SUCCESSOR_VOLUME", other)]);
-        assert_eq!(read, Err(refused.to_owned()), "{other}");
-    }
 }
 
 /// The gated cases' `fill`, `reuse` and `check` hold the stated kind, serial and volume to the cycle's identity

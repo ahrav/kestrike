@@ -542,10 +542,18 @@ fn each_entry_runs_under_the_kind_s_label_and_the_shared_commands() {
         "fn gated_kill() {\n    gated::run(\"kill\", gated::kill_command);\n}",
         "fn gated_reuse() {\n    gated::run(\"reuse\", gated::reuse_command);\n}",
         "fn gated_check() {\n    gated::run(\"check\", gated::check_command);\n}",
+        "fn gated_loop() {\n    gated::run(\"loop\", gated::loop_command);\n}",
+        "fn gated_blank() {\n    gated::run(\"blank\", gated::blank_command);\n}",
+        "fn gated_return() {\n    gated::run(\"return\", gated::return_command);\n}",
     ] {
         assert_eq!(entries.matches(entry).count(), 1, "{entry}");
     }
-    assert_eq!(entries.matches("gated::run(").count(), 7);
+    assert_eq!(entries.matches("gated::run(").count(), 10);
+    assert_eq!(
+        super::super::PARKS,
+        OWNER_CASE,
+        "the owner whose parked entry the loop reads"
+    );
     for command in ["fill", "reuse", "check"] {
         let body = format!(
             "pub(super) fn {command}_command(var: Var<'_>) -> i32 {{\n    held_first(var, crash::{command}_command)\n}}"

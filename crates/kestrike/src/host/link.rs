@@ -57,7 +57,7 @@ use super::exit::{Exit, Rerun};
 use crate::failover::detect::host::Revalidated;
 use crate::failover::records::{Host, VOLUME, VolumeId};
 use crate::failover::report::{
-    ENDINGS_6, ENTRY_9, ENTRY_10, ENTRY_11, ENTRY_LEN, Ended, Phase, ReportError, VolumeEntry,
+    ENTRY_9, ENTRY_10, ENTRY_11, ENTRY_LEN, Ended, Phase, ReportError, VolumeEntry, tables,
 };
 use crate::failover::retire::Target;
 use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration};
@@ -82,11 +82,11 @@ pub const READS: (u16, u16) = (10, 12);
 
 type EntryDecoder = fn(&mut In<'_>, bool) -> Result<Option<VolumeEntry>, LinkError>;
 
-const fn status_form(version: u16) -> Option<(usize, usize, EntryDecoder, bool)> {
+const fn status_form(version: u16) -> Option<(usize, u16, EntryDecoder, bool)> {
     match version {
-        10 => Some((ENTRY_9, ENDINGS_6, entry::<ENTRY_9>, false)),
-        11 => Some((ENTRY_10, ENDINGS.len(), entry::<ENTRY_10>, false)),
-        12 => Some((ENTRY_11, ENDINGS.len(), entry::<ENTRY_11>, true)),
+        10 => Some((ENTRY_9, 9, entry::<ENTRY_9>, false)),
+        11 => Some((ENTRY_10, 10, entry::<ENTRY_10>, false)),
+        12 => Some((ENTRY_11, 11, entry::<ENTRY_11>, true)),
         _ => None,
     }
 }
@@ -175,17 +175,24 @@ const fn ended_code(ended: Option<Ended>) -> u8 {
     }
 }
 
-// Decode reads a label at its code minus one in `PHASES` or `ENDINGS`, so each table entry encodes to its place
-// plus one.
+// The decoder uses one-based wire codes to index `held.phases` and `held.endings`, so `PHASES` and `ENDINGS` must
+// match their respective report tables in wire-code order.
 const _: () = {
+    let Some((_, schema, ..)) = status_form(VERSION) else {
+        panic!("the version the link writes has a form");
+    };
+    let held = tables(schema);
+    assert!(held.phases.len() == PHASES.len() && held.endings.len() == ENDINGS.len());
     let mut i = 0;
     while i < PHASES.len() {
         assert!(phase_code(PHASES[i]) as usize == i + 1);
+        assert!(phase_code(held.phases[i]) as usize == i + 1);
         i += 1;
     }
     let mut i = 0;
     while i < ENDINGS.len() {
         assert!(ended_code(Some(ENDINGS[i])) as usize == i + 1);
+        assert!(ended_code(Some(held.endings[i])) as usize == i + 1);
         i += 1;
     }
 };
@@ -633,11 +640,11 @@ pub fn decode(bytes: &[u8]) -> Result<Message, LinkError> {
 }
 
 fn status(body: &mut In<'_>, version: u16) -> Result<Status, LinkError> {
-    let (_, endings, entry, counts_frames) = status_form(version).ok_or(LinkError::Version)?;
-    let endings = &ENDINGS[..endings];
+    let (_, schema, entry, counts_frames) = status_form(version).ok_or(LinkError::Version)?;
+    let held = tables(schema);
     let phase = usize::from(body.u8())
         .checked_sub(1)
-        .and_then(|i| PHASES.get(i))
+        .and_then(|i| held.phases.get(i))
         .copied()
         .ok_or(LinkError::Field)?;
     let presence = body.u8();
@@ -646,7 +653,7 @@ fn status(body: &mut In<'_>, version: u16) -> Result<Status, LinkError> {
     }
     let ended = match usize::from(body.u8()) {
         0 => None,
-        code => Some(*endings.get(code - 1).ok_or(LinkError::Field)?),
+        code => Some(*held.endings.get(code - 1).ok_or(LinkError::Field)?),
     };
     let shard = Shard::new(body.u32()).ok_or(LinkError::Field)?;
     let pid = body.u32();
@@ -719,13 +726,14 @@ fn try_hold<T>(mutex: &Mutex<T>) -> Option<MutexGuard<'_, T>> {
 }
 
 /// The owner's untaken statuses: the owner thread writes them and the link side takes them. The cell holds two
-/// slots under one lock. The final status of a bring-up held on a warm load that ended `collided` or
-/// `metadata-failed`, which the agent gives no status row ([`Agent::unrefused_hold`]), waits in the second, so its
-/// publication replaces no untaken status of the first, where every other status waits and a publication replaces
-/// an untaken one. A take gives the first slot's status ahead of the second's, so two takes in one turn give the
-/// agent a status of the incarnation and then its final status. A publication into the first slot discards a
-/// final status of an earlier incarnation that waits in the second, as it replaced that status in a cell of one
-/// slot: the agent would drop it behind the later status (INCARNATION-ORDER in [`agent`](super::agent)).
+/// slots under one lock. A final status that follows its incarnation's statuses ([`Agent::follows`]) waits in the
+/// second: that of a restart refused at a named check or in its lineage arm, and that of a bring-up held on a warm
+/// load that ended `collided` or `metadata-failed`. Publishing to the second slot preserves any untaken status in
+/// the first slot. Every other status waits in the first slot, where a publication replaces an untaken one. A take
+/// gives the first slot's status ahead of the second's, so two takes in one turn give the agent a status of the
+/// incarnation and then its final status. Publishing to the first slot discards an earlier incarnation's pending
+/// final status from the second slot because the agent drops that final status if it arrives after the later
+/// status (INCARNATION-ORDER in [`agent`](super::agent)).
 #[derive(Debug, Default)]
 pub struct StatusCell {
     /// True while a slot holds an untaken status. Each side writes it while it holds `slots`.
@@ -738,7 +746,7 @@ impl StatusCell {
     /// untaken status of its slot, and returns `true`. The slot is chosen ahead of the lock, so the lock is held
     /// for one copy of a status.
     pub fn publish(&self, status: Status) -> bool {
-        let last = Agent::unrefused_hold(&status);
+        let last = Agent::follows(&status);
         let Some(mut slots) = try_hold(&self.slots) else {
             return false;
         };
