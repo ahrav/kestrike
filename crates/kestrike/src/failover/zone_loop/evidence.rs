@@ -416,6 +416,12 @@ pub(crate) fn unformatted_hold(entry: &VolumeEntry) -> bool {
         && entry.metadata == Some(Metadata::Unformatted)
 }
 
+#[cfg(test)]
+thread_local! {
+    /// When `FORMAT_HOLD_UNKEPT` is true, `keep_unformatted` leaves `kept` unchanged.
+    pub(crate) static FORMAT_HOLD_UNKEPT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 pub(crate) fn blind_on(report: Option<&Arc<HostReport>>, shard: Shard, volume: VolumeId) -> bool {
     let stated =
         |entry: &VolumeEntry| blind(entry) && (entry.shard, entry.volume) == (shard, volume);
@@ -589,6 +595,10 @@ impl ReportMemory {
     /// volume in `kept`. A labelled entry that fails [`unformatted_hold`] removes its exact shard-volume pair from
     /// `kept`.
     fn keep_unformatted(kept: &mut Vec<(Shard, VolumeId)>, report: &HostReport) {
+        #[cfg(test)]
+        if FORMAT_HOLD_UNKEPT.get() {
+            return;
+        }
         let labelled = (report.entries.iter()).filter(|entry| entry.metadata.is_some());
         for entry in labelled {
             let stated = (entry.shard, entry.volume);
