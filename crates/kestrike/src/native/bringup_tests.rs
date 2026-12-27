@@ -2449,9 +2449,7 @@ fn a_dma_policy_that_admits_no_address_mode_refuses_the_start_ahead_of_every_sta
     let mut process = Process::new();
     // The posture stands on the scripted DMA port itself, under the bring-up cases' policy: the script's own cell would hold the start to a policy that admits the posture.
     process.stages.fake.physical();
-    let (ended, log) = process.start(None, None, &config(), |dataplane, _| {
-        (Returned::Transport(dataplane.transport), ())
-    });
+    let (ended, log) = process.served(None, None);
     let refused = ended.body.expect_err("the policy admits no address mode");
     assert_eq!(log, [], "no stage ran ahead of the refusal {refused:?}");
     let memory = process.memory.as_ref().expect("the start ran");
