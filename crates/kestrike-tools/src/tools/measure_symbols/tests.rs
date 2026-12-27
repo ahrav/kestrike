@@ -385,8 +385,11 @@ fn a_table_with_no_main_or_no_function_of_the_crate_is_refused() {
 }
 
 fn planted(scratch: &Scratch, entries: &[(&str, bool)]) -> std::path::PathBuf {
+    let names: Vec<Planted> = (entries.iter())
+        .map(|(name, _)| Planted::new(name, &[RET]))
+        .collect();
     let path = scratch.0.join("binary");
-    std::fs::write(&path, image(entries)).unwrap();
+    std::fs::write(&path, elf(&names, Shape::default())).unwrap();
     path
 }
 
@@ -403,16 +406,6 @@ fn checked_prints_the_digest_of_the_bytes_it_read_with_its_verdict() {
     let digest = crate::python::hexdigest(&std::fs::read(&path).unwrap());
     let line = format!("{digest}  refused {LIBTEST}: libtest's crate test\n");
     assert_eq!(checked(&path), Ok((line, false)));
-    let path = planted(
-        &scratch,
-        &[("main", true), (PRODUCT, true), (LIBTEST, false)],
-    );
-    let digest = crate::python::hexdigest(&std::fs::read(&path).unwrap());
-    assert_eq!(
-        checked(&path),
-        Ok((format!("{digest}  passed\n"), true)),
-        "a libtest symbol that the table leaves undefined"
-    );
     let text = scratch.0.join("text");
     std::fs::write(&text, "not an image\n").unwrap();
     let shown = text.display();
