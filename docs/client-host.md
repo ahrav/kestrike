@@ -89,6 +89,12 @@ bytes and one response buffer of 16,384 bytes are 18,874,368 bytes, nine
 times 2,097,152. A case of the crate reads the `ExecStart` line of this page
 and holds its pools and their nine pages.
 
+The program's window is 16 fragments, for its session and for each get, and
+its gets may hold 16 receive buffers for each of the `--slots` at once: 32
+here, 524,288 bytes of the nine pages. They come from the receive buffers
+that `--reserve` leaves, 424 of the 1,024, so these pools take 26 slots at
+the most, and a start with more is refused at its driver's stage.
+
 A pool's buffer length is a power of two of at least 4,096 bytes that divides
 the page size. A start refuses any other length ahead of its first stage.
 
@@ -200,6 +206,14 @@ line:
 `kestrike: SIGKILL, another fatal signal or a unit's stop timeout ends this custody, and none of them proves the device contained`.
 A parked client ignores SIGINT, SIGHUP and SIGQUIT, so the terminal's interrupt, hangup and
 quit end no park, and neither does SIGTERM, which its guard holds.
+
+A start that its registration or its port's attach refuses has its network
+function shown stopped ahead of everything its release gives back. Where
+that stop is not shown, the start parks with its arena mapped and its
+registration standing where one was made, and its `end` record names
+`PortStop` as held where the record was published: the reading of the two
+records below then refuses a later start in that state directory until the
+record is removed.
 
 A client's stop is unresolved where it parked, where its process is gone
 with neither an `END` line of its run nor a refusal ahead of its first stage

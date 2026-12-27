@@ -128,14 +128,6 @@
 //! The ceiling stands where the warm attach's bounds
 //! fit the start's budget, as the text on that charge above states.
 //!
-//! A session holds four request slots and a peer's share of the owner's table of eight is four, so the share
-//! refuses no GET that a client's session lets it send once the peer's earlier requests have left the table, and
-//! two peers take the whole table; a case holds two clients with four hits in flight each. Three rules of the
-//! endpoint end a request inside a session's slots as request pressure all the same, each under a value this
-//! module gives: a request that ended keeps its share until its read has drained and its transmit buffers have
-//! returned; a peer holds one PUT at a time and the owner two; and a GET that joins a fill is held to the
-//! follower caps, two a fill, two a peer and four in all.
-//!
 //! What the terms cost, and what stands open:
 //!
 //! - Maintenance evicts an owner from the plan down to `min(keys_max, (P - floor) / c)`
@@ -254,10 +246,14 @@ const ENGINE_WORDS: &str = "the engine budget is the plan's and no key sets it; 
 const BUFFER_BYTES: u32 = 16_384;
 const WARM_READS: u64 = 2;
 const CHUNK: u32 = 8192;
-/// Request slots of the owner's table: a session's four for each of two peers. Two limits of the storage's
-/// configuration follow the count: its lease credits, twice the slots and 16 more, 32, and the rights one
-/// object's holders take, one more than the slots, 9.
-const REQUESTS: u32 = 8;
+/// The owner budgets eight slots for GETs across all peers.
+const GETS: u32 = 8;
+/// PUT records the owner holds in all, and for one peer.
+const PUTS: u32 = 4;
+const PEER_PUTS: u32 = 2;
+const SESSION_GETS: u32 = 4;
+/// The owner uses this total as its `request_slots` limit.
+const REQUESTS: u32 = GETS + PUTS;
 /// Fill records of an index shard: a PUT takes one at its BEGIN, and maintenance returns it behind the fill. The
 /// volume's attach asks a receive-write buffer for each record and one more, so the eight receive-write buffers
 /// of the plan's arena admit seven records at the most.
@@ -488,19 +484,13 @@ fn windows(buffer_bytes: u32) -> (usize, usize) {
     (funded, funded.saturating_mul(24))
 }
 
-/// The owner endpoint's caps for `endpoint`: a table of [`REQUESTS`] request slots, of which a peer holds
-/// four, the slots of its session, and PUTs hold two, with one slot of each share kept for GETs. A session's
-/// slots and a peer's share are equal, so the share refuses no GET of a session whose earlier requests have left
-/// the table; the PUT caps, the follower caps and a request that ended and still holds its read or a transmit
-/// buffer each refuse inside it, as the module's text states. Two peers take the whole table, and [`Plan::of`]
-/// hands the shares to the endpoint's constructor beside the client count. The maintenance work stands at zero
-/// here: it is the storage's to state, and [`Plan::owner`] takes it from the storage.
-fn owner(endpoint: u32) -> OwnerConfig {
+fn owner(endpoint: u32, clients: usize) -> OwnerConfig {
+    let peer_gets = if clients <= 1 { GETS } else { GETS / 2 };
     OwnerConfig {
         endpoint,
         caps: Caps {
-            slots: 4,
-            window: 4,
+            slots: SESSION_GETS + PEER_PUTS,
+            window: 16,
         },
         serve: ServeConfig {
             retry_us: 2_000,
@@ -508,35 +498,36 @@ fn owner(endpoint: u32) -> OwnerConfig {
             linger_us: 50_000,
             rate_per_sec: 10_000_000,
             burst: 64,
-            slots: 4,
-            replies: 8,
+            slots: SESSION_GETS + PEER_PUTS,
+            replies: 12,
             max_wait_us: 30_000_000,
         },
-        batch: 8,
+        batch: 16,
         lookup_retries: 3,
         lookup_work: 1024,
         request_slots: REQUESTS,
-        peer_requests: 4,
+        peer_requests: peer_gets + PEER_PUTS,
         get_reserve: 1,
         peer_get_reserve: 1,
+        peer_put_reserve: PEER_PUTS,
         maintain_work: 0,
         caller_maintains: false,
         put: PutConfig {
-            puts: 2,
-            peer_puts: 1,
+            puts: PUTS,
+            peer_puts: PEER_PUTS,
             run_waiters: 2,
             get_backlog: u32::MAX,
             commands: 8,
             command_bytes: 1 << 20,
-            window: 4,
+            window: 16,
             copy_bytes: 1 << 16,
             publish_tries: 4,
             publish_work: 1 << 12,
         },
         follow: FollowConfig {
-            followers: 4,
+            followers: GETS,
             fill_followers: 2,
-            peer_followers: 2,
+            peer_followers: SESSION_GETS,
             wake: 4,
         },
     }
@@ -717,7 +708,7 @@ impl Plan {
                 config.object_bytes
             ))
         })?;
-        let caps = owner(config.endpoint);
+        let caps = owner(config.endpoint, config.clients.len());
         let layout = layout(config.keys_max, largest as u64, SPARE).map_err(refused(&ENTRIES))?;
         let keys = usize::try_from(config.keys_max)
             .map_err(|_| typed(&KEYS, "the key count passes its type"))?;

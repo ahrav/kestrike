@@ -9,10 +9,11 @@ use std::sync::LazyLock;
 
 use super::super::case_tests::{array, fields, object, text};
 use super::super::dispatch::Family;
-use super::super::{Case, DISPATCH, InputTexts, Refusal, names_tests, recorded_tests};
+use super::super::keyops::tests::bound;
+use super::super::{Case, DISPATCH, InputTexts, Refusal, Traces, names_tests, recorded_tests};
 use super::super::{CaseFields, Command, forms};
 use super::FAMILY;
-use crate::json::{self, Value};
+use crate::json::{self, Integer, Value};
 use crate::paths::tests::Scratch;
 use crate::python::hexdigest as hex;
 use crate::text::Text;
@@ -164,6 +165,7 @@ fn notices(recorded: &Recorded) -> Vec<String> {
     recorded.passed.iter().map(notice).collect()
 }
 
+/// Holds the family's cases to their recorded rows. A case of `added_cases.json` has no row and is left out.
 pub(in crate::quint_check) fn holds_recording(
     family: &Family,
     direct: &[Case],
@@ -176,8 +178,12 @@ pub(in crate::quint_check) fn holds_recording(
     let source = source();
     let evidence = Path::new("/evidence");
     let quint = OsStr::new("quint");
+    let recorded_of = |cases: &[Case]| -> Vec<Case> {
+        let held = |case: &&Case| !names_tests::added(&case.fields().name);
+        cases.iter().filter(held).cloned().collect()
+    };
     compare(
-        direct,
+        &recorded_of(direct),
         &recorded.cases,
         holds,
         |case| (family.inputs)(case, &source),
@@ -285,7 +291,9 @@ pub(in crate::quint_check) fn command_failure(
 
 /// For a `tlc` probe with a nonempty step and no invariant, a family whose argv holds the step
 /// under a named invariant records the script's argv, and a family whose argv drops the step
-/// records the script's refusal. The command rows declare `probes`, each once and in the given order.
+/// records the script's refusal. The command rows declare `probes`, each once and in the given order. The script gave
+/// a stray replay the argv of a search; a family that binds traces gives it the Cargo argv of its replay's test, which
+/// the family's own cases hold to the test's name.
 pub(in crate::quint_check) fn recorded_commands_give_the_scripts_argv_or_refuse(
     recorded: &Recorded,
     family: &str,
@@ -306,6 +314,20 @@ pub(in crate::quint_check) fn recorded_commands_give_the_scripts_argv_or_refuse(
         walked.push(declared.clone());
         let case = Case::try_from(declared.clone()).unwrap();
         let result = DISPATCH.command(&case, quint, evidence, Some(1), None);
+        let binds = DISPATCH.family_checks(&case).unwrap().binds_traces;
+        if declared.command == Command::Replay && !matches!(binds, Traces::None) {
+            let listed = DISPATCH.family_cases(&case, None).unwrap();
+            let own = listed
+                .iter()
+                .find(|case| case.fields().command == Command::Replay);
+            let own = DISPATCH.command(own.unwrap(), quint, evidence, Some(1), None);
+            assert_eq!(result, own, "{row:?}");
+            assert!(
+                matches!(row.get("result"), Some(Value::Array(_))),
+                "{row:?}"
+            );
+            continue;
+        }
         let no_invariant = format!("stray: the {family} command names no invariant");
         let unnamed = declared.invariant.as_deref().unwrap_or_default().is_empty();
         let step = declared.step.as_deref().filter(|step| !step.is_empty());
@@ -393,12 +415,13 @@ fn prefix_module() -> &'static str {
 #[test]
 fn every_case_gives_the_recorded_fields_argv_and_input_texts_and_each_control_fails() {
     let cases = (FAMILY.module.cases)(None).unwrap();
-    assert_eq!(cases.len(), 44 + ADDED.len());
+    assert_eq!(cases.len(), 44 + ADDED.len() + 1);
     recorded_tests::control(DOCUMENT, "coverage", 44);
 }
 
-/// One row for each coverage case of `added_cases.json`, in that document's order: the case, a
-/// recorded case with the same argv, and SHA-256 digests for the case's `coverage.qnt` and `case.qnt`.
+/// One row for each coverage case of `added_cases.json`, in that document's order, but for the
+/// replay, which stands last: the case, a recorded case with the same argv, and SHA-256 digests for
+/// the case's `coverage.qnt` and `case.qnt`.
 const ADDED: [[&str; 4]; 7] = [
     [
         "coverage-run-repeatRestsOnAcknowledgedWrite",
@@ -451,7 +474,9 @@ fn each_added_case_shares_a_recorded_argv_and_renders_the_input_texts_of_its_row
         .filter(|case| case.family == "coverage")
         .map(|case| case.name.as_str())
         .collect();
-    assert_eq!(listed, ADDED.map(|row| row[0]));
+    let mut rows = ADDED.map(|row| row[0]).to_vec();
+    rows.push("coverage-replay");
+    assert_eq!(listed, rows);
     let inputs = recorded_tests::rows(DOCUMENT, "inputs").unwrap();
     let cases = (FAMILY.module.cases)(None).unwrap();
     for [name, recorded, model, instance] in ADDED {
@@ -493,7 +518,7 @@ fn stray(f: CaseFields) -> Case {
 }
 
 #[test]
-fn the_registered_coverage_line_refuses_unknown_and_inapplicable_settings_and_binds_no_traces() {
+fn the_registered_coverage_line_refuses_unknown_and_inapplicable_settings_and_binds_its_traces() {
     let mut unknown = CaseFields::new("stray");
     unknown.invariant = Some("safety".into());
     unknown.settings.insert("BOUNDS".into(), "9".into());
@@ -519,6 +544,7 @@ fn the_registered_coverage_line_refuses_unknown_and_inapplicable_settings_and_bi
     let texts = DISPATCH.inputs(&stray(replay), &source()).unwrap();
     let names: Vec<&str> = texts.iter().map(|(name, _)| name.as_str()).collect();
     assert_eq!(names, ["coverage.qnt", "case.qnt"]);
+    assert!(matches!(FAMILY.binds_traces, Traces::Bound(_)));
     let constants = DISPATCH
         .constants(&forms::safety("coverage").unwrap())
         .unwrap();
@@ -563,6 +589,73 @@ fn an_empty_invariant_refuses_as_an_unset_one_and_a_named_one_gives_the_verify_a
         strings(&named[named.len() - 2..]),
         ["--invariant", "safety"]
     );
+}
+
+/// The family's last case, its one replay, with the fields that a replay has.
+fn replay() -> Case {
+    let listed = (FAMILY.module.cases)(None).unwrap();
+    let replays = |case: &&Case| case.fields().command == Command::Replay;
+    assert_eq!(listed.iter().filter(replays).count(), 1);
+    let replay = listed.last().unwrap().clone();
+    let fields = CaseFields {
+        command: Command::Replay,
+        family: "coverage".into(),
+        ..CaseFields::new("coverage-replay")
+    };
+    assert_eq!(replay.fields(), &fields);
+    replay
+}
+
+#[test]
+fn the_replay_s_argv_names_its_test_and_its_case_text_binds_the_defaults() {
+    let replay = replay();
+    let argv = DISPATCH.command(&replay, OsStr::new("quint"), Path::new("/e"), None, None);
+    let test = "storage::coverage_replay_tests::generated_coverage_traces_replay";
+    assert_eq!(argv, Ok(forms::replay_argv(test)));
+    let texts = DISPATCH.inputs(&replay, &source()).unwrap();
+    let case = concat!(
+        "module coverageCase {\n",
+        "  import coverage(BOUND = 9, TENURES = 2, FENCED_FIRST = true).* from \"./coverage\"\n}\n"
+    );
+    assert_eq!(texts[1], ("case.qnt".into(), case.into()));
+}
+
+/// The declaration names one committed trace for each registered run whose recipe holds no `repeat`, in the runs'
+/// order and with the run's count of steps, 215 together.
+#[test]
+fn the_replay_declares_a_trace_for_each_run_with_its_steps() {
+    let steps = [
+        16usize, 20, 16, 6, 4, 10, 12, 13, 16, 12, 19, 19, 17, 18, 17,
+    ];
+    assert_eq!(steps.iter().sum::<usize>(), 215);
+    let replay = replay();
+    let declared = DISPATCH.replay_steps(&replay).unwrap().unwrap();
+    assert_eq!(declared, steps.map(Integer::from));
+    let declared = DISPATCH.replay_traces(&replay).unwrap().unwrap();
+    let fixtures = "crates/kestrike/src/storage/coverage_replay_fixtures";
+    assert_eq!(
+        (declared.directory(), declared.key()),
+        (fixtures, "coverage")
+    );
+    let listed = (FAMILY.module.cases)(None).unwrap();
+    let runs = listed
+        .iter()
+        .filter_map(|case| case.fields().name.strip_prefix("coverage-run-"));
+    let runs: Vec<&str> = runs.collect();
+    let repeats = [
+        "repeatRestsOnAcknowledgedWrite",
+        "repeatBesideSuccessorsFences",
+        "repeatRestsOnSuccessorsFenceWrite",
+    ];
+    assert!(repeats.iter().all(|run| runs.contains(run)));
+    let runs = runs.into_iter().filter(|run| !repeats.contains(run));
+    assert!(declared.traces().iter().map(|trace| trace.name()).eq(runs));
+}
+
+#[test]
+fn the_replay_binds_the_committed_traces_and_refuses_each_departure_from_its_declaration() {
+    let first = "successorRefusesAckedFill";
+    bound(&replay(), (first, "coverage", "coverage.qnt"));
 }
 
 #[test]

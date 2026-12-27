@@ -112,18 +112,23 @@ pub struct Request {
     pub generation: ShardGeneration,
 }
 
-/// `HoldId` identifies a correlated hold by its replacement's [`Request`] and its receipt's [`Cause`]
-/// (CORRELATED-HOLD). `From<Request>` gives the hold of a volume loss, [`Cause::Loss`].
+/// `HoldId` identifies a correlated hold by its replacement's [`Request`], its receipt's [`Cause`] and, where
+/// `attempt` is `Some`, the receipt's attempt (CORRELATED-HOLD). `From<Request>` gives the hold of a volume loss,
+/// [`Cause::Loss`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HoldId {
     pub request: Request,
     pub cause: Cause,
+    pub attempt: Option<u32>,
 }
 
 impl From<Request> for HoldId {
     fn from(request: Request) -> Self {
-        let cause = Cause::Loss;
-        Self { request, cause }
+        Self {
+            request,
+            cause: Cause::Loss,
+            attempt: None,
+        }
     }
 }
 
@@ -132,6 +137,7 @@ impl From<&Receipt> for HoldId {
         Self {
             request: receipt.request,
             cause: receipt.cause,
+            attempt: Some(receipt.attempt),
         }
     }
 }
@@ -868,7 +874,7 @@ impl Record for Receipt {
     /// A successor preserves its namespace and shard and has a nondecreasing generation. When namespace and shard match,
     /// `succeeds` returns `Err(SuccessorRule::State)` if `judged` is set beside `fence` or beside
     /// [`Cause::OwnerLostUnfenced`]. Within one generation the
-    /// layout stays fixed, the release is irreversible, the attempt is nondecreasing, and a prior `judged` requires a
+    /// layout stays fixed, the release stays set while the cause stays, the attempt is nondecreasing, and a prior `judged` requires a
     /// `judged` with the same `owner` and an equal or higher `attempts`. Within one attempt the phase is nondecreasing
     /// in the order `Open`, `Issued`, `Created`, and a recorded volume stays fixed. The hold clears exactly in the
     /// write that marks the receipt released. The cause changes from [`Cause::OwnerLostUnfenced`] to

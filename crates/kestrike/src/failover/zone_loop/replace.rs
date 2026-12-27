@@ -239,8 +239,8 @@ use crate::failover::zone_loop::evidence::{HostEvidence, loss_run};
 use crate::failover::zone_loop::observe::{Exit, ShardRecords, ZoneView, debtor};
 use crate::failover::zone_loop::plan::{
     Step, closed_by_takeover, complete_loss, created, evidenced, flip_awaits, flips, listed_layout,
-    names_other_spare, next_generation, pending, resumes, stated, unfenced_exit, unissuable,
-    unstarted,
+    lost_alone, names_other_spare, next_generation, pending, resumes, stated, unfenced_exit,
+    unissuable, unstarted,
 };
 use crate::failover::zone_loop::reclaim::{Fenced, sighted, sights};
 use crate::failover::zone_loop::sources::{AttachReply, Attacher, DetachReply, Witness};
@@ -576,11 +576,13 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             return (Verdict::Wait(Reason::Held), None);
         }
         let exit = records.exit();
-        if self.hold_due(tick.view, records) {
-            return self.latch(gate, &receipt, budget);
-        }
-        if exit == Exit::Ended {
-            return self.conclude(gate, tick, (shard, target), &receipt, budget, effects);
+        let alone = lost_alone(&self.bounds, records);
+        if exit == Exit::Ended || alone {
+            if exit == Exit::Ended && self.hold_due(tick.view, records) {
+                return self.latch(gate, &receipt, budget);
+            }
+            let ended = (&receipt, alone);
+            return self.conclude(gate, tick, (shard, target), ended, budget, effects);
         }
         if exit == Exit::Unread {
             let verdict = match receipt.phase {
@@ -588,6 +590,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 Phase::Open | Phase::Issued => Verdict::Wait(Reason::Unconfirmed),
             };
             return (verdict, None);
+        }
+        if self.hold_due(tick.view, records) {
+            return self.latch(gate, &receipt, budget);
         }
         let admitted = evidenced(&self.bounds, tick.view, records);
         let others = match exit {
@@ -1334,13 +1339,13 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         gate: &StandbyGate,
         tick: &Tick<'_>,
         (shard, target): (Shard, Target),
-        receipt: &Receipt,
+        (receipt, lost): (&Receipt, bool),
         budget: &mut Budget<'_>,
         effects: &mut impl Provider,
     ) -> (Verdict, Option<Replaced>) {
         match receipt.phase {
             Phase::Open if !budget.spend_write() => (Verdict::Wait(Reason::Budget), None),
-            Phase::Open => match self.reconciler.end_exit(gate, shard, receipt) {
+            Phase::Open => match self.reconciler.end_exit(gate, shard, receipt, lost) {
                 Ok(_) => (Verdict::Advance, Some(Replaced::Abandoned)),
                 Err(error) => (self.failed(error), None),
             },

@@ -3209,12 +3209,13 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         _release: &OperatorRelease,
         request: impl Into<HoldId>,
     ) -> Result<Read<Receipt>, ReconcileError> {
-        let HoldId { request, cause } = request.into();
+        let hold: HoldId = request.into();
+        let request = hold.request;
         let read = self
             .client
             .read::<Receipt>(Key::Replacement(request.shard))?;
         let current = read.value();
-        if (current.request, current.cause) != (request, cause) {
+        if !identifies(&hold, current) {
             return Err(ReconcileError::Stale);
         }
         if !current.held {
@@ -3246,12 +3247,13 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         gate: &StandbyGate,
         request: impl Into<HoldId>,
     ) -> Result<Read<Receipt>, ReconcileError> {
-        let HoldId { request, cause } = request.into();
+        let hold: HoldId = request.into();
+        let request = hold.request;
         let read = self
             .client
             .read::<Receipt>(Key::Replacement(request.shard))?;
         let current = read.value();
-        if (current.request, current.cause) != (request, cause) {
+        if !identifies(&hold, current) {
             return Err(ReconcileError::Stale);
         }
         if current.judged.is_some() {
@@ -3714,6 +3716,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         _gate: &StandbyGate,
         shard: Shard,
         observed: &Receipt,
+        lost: bool,
     ) -> Result<Read<Receipt>, ReconcileError> {
         let read = self.client.read::<Receipt>(Key::Replacement(shard))?;
         let current = read.value();
@@ -3727,7 +3730,11 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             return Err(ReconcileError::Stale);
         }
         let over = !current.cause.names(record.value())
-            || self.page_zero(shard, record.value(), false)? == PageZero::Fenced;
+            || match self.page_zero(shard, record.value(), false)? {
+                PageZero::Fenced => true,
+                PageZero::Unfenced => lost,
+                PageZero::Sealed | PageZero::Unjudged => false,
+            };
         if !over {
             return Err(ReconcileError::Conflict);
         }
@@ -4177,12 +4184,12 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         (shard, target): (Shard, Target),
         spare: (VolumeId, Host),
     ) -> Result<PageZero, ReconcileError> {
+        let page = self.client.read::<CoveragePage>(Key::Page(shard, 0))?;
         let tenure = self.client.read::<ShardRecord>(Key::Shard(shard))?;
         if Target::of(tenure.value()) != target {
             return Err(ReconcileError::Stale);
         }
         shared(tenure.value())?;
-        let page = self.client.read::<CoveragePage>(Key::Page(shard, 0))?;
         let reading = PageZero::judge(page.value(), tenure.value());
         let after = flipped(tenure.value()).map_err(StoreError::Flip)?;
         if reading != PageZero::Unfenced {
@@ -5471,6 +5478,13 @@ impl PageZero {
             Self::Unjudged
         }
     }
+}
+
+fn identifies(hold: &HoldId, receipt: &Receipt) -> bool {
+    let attempt = hold
+        .attempt
+        .is_none_or(|attempt| attempt == receipt.attempt);
+    (receipt.request, receipt.cause) == (hold.request, hold.cause) && attempt
 }
 
 pub(crate) fn seals(fence: u64, generation: u64) -> bool {

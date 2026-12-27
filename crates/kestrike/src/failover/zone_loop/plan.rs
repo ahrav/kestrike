@@ -3298,8 +3298,8 @@ impl<'a> Zone<'a> {
         let unit =
             |receipt: &Receipt| !receipt.held && receipt.phase != Phase::Open && !stopped(receipt);
         let exits = |records: &ShardRecords| {
-            let sealed = matches!(records.exit(), Exit::Outside | Exit::Sealed);
-            flips(records).is_some_and(unit) && !sealed
+            let counted = matches!(records.exit(), Exit::Outside | Exit::Sealed | Exit::Unread);
+            flips(records).is_some_and(unit) && !counted
         };
         let goes = |records: &ShardRecords| evidenced(bounds, view, records) && !retired(records);
         let mut inflight = read()
@@ -4109,6 +4109,11 @@ pub(crate) fn evidenced(bounds: &ZoneBounds, view: &ZoneView, records: &ShardRec
         }
         Exit::Ended | Exit::Unread => false,
     }
+}
+
+pub(crate) fn lost_alone(bounds: &ZoneBounds, records: &ShardRecords) -> bool {
+    let lost = complete_loss(&records.judgement, loss_run(bounds.config().loss_ticks));
+    lost && bounds.unfenced_exit().is_none() && records.exit() == Exit::Unfenced
 }
 
 pub(crate) fn exit_hold_due(bounds: &ZoneBounds, view: &ZoneView, records: &ShardRecords) -> bool {
