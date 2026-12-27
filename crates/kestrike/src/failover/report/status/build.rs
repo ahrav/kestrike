@@ -544,15 +544,13 @@ impl<'a> Builder<'a> {
         if let Some(receipt) = records.receipt.as_ref()
             && receipt.request.generation > record.generation
         {
-            let phase = match receipt.phase {
-                ReceiptPhase::Open => ReceiptCount::Open,
-                ReceiptPhase::Issued => ReceiptCount::Issued,
-                ReceiptPhase::Created(_) => ReceiptCount::Created,
+            let counted = match (receipt.held, receipt.phase) {
+                (true, _) => ReceiptCount::Held,
+                (false, ReceiptPhase::Open) => ReceiptCount::Open,
+                (false, ReceiptPhase::Issued) => ReceiptCount::Issued,
+                (false, ReceiptPhase::Created(_)) => ReceiptCount::Created,
             };
-            count_one(&mut self.part.receipts[at(RECEIPTS, phase)]);
-            if receipt.held {
-                count_one(&mut self.part.receipts[at(RECEIPTS, ReceiptCount::Held)]);
-            }
+            count_one(&mut self.part.receipts[at(RECEIPTS, counted)]);
         }
         let health = self.carried(status.shard, records);
         count_one(&mut self.part.volumes[health_at(health)]);

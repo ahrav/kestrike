@@ -1388,6 +1388,103 @@ fn a_line_that_holds_a_lone_surrogate_is_rejected_input() {
     }
 }
 
+/// The judge's answer is one line whatever a name or a text in it holds: a line feed stands in it
+/// as `\n`, a backslash and an `n`. The rows are the manifest's name of a role, a receipt's name of
+/// a role the manifest does not declare, and the text of a revision read that failed, which is
+/// git's own two lines for a directory outside a repository. The first row's line is the recorded
+/// row of a missing role with the role's name replaced; the second follows the order of the
+/// profile's reasons. A judge that writes its line as it stands ends the first row's line at
+/// `role cli`, one that drops the line feed writes `client`, and one that quotes the manifest's
+/// names alone splits the second row's line.
+#[test]
+fn a_name_that_holds_a_line_feed_leaves_the_judgment_on_one_line() {
+    let one_line = |args: &[OsString], stderr: &str, code: u8, line: &str| {
+        let judged = run_judge(args, |_: &Value| Ok(()), stderr, &Cell::new(0));
+        assert_eq!(
+            (judged.code, judged.out.as_str(), judged.err.as_str()),
+            (code, line, "")
+        );
+    };
+    let mut manifest = json::parse(manifest_text("plain")).expect("the manifest is JSON");
+    let Value::Object(top) = &mut manifest else {
+        panic!("the manifest is an object");
+    };
+    let Some(Value::Object(profiles)) = top.get_mut("profiles") else {
+        panic!("the manifest holds its profiles");
+    };
+    let Some(Value::Object(profile)) = profiles.get_mut("host-pair") else {
+        panic!("the manifest declares the paired profile");
+    };
+    let entries = ["cli\nent:pressure", "cli\nent:healed"].map(|entry| Value::String(entry.into()));
+    let chains = Value::Array(vec![Value::Array(entries.into())]);
+    profile.insert("conjunction", chains);
+    let Some(Value::Object(roles)) = profile.get_mut("roles") else {
+        panic!("the paired profile holds its roles");
+    };
+    let client = roles.remove("client").expect("the paired profile's client");
+    roles.insert("cli\nent", client);
+    let text = json::text(&manifest);
+    let digest = Value::String(Text::from(hexdigest(text.as_bytes())));
+    let owner = with_section("paired-owner", "manifest_sha256", digest);
+    let written = Written::new();
+    let renamed = written.at("renamed.json");
+    fs::write(&renamed, &text).expect("the manifest is written");
+    let owner = written_receipt(&written, "renamed-owner.json", &json::text(&owner));
+    let args = [
+        OsString::from("--profile"),
+        OsString::from("host-pair"),
+        OsString::from("--manifest"),
+        renamed.into_os_string(),
+        OsString::from("--revision"),
+        OsString::from(paired_revision()),
+        owner,
+    ];
+    let missing = string(member(judge_row("host-pair: a missing role"), "stdout"));
+    one_line(&args, "", 1, &missing.replace("client", "cli\\nent"));
+
+    let mut written = Written::new();
+    let words = [
+        "--revision",
+        "0000",
+        "--profile",
+        "host-pair",
+        "--manifest",
+        "@manifest:plain",
+    ];
+    let mut args: Vec<OsString> = words
+        .into_iter()
+        .map(|token| written.token(token))
+        .collect();
+    let undeclared = concat!(
+        r#"{"envelope": {"version": 1, "section": "hardware"}, "#,
+        r#""hardware": {"profile": "host-pair", "role": "x\ny"}}"#,
+    );
+    args.push(written_receipt(&written, "undeclared.json", undeclared));
+    one_line(
+        &args,
+        "",
+        1,
+        concat!(
+            "host-pair: not credited: role x\\ny is not declared; role owner has 0 receipts; role ",
+            "client has 0 receipts; the episode lacks client:pressure after the conjunction's ",
+            "earlier entries; the receipts name revision ['None'], not 0000\n",
+        ),
+    );
+    one_line(
+        &args[2..],
+        concat!(
+            "fatal: not a git repository (or any parent up to mount point /)\n",
+            "Stopping at filesystem boundary (GIT_DISCOVERY_ACROSS_FILESYSTEM not set).",
+        ),
+        2,
+        concat!(
+            "rejected input: git rev-parse HEAD exited 128: fatal: not a git repository (or any ",
+            "parent up to mount point /)\\nStopping at filesystem boundary ",
+            "(GIT_DISCOVERY_ACROSS_FILESYSTEM not set).\n",
+        ),
+    );
+}
+
 /// The lane reads the owner's mappings file by its path ahead of its case and again behind it; the
 /// owner follows no role, so no wait for another role's readiness stands between the first read and
 /// its case. Where the receipt's `mappings_after` is another digest than `mappings.sha256`, or

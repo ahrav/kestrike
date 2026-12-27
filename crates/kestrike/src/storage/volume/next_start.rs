@@ -7,7 +7,7 @@
 //!   [`IndexConfig::validate`], [`BufferConfig::validate`]), then calls `Volume::plan`, the checks of
 //!   [`Volume::attach`]. A refusal carries the error the start's own step returns.
 //! - READ-ONLY: `admit_start` borrows the volume shared. It reads the driver's `geometry`, `attach_facts` and
-//!   `reservation_limits`, the clock's `scale`, the size of `next.serving_clock`, and the serving authority's
+//!   the clock's `scale`, the size of `next.serving_clock`, and the serving authority's
 //!   bounds and label. It allocates the index geometry that `IndexConfig::validate` returns and frees it at
 //!   return. Each charge lands on a copy of the start's storage budget, `next.arena_budget` or `next.budget`.
 //! - FENCER-READY: the reserving fencer requires `next.limits.reported_by(next.reservation)` to be true at its
@@ -354,6 +354,7 @@ pub enum StartRefusal {
     Reserved {
         driver: ReservationLimits,
     },
+    Window(u64),
     SequenceArena,
     /// `Load` carries the error `warm::destinations` returns for the start's index.
     Load(MetadataOutcome),
@@ -374,7 +375,11 @@ impl StartRefusal {
             Self::Shape(_) | Self::Attach(_) | Self::Unsized | Self::Stopped | Self::Unwound => {
                 "attach"
             }
-            Self::Plan(_) | Self::Chain(_) | Self::PastCap { .. } | Self::Scale { .. } => "plan",
+            Self::Plan(_)
+            | Self::Chain(_)
+            | Self::PastCap { .. }
+            | Self::Scale { .. }
+            | Self::Window(_) => "plan",
             Self::Record(_) | Self::Uncounted { .. } => "record",
             Self::Named | Self::PageCap | Self::Pages { .. } => "shard-record",
             Self::Unreserved { .. } | Self::Reserved { .. } => "ready",
@@ -434,7 +439,10 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             }),
             _ => None,
         };
-        self.admit_start(next, source)
+        match (source, layout.is_some()) {
+            (None, true) => self.admit_loading(next, None, true),
+            _ => self.admit_start(next, source),
+        }
     }
 
     /// `admit_start` checks `next` in start order: storage, index, buffers, then attach admission.
@@ -452,6 +460,15 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         &self,
         next: &NextStart<'_>,
         source: Option<Sourced<'_>>,
+    ) -> Result<(), StartRefusal> {
+        self.admit_loading(next, source, source.is_some())
+    }
+
+    fn admit_loading(
+        &self,
+        next: &NextStart<'_>,
+        source: Option<Sourced<'_>>,
+        loads: bool,
     ) -> Result<(), StartRefusal> {
         let config = next.storage.validate().map_err(StartRefusal::Config)?;
         let index = (next.index)
@@ -518,7 +535,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             Ok(Err(refused)) => return Err(StartRefusal::Attach(refused)),
             Err(_) => return Err(StartRefusal::Unwound),
         }
-        if source.is_some() {
+        if loads {
             super::warm::destinations(composed.index).map_err(StartRefusal::Load)?;
         }
         let bound = authority.bound_layout().map(|layout| layout.entries);
@@ -568,9 +585,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 }));
             }
         }
-        match source {
-            Some(_) => clock_admits(&composed.clock, &next.reading),
-            None => Ok(()),
+        match loads {
+            true => clock_admits(&composed.clock, &next.reading),
+            false => Ok(()),
         }
     }
 

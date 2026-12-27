@@ -3,13 +3,13 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 90 |
+| Revision | 91 |
 | Status | DRAFT |
 | Outcome | Each shard of the plan moved to its recorded standby on the same volume and serves warm there, or it resumed in place on its owner before the withdrawal, or, after a withdrawal whose transfer write did not move the record, its owner restarted once on its own tenure and serves there, or a confirmed non-enqueue (`Closed` or `Full`) stopped the procedure at step 2 with no action admitted for that submission, or the gate refused the handoff at step 2 and the procedure stopped there: the gate admitted no action for it and this procedure wrote nothing, a read of the shard record issued after the refusal names the owner at step 1's `(g, E)` or a tenure that another writer recorded since step 1's read, from which a handoff starts again at step 1, and the escalation stays open where the reason reads `receipts`; a drained host takes no new role, and a drain in which a designation gave it a standby role is not complete: it stays open at step 5's escalation. |
 | Applies to / excludes | A planned transfer of one shard to the standby its record names, and a drain of one host (every shard it owns, one handoff at a time). Excludes a deploy wave's restarts in place ([RB-wave](RB-wave.md)) and the replacement of a host ([RB-host-replacement](RB-host-replacement.md)). |
 | Entry conditions | The shard record names a standby on another host; the standby's pair is enrolled for its live attach of the active volume; no emergency stop of the zone waits at its accounts ([RB-emergency-stop](RB-emergency-stop.md) step 4); each client process of the shard has a holder for step C1, or a second client process of the same service stands ready toward the standby (step C1); that holder has read each of step C1's five needs for that standby ahead of step 2, since the transfer write cannot be taken back and a client line that the standby's files lack takes a restart of that process: ahead of step 2 it is a waiting standby, and behind the transfer it is the shard's one owner. |
 | Global abort | A step would name a replacement standby, create a volume, or act on an unknown transfer outcome before a record read issued after it. |
-| Required access | `{directory_file}` and the zone's directory lock `{directory_lock}` on `{reconciler_host}` (the file's reads of steps 1 and 2 and the drain edit of step 5; the lock through steps 1 and 2, and in step 5 from check 2 through the edit); `{state_dir}` (the `status.json` reads of steps 1, C1, 4 and 5); `{config}` (its `standby_target_us`, for step 4's Timeout); `{report_viewer}`; `{store_read_role}`. The handoff command's access, the controller's dispatch hold of step 5, and step 5's readbacks of the gate's actions and of each sent command's decision: `TBD - BLOCKS EXECUTION`. Step C1's access to each client host of the shard and to the target owner's configuration file: `TBD - BLOCKS EXECUTION`. The decoder `kestrike-record`, for each store record that this runbook decodes: built from `main`'s head and put on `PATH` as [reading a store record](README.md#reading-a-store-record) states, on a host that holds the native SPDK install the crate links. A host with no such install runs a copy of that build where it holds the shared libraries that section names; on a host that lacks one the read stops, as that section states. |
+| Required access | `{directory_file}` and the zone's directory lock `{directory_lock}` on `{reconciler_host}` (the file's reads of steps 1 and 2 and the drain edit of step 5; the lock through steps 1 and 2, and in step 5 from check 2 through the edit); `{state_dir}` (the `status.json` reads of steps 1, C1, 4 and 5); `{report_viewer}`; `{store_read_role}`. The handoff command's access, the controller's dispatch hold of step 5, and step 5's readbacks of the gate's actions and of each sent command's decision: `TBD - BLOCKS EXECUTION`. Step C1's access to each client host of the shard and to the target owner's configuration file: `TBD - BLOCKS EXECUTION`. The decoder `kestrike-record`, for each store record that this runbook decodes: built from `main`'s head and put on `PATH` as [reading a store record](README.md#reading-a-store-record) states, on a host that holds the native SPDK install the crate links. A host with no such install runs a copy of that build where it holds the shared libraries that section names; on a host that lacks one the read stops, as that section states. |
 | Decision authority | `{oncall}` |
 | Highest effect and overlays | REVERSIBLE (by a second handoff once enrollment names the former owner standby); the point of no return is the transfer write |
 | Execution ownership | `{oncall}` executes. Step C1 is held by the operator of each client host of the shard, a person no parameter of the operator file names: `TBD - BLOCKS EXECUTION`. |
@@ -753,7 +753,10 @@
   target's files name that process's own address, as need 5 states for a started one. With no
   session its requests end `OwnerUnavailable`, and it serves the shard from the target's first READY. It
   holds for this one move: the shard's next standby is another host at another address.
-- **Timeout:** `{wave_progress_us}` from the admission of the handoff's action, shared with step 4.
+- **Timeout:** the `{wave_progress_us}` of the handoff's action, shared with step 4. The gate counts it from the
+  first tick behind the action's admission on which the gate stands rebuilt with no halt and no zone hold
+  ([RB-wave](RB-wave.md) step 3), whether or not a copy of the request has left by then, and this step reads no
+  document that shows that tick: the halt `progress-unverified` is the event that ends the bound.
 - **Deviation:** no holder, or one of the five things is missing: the clients stay at the former owner and
   the target completes no read. The action then stays unreleased, past `{wave_progress_us}` the gate halts
   `progress-unverified`, and it then refuses every handoff of the zone `halted` (step 3's Deviation states the
@@ -803,6 +806,8 @@
   reports the target's later recovery, `restart` after a completed transfer, `lineage` where the target's
   lineage arm held at its preempt and its rerun took the arm again, or `restart` at `E + 3` as its first
   completed recovery, behind a hold at the arm's Report #2 (the paragraph below condition 6).
+  Read the shard row in `status.json` and the new standby's own report entry for the shard, role standby with
+  `entries.named` true, as condition 5 reads them.
 - **Expected invariant:** the generation and the active volume are unchanged. The gate releases the handoff's
   action on the first tick on which all of these hold and the target's entry shows none of the four readings below
   the list (`grade` in `failover/rollout/grade.rs` and `Gate::grade_all` in `failover/rollout/gate.rs`):
@@ -813,8 +818,8 @@
      `entries.ended_exit` of schema 10 gives the same reading at its own tenure and cause. The former owner's
      agent seals it in each entry of a later process of the volume until a later process of the volume reports
      an exit request of its own, at `received` too, until a record names that host owner more than one attempt
-     above the exit's tenure, or until that agent restarts (`Agent::leave` and `Agent::passed` in
-     `host/agent.rs`). The two forms pair with condition 6 by its reading: a matching `entries.exit` counts
+     above the exit's tenure once a sealed report has carried the exit, or until that agent restarts
+     (`Agent::leave`, `Agent::passed` and `Left::sealed` in `host/agent.rs`). The two forms pair with condition 6 by its reading: a matching `entries.exit` counts
      beside a reading of either schema, and a matching `entries.ended_exit` only beside a reading made in a
      report of schema 10 and labeled `role-changed` (`Latched::releases` in `failover/rollout/gate.rs`). The gate checks the
      withdrawal cause of the entry with the matching exit, not that the former owner submitted
@@ -962,9 +967,10 @@
   a transfer write that did not commit (step 3), and was then lost: its named standby, the target, took the shard
   over. Where the gate read that owner's `restarting-transfer-refused` for the operation or its record at
   `E + 1`, the owner change itself halts `takeover` as step 3's Deviation states, whatever the target's entry
-  reports. Where step 3's condition for an explained owner change holds, the handoff explains that change and the tick halts for no owner change of the shard, whatever its other halt inputs read (`Gate::explains`); a later tick that first reads the owner's `restarting-transfer-refused` at the admitted tenure, or its resume in place, reads a takeover of the shard and halts `takeover`, as step 3's Deviation states. Above `E + 1` the grade reads a takeover from the kind, and in schema 10 also from a `lineage` entry
-  whose `entries.ended` reads `takeover` and from the owner's exit `overtaken` for the operation, each of which
-  halts `takeover` once for the action and keeps its slot (`took_over` in `failover/rollout/grade.rs`): a target
+  reports. Where step 3's condition for an explained owner change holds, the handoff explains that change and the tick halts for no owner change of the shard, whatever its other halt inputs read (`Gate::explains`); a later tick that first reads the owner's `restarting-transfer-refused` at the admitted tenure, or its resume in place, reads a takeover of the shard and halts `takeover`, as step 3's Deviation states. Above `E + 1` the grade reads a takeover from the kind alone (`took_over` in `failover/rollout/grade.rs`), and that reading halts again behind a `Resume` while the action stands unreleased. In schema 10 the gate also
+  halts `takeover` once for the action, and keeps its slot, where the target's `lineage` entry reads
+  `entries.ended` `takeover` (`graded` in `failover/rollout/grade.rs`) or the owner's exit for the operation reads
+  `overtaken` (`overtaken` and `Debt` in `failover/rollout/gate.rs`): a target
   that took the shard over there and reports no `entries.recovery.kind`, or
   that restarted after its takeover and reports `restart` or `lineage`, halts nothing on that reading alone.
   Under a halt of another reason that already stands, each of the three readings halts `takeover` behind the
@@ -978,7 +984,7 @@
   at Report #1. A takeover from the owner's restarted tenure writes `E + 2`; the target's next restart bump at
   `E + 3` is too late for condition 6. A takeover from the admitted tenure writes `E + 1`; the next restart bump
   is at `E + 2`, where completed `lineage` can meet condition 6. A matching exit without `entries.withdrawal`
-  `planned` does not give condition 2. If the action or its retry stays unverified past `{wave_progress_us}` from its admission, escalate as for the takeover without waiting for `progress-unverified`.
+  `planned` does not give condition 2. If the action or its retry stays unverified until the gate halts `progress-unverified`, escalate as for the takeover. The gate counts `{wave_progress_us}` from the first tick behind the admission on which it stands rebuilt with no halt and no zone hold, not from the admission ([RB-wave](RB-wave.md) step 3), so a count from the admission ends early, and the halt is the event.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** a second handoff to the former owner, once the shard record names it standby
   and the gate admits the action. Enrollment alone gives neither. Until a survey reads the target's served tenure,
@@ -1146,9 +1152,10 @@ once the last status that renewed its silence clock is older than `RESTART_GRACE
 holds no status of the role, the same grace counts from the start of the role's wait for one: the first sync in
 its current run of mentions, or the receipt that a row replaced by another shard's status counted from. The standbys of
 the host's other shards keep each one whose tenure the host's unhealthy heartbeat lists on an active volume. The guides of the recovery and
-standby-capacity routes read the two rows. Behind a gated handoff `need-fresh` stays silent where the loop
-designates a taker within two statuses (the row counts three). Where the gate reads the taker's takeover inside
-`{wave_progress_us}` of the admission and under no other halt, it halts `takeover`. Past that bound it halts
+standby-capacity routes read the two rows. Behind a gated handoff this shard alone does not fire `need-fresh` where the loop
+designates a taker within two statuses: the row counts three statuses in a row with a positive zone count, which
+another shard's fresh need can keep positive, and the count names no shard. Where the gate reads the taker's takeover ahead of
+the action's progress bound ([RB-wave](RB-wave.md) step 3) and under no other halt, it halts `takeover`. Past that bound it halts
 `progress-unverified` first, notes the takeover and halts `takeover` behind the `Resume` that ends that halt.
 `wave-halted` pages for the first halt and not for a change of reason: read `gate.reason` and the shard
 record's owner. The action keeps its slot until an approved `Abandon`, which leaves the halt latched and which

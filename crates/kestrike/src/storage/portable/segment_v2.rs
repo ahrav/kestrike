@@ -39,7 +39,7 @@ pub const START_WAIT: Duration = Duration::from_secs(30);
 pub const READ_ATTEMPTS_MAX: u32 = 16;
 const START_PAUSE: Duration = Duration::from_millis(10);
 /// [`opened_waiting`] ends when either idle timer reaches `START_IDLE_NS`. A new snapshot generation resets one timer; observing `ClockWriter::Target` or `ClockWriter::Admitted` resets the other.
-const START_IDLE_NS: u64 = NANOS_PER_SECOND;
+pub(crate) const START_IDLE_NS: u64 = NANOS_PER_SECOND;
 const SAMPLE_SPACING_NS: u64 = 100_000_000;
 const SAMPLE_LIMIT_NS: u64 = NANOS_PER_SECOND;
 
@@ -653,11 +653,6 @@ impl<H: Host> Awaited<H> {
     fn lives(&self, sample: Option<u64>) -> bool {
         let as_of = self.reader.snapshot.map(|(_, body, _)| body.as_of);
         (sample.zip(as_of)).is_some_and(|(now, as_of)| now.saturating_sub(as_of) < START_IDLE_NS)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn host_mut(&mut self) -> &mut H {
-        self.reader.host_mut()
     }
 }
 
