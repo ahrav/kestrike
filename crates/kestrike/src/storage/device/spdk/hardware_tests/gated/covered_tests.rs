@@ -427,6 +427,82 @@ fn a_refused_reply_carries_the_owner_s_status_and_no_other_outcome_does() {
     }
 }
 
+/// An owner whose every fill ends as a put that failed `Contended` with the client's put at one stage, and whose
+/// every read misses. Each reply is what a gated owner's serving turn makes of such an end: the operations fold
+/// the failed put into the outcome and state its status, the channel's desk writes the reply's line, and the
+/// client's reader takes the reply and the stated status from that line.
+struct Contending {
+    desk: super::super::cell::channel::Desk,
+    phase: super::endings::Phase,
+    stated: Option<String>,
+    asked: usize,
+}
+
+impl Contending {
+    fn at(phase: super::endings::Phase) -> Self {
+        Self {
+            desk: super::super::cell::channel::Desk::new(RUN, CYCLE, BEHIND),
+            phase,
+            stated: None,
+            asked: 0,
+        }
+    }
+}
+
+impl Call for Contending {
+    fn call(&mut self, request: Request) -> Result<Reply, String> {
+        use super::super::cell::channel::stated_reply;
+        use super::super::cell::ops::Outcome;
+        use super::ops::{refused_as, uploaded};
+        use crate::net::{Status, UploadOutcome};
+        self.asked += 1;
+        let outcome = match request.op {
+            Op::Fill => {
+                let failed = UploadOutcome::Failed(Status::Contended);
+                let stated = refused_as(failed).map(|status| format!("{status:?}"));
+                self.desk.stating(stated);
+                uploaded(failed)
+            }
+            Op::Get | Op::Invalidate => Outcome::Miss,
+        };
+        let line = self.desk.ended(outcome, None, None);
+        let (reply, stated) = stated_reply(line.trim_end(), 0)?;
+        self.stated = stated;
+        Ok(reply)
+    }
+
+    fn refused_as(&self) -> Option<&str> {
+        self.stated.as_deref()
+    }
+}
+
+/// The owner refuses a covered fill at the BEGIN, where it reads the version's coverage. A put that fails
+/// `Contended` behind its BEGIN was refused for another cause, as a reservation whose record the tenure's suffix
+/// log cannot take, and shows nothing of the coverage. So a fill that ends `Contended` at its reservation, or
+/// with a fragment taken, ends the check with an error at the first key, where the same end at the BEGIN passes
+/// each key.
+#[test]
+fn a_fill_refused_as_contended_behind_its_begin_ends_the_check_with_an_error() {
+    use super::endings::Phase;
+    let acts = acts();
+    let open = cold(BEHIND);
+    let keys = [(3, 1), (5, 1)];
+    let mut at_begin = Contending::at(Phase::Begin);
+    assert_eq!(admitted(&acts, &keys, &open, &mut at_begin), Ok(None));
+    assert_eq!(at_begin.asked, 4, "a fill and a read for each key");
+    for phase in [Phase::Reserve, Phase::Data] {
+        let mut behind = Contending::at(phase);
+        let ended = admitted(&acts, &keys, &open, &mut behind);
+        let stage = behind.phase;
+        let ended = ended.expect_err(&format!("a fill refused as contended at {stage:?} passed"));
+        assert!(
+            ended.starts_with("the owner refused the covered fill of key 3 as"),
+            "{stage:?}: {ended}"
+        );
+        assert_eq!(behind.asked, 1, "{stage:?}");
+    }
+}
+
 /// The step reads its keys from the ledger ahead of its connection. Over the pattern of the tenure ahead an
 /// owner that does not connect ends the check with exit 1, and a ledger with no row of that tenure ends it
 /// with exit 1 and no connection.
