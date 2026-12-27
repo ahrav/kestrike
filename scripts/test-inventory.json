@@ -8033,6 +8033,7 @@
             "storage::volume::label_tests::a_second_reading_that_fails_or_differs_ends_slot_unreadable_at_its_slot_with_no_write",
             "storage::volume::label_tests::a_session_at_the_label_s_root_ends_stale_session_beside_a_lower_root_of_another_id",
             "storage::volume::label_tests::a_start_that_misreads_both_nominal_slots_once_ends_slot_unreadable_with_no_write",
+            "storage::volume::label_tests::grids::a_cold_attach_over_a_damaged_root_at_another_position_reads_neither_another_nor_a_blank_device",
             "storage::volume::label_tests::grids::a_cold_attach_over_a_disk_whose_first_4_or_16_kib_alone_read_zero_writes_nothing_and_its_zeroed_root_area_reads_blank",
             "storage::volume::label_tests::grids::a_cold_attach_over_another_device_s_root_pair_reads_the_own_root_at_another_position",
             "storage::volume::label_tests::grids::a_cold_attach_reads_the_own_root_behind_another_device_s_root_at_two_other_positions",
