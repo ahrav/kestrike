@@ -4148,6 +4148,7 @@
             "host::plan::tests::a_pass_over_the_plan_s_largest_slot_ends_inside_the_capture_ceiling_at_one_millisecond_a_command",
             "host::duties::capture_tests::run_tests::a_pass_writes_its_stage_as_one_run_and_reads_it_back_as_one_run",
             "host::duties::capture_tests::run_tests::a_failed_write_of_a_run_is_staged_again_whole",
+            "host::duties::capture_tests::run_tests::a_failed_read_back_of_a_run_is_staged_again_whole_with_no_second_write",
             "host::duties::capture_tests::run_tests::a_unit_that_reads_back_unequal_is_written_again_alone_and_read_back_to_the_run_s_end",
             "host::duties::capture_tests::run_tests::a_unit_that_reads_back_unequal_four_times_in_a_row_ends_the_pass_abandoned",
             "host::duties::capture_tests::run_tests::a_unit_command_that_waits_for_the_recovery_io_share_waits_outside_the_journal_cell",

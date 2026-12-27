@@ -28,6 +28,8 @@ enum Plant {
     Nothing,
     /// The device fails the first write of the slot.
     FailedWrite,
+    /// The device fails the first read-back of the slot.
+    FailedRead,
     /// On the first read-back, the second half of data unit 1 differs from the staged bytes.
     TornOnce,
     /// On every read-back, the second half of data unit 1 differs from the staged bytes.
@@ -120,7 +122,10 @@ fn pass_over(make: fn() -> Storage<TestPlatform>, plant: Plant) -> (Ran, Vec<u64
                         accepted_at.borrow_mut().push(turn);
                         let half = start as usize + UNIT_LEN + UNIT_LEN / 2;
                         match (plant, operation) {
-                            (Plant::FailedWrite, Operation::Write) if !planted.get() => {
+                            (Plant::FailedWrite, Operation::Write)
+                            | (Plant::FailedRead, Operation::Read)
+                                if !planted.get() =>
+                            {
                                 let failed = Fault::Status(DeviceStatus::Kernel(-5));
                                 rounds.control.fault(token, failed);
                                 planted.set(true);
@@ -240,6 +245,19 @@ fn a_pass_writes_its_stage_as_one_run_and_reads_it_back_as_one_run() {
 fn a_failed_write_of_a_run_is_staged_again_whole() {
     let ran = pass_under(Plant::FailedWrite);
     let commands = vec![(WRITE, 0, UNITS), (WRITE, 0, UNITS), (READ, 0, UNITS)];
+    let expected = Ran {
+        commands,
+        proved: true,
+        abandoned: 0,
+        whole: true,
+    };
+    assert_eq!(ran, expected);
+}
+
+#[test]
+fn a_failed_read_back_of_a_run_is_staged_again_whole_with_no_second_write() {
+    let ran = pass_under(Plant::FailedRead);
+    let commands = vec![(WRITE, 0, UNITS), (READ, 0, UNITS), (READ, 0, UNITS)];
     let expected = Ran {
         commands,
         proved: true,
