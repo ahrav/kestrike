@@ -942,23 +942,18 @@ impl Scope<'_> {
         }
     }
 
-    /// `seeded_earlier` returns true if an earlier start record for the same run and cycle lists `volume` as
-    /// seeded. A start record that fails to read counts as listing none.
-    fn seeded_earlier(&self, volume: VolumeId) -> bool {
+    /// A readable start record for the same run and cycle establishes an earlier start if its ordinal is below
+    /// `self.ordinal`.
+    fn started_earlier(&self) -> bool {
         let base = Base {
             run: self.run.clone(),
             cycle: self.cycle,
             ..super::authority::based(PathBuf::new())
         };
-        let name = format!("volume-{}", volume.as_str());
         let earlier = ordinals(&self.dir, WORDS.0).unwrap_or_default();
         (earlier.into_iter())
             .filter(|ordinal| *ordinal < self.ordinal)
-            .filter_map(|ordinal| held(&self.dir, WORDS.0, ordinal, &base).ok().flatten())
-            .any(|start| {
-                let seeded = start["seeded"].as_array();
-                seeded.is_some_and(|seeded| seeded.iter().any(|seeded| *seeded == name))
-            })
+            .any(|ordinal| matches!(held(&self.dir, WORDS.0, ordinal, &base), Ok(Some(_))))
     }
 
     fn noted(&self, record: &ShardRecord) {
@@ -1465,7 +1460,7 @@ fn prepared(
     };
     if gated.successor.is_none()
         && unbound(&role, (&record, &recorded), &holder)
-        && scope.seeded_earlier(holder.volume)
+        && scope.started_earlier()
     {
         bind(&mut client, &holder)?;
     }

@@ -131,10 +131,11 @@ the cache's own owner.
   and one. A build of this tree needs 193 at the file's concurrency of 8, so its second start of that cycle is
   refused.
   The seeding start binds its instance on the volume record's first attach entry by one write of its own,
-  behind the seed. A start that ends between its seed and that write leaves the entry with no instance. The
-  next start that reads the fresh owner's role finds the earlier start's record, `cell-gated.<ordinal>`,
-  which lists the volume among its seeded names, and makes the write ahead of its sequence. A store that no
-  start record of the cycle lists as seeded keeps its entry as it stands.
+  behind the seed. A start that ends between its seed and that write leaves the entry with no instance. A
+  later start makes the write ahead of its sequence where a start record of an earlier ordinal of its run
+  and cycle, `cell-gated.<ordinal>`, reads, it reads the fresh owner's role at generation 1, and the first
+  attach entry is its own host's and names no instance. A cycle's first start leaves the entry of a store
+  that stands as it finds it.
 - **`check`** runs the case `storage::device::spdk::hardware_tests::gated::commands::check` with the words of
   both starts, behind `!start`. Its lines and codes are stated below.
 - **`replace`** runs the case `storage::device::spdk::hardware_tests::gated::commands::replace` in a cycle of
