@@ -2881,7 +2881,8 @@ pub(crate) fn native_stages() -> Native {
 /// `stop`: runs `program` with `arguments` as the service manager's stop
 /// of the unit, whatever the state directory and its records read, so a
 /// unit that is still coming up gets its stop too, then reads the end
-/// record by STATUS. Ahead of the words it notes the run a whole ready
+/// record by STATUS. Its line on a state directory it refuses says that the
+/// words ran, where they did. Ahead of the words it notes the run a whole ready
 /// record names, by [`served_run`], and whether an end record stands; only an entry the
 /// lookup finds absent counts as absent. A stop that found no run ahead of
 /// its words has no start to bind the end record to and ends at 1. The
@@ -2899,6 +2900,13 @@ fn stop(state: &Path, program: &OsStr, arguments: &[OsString]) -> u8 {
     let ran = Command::new(program).args(arguments).status();
     let before = match before {
         Ok(before) => Some(before),
+        // THE WORDS RAN: the line of a refused state directory says so where they did, so its reader sends no second stop for it.
+        Err(refused) if ran.is_ok() => {
+            complain(format_args!(
+                "--state: {refused}; the stop's words ran ahead of this line"
+            ));
+            None
+        }
         Err(refused) => {
             complain(format_args!("--state: {refused}"));
             None

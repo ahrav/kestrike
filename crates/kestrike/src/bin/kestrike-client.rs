@@ -290,7 +290,9 @@
 //! a pair, and another record under its name, bind no start. A stop that finds no whole `ready` record ahead
 //! of its words, as for a unit that is still coming up, runs them and
 //! exits 1: the `end` record they leave is bound to no start. The words
-//! run ahead of every line the step writes on the error stream. The state
+//! run ahead of every line the step writes on the error stream, and the
+//! step's line on a state directory it refuses ends
+//! `the stop's words ran ahead of this line` where they ran. The state
 //! directory keeps one `end` record: a start that begins there between the
 //! words' return and the step's read of it removes it, and the stop of a
 //! start that met its rule then exits 1.

@@ -996,7 +996,26 @@ fn a_refused_state_directory_names_the_check_its_path_failed() {
         let stopped = client(&stop);
         let said = String::from_utf8_lossy(&stopped.stderr);
         assert_eq!(stopped.status.code(), Some(1), "{said}");
-        assert_eq!(said, format!("kestrike-client: --state: {slip}\n"));
+        assert_eq!(
+            said,
+            format!("kestrike-client: --state: {slip}; the stop's words ran ahead of this line\n")
+        );
+        // Words that did not run: the line of the state directory claims no stop, and the next line says why none ran.
+        let unrun: [&OsStr; 5] = [
+            stop[0],
+            stop[1],
+            stop[2],
+            stop[3],
+            "/nonexistent/stop".as_ref(),
+        ];
+        let stopped = client(&unrun);
+        let said = String::from_utf8_lossy(&stopped.stderr);
+        assert_eq!(stopped.status.code(), Some(1), "{said}");
+        let unrun = format!(
+            "kestrike-client: --state: {slip}\nkestrike-client: the stop's words did not run: {}\n",
+            std::io::Error::from_raw_os_error(libc::ENOENT)
+        );
+        assert_eq!(said, unrun);
     }
     let mappings = bound.join("mappings");
     for (state, slip) in &slips[..3] {
