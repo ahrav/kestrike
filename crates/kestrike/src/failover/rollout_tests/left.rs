@@ -126,6 +126,33 @@ fn an_abandoned_row_leaves_on_the_tick_that_reads_its_tenure_over_and_its_copies
 }
 
 #[test]
+fn a_handoff_under_the_id_of_a_row_that_left_is_a_new_command_and_an_abandon_of_that_id_ends_it() {
+    let (mut gate, mut world, action) = abandoned_handoff();
+    let abandon = Command::Abandon { id: action.id };
+    cancel_resumed(&mut world, &action);
+    world.later(20);
+    tick(&mut gate, &mut world, Vec::new());
+    let held = handoff_under(&world, 2, action.id);
+    assert_eq!(answer(&mut gate, &mut world, held), UNKNOWN);
+    record_past_the_tenure(&mut world, &action);
+    assert_eq!(answer(&mut gate, &mut world, abandon.clone()), UNKNOWN);
+    assert_eq!(gate.handover().abandoned(), []);
+
+    let reused = handoff_under(&world, 1, action.id);
+    let (decision, detail) = answer(&mut gate, &mut world, reused);
+    let Decision::Admitted(again) = decision else {
+        panic!("a handoff under the id of a row that left reads {decision:?}");
+    };
+    assert_eq!(
+        (again.id, again.shard.2, detail),
+        (action.id, action.shard.2 + 1, None)
+    );
+    let accepted = (Decision::Accepted, None);
+    assert_eq!(answer(&mut gate, &mut world, abandon), accepted);
+    assert_eq!(gate.unreleased().count(), 0);
+}
+
+#[test]
 fn a_row_with_no_end_of_its_request_stays_past_its_tenure() {
     let (mut gate, mut world, action) = abandoned_handoff();
     let abandon = Command::Abandon { id: action.id };
