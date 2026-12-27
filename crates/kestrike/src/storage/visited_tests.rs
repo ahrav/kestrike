@@ -133,7 +133,8 @@ fn a_batch_sets_visited_per_hit_element() {
 }
 
 /// No production code outside the word module names the visited bit
-/// except eviction's selection, which reads it and clears it, and the
+/// except eviction's selection, which reads it and clears it and passes over
+/// it for the neighbour that completes a run of the largest charge, and the
 /// extent's return, which clears it with every flag; the retain sets it
 /// through the word's transition. Any new line that names it fails here
 /// and must be judged.
@@ -173,6 +174,7 @@ fn only_eviction_and_the_return_name_the_visited_bit() {
         uses,
         [
             "evict.rs: 1 if current & VISITED != 0 => Visit::Clear,",
+            "evict.rs: candidate(current & !VISITED)",
             "evict.rs: current & (ABANDONED | VISITED | RESERVED | WRITE_MARKS | STATE) == SlotState::Resident.bits()",
             "evict.rs: current & (ABANDONED | VISITED | RESERVED | WRITE_MARKS | STATE) == set",
             "evict.rs: if candidate(current & !VISITED) && visits >= 2 && tables.queue().members_len() >= 2 {",

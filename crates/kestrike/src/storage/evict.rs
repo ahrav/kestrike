@@ -84,6 +84,19 @@
 //! bundle is the least allowance that makes one decision; less does nothing
 //! beyond the refusal.
 //!
+//! Lump. A victim chosen while the placeable units read short counts its
+//! units for the wait of [`Lump`](super::lump::Lump). Once the wait is spent
+//! that victim starts a run, and while a run grows the step's victim is the
+//! run's next neighbour in place of the hand's: the linked, published,
+//! unleased resident whose one extent starts where the run and the free
+//! units behind it end, whatever its visited bit, within the retired
+//! allowance, committed as any other victim. One pass over the slot records
+//! finds it, debited as a visit of each. The hand stays where it was. A step
+//! whose allowance does not cover the pass leaves the run waiting for the
+//! next step, and a second such step in a row ends it. The run also ends
+//! when it covers the charge `c`, when no such resident stands there, or
+//! when a commit does not evict the neighbour.
+//!
 //! Gate topology: selection releases the pool gate before the commit takes
 //! the shard gate, and the commit makes one nonblocking pool-gate try under
 //! the shard gate only when an in-flight pass needs the member's entry or a
@@ -95,6 +108,8 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use super::allocation::{AllocationId, Departure, Owned, RetireOutcome, retire_held};
 use super::budget::{BudgetExhausted, WorkBudget, WorkKind};
 use super::gate::GateError;
+use super::held::Held;
+use super::lump::Lump;
 use super::os::Platform;
 use super::owner::{Pool, Storage};
 use super::policy::{MARK_EXPIRED, MARK_NONE, POLICY_NONE, PendingMark, PolicySlot, Queue};
@@ -297,6 +312,7 @@ impl<P: Platform> Storage<P> {
         let mut report = EvictReport::default();
         let mut ahead = POLICY_NONE;
         let mut behind_refused = None;
+        let mut lumped = Lumped::Apart;
         let refuse_replacing = true;
         let framed = self.framed_step(live, refuse_replacing, budget, |tables, budget| {
             if !admit(tables, budget) {
@@ -307,6 +323,30 @@ impl<P: Platform> Storage<P> {
                 return None;
             };
             let (visits, spare) = (steps / SELECT_PER_VISIT, steps % SELECT_PER_VISIT);
+            let read = (live.watermarks()).map(|marks| self.read_domain(tables, marks));
+            if self.maintain.lump.cursor().is_some() {
+                match lump_victim(tables, live, &self.maintain.lump, steps) {
+                    Neighbour::Leaves(victim, units) => {
+                        // The pass that found the neighbour visited every record.
+                        let pass = budget.debit_n(WorkKind::Visit, live.records().len());
+                        debug_assert!(pass.is_ok(), "the step funded the pass");
+                        report.visited = 1;
+                        report.units = units as usize;
+                        pay_visits(budget, report.visited);
+                        lumped = Lumped::Grew;
+                        return Some(victim);
+                    }
+                    Neighbour::Owed => {
+                        report.budget_exhausted = true;
+                        return None;
+                    }
+                    Neighbour::Gone => {}
+                }
+                // The step was admitted for the run alone, which ended.
+                if read.is_some_and(|read| !read.short()) {
+                    return None;
+                }
+            }
             let round = &self.maintain.allowance;
             let chosen = select_within_allowance(
                 tables,
@@ -322,8 +362,20 @@ impl<P: Platform> Storage<P> {
             if report.passed_over > 0 {
                 behind_refused = chosen.map(|victim| victim.id);
             }
+            if let Some(victim) = &chosen
+                && read.is_some_and(|read| read.reserve_short())
+            {
+                lumped = lump_start(tables, &self.maintain.lump, victim.id.slot().0);
+            }
             chosen
         })?;
+        let evicted = matches!(framed.commit, Some(Commit::Evicted { .. }));
+        match lumped {
+            Lumped::Waited { units } if evicted => self.maintain.lump.wait(units),
+            Lumped::Started { end, len } if evicted => self.maintain.lump.grow(end, len),
+            Lumped::Grew if !evicted => self.maintain.lump.stop(),
+            Lumped::Apart | Lumped::Waited { .. } | Lumped::Started { .. } | Lumped::Grew => {}
+        }
         if framed
             .commit
             .is_some_and(|commit| !matches!(commit, Commit::Evicted { .. }))
@@ -916,6 +968,117 @@ fn room_beside(limit: u64, retired: u64) -> Option<u64> {
     limit
         .checked_sub(retired)
         .and_then(|room| room.checked_sub(spare))
+}
+
+/// What one step did for the run of the largest charge that headroom grows
+/// from neighbours ([`Lump`](super::lump::Lump)).
+enum Lumped {
+    /// The step's victim belongs to no run and counts for no wait.
+    Apart,
+    /// The policy's victim gives up `units` while the placeable units read
+    /// short, which the wait counts once its commit evicts it.
+    Waited { units: u64 },
+    /// The policy's victim starts a run once its commit evicts it: the run
+    /// then ends at `end` and covers `len` units, the victim's extent and
+    /// the free units ahead of it.
+    Started { end: u64, len: u64 },
+    /// The victim is the run's next neighbour; the selection moved the
+    /// run's end past it.
+    Grew,
+}
+
+/// What the policy's victim `slot` does while the placeable units read
+/// short. Until the wait is spent it counts for the wait. Past it the
+/// victim starts a run, unless it holds a sequence or its extent and the
+/// free units ahead of it already cover the charge `c`.
+fn lump_start(tables: &mut Tables<'_>, lump: &Lump, slot: usize) -> Lumped {
+    let charge = tables.extents().charge();
+    let waited = Lumped::Waited {
+        units: u64::from(tables.held_units(slot)),
+    };
+    if !lump.spent(charge) {
+        return waited;
+    }
+    let Held::Direct(locator) = tables.held(slot) else {
+        return waited;
+    };
+    let (start, units) = (locator.start_unit(), u64::from(locator.len_units()));
+    let (ahead, _) = tables.extents().free_beside(start);
+    let len = ahead + units;
+    if len >= charge {
+        return waited;
+    }
+    Lumped::Started {
+        end: start + units,
+        len,
+    }
+}
+
+/// What the growing run's selection found.
+enum Neighbour {
+    /// The run's next victim and its units; the run's end moved past it.
+    Leaves(Victim, u32),
+    /// The step's allowance does not cover the pass over the slot records;
+    /// the run waits for the next step.
+    Owed,
+    /// The run ended.
+    Gone,
+}
+
+/// The growing run's next victim: the linked, published, unleased resident
+/// whose one extent starts where the run and the free units behind it end,
+/// whatever its visited bit, where its charge fits the retired allowance.
+/// One pass over the slot records finds it, a visit of each beside the
+/// victim's own visit, which `steps` must cover. A step that cannot cover it
+/// leaves the run waiting once; a second such step in a row ends the run, as
+/// does a run that covers the charge `c` or finds no such resident.
+fn lump_victim(tables: &mut Tables<'_>, live: &Pool, lump: &Lump, steps: usize) -> Neighbour {
+    let Some((end, len)) = lump.cursor() else {
+        return Neighbour::Gone;
+    };
+    let (_, behind) = tables.extents().free_beside(end);
+    let (at, len) = (end + behind, len + behind);
+    let records = live.records();
+    if len < tables.extents().charge() && steps < records.len() + SELECT_PER_VISIT {
+        return match lump.owe() {
+            true => Neighbour::Owed,
+            false => Neighbour::Gone,
+        };
+    }
+    let neighbour = (len < tables.extents().charge())
+        .then(|| {
+            records.iter().enumerate().find_map(|(slot, record)| {
+                let current = record.ident.load(Ordering::Relaxed);
+                let stands = record.locator().start_unit() == at && resident(current);
+                stands.then_some((slot, current))
+            })
+        })
+        .flatten()
+        .and_then(|(slot, current)| {
+            if !tables.queue().is_member(slot) {
+                return None;
+            }
+            let Held::Direct(locator) = tables.held(slot) else {
+                return None;
+            };
+            let units = locator.len_units();
+            let room = room_beside(live.image.retired_limit, tables.domain.retired_units);
+            (locator.start_unit() == at && room.is_some_and(|room| u64::from(units) <= room))
+                .then_some((slot, word::incarnation(current), units))
+        });
+    let Some((slot, incarnation, units)) = neighbour else {
+        lump.stop();
+        return Neighbour::Gone;
+    };
+    lump.grow(at + u64::from(units), len + u64::from(units));
+    Neighbour::Leaves(Victim::read(live, slot, incarnation), units)
+}
+
+/// A published, unleased resident, whatever its visited bit: what
+/// [`candidate`] admits once the hand has cleared that bit.
+#[inline(always)]
+fn resident(current: u64) -> bool {
+    candidate(current & !VISITED)
 }
 
 fn tag(tables: &Tables<'_>, member: u32) -> u64 {

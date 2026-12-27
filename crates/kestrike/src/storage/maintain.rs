@@ -70,9 +70,22 @@
 //! before the root gate with nothing debited and no cursor moved.
 //!
 //! Headroom, in units: evict one victim in the domain when the domain has a
-//! member and `placeable_units.saturating_sub(escrow_units) +
-//! in_flight_units < low_units` or `free_slots + in_flight <
-//! min_free_slots`. Placeable units count each maximal free run's whole
+//! member and the placeable units read short,
+//! `placeable_units.saturating_sub(escrow_units) + in_flight_units <
+//! low_units`, or the loose units do,
+//! `free_units.saturating_sub(escrow_units) + in_flight_units < low_units +
+//! loose_units`, or `free_slots + in_flight < min_free_slots`. The loose
+//! units are `c - 1`, and no more than a volume that holds one object of
+//! the largest size leaves free above the watermark, so a volume that
+//! holds that object alone does not read short of them. While the free
+//! units stand that far above the watermark, a claim shorter than `c` finds
+//! a free run outside the
+//! whole charges, where the fit rule places it first, so each such claim
+//! costs one policy victim and leaves the placeable units standing. Where
+//! the placeable units stay short while the policy's victims give up 16
+//! charges of units, the next victims are neighbours that complete one run
+//! of `c` units ([`Lump`](super::lump::Lump)), and the stage keeps running
+//! until that run ends. Placeable units count each maximal free run's whole
 //! charges of `c` units, `c` the units of the largest admitted object's
 //! first extent (63 when that object spans several extents), so a run
 //! shorter than `c` counts zero. Since `placeable_units <= free_units`, the
@@ -228,6 +241,8 @@ pub(super) struct MaintainCursor {
     /// shorter than two passes over the domain's members.
     refused_commits: AtomicUsize,
     pub(super) allowance: AllowanceRound,
+    /// The run of the largest charge that headroom grows from neighbours, and its wait.
+    pub(super) lump: super::lump::Lump,
     /// Saturating totals over every call; they decide nothing.
     pub(super) evicted: AtomicU64,
     pub(super) expired: AtomicU64,
@@ -245,6 +260,7 @@ impl MaintainCursor {
             certify_stalled: std::sync::atomic::AtomicBool::new(false),
             refused_commits: AtomicUsize::new(0),
             allowance: AllowanceRound::none(),
+            lump: super::lump::Lump::new(),
             evicted: AtomicU64::new(0),
             expired: AtomicU64::new(0),
             short_stages: AtomicU64::new(0),
@@ -340,6 +356,13 @@ pub struct DomainReport {
     pub read_limit: u64,
     /// The longest run of free units.
     pub longest_run: u64,
+    /// Units the free units stand above `low_units` before the volume reads
+    /// short of loose units: one less than the charge `c` that
+    /// `placeable_units` counts each free run in, and no more than a volume
+    /// that holds one object of the largest size leaves free above the
+    /// watermark, so zero at a charge of one unit and at a watermark that
+    /// leaves such an object no further unit.
+    pub loose_units: u64,
 }
 
 impl DomainReport {
@@ -360,13 +383,33 @@ impl DomainReport {
     /// the escrow less the placeable units as well. A placement or a
     /// coalescing return can also move the placeable units the other way,
     /// so the read can understate them.
-    fn units_short(&self) -> bool {
+    pub(super) fn reserve_short(&self) -> bool {
         self.placeable_units.saturating_sub(self.escrow_units) + self.in_flight_units
             < self.low_units
     }
 
+    /// The volume is short of loose units: its free units, counting
+    /// in-flight evictions and discounting the escrow, stand fewer than
+    /// `loose_units` above the watermark. While they stand that far above
+    /// it, a claim shorter than `c` finds a free run outside the whole
+    /// charges the watermark keeps, where the fit rule places it first, so
+    /// the claim leaves the placeable units as they were. At a charge of
+    /// one unit the free units are the placeable units and this reads as
+    /// [`reserve_short`](Self::reserve_short) does.
+    fn loose_short(&self) -> bool {
+        self.free_units.saturating_sub(self.escrow_units) + self.in_flight_units
+            < self.low_units.saturating_add(self.loose_units)
+    }
+
+    /// The volume is short of units: of placeable ones
+    /// ([`reserve_short`](Self::reserve_short)) or of loose ones
+    /// ([`loose_short`](Self::loose_short)).
+    pub(super) fn units_short(&self) -> bool {
+        self.reserve_short() || self.loose_short()
+    }
+
     /// The volume is short of free slots, counting in-flight evictions.
-    fn slots_short(&self) -> bool {
+    pub(super) fn slots_short(&self) -> bool {
         self.free_slots + self.in_flight < self.min_free_slots
     }
 
@@ -1040,7 +1083,12 @@ impl<P: Platform> Storage<P> {
                     .debit(WorkKind::Comparison)
                     .expect("the stage minimum covered the predicate read");
                 let read = self.read_domain(tables, marks);
-                short = read.short();
+                let covered =
+                    read.placeable_units.saturating_sub(read.escrow_units) >= read.low_units;
+                self.maintain.lump.watch(read.placeable_units, covered);
+                // A run of the largest charge that headroom grows from
+                // neighbours keeps the stage running until it ends.
+                short = read.short() || self.maintain.lump.cursor().is_some();
                 report.domain = Some(read);
                 short
             };
@@ -1219,6 +1267,11 @@ impl<P: Platform> Storage<P> {
             apart_limit: marks.apart_units,
             read_limit: marks.read_units,
             longest_run: tables.longest_free_run(),
+            loose_units: (tables.extents().charge().saturating_sub(1)).min(
+                (tables.extents().payload_units())
+                    .saturating_sub(self.pool.image.largest_units)
+                    .saturating_sub(marks.low_units),
+            ),
         }
     }
 }

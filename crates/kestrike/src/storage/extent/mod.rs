@@ -31,6 +31,7 @@ mod bitmap_tests;
 mod chunk_split_tests;
 #[cfg(test)]
 mod free_runs;
+mod headroom;
 mod index;
 #[cfg(test)]
 mod index_drop_tests;

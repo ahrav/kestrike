@@ -846,6 +846,10 @@ mod lookup_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod lost_capacity_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+mod lump;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod lump_tests;
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod maintain;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod maintain_closed_tests;

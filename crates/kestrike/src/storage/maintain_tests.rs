@@ -2728,24 +2728,27 @@ fn evicted_by(storage: &Storage<TestPlatform>, calls: usize) -> u64 {
 }
 
 /// The volume fits `n` holes of a 63-unit charge, each but the last
-/// followed by a one-unit wall. When every hole holds exactly one charge,
-/// the placeable units equal the free units at a watermark of `63 * n` and
-/// twenty calls evict nothing. Moving one wall a unit keeps the free units at the
-/// watermark but leaves a 62-unit hole, which counts zero, beside a
-/// 64-unit one, which counts one charge, so the placeable units fall a
-/// charge short and headroom evicts.
+/// followed by a one-unit wall. The watermark stands 62 units under `63 * n`,
+/// the most loose units it asks for beside it. When every hole holds exactly one
+/// charge, the placeable units equal the free units at `63 * n`, which cover
+/// the watermark and its loose units, and twenty calls evict nothing. Moving
+/// one wall a unit keeps the free units but leaves a 62-unit hole, which
+/// counts zero, beside a 64-unit one, which counts one charge, so the
+/// placeable units fall under the watermark and headroom evicts.
 #[test]
 fn a_volume_of_63_unit_holes_is_not_short_and_a_62_unit_hole_is() {
     let n = (RUN_UNITS as u64 - 16 + 1) / 64;
-    let low = 63 * n;
+    let free = 63 * n;
+    let low = free - 62;
     let storage = run_storage(low, u64::MAX);
     let held = walled(&storage, &vec![63; n as usize]);
     let domain = storage.domain_report().unwrap();
     assert_eq!(
         (domain.placeable_units, domain.free_units),
-        (low, low),
+        (free, free),
         "{domain:?}"
     );
+    assert!(domain.loose_units <= 62, "{domain:?}");
     assert_eq!(
         evicted_by(&storage, 20),
         0,
@@ -2757,8 +2760,8 @@ fn a_volume_of_63_unit_holes_is_not_short_and_a_62_unit_hole_is() {
     let storage = run_storage(low, u64::MAX);
     let held = walled(&storage, &holes);
     let domain = storage.domain_report().unwrap();
-    assert_eq!(domain.free_units, low, "{domain:?}");
-    assert_eq!(domain.placeable_units + 63, low, "{domain:?}");
+    assert_eq!(domain.free_units, free, "{domain:?}");
+    assert_eq!(domain.placeable_units + 63, free, "{domain:?}");
     assert!(
         evicted_by(&storage, 20) > 0,
         "the 62-unit hole leaves the volume short"
