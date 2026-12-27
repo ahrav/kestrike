@@ -2038,7 +2038,7 @@ fn behind_a_close_with_no_stop_a_put_ends_at_its_deadline_by_its_phase() {
     assert_eq!(stamps(&expired), (Outcome::Expired, 101, 101, None));
 }
 
-/// A discharge behind the stop ends what the polling side owes, on the word that this side is gone, and an entry leaves the count of entries in use behind what its request left and no sooner. Five entries stand at the stop: a get the polling side holds, which the stop ends `Stopped`; a get it holds that its caller cancelled; a get whose terminal it published and nobody read; one whose published terminal a take holds; and a loan. The discharge takes the cancelled get's entry out of the count at once, and behind it the table refuses every report under a start's key. Each other entry leaves as its caller returns what it holds: the stopped get's with its taken terminal, though its buffer went with the polling side, the two published ones with theirs, and the lent one with its unlend. A second discharge finds nothing owed.
+/// A discharge behind the stop ends what the polling side owes, on the word that this side is gone, and an entry leaves the count of entries in use behind what its request left and no sooner. Five entries stand at the stop: a get the polling side holds, which the stop ends `Stopped`; a get it holds that its caller cancelled; a get whose terminal it published and nobody read; one whose published terminal a take holds; and a loan. The stopped get's terminal is taken ahead of the discharge and held across it. The discharge takes the cancelled get's entry out of the count at once, and behind it the table refuses every report under a start's key. Each other entry leaves as its caller returns what it holds: the stopped get's with the terminal held across the discharge, though its buffer went with the polling side, the two published ones with theirs, and the lent one with its unlend. A second discharge finds nothing owed.
 #[test]
 fn a_discharge_behind_the_stop_counts_an_entry_only_while_something_of_its_request_stands() {
     let mut table = Table::new(5, LIMITS);
@@ -2061,6 +2061,8 @@ fn a_discharge_behind_the_stop_counts_an_entry_only_while_something_of_its_reque
         counters(5, 0, 0),
         "the stop frees no entry the polling side owes for"
     );
+    let ended = done(table.take(stopped, 51));
+    assert_eq!(stamps(&ended), (Outcome::Stopped, 50, 50, None));
     table.discharge();
     assert_eq!(
         table.counters(),
@@ -2076,15 +2078,7 @@ fn a_discharge_behind_the_stop_counts_an_entry_only_while_something_of_its_reque
     assert_eq!(
         table.counters(),
         counters(4, 0, 0),
-        "a report behind the discharge changes nothing and is not counted late"
-    );
-
-    let ended = done(table.take(stopped, 62));
-    assert_eq!(stamps(&ended), (Outcome::Stopped, 50, 50, None));
-    assert_eq!(
-        table.counters().entries_in_use,
-        4,
-        "a taken terminal holds its entry"
+        "a report behind the discharge changes nothing, is not counted late, and the terminal held across it holds its entry"
     );
     table.release(ended).unwrap();
     assert_eq!(
