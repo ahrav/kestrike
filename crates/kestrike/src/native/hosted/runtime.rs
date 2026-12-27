@@ -16,7 +16,7 @@
 //! - A START AWAITS NO SESSION: [`start`] returns once the bring-up lent the transport and the driver stands over it. A stage that refuses returns behind the thread's join, with the release's outcome.
 //! - THE SLOT'S SHARD IS DECLARED: the body hands the driver the configuration's slot list, one slot that holds endpoint 0 alone under the shard number the configuration declares, and takes no shard from a READY. The driver compares each activating READY of the owner with that number, the first included, so an owner whose READY names another shard is offered no request, and the slot's requests end `OwnerUnavailable` until an activating READY of that endpoint names the declared shard. The shard route table holds the routes the driver's build asks for the one slot and the one endpoint, by [`routes_needed`]: a place for the declared shard, which the driver's build holds as its last refusal, ahead of its first turn, and one spare place, which the first other shard that reaches the table takes.
 //! - ADMISSION CLOSES WITH THE THREAD: [`Runtime::stop`] closes admission, which is what ends the thread's loop, and a polling thread that unwinds closes it as its frames go, so no request is admitted that no turn will run. A request the unwind found pending still ends at its own deadline, through `take` or `wait`.
-//! - THE LOCK OUTLIVES AN UNWIND: the polling thread gives the lock of the mappings' directory back only behind a release that ran to its end and left no network function in reach. Behind a held release, and where the bring-up, a stage, a hook or the body unwinds, the port, the pools and the arena stay held, so the lock stays with the process for its life and no other process binds that directory or starts on it. It stays the same way with a start that ended with its network function in reach, whose release may have run to its end: the device may still be live.
+//! - THE LOCK OUTLIVES AN UNWIND: the polling thread gives the lock of the mappings' directory back only behind a release that ran to its end and left no network function in reach. Behind a held release, and where the bring-up, a stage, a hook or the body unwinds, the port, the pools and the arena stay held, so the lock stays with the process for its life and no other process binds that directory or starts on it. The hook ahead of the arena's release is the exception among them: where it unwinds, every release stage but the arena's ran and the arena stays mapped, and the lock stays with the process as well. It stays the same way with a start that ended with its network function in reach, whose release may have run to its end: the device may still be live.
 //! - ONE START IN A PROCESS: a start takes the one reservation of the process's one environment on its calling thread, behind its configuration's checks and ahead of its table and its polling thread, and holds it through the bring-up, which takes none of its own. A second start whose configuration passes finds none and returns [`StartError::Started`] there, with nothing allocated or spawned and no native step taken; this module keeps no latch of its own.
 //! - THE TABLE'S ENTRIES ARE CHARGED FIRST: the budget the bring-up's stages charge is the one the configuration's checks built and debited the completion table's entries to, their buffers, their records and their waiters in one debit, ahead of the table's allocation, the thread's spawn and every stage. A budget short of that debit is refused as the configuration's, with no stage called and no release to run.
 //! - THE POLLING SIDE'S STORAGE IS CHARGED: the polling side's records of the requests it drives, its list of the entries that hold them and the two vectors a turn fills, its work and its reports, are debited to the same budget once, ahead of their allocation and first of what the runtime's body charges. A budget that does not hold them refuses the start at its memory stage, behind the ordered release, and no turn allocates for them.
@@ -427,6 +427,9 @@ pub(crate) trait Observer {
     /// Where the release begins, with everything the start acquired still held; only a start that got behind the caller's attach is told.
     fn release_begins(&mut self) {}
 
+    /// Between the bring-up's finish and the arena's release, with every release stage of the start run but the arena's and the teardown watchdog ended, or, where the environment's stage refused, behind no finish and no watchdog: `view` says whether the start made a receive view, which the finish dropped. Only a start whose release got that far is told: one refused at its arena's stage or ahead of it is not, and neither is one whose release held at the environment's finish or ahead of it.
+    fn ahead_of_arena_release(&mut self, _view: bool) {}
+
     /// Behind the release, with the environment's native log where the stages kept it for their caller.
     fn released(&mut self, _native_log: Option<String>) {}
 }
@@ -781,7 +784,7 @@ where
     })
 }
 
-/// The polling thread: builds the rig, runs the bring-up with the runtime's body under the start's `reservation`, tells the starter once, and returns the release's outcome. Behind a held release the lock of the mappings' directory stays with the process: the port may keep its device. It stays with the process as well where the bring-up, a stage, a hook or the body unwinds: the bring-up then runs no release stage and leaves the port, the pools and the arena held, and this thread's caller outlives the unwind.
+/// The polling thread: builds the rig, runs the bring-up with the runtime's body under the start's `reservation`, tells the starter once, and returns the release's outcome. Behind a held release the lock of the mappings' directory stays with the process: the port may keep its device. It stays with the process as well where the bring-up, a stage, a hook or the body unwinds: the bring-up then runs no release stage and leaves the port, the pools and the arena held, and this thread's caller outlives the unwind. The hook ahead of the arena's release is the exception among them: an unwind out of it stands behind every release stage but the arena's, so the arena stays mapped, and the lock stays with the process as well.
 fn polling<S, P>(
     charged: &Charged,
     reservation: Reservation<'static>,
@@ -938,7 +941,7 @@ where
     release
 }
 
-/// The runtime's own stage beside the port: it leases no device, reads its clock behind each acquisition stage, and tells the start's observer of each stage and of the release's beginning.
+/// The runtime's own stage beside the port: it leases no device, reads its clock behind each acquisition stage, and tells the start's observer of each stage, of the release's beginning and of the place ahead of the arena's release.
 struct Timed {
     clock: Instant,
     times: Vec<(bringup::Stage, u64)>,
@@ -972,6 +975,10 @@ impl<P: Platform> CallerStage<P> for Timed {
         self.observer.completed(stage);
         // The next stage's time runs from behind what the observer did.
         self.clock = Instant::now();
+    }
+
+    fn ahead_of_arena_release(&mut self, view: bool) {
+        self.observer.ahead_of_arena_release(view);
     }
 }
 
