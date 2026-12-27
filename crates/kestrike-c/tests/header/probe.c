@@ -15,8 +15,8 @@
  * Last come four starts the library refuses behind its checks of the
  * arena, the deadlines and the hugepage directory: one for no payload
  * descriptor, one for a batch of no datagram, one for no mappings path,
- * and one whole record but for its client's fetch boxes, one below the
- * fetch window.
+ * and one for a record that passes every check ahead of its client's
+ * fetch boxes, which are one below the fetch window.
  *
  * Each line it prints is a name, the number the call or the initializer
  * gave, and the number the header states for it. The test holds the two
@@ -211,9 +211,9 @@ int main(void)
 	line("start-no-mappings", (uint64_t)kestrike_start(&config, &result),
 	     KESTRIKE_START_CONFIG_MAPPINGS);
 	/*
-	 * A whole record but for its client's fetch boxes. Every check ahead
-	 * of the boxes' reads the record alone, the mappings path by its
-	 * form, so the start is refused at load with the boxes' number.
+	 * A record that passes every check ahead of its client's fetch boxes.
+	 * Each of those checks reads the record alone, the mappings path by
+	 * its form, so the start is refused at load with the boxes' number.
 	 */
 	config.pools = whole;
 	config.pools_count = 3;

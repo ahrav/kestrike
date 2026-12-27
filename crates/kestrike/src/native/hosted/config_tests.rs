@@ -19,8 +19,8 @@ use super::lock::{Monotonic, Shared, WAITER_BYTES};
 use crate::net::driver::INVALIDATED_INBOX;
 use crate::net::driver::table::RECORD_BYTES;
 use crate::net::{
-    CONFIRM_REPEATS, Caps, ClientConfig, EndpointConfigError, FRAGMENT_LEN, FetchConfig,
-    FetchLadderError, MAX_WINDOW, PacketPool, PacketPoolError, UploadConfig,
+    CONFIRM_REPEATS, Caps, ClientConfig, EndpointConfigError, FRAGMENT_LEN, FetchBoxesError,
+    FetchConfig, FetchLadderError, MAX_WINDOW, PacketPool, PacketPoolError, UploadConfig,
 };
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::{
@@ -1291,7 +1291,7 @@ fn a_batch_is_refused_at_load_at_zero_and_where_the_burst_cannot_size_its_retain
     }
 }
 
-/// The client's fetch boxes are refused at load below its fetch window as the fetch core clamps that window, naming `clients.fetch.boxes`, and by no other bound. Each row is a fetch window, a count of boxes and whether the load takes them, written here: a window of four passes with four boxes and is refused with three; a window of zero, which the core holds as one, is refused with no box and passes with one; a window one above the largest, which the core holds as the largest, passes with the largest count of boxes and is refused with one less. Boxes one above the receive pool's data capacity pass the load: that bound needs the receive view and stays the request driver's.
+/// The client's fetch boxes are refused at load below its fetch window as the fetch core clamps that window, naming `clients.fetch.boxes`, and by no other bound. Each row is a fetch window, a count of boxes and the refusal the load gives them, or none, written here: a window of four passes with four boxes and is refused with three; a window of zero, which the core holds as one, is refused with no box and passes with one; a window one above the largest, which the core holds as the largest, passes with the largest count of boxes and is refused with one less. Each refusal is held whole, with the boxes found and the window as clamped. The first failing check decides: resends under the ladder's low end beside too few boxes name the resends, and too few boxes beside too few bootstrap resends name the boxes. Boxes one above the receive pool's data capacity pass the load: that bound needs the receive view and stays the request driver's.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -1304,29 +1304,57 @@ fn fetch_boxes_are_refused_at_load_below_the_clamped_fetch_window_alone() {
         (fetch.window, fetch.boxes) = (window, boxes);
         config.validate().map(drop)
     };
-    let rows: [(u32, u32, bool); 6] = [
-        (4, 4, true),
-        (4, 3, false),
-        (0, 0, false),
-        (0, 1, true),
-        (4_097, 4_096, true),
-        (4_097, 4_095, false),
+    let short = |found: u32, window: u32| Some(FetchBoxesError { found, window });
+    let rows: [(u32, u32, Option<FetchBoxesError>); 6] = [
+        (4, 4, None),
+        (4, 3, short(3, 4)),
+        (0, 0, short(0, 1)),
+        (0, 1, None),
+        (4_097, 4_096, None),
+        (4_097, 4_095, short(4_095, 4_096)),
     ];
-    for (window, boxes, passes) in rows {
+    for (window, boxes, short) in rows {
         match loaded(window, boxes) {
             Ok(()) => assert!(
-                passes,
+                short.is_none(),
                 "a fetch window of {window} with {boxes} boxes passed the load"
             ),
             Err(refused) => {
-                assert!(
-                    !passes,
-                    "a fetch window of {window} with {boxes} boxes was refused: {refused:?}"
-                );
+                let Some(short) = short else {
+                    panic!(
+                        "a fetch window of {window} with {boxes} boxes was refused: {refused:?}"
+                    );
+                };
                 assert_eq!(refused.field(), "clients.fetch.boxes", "{refused:?}");
+                assert_eq!(
+                    refused,
+                    ConfigError::FetchBoxes(short),
+                    "a fetch window of {window} with {boxes} boxes"
+                );
             }
         }
     }
+    // The first failing check decides: the ladder's check stands ahead of the boxes', and the boxes' ahead of the bootstrap resends'.
+    let beside = |change: fn(&mut Config)| {
+        let mut config = config();
+        let fetch = &mut config.clients[0].fetch;
+        fetch.boxes = fetch.window - 1;
+        change(&mut config);
+        let refused = config.validate().map(drop);
+        refused.expect_err("two values short are refused at load")
+    };
+    let resends = beside(|config| config.clients[0].fetch.attempts = FetchConfig::MIN_ATTEMPTS - 1);
+    assert_eq!(
+        resends.field(),
+        "clients.fetch.attempts",
+        "resends and boxes both short: {resends:?}"
+    );
+    let boxes = beside(|config| config.clients[0].bootstrap_attempts = CONFIRM_REPEATS);
+    assert_eq!(
+        boxes.field(),
+        "clients.fetch.boxes",
+        "boxes and bootstrap resends both short: {boxes:?}"
+    );
     let fixture = config();
     let receive = |pool: &&PoolSpec| pool.kind == PoolKind::PacketReceive;
     let pool = fixture.dataplane.pools.iter().find(receive);

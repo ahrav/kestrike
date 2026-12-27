@@ -454,8 +454,9 @@ mod interface {
     /// descriptors and its batch and leaves both at the initializer's zero
     /// returns the descriptors' number, with the descriptors corrected the
     /// batch's, and with both corrected the number of the mappings path,
-    /// the next refusal. A whole record but for its client's fetch boxes,
-    /// one below the fetch window, returns the boxes' number. A caller's
+    /// the next refusal. A record that passes every check ahead of its
+    /// client's fetch boxes, which are one below the fetch window, returns
+    /// the boxes' number. A caller's
     /// first program, built the same two ways, starts from a whole record
     /// that names a mappings' file that does not stand, and its start
     /// answers the header's number of a refused `mappings`. That number is
