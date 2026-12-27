@@ -1216,6 +1216,7 @@
             "failover::report::alarm_tests::late::a_zone_at_a_tick_period_of_30_s_reads_late_on_each_status_until_the_window_is_twice_its_period",
             "failover::report::alarm_tests::late::a_store_fault_neither_raises_nor_silences_the_row_and_a_guard_on_it_is_refused",
             "failover::report::alarm_tests::late::one_long_silence_reads_late_first_and_absent_behind_it",
+            "failover::report::alarm_tests::late::neither_absence_row_fires_ahead_of_a_zone_s_first_accepted_status_and_its_window_starts_there",
             "failover::report::alarm_tests::interleaved_boots_and_tenures_keep_their_own_baselines",
             "failover::report::alarm_tests::matched::the_clock_row_fires_once_over_an_entry_of_each_class_and_the_record_reads_the_class",
             "failover::report::alarm_tests::near_cap::a_page_gauge_that_reads_unavailable_fires_nothing_and_ends_a_run",
