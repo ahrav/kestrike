@@ -436,6 +436,16 @@ mod verification {
             }
         }
 
+        /// An admission under the key of entry `at`. The table takes it exactly while the entry owes its terminal, which is while the polling side holds a start of it whose terminal it has not published.
+        fn admitted(&mut self, at: u32, now_us: u64) {
+            let applied = self.table.admitted(self.key(at), now_us);
+            let owing = (self.entries.get(at as usize)).is_some_and(|entry| entry.started.is_some());
+            assert!(
+                applied == owing,
+                "an admission applies exactly for an entry whose start the polling side holds unpublished"
+            );
+        }
+
         fn retired(&mut self, at: u32) {
             let applied = self.table.retired(self.key(at));
             let owing = (self.entries.get_mut(at as usize)).filter(|entry| entry.unretired);
@@ -532,9 +542,7 @@ mod verification {
                 7 => self.release(at),
                 8 => self.take(ticket, now_us),
                 9 => self.cancel(ticket),
-                10 => {
-                    self.table.admitted(self.key(at), now_us);
-                }
+                10 => self.admitted(at, now_us),
                 11 => self.retired(at),
                 _ => self.publish(at, now_us),
             }
