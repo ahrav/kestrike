@@ -5387,13 +5387,13 @@ pub(crate) fn reaches(mut reached: impl FnMut() -> bool) -> bool {
     true
 }
 
-/// The signals a write can be answered with, which a lines' helper blocks
-/// on itself.
-const WRITE_SIGNALS: [libc::c_int; 3] = [libc::SIGXFSZ, libc::SIGPIPE, libc::SIGTTOU];
+/// The signals a write can be answered with, which a lines' helper and a
+/// start's polling thread block on themselves.
+pub(crate) const WRITE_SIGNALS: [libc::c_int; 3] = [libc::SIGXFSZ, libc::SIGPIPE, libc::SIGTTOU];
 
 /// Which of [`WRITE_SIGNALS`] the calling thread's mask blocks, in their
 /// order.
-fn write_signals_masked() -> [bool; 3] {
+pub(crate) fn write_signals_masked() -> [bool; 3] {
     let mut mask = std::mem::MaybeUninit::<libc::sigset_t>::zeroed();
     // SAFETY: with a null new set `pthread_sigmask` only reads the calling thread's mask into `mask`, which is writable storage for one `sigset_t`, and `sigismember` reads that storage behind the read.
     unsafe {

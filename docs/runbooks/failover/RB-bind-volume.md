@@ -1729,15 +1729,17 @@ What the read does not see:
     controller's move to `vfio-pci` and its return to `nvme`: there run step 1 again from its first block ahead
     of step 2, and take no name from the earlier run.
   - `kestrike-bind: network failed: the route-step lock in <directory>: <error>; device now <state>`, for a bind
-    that takes the ENI: the tool could not take the host's route-step lock, the entry `route-step.lock` of the
-    device lock directory that the line names, which a bind takes ahead of the ENI's second check and holds
-    through the ENI's move. The tool made no driver write for the ENI. `<state>` is the tool's read of the ENI's
-    driver and override behind the refusal: it names the ENI on `ena` unless another actor moved the ENI
-    meanwhile, and where it names another driver or none, escalate to `{escalation_owner}` with the output. The
-    controller had moved to `vfio-pci` by then, and the tool returned it to `nvme` ahead of this line and removed
-    its record. Where the record's unlink failed the record stays, and the next bind in the directory refuses
-    with `AlreadyBound`, whose item then holds; where the removal failed behind the unlink the record is gone;
-    this line shows neither failure. Where `<error>` reads
+    without `--earlier-boot` that takes the ENI: the tool could not take the host's route-step lock, the entry
+    `route-step.lock` of the device lock directory that the line names, which a bind takes ahead of the ENI's
+    second check and holds through the ENI's move. The tool made no driver write for the ENI. `<state>` is the
+    tool's read of the ENI's driver and override behind the refusal: it names the ENI on `ena` unless another
+    actor moved the ENI meanwhile, and where it names another driver or none, escalate to `{escalation_owner}`
+    with the output. The controller had moved to `vfio-pci` by then, and the tool returned it to `nvme` ahead of
+    this line and removed its record. Where the record's unlink failed the record stays, and the next bind in
+    the directory without `--earlier-boot` refuses with `AlreadyBound`, whose item then holds; where the removal
+    failed behind the unlink the record is gone; this line shows neither failure. This item does not hold for a
+    bind with `--earlier-boot`, which the unit of The bind at boot runs: What each end means there rules that
+    run, by the `; device now` that its line holds. Where `<error>` reads
     `its holder kept it past the wait's bound of 180s`, the lock was held through the tool's one wait of 180
     seconds, by one holder or by several in turn: a release, a failed bind's rollback or a bind of an ENI by
     another owner on `{bind_host}`, or an `ip` that such a command started and that still writes its routes

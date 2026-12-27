@@ -145,16 +145,26 @@ pub(super) const CRASH_AT_CHECK: &str = "a crash's instant names no state of the
 /// As [`named`], and [`instant::refused`] with the reason of [`hold::armed`].
 pub(super) fn arms(var: Var<'_>, dir: &Path, scope: (&str, u64)) -> Result<hold::Armed, String> {
     let (point, state) = (instants::pointed(var)?, named(var)?);
+    let (pointed, instant) = (
+        Reader::name(instants::POINT),
+        Reader::name(instant::INSTANT),
+    );
     if point.and(state).is_some() {
-        let (point, instant) = (
-            Reader::name(instants::POINT),
-            Reader::name(instant::INSTANT),
-        );
         return Err(format!(
-            "{point}: it admits no word beside a state of {instant}"
+            "{pointed}: it admits no word beside a state of {instant}"
         ));
     }
-    let armed = hold::armed(point.or(state), dir, scope).map_err(|why| instant::refused(&why))?;
+    let worded = |word: Option<String>| word.is_some_and(|word| !word.is_empty());
+    if point.is_some() && worded(Reader(var).set(instant::INSTANT)?) {
+        return Err(format!(
+            "{pointed}: it admits no word beside a word of {instant}"
+        ));
+    }
+    let refused = |why: String| match point {
+        Some(_) => format!("{pointed}: {why}\n{}", instant::WORDS),
+        None => instant::refused(&why),
+    };
+    let armed = hold::armed(point.or(state), dir, scope).map_err(refused)?;
     let pointing = match armed {
         hold::Armed::Later(..) => hold::pointing(dir).map_err(|why| instant::refused(&why))?,
         _ => None,

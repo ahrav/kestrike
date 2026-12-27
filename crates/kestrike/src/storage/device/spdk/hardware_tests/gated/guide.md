@@ -1572,7 +1572,8 @@ block pass on. The trip record of such a hold states `removed`: for each such re
 `key`, 64 hexadecimal digits, and its `version`. The replay holds this hold to its region and to a
 publication ahead of it; the ranges of the blocks that passed ahead of it do not show what they carried.
 
-A fill of a class no longer than the shape's buffer, 16,384 bytes by default, is one write command, which
+A fill of a class whose record, header included, is no longer than the shape's buffer, 16,384 bytes by
+default, is one write command, which
 holds its header. Behind the first publication `segment-*` holds that write where the next fill is of such
 a class, and a later segment where it is longer. `header-*` holds only at a fill of more than one write
 command, so the pattern needs a key of a longer class behind the first publication: under
@@ -1622,7 +1623,8 @@ result, with exit 1, no `RESULT` line and the reason under `no_result` of `cell-
 first of these:
 
 - the judged start stands behind no interrupted start, as behind a clean stop;
-- `cell-writes` does not replay for the judged start, states another start or state than the interrupted
+- `cell-writes` does not replay for the judged start, states a byte past `KESTRIKE_CELL_BYTES`, states
+  another start or state than the interrupted
   start and its point, or states a hold that waited for no publication; no `cell-trip` stands, or it is
   unconfirmed, of another tenure than `cell-writes` or of another hold than the record's last line;
 - `cell-trip` states one image for the held range ahead of the write and in it: the device held the
@@ -1635,11 +1637,16 @@ first of these:
   or above that version;
 - the judged open is cold or refused;
 - no reuse record of the judged start stands;
+- the reuse record counts a key read beyond its exact hits and its misses: the reuse ended on a read
+  that the owner answered with neither;
 - the ledger holds another count of rows under the judged start's session than the reuse record's exact
   hits, so a refill stands ahead of a hit;
 - the reuse read no exact hit.
 
-A key that misses fails nothing: a point's session owes no fill. The report gains the member `point`:
+A key that misses fails nothing: a point's session owes no fill. That holds for the latest interrupted
+start alone. A start at a point behind which a later start was interrupted is held to its owner's record
+as a start with no point is: where its session holds ledger rows and its owner left no record, the cycle
+is no result. The report gains the member `point`:
 `word`, `kept`, `start`, `len`, `published` (the count of the publications ahead of the hold), `open`,
 `owed` (the keys the reuse read, those whose last ledger row is a fill), `hit`, `missing` and
 `invalidated`. At an invalidation's point `invalidated` lists each removal that `cell-trip` states for the
@@ -1678,7 +1685,8 @@ point of a crash exercise's kill" state. A word of a state of the write path exi
 `owner`: those states are read on the network disk alone.
 
 **The owner.** The shard record states the reach that the bound device's identity gives: the owner seeds
-it so in an empty store and refuses a carried record of another reach ahead of its sequence. The tenure
+it so in an empty store and refuses a carried record of another reach ahead of its sequence. A tenure
+whose mappings record does not read ends refused with the code `binding`, ahead of the store. The tenure
 runs the cache's single-reach sequences: it sends no reservation command, holds the hold record and the
 enrollment, and opens its serving window by an acknowledged read of the shard record, which each view
 read renews. Each case holds the kind's label on its thread, so the device's own answers decide the
@@ -1744,10 +1752,11 @@ It exits 2, with no signal sent, for a record that is missing, of another form, 
 cycle, ordinal or boot, with other members or other text than its one line, for a unit whose `MainPID`
 is unread, zero or another number than the record's process ID, for a process ID that names
 no process, for a process of another start time than the record's, and for a process that the same read of
-its `stat` file shows ended by itself, in state `Z` or `X`. It exits 1 where the process
+its `stat` file shows ended by itself, in state `Z` or `X`. Where one unit of the cycle is refused so and
+another took the signal, the exit is the one that the signalled unit's end gives. It exits 1 where the process
 outlives the limit behind the signal. It exits 3, with `PROCESS` and no `KILL`, where the process took the
 signal while it was ending by itself: the low seven bits of its wait status then name another signal than 9,
-as 6 or 134 for an abort. It exits 4, with `PROCESS` and no `KILL`, where the wait status reads `null`:
+as 6 or 134 for an abort, or no signal, for an owner that exited. It exits 4, with `PROCESS` and no `KILL`, where the wait status reads `null`:
 no status shows which signal ended the process, and the cell runs the cycle again.
 
 `KESTRIKE_CELL_LIMIT_S` on `kill` bounds each of its two waits: the unit's end and the release. On a host
