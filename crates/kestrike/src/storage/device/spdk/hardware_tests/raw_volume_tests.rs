@@ -2250,6 +2250,66 @@ fn the_run_flushes_each_part_ahead_of_the_next_part_s_begin() {
     cleared(&[&path], &[&dir]).unwrap();
 }
 
+/// A sink that keeps what the run wrote and counts its flushes where the run's clock can read the count.
+struct Counted<'c> {
+    text: Vec<u8>,
+    flushes: &'c Cell<usize>,
+}
+
+impl std::io::Write for Counted<'_> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.text.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.flushes.set(self.flushes.get() + 1);
+        Ok(())
+    }
+}
+
+/// SPAN: the run holds each clock read to the read before it. The clock rises a millisecond a read through the
+/// prefill, the open part and the begin of the part `read-1`. The three reads behind the first submit of that
+/// part stand at zero, below the part's begin, and the clock rises again behind them. The part runs to its end
+/// by reads that never fall, with no command left outstanding, and the run ends with that part's name: the
+/// samples hold the open part and no line of `read-1`. A rig that took the pick's read below the row's start,
+/// or a turn's read below the part's begin, would count a span or the part's time from the later read to the
+/// earlier one.
+#[test]
+fn a_clock_read_below_the_read_before_it_in_a_rate_part_ends_the_run_with_that_part() {
+    let (arena, mut disk) = scripted("fallen", 256 << 10);
+    let (reads, flushes) = (Cell::new(0_u64), Cell::new(0_usize));
+    let (opened, low) = (Cell::new(None), Cell::new(0));
+    let clock = || {
+        let submits = SCRIPT.with_borrow(|script| script.submits.len());
+        // Behind the second flush the open part is written: the submits that stand at the next read are the
+        // prefill's and that part's, and a submit above them is the first of the part `read-1`.
+        if flushes.get() == 2 && opened.get().is_none() {
+            opened.set(Some(submits));
+        }
+        let read = 1000 * reads.replace(reads.get() + 1);
+        if opened.get().is_some_and(|open| submits > open) && low.get() < 3 {
+            low.set(low.get() + 1);
+            return 0;
+        }
+        read
+    };
+    let mut out = Counted {
+        text: Vec::new(),
+        flushes: &flushes,
+    };
+    let ended = ran((&mut disk, &arena), &plan(), 300_000, &clock, &mut out);
+    assert_eq!(
+        ended.unwrap_err(),
+        "a clock read stood below the read before it, at the part read-1 or ahead of it"
+    );
+    assert_eq!((low.get(), flushes.get()), (3, 2), "three reads fell");
+    assert!(idle(), "no command is outstanding");
+    let text = String::from_utf8(out.text).unwrap();
+    let written: Vec<String> = parts(&text).into_iter().map(|part| part.name).collect();
+    assert_eq!(written, ["open"]);
+}
+
 /// The header's `facts` hold, ahead of the tape's digest that ends them, the SHA-256 of the plan's text as the
 /// case read it. Two plans that give the same block, transfer and commands of the longest object, the fixture's
 /// and one whose first class holds 8,000 bytes, give two headers, which differ in that digest alone; each digest

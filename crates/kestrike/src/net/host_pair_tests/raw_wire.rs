@@ -205,8 +205,11 @@
 //!   arrives [`LOST_US`] or more behind the send, its last one or a fill's reply, behind which the pinger sends
 //!   none of the fill's DATA datagrams. A row that ends more than `u32::MAX` microseconds behind its send, which
 //!   a row's stamp does not hold, ends the run with its part's name once the part ended, so no row is written
-//!   with an earlier end than the clock read that ended it. So does a row whose end the clock reads below its
-//!   send, which a clock that only rises does not give: no row is written `ok` with a span the clock did not
+//!   with an earlier end than the clock read that ended it. The run holds each clock read to the read before
+//!   it: a read that stands below it, which a clock that only rises does not give, counts as that earlier
+//!   read, so no span and no part's time is counted from a later read to an earlier one, and the run ends
+//!   with the name of the part the read stood in or ahead of, once that part ended and with none of its rows
+//!   written: no row is written `ok` with a span the clock did not
 //!   read. The slots, the batch headers and the rows'
 //!   storage are reserved and touched before a part starts, the rows' storage before the port is brought up, and
 //!   a part runs inside that memory.
@@ -1925,7 +1928,9 @@ fn patch_sets(installed: Option<&str>, committed: &str) -> String {
 /// with its name, its place among the run's parts and the bound, a rate part that filled the storage of its
 /// rows, a part with a row that
 /// ended below its send or more than `u32::MAX` microseconds behind it, refused once the part ended with none
-/// of its rows written, and a failed write to `out`. Only the first two stand ahead of the header line.
+/// of its rows written, a part in or ahead of which a clock read stood below the read before it, as [`risen`]
+/// holds the reads, refused the same way, and a failed write to `out`. Only the first two stand ahead of the
+/// header line.
 fn run<'a, D: Datagrams<'a>>(
     end: &mut End<'_, 'a, D>,
     (plan, tape, commit): (&Plan, &Tape, &str),
@@ -1957,6 +1962,15 @@ fn run<'a, D: Datagrams<'a>>(
     let unwritten = |error: std::io::Error| format!("the samples file is not written: {error}");
     let headed = writeln!(out, "{header}").and_then(|()| out.flush());
     headed.map_err(unwritten)?;
+    // SPAN: every read of the run's clock, the pinger's and the asks', is held to the read before it.
+    let (last_us, fell) = (std::cell::Cell::new(0), std::cell::Cell::new(false));
+    let clock = &|| risen(clock(), &last_us, &fell);
+    let falls = |name: &str| match fell.get() {
+        true => Err(format!(
+            "a clock read stood below the read before it, at the part {name} or ahead of it"
+        )),
+        false => Ok(()),
+    };
     let steady = pinger.open(plan.population_objects, &tape.open, clock)?;
     let outlasted = |name: &str| {
         format!(
@@ -1967,6 +1981,7 @@ fn run<'a, D: Datagrams<'a>>(
     if pinger.outlasted {
         return Err(outlasted("open"));
     }
+    falls("open")?;
     let open = Beside::Open(&tape.open);
     part(out, ("open", 0), steady, &pinger.rows, &open).map_err(unwritten)?;
     let duration_us = plan.saturation_s.saturating_mul(1_000_000);
@@ -2009,10 +2024,23 @@ fn run<'a, D: Datagrams<'a>>(
             client,
             owner: pinger.ask(clock).flatten(),
         };
+        falls(name)?;
         let bounds = Beside::Rate([ahead, behind]);
         part(out, (name, depth), span, &pinger.rows, &bounds).map_err(unwritten)?;
     }
     Ok(())
+}
+
+/// SPAN: holds a clock read to the read before it. Returns `read_us`, or the greatest read so far, `last_us`,
+/// where `read_us` stands below it, which a clock that only rises does not give, and then sets `fell`. A
+/// run that reads its clock through this function counts no span and no part's time from a later read to
+/// an earlier one, and refuses the part in or ahead of which a read fell.
+fn risen(read_us: u64, last_us: &std::cell::Cell<u64>, fell: &std::cell::Cell<bool>) -> u64 {
+    if read_us < last_us.get() {
+        fell.set(true);
+    }
+    last_us.set(last_us.get().max(read_us));
+    last_us.get()
 }
 
 /// What the pinger reads, checks and reserves ahead of its port, apart from the samples path: the plan, the tape

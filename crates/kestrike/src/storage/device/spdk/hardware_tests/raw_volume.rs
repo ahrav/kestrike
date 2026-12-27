@@ -50,7 +50,11 @@
 //!   intended send. The buffers are reserved and touched before a part starts, and a part runs inside that memory
 //!   and the rows' storage. A part ends the case when a minute passes with a command outstanding and no
 //!   completion, and when a row ends more than 2^32 - 1 microseconds behind its start, the longest span its
-//!   stamp holds, at the pick that returned its last completion.
+//!   stamp holds, at the pick that returned its last completion. The run holds each clock read to the read
+//!   before it: a read that stands below it, which a clock that only rises does not give, counts as that
+//!   earlier read, so no span, no part's time and no minute is counted from a later read to an earlier one,
+//!   and the run ends with the name of the part the read stood in or ahead of, once that part ended, with
+//!   no command outstanding and none of the part's rows written.
 //! - ROWS: a part holds at most 2^25 rows, the count the tool's reader takes of one part. The rows' storage is one
 //!   allocation of 16 bytes a row, at most 512 MiB, reserved and touched before the attach: room for the open
 //!   section's rows inside `steady_s`, for 300,000 rows a second of `saturation_s` up to the 2^25, and for one
@@ -1703,7 +1707,9 @@ fn gone(place: &str, refusal: SubmitRefusal) -> String {
 /// What [`Rig::new`] refuses, a rows' storage that holds fewer rows than the tape's open section, what
 /// [`Arm::fits`] refuses of the shape and the queue, and an open section with a row of a key at or above the
 /// population, a write, in a run that writes nothing, each ahead of the first command; what the prefill
-/// refuses, a rate part that filled the storage of its rows, a driver whose device a reading of the
+/// refuses, a rate part that filled the storage of its rows, a part in or ahead of which a clock read stood
+/// below the read before it, as [`risen`] holds the reads, refused once the part ended with none of its rows
+/// written, a driver whose device a reading of the
 /// statistics page or a look found lost, GONE: a data command that the driver refused for a lost device with
 /// no command outstanding, by the prefill or the part it stood in, and a failed write to `out`.
 ///
@@ -1737,6 +1743,15 @@ unsafe fn run<D: Disk>(
     // SAFETY: the caller's promise for this call is the rig's. The rig is dropped where the call returns, behind
     // the prefill's or a part's last completion, and on an unwind, ahead of the abort the caller promised.
     let mut rig = unsafe { Rig::new(disk, arena, shape, rows) }?;
+    // SPAN: every read of the run's clock, the rig's and the readings', is held to the read before it.
+    let (last_us, fell) = (std::cell::Cell::new(0), std::cell::Cell::new(false));
+    let clock = &|| risen(clock(), &last_us, &fell);
+    let falls = |name: &str| match fell.get() {
+        true => Err(format!(
+            "a clock read stood below the read before it, at the part {name} or ahead of it"
+        )),
+        false => Ok(()),
+    };
     if tape.open.len() > rig.limit {
         return Err(format!(
             "the rows' storage holds {} rows, fewer than the tape's open section",
@@ -1770,6 +1785,7 @@ unsafe fn run<D: Disk>(
     let steady = rig.open(plan.population_objects, &tape.open, clock);
     let steady = steady.map_err(|refusal| gone("the part open", refusal))?;
     let closed = rig.reading(&mut pages, ("open", "close"), clock)?;
+    falls("open")?;
     let (rows, read) = (&rig.rows, (opened.as_str(), closed.as_str()));
     part(out, ("open", 0), steady, rows, Some(&tape.open), read).map_err(unwritten)?;
     if let Some(held) = rig.held.take() {
@@ -1797,10 +1813,23 @@ unsafe fn run<D: Disk>(
             ));
         }
         let closed = rig.reading(&mut pages, (name, "close"), clock)?;
+        falls(name)?;
         let read = (opened.as_str(), closed.as_str());
         part(out, (name, depth), span, &rig.rows, None, read).map_err(unwritten)?;
     }
     Ok(())
+}
+
+/// SPAN: holds a clock read to the read before it. Returns `read_us`, or the greatest read so far, `last_us`,
+/// where `read_us` stands below it, which a clock that only rises does not give, and then sets `fell`. A
+/// run that reads its clock through this function counts no span, no part's time and no minute from a
+/// later read to an earlier one, and refuses the part in or ahead of which a read fell.
+fn risen(read_us: u64, last_us: &std::cell::Cell<u64>, fell: &std::cell::Cell<bool>) -> u64 {
+    if read_us < last_us.get() {
+        fell.set(true);
+    }
+    last_us.set(last_us.get().max(read_us));
+    last_us.get()
 }
 
 /// An arena of `count` buffers of [`BUFFER`] bytes, each the memory of one command.

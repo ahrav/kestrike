@@ -3449,8 +3449,9 @@ fn the_rows_storage_is_reserved_ahead_of_the_run_and_bounds_each_part() {
 
 /// SPAN: a row's span runs from its send on. A hit whose last datagram is received at the clock read of its
 /// send is a row `ok` of span zero. A hit whose last datagram is received at a clock read below its send, which
-/// a clock that only rises does not give, is no row of span zero: it marks its part, and the run refuses the
-/// part once it ended, with none of its rows written.
+/// a clock that only rises does not give, is no row of span zero: it marks its part on the pinger. A run
+/// holds each clock read to the read before it, so its pinger ends no row below its send: the run refuses the
+/// part in which a read fell, once it ended, with none of its rows written.
 #[test]
 fn a_row_that_ends_at_a_clock_read_below_its_send_ends_the_run_with_its_part() {
     let ((mut near, mut far), _probes) = ends();
@@ -3474,8 +3475,8 @@ fn a_row_that_ends_at_a_clock_read_below_its_send_ends_the_run_with_its_part() {
     assert!(pinger.outlasted, "a clock read below the send is no span");
     drop(pinger);
     // A run whose clock reads below the open part's begin from its fourth read to its eleventh, behind the send
-    // of the part's first request at its third: the datagram that ends the exchange is read below its send,
-    // the part runs to its end under a clock that rises again, and the run is refused with the header alone
+    // of the part's first request at its third: each of those reads counts as the third, the part runs to its
+    // end under a clock that rises again, and the run is refused for the read that fell, with the header alone
     // written.
     let ((mut pinger, responder), _probes) = ends();
     let responder = RefCell::new(responder);
@@ -3494,10 +3495,54 @@ fn a_row_that_ends_at_a_clock_read_below_its_send_ends_the_run_with_its_part() {
     let ended = run(&mut pinger, inputs, rows, &clock, scripted, &mut out);
     assert_eq!(
         ended.unwrap_err(),
-        "a row of the part open ended below its send or more than 4294967295 microseconds behind it, a span its stamp does not hold"
+        "a clock read stood below the read before it, at the part open or ahead of it"
     );
     let text = String::from_utf8(out).unwrap();
     assert_eq!(text, header(PLAN_SHA256, TAPE_SHA256) + "\n");
+}
+
+/// Whether the pinger of `probe`'s end has sent a request of a rate part: a hit behind its first ask.
+fn rated(probe: &Probe) -> bool {
+    let stamps = probe.stamps.borrow();
+    let asked = stamps.iter().position(|stamp| stamp.0 == ASK);
+    asked.is_some_and(|at| {
+        let behind = &stamps[at..];
+        behind.iter().any(|stamp| matches!(stamp.0, HIT | HELD))
+    })
+}
+
+/// SPAN: the clock's guard holds the reads of a rate part as it holds the open part's. The run's clock rises a
+/// millisecond a read, against a responder that answers, through the open part and the opening ask of the
+/// part `hit-1`. The three reads behind the send of that part's first request stand at zero, below the part's
+/// begin, and the clock rises again behind them. The part runs to its end by reads that never fall, and the
+/// run ends with that part's name, the open part's ten lines written and no line of `hit-1`. A rate loop that
+/// took a turn's read below its begin would count the part's time from the later read to the earlier one.
+#[test]
+fn a_clock_read_below_the_read_before_it_in_a_rate_part_ends_the_run_with_that_part() {
+    let ((mut pinger, responder), probes) = ends();
+    let responder = RefCell::new(responder);
+    let (reads, low) = (Cell::new(0_u64), Cell::new(0));
+    let clock = || {
+        responder.borrow_mut().answer();
+        let read = reads.replace(reads.get() + 1) * 1000;
+        if rated(&probes[0]) && low.get() < 3 {
+            low.set(low.get() + 1);
+            return 0;
+        }
+        read
+    };
+    let mut out = Vec::new();
+    let inputs = (&plan(), &tape(), COMMIT);
+    let rows = reserved(&plan(), &tape()).unwrap();
+    let ended = run(&mut pinger, inputs, rows, &clock, scripted, &mut out);
+    assert_eq!(
+        ended.unwrap_err(),
+        "a clock read stood below the read before it, at the part hit-1 or ahead of it"
+    );
+    assert_eq!(low.get(), 3, "three reads fell");
+    let text = String::from_utf8(out).unwrap();
+    assert_eq!(text.lines().count(), 11, "the header and the open part");
+    assert!(!text.contains("hit-1") && text.ends_with('\n'));
 }
 
 /// SPAN: a row's stamp holds a span of `u32::MAX` microseconds at the most. An exchange found lost exactly that
@@ -3575,15 +3620,12 @@ fn a_row_of_a_rate_part_that_its_stamp_does_not_hold_ends_the_run_with_that_part
     let reads = Cell::new(0_u64);
     let clock = || {
         responder.borrow_mut().answer();
-        let stamps = probes[0].stamps.borrow();
-        let asked = stamps.iter().position(|stamp| stamp.0 == ASK);
-        // Whether the pinger has sent a request of a rate part: one behind its first ask.
-        let rated = asked.is_some_and(|at| {
-            let behind = &stamps[at..];
-            behind.iter().any(|stamp| matches!(stamp.0, HIT | HELD))
-        });
         let read = reads.replace(reads.get() + 1) * 1000;
-        if rated { read + (1 << 32) } else { read }
+        if rated(&probes[0]) {
+            read + (1 << 32)
+        } else {
+            read
+        }
     };
     let mut out = Vec::new();
     let inputs = (&plan(), &tape(), COMMIT);
