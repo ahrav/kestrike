@@ -1273,18 +1273,37 @@ A start asks the table for more than service does. A restart, a takeover
 and a fresh activation each write every coverage page of the shard once,
 under the new session, before the owner serves (`Fencing::fenced` in
 `crates/kestrike/src/storage/cache/coverage.rs`). That is the shard's page
-count times a page's KB in write units, and the fence has 30 s for it
-(`FENCE_SPAN_US`). Behind a pass with a throttled write the fence waits
-100 ms and then writes as many pages as the table admitted in that pass,
-and it starts no pass once 30 s have passed. The next start fences under
-its own session and writes every page again, so a start that ended this
-way leaves the next one nothing. A table therefore takes a write capacity
-at or above the page count times the KB of a page, divided by 30, for its
-largest shard, and the sum of that over the shards that may start at once.
-A page holds 48 bytes an entry up to the shard's `page_cap`, so size the
-table by the full page. A takeover under full pages of 400 KB asks 409,600
-write units for 1,024 pages, 13,654 a second, and 960,000 for 2,400
-pages, 32,000 a second.
+count times a page's KB in write units. Behind a pass with a throttled
+write the fence waits 100 ms. Where the table throttled at least half of
+that pass's writes, the next pass carries at most as many pages as that
+one had answered, and one where it had answered none; where the table
+throttled fewer, the limit stays as it was. Behind a pass with a throttled
+write the fence starts no further pass once 30 s have passed since its
+first (`FENCE_SPAN_US`). A pass with no throttled write is followed by the
+next whatever the time, within the fence's count of store calls, the
+calls of four passes over every page. The
+next start fences under its own session and writes every page again, so a
+start that ended this way leaves the next one nothing.
+
+The fence reads every page it writes. Each pass reads the pages it
+carries, each with a strongly consistent read, and then writes them, so a
+page whose write was throttled is read again in the next pass. DynamoDB
+counts a read unit for each 4 KB of such a read: a full page of 400 KB
+takes 100 read units a pass, one pass over 1,024 such pages 102,400 and
+one over 2,400 pages 240,000. A read the table throttles is a failed
+read. The fence writes that page in a later pass, takes no wait for it
+and spends its count of store calls on it, so a table short of read
+capacity alone ends a start the same way.
+
+A table therefore takes, for its largest shard, a write capacity at or
+above the page count times the KB of a page, divided by 30, with a tenth
+more, and a read capacity at or above six tenths of that write capacity
+beside the views' reads; and it takes the sum of both over the shards
+that may start at once. A page holds 48 bytes an entry up to the shard's
+`page_cap`, so size the table by the full page. A takeover under full
+pages of 400 KB asks 409,600 write units for 1,024 pages, 15,020 a second
+with the tenth, and 960,000 for 2,400 pages, 35,200 a second. The read
+capacities beside them are 9,012 and 21,120 units a second.
 
 A start that the fence ended shows as a row: the host's entry reads
 `entries.recovery.check` `coverage`, or `unresolved-page` for a fresh
@@ -1295,15 +1314,28 @@ An owner that serves on the same table counts its throttled page writes in
 write: the owner holds no figure of its table, and the shard record holds
 the page's cap and not what the pages hold, so a check would refuse starts
 that end in a second. The act begins at that row: read the shard record's
-`pages` and `page_cap`, work out the capacity above, and have the table's
-write capacity raised to it
+`pages` and `page_cap`, work out the two capacities above, and have the
+table's write capacity and read capacity raised to them
 ([RB-store-degraded step 3](../runbooks/failover/RB-store-degraded.md#step-3-verify-the-backlog-drains)).
 
 A model of the table gives the figures their margin. It holds one second
 of the table's write units in reserve, admits a write while the reserve
 covers its units and charges a throttled write nothing; a store call takes
-10 ms. At 40,000 units a second the first start fences 1,024 pages of
-400 KB in 9.9 s and 2,400 in 24.6 s. At 4,000 units a second three shapes
+10 ms. At the page count times the KB of a page, divided by 30, with no
+tenth more, the first start fences 1,024 pages of 400 KB in 29.7 s, at
+13,654 units a second, and 2,400 pages end no start at 32,000: a start
+fences 2,351 of them. With the tenth, 15,020 units a second fence the
+1,024 pages in 27.0 s and 35,200 fence the 2,400 in 27.9 s. Those two
+starts send 2,358 and 5,478 page writes, 2.3 a page, and read a page
+ahead of each: 235,800 and 547,800 read units, 8,727 and 19,634 a second,
+under the six tenths. At 40,000 units a second the first start fences
+1,024 pages of 400 KB in 9.9 s and 2,400 in 24.6 s. A slower store asks
+more. At 30 ms a call the 2,400 pages end no start at 35,200 units and
+take two tenths over the formula, 38,400, for 28.7 s. At 100 ms a call
+one pass over them takes the 30 s by its calls alone, so the start ends
+only where the table throttles no write of that pass, at 60,800 units a
+second in the model, and 1,024 pages take 20,481 units for 28.5 s. At
+4,000 units a second three shapes
 end no start: 1,024 pages of 400 KB, of which a start fences 303, 2,400
 pages of 400 KB, 294, and 1,024 pages of 205 KB, 591. At 4,000 units a
 shard ends its first start where its pages take 102,400 units or fewer, as
