@@ -3348,12 +3348,17 @@ mod runs {
             scratch.write("config.json", &other.to_string());
             let printed = status_lines(&scratch).len();
             let until = Instant::now() + Duration::from_secs(60);
-            while status_lines(&scratch).len() <= printed + 10 {
+            let lines = loop {
+                let lines = status_lines(&scratch);
+                if lines.len() > printed + 11 {
+                    break lines;
+                }
                 assert!(child.running(), "{name}: the loop ended behind the rename");
-                assert!(Instant::now() < until, "{name}: no eleven lines in 60 s");
+                assert!(Instant::now() < until, "{name}: no twelve lines in 60 s");
                 std::thread::sleep(Duration::from_millis(10));
-            }
-            for (at, line) in status_lines(&scratch).iter().enumerate() {
+            };
+            // The last line can stand half written; a line with a line behind it is whole.
+            for (at, line) in lines[..printed + 11].iter().enumerate() {
                 let opens = format!("tick={} zone=1 shards=2 ", at + 1);
                 assert!(
                     line.starts_with(&opens) && line.ends_with(" client=Admitted"),
