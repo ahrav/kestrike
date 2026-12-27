@@ -38,6 +38,19 @@ use super::attach::{Owner, Volume, map_token};
 /// The write commands at the device from which on a joined run stays open for more segments.
 const HOLD_WRITES: u32 = 6;
 
+/// A trial's count of the runs sent, by sixteenths of 256 KiB, told each 20,000 runs.
+fn lengths(len: u32) {
+    static SENT: [AtomicU64; 17] = [const { AtomicU64::new(0) }; 17];
+    let class = (len.div_ceil(16384) as usize).min(16);
+    SENT[class].fetch_add(1, Ordering::Relaxed);
+    let all: Vec<u64> = (SENT.iter())
+        .map(|one| one.load(Ordering::Relaxed))
+        .collect();
+    if all.iter().sum::<u64>().is_multiple_of(20_000) {
+        eprintln!("LENGTHS {all:?}");
+    }
+}
+
 /// A live write set: a slot in the volume's write-set array and the generation that slot had when the set began.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct WriteSet {
@@ -673,11 +686,42 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         record.progress.outstanding_commands += 1;
         record.progress.outstanding_units += units;
         record.progress.submitted_units += units;
+        // A segment past the end of the newest run's room is cut there, so a run goes out full.
+        let mut head = 0;
+        if joined.is_none()
+            && let Some(&index) = self.open_runs.back()
+        {
+            let run = &mut self.runs[index as usize];
+            if run.state == RunState::Open
+                && run.token == record.authority
+                && run.members.len() < members
+                && run.len < join
+                && run.start + u64::from(run.len) == range.start()
+                && let Some(held) = run.buffer.as_mut()
+                && held.capacity() >= join as usize
+            {
+                head = join - run.len;
+                let at = run.len as usize;
+                held.bytes_mut()[at..join as usize]
+                    .copy_from_slice(&buffer.bytes()[..head as usize]);
+                buffer
+                    .bytes_mut()
+                    .copy_within(head as usize..len as usize, 0);
+                run.len = join;
+                run.members.push(Member {
+                    set,
+                    incarnation: record.id.incarnation(),
+                    units: head / IO_UNIT as u32,
+                    start: range.start(),
+                });
+                record.progress.outstanding_commands += 1;
+            }
+        }
         let member = Member {
             set,
             incarnation: record.id.incarnation(),
-            units,
-            start: range.start(),
+            units: units - head / IO_UNIT as u32,
+            start: range.start() + u64::from(head),
         };
         if let Some(index) = joined {
             let run = &mut self.runs[index as usize];
@@ -705,8 +749,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             state: RunState::Open,
             buffer: Some(buffer),
             token: record.authority,
-            start: range.start(),
-            len,
+            start: range.start() + u64::from(head),
+            len: len - head,
             members: std::mem::take(&mut run.members),
         };
         run.members.push(member);
@@ -827,6 +871,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 Ok(token) => {
                     let run = &mut self.runs[index as usize];
                     run.state = RunState::Mapped;
+                    lengths(run.len);
                     submitted += 1;
                     map_token(&mut self.tokens, token, Owner::Run(index));
                     self.report.writes_submitted += 1;
