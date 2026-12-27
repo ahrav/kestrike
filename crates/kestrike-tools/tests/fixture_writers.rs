@@ -73,7 +73,7 @@ impl Writer {
 
 /// Each `case.qnt` text is the case module of one directed and, where the writer writes one, one seeded trace
 /// of the model.
-const WRITERS: [Writer; 26] = [
+const WRITERS: [Writer; 27] = [
     Writer {
         tool: "escrow_fixtures",
         style: Style::Format,
