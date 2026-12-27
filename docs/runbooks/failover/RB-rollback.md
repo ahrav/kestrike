@@ -296,6 +296,16 @@ ends the state for the history it replaces and for no later one: a build without
 itself once a load of its own omits an entry, its tenure fills the freed units and its next load counts the entry
 beside the fills.
 
+A rollback below a build that orders the refusals of a warm load's conversion can drop a checkpoint that the
+later build holds. A build with that order ends a load in which a kept entry carries a pair that the clock
+withholds with the cause `clock`, whatever else the conversion refuses, and holds. A build without it ends the
+same load with the cause of its first refused entry or piece, which can be `saved` or `limit`, and where its
+composition drops and the fallback's other conditions hold, the refusing tenure clears the checkpoint. No record
+version tells the two builds apart. No deployed composition drops at this revision
+([RB-blocker](RB-blocker.md#the-cold-fallback-behind-an-unloadable-warm-load)), so the order binds a zone from its
+first composition that drops: from then on every build that can start warm on a shard of the zone, the retained
+rollback artifact among them, carries it.
+
 An owner build whose table of audited clock daemons holds the entry stores a deadline with each fill of an AArch64
 volume behind the audited daemon, and from the first such fill a start of that volume with no trusted reading holds
 it, where a volume that only builds without the entry filled holds no deadline and opened empty.
