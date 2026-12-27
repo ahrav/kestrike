@@ -23,6 +23,7 @@ use super::binder_tests::{aged, bind_eni, kernel_logs, new_binder, observed, rew
 use super::expected_identity_tests::recorded_on_vfio;
 use super::fixture::{BDF, BOOT, ENI_BDF, FakeKernel, FakeMetadata, Fixture, VOLUME};
 use super::identity::ControllerIdentity;
+use super::mappings::MappingsError;
 
 /// A volume ID of the tool's grammar that no record of these cases names,
 /// in its `vol-` form and in its `vol` form.
@@ -347,4 +348,37 @@ fn the_named_volume_is_compared_behind_the_checks_of_the_record_s_instance_and_b
             "{name}: the record's entry, time and bytes, the kernel's logs and the controller"
         );
     }
+}
+
+/// A state directory that holds no record gives a release that names a
+/// volume nothing to compare. `release_expecting` refuses there with the
+/// read's `NotFound`, in either form of the ID, and the fake kernel's logs
+/// stay empty; `release_found`, the entry of a release that names none,
+/// answers `Ok(None)` over the same directory, and no record stands behind
+/// the calls. An entry that read an absent record as one that names no
+/// volume would answer `OtherVolume`, and one that answered a named release
+/// as `release_found` does would report no refusal where it compared no
+/// volume.
+#[test]
+fn a_release_that_names_a_volume_refuses_a_directory_that_holds_no_record() {
+    let fixture = Fixture::new(4096);
+    let binder = new_binder(&fixture);
+    let not_found = |ended: Result<Released, BindError>| match ended {
+        Err(BindError::Mappings(MappingsError::Io(error))) => Ok(error.kind()),
+        other => Err(other.map_err(|refused| refused.to_string())),
+    };
+    for named in [VOLUME, OTHER_BARE] {
+        assert_eq!(
+            not_found(binder.release_expecting(&[], named).0),
+            Ok(io::ErrorKind::NotFound),
+            "{named}: a release that names a volume, over a directory with no record"
+        );
+    }
+    assert_eq!(kernel_logs(&binder), [0; 4], "the refusals' kernel logs");
+    let found = binder.release_found(&[]).0;
+    assert!(
+        matches!(found, Ok(None)),
+        "control: a release that names none finds no record there: {found:?}"
+    );
+    assert!(!mappings_path(&fixture.state_dir()).exists());
 }
