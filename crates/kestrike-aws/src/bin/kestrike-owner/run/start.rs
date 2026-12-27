@@ -595,7 +595,7 @@ impl Start<'_> {
                 key: Key::attachment(assignment.fields().incarnation),
             };
             let mut stage = Stage::new(host, lock, &mappings, plan.spdk(), limits);
-            let mut budget = EngineBudget::new(plan::BUDGET);
+            let mut budget = EngineBudget::new(plan.allowance());
             let custody = left(|| {
                 keys.with_view(|keys| {
                     let parts = Parts {

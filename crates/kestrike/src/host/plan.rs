@@ -182,7 +182,9 @@ use crate::net::{
     Caps, EndpointConfig, EndpointConfigError, FollowConfig, OwnerConfig, PutConfig, ServeConfig,
 };
 
-use crate::storage::checkpoint::{READ_LEN, SlotReader, SuffixBounds, SuffixLimits, WINDOWS};
+use crate::storage::checkpoint::{
+    PER_UNIT, READ_LEN, SlotReader, SuffixBounds, SuffixLimits, WINDOWS,
+};
 use crate::storage::device::MAX_COMMAND;
 use crate::storage::page_coverage::loaded_within;
 
@@ -253,6 +255,7 @@ const WARM_READS: u64 = 2;
 const CHUNK: u32 = 8192;
 const RESERVE_UNITS: u64 = 1;
 const WARM_AN_ENTRY: usize = 136;
+const CUT_AN_ENTRY: usize = 88;
 const TERMS_MARGIN: usize = 16;
 /// Request slots of the owner's table: a session's four for each of two peers. Two limits of the storage's
 /// configuration follow the count: its lease credits, twice the slots and 16 more, 32, and the rights one
@@ -294,8 +297,7 @@ pub const TICK: TickConfig = TickConfig {
     terminal_burst: 8,
     validate_bytes: 1 << 20,
 };
-/// The bytes a start's stages, its volume's attach and its endpoint may charge.
-pub const BUDGET: usize = 1 << 30;
+const BUDGET: usize = 1 << 30;
 const COVERAGE_SHARE: usize = 5;
 
 /// Returns the maximum number of coverage entries that fit in `BUDGET / COVERAGE_SHARE` bytes.
@@ -528,6 +530,13 @@ fn warm_terms(
     terms.checked_add(terms / TERMS_MARGIN)
 }
 
+fn pass_bytes(layout: &Layout) -> Option<usize> {
+    let copy = (layout.entries as usize).checked_mul(CUT_AN_ENTRY)?;
+    let stage = (layout.slot_units as usize).checked_mul(PER_UNIT)?;
+    let sum = copy.checked_add(stage)?;
+    sum.checked_add(sum / TERMS_MARGIN)
+}
+
 /// The owner endpoint's caps for `endpoint`: a table of [`REQUESTS`] request slots, of which a peer holds
 /// four, the slots of its session, and PUTs hold two, with one slot of each share kept for GETs. A session's
 /// slots and a peer's share are equal, so the share refuses no GET of a session whose earlier requests have left
@@ -700,6 +709,8 @@ pub struct Plan {
     /// The capture policy's configuration, which the policy's constructor judged on an unspent budget of the
     /// start's size.
     capture: CaptureConfig,
+    allowance: usize,
+    headroom: usize,
     budgets: u64,
 }
 
@@ -771,9 +782,6 @@ impl Plan {
             .map_err(|_| typed(&VOLUME, "the volume's bytes pass their type"))?;
         let engine_budget = usize::try_from(config.engine_bytes)
             .map_err(|_| typed(&BUDGETED, "the engine budget passes its type"))?;
-        let budgets = (config.engine_bytes)
-            .checked_add(2 * BUDGET as u64)
-            .ok_or_else(|| typed(&BUDGETED, "the owner's budgets pass their type"))?;
         // The records' rule for a volume the control plane creates holds the layout on the configuration's
         // volume: the slots' floor, a delta block, and a prefix that leaves the storage's least payload.
         let created = layout.check_created_on((bytes / IO_UNIT) as u64);
@@ -829,19 +837,27 @@ impl Plan {
         // The duties charge the policy's side list to the start's budget when they are built. The policy's own
         // constructor judges the configuration and that charge here, over a budget of the start's size.
         let capture = capture(slots);
-        let mut side = EngineBudget::new(BUDGET);
-        let judged = CapturePolicy::new(capture, 0, &mut side);
-        judged.map_err(|error| sizing(format!("capture policy: {error:?}")))?;
+        let mut side = EngineBudget::new(usize::MAX);
+        let sized = CapturePolicy::new(capture, 0, &mut side);
+        sized.map_err(|error| sizing(format!("capture policy: {error:?}")))?;
         let guard = storage.volume().recovery.input_bytes;
         let terms = warm_terms(&layout, payload, guard, shape.buffer_bytes, side.used());
-        if terms.is_none_or(|terms| terms > BUDGET) {
-            let terms =
-                terms.map_or_else(|| "past their type".to_owned(), |terms| terms.to_string());
+        let passes = pass_bytes(&layout);
+        let (Some(allowance), Some(headroom)) = (
+            terms.map(|terms| terms.max(BUDGET)),
+            passes.map(|pass| pass.max(BUDGET)),
+        ) else {
             return Err(sizing(format!(
-                "a warm start's charges for {slots} entries, {terms} bytes, pass the start's allowance of \
-                 {BUDGET} bytes; the charges grow with the entry cap, so a smaller `keys_max` lowers them"
+                "a warm start's charges or a capture pass's for {slots} entries pass their type"
             )));
-        }
+        };
+        let judged = CapturePolicy::new(capture, 0, &mut EngineBudget::new(allowance));
+        judged.map_err(|error| sizing(format!("capture policy: {error:?}")))?;
+        let budgets = (u64::try_from(allowance).ok())
+            .zip(u64::try_from(headroom).ok())
+            .and_then(|(allowance, headroom)| allowance.checked_add(headroom))
+            .and_then(|sum| sum.checked_add(config.engine_bytes))
+            .ok_or_else(|| typed(&BUDGETED, "the owner's budgets pass their type"))?;
         let reservations = refused(&RESERVATIONS);
         let (commands, report) = (config.limits.commands(), config.limits.report_bytes());
         let (reads, metadata) = (shape.read_commands, shape.metadata_commands);
@@ -881,6 +897,8 @@ impl Plan {
             no_iommu: config.no_iommu,
             owner: caps,
             capture,
+            allowance,
+            headroom,
             budgets,
         };
         let arena = (planned.arena().validate())
@@ -970,6 +988,14 @@ impl Plan {
         self.budgets
     }
 
+    pub fn allowance(&self) -> usize {
+        self.allowance
+    }
+
+    pub fn headroom(&self) -> usize {
+        self.headroom
+    }
+
     pub fn spdk(&self) -> SpdkConfig {
         SpdkConfig {
             queue_depth: u32::from(self.depth()),
@@ -983,16 +1009,13 @@ impl Plan {
     /// configuration that [`Plan::of`] judged through the policy's own constructor, with the capture's headroom,
     /// and the roll cap. The request key and the status period stay unset: each is its caller's to set where it
     /// holds a request intake or a status link.
-    ///
-    /// The headroom bounds a pass's copy of its cut and its stage's units, apart from the start's budget, at that
-    /// budget's size.
     pub fn serving(&self, plane: Plane, periods: Periods) -> Serving {
         let run_units = self.shape.buffer_bytes / IO_UNIT as u32;
         Serving {
             plane: Some(plane),
             bounds: SUFFIX,
             periods,
-            capture: Some((self.capture, EngineBudget::new(BUDGET), run_units)),
+            capture: Some((self.capture, EngineBudget::new(self.headroom), run_units)),
             roll: Deadline::new(ROLL_US).ok().map(|cap| (cap, ROLL_LEAST_US)),
             requests: None,
             status_us: None,

@@ -3117,7 +3117,7 @@ mod plan_word {
   each value is a decimal count with no sign and no leading zero, as an owner's configuration holds it under volume_bytes, keys_max, object_bytes and engine_bytes; without --engine-bytes the plan takes 268435456, the value of a configuration that omits the key
   builds the start plan of the values with no device, store or port, and prints a first line, sizing, with the values
   every other key of an owner's configuration is held at the values of an owner of one client, so exit 0 judges these values alone
-  for a sizing the plan admits, three lines follow: layout, with units, slots, slot_units and entries of the volume record's layout and its delta_blocks; engine, with charge_bytes, the engine bytes of the storage and its index, and budget_bytes, their limit, which is engine_bytes; rest, with objects, the most objects that rest while maintenance can evict, and placed_bytes, the bytes of each with its metadata, which is the largest object the storage places
+  for a sizing the plan admits, four lines follow: layout, with units, slots, slot_units and entries of the volume record's layout and its delta_blocks; engine, with charge_bytes, the engine bytes of the storage and its index, and budget_bytes, their limit, which is engine_bytes; budgets, with start_bytes, the most a start charges, headroom_bytes, the most a capture pass charges, and sum_bytes, the two with engine_bytes, which an owner's start holds its host's available memory to; rest, with objects, the most objects that rest while maintenance can evict, and placed_bytes, the bytes of each with its metadata, which is the largest object the storage places
   for a sizing the plan refuses, one line follows: the plan's refusal, which names the keys
   exit 0: the plan's figures are printed
   exit 1: the plan refuses the sizing
@@ -3169,6 +3169,7 @@ mod plan_word {
             "sizing volume_bytes=1073741824 keys_max=1024 object_bytes=253888 engine_bytes=268435456\n\
              layout units=4220 slots=4 slot_units=28 entries=1088 delta_blocks=4099\n\
              engine charge_bytes={} budget_bytes=268435456\n\
+             budgets start_bytes=1073741824 headroom_bytes=1073741824 sum_bytes=2415919104\n\
              rest objects=1024 placed_bytes=253952\n",
             charge(1 << 30, 1024, 253_888)
         );
@@ -3184,7 +3185,7 @@ mod plan_word {
         let (ended, bodiless, _) = plan("1073741824", "1024", "0");
         let lines: Vec<&str> = bodiless.lines().collect();
         assert_eq!(
-            (ended, lines[1], lines[3]),
+            (ended, lines[1], lines[4]),
             (
                 Some(0),
                 "layout units=4220 slots=4 slot_units=28 entries=1088 delta_blocks=4099",
@@ -3263,6 +3264,28 @@ mod plan_word {
         let charge = charge.strip_prefix("engine charge_bytes=");
         let charge: u64 = charge.expect("the engine line's charge").parse().unwrap();
         assert!((268_435_456..536_870_912).contains(&charge), "{charge}");
+        assert_eq!(
+            lines[3],
+            "budgets start_bytes=1073741824 headroom_bytes=1073741824 sum_bytes=2684354560"
+        );
+        let large = ["137438953472", "20000000", "1024"];
+        let (ended, printed, said) = keyed(large, "4294967296");
+        assert_eq!((ended, said.as_str()), (Some(0), ""));
+        let budgets = printed.lines().nth(3).expect("the budgets' line");
+        let fields: Vec<&str> = budgets.split(' ').collect();
+        let ["budgets", start, headroom, sum] = fields[..] else {
+            panic!("the budgets' line: {budgets}");
+        };
+        let bytes = |field: &str, name: &str| -> u64 {
+            let value = field.strip_prefix(name).expect("the field's name");
+            value.parse().expect("the field's bytes")
+        };
+        let (start, headroom) = (
+            bytes(start, "start_bytes="),
+            bytes(headroom, "headroom_bytes="),
+        );
+        assert!(start > 7 << 30 && headroom > 3 << 30, "{budgets}");
+        assert_eq!(bytes(sum, "sum_bytes="), 4_294_967_296 + start + headroom);
     }
 
     #[test]

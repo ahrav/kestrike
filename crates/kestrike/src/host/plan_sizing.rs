@@ -19,6 +19,9 @@ pub struct Sizing {
     /// Bytes charged to the engine budget.
     pub engine_charge: usize,
     pub engine_budget: usize,
+    pub allowance: usize,
+    pub headroom: usize,
+    pub budgets: u64,
     /// Metadata and body bytes of the largest object the storage places.
     pub placed_bytes: u64,
     /// The most objects of `placed_bytes` at rest.
@@ -49,6 +52,9 @@ impl Sizing {
             delta_blocks: delta_blocks(&plan.layout),
             engine_charge,
             engine_budget: plan.storage.engine_budget().limit(),
+            allowance: plan.allowance,
+            headroom: plan.headroom,
+            budgets: plan.budgets,
             placed_bytes: first.end - first.start,
             rest,
         })
