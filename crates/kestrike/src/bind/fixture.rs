@@ -27,6 +27,8 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt, symlink};
 use std::path::{Path, PathBuf};
 #[cfg(test)]
 use std::process::{Command, ExitStatus, Output, Stdio};
+#[cfg(test)]
+use std::sync::atomic::AtomicU64;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -167,6 +169,21 @@ pub(super) struct Fixture {
 /// while it holds it.
 pub(super) static LIVE: (Mutex<u32>, Condvar) = (Mutex::new(0), Condvar::new());
 
+/// `ENTERED` stores each live membership's id and entering thread name, oldest membership first. For unnamed
+/// threads, `ENTERED` stores `an unnamed thread`. Every access happens under the lock of [`LIVE`], so the list
+/// holds one entry per counted membership.
+static ENTERED: Mutex<Vec<(u64, String)>> = Mutex::new(Vec::new());
+
+/// The caller holds the lock of [`LIVE`], so the names match the count the caller read.
+fn entered() -> String {
+    let entered = ENTERED.lock().unwrap_or_else(PoisonError::into_inner);
+    let threads: Vec<&str> = entered.iter().map(|(_, thread)| thread.as_str()).collect();
+    format!(
+        "; the threads that entered them, oldest first: {}",
+        threads.join(", ")
+    )
+}
+
 /// `unshare(CLONE_FS)` gives the thread that runs `body` a private working directory, so changes
 /// `body` makes to its working directory affect only its thread. After `body` returns normally, the
 /// function checks that the caller's working directory matches its value before `body` ran. A panic
@@ -202,17 +219,27 @@ pub(crate) fn in_own_working_directory(body: impl FnOnce() + Send) {
 }
 
 /// The membership in [`LIVE`] of a fixture, or of a test that holds a lock's file, a listening socket or a stream's
-/// end. [`Live::enter`] is its one constructor, so each value's drop ends a membership that `enter` began.
+/// end. [`Live::enter`] is its one constructor, so each value's drop ends a membership that `enter` began. The
+/// value holds the id of its entry in [`ENTERED`].
 #[must_use = "the membership ends when the value drops"]
 #[cfg(test)]
-pub(crate) struct Live(());
+pub(crate) struct Live(u64);
 
 #[cfg(test)]
 impl Live {
     pub(crate) fn enter() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
         observed(Edge::Start);
-        *LIVE.0.lock().unwrap_or_else(PoisonError::into_inner) += 1;
-        Self(())
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        let thread = std::thread::current();
+        let name = thread.name().unwrap_or("an unnamed thread").to_owned();
+        let mut live = LIVE.0.lock().unwrap_or_else(PoisonError::into_inner);
+        *live += 1;
+        ENTERED
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push((id, name));
+        Self(id)
     }
 }
 
@@ -220,7 +247,13 @@ impl Live {
 impl Drop for Live {
     fn drop(&mut self) {
         observed(Edge::End);
-        *LIVE.0.lock().unwrap_or_else(PoisonError::into_inner) -= 1;
+        let mut live = LIVE.0.lock().unwrap_or_else(PoisonError::into_inner);
+        *live -= 1;
+        ENTERED
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain(|(id, _)| *id != self.0);
+        drop(live);
         LIVE.1.notify_all();
     }
 }
@@ -271,10 +304,12 @@ pub(super) static EXPIRED: AtomicBool = AtomicBool::new(false);
 pub(super) const QUIET: Duration = Duration::from_secs(300);
 
 /// Returns the guard of [`LIVE`] once its count is zero, waiting at most
-/// `bound` from the call's entry into the wait with the lock held. A count
-/// still above zero at the bound sets `expired`, drops the guard and panics with the count and the bound.
+/// `bound` from the call's entry into the wait with the lock held. If the count remains above zero at the
+/// bound, the call sets `expired`, drops the guard and panics with the count, the bound and the name of the
+/// thread that entered each live membership, oldest first.
 /// A call that enters while `expired` is set and finds the count above zero panics at once and names the earlier
-/// expiry; one that entered with it unset waits up to its own bound, or returns once the count is zero. A
+/// expiry and the entering threads of the memberships live at its check. A call that finds `expired` unset waits
+/// up to its own bound and returns the guard if the count reaches zero. A
 /// call that finds the count at zero clears `expired` and returns the
 /// guard, and the next call that finds live memberships waits up to its
 /// `bound`. The panic leaves the count unchanged.
@@ -327,14 +362,15 @@ pub(crate) fn quiet_noting(
     }
     expired.store(true, Ordering::Relaxed);
     let count = *live;
+    let entered = entered();
     drop(live);
     if latched {
         panic!(
-            "{count} memberships live and an earlier wait of this process expired: this call did not wait"
+            "{count} memberships live and an earlier wait of this process expired: this call did not wait{entered}"
         )
     }
     panic!(
-        "{count} memberships live after {bound:?}: a fixture or a test that holds a membership stays live"
+        "{count} memberships live after {bound:?}: a fixture or a test that holds a membership stays live{entered}"
     )
 }
 

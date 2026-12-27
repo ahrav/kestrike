@@ -225,6 +225,7 @@ use crate::net::{Caps, EndpointConfig, FollowConfig, OwnerConfig, PutConfig, Ser
 
 use crate::storage::checkpoint::{READ_LEN, SuffixBounds, SuffixLimits, WINDOWS};
 use crate::storage::device::MAX_COMMAND;
+use crate::storage::page_coverage::loaded_within;
 
 use crate::storage::{
     AttachShape, BufferConfig, CaptureConfig, CapturePolicy, Cleanup, ClockContract, ClockScale,
@@ -323,6 +324,21 @@ pub const TICK: TickConfig = TickConfig {
 };
 /// The bytes a start's stages, its volume's attach and its endpoint may charge.
 pub const BUDGET: usize = 1 << 30;
+/// `budgets` returns the heap bytes the plan's budgets admit to one owner: the storage's engine memory limit,
+/// the start's [`BUDGET`], and another [`BUDGET`] for the capture's headroom. A sum above `u64` fails the
+/// build.
+pub const fn budgets() -> u64 {
+    const SUM: u64 = ENGINE_BUDGET as u64 + 2 * BUDGET as u64;
+    SUM
+}
+/// A start reserves `BUDGET / COVERAGE_SHARE` bytes for its copy of the shard's coverage.
+const COVERAGE_SHARE: usize = 5;
+
+/// A start's coverage reservation limits how many shard coverage entries it can load.
+pub const fn coverage_ceiling() -> u64 {
+    const CEILING: usize = loaded_within(BUDGET / COVERAGE_SHARE);
+    CEILING as u64
+}
 /// The intervals of one key a coverage page keeps.
 pub const INTERVALS: usize = 4;
 /// The bounds a tenure's mutation suffix runs under.

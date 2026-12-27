@@ -75,7 +75,14 @@ fn held(store: &Shared) -> (usize, VolumeRecord) {
 fn provisioned() -> (Shared, Steps) {
     let store = Shared::new();
     let mut steps = reconciler(&store);
-    steps.provision(shard(), volume(), layout()).unwrap();
+    steps
+        .provision(
+            shard(),
+            volume(),
+            layout(),
+            crate::failover::records::Reach::Shared,
+        )
+        .unwrap();
     (store, steps)
 }
 

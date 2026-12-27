@@ -373,8 +373,13 @@ fn export(report: &Report) -> Files {
         "standbys": standbys,
     });
     let stop = json!({"instance": instance(target), "time": loss, "identity": INJECTOR});
-    let stopped =
-        json!({"instance": instance(target), "state": "stopped", "time": loss, "request": stop});
+    let stopped = json!({
+        "instance": instance(target),
+        "state": "stopped",
+        "time": loss,
+        "request": stop,
+        "launch": BOOT,
+    });
     let mut files = Files::new();
     for ((_, versions), seed) in histories.iter().zip(&seeds) {
         let lines = versions.iter().enumerate().map(|(i, record)| {
