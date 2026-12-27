@@ -382,7 +382,7 @@ fn a_refused_report_comes_back_whole_and_its_terminal_publishes_under_its_right_
         admitted,
         Report::Admitted {
             started: stale,
-            admitted_us: now_us,
+            admitted_us: now_us + 1,
         },
         Report::Ended {
             started: stale,
@@ -404,7 +404,8 @@ fn a_refused_report_comes_back_whole_and_its_terminal_publishes_under_its_right_
     let mut back = reports.drain(..);
     let (
         Some(Report::Admitted {
-            started: unplaced, ..
+            started: unplaced,
+            admitted_us: unplaced_us,
         }),
         Some(Report::Ended {
             started: key,
@@ -421,6 +422,11 @@ fn a_refused_report_comes_back_whole_and_its_terminal_publishes_under_its_right_
     );
     drop(back);
     assert_eq!((unplaced, key, retired), (stale, stale, stale));
+    assert_eq!(
+        unplaced_us,
+        now_us + 1,
+        "the refused admission comes back with the time it was reported at, not the taken admission's"
+    );
     assert_eq!(
         (terminal.outcome, terminal.intended_us),
         (Outcome::Complete, 9)
