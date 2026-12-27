@@ -8,6 +8,7 @@ use crate::failover::records::{
 use crate::failover::report::{Ended, Metadata, Phase as OwnerPhase, VolumeEntry};
 use crate::failover::sim::{host, layout};
 use crate::failover::zone_loop::actuate::{Outcome, Reason, Verdict};
+use crate::failover::zone_loop::config::ZoneConfig;
 use crate::failover::zone_loop::directory::DiskEntry;
 use crate::failover::zone_loop::disks::NoDisk;
 use crate::failover::zone_loop::evidence::{Instance, InstanceState, StatusCheck};
@@ -36,9 +37,15 @@ fn cell_of(reaches: &[Reach]) -> Cell {
 }
 
 fn cell_with(reaches: &[Reach], replacements: u32) -> Cell {
+    cell_over(reaches, |config| {
+        config.replacements_inflight_max = replacements
+    })
+}
+
+fn cell_over(reaches: &[Reach], set: impl Fn(&mut ZoneConfig)) -> Cell {
     let mut config = config_of(8);
     config.loss_ticks = 3;
-    config.replacements_inflight_max = replacements;
+    set(&mut config);
     let shards = u32::try_from(reaches.len()).unwrap();
     let mut cell = Cell::with(HOSTS, shards, true, config.validate().unwrap());
     for (number, &reach) in (1..).zip(reaches) {
@@ -1709,4 +1716,18 @@ fn a_shard_that_picks_no_disk_reads_no_listed_disk_s_record_past_the_sweep() {
     ticks(&mut cell, 6);
     assert_eq!(reads(&mut cell, free.volume), 0, "a claim that fails");
     assert_eq!(receipt(&cell, 1), None, "premise");
+}
+
+#[test]
+fn every_correlated_hold_latches_on_the_tick_that_reads_it_under_a_budget_of_one_write() {
+    let reach = Reach::Attached;
+    let mut cell = cell_over(&[reach, reach], |config| config.writes_per_tick = 1);
+    offer(&mut cell, &[own_disk(1, reach), own_disk(2, reach)]);
+    ticks(&mut cell, 4);
+    end_owner(&mut cell, 1);
+    end_owner(&mut cell, 2);
+    let written = |cell: &Cell| [1, 2].map(|number| receipt(cell, number));
+    cell.run_until(12, |cell| written(cell).iter().any(Option::is_some));
+    let held = written(&cell).map(|receipt| receipt.is_some_and(|receipt| receipt.held));
+    assert_eq!(held, [true; 2]);
 }

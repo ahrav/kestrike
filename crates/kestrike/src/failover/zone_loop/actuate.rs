@@ -273,7 +273,7 @@ use crate::failover::zone_loop::sources::{
     AttachRefusal, AttachReply, Attacher, Elapsed, RequestSink,
 };
 use crate::failover::zone_loop::status::ShardState;
-use crate::failover::zone_loop::succession::Picks;
+use crate::failover::zone_loop::succession::{Drive, Picks, drive};
 use crate::net::ownership::Shard;
 use crate::storage::store::{Key, Refusal, Store, StoreError, WatermarkLog};
 
@@ -1245,8 +1245,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             budget.calls -= withheld;
             let (left, calls) = (budget.writes, budget.calls);
             budget.late = false;
-            let holds = matches!(step, Step::Replace { .. })
-                && records(view, shard).is_some_and(|held| self.hold_due(held));
+            let holds = matches!(step, Step::Replace { .. }) && self.latches(view, shard);
             let behind = |(&(of, host), &first): (&(Shard, Host), &usize)| {
                 let own = lane(&step).is_some_and(|(_, own)| own == host);
                 of == shard && own && first < at
@@ -1446,13 +1445,19 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             let decision = unfenced_exit(&self.bounds, view, held);
             pending(held).is_none() && matches!(decision, Decision::Hold(Some(_)))
         };
-        records(view, shard).is_some_and(|held| self.hold_due(held) || starts_held(held))
+        records(view, shard).is_some_and(starts_held)
+            || self.latches(view, shard)
             || self.alarms(view, shard)
             || refused_listing(view, shard)
             || retiring_row(view, shard)
             || records(view, shard).is_some_and(disowned)
             || records(view, shard).is_some_and(|held| contradicted(view, held))
             || records(view, shard).is_some_and(closed_by_takeover)
+    }
+
+    fn latches(&self, view: &ZoneView, shard: Shard) -> bool {
+        let claims = |held| matches!(drive(view, held), Some(Drive::Claim { held: true }));
+        records(view, shard).is_some_and(|held| self.hold_due(held) || claims(held))
     }
 
     fn loss_overdue(&self, tick: &Tick<'_>, shard: Shard) -> bool {
