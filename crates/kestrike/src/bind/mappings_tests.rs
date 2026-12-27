@@ -1888,6 +1888,59 @@ fn a_directory_open_or_sync_that_fails_behind_the_install_gives_write_kept_the_u
     );
 }
 
+/// A create-only write whose directory open or sync fails behind its rename carries the `Unsynced` cause in
+/// both forms, by its path and in a held directory. The record's name holds the written bytes, and the cause
+/// states whether the sync ran. The error keeps the kind and the text of `ENOSPC`, and its `raw_os_error()`
+/// is `None`.
+#[test]
+fn a_directory_open_or_sync_that_fails_behind_a_create_only_write_gives_both_forms_the_unsynced_cause()
+ {
+    use super::Unsynced;
+    use super::held_directory::HeldDirectory;
+    use super::record_step::{RecordStep, Scripted, scripted_run};
+    const WRITTEN: &[u8] = b"the written record";
+    let full = std::io::Error::from_raw_os_error(libc::ENOSPC);
+    let failed = Scripted::Errno(libc::ENOSPC);
+    let mut seen = Vec::new();
+    let mut expected = Vec::new();
+    for (step, ran) in [
+        (RecordStep::DirectoryOpen, false),
+        (RecordStep::DirectorySync, true),
+    ] {
+        for held in [false, true] {
+            let dir = scratch("create-unsynced");
+            let path = dir.join("record");
+            let directory = HeldDirectory::open(&dir).unwrap();
+            let (created, reached) = scripted_run(
+                &[(step, failed)],
+                |_| {},
+                || match held {
+                    false => Mappings::create_bytes(&path, WRITTEN),
+                    true => Mappings::create_bytes_in(&directory, "record".as_ref(), WRITTEN),
+                },
+            );
+            let bytes = fs::read(&path).ok();
+            fs::remove_dir_all(dir).unwrap();
+            let error = created.unwrap_err();
+            assert_eq!(
+                reached.last(),
+                Some(&(step, Some(failed))),
+                "{step:?}, held {held}"
+            );
+            let cause = (Unsynced::of(&error), Unsynced::ran(&error));
+            let read = (error.kind(), error.raw_os_error(), error.to_string());
+            seen.push((step, held, cause, read, bytes));
+            let read = (full.kind(), None, full.to_string());
+            expected.push((step, held, (true, ran), read, Some(WRITTEN.to_vec())));
+        }
+    }
+    assert_eq!(
+        seen, expected,
+        "(the failed step, the held form, (the unsynced cause, whether the sync ran), (the kind, the errno, the \
+         text), the bytes at the record's name)"
+    );
+}
+
 /// `write_kept_answered` composes the steps of `write_kept` in the same order and returns the written file
 /// beside the writer's answer. Over an untroubled write, a directory sync that fails, a look behind the
 /// rename that reads another file, and that look ahead of a directory sync that fails as well, the two reach
@@ -2406,7 +2459,7 @@ fn a_create_only_write_takes_an_absent_name_and_leaves_a_standing_entry_as_it_st
         ),
         (
             "in the held directory",
-            |dir| Mappings::create_bytes_in(&held(dir), "record".as_ref(), WRITTEN),
+            |dir| Mappings::create_bytes_in(held(dir), "record".as_ref(), WRITTEN),
             |dir| Mappings::write_bytes_in(&held(dir), "record".as_ref(), WRITTEN),
         ),
     ];

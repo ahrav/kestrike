@@ -3668,9 +3668,66 @@ fn retaken(report: &Report) -> Vec<(u32, u64, u64)> {
 }
 
 #[test]
-fn two_hosts_that_stand_for_each_other_and_each_hold_a_shard_yield_their_roles_and_both_shards_are_taken_over()
+fn two_hosts_that_stand_for_each_other_and_each_hold_a_shard_take_each_other_s_shard_over_with_no_successor_ahead()
  {
     let report = passing(&Config::held_ring(1));
+    assert_eq!(hosts::expected(&report), Verdict::Pass);
+    assert_eq!(report.alarms(), Verdict::Pass);
+    let [(first, h0), (second, h3)] = hosts::RING;
+    let held: Vec<(u64, u32)> = (report.hosts.held.iter())
+        .map(|&(_, host, shard)| (host, shard))
+        .collect();
+    assert_eq!(held, [(h0, first), (h3, second)]);
+    let moved = |shard: u32| {
+        let mut acquired = (report.hosts.takeovers.iter())
+            .filter(|attempt| attempt.shard == shard && attempt.refused.is_none());
+        let attempt = acquired.next().expect("the shard's takeover");
+        (attempt.host, attempt.round)
+    };
+    for (shard, standby) in [(first, h3), (second, h0)] {
+        let (owner, taken) = moved(shard);
+        assert!(
+            owner == standby && taken <= hosts::RING_ROUNDS,
+            "shard {shard}: host {owner} takes the shard over in round {taken}"
+        );
+        let ahead: Vec<&reconcile::Stepped> = (report.recon.outcomes.iter())
+            .filter(|row| row.round < taken)
+            .filter(|row| matches!(row.step, Step::Reserve { shard: of, .. } if of.get() == shard))
+            .collect();
+        assert_eq!(ahead, [] as [&reconcile::Stepped; 0], "shard {shard}");
+    }
+    let runs = silent_runs(&report);
+    let [(2, from, until)] = runs[..] else {
+        panic!("the served shard that names H3 alone reads its standby silent: {runs:?}");
+    };
+    let named = (report.recon.designations.iter())
+        .find(|designation| designation.shard == 2)
+        .expect("the served shard's successor");
+    assert!(
+        ![h0, h3].contains(&named.host)
+            && from < named.round
+            && until == Some(named.round + reconcile::TICK_ROUNDS),
+        "shard 2: the blocker stands from round {from} to {until:?}, and host {} is named in round {}",
+        named.host,
+        named.round
+    );
+    assert_eq!(standby_silent_counts(&report), [0, 1, 0]);
+}
+
+#[test]
+fn control_with_no_wait_for_a_takeover_two_holding_hosts_yield_their_roles_and_successors_take_both_shards()
+ {
+    use crate::failover::zone_loop::UNWAITED;
+    UNWAITED.set(true);
+    let report = run(&Config::held_ring(1));
+    UNWAITED.set(false);
+    let report = report.expect("a run inside the limits");
+    assert_eq!(
+        report.credit(),
+        Verdict::Pass,
+        "{}",
+        report.lines().join("\n")
+    );
     assert_eq!(hosts::expected(&report), Verdict::Pass);
     assert_eq!(report.alarms(), Verdict::Pass);
     let [(first, h0), (second, h3)] = hosts::RING;
@@ -3754,7 +3811,9 @@ fn a_successor_whose_wait_runs_ahead_of_its_attachment_enrolls_behind_it_and_tak
 {
     let [(first, _), (second, _)] = hosts::RING;
     let ahead = owners::Ahead::run(first as usize - 1);
+    crate::failover::zone_loop::UNWAITED.set(true);
     let report = run(&Config::held_ring(1));
+    crate::failover::zone_loop::UNWAITED.set(false);
     let (enrolled, withheld) = (owners::Ahead::enrolled(), owners::Ahead::withheld());
     drop(ahead);
     let report = report.expect("a run inside the limits");
@@ -3812,7 +3871,9 @@ fn a_successor_that_enrolls_with_no_device_reading_is_attached_ahead_of_its_desi
  {
     let [(first, _), _] = hosts::RING;
     let ahead = owners::Ahead::unread(first as usize - 1);
+    crate::failover::zone_loop::UNWAITED.set(true);
     let report = run(&Config::held_ring(1));
+    crate::failover::zone_loop::UNWAITED.set(false);
     let enrolled = owners::Ahead::enrolled();
     drop(ahead);
     let report = report.expect("a run inside the limits");
@@ -3890,42 +3951,95 @@ fn a_standby_whose_host_returns_writes_its_shard_record_back_in_its_first_view_p
 }
 
 #[test]
-fn control_without_the_unhealthy_count_two_holding_hosts_keep_their_roles_and_neither_shard_is_taken_over()
+fn control_without_the_unhealthy_count_a_holding_standby_keeps_its_role_for_the_shard_its_owner_serves()
  {
     use crate::failover::zone_loop::UNCOUNTED;
     UNCOUNTED.set(true);
     let report = run(&Config::held_ring(1));
     UNCOUNTED.set(false);
     let report = report.expect("a run inside the limits");
-    assert_eq!(hosts::expected(&report), Verdict::Unrun(hosts::RING_MOVED));
+    assert_eq!(hosts::expected(&report), Verdict::Pass);
     let [(first, h0), (second, h3)] = hosts::RING;
-    let held_restart = Some(Blocker::RestartHeld);
-    assert_eq!(
-        (blocked(&report, first), blocked(&report, second)),
-        (held_restart, held_restart),
-        "each held restart is its shard's named blocker, so the settle rule passes"
-    );
-    assert_eq!(
-        report.credit(),
-        Verdict::Unrun(hosts::RING_MOVED),
-        "the credit reads the ring's witness missing"
-    );
     let held: Vec<(u64, u32)> = (report.hosts.held.iter())
         .map(|&(_, host, shard)| (host, shard))
         .collect();
     assert_eq!(held, [(h0, first), (h3, second)]);
     let moved = taken(&report);
     assert!(
-        moved
-            .iter()
-            .all(|&(shard, _)| shard != first && shard != second),
-        "{moved:?}"
+        moved.contains(&(first, h3)) && moved.contains(&(second, h0)),
+        "each holding standby takes the other's shard: {moved:?}"
     );
     assert_eq!(silent_runs(&report), []);
     assert_eq!(standby_silent_counts(&report), [0]);
-    let missing = "missing [\"owner-attach-ended\", \"shard-silent\", \"standby-silent\"] extra []";
+    let named: Vec<u32> = (report.recon.designations.iter())
+        .filter(|named| named.round < moved_round(&report, first))
+        .map(|named| named.shard)
+        .collect();
+    assert_eq!(named, [0u32; 0], "shard 2 keeps H3 while H3 holds");
+    let missing = "missing [\"standby-silent\"] extra []";
     assert_eq!(
         report.alarms(),
         Verdict::Fail(alarms::ALARM_SET, missing.to_owned())
+    );
+}
+
+fn moved_round(report: &Report, shard: u32) -> u64 {
+    let mut acquired = (report.hosts.takeovers.iter())
+        .filter(|attempt| attempt.shard == shard && attempt.refused.is_none());
+    acquired.next().expect("the shard's takeover").round
+}
+
+const STOPPED: u64 = 40;
+const TAKEOVER_ROUNDS: u64 = crate::failover::zone_loop::config::FENCE_PERIODS
+    * (reconcile::SETTLE_FLOOR_US / super::super::ROUND_US + 1)
+    + reconcile::SILENT_PERIODS as u64 * hosts::REPORT_ROUNDS;
+const _: () = assert!(TAKEOVER_ROUNDS == 93);
+
+#[test]
+fn a_standby_that_nominates_and_stops_inside_its_takeover_s_wait_gets_its_successor_within_the_bound()
+ {
+    use super::faults::{Action, Episode, Trigger};
+    let config = Config::held_ring(1);
+    let _guards = guards(&config);
+    let mut draws = Draws::record(config.root);
+    let mut fleet = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS).expect("a recorded topology");
+    fleet.faults.push(Episode {
+        trigger: Trigger::AtTime(STOPPED),
+        scope: vec![3],
+        action: Action::Crash,
+        heal: None,
+    });
+    let report = fleet.play_script(draws).expect("a run inside the limits");
+    let [(first, h0), (_, h3)] = hosts::RING;
+    let advanced = |wanted: &dyn Fn(&Step) -> bool| {
+        let mut rows = (report.recon.outcomes.iter()).filter(|row| row.advanced());
+        rows.find(|row| wanted(&row.step)).map(|row| row.round)
+    };
+    let ended = advanced(
+        &|step| matches!(step, Step::End { shard, host, .. } if shard.get() == first && host.get() == h0),
+    );
+    assert!(
+        ended.is_some_and(|round| round < STOPPED),
+        "H3's nomination ends H0's attach ahead of H3's stop: {ended:?}"
+    );
+    let reserved =
+        advanced(&|step| matches!(step, Step::Reserve { shard, .. } if shard.get() == first));
+    let bound = TAKEOVER_ROUNDS;
+    assert!(
+        reserved.is_some_and(|round| STOPPED < round && round <= STOPPED + bound),
+        "the loop reserves shard {first}'s successor in round {reserved:?}, within {bound} rounds of the stop"
+    );
+    let named = (report.recon.designations.iter())
+        .find(|designation| designation.shard == first)
+        .expect("the shard's successor");
+    assert!(![h0, h3].contains(&named.host), "{named:?}");
+    let mut acquired = (report.hosts.takeovers.iter())
+        .filter(|attempt| attempt.shard == first && attempt.refused.is_none());
+    let taken = acquired.next().expect("the shard's takeover");
+    assert!(
+        taken.host == named.host && named.round < taken.round,
+        "host {} takes shard {first} over in round {}",
+        taken.host,
+        taken.round
     );
 }
