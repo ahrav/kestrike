@@ -28,6 +28,7 @@ use super::{CallFaults, Faults, OpenError, Table};
 use crate::DYNAMODB;
 use crate::client::Stage;
 use crate::config::Config;
+use crate::credentials::Role;
 use crate::fake_table::{FakeTable, ITEM_BYTES, Plant, TABLE_ID};
 use crate::loopback::{
     Answer, CAP, Counting, Credentials, Expect, Manual, Resend, Scripted, Server, faults, greet,
@@ -251,6 +252,7 @@ fn open_refuses_a_failed_call_a_coded_reply_and_an_unusable_table_id() {
         Table::open(store_client(fake.clone(), "fake", DEADLINE), NAME),
         Err(OpenError::Call(fault)) if fault.action == "DescribeTable" && fault.stage == Stage::Exchange
     ));
+    assert_eq!(fake.requests().len(), 1);
     for status in [400, 500] {
         fake.plant(Plant::Reply {
             apply: false,
@@ -294,6 +296,61 @@ fn an_open_that_ends_at_its_lookup_prints_the_step_in_its_line() {
     let head = "DescribeTable call failed: Fault { action: \"DescribeTable\", stage: Connect, \
                 step: lookup, kind: HostUnreachable, elapsed: ";
     assert!(line.starts_with(head), "{line}");
+}
+
+fn unwarmed(fake: &FakeTable, delay: Duration) -> (crate::Client<FakeTable, Manual>, Server) {
+    let metadata = crate::loopback::slow_metadata([delay; 3]);
+    let config = Config::new(service(DEADLINE), "us-east-1")
+        .unwrap()
+        .at("fake".to_owned());
+    let role = Role::at(metadata.address);
+    let client = crate::Client::new(config, fake.clone(), role, Manual::at(origin()));
+    (client, metadata)
+}
+
+#[test]
+fn an_open_whose_call_ends_at_the_credential_wait_describes_the_table_once_more() {
+    let fake = FakeTable::new();
+    let (client, metadata) = unwarmed(&fake, Duration::from_millis(200));
+    let table = Table::open(client, NAME).unwrap();
+    assert_eq!(
+        table.namespace().bytes(),
+        [
+            0x8c, 0x2b, 0x0d, 0x9e, 0x6f, 0x1a, 0x4c, 0x3e, 0x9b, 0x7d, 0x2a, 0x5e, 0x4f, 0x6c,
+            0x1d, 0x03
+        ]
+    );
+    assert_eq!(
+        fake.requests(),
+        [("DescribeTable".to_owned(), json!({ "TableName": NAME }))]
+    );
+    assert_eq!(metadata.served.requests(), 3);
+}
+
+#[test]
+fn an_open_whose_second_call_ends_at_the_credential_wait_ends_there() {
+    let ms = Duration::from_millis;
+    let fake = FakeTable::new();
+    let (client, metadata) = unwarmed(&fake, ms(400));
+    let start = Instant::now();
+    let ended = Table::open(client, NAME);
+    let elapsed = start.elapsed();
+    let fault = match ended {
+        Err(OpenError::Call(fault)) => fault,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(
+        (fault.action, fault.stage, fault.kind),
+        (
+            "DescribeTable",
+            Stage::Credentials,
+            std::io::ErrorKind::TimedOut
+        )
+    );
+    assert!(elapsed >= ms(1000), "{elapsed:?}");
+    assert!(elapsed < ms(1500), "{elapsed:?}");
+    assert!(fake.requests().is_empty());
+    assert_eq!(metadata.served.await_requests(3), 3);
 }
 
 #[test]

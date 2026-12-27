@@ -408,8 +408,6 @@ mod other_format_tests;
 mod reading_label_tests;
 #[cfg(test)]
 mod reading_order_tests;
-// The record writer's create-only form has its callers in tests and in the lab build's provision.
-#[cfg(any(test, kestrike_lab))]
 mod record_create;
 #[cfg(test)]
 mod record_exchange_tests;
@@ -461,7 +459,8 @@ mod staging_sweep_tests;
 mod starts;
 #[cfg(test)]
 mod starts_tests;
-// The supervisor's shell compiles for tests and under the lab cfg alone, and its callers are its cases.
+// The supervisor's shell compiles for tests and under the lab cfg alone: outside its cases its one caller is a
+// lab build of the owner binary, whose word `supervise` runs it and whose word `status` reads its record.
 #[cfg(any(test, kestrike_lab))]
 pub mod supervise;
 mod tool;
@@ -499,39 +498,40 @@ mod wc_tests;
 mod wc_value_equals_tests;
 
 pub use authority::FreshRecords;
-#[cfg(test)]
-pub(crate) use authority::private_read;
 pub(crate) use authority::{
     ASSIGNMENT_NAME, AUTHORITY_NAME, AttachAuthority, HOST_KEY_NAME, REFUSAL_PREFIX,
-    STATE_DIRECTORY_RULE, UNCONFIRMED_PREFIX, authority_directory, named_volatile,
+    STATE_DIRECTORY_RULE, UNCONFIRMED_PREFIX, held_authority_directory, named_volatile,
     state_file_cause,
 };
 #[cfg(test)]
-pub(crate) use behind_open::STAND_IN_READ;
+pub(crate) use authority::{authority_directory, private_read};
 #[cfg(test)]
-pub(crate) use binder::STAND_IN_TYPE;
+pub(crate) use behind_open::STAND_IN_READ;
+pub use binder::SESSION_SPAN;
+#[cfg(any(test, kestrike_lab))]
+pub(crate) use binder::private_canonical_outside_proc;
 pub use binder::{
     BindError, BindRequest, Binder, DeviceState, EarlierBoot, EarlierRecord, EniRequest, PathFault,
     RELEASE_SCOPE, Rebound, Released, StateDirFault, StateDirRefusal, VfioPosture, mappings_path,
     prepare_state_dir, private_state_dir, shell_word,
 };
-pub(crate) use binder::{Trusted, VFIO, private_canonical_outside_proc};
+#[cfg(test)]
+pub(crate) use binder::{OPENED, STAND_IN_TYPE};
+pub(crate) use binder::{Trusted, VFIO};
 pub use block_device::Part;
 pub use boot_mark::{BOOT_MARK_NAME, BootMark, BootMarkRefusal, MarkedBoot};
 pub(crate) use eni::ENA_PCI;
 pub use eni::{Eni, EniClass, EniClasses, EniError, NetState, is_eni_id};
 #[cfg(test)]
 pub(crate) use group::{GroupError, vfio_request};
-pub use held_directory::reaches_held;
-#[cfg(any(test, kestrike_lab))]
-pub(crate) use held_directory::reopened_regular;
 pub(crate) use held_directory::{
-    Alias, HeldDirectory, Misplaced, OPEN_RETRIES, Place, opened_path, past_pin,
+    Alias, Misplaced, OPEN_RETRIES, Place, opened_path, past_pin, reopened_regular,
 };
 #[cfg(test)]
 pub(crate) use held_directory::{
-    CALLS, EXCHANGE_ERRNO, INTERRUPTED, UNEXAMINED, UNREAD, UNREPORTED,
+    CALLS, EXCHANGE_ERRNO, INTERRUPTED, PINNED, UNEXAMINED, UNREAD, UNREPORTED,
 };
+pub use held_directory::{HeldDirectory, reaches_held};
 #[cfg(test)]
 pub(crate) use host::INSTANCE_MARK;
 pub(crate) use host::STATUS_BYTES;
@@ -546,27 +546,30 @@ pub(crate) use identity::{
 };
 pub(crate) use kind::SERIAL_MAX;
 pub use kind::{DeviceKind, DeviceRequest, is_serial};
-pub(crate) use lock::{
-    DEVICE_LOCKS, LOCK_NAME, OtherDirectory, OwnerLockShare, open_directory, overflow_uid,
+pub use lock::{
+    DEVICE_LOCKS, DeviceLock, LOCK_NAME, LockOwnerRefusal, OverflowUserRefusal, OwnerLock,
 };
-pub use lock::{DeviceLock, LockOwnerRefusal, OverflowUserRefusal, OwnerLock};
-#[cfg(any(test, kestrike_lab))]
+pub(crate) use lock::{OtherDirectory, OwnerLockShare, open_directory, overflow_uid};
 pub(crate) use mappings::DISPLACED_SUFFIX;
-pub(crate) use mappings::FORMAT_VERSION as MAPPINGS_VERSION;
+pub use mappings::FORMAT_VERSION as MAPPINGS_VERSION;
 #[cfg(test)]
 pub(crate) use mappings::{
     CLEANUP_LOOK_ERRNO, CLEANUP_UNLINK_ERRNO, LINKED, MODE_KEPT, PROCFS_USER,
 };
-pub use mappings::{EniBinding, KEPT_ACT, KeptStaging, Mappings, MappingsError, NvmeBinding};
+pub use mappings::{
+    CROSSING, EniBinding, KEPT_ACT, KeptStaging, Mappings, MappingsError, NvmeBinding,
+};
 pub(crate) use mappings::{
     Family, MAPPINGS_NAME, STAGING_SUFFIX, canonical_number, check_record_name, staged_record,
     sweep, sweep_at,
 };
-pub(crate) use mappings::{Unconfirmed, Unsynced};
+pub(crate) use mappings::{Unconfirmed, Unlooked, Unsynced};
 pub use metadata::{Answered, ENDPOINT, Imds, LIMITS, Limits, Metadata};
-#[cfg(any(test, kestrike_lab))]
 pub(crate) use record_create::Taken;
 pub use record_reads::{Asked, Sysfs, bounded, record_reads};
 pub use starts::{LEAST_RAN, Lost, PERIOD, Series, Span, WINDOWS, pause, series};
 pub(crate) use tool::{Word, raw};
-pub use wc::{KernelFault, ManifestStep, ModuleLine, VFIO_MODULES, WcError, WcManifest, WcModule};
+pub use wc::{
+    KernelFault, MANIFEST_BYTES, ManifestStep, ModuleLine, VFIO_MODULES, WcError, WcManifest,
+    WcModule,
+};

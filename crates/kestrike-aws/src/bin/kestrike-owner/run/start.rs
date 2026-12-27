@@ -8,7 +8,7 @@
 //!   device, store or port, and a refusal of any of them ends the run with the status of a refusal. So is the
 //!   endpoint's caps, which the plan gives over the storage it initialized (`Plan::owner`): the engine's
 //!   memory is no device, store or port. The configuration is loaded through the admission the lab's other
-//!   two words pass (`lab_provision`), which judges its places with it: the state directory by the walk that
+//!   words pass (`lab_provision`), which judges its places with it: the state directory by the walk that
 //!   holds it private to its user, and the configuration and the key file under no name that a record write,
 //!   the lock's sweep or the mark of the boot takes. So against other users the lock is taken in an admitted
 //!   directory alone, and its sweep removes no file the run was given: the same user or root can exchange
@@ -16,6 +16,9 @@
 //!   configuration's own clients and PUT grant (`PrincipalKeys::of`). The dataplane's values come from the
 //!   judged plan alone, by one call (`Plan::dataplane`), and the endpoint's caps by no other road than
 //!   `Plan::owner`.
+//! - NAMESPACE-BEFORE-STORAGE: After accepting the plan, the run checks the host time namespace before calling
+//!   `plan.storage`. On refusal, the run ends with `End::Failed` and the line
+//!   `the time namespace is refused: {refused}`.
 //! - ONE-CPU: the owner's CPU is sampled once, beside the recovery CPUs that leave it out
 //!   (`plan::recovery_cpus`), and the start binds its thread to it behind the two handoffs and ahead of
 //!   every step below. The dataplane's start pins the owner's thread to the CPU it reads the thread on, so it
@@ -79,6 +82,7 @@ use kestrike::host::keys::PrincipalKeys;
 use kestrike::host::lab::{LabStop, lab_client, lab_provision};
 use kestrike::host::link::Incarnation;
 use kestrike::host::plan::{self, Plan};
+use kestrike::host::time_namespace::{self, Source};
 use kestrike::host::{HostGate, Inputs, LabQualification};
 use kestrike::native::{Ended, bring_up};
 use kestrike::net::OwnerConfig;
@@ -116,6 +120,21 @@ impl Words {
             incarnation: Incarnation::new(number)?,
             ended: *ended,
         })
+    }
+
+    /// The command line of these words behind the binary's name, `run` first: the words [`read`](Self::read)
+    /// reads back, with the label by its word of [`LABELS`]. The supervisor starts each incarnation with it.
+    pub(crate) fn written(&self) -> Vec<OsString> {
+        let (config, incarnation) = (self.config.as_os_str(), self.incarnation.get());
+        vec![
+            "run".into(),
+            "--config".into(),
+            config.to_owned(),
+            "--incarnation".into(),
+            incarnation.to_string().into(),
+            "--ended".into(),
+            word(self.ended).into(),
+        ]
     }
 }
 
@@ -352,13 +371,17 @@ impl Start<'_> {
             Ok(sampled) => sampled,
             Err(failed) => return self.ended(End::Failed, failed),
         };
-        let plan = match Plan::of(&config, cpus.0) {
+        let plan = match Plan::of(&config, cpus.0, None) {
             Ok(plan) => plan,
             Err(refused) => {
                 let line = format!("the configuration is refused: {refused}");
                 return self.ended(End::Refused, line);
             }
         };
+        if let Err(refused) = time_namespace::check(&Source::host()) {
+            let line = format!("the time namespace is refused: {refused}");
+            return self.ended(End::Failed, line);
+        }
         let storage = match plan.storage(LinuxPlatform) {
             Ok(storage) => storage,
             Err(failed) => return self.ended(End::Failed, failed),
@@ -378,7 +401,9 @@ impl Start<'_> {
         // The guard stands ahead of the first custody of a device and until the run's last line is drained.
         let stop = match LabStop::install() {
             Ok(stop) => stop,
-            Err(error) => return finished(End::Failed, format!("SIGTERM: {error}"), lines),
+            Err(error) => {
+                return finished(End::Failed, format!("the stop signals: {error}"), lines);
+            }
         };
         let planned = Planned {
             words: &words,
@@ -504,7 +529,7 @@ impl Start<'_> {
                 binding,
                 key: Key::attachment(assignment.fields().incarnation),
             };
-            let mut stage = Stage::new(host, lock, &mappings, limits);
+            let mut stage = Stage::new(host, lock, &mappings, plan.spdk(), limits);
             let mut budget = EngineBudget::new(plan::BUDGET);
             let custody = left(|| {
                 keys.with_view(|keys| {
