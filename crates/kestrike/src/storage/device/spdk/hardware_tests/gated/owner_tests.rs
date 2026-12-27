@@ -626,6 +626,69 @@ fn a_tenure_opens_the_serving_clock_of_its_run_once_and_reads_it() {
     assert!(readings.get() > 0, "{tenured:?}");
 }
 
+/// Each turn of the fill blocks the owner's thread for one and a half report deadlines of the device double.
+#[test]
+fn a_fill_whose_turns_outlast_the_report_deadline_is_acknowledged_on_the_paced_clock_alone() {
+    use super::super::cell::channel::Replied;
+    use super::ops::{Link, Plant};
+    use super::ops_tests::{fill, replied, served};
+    let floor = super::owner::DEADLINE_FLOOR_US;
+    let stall = Duration::from_micros(floor + floor / 2);
+    let filled = |serving_clock: &dyn Fn() -> Box<dyn ServingClock>| {
+        let setup = owner_setup();
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let (mut rig, _) = rig(&arena);
+        let mut doubled = Doubled {
+            limits: ReservationLimits::new(8, 2, floor, floor).unwrap(),
+            ..Doubled::new()
+        };
+        let link: Link = Box::new(move |(request, ended), _| {
+            if request.is_some() && ended.is_none() {
+                std::thread::sleep(stall);
+            }
+        });
+        let run = Run {
+            serving_clock,
+            ..Run::of(1)
+        };
+        let seen = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let plant = Plant {
+            link: Some(link),
+            seen: Some(Rc::clone(&seen)),
+            ..Plant::default()
+        };
+        let rigged = (&mut rig, &mut doubled, &setup);
+        let (tenured, replies) = served(rigged, run, plant, &[fill(12, 1, 0)]);
+        let seen = seen.borrow().clone();
+        (replied(&replies), seen, tenured)
+    };
+    let (paced, seen, tenured) = filled(&Paced::open);
+    assert_eq!(paced, [Replied::Acked], "{seen:?} {tenured:?}");
+    let (boot, seen, tenured) = filled(&boot_clock);
+    assert_eq!(boot, [Replied::Error], "{seen:?} {tenured:?}");
+}
+
+#[test]
+fn each_run_that_states_a_patience_of_200_ms_opens_the_paced_clock() {
+    let files = [
+        ("commands_tests.rs", include_str!("commands_tests.rs")),
+        ("reading_tests.rs", include_str!("reading_tests.rs")),
+        ("crash_tests.rs", include_str!("crash_tests.rs")),
+        ("crash_tests/point.rs", include_str!("crash_tests/point.rs")),
+        ("instants_tests.rs", include_str!("instants_tests.rs")),
+    ];
+    for (name, text) in files {
+        let runs: Vec<&str> = (text.split("let run = Run {").skip(1))
+            .filter_map(|rest| rest.split_once("..Run::of("))
+            .map(|(run, _)| run)
+            .filter(|run| run.contains("200_000"))
+            .collect();
+        assert_eq!(runs.len(), 1, "{name}: {runs:?}");
+        let paced = runs[0].contains("\n            serving_clock: &Paced::open,\n");
+        assert!(paced, "{name}: {}", runs[0]);
+    }
+}
+
 #[test]
 fn an_empty_store_opens_fresh_and_its_clean_stop_opens_warm_with_one_stop_a_tenure() {
     let setup = owner_setup();
