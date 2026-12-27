@@ -1735,6 +1735,7 @@ pub(super) fn retried(tries: u32, mut publish: impl FnMut() -> bool) -> Result<(
     Err(())
 }
 
+/// `Settling` tracks whether an earlier run's takeover write could account for an observed role change.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Settling {
     unsettled: bool,
@@ -1750,6 +1751,9 @@ impl Settling {
     }
 
     pub(super) fn read(&mut self, record: &ShardRecord) {
+        if !self.unsettled {
+            return;
+        }
         let written = (self.last.as_ref())
             .is_some_and(|last| Target::of(last) == Target::of(record) && last != record);
         self.unsettled &= !written;
