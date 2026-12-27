@@ -3346,6 +3346,14 @@ fn kept_files(dir: &Path) -> Vec<(String, Vec<u8>)> {
     files
 }
 
+/// [`kept_files`] with each file's bytes as its text, so a failed comparison names the file that went or changed.
+fn kept_texts(dir: &Path) -> Vec<(String, String)> {
+    let files = kept_files(dir).into_iter();
+    files
+        .map(|(name, bytes)| (name, String::from_utf8(bytes).unwrap()))
+        .collect()
+}
+
 fn names(dir: &Path) -> Vec<String> {
     files(dir).into_iter().map(|(name, _)| name).collect()
 }
@@ -5658,13 +5666,6 @@ fn a_start_refuses_a_state_directory_whose_end_record_names_a_held_release() {
             Ok(()),
         ),
     ];
-    // Each kept file by its name with its text, so a failure names the file that went or changed.
-    let kept = |state: &Path| -> Vec<(String, String)> {
-        let files = kept_files(state).into_iter();
-        files
-            .map(|(name, bytes)| (name, String::from_utf8(bytes).unwrap()))
-            .collect()
-    };
     for (what, served, end, staged, answer) in rows {
         let client = Client::new("serve", false);
         mappings(false)
@@ -5690,9 +5691,9 @@ fn a_start_refuses_a_state_directory_whose_end_record_names_a_held_release() {
             staged_record(&client.state.join("end.tmp"), whole.as_bytes());
             staged_record(&client.state.join("ready.tmp"), b"");
         }
-        let stood = kept(&client.state);
+        let stood = kept_texts(&client.state);
         let admitted = super::hosted::admitted(&client.start, Duration::ZERO).map(drop);
-        let left = kept(&client.state);
+        let left = kept_texts(&client.state);
         assert_eq!(admitted, answer, "{what}");
         match answer {
             Err(_) => assert_eq!(
