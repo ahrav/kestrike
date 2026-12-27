@@ -84,6 +84,20 @@ fn a_recorded_signal_ends_a_clean_role_uncredited_with_exit_5() {
     assert_eq!(ended.credited, Value::Bool(false));
 }
 
+/// The verdict line is one line whatever the failure's text holds: a line feed stands in it as
+/// `\n`, a backslash and an `n`. A role that writes the line as it stands writes two lines here.
+#[test]
+fn a_failure_that_holds_a_line_feed_leaves_the_verdict_on_one_line() {
+    let ended = finish("role-one-line", Ok(1), |_, execution| {
+        execution.fail(Text::from("a first line\na second line"));
+    });
+    assert_eq!(ended.code, 1, "{}{}", ended.out, ended.err);
+    assert_eq!(
+        ended.out,
+        "host-pair/owner: not credited: a first line\\na second line\n"
+    );
+}
+
 #[test]
 fn a_held_group_ends_the_role_with_exit_4_and_its_custody_line() {
     let ended = finish("role-held", Ok(0), |_, execution| {
