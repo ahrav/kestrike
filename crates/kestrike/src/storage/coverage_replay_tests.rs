@@ -103,6 +103,7 @@ use super::store::{Client, Item, Key, Outcome, Store, Unavailable, Version, Writ
 use super::store_tests::{client, record, shard};
 use super::{CacheVersion, session_at};
 use crate::failover::records::{CoveragePage, Namespace, Record, ShardRecord};
+use crate::net::ownership::{Shard, ShardGeneration};
 
 macro_rules! runs {
     ($($name:literal: $steps:literal, $recipe:literal;)*) => {
@@ -1482,18 +1483,32 @@ fn a_further_read_or_another_withdrawal_fails_at_its_state() {
     assert_eq!(last.agree(), Err(other.into()));
 }
 
-/// A store whose shard record has a third page is refused with its pages as they were created.
+/// A store whose shard record has a third page, another generation or another shard is refused, the first with its
+/// pages as they were created.
 #[test]
 fn a_shard_record_of_another_world_is_refused_ahead_of_any_request() {
     let (name, json, ..) = RUNS[4];
     let trace = parsed(json, "coverage", MODEL).unwrap();
+    let refused = |other: ShardRecord| {
+        let store = Shared::new();
+        client(&store).create_shard(other).unwrap();
+        let refused = Replay::new(name, &trace, Driver::Faithful, (&store, &other));
+        let error = "a shard record of another world";
+        assert_eq!(refused.err().unwrap(), error);
+        store
+    };
     let pages = 3.try_into().unwrap();
-    let other = ShardRecord { pages, ..world() };
-    let store = Shared::new();
-    client(&store).create_shard(other).unwrap();
-    let refused = Replay::new(name, &trace, Driver::Faithful, (&store, &other));
-    let error = "a shard record of another world";
-    assert_eq!(refused.err().unwrap(), error);
+    let store = refused(ShardRecord { pages, ..world() });
+    let generation = ShardGeneration::new(4).unwrap();
+    refused(ShardRecord {
+        generation,
+        ..world()
+    });
+    let other = Shard::new(8).unwrap();
+    refused(ShardRecord {
+        shard: other,
+        ..world()
+    });
     assert_eq!(store.0.borrow().commit_count(&Key::Page(shard(), 2)), 1);
 }
 
