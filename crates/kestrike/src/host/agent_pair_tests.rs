@@ -1,31 +1,27 @@
 use super::{
-    Agent, Inputs, OWN, REPORT_US, Synced, answer, boot_of, keys, placement, record, reporting,
-    slices, status,
+    Agent, Inputs, OWN, REPORT_US, Synced, answer, boot_of, directory, keys, placement, record,
+    reporting, slices, status,
 };
 use crate::failover::detect::host::Reading;
 use crate::failover::detect::tests::{DECLARED, SILENT, bounds, clock};
-use crate::failover::records::{Host, ShardRecord, VolumeId};
+use crate::failover::records::{ShardRecord, VolumeId};
 use crate::failover::report::Phase;
 use crate::failover::sim::host;
 use crate::host::HostGate;
 use crate::host::link::tests::run;
 use crate::host::link::{Inbound, Status};
+use crate::host::time_namespace::Source;
 use crate::net::ownership::ActivatedEpoch;
 
 const PEER: u64 = 11;
 const WINDOWS: u64 = 120;
 
 fn agent_of(own: u64, boot: [u8; 16], booted_at_us: u64) -> Agent {
-    let all = [OWN, 11, 12, 13, 14, 21, 22, 31];
-    let peers: Vec<Host> = (all.into_iter())
-        .filter(|peer| *peer != own)
-        .map(host)
-        .collect();
     Agent::new(
-        &HostGate::qualified(),
+        (&HostGate::qualified(), &Source::INITIAL),
         (host(own), boot, booted_at_us),
         bounds(),
-        keys(host(own), &peers),
+        keys(host(own)),
         reporting(host(own), REPORT_US),
     )
     .unwrap()
@@ -51,7 +47,7 @@ fn crossed(first_holds: bool, second_holds: bool) -> [Vec<VolumeId>; 2] {
         record(3, PEER, Some(OWN)),
         record(4, OWN, Some(PEER)),
     ];
-    let placement = placement();
+    let directory = directory(1, &placement());
     let mut agents = [
         agent_of(OWN, boot_of(host(OWN)), 500),
         agent_of(PEER, boot_of(host(PEER)), 500),
@@ -81,7 +77,7 @@ fn crossed(first_holds: bool, second_holds: bool) -> [Vec<VolumeId>; 2] {
                     probes: &slices(&replies),
                     sync: (now == 0).then_some(Synced {
                         records: &records,
-                        placement: &placement,
+                        directory: &directory,
                     }),
                     clock: clock(now),
                     ..Inputs::NONE
@@ -117,10 +113,10 @@ fn two_held_owners_that_stand_by_for_each_other_are_each_nominated() {
 
 fn restarted(syncs_again: bool, after: Option<Phase>) -> (usize, usize) {
     let records = [record(1, PEER, Some(OWN))];
-    let placement = placement();
+    let directory = directory(1, &placement());
     let synced = Synced {
         records: &records,
-        placement: &placement,
+        directory: &directory,
     };
     let mut standby = agent_of(OWN, boot_of(host(OWN)), 500);
     let mut owner = agent_of(PEER, boot_of(host(PEER)), 500);
@@ -172,25 +168,17 @@ fn restarted(syncs_again: bool, after: Option<Phase>) -> (usize, usize) {
 }
 
 #[test]
-fn an_owner_whose_agent_starts_again_without_a_sync_keeps_its_serving_shard() {
+fn an_owner_whose_agent_starts_again_sends_no_heartbeat_until_it_syncs() {
     let serving = Some(Phase::Serving);
     let (sent, beats) = restarted(true, serving);
     assert!(sent == 0 && beats > 0, "a start that syncs: {sent} {beats}");
-    let (sent, beats) = restarted(false, serving);
-    assert!(
-        sent == 0 && beats > 0,
-        "a start with no sync: {sent} {beats}"
-    );
-    let (sent, beats) = restarted(false, Some(Phase::Held));
-    assert!(
-        sent > 0 && beats > 0,
-        "a start with no sync whose process holds: {sent} {beats}"
-    );
-    let (sent, beats) = restarted(false, None);
-    assert!(
-        sent > 0 && beats > 0,
-        "a start with no sync and no status: {sent} {beats}"
-    );
+    for after in [serving, Some(Phase::Held), None] {
+        let (sent, beats) = restarted(false, after);
+        assert!(
+            sent > 0 && beats == 0,
+            "a start with no sync, its process {after:?}: {sent} {beats}"
+        );
+    }
 }
 
 fn beside(first_holds: bool, second: Phase, cut: std::ops::Range<u64>) -> (usize, usize) {
@@ -222,7 +210,7 @@ fn publishing(
             ..records[1]
         },
     ];
-    let placement = placement();
+    let directory = directory(1, &placement());
     let synced = |now: u64| {
         let records = match Some(now) == owned.bumped {
             true => &bumped,
@@ -230,7 +218,7 @@ fn publishing(
         };
         (now == 0 || Some(now) == owned.bumped).then_some(Synced {
             records,
-            placement: &placement,
+            directory: &directory,
         })
     };
     let mut standby = agent_of(OWN, boot_of(host(OWN)), 500);
@@ -335,7 +323,7 @@ fn chained(chain: &Chain) -> (usize, usize) {
         record(2, PEER, Some(OWN)),
         record(3, MATE, Some(PEER)),
     ];
-    let placement = placement();
+    let directory = directory(1, &placement());
     let hosts = [OWN, PEER, MATE];
     let mut agents = hosts.map(|own| agent_of(own, boot_of(host(own)), 500));
     let mut beats: [Vec<Vec<u8>>; 3] = Default::default();
@@ -383,7 +371,7 @@ fn chained(chain: &Chain) -> (usize, usize) {
                     probes: &slices(&asked),
                     sync: (now == 0).then_some(Synced {
                         records: &records,
-                        placement: &placement,
+                        directory: &directory,
                     }),
                     clock: clock(now),
                     ..Inputs::NONE
@@ -447,10 +435,10 @@ fn a_standby_back_from_a_cut_that_began_ahead_of_the_owner_s_hold_nominates_no_l
 
 fn beside_a_lost_owner(own_holds: bool) -> usize {
     let records = [record(1, PEER, Some(OWN)), record(2, OWN, Some(PEER))];
-    let placement = placement();
+    let directory = directory(1, &placement());
     let synced = Synced {
         records: &records,
-        placement: &placement,
+        directory: &directory,
     };
     let mut standby = agent_of(OWN, boot_of(host(OWN)), 500);
     let mut owner = agent_of(PEER, boot_of(host(PEER)), 500);

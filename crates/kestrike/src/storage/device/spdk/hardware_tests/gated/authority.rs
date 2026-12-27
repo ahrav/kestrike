@@ -3,9 +3,9 @@
 //!
 //! Invariants:
 //!
-//! - LAID-ONCE: The writer writes only where the local source of the locked state directory reports the record
-//!   absent. An `authority` entry that stands at that report, readable or not, stays byte for byte and the
-//!   command ends 1. The rule holds among writers that hold the owner lock: the report and the writer's rename
+//! - LAID-ONCE: [`laid`] writes only where the local source of the locked state directory reports the record
+//!   absent. If the source reports an existing `authority` entry, [`laid`] preserves its bytes regardless of
+//!   readability, and the command exits with status 1. The rule holds among writers that hold the owner lock: the report and the writer's rename
 //!   are two calls, and the rename replaces an entry that a writer outside the lock places between them. Run
 //!   once a cycle behind the wipe, as the gated guide orders, a later start of the cycle meets the record its
 //!   first start met.
@@ -59,11 +59,14 @@ const ATTACHMENT_RULE: &str =
 /// that names a wipe states it in these words, and the gated guide states the same rule for the step `wipe`.
 /// A `stop` that ended with 0 freed the device and found no custody mark of its boot; one whose release did not
 /// free the device ends with 1 behind its unit's end and keeps the mappings record for its next run, which a
-/// wipe would remove under a device still bound.
+/// wipe would remove under a device still bound. A custody mark of the running boot goes by a reboot, behind
+/// which it reads stale, or by the owner of a `start` that makes the proof of a quiet controller, which
+/// removes it.
 pub(crate) const QUIET: &str = "once no command or owner still uses the state directory and the device of an \
                                 earlier cycle is confirmed handed back, by a stop of the cell that ended \
                                 with 0 or by a directory that holds no mappings record; a custody mark of \
-                                this boot is no wipe's to clear, and the cell answers it with a reboot";
+                                this boot is no wipe's to clear, and the cell answers it with a reboot or \
+                                with a start whose owner makes the proof of a quiet controller";
 
 /// Why [`laid`] did not report a record laid.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -98,6 +101,14 @@ pub(crate) fn laid(lock: &mut crate::bind::OwnerLock, record: &LocalRecord) -> R
         Ok(_) => return Err(Unlaid::Standing("a record that reads".to_owned())),
         Err(refused) => return Err(Unlaid::Standing(shown(&refused))),
     }
+    written(lock, record)
+}
+
+pub(crate) fn written(
+    lock: &mut crate::bind::OwnerLock,
+    record: &LocalRecord,
+) -> Result<(), Unlaid> {
+    let shown = |error: &dyn std::fmt::Debug| format!("{error:?}");
     (lock.persist_local(record)).map_err(|error| Unlaid::Unwritten(shown(&error)))?;
     match LocalSource::local(&*lock) {
         Ok(read) if &read == record => Ok(()),
@@ -403,7 +414,7 @@ pub(crate) fn prepared(
     prepared_by(var, caller, out, &placed)
 }
 
-pub(super) fn prepare_command(var: Var<'_>) -> i32 {
+pub(crate) fn prepare_command(var: Var<'_>) -> i32 {
     let caller = (0, (own_euid(), &Host::system()));
     prepared(var, caller, &mut Printed)
 }

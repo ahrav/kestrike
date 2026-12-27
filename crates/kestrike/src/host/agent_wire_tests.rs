@@ -1,29 +1,25 @@
 use super::{
-    Agent, Inputs, OWN, REPORT_US, Synced, boot_of, keys, placement, record, reporting, slices,
-    status,
+    Agent, Inputs, OWN, REPORT_US, Synced, boot_of, directory, keys, placement, record, reporting,
+    slices, status,
 };
 use crate::failover::detect::tests::{bounds, clock};
-use crate::failover::records::{Host, VolumeId};
+use crate::failover::records::VolumeId;
 use crate::failover::report::Phase;
 use crate::failover::sim::host;
 use crate::host::HostGate;
 use crate::host::link::{Inbound, Status};
+use crate::host::time_namespace::Source;
 
 const OWNER: u64 = 11;
 const PROBER: u64 = 21;
 const THIRD: u64 = 22;
 
 fn agent_of(own: u64) -> Agent {
-    let all = [OWN, 11, 12, 13, 14, 21, 22, 31];
-    let peers: Vec<Host> = (all.into_iter())
-        .filter(|peer| *peer != own)
-        .map(host)
-        .collect();
     Agent::new(
-        &HostGate::qualified(),
+        (&HostGate::qualified(), &Source::INITIAL),
         (host(own), boot_of(host(own)), 500),
         bounds(),
-        keys(host(own), &peers),
+        keys(host(own)),
         reporting(host(own), REPORT_US),
     )
     .unwrap()
@@ -137,14 +133,14 @@ fn late_prober(order: Order) -> (usize, usize) {
     if order.holds {
         records.push(record(2, PROBER, Some(THIRD)));
     }
-    let placement = placement();
+    let directory = directory(1, &placement());
     let mut wire = Wire::new(&[OWNER, PROBER, THIRD, OWN]);
     let (mut heard, mut all) = (0, 0);
     for now in (0..=1_000).step_by(10) {
         let sync = || {
             (now == 0).then_some(Synced {
                 records: &records,
-                placement: &placement,
+                directory: &directory,
             })
         };
         let cut = |from: u64, to: u64| {

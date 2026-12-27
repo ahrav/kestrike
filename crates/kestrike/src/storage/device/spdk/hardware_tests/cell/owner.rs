@@ -7,7 +7,7 @@ use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use super::ops::{Class, SHARDS};
 use super::shape::{Dry, Planner, Record, Values, planned};
@@ -964,11 +964,26 @@ impl OwnerFile {
 }
 
 fn waited<'a, R: Rig<'a>, T>(attempt: impl FnMut() -> Option<T>) -> Option<T> {
-    turned::<R, T>(|| Turn::Patience, attempt).unwrap_or(None)
+    waited_behind::<R, T>(Duration::ZERO, attempt)
+}
+
+fn waited_behind<'a, R: Rig<'a>, T>(
+    wait: Duration,
+    attempt: impl FnMut() -> Option<T>,
+) -> Option<T> {
+    turned_behind::<R, T>(wait, || Turn::Patience, attempt).unwrap_or(None)
 }
 
 /// `turned` calls `turn` before every attempt, including the first. `Turn::Patience` checks `R::PATIENCE` against elapsed time since entry and all prior attempts, including those authorized by `Turn::Taken`.
 fn turned<'a, R: Rig<'a>, T>(
+    turn: impl FnMut() -> Turn,
+    attempt: impl FnMut() -> Option<T>,
+) -> Result<Option<T>, Cut> {
+    turned_behind::<R, T>(Duration::ZERO, turn, attempt)
+}
+
+fn turned_behind<'a, R: Rig<'a>, T>(
+    wait: Duration,
     mut turn: impl FnMut() -> Turn,
     mut attempt: impl FnMut() -> Option<T>,
 ) -> Result<Option<T>, Cut> {
@@ -976,7 +991,8 @@ fn turned<'a, R: Rig<'a>, T>(
     loop {
         match turn() {
             Turn::Taken => {}
-            Turn::Patience if R::PATIENCE.allows(polls, started.elapsed()) => {}
+            Turn::Patience if R::PATIENCE.allows(polls, started.elapsed().saturating_sub(wait)) => {
+            }
             Turn::Patience | Turn::Over => return Ok(None),
             Turn::Cut(cut) => return Err(cut),
         }
@@ -1092,15 +1108,18 @@ fn cold<'s, 'a, R: CellRig<'a>>(
     storage: &'s Storage<TestPlatform>,
     authority: ServingAuthority,
 ) -> Result<RigVolume<'s, 'a, R::Disk>, Refused> {
+    let wait = Duration::from_micros(authority.generation_wait_us());
     let mut volume = rig.try_attach(storage, authority)?;
     let mut out = Vec::with_capacity(EVENTS);
-    let opened = waited::<R, _>(|| {
+    let opened = waited_behind::<R, _>(wait, || {
         if let Some(failure) = rig.read_failure() {
             return Some(Err(failure));
         }
-        if volume.metadata_outcome() == MetadataOutcome::Unformatted
-            && let Err(failure) = super::binding::format(&mut volume, rig.records())
-        {
+        let unformatted = volume.metadata_outcome() == MetadataOutcome::Unformatted;
+        if unformatted && !super::holds::formats() {
+            return Some(Err(label(&MetadataOutcome::Unformatted)));
+        }
+        if unformatted && let Err(failure) = super::binding::format(&mut volume, rig.records()) {
             return Some(Err(match failure {
                 crate::soak::SoakFailure::Metadata { outcome } => label(&outcome),
                 failure => format!("{failure:?}"),

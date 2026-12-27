@@ -780,8 +780,15 @@ struct Left {
 fn lone_poll(get: bool, forged: bool, capacity: usize, lookup_work: usize) -> Left {
     use crate::storage::prefetch::{READ_HINTS, WRITE_HINTS};
     let mut left = None;
+    // The callers' two allowances below the standard owner's, `AHEAD - 1` and `AHEAD`, lie below the least work start admits with joins on, so those owners run with joins off; no frame under either reaches a join.
+    let follow = if lookup_work < OWNER.lookup_work {
+        super::parked::FollowConfig::OFF
+    } else {
+        OWNER.follow
+    };
     let config = OwnerConfig {
         lookup_work,
+        follow,
         ..config(8)
     };
     let principals = &super::owner_tests::PRINCIPALS;
@@ -1070,11 +1077,13 @@ fn a_lone_get_is_hashed_once_and_staged_behind_its_verified_tag() {
 
 /// An allowance below one lookup's guard bundle and hash charge prepares no
 /// window: every GET takes the scalar path and is refused `Contended`
-/// before hashing anything.
+/// before hashing anything. The owner runs with joins off, under which
+/// start admits an allowance this low.
 #[test]
 fn an_allowance_below_the_hash_charge_prepares_no_window() {
     let config = OwnerConfig {
         lookup_work: crate::storage::AHEAD - 1,
+        follow: super::parked::FollowConfig::OFF,
         ..config(8)
     };
     scene_over(
