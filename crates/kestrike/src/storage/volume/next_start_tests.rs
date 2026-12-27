@@ -1793,6 +1793,50 @@ fn a_reading_that_the_start_s_own_wait_still_covers_is_answered_awaited() {
     assert_eq!(cold, Ok(()), "a cold start runs no load");
 }
 
+#[test]
+fn a_restart_over_a_record_that_names_no_checkpoint_yet_is_asked_the_load_s_clock_and_index() {
+    let written = written();
+    let pair = || {
+        (
+            storage(1),
+            super::super::volume_fixture::arena_with(POOLS.0, POOLS.1),
+        )
+    };
+    let ((storage, arena), (cold_storage, cold_arena)) = (pair(), pair());
+    let (mut volume, _control) = serving(&storage, &arena, &written);
+    read_by(&mut volume, TRUSTED);
+    let unnamed = ShardRecord {
+        checkpoint: None,
+        ..written.record
+    };
+    let restart = |next: &Composition| volume.admit_restart(&next.start(), &unnamed, None);
+    let stale = Reading::untrusted(Untrusted::NoWriterUpdate);
+    let clock = |waits| StartRefusal::Clock {
+        reason: Some(provider(Untrusted::NoWriterUpdate)),
+        width_ns: 0,
+        bound_ns: 4_000_000,
+        waits,
+    };
+    assert_eq!(restart(&read_as(stale, false)), Err(clock(false)));
+    assert_eq!(restart(&read_as(stale, true)), Err(clock(true)));
+    assert_eq!(restart(&read_as(TRUSTED, false)), Ok(()));
+    let disabled = Composition::fixture(POOLS, BUDGET).changed(|c| {
+        (c.shards, c.fills) = (vec![0, 0], vec![0, 0]);
+    });
+    let limits = StartRefusal::Load(MetadataOutcome::Unloadable(LoadRefusal::Limits));
+    assert_eq!(restart(&disabled), Err(limits));
+
+    let unbound = ServingAuthority::fixture_limits_under(gate_fixture::limits(), session_at(3, 4));
+    let (media, clock) = (&written.media, ScriptedClock::trusted());
+    let (unbound, _control) = attach_under_clock(&cold_storage, &cold_arena, media, unbound, clock)
+        .expect("the fixture's composition attaches with no layout bound");
+    assert_eq!(
+        unbound.admit_restart(&read_as(stale, false).start(), &unnamed, None),
+        Ok(()),
+        "no layout is bound, so no Publish names a checkpoint and no load runs"
+    );
+}
+
 fn reserve_pools(reservation_len: u32) -> Vec<PoolSpec> {
     let mut pools = specs_with((POOLS.0, BUFFER), (POOLS.1, BUFFER), maintenance_len(), 2);
     let reservation = pools

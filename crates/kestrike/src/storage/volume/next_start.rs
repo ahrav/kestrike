@@ -418,8 +418,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     ///
     /// `admit_restart` returns `Named` when `restart::layout_holds` refuses `record` under the bound layout, then
     /// `PageCap` when `Fencing::page_bytes` refuses `record`, then `Unsized` when `record` names a checkpoint, the
-    /// authority has a bound layout, and `coverage_bytes` is `None`. Otherwise, [`admit_start`](Self::admit_start)
-    /// determines the result.
+    /// authority has a bound layout, and `coverage_bytes` is `None`.
     pub(crate) fn admit_restart(
         &self,
         next: &NextStart<'_>,
@@ -446,7 +445,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             }),
             _ => None,
         };
-        self.admit_start(next, source)
+        let loads = source.is_some() || layout.is_some();
+        self.admit_loading(next, source, loads)
     }
 
     /// `admit_start` checks `next` in start order: storage, index, buffers, then attach admission.
@@ -464,6 +464,15 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         &self,
         next: &NextStart<'_>,
         source: Option<Sourced<'_>>,
+    ) -> Result<(), StartRefusal> {
+        self.admit_loading(next, source, source.is_some())
+    }
+
+    fn admit_loading(
+        &self,
+        next: &NextStart<'_>,
+        source: Option<Sourced<'_>>,
+        loads: bool,
     ) -> Result<(), StartRefusal> {
         let config = next.storage.validate().map_err(StartRefusal::Config)?;
         let index = (next.index)
@@ -530,7 +539,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             Ok(Err(refused)) => return Err(StartRefusal::Attach(refused)),
             Err(_) => return Err(StartRefusal::Unwound),
         }
-        if source.is_some() {
+        if loads {
             super::warm::destinations(composed.index).map_err(StartRefusal::Load)?;
         }
         let bound = authority.bound_layout().map(|layout| layout.entries);
@@ -580,9 +589,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 }));
             }
         }
-        match source {
-            Some(_) => clock_admits(&composed.clock, &next.reading),
-            None => Ok(()),
+        match loads {
+            true => clock_admits(&composed.clock, &next.reading),
+            false => Ok(()),
         }
     }
 
