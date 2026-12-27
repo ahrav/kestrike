@@ -2576,7 +2576,7 @@
   {"case": "a_committed_bind_runbook_states_the_precondition_its_read_and_what_a_miss_costs",
    "document": "docs/runbooks/failover/RB-bind-volume.md",
    "region": [{"section": "## The soak's inputs, refusals and verdict"}],
-   "in": ["Its command line: `--help` or `-h` as the one word prints the soak's inputs and exit statuses, `format-set` as the one word prints the format set the build declares under the SHA-256 of the program's executable and exits 0, or 2 where the executable could not be read, with no set, or the set could not be written, and `--version` or `-V` at any place among the words prints the build's revision and one line for each format the soak reads or writes. Any other word exits 2 on a line that names it, ahead of either mode.",
+   "in": ["Its command line: `--help` or `-h` as the one word prints the soak's inputs and exit statuses, `clock-reading` as the one word prints one reading of the owner reader's clock, `format-set` as the one word prints the format set the build declares under the SHA-256 of the program's executable and exits 0, or 2 where the executable could not be read, with no set, or the set could not be written, and `--version` or `-V` at any place among the words prints the build's revision and one line for each format the soak reads or writes. Any other word exits 2 on a line that names it, ahead of either mode.",
           "`KESTRIKE_N_REG`, a count of registrants from 1 to 4,094",
           "`KESTRIKE_N_RESV`, exactly 2",
           "`KESTRIKE_T_REPORT`, `KESTRIKE_T_PA`, `KESTRIKE_N_RETRY` and `KESTRIKE_REPORT_PERIOD_US`, 1 or more each",

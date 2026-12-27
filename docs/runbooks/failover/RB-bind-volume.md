@@ -2068,7 +2068,8 @@ what to do. What follows states the soak's inputs and lines as its code holds th
 run's entry in `{evidence_store}` holds two things: the UTC time at which the run started, as the operator read it, and its
 exit status, which the receipt does not hold. A receipt that ends `passed` is a pass only beside exit status 0.
 
-- Its command line: `--help` or `-h` as the one word prints the soak's inputs and exit statuses, `format-set` as
+- Its command line: `--help` or `-h` as the one word prints the soak's inputs and exit statuses, `clock-reading` as
+  the one word prints one reading of the owner reader's clock, `format-set` as
   the one word prints the format set the build declares under the SHA-256 of the program's executable and exits 0,
   or 2 where the executable could not be read, with no set, or the set could not be written, and `--version` or `-V` at any
   place among the words prints the build's revision and one line for each format the soak reads or writes. Any
