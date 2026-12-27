@@ -9,7 +9,7 @@
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
 | Entry conditions | One of the entry points below. |
 | Global abort | A step would run `init` on a state directory that ran before, edit the configuration or the directory file outside step 3's approved repair and step F2's approved key correction, change the owner or mode of the status key file or of `{state_dir}` outside step 3's approved repair, print, copy or edit that file's content, remove, replace or edit the entry `{state_dir}/watermark`, or send a mutating provider call by hand. |
-| Required access | `{state_dir}` and control of the unit `kestrike-reconciler` on `{reconciler_host}`; for the journal, which every branch of step 3 reads, membership of a group that reads the system journal on that host (`systemd-journal`, or `adm` where the host grants it), under which each `journalctl` command of the steps runs as printed and reads every unit's journal; `{ec2_read_role}`; `{report_viewer}`; for step 2's own read of the volume listing, a sudo rule on `{reconciler_host}` that allows exactly `/usr/local/bin/kestrike-reconciler verdict --config {config}` as `{reconciler_user}`, which the read role's one sudo rule does not, and, to route a run of it that exits 2 and to read whether `{config}` changed after the unit's start, the right to read the owner, group, mode and change time of `{config}` and the owner, group, mode, type and size of `{directory_file}` and of the files that `directory` and `status_key` of `{config}` name, with no read of the content of any of those three; for step 2's comparison of the listing counts with `pages` and for the paths that `directory` and `status_key` name, the right to read `{config}`, which holds no key, where a run loaded it: a `{config}` that a run refused is read by `stat` alone, since what stands at that path is then not known to be a configuration; for each repair and each start of step 3, write access to `{hold_file}`, the unit's lock and the record of its holds; for a repair in step 3, write access to `{config}`, or to `{directory_file}` under `{directory_lock}`, or the right to read and set the owner and mode of the status key file (the file `status_key` of `{config}` names), with no read of its content, or the right to read and set the owner and mode of `{state_dir}`, or the right to list the names of the file `{state_dir}/watermark` on its mount and to remove one other than the entry `{state_dir}/watermark`, inside `{state_dir}` or outside it; `{directory_file}`, the zone's directory lock `{directory_lock}` and `{key_custodian}` for steps F1 and F2; for the running-file record that step 3 takes behind a start, the access that the status reader entry of [RB-activation step 11](RB-activation.md#step-11-each-release-entry-lists-the-format-set-its-artifact-declares) states for that record. Step 3's check of the store table requires `{store_read_role}` for each run of step R1 whose rollback left the unit under another run's hold and for which no later checked start of that unit on that host is recorded. |
+| Required access | `{state_dir}` and control of the unit `kestrike-reconciler` on `{reconciler_host}`; for the journal, which every branch of step 3 reads, membership of a group that reads the system journal on that host (`systemd-journal`, or `adm` where the host grants it), under which each `journalctl` command of the steps runs as printed and reads every unit's journal; `{ec2_read_role}`; `{report_viewer}`; for step 2's own read of the volume listing, a sudo rule on `{reconciler_host}` that allows exactly `/usr/local/bin/kestrike-reconciler verdict --config {config}` as `{reconciler_user}`, which the read role's one sudo rule does not, and, to route a run of it that exits 2 and to read whether `{config}` changed after the unit's start, the right to read the owner, group, mode and change time of `{config}` and the owner, group, mode, type and size of `{directory_file}` and of the files that `directory` and `status_key` of `{config}` name, with no read of the content of any of those three; for step 3's check of a kept copy of the configuration file behind an exit 2, a second sudo rule on `{reconciler_host}` that allows exactly `/usr/local/bin/kestrike-reconciler verdict --config {config}.kept` as `{reconciler_user}`, with the right to read `{config}` and that copy; for step 2's comparison of the listing counts with `pages` and for the paths that `directory` and `status_key` name, the right to read `{config}`, which holds no key, where a run loaded it: a `{config}` that a run refused is read by `stat` alone, since what stands at that path is then not known to be a configuration; for each repair and each start of step 3, write access to `{hold_file}`, the unit's lock and the record of its holds; for a repair in step 3, write access to `{config}`, or to `{directory_file}` under `{directory_lock}`, or the right to read and set the owner and mode of the status key file (the file `status_key` of `{config}` names), with no read of its content, or the right to read and set the owner and mode of `{state_dir}`, or the right to list the names of the file `{state_dir}/watermark` on its mount and to remove one other than the entry `{state_dir}/watermark`, inside `{state_dir}` or outside it; `{directory_file}`, the zone's directory lock `{directory_lock}` and `{key_custodian}` for steps F1 and F2; for the running-file record that step 3 takes behind a start, the access that the status reader entry of [RB-activation step 11](RB-activation.md#step-11-each-release-entry-lists-the-format-set-its-artifact-declares) states for that record. Step 3's check of the store table requires `{store_read_role}` for each run of step R1 whose rollback left the unit under another run's hold and for which no later checked start of that unit on that host is recorded. |
 | Decision authority | `{oncall}`; `{oncall}` and `{approver}` for a repair of the configuration, of the directory file or of the owner and mode of the status key file or of the state directory in step 3, and for the removal of a second name of the watermark file there; `{oncall}` requests and `{approver}`, a different person, approves step F2. |
 | Highest effect and overlays | REVERSIBLE (a restart of the reconciler service, while the service only reads, as on this tree; step 3 states the limit); REVERSIBLE, TWO-PERSON-REQUIRED (a repair of the configuration, of the directory file or of the owner and mode of the status key file or of the state directory in step 3, or the removal of a second name of the watermark file there); step F2 REVERSIBLE, TWO-PERSON-REQUIRED (a key change) |
 | Execution ownership | `{oncall}` executes; `{approver}` observes step F2. |
@@ -967,8 +967,8 @@
       the unit stopped and escalate to `{escalation_owner}`. A
       `configuration file: ...` line that names none of the three has no repair in this step: a `{config}` that
       is absent (`No such file or directory`), is no regular file (`not a regular file`) or is larger than the
-      service reads (`larger than 65536 bytes`), a parse error that names a line and column and no field, and
-      a parse error that names a missing `format`. Keep the unit stopped and escalate to `{escalation_owner}`
+      service reads (`larger than 65536 bytes`), a parse error that names a line and column and no field, apart
+      from the one of a file cut short that is stated below, and a parse error that names a missing `format`. Keep the unit stopped and escalate to `{escalation_owner}`
       with the line. A file of another format takes no change of a field and has a repair of its own. Its
       line reads `format N, expected M`, where M is the one format that the installed executable reads
       (`kestrike-reconciler --version`, run from the installed file, prints it on the line
@@ -978,16 +978,36 @@
       or the file was changed under the unit that ran. A changed `format` alone leads to errors that each
       name one more field to add or take out, so the repair puts a whole file at `{config}`, by the order of
       an upgrade and of a way back in [the reconciler guide](../../agents/reconciler.md#deployment), which
-      keeps a copy of each build's file. Where a kept copy whose `format` reads M is at hand, that copy
-      goes back: a copy of it beside `{config}` under a name of its own, the installed executable's
-      `verdict --config` on that name, run as step 2 runs `verdict`, and a rename over `{config}` where
-      that run does not exit 2. Where none is at hand and the installed executable is the new one of an
+      keeps a copy of each build's file. A way back that was under way when the unit stopped is held apart,
+      and the deployment's record shows it: one that was cut behind its rename leaves the former build's
+      file under the new executable, beside the copy of the new build's file that its first block kept. It
+      is finished by the guide's order, from the install of the kept executable, which this step does not
+      make: keep the unit stopped and escalate to `{escalation_owner}` with the line and that record, and
+      take neither act below, since each puts the zone back on the build that was being taken back. In
+      every other case, where a kept copy whose `format` reads M is at hand, the newest such copy that
+      equals the file at `{config}` in `state`, `region`, `table`, `zone`, `name`, `directory`,
+      `status_key` and `writer` goes back: a copy of it at `{config}.kept`, the installed executable's
+      `verdict --config {config}.kept` as `{reconciler_user}`, under the sudo rule that the Required access
+      row names for that name, and a rename over `{config}` only where that run exits 0 or 5. The run
+      needs no document of step 2, since the unit is stopped, and gives leave for this rename alone; its
+      standard error takes step 2's capture. Every other exit renames nothing, that of a `sudo` that
+      started no run among them: keep the unit stopped and escalate to `{escalation_owner}` with the exit
+      status. Each other field in which the copy differs from the file at `{config}`, `format` and
+      `replacement` apart, is a change made since the copy was kept, as a `population_cap` that
+      [RB-census step 3](RB-census.md#step-3-raise-the-cap) raised: `{approver}` rules for each whether
+      the copy at `{config}.kept` takes it ahead of the `verdict`. Where none is at hand and the installed
+      executable is the new one of an
       upgrade, the file at `{config}` is the former build's, and the upgrade's order is taken from its start:
       it keeps that file, writes the new build's file beside it and renames it over `{config}` behind the
       same `verdict`. The start behind either rename takes this branch's wait. Where neither file is at
       hand, a kept copy whose `format` reads M or a file of the former build from which that order writes
       one, keep the unit stopped and escalate to `{escalation_owner}` with
-      the line. A `configuration file: ...` line whose text is the parser's is held apart: a line that names
+      the line. Where a kept copy whose `format` reads M is at hand, a syntax error of the whole file takes
+      the same repair: a line that reads `EOF while parsing` behind `configuration file: `, which a start
+      prints over a `{config}` that is empty or cut short of its end. Such a file states no field, so the copy is
+      held in those eight fields to the last configuration the service admitted, as the deployment's
+      record holds it; with no such record, keep the unit stopped and escalate to `{escalation_owner}`
+      with the line. A `configuration file: ...` line whose text is the parser's is held apart: a line that names
       a line and a column, as a value of the wrong type, an unknown field, a missing or repeated field and a
       syntax error do. From this build on such a line quotes no value of the file that `--config` of the unit
       names: it states a data error by its kind and its place, as
