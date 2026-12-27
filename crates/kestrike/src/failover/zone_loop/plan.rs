@@ -328,11 +328,14 @@ use std::sync::Arc;
 
 use crate::failover::arbiter::QUORUM_MIN;
 use crate::failover::attachments::{InstanceId, Peer};
-use crate::failover::loss::{self, Decision, Evidence, Health, Phase, Receipt, Request, Rows};
+use crate::failover::loss::{
+    self, Cause, Decision, Evidence, Health, Phase, Receipt, Request, Rows,
+};
 use crate::failover::reconcile::{
-    self, Binding, ReconcileError, bind_listed, bind_misstated, bind_stated, bindings_hold, bound,
-    detach_ready, end_binds, end_misstated, end_ready, end_refused, exit_slot, exit_unnamed,
-    flip_pends, foreign, relist_ready, reservable, shed_of, sheds,
+    self, Binding, PageZero, ReconcileError, bind_listed, bind_misstated, bind_stated,
+    bindings_hold, bound, detach_ready, end_binds, end_misstated, end_ready, end_refused,
+    exit_slot, exit_unnamed, flip_pends, foreign, relist_ready, replaced, reservable, shed_of,
+    sheds,
 };
 use crate::failover::records::{
     AttachmentEvent, EventKind, Host, LayoutRefusal, MAX_ATTACHED, MIN_ERA, Reach, RecordedPair,
@@ -2033,6 +2036,9 @@ impl<'a> Zone<'a> {
             }
             Some(Health::Available) | None => {}
         }
+        if let Some((state, blocker)) = exit_state(unfenced_exit(self.bounds, self.view, records)) {
+            return done(state, blocker);
+        }
         let fresh_us = self.bounds.fresh_us();
         let fresh = |view: &&HostView| view.advanced_us.is_some() && view.held_us <= fresh_us;
         let answers = self.hosts.get(&record.owner).is_some_and(fresh);
@@ -3098,6 +3104,14 @@ impl<'a> Zone<'a> {
             .filter(|(_, receipt)| receipt.phase != Phase::Open)
             .filter(|(records, _)| !unpicked(records.record.shard))
             .count();
+        let parked = |records: &&ShardRecords| {
+            let judged = &records.judgement;
+            pending(records).is_some_and(|receipt| {
+                let exit = receipt.cause != Cause::Loss && !complete_loss(judged, needed);
+                unit(receipt) && exit && !exit_admits(self.bounds, self.view, records)
+            })
+        };
+        inflight -= read().filter(parked).count();
         let held = holds.operator || holds.zone_host;
         let mut picked = self.taken(ordered, steps);
         for disk in self.picks.values().flatten() {
@@ -3155,6 +3169,21 @@ impl<'a> Zone<'a> {
             };
             if !advances {
                 continue;
+            }
+            let exit = receipt.filter(|receipt| {
+                receipt.phase == Phase::Open
+                    && receipt.cause != Cause::Loss
+                    && !complete_loss(judged, needed)
+                    && !hold_due(records, self.kept.contains(&shard.shard))
+                    && receipt.attempt <= config.create_attempts_max
+                    && unissuable(receipt, self.unissued.get(&shard.shard)).is_none()
+                    && exit_admits(self.bounds, self.view, records)
+            });
+            if exit.is_some() {
+                if inflight >= max {
+                    continue;
+                }
+                inflight += 1;
             }
             let created = receipt.is_some_and(|receipt| matches!(receipt.phase, Phase::Created(_)));
             let host = match receipt.is_some_and(stopped) {
@@ -3759,6 +3788,62 @@ pub(crate) fn flips(records: &ShardRecords) -> Option<&Receipt> {
     pending(records).filter(|_| records.record.reach == Reach::Shared)
 }
 
+pub(crate) fn unfenced_exit(
+    bounds: &ZoneBounds,
+    view: &ZoneView,
+    records: &ShardRecords,
+) -> Decision {
+    let record = &records.record;
+    let judged = &records.judgement;
+    let read = bounds.unfenced_exit().is_some()
+        && judged.health == Some(Health::Available)
+        && records.page() == Some(PageZero::Unfenced)
+        && replaced(record, &records.active, records.receipt.as_ref());
+    if !read {
+        return Decision::Retain;
+    }
+    let owner = |held: &ShardView| Some(held.records.as_ref().ok()?.as_ref()?.record.owner);
+    let mut owners = view.shards.iter().filter_map(owner);
+    let beside =
+        owners.any(|host| host != record.owner && verdict(view, host) == HostEvidence::Lost);
+    let repeat = (records.receipt.as_ref()).is_some_and(|made| made.cause.run() > 0);
+    let hold = judged.others > 0 || beside || repeat;
+    if !hold && !judged.complete {
+        return Decision::Retain;
+    }
+    loss::unfenced(record, verdict(view, record.owner), hold)
+}
+
+fn exit_state(decision: Decision) -> Option<(ShardState, Option<Blocker>)> {
+    match decision {
+        Decision::Provision(_) => Some((ShardState::Replacing { phase: Phase::Open }, None)),
+        Decision::Hold(Some(_)) => {
+            Some((ShardState::ReplacementHeld, Some(Blocker::CorrelatedHold)))
+        }
+        Decision::Hold(None) => Some((
+            ShardState::ReplacementExhausted,
+            Some(Blocker::ReplacementExhausted),
+        )),
+        Decision::Retain => None,
+    }
+}
+
+pub(crate) fn exit_admits(bounds: &ZoneBounds, view: &ZoneView, records: &ShardRecords) -> bool {
+    match records.page() {
+        Some(PageZero::Sealed) => true,
+        Some(PageZero::Unfenced) => {
+            let lost = verdict(view, records.record.owner) == HostEvidence::Lost;
+            bounds.unfenced_exit().is_some() && lost
+        }
+        Some(PageZero::Fenced | PageZero::Unjudged) | None => false,
+    }
+}
+
+fn verdict(view: &ZoneView, host: Host) -> HostEvidence {
+    let found = view.hosts.iter().find(|held| held.entry.host == host);
+    found.map_or(HostEvidence::Unknown, |held| held.verdict)
+}
+
 /// Whether the marks' room exempts the attaching host alone, as `Reconciler::record_standby` reads it: the owner holds
 /// a live attach of `volume` and no replacement receipt of a later generation is pending.
 fn attaches_alone(records: &ShardRecords, volume: &VolumeRecord) -> bool {
@@ -4113,6 +4198,7 @@ pub(crate) fn hold_due(records: &ShardRecords, kept: bool) -> bool {
     }
     let judged = &records.judgement;
     let lost = kept || (judged.health == Some(Health::Lost) && judged.confirmed);
+    let lost = lost && records.page() != Some(PageZero::Sealed);
     let unheld = pending(records).is_none_or(|receipt| !receipt.held && !receipt.released);
     lost && judged.others > 0 && unheld
 }

@@ -1,18 +1,17 @@
 //! The links a scripted `ip` lists: a typed description of each device and
-//! the two texts `ip` prints for it, the JSON of `ip -json -details link
-//! show` and the lines of `ip -4 -o link show`.
+//! the text `ip` prints for it, the JSON of `ip -json -details link show`.
 //!
-//! A case describes the host's devices once, and both listings a restore
-//! reads show the same host. The JSON follows the member order and the
+//! A case describes the host's devices once, and both link listings a
+//! restore reads show the same host. The JSON follows the member order and the
 //! string escapes of iproute2's writer from 6.1.0 to 6.10.0: `"`, `\` and
 //! the five control characters it names print as escapes, and every other
 //! byte as it stands.
 
 use std::fmt::Write as _;
 
-use super::fixture::{FakeKernel, ROUTE_READ};
+use super::fixture::FakeKernel;
 
-/// The command line of a restore's first listing.
+/// The command line of each of a restore's two link listings.
 pub(super) const LINKS: &str = "ip -json -details link show";
 /// The command line of the listing a bind and a release read the tool's
 /// version from.
@@ -35,8 +34,8 @@ pub(super) struct Link {
     pub(super) group: String,
     pub(super) altnames: Vec<String>,
     pub(super) alias: Option<String>,
-    /// The name of the device this one is stacked on, which `ip -o` prints
-    /// behind `@` and the JSON as the member `link`.
+    /// The name of the device this one is stacked on, which the JSON
+    /// prints as the member `link`.
     pub(super) lower: Option<String>,
     /// JSON members printed as they stand behind `max_mtu`, each led by a
     /// comma, for a member the binder does not read: `,"link_netnsid":-1`.
@@ -146,42 +145,9 @@ pub(super) fn json(links: &[Link]) -> String {
     format!("[{}]\n", devices.join(","))
 }
 
-/// What `ip -4 -o link show` prints for `links`, as iproute2 6.10.0 prints a
-/// device: one line each, the alias and each alternative name behind a
-/// backslash, and an alias as it stands, with its newlines.
-pub(super) fn printed(links: &[Link]) -> String {
-    let mut listing = String::new();
-    for link in links {
-        let lower = link.lower.as_ref().map(|lower| format!("@{lower}"));
-        let address =
-            (link.address.as_ref()).map(|address| format!("{address} brd ff:ff:ff:ff:ff:ff"));
-        let _ = write!(
-            listing,
-            "{}: {}{}: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 9001 qdisc mq state UP mode DEFAULT group \
-             {} qlen 1000\\    link/{} {}",
-            link.index,
-            link.name,
-            lower.unwrap_or_default(),
-            link.group,
-            link.kind,
-            address.unwrap_or_default(),
-        );
-        if let Some(alias) = &link.alias {
-            let _ = write!(listing, "\\    alias {alias}");
-        }
-        for name in &link.altnames {
-            let _ = write!(listing, "\\    altname {name}");
-        }
-        listing.push('\n');
-    }
-    listing
-}
-
 /// Scripts `kernel` to list `links` in each link listing a restore reads:
-/// the listing ahead of its first command and the link lines of its route
-/// read.
+/// the listing ahead of its first command and the one of its route read.
 pub(super) fn script(kernel: &FakeKernel, links: &[Link]) {
     let mut outputs = kernel.outputs.borrow_mut();
     outputs.insert(LINKS.to_owned(), Some(json(links)));
-    outputs.insert(ROUTE_READ[2].to_owned(), Some(printed(links)));
 }

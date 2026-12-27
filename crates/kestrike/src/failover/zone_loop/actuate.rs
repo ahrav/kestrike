@@ -239,9 +239,9 @@ use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::failover::attachments::{ControlPlane, InstanceId, Mismatch, Unlisted, check};
-use crate::failover::loss::{Health, Phase, Provider, Request, settles_by_read};
+use crate::failover::loss::{Cause, Decision, Health, Phase, Provider, Request, settles_by_read};
 use crate::failover::reconcile::{
-    Binding, Readiness, ReconcileError, StandbyGate, SurveyedReceipt, belongs, bindings_hold,
+    self, Binding, Readiness, ReconcileError, StandbyGate, SurveyedReceipt, belongs, bindings_hold,
     contradicted_rows, foreign, misstated, nameable, reservable,
 };
 use crate::failover::records::{
@@ -261,7 +261,8 @@ use crate::failover::zone_loop::observe::{
 };
 use crate::failover::zone_loop::plan::{
     Plan, Step, Survey, attacher, closed_by_takeover, complete_loss, created, displaced, drained,
-    flips, listed_layout, next_generation, outgrown, peers, pending, refuses, stated, unissuable,
+    exit_admits, flips, listed_layout, next_generation, outgrown, peers, pending, refuses, stated,
+    unfenced_exit, unissuable,
 };
 use crate::failover::zone_loop::reclaim::{Fresh, Marks, NO_ENTRY, relisted_steps, seen, serves};
 use crate::failover::zone_loop::replace::{self, Owed, Rejected, Replaced};
@@ -1375,8 +1376,12 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
 
     /// A `free` result keeps `shard`'s `Replace` step eligible when both `budget.writes` and `budget.calls` are
     /// zero.
-    fn free(&self, view: &ZoneView, shard: Shard) -> bool {
-        records(view, shard).is_some_and(|held| self.hold_due(held))
+    pub(super) fn free(&self, view: &ZoneView, shard: Shard) -> bool {
+        let starts_held = |held: &ShardRecords| {
+            let decision = unfenced_exit(&self.bounds, view, held);
+            pending(held).is_none() && matches!(decision, Decision::Hold(Some(_)))
+        };
+        records(view, shard).is_some_and(|held| self.hold_due(held) || starts_held(held))
             || self.alarms(view, shard)
             || refused_listing(view, shard)
             || retiring_row(view, shard)
@@ -1415,7 +1420,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// volume spare under that host, and `Moves::holds` is false for that host. When the host is moving, `promote`
     /// returns `Wait(Attacher)` before requesting any detaches, and the `Attach` and `Detach` steps use the call.
     /// A step whose survey records already show its witness's refusal (`disowned`) is `Self::free` and keeps none.
-    fn calls(&self, view: &ZoneView, step: &Step, provider: &impl Provider) -> bool {
+    pub(super) fn calls(&self, view: &ZoneView, step: &Step, provider: &impl Provider) -> bool {
         let shard = step.shard();
         if self.replace_call(view, step).is_none() || self.free(view, shard) {
             return false;
@@ -1430,7 +1435,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             return false;
         }
         let needed = loss_run(self.bounds.config().loss_ticks);
-        let admitted = complete_loss(&held.judgement, needed);
+        let caused = receipt.cause != Cause::Loss;
+        let sealed = !caused || held.page() == Some(reconcile::PageZero::Sealed);
+        let admitted = complete_loss(&held.judgement, needed)
+            || (caused && exit_admits(&self.bounds, view, held));
         match receipt.phase {
             Phase::Issued => admitted || settles_by_read(provider, &receipt.layout),
             Phase::Open => admitted,
@@ -1447,7 +1455,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 let named = (held.record.spare).is_some_and(|(spare, host)| {
                     spare == made && attacher == Some(host) && !self.moving().holds(host)
                 });
-                admitted && available && live && kept && ((requests && !landed) || named)
+                admitted
+                    && available
+                    && live
+                    && kept
+                    && ((requests && !landed) || (named && sealed))
             }
         }
     }

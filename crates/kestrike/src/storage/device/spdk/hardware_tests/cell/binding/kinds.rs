@@ -36,7 +36,8 @@ use super::super::subcommands::Kinds;
 use super::super::tools::{children_awaited, limits_as_errors};
 use super::{
     Binder, Host, KERNEL_DRIVER, Manifest, OwnerLock, Recorded, Resolved, Unbound, Unshown,
-    discarded, handed, handoff_cleared, held_state, past, quiet, shown_by, state_held,
+    discard_vacant, discarded, handed, handoff_cleared, held_state, past, quiet, shown_by,
+    state_held,
 };
 #[cfg(test)]
 use super::{Handing, handing};
@@ -74,10 +75,10 @@ impl Stated {
             "the cache's name beside {} or, under kind hdd, the volume ID of an st1 volume without it",
             Reader::name(SERIAL)
         );
-        let given = (reader.text(VOLUME)).map_err(|name| format!("{name}: {holds}"))?;
+        let given = (reader.text(VOLUME)).map_err(|refusal| format!("{refusal}: {holds}"))?;
         let named = |rule: &str| format!("{}: {rule}", Reader::name(VOLUME));
         let serial_rule = "1 to 20 printable ASCII characters with no space and no =";
-        let stated = (reader.set(SERIAL)).map_err(|name| format!("{name}: {serial_rule}"))?;
+        let stated = (reader.set(SERIAL)).map_err(|refusal| format!("{refusal}: {serial_rule}"))?;
         let word = Self::kind_word(&reader)?;
         let (rule, serial, vol) = match stated {
             Some(serial) if !is_serial(&serial) => {
@@ -119,7 +120,7 @@ impl Stated {
     }
 
     fn kind_word(reader: &Reader<'_>) -> Result<Option<DeviceKind>, String> {
-        let refused = |name: String| format!("{name}: nvme or hdd");
+        let refused = |refusal: String| format!("{refusal}: nvme or hdd");
         match reader.set(KIND).map_err(refused)?.as_deref() {
             None => Ok(None),
             Some(word) => match DeviceKind::parse(word) {
@@ -211,25 +212,29 @@ pub(crate) struct Local {
 impl Local {
     /// `recorded` performs an unlocked read of the state directory's record. A missing record yields `Ok(None)`; an instance ID mismatch yields `Err`. For a returned record, the boolean is `true` exactly when the stored boot ID matches the host's boot ID.
     fn recorded(&self) -> Result<Option<(Recorded, bool)>, String> {
-        match Mappings::read_regular(&bind::mappings_path(self.state_dir())) {
-            Err(MappingsError::Io(error)) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(error) => Err(format!("the mappings record: {error:?}")),
-            Ok(mappings) if !super::boot_id(&mappings.boot) => {
-                Err(format!("the mappings record: {}", super::UNFORMED_BOOT))
-            }
-            Ok(mappings) => {
-                let shown = self.host().instance_and_boot();
-                let (instance, boot) = shown.ok_or("the host's identity")?;
-                if mappings.instance != instance {
-                    return Err(format!(
-                        "the mappings record: {:?}",
-                        MappingsError::Instance
-                    ));
+        super::unlocked(self.state_dir(), |path| {
+            match Mappings::read_regular(path) {
+                Err(MappingsError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
+                    Ok(None)
                 }
-                let check = mappings.check_current(&instance, &boot);
-                self.stated.standing(&mappings, check).map(Some)
+                Err(error) => Err(format!("the mappings record: {error:?}")),
+                Ok(mappings) if !super::boot_id(&mappings.boot) => {
+                    Err(format!("the mappings record: {}", super::UNFORMED_BOOT))
+                }
+                Ok(mappings) => {
+                    let shown = self.host().instance_and_boot();
+                    let (instance, boot) = shown.ok_or("the host's identity")?;
+                    if mappings.instance != instance {
+                        return Err(format!(
+                            "the mappings record: {:?}",
+                            MappingsError::Instance
+                        ));
+                    }
+                    let check = mappings.check_current(&instance, &boot);
+                    self.stated.standing(&mappings, check).map(Some)
+                }
             }
-        }
+        })
     }
 
     pub(crate) fn of(var: Var<'_>, binder: Binder) -> Result<Self, String> {
@@ -479,7 +484,8 @@ impl Reads for Local {
         let mappings = match lock.0.mappings() {
             Ok(mappings) => mappings,
             Err(MappingsError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
-                return Ok(None);
+                let parked = |refused| format!("the mappings file: no file, and {refused}");
+                return discard_vacant(lock).map(|()| None).map_err(parked);
             }
             Err(error) => return Err(format!("the mappings file: {error:?}")),
         };
@@ -675,6 +681,8 @@ impl Local {
             let why = "release: the stated serial resolves at another address or namespace";
             return Err(why.to_owned());
         }
+        discard_vacant(&lock)
+            .map_err(|refused| format!("release: the mappings file: {refused}"))?;
         let handoff = handed(&lock, &record)
             .map_err(|refused| format!("release: the handoff directory: {refused}"))?;
         let dir = handoff.anchored();
@@ -1011,8 +1019,12 @@ fn measuring(var: Var<'_>, binder: Binder) -> Result<Box<dyn Steps>, String> {
     Local::of(var, binder).map(|local| Box::new(local) as Box<dyn Steps>)
 }
 
-fn measure_command(var: Var<'_>) -> i32 {
-    command(var, &|binder| measuring(var, binder))
+/// # Safety
+///
+/// If `var("KESTRIKE_CELL_STEP")` returns a value, the caller transfers sole ownership of both descriptors named by that value.
+unsafe fn measure_command(var: Var<'_>) -> i32 {
+    // SAFETY: the caller of `measure_command` transfers the ownership that `command` requires.
+    unsafe { command(var, &|binder| measuring(var, binder)) }
 }
 
 fn owner_command(var: Var<'_>) -> i32 {
@@ -1182,7 +1194,8 @@ fn measure() {
 fn measured() -> ! {
     super::super::said::entered();
     let _labelled = labelled(&|name| std::env::var_os(name));
-    let status = measure_command(&|name| std::env::var_os(name));
+    // SAFETY: If `KESTRIKE_CELL_STEP` is set, this process must own both named descriptors exclusively. `measured` calls `measure_command` once and exits.
+    let status = unsafe { measure_command(&|name| std::env::var_os(name)) };
     std::process::exit(noted(status, "measure"));
 }
 
