@@ -284,7 +284,8 @@
   `Invalidated` carries; each client counts its request fields from zero, so a field settles a call of the
   client that returned it alone. A caller of the hosted client reads each invalidate's completion and takes no
   acknowledgment itself: the driver ends an invalidate `Acknowledged` where the client of its own endpoint
-  received an INVALIDATED whose request field, key and both bounds equal that invalidate's (`acknowledge` in
+  received an INVALIDATED whose request field, key and both bounds equal that invalidate's and that the client
+  admitted under the epoch of the session that sent the INVALIDATE (`acknowledge` in
   `net/driver/mod.rs`), and every other ending of a sent invalidate, `Failed`, `Expired` at the caller's
   `deadline_us`, a cancel or the stop, reads as one that may have applied
   ([the hosted client guide](../../agents/hosted-client.md#invalidates)). An acknowledgment

@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 72 |
+| Revision | 73 |
 | Status | DRAFT |
 | Outcome | The volume's NVMe controller is on `vfio-pci`, the mappings file of `{bind_state_dir}` records it, and no process held the volume's namespace open when the controller left the kernel's `nvme` driver. |
 | Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host, a hardware lane's host included. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). Excludes a bind of kind `nvme` or `hdd`, which takes those options, the ENI's own conditions, which `kestrike-bind --help` prints, beyond the act that step 3's Deviation gives for each of the ENI's refusals and the section on an ENI that the image's network service configures, and a release, whose procedure this runbook does not hold. The release of a host's build change across a mappings format step is item 6 of [RB-wave](RB-wave.md) step 9, made under the conditions of step 3's Rollback. One item of step 3's Deviation, the item on a kept staging entry, applies beyond a bind: it serves a line that ends `see RB-bind-volume step 3`, which `kestrike-bind` prints for a bind and for a release and which `kestrike-soak` and `kestrike-client` print as well. For a release, a `kestrike-soak` run, a client and a bind that this runbook excludes, that item holds its reads, its move and its sync alone, and none of step 1, step 2 or the bind of this runbook. Step 1's read of the volume's type and its Multi-Attach setting serves a bind of kind `hdd` of an EBS volume as well, with that kind's own line, and no other part of this runbook serves that bind. Step U1 applies ahead of an upgrade of the binaries and holds no bind. The section The bind at boot serves a bind of each kind that the unit `crates/kestrike/kestrike-bind.service` makes again behind a reboot, by `kestrike-bind --earlier-boot`: it states the unit's install, its read-back, its ends and its removal, and it sends a line of a bind of kind `ebs` to step 3's Deviation; for a unit of kind `nvme` or `hdd` that ends `failed` it gives the escalation and no read or act of steps 1 to 3. |
@@ -1272,7 +1272,8 @@ What the read does not see:
     publishes no `end` record. The second,
     `kestrike: the client's network function may still reach memory: no stop of its port is proven, and the clear of its bus mastering did not read back; custody stays held until the host is contained`,
     is the line of a client that ended with no stop of its port proven and could not show its network
-    function's bus mastering off. `kestrike-client` attempts its `end` record ahead of this park where its
+    function's bus mastering off and, read behind that, no request of the function's own pending.
+    `kestrike-client` attempts its `end` record ahead of this park where its
     starter did not unwind, and the park stands also where the record's publication failed; a starter that
     unwinds parks with no attempt at the record. So a missing record shows either no attempt or a failed
     publication, and the custody is the same. In that record `failed=none` says that the start came
@@ -1281,11 +1282,13 @@ What the read does not see:
     failed to prove its stop: the release arms its watchdog behind the port's proven stop, so the first line can
     follow a proven stop. The second does not show a broken host: the start may not have been shown to control
     the function, in which case its own check read the function's command register and wrote nothing, though
-    the environment's probe may have written to the function before it, or a read of that register may have
-    failed.
+    the environment's probe may have written to the function before it, a read of that register may have
+    failed, or the function's bus mastering read off while a request of its own stayed pending or its
+    pending requests could not be read.
     A release that holds ahead of the undo behind the port's own
     stop, where a pool refuses its release or the watchdog cannot be armed, ends with status 1 and neither line
-    where the client's own clear of the function reads back. Where it does not, the client parks, with the
+    where the client's own clear of the function reads back and the function then shows no request
+    pending. Where it does not, the client parks, with the
     second line as a best effort: behind its attempt at its `end` record where its starter did not unwind, and
     with no attempt at the record where it did. Each line is written at most once and possibly not at
     all: the parking thread skips its attempt where it cannot block `SIGXFSZ`, `SIGPIPE` and `SIGTTOU`, a line the
