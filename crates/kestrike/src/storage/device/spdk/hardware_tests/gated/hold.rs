@@ -465,9 +465,11 @@ struct Filed {
 
 #[cfg(test)]
 thread_local! {
-    /// `SYNCING` runs ahead of each sync of a record's file on this thread, where a case plants it. The sync
-    /// is where the state directory's volume holds the thread that appended the line, the owner's serving
-    /// thread under an armed record, so a case that holds that thread as a stalled volume does stalls here.
+    /// `SYNCING` is a case's hook at the syncs of a writes record's file. Where a case planted it on this
+    /// thread, it runs ahead of the `sync_data` of [`Filed::sync`], which [`Writes::begin`] reaches for the
+    /// header's line feed and [`Writes::line`] behind each line it appends to a record that `begin` created.
+    /// The header's own `sync_all` and the directory's sync do not pass it. The planted closure must not
+    /// itself reach [`Filed::sync`]: the hook is borrowed while it runs.
     pub(crate) static SYNCING: RefCell<Option<Box<dyn FnMut()>>> = const { RefCell::new(None) };
 }
 
