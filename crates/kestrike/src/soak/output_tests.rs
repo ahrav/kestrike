@@ -202,6 +202,9 @@ fn reported() -> std::sync::mpsc::Receiver<Attempt> {
     let (steps, reached) = std::sync::mpsc::channel();
     AHEAD.set(Some(Box::new(move |attempt| {
         let _ = steps.send(attempt);
+        if attempt == Attempt::Part && std::env::var_os("N_HOLD").is_some() {
+            std::thread::sleep(Duration::from_millis(30));
+        }
         Ok(())
     })));
     reached
@@ -348,6 +351,24 @@ fn a_line_for_a_full_socket_ends_the_thread_at_the_bound_with_its_peer_unread() 
     assert!(
         hung_up(&peer),
         "the thread closed its socket while the socket stayed full and unread"
+    );
+    let mut left = Vec::new();
+    peer.read_to_end(&mut left).unwrap();
+    assert_eq!(left, vec![FILL; fill], "the socket ends behind its fill");
+    drop(out);
+}
+
+#[test]
+fn trial_old() {
+    let (mut peer, socket, fill) = full_socket();
+    let reached = reported();
+    let mut out = Threaded::new(Descriptor::new(socket), BOUND).unwrap();
+    let printing = Instant::now();
+    timed_out(out.print("kestrike-soak: line\n".to_owned()));
+    assert!(printing.elapsed() >= BOUND, "{:?}", printing.elapsed());
+    assert!(
+        waits_for_room(&reached),
+        "the full socket refused the send, and the thread waited for room"
     );
     let mut left = Vec::new();
     peer.read_to_end(&mut left).unwrap();
