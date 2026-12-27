@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 94 |
+| Revision | 95 |
 | Status | DRAFT |
 | Outcome | Each shard of the plan moved to its recorded standby on the same volume and serves warm there, or it resumed in place on its owner before the withdrawal, or, after a withdrawal whose transfer write did not move the record, its owner restarted once on its own tenure and serves there, or a confirmed non-enqueue (`Closed` or `Full`) stopped the procedure at step 2 with no action admitted for that submission, or the gate refused the handoff at step 2 and the procedure stopped there: the gate admitted no action for it and this procedure wrote nothing, a read of the shard record issued after the refusal names the owner at step 1's `(g, E)` or a tenure that another writer recorded since step 1's read, from which a handoff starts again at step 1, and the escalation stays open where the reason reads `receipts`; a drained host takes no new role, and a drain in which a designation gave it a standby role is not complete: it stays open at step 5's escalation. |
 | Applies to / excludes | A planned transfer of one shard to the standby its record names, and a drain of one host (every shard it owns, one handoff at a time). Excludes a deploy wave's restarts in place ([RB-wave](RB-wave.md)) and the replacement of a host ([RB-host-replacement](RB-host-replacement.md)). |
@@ -632,9 +632,12 @@
   The decision shows the admission and nothing of a delivery: the action's first copy leaves on a later tick than
   its admission (LOGGED-FIRST in `failover/zone_loop/deploy.rs`) and only while `Gate::deliverable` holds
   (`failover/rollout/gate.rs`), and no read of this step tells a copy not yet sent from one in transit or from
-  one the owner did not take. A copy also waits while the tick's volume listing holds no row of the shard's active
-  volume that reads whole and shows the target's instance (`standby_ready` in `failover/rollout/gate.rs`): a row
-  that cannot be read holds it `control-plane` and a row without the instance `enrolling`, so a zone whose listing
+  one the owner did not take. A copy also waits while, for a shard that the owner's host owns, the handed shard
+  among them, the tick's volume listing holds no row of that shard's active volume that reads whole and shows the
+  instance of that shard's standby, which for the handed shard is the target (`standby_ready` in
+  `failover/rollout/gate.rs`): a row that cannot be read holds it `control-plane` and a row without the instance
+  `enrolling`, so the row of another shard of that host holds the copy as the handed shard's row does, and a zone
+  whose listing
   stays unread holds every copy, and its wave, for as long. A standing move outside the gate holds a copy as well, a first one and a resend alike: while the gate's list shows a move and its view holds no verified inventory of the zone's shard records, the gate withholds the copy `store` where every other check admits it ([RB-wave](RB-wave.md) step 4 states that rule, its end at the `HostMoved` of each standing move, and that it stops no progress bound). A copy and a retry also wait while the two ends of
   the handoff fail step 2's third cause on the tick's reports (`ends_read`): `incompatible` or `digest`, or
   `stale` for an end that names no build. On a gate that holds no release, as one rebuilt from the controller's

@@ -2615,9 +2615,7 @@ pub(super) fn a_held_owner_s_rerun_and_its_standby_s_takeover_race_on(rerun_firs
         heal: None,
     });
     {
-        let arm = Some(hosts::HELD_RERUN_ROUNDS);
-        let played =
-            super::host_tests::played_racing(&Config::stall(1), script, (rerun_first, arm));
+        let played = super::host_tests::played_racing(&Config::stall(1), script, rerun_first);
         let report = played.expect("a run inside the limits");
         let versions = history(&report, S3);
         let last = versions.last().unwrap();
