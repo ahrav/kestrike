@@ -1964,6 +1964,23 @@ fn a_live_confirmed_tool_is_signalled_through_its_descriptor_alone_and_reaped() 
             );
             assert!(!is_child(pid), "the drop left {pid} unreaped");
 
+            // A listing run that is dropped unfinished is killed as every run is, and reaped in waits that
+            // do not block where its tool exits on the kill.
+            let listed = spawn_sh("exec sleep 60");
+            let pid = listed.id();
+            let listed = Running::new(listed).listing();
+            assert_eq!(tool::acts(), [OPENED, RUNNING], "new");
+            drop(listed);
+            let dropped = tool::acts();
+            assert!(
+                dropped.first() == Some(&BY_DESCRIPTOR) && reaped_through_descriptor(&dropped[1..]),
+                "the drop of a listing run: {dropped:?}"
+            );
+            assert!(
+                !is_child(pid),
+                "the drop of a listing run left {pid} unreaped"
+            );
+
             let past = spawn_sh("read line; head -c 1048577 /dev/zero; exec sleep 60");
             let pid = past.id();
             let mut stopping = Running::new(past);
