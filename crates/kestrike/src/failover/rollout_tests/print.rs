@@ -4,7 +4,7 @@
 
 use crate::failover::rollout::print::{Entry, RowRefusal, entries, row};
 use crate::failover::rollout::{Family, FormatSet, Versions};
-use crate::version::{Declared, set_text};
+use crate::version::{Declared, SetRefusal, set_text};
 
 const FORM: &str = "format-set=1";
 const DIGEST: &str =
@@ -137,6 +137,8 @@ fn entries_reads_each_print_of_a_file_with_the_rows_it_holds() {
 /// of the earlier form, which opened with the line `build=` and the digest's 64 digits ahead of the rows, or
 /// with `build=unread`, is refused at its first line: a reader that took that line for an entry's head would
 /// read the file as a set.
+/// With `build=` and the 64 digits at line 2, `entries` reports `RowRefusal::Line(2)` and [`Declared::read`]
+/// reports `SetRefusal::Digest`.
 #[test]
 fn entries_refuses_a_line_that_is_no_form_line_no_digest_line_and_no_row() {
     let (carried, spaced) = (format!("{CENSUS}\r"), format!("{CENSUS} "));
@@ -187,6 +189,24 @@ fn entries_refuses_a_line_that_is_no_form_line_no_digest_line_and_no_row() {
             "{line:?}"
         );
     }
+    let retired = with_line(2, &format!("build={digits}"));
+    assert_eq!(
+        entries(&retired),
+        Err(RowRefusal::Line(2)),
+        "entries, build= and the 64 digits behind the form line; a reader that takes build= as a second \
+         spelling of the digest line reads an entry"
+    );
+    assert_eq!(
+        Declared::read(SET).map(|read| read.digest),
+        Ok(digest()),
+        "premise: Declared::read takes the text whose second line the next text changes"
+    );
+    assert_eq!(
+        Declared::read(&retired),
+        Err(SetRefusal::Digest),
+        "Declared::read, build= and the 64 digits behind the form line; a reader that takes build= as a \
+         second spelling of the digest line reads a set"
+    );
     let rows: String = (SET.lines().skip(2))
         .map(|row| format!("{row}\n"))
         .collect();
