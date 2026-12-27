@@ -345,9 +345,9 @@ use crate::failover::records::{
     ShardRecord, VolumeId, VolumeRecord, VolumeState,
 };
 use crate::failover::report::{
-    ClockTrust, Gauge, Health as HostHealth, HeldShape, HostReport, Metadata, Phase as OwnerPhase,
-    RecordedRole, RecoveryCheck, RecoveryKind, RecoveryOutcome, VolumeEntry, Withdrawal,
-    held_tenure,
+    ClockTrust, Ended, Gauge, Health as HostHealth, HeldShape, HostReport, Metadata,
+    Phase as OwnerPhase, RecordedRole, RecoveryCheck, RecoveryKind, RecoveryOutcome, VolumeEntry,
+    Withdrawal, held_tenure,
 };
 use crate::failover::retire::Target;
 use crate::failover::serving::State as ServingState;
@@ -879,12 +879,13 @@ pub(super) fn short_of_service(entry: &VolumeEntry) -> Option<Short> {
         Some(OwnerPhase::Starting | OwnerPhase::Recovering)
     );
     let unobserved = entry.tenure.is_none() && entry.role.is_none() && entry.serving.is_none();
+    let held_short = entry.tenure.is_none() && entry.ended == Some(Ended::Held);
     if holds_at_device(entry) {
         Some(Short::Held)
     } else if device_hold(entry) {
         Some(Short::Refused)
     } else {
-        (early && unobserved).then_some(Short::Began)
+        ((early && unobserved) || held_short).then_some(Short::Began)
     }
 }
 
