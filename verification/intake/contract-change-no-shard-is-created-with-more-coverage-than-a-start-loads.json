@@ -1,0 +1,10 @@
+{
+  "id": "contract-change-no-shard-is-created-with-more-coverage-than-a-start-loads",
+  "kind": "contract-change",
+  "changed": "The invariant of no-shard-is-created-with-more-coverage-than-a-start-loads in verification/obligations.json. Its clause on the record at the ceiling read that such a record is created by both client paths and by the act for each reach; it now reads that the record is created over a simulated store whose limit is the record's page cap. The creation of a shard record refuses a page cap above the smallest Store::limit of the shard's page keys with CodecError::PageCap, and the one record whose pages hold exactly 3,670,015 entries has five pages of 35,232,163 bytes, above the default limit of 409,600 bytes, so the cases that create it give their simulated store that page's size as its limit. The ceiling, its formula, the three refusals past it and the charges of a start stand as they were.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "no-shard-is-created-with-a-page-cap-above-its-store-class-s-limit"
+  }
+}
