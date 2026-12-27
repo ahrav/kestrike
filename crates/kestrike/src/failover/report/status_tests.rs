@@ -1206,7 +1206,7 @@ fn each_non_canonical_byte_refuses_with_its_rule() {
     let enrolling = alarms - 4;
     let fresh = part + 2 + 8 + 1 + 4 * at_code(CLASSES, Class::Fresh);
     let blocked = part + 2 + 8 + 1 + 4 * at_code(CLASSES, Class::Blocked);
-    let cases: [Edit<'_>; 39] = [
+    let cases: [Edit<'_>; 40] = [
         ("a flag byte of 2", &[(stale, 2)], 0, ReportError::Flag),
         (
             "a count of lost owners at unfenced generations past the census bound",
@@ -1270,6 +1270,12 @@ fn each_non_canonical_byte_refuses_with_its_rule() {
         (
             "the gate reason owns, a command's decision",
             &[(gate + 1, code(Reason::Owns))],
+            0,
+            ReportError::Field,
+        ),
+        (
+            "the gate reason overtaken, a command's decision",
+            &[(gate + 1, code(Reason::Overtaken))],
             0,
             ReportError::Field,
         ),
