@@ -133,7 +133,10 @@ fn entries_reads_each_print_of_a_file_with_the_rows_it_holds() {
 
 /// A line is taken only in the bytes the writer gives it: a row with a leading zero, a sign, a missing or
 /// oversized bound, another order, further text, another keyword case or a name of other bytes, a form line
-/// of another form, and a digest of another length, case or alphabet are each refused by their line.
+/// of another form, and a digest of another length, case or alphabet are each refused by their line. A file
+/// of the earlier form, which opened with the line `build=` and the digest's 64 digits ahead of the rows, or
+/// with `build=unread`, is refused at its first line: a reader that took that line for an entry's head would
+/// read the file as a set.
 #[test]
 fn entries_refuses_a_line_that_is_no_form_line_no_digest_line_and_no_row() {
     let (carried, spaced) = (format!("{CENSUS}\r"), format!("{CENSUS} "));
@@ -182,6 +185,16 @@ fn entries_refuses_a_line_that_is_no_form_line_no_digest_line_and_no_row() {
             entries(&with_line(2, &line)),
             Err(RowRefusal::Line(2)),
             "{line:?}"
+        );
+    }
+    let rows: String = (SET.lines().skip(2))
+        .map(|row| format!("{row}\n"))
+        .collect();
+    for head in [format!("build={digits}"), "build=unread".to_owned()] {
+        assert_eq!(
+            entries(&format!("{head}\n{rows}")),
+            Err(RowRefusal::Line(1)),
+            "{head:?}"
         );
     }
 }

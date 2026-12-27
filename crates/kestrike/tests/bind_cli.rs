@@ -877,7 +877,9 @@ fn a_stream_closed_at_the_start_leaves_help_at_0_and_a_usage_refusal_at_2() {
 /// cannot be written, on a device that takes no byte and at the process's file size limit.
 /// `format-set` behind `--release` is an unknown argument. The two refused command lines that name a release
 /// name a state directory of the case's own, which stays absent: a binder that took either for a release
-/// would work on that directory and on no other.
+/// would work on that directory and on no other. The word `build`, which an earlier form of the binder
+/// answered with its set, is an unknown argument as well, with status 2 and no set: a binder that kept the
+/// word beside `format-set` would print one.
 #[test]
 fn format_set_prints_the_binder_s_set_with_no_privilege_and_refuses_a_word_behind_it() {
     let binder: &Path = env!("CARGO_BIN_EXE_kestrike-bind").as_ref();
@@ -904,6 +906,14 @@ fn format_set_prints_the_binder_s_set_with_no_privilege_and_refuses_a_word_behin
         "{behind:?}"
     );
     assert!(!state.exists(), "a refused command line made {state:?}");
+    let retired = bind(&["build".as_ref()]);
+    assert_eq!(retired.status.code(), Some(2));
+    assert_eq!(retired.stdout, b"");
+    assert!(
+        String::from_utf8_lossy(&retired.stderr)
+            .starts_with("kestrike-bind: unknown argument build; "),
+        "{retired:?}"
+    );
     let _ = fs::remove_dir_all(&dir);
 }
 
