@@ -307,21 +307,15 @@ fn repository_paths(
 }
 
 /// `patches` returns the entries of `folder` whose names end in `.patch`, in ascending order of
-/// their names' bytes. A `folder` that is missing, is no directory, or refuses its listing gives
-/// no entry.
+/// their names' bytes. It returns an empty list when opening `folder` yields `ENOENT`, `ENOTDIR` or
+/// `ELOOP`.
 fn patches(folder: &Path) -> Result<Vec<PathBuf>, Fault> {
     let listed = fs::read_dir(folder).and_then(|entries| {
         entries
             .map(|entry| entry.map(|entry| entry.file_name()))
             .collect::<io::Result<Vec<_>>>()
     });
-    let absent = [
-        libc::ENOENT,
-        libc::ENOTDIR,
-        libc::ELOOP,
-        libc::EACCES,
-        libc::EPERM,
-    ];
+    let absent = [libc::ENOENT, libc::ENOTDIR, libc::ELOOP];
     let mut names = match listed {
         Ok(names) => names,
         Err(error)
@@ -397,7 +391,7 @@ fn litmus_tests(litmus: &Path, tests: &Value) -> Result<Vec<PathBuf>, Fault> {
 /// list of `quint` that is no lines of distinct repository paths, and for a declaration
 /// [`read_json`] refuses;
 /// an `OSError` fault if listing `tla` fails; a system fault if listing `patches` fails with an
-/// error other than `ENOENT`, `ENOTDIR`, `ELOOP`, `EACCES`, or `EPERM`; and a `TypeError`
+/// error other than `ENOENT`, `ENOTDIR` or `ELOOP`; and a `TypeError`
 /// fault for a declaration that is no object, for `tests` that are neither an object nor an
 /// array, and for test names that Python's `<` leaves unordered.
 pub fn checker_inputs(

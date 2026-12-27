@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 75 |
+| Revision | 78 |
 | Status | DRAFT |
 | Outcome | The old host owns no shard, it reads `retired` in the directory, the shards it stood by for get new standbys once the loop's enrollment runs, and, in a replacement, its replacement is eligible capacity of the zone under a new host number: it reports and passes the planner's filters. The loop does not rebalance roles onto it, so the procedure ends without waiting for it to take one. |
 | Applies to / excludes | A planned replacement or decommission of one host. Excludes a host lost without notice (its standbys take over; [RB-blocker](RB-blocker.md)) and a volume replacement ([RB-correlated-hold](RB-correlated-hold.md)). |
@@ -126,9 +126,7 @@
   service stood ready toward it. What that start needs, and which of it reads `TBD - BLOCKS EXECUTION`, stands
   in step C1; wait for the moved
   shard's new standby (its row `Protected`) and for the release of the moved shard's action, which needs every
-  condition of [RB-handoff](RB-handoff.md) step 4, before the next handoff from the host: the gate refuses that
-  handoff `busy` until the release, and `spacing` until `{wave_spacing_us}` has passed since the earlier handoff's
-  admission (`Gate::check`).
+  condition of [RB-handoff](RB-handoff.md) step 4, before the next handoff from the host: the gate refuses that handoff `busy` until the release, and `spacing` until `{wave_spacing_us}` has passed since the earlier handoff's admission and, where a gate opened anew first rebuilt behind that admission, since that rebuild (`Gate::check`).
 - **Expected invariant:** each moved shard keeps its volume and generation.
 - **Timeout:** as that runbook.
 - **Deviation:** a shard has no standby: it cannot be handed off until the loop's enrollment names one (behind
@@ -504,8 +502,8 @@ For the shard of each role, the named host:
    ([RB-blocker](RB-blocker.md#a-record-read-failed-or-a-host-local-refusal)). The role alone does not
    tell a waiting process from a deposed owner's last entry, which can carry the role `standby` too;
    a host whose last accepted report reads `health` `unhealthy` is counted for no shard, until a report of it
-   reads `healthy`, holds no `health` or comes from a new boot, since such a host
-   nominates no takeover (`Zone::choose` in `failover/zone_loop/plan.rs`, and the `standby-silent` row of that
+   reads `healthy`, holds no `health` or comes from a new boot, since the
+   loop designates no such host (`Zone::choose` in `failover/zone_loop/plan.rs`, and the `standby-silent` row of that
    guide);
 3. holds no stuck attach of the shard's active volume. A live attach there with no enrolled pair enters the
    planner's stuck set once its last attach request is `attach_stuck_us` old (900 s), or once the provider's
