@@ -2741,9 +2741,12 @@ impl Host {
     /// entry's, so those are [walked](base_lookups) as the entry's are,
     /// from the thread's root directory or, for a `base` that is not
     /// absolute, from the
-    /// working directory. Each of their places at or below the canonical
-    /// name of `base` joins the entry's, so a mount there that holds a
-    /// link on the way to `base` is a candidate for every entry. A place
+    /// working directory. Each of their places joins a judgment where it
+    /// lies under the canonical name of `base` or under that judgment's
+    /// origin, so a mount there that holds a
+    /// link on the way to `base` is a candidate for every entry, under the
+    /// place the table prints for the base's mount as under the canonical
+    /// name. A place
     /// above or beside `base` on that way is no place of an entry's lookup
     /// and refuses nothing: the tie above holds `base` as spelled to the
     /// directory the entry's walk starts at, whatever names led there. An
@@ -2795,7 +2798,7 @@ impl Host {
         let Ok(inside) = resolved.strip_prefix(&real) else {
             return true;
         };
-        let Some((mut places, left)) = entry
+        let Some((places, left)) = entry
             .strip_prefix(base)
             .ok()
             .and_then(|below| lookups(root, &real, below))
@@ -2803,12 +2806,10 @@ impl Host {
             return true;
         };
         // The kernel looks up the names of `base` as spelled ahead of the
-        // entry's, and the places of that walk below `base` join the
         // entry's. A base whose names cannot be walked counts as covered.
-        let Some(to_base) = base_lookups(root, &real, base) else {
+        let Some(to_base) = base_lookups(root, base) else {
             return true;
         };
-        places.extend(to_base);
         // A judgment with no answer refuses nothing: a place under neither
         // of its names can stand under the next judgment's origin.
         let tasks = base == self.proc;
@@ -2836,6 +2837,16 @@ impl Host {
                     // starts at when the tie was read.
                     Err(_) if matches!(seen, Seen::Link) && spelled == Some(place.as_path()) => {}
                     Err(_) => refused = true,
+                }
+            }
+            // A place of the base's own walk joins the judgment under one
+            // of the judgment's two names. Under neither it refuses
+            // nothing: the names above and beside a base are no part of it.
+            for (seen, place) in &to_base {
+                let below = place.strip_prefix(&named);
+                if let Ok(below) = below.or_else(|_| place.strip_prefix(origin)) {
+                    refused |= tasks && matches!(seen, Seen::Link) && place_link(below);
+                    lookups.push(below);
                 }
             }
             let covered =
@@ -3812,31 +3823,39 @@ fn lookups(root: &Path, real: &Path, below: &Path) -> Option<(Vec<(Seen, PathBuf
 /// The places where a name is looked up while the kernel resolves `base`
 /// as its host spells it, as [`walk_names`] hands them on from the place
 /// the kernel starts at: the thread's root directory, or the working
-/// directory for a `base` that is not absolute. Of those places it keeps
-/// each one at or below
-/// `real`, the canonical name of `base`, with what the walk saw there and
-/// relative to `root`, as [`lookups`] keeps an entry's. A place above or
-/// beside `real` is left out: the names on the way to a base are no part
-/// of it, and [`Host::covered`] holds a kept place against the names of
-/// the base. The walk reports a step [outside](Seen::Outside) against the
-/// place it starts at, which says nothing of `real`, so that report is
-/// dropped.
+/// directory for a `base` that is not absolute. It keeps each place below
+/// `root` with what the walk saw there, relative to `root`, as [`lookups`]
+/// keeps an entry's. [`Host::covered`] holds each against the names of
+/// the base in a judgment and leaves out a place under none of them: the
+/// names above and beside a base are no part of it. The walk reports a
+/// step [outside](Seen::Outside) against the place it starts at, which
+/// says nothing of the base, so that report is dropped.
 ///
-/// `None` where the walk gives none or does not reach the end of `base`,
-/// and where the working directory cannot be read for a `base` that is
-/// not absolute.
-pub(super) fn base_lookups(root: &Path, real: &Path, base: &Path) -> Option<Vec<(Seen, PathBuf)>> {
+/// The working directory is the one the calling thread holds, and the walk
+/// starts at the name the kernel prints for it. A mount over that
+/// directory leaves the name on another directory, so the name is taken
+/// only where it names the held directory by mount ID and inode when both
+/// are read. A mount made behind that reading is outside what it holds.
+///
+/// `None` where the walk gives none or does not reach the end of `base`.
+/// For a `base` that is not absolute, also where the working directory
+/// cannot be read, where its printed name is another directory than the
+/// held one, and where the kernel does not report the mount ID and the
+/// inode of both.
+pub(super) fn base_lookups(root: &Path, base: &Path) -> Option<Vec<(Seen, PathBuf)>> {
     let start = match base.is_absolute() {
         true => PathBuf::from("/"),
-        false => std::env::current_dir().ok()?,
+        false => {
+            let printed = std::env::current_dir().ok()?;
+            let held = place_of(Path::new("."))?;
+            (place_of(&printed)? == held).then_some(printed)?
+        }
     };
     let mut places = Vec::new();
     let mut note = |seen, place: &Path| match seen {
         Seen::Outside => {}
         Seen::Name | Seen::Link => {
-            if place.starts_with(real)
-                && let Ok(rooted) = place.strip_prefix(root)
-            {
+            if let Ok(rooted) = place.strip_prefix(root) {
                 places.push((seen, rooted.to_path_buf()));
             }
         }
