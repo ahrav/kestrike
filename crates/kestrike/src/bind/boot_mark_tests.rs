@@ -438,11 +438,13 @@ fn an_entry_at_a_process_s_aside_name_is_judged_as_the_mark_is_ahead_of_both_adm
 }
 
 /// REFUSED-BY-BOOT for a stale entry at a process's aside name: the well-formed id of another boot beside the
-/// well-formed id of the running one refuses no start, at this process's name and at another process's. The
-/// admission writes nothing there: each entry stands by its inode and its bytes, with no step reached. Beside
-/// a stale mark at the mark's name the admission removes that mark by a removal's own steps, through this
-/// process's name, and the other process's entry stands as it stood. An admission that refuses every entry at
-/// an aside name fails it, and so does one that unlinks a stale entry there.
+/// well-formed id of the running one gives no refusal of its own, at this process's name and at another
+/// process's. The admission writes nothing there: each entry stands by its inode and its bytes, with no step
+/// reached. A stale mark at the mark's name is removed through this process's name, so its removal needs that
+/// name free. While the stale entry stands there the admission refuses at the removal's rename aside, and
+/// every entry stands. With that name free it removes the mark by a removal's own steps, and the other
+/// process's entry stands as it stood. An admission that refuses every entry at an aside name fails it, and
+/// so does one that unlinks a stale entry there, to make room at its own name or for any other reason.
 #[test]
 fn a_stale_entry_at_an_aside_name_admits_the_start_and_stands() {
     let state = State::new();
@@ -455,6 +457,18 @@ fn a_stale_entry_at_an_aside_name_admits_the_start_and_stands() {
     assert_eq!(said(answer), "ok");
     assert_eq!(steps(&reached), [], "no step is reached");
     assert_eq!(state.entries(), before);
+
+    fs::write(state.mark(), EARLIER).unwrap();
+    let before = state.entries();
+    let (answer, reached) = scripted_run(&[], |_| {}, || state.lock.admit_boot(Some(BOOT)));
+    assert_eq!(
+        told(answer),
+        "rename aside: AlreadyExists",
+        "a stale mark beside a stale entry at this process's name"
+    );
+    assert_eq!(steps(&reached), REMOVAL[..2], "the look and the rename");
+    assert_eq!(state.entries(), before);
+    fs::remove_file(state.mark()).unwrap();
 
     fs::remove_file(state.dir.join(&own)).unwrap();
     let before = state.entries();
