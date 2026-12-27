@@ -3727,6 +3727,8 @@
             "host::standby_tests::a_named_standby_whose_records_refuse_its_enrollment_keeps_its_witness_until_it_enrolls",
             "host::standby_tests::a_named_standby_with_no_attach_entry_keeps_its_witness_until_it_enrolls",
             "host::standby_tests::a_nomination_starts_its_takeover_ahead_of_any_local_check_of_the_wait",
+            "host::standby_tests::a_view_period_whose_nomination_ends_ahead_of_a_local_check_runs_the_wait_s_own_check",
+            "host::standby_tests::the_wait_s_own_check_behind_a_nomination_that_passes_clears_the_count_of_refused_checks",
             "host::standby_tests::a_process_that_starts_over_its_enrolled_pair_confirms_it_once_and_then_reads_its_role_alone",
             "host::standby_tests::a_refused_publication_is_retried_and_a_stale_read_is_published_no_more",
             "host::standby_tests::a_refused_takeover_reads_refused_with_its_class_where_the_wait_goes_on_and_where_it_ends",

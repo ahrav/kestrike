@@ -1054,12 +1054,11 @@ where
         if let Ok((Role::Unnamed | Role::Standby { .. } | Role::Retired, volume, shard)) = &read {
             let read_us = now();
             let attempt = recovery.takeover(read_us);
-            let refusals = match (arrived.is_some(), recorded(&holder, volume, shard)) {
-                (true, _) => recovery.refusals(),
-                (false, false) => recovery.checked(false),
-                (false, true) => match contain(|| restart::bound(&holder, local, volume)) {
-                    Ok(checked) => recovery.checked(checked.is_err()),
-                    Err(_) => return Some(Err(Exit::Rerun(Rerun::Unwound))),
+            let refusals = match arrived {
+                Some(_) => recovery.refusals(),
+                None => match local_check(&holder, local, (volume, shard), recovery) {
+                    Ok(refusals) => refusals,
+                    Err(exit) => return Some(Err(exit)),
                 },
             };
             let refused = refusals >= LOCAL_REFUSALS;
@@ -1122,35 +1121,39 @@ where
                 };
                 let fresh =
                     arrived.filter(|fresh| !armed || fresh.target == target || newer(fresh));
-                if fresh.is_none() && marked.is_none() {
-                    return None;
-                }
-                let peers = inputs::peers(&holder, &volume, instance)?;
-                let accepted_us = now();
-                let nominated = fresh.and_then(|fresh| {
-                    let takeover = inputs::takeover(inputs, &peers, &fresh, accepted_us)?;
-                    Some((fresh, takeover))
-                });
-                let at_mark = || {
-                    let mark = marked?;
-                    Some((mark, inputs::at_mark(inputs, &peers, &mark)?))
+                let peers = match fresh.is_some() || marked.is_some() {
+                    true => inputs::peers(&holder, &volume, instance),
+                    false => None,
                 };
-                let (witness, takeover) = nominated.or_else(at_mark)?;
-                recovery.start_takeover(witness.target, accepted_us);
+                let started = peers.as_deref().and_then(|peers| {
+                    let accepted_us = now();
+                    let nominated = fresh.and_then(|fresh| {
+                        let takeover = inputs::takeover(inputs, peers, &fresh, accepted_us)?;
+                        Some((fresh, takeover))
+                    });
+                    let at_mark = || {
+                        let mark = marked?;
+                        Some((mark, inputs::at_mark(inputs, peers, &mark)?))
+                    };
+                    let (witness, takeover) = nominated.or_else(at_mark)?;
+                    recovery.start_takeover(witness.target, accepted_us);
+                    Some(takeover)
+                });
                 // An unwound takeover resumes nothing; the fencer's release keeps every command it still owns.
-                let ran = contain(|| takeover.run(client, local, &mut fencer));
+                let ran = started.map(|takeover| {
+                    let ran = contain(|| takeover.run(client, local, &mut fencer));
+                    (takeover, ran)
+                });
                 // A period that took a witness made no check of its own, so the takeover's second step is its check.
                 let checked = match &ran {
-                    Ok(Ok(_)) => Some(true),
-                    Ok(Err(refused)) => refused.local_check(),
-                    Err(_) => None,
+                    Some((_, Ok(Ok(_)))) => Some(true),
+                    Some((_, Ok(Err(refused)))) => refused.local_check(),
+                    Some((_, Err(_))) | None => None,
                 };
-                if let Some(passed) = checked.filter(|_| arrived.is_some()) {
-                    recovery.checked(!passed);
-                }
-                match ran {
-                    Ok(Ok(restarted)) => Some(Ok(Ok(restarted))),
-                    Ok(Err(refused)) => match takeover.next(&refused) {
+                let ended = match ran {
+                    None => None,
+                    Some((_, Ok(Ok(restarted)))) => Some(Ok(Ok(restarted))),
+                    Some((takeover, Ok(Err(refused)))) => match takeover.next(&refused) {
                         // The wait goes on, so the refusal ends its attempt here; the others end in `finish`.
                         Next::Stop => {
                             recovery.refuse(RecoveryRefusal::from(&refused));
@@ -1165,8 +1168,21 @@ where
                             ))))
                         }
                     },
-                    Err(_) => Some(Err(Exit::Rerun(Rerun::Unwound))),
+                    Some((_, Err(_))) => Some(Err(Exit::Rerun(Rerun::Unwound))),
+                };
+                match (arrived, checked) {
+                    (Some(_), Some(passed)) => {
+                        recovery.checked(!passed);
+                    }
+                    (Some(_), None) if ended.is_none() => {
+                        if let Err(exit) = local_check(&holder, local, (&volume, &shard), recovery)
+                        {
+                            return Some(Err(exit));
+                        }
+                    }
+                    _ => {}
                 }
+                ended
             }
         }
     };
@@ -1215,6 +1231,21 @@ where
 
 /// `LOCAL_REFUSALS` sets the threshold for reporting a refused local check.
 pub(crate) const LOCAL_REFUSALS: u32 = 3;
+
+fn local_check(
+    holder: &Holder,
+    local: &impl LocalSource,
+    (volume, record): (&VolumeRecord, &ShardRecord),
+    recovery: &mut RecoveryStatus,
+) -> Result<u32, Exit> {
+    if !recorded(holder, volume, record) {
+        return Ok(recovery.checked(false));
+    }
+    match contain(|| restart::bound(holder, local, volume)) {
+        Ok(checked) => Ok(recovery.checked(checked.is_err())),
+        Err(_) => Err(Exit::Rerun(Rerun::Unwound)),
+    }
+}
 
 fn recorded(holder: &Holder, volume: &VolumeRecord, record: &ShardRecord) -> bool {
     let active = record.active == holder.volume;
