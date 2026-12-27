@@ -120,6 +120,7 @@ fn each_staging_name_of_the_directory_s_users_moves_and_every_other_entry_stays(
         "standbys-2.tmp",
         "page-1-0.tmp",
         "volume-vol-0123456789abcdef0.tmp",
+        "label.tmp",
     ];
     let beside = [
         "mappings",
@@ -174,7 +175,7 @@ fn each_staging_name_of_the_directory_s_users_moves_and_every_other_entry_stays(
     fs::remove_dir_all(root).unwrap();
     assert_eq!(
         (ended, lines.len()),
-        (Ok(14), 14),
+        (Ok(15), 15),
         "a run that covers the owner lock's records alone leaves the client's, the owner's and the store's"
     );
     assert_eq!(

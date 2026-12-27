@@ -7864,3 +7864,101 @@ fn a_fifo_at_the_view_s_name_ends_the_read_with_no_wait_for_a_writer() {
     let words = format!("{}: it is no regular file", status.display());
     assert_eq!(error.to_string(), words);
 }
+
+const ZERO: &str = "KESTRIKE_PROCESS_DESCRIPTOR_ZERO";
+
+#[test]
+fn pidfd_owns_a_descriptor_0_of_its_process_and_refuses_every_other_0() {
+    use std::os::fd::{AsRawFd, IntoRawFd};
+    use std::os::unix::fs::MetadataExt;
+
+    const NAME: &str = "pidfd_owns_a_descriptor_0_of_its_process_and_refuses_every_other_0";
+    let test = crate::restart::case_id(module_path!(), NAME);
+    if crate::restart::started_alone(ZERO, &test).is_none() {
+        let own = Command::new(std::env::current_exe().expect("the test executable"));
+        return crate::restart::rerun(own, module_path!(), NAME, ZERO);
+    }
+    let sleeper = || {
+        let child = Command::new("sleep")
+            .arg("600")
+            .stdin(std::process::Stdio::null())
+            .spawn();
+        child.expect("a child starts")
+    };
+    let (mut child, mut other) = (sleeper(), sleeper());
+    let others = super::pidfd(other.id());
+    let open = |number: libc::c_int| {
+        // SAFETY: `F_GETFD` takes the descriptor number by value and returns its flags.
+        unsafe { libc::fcntl(number, libc::F_GETFD) != -1 }
+    };
+    let on_zero = || {
+        let file = std::fs::metadata("/proc/self/fd/0").ok();
+        file.map(|file| (file.dev(), file.ino()))
+    };
+    // SAFETY: The isolated test thread has exclusive ownership of descriptor 0 when it calls
+    // `close`.
+    let closed = unsafe { libc::close(0) };
+    let own = super::pidfd(child.id());
+    let number = own.as_ref().ok().map(AsRawFd::as_raw_fd);
+    let read = super::answered(libc::P_PIDFD, 0, libc::WNOHANG);
+    drop(own);
+    let dropped = !open(0);
+
+    crate::process_support::call_answered(libc::SYS_pidfd_open, 0);
+    let beside_none = super::pidfd(child.id());
+    let none_left = !open(0);
+    let null = std::fs::File::open("/dev/null").map(IntoRawFd::into_raw_fd);
+    let file = on_zero();
+    let beside_file = super::pidfd(child.id());
+    let file_left = on_zero();
+    // SAFETY: `others` keeps the source pidfd open, and `into_raw_fd` relinquishes the `File`'s
+    // ownership before `dup2` replaces descriptor 0.
+    let placed = others
+        .as_ref()
+        .map(|others| unsafe { libc::dup2(others.as_raw_fd(), 0) });
+    let beside_other = super::pidfd(child.id());
+    let other_left = super::answered(libc::P_PIDFD, 0, libc::WNOHANG);
+    for held in [&mut child, &mut other] {
+        let _ = held.kill();
+        let _ = held.wait();
+    }
+
+    assert_eq!(closed, 0, "premise: the role closes descriptor 0");
+    assert_eq!(number, Some(0), "the kernel's descriptor at 0 is owned");
+    assert_eq!(
+        read.ok(),
+        Some(super::Held::Running),
+        "descriptor 0 names the child"
+    );
+    assert!(dropped, "the owner's drop closes descriptor 0");
+    let refused = |opened: std::io::Result<std::os::fd::OwnedFd>, beside: &str| {
+        let error = opened.expect_err(beside);
+        assert_eq!(error.kind(), std::io::ErrorKind::Other, "{beside}: {error}");
+    };
+    refused(
+        beside_none,
+        "a filter's 0 beside a closed descriptor 0 is owned",
+    );
+    assert!(none_left, "the refused 0 opened descriptor 0");
+    assert_eq!(
+        null.ok(),
+        Some(0),
+        "premise: the null device takes number 0"
+    );
+    refused(beside_file, "a filter's 0 beside a file at 0 is owned");
+    assert!(file.is_some() && file_left == file, "the file at 0 is kept");
+    assert_eq!(
+        placed.ok(),
+        Some(0),
+        "premise: the other child's descriptor is at 0"
+    );
+    refused(
+        beside_other,
+        "a filter's 0 beside another process's descriptor at 0 is owned",
+    );
+    assert_eq!(
+        other_left.ok(),
+        Some(super::Held::Running),
+        "the other child's descriptor at 0 is kept"
+    );
+}

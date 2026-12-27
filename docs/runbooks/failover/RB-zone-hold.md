@@ -3,13 +3,13 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 23 |
+| Revision | 25 |
 | Status | DRAFT |
-| Outcome | The zone's reconciler starts no new attach and runs no replacement step past the correlated hold's write while the hold is set, and its deploy gate admits no planned restart, handoff or host move; once it is cleared the hold stops none of them. A run that cannot read back its claim on an inherited hold at step 1 leaves the hold set, releases the lock and stops. |
+| Outcome | The zone's reconciler starts no new attach and runs no replacement step past the correlated hold's write and the mark of a lost disk that one host reaches while the hold is set, and its deploy gate admits no planned restart, handoff or host move; once it is cleared the hold stops none of them. A run that cannot read back its claim on an inherited hold at step 1 leaves the hold set, releases the lock and stops. |
 | Applies to / excludes | The directory's `zone_hold` flag of one zone. Excludes the zone host hold, which the loop computes from host verdicts. |
 | Entry conditions | A zone event in which new attaches or replacements would add risk, or its end. |
 | Global abort | The directory file holds other edits than the flag and the version. |
-| Required access | `{directory_file}` and the zone's directory lock `{directory_lock}` on `{reconciler_host}`; `{evidence_store}` to write this run's claim when it relies on an inherited hold, with a search by `zone` and directory `version` to read that claim back under the lock and to read other runs' Evidence ahead of a clear (step 1); `{state_dir}`; `{store_read_role}` for step 2's record reads; `{report_viewer}` for step 2's read of an owner's last host report (the tool is `TBD - BLOCKS EXECUTION`); the hand-over of the two lines of step 1's `install` to the controller of an installed wave (`TBD - BLOCKS EXECUTION`). The decoder `kestrike-record`, for each store record that this runbook decodes: built from `main`'s head and put on `PATH` as [reading a store record](README.md#reading-a-store-record) states, on a host that holds the native SPDK install the crate links. A host with no such install runs a copy of that build where it holds the shared libraries that section names; on a host that lacks one the read stops, as that section states. |
+| Required access | `{directory_file}` and the zone's directory lock `{directory_lock}` on `{reconciler_host}`; `{evidence_store}` to write this run's claim when it relies on an inherited hold, with a search by `zone` and directory `version` to read that claim back under the lock and to read other runs' Evidence ahead of a clear (step 1); `{state_dir}`; `{store_read_role}` for step 2's record reads; for a clear beside a `Replacing` row, `{ec2_read_role}` for the state of its volume, `{config}` for `replacements_inflight_max`, and root on `{reconciler_host}` for the read of which build runs; `{report_viewer}` for step 2's read of an owner's last host report (the tool is `TBD - BLOCKS EXECUTION`); the hand-over of the two lines of step 1's `install` to the controller of an installed wave (`TBD - BLOCKS EXECUTION`). The decoder `kestrike-record`, for each store record that this runbook decodes: built from `main`'s head and put on `PATH` as [reading a store record](README.md#reading-a-store-record) states, on a host that holds the native SPDK install the crate links. A host with no such install runs a copy of that build where it holds the shared libraries that section names; on a host that lacks one the read stops, as that section states. |
 | Decision authority | `{oncall}` and `{approver}` |
 | Highest effect and overlays | REVERSIBLE, HIGH-BLAST-RADIUS, TWO-PERSON-REQUIRED |
 | Execution ownership | `{oncall}` executes; `{approver}` observes. |
@@ -21,7 +21,12 @@
 ## What the code does
 
 Under the operator hold the plan withholds `RecordAttach`, `Attach` and reservations that need a new attach, and
-runs a `Replace` only when its one write is the correlated hold (HOLDS in `failover/zone_loop/plan.rs`). The other
+runs a `Replace` only when its one write is the correlated hold or the mark of a judged tenure (HOLDS in
+`failover/zone_loop/plan.rs`). That mark is the claim of `Reconciler::claim` for a shard whose disk one host reaches:
+the receipt opened with the judged tenure, or the mark written again on a receipt that stands. The hold lets it through
+because its evidence can leave the provider's listing within an hour: the shard keeps its place and goes on from the
+receipt once the hold clears. Under the hold no disk is taken, and the shard record keeps its content
+([RB-retirement](RB-retirement.md#a-single-reach-shard)). The other
 steps continue: the reservation of a host with a live attach, the designation, the reclaim steps (end, detach,
 release) with one exception, the census release and the retirement of a displaced volume
 (`failover/zone_loop/replace.rs`). The exception is the end that frees a slot of a full volume (three live
@@ -76,6 +81,46 @@ standby as step 2 reads the rows that the hold stops. For an enrollment in phase
 as where the volume's listing shows an attachment whose request left before the set or the loop ends a stuck
 entry, and a row that leaves `Recorded` shows no clear.
 
+### A `Replacing` row that waits for the hold alone
+
+A volume that is lost under the hold leaves its shard's row at `Replacing` until the hold clears, since the plan gives
+the row no step but the two writes above. The row waits for the operator hold and for nothing of its own where each of
+these stands, read from one document and from the records behind it:
+
+- `holds.operator` reads true, and the row prints no `blocker`.
+- On shared reach (`reach: shared` in `kestrike-record 'shard#<shard>'`, [reading a store
+  record](README.md#reading-a-store-record)), the volume of the record's `active:` line lists in state `error`, and
+  `kestrike-record 'replacement#<shard>'` reads one of three ways. No replacement has begun: the row's `phase` is
+  `Open`, and the read prints `no item:`, or an earlier replacement's receipt with the shard record's own
+  `generation:` and its active volume in `phase: created`. The first attempt is open: the receipt is one generation
+  above the record, with `held: false`, `attempt: 1` and `phase: open`. A create is out: the same receipt at any
+  attempt reads `phase: issued`.
+- On single reach, the receipt is one generation above the record, with `held: false` and `phase:` `open` or `issued`,
+  and its `judged:` line reads as the record does, by the comparison of [RB-correlated-hold step
+  2](RB-correlated-hold.md#step-2-read-the-held-receipt).
+
+Every other `Replacing` row waits for something else as well, and a cleared hold by itself does not show that its
+replacement goes on. At `Created` the loop still judges the volume, its host and its listing. A `blocker` names what
+the row waits for. A read that fails passes no row. Beside another impaired or lost volume of the zone a loss of
+shared reach is held, and its row reads `ReplacementHeld` in place of `Replacing`.
+
+`holds.zone_host` and `holds.warm_up` withhold the same step. While either reads true a clear of the operator hold
+starts nothing for the row, so a clear beside a row that waits for the operator hold alone waits until both read
+false. In a build whose gate is closed, as every shipped one is
+([RB-retirement](RB-retirement.md#a-single-reach-shard) says how to read it), the loop starts nothing under any hold:
+the clear waits for neither of the two. A gate that cannot be read counts as open in this section, so that the count
+told is never below what starts.
+
+The count: what a clear sets free at once, on the first tick that admits it. In a build whose gate is closed it is 0,
+and the rows stand behind the clear as they did before it. In a build whose gate is open it is each such row at
+`Issued`, which holds its unit already, and, of the rows at `Open`, as many as units are free:
+`replacements_inflight_max` of `{config}`, 1 by default, less the receipts of the zone that hold one ([step M2 of
+RB-blocker](RB-blocker.md#step-m2-list-the-reach) lists them). The rows at `Open` go in shard order, and the rest
+start as units come free. A replacement of shared reach creates a volume at the provider, and one of single reach
+takes a disk from the list `disks`. A row at `Created` goes on with its attach or its flip behind a clear as well:
+name it beside the count. Where the bound or a receipt cannot be read there is no count: leave the hold set, and
+escalate to `{escalation_owner}` with the rows.
+
 ### Step 1: Set or clear the flag
 
 - **Effect:** REVERSIBLE, HIGH-BLAST-RADIUS, TWO-PERSON-REQUIRED
@@ -94,6 +139,11 @@ entry, and a row that leaves `Recorded` shows no clear.
   reads, and a clear waits for the owner's word that the wave's dispatch is stopped or that its reads are taken
   as ended. Where no word comes by `{zone_hold_review}`, and at once where a shard with a fresh need waits on
   the hold, escalate to `{escalation_owner}` with the wave, the hold and each such shard.
+  Ahead of a clear beside a `Replacing` row, `{approver}`
+  also has the count of the replacements that the clear sets free at once ([the rule
+  above](#a-replacing-row-that-waits-for-the-hold-alone)). Such clears go one zone at a time: where another zone's
+  hold was cleared beside such rows, this clear waits until each of those rows has left `Replacing` or is escalated,
+  which [RB-correlated-hold](RB-correlated-hold.md) does past `{replacement_wait}` at the latest.
 - **Target proof:** the directory file's `zone` is `{zone_name}`'s number, and the proof
   [editing the directory file](README.md#editing-the-directory-file) asks.
 - **Action:** under the directory lock that the edit holds, and ahead of the write, read `zone_hold` in the
@@ -305,7 +355,9 @@ entry, and a row that leaves `Recorded` shows no clear.
     candidate needs a new attach, a row in phase `Reserved` at its `RecordAttach` and a row in phase `Recorded` at
     its `Attach`. It stops neither a row in phase `Attached`, which waits on its host to enroll its pair, nor the
     designation of a row in phase `Enrolled`.
-  - `Replacing` rows get a `Replace` under the hold only when its one write is the correlated hold.
+  - `Replacing` rows get a `Replace` under the hold only when its one write is the correlated hold or the mark of a
+    judged tenure. [The rule above](#a-replacing-row-that-waits-for-the-hold-alone) tells the row that waits for the
+    hold alone from every other one.
   - `NoCandidate` and `Closed` rows hold a need the row does not print, fresh or standby. Rows in the states the
     plan reads before the need (`RetirementRequested`, `ReplacementHeld`, `Replacing`, `LossUnconfirmed`,
     `ReplacementExhausted`, `VolumeImpaired`) can hold a fresh need as well. Take the need of such a row from its
@@ -339,12 +391,14 @@ entry, and a row that leaves `Recorded` shows no clear.
   volume is reserved and designated, which the hold allows where that entry needs no `Attach`, or until the hold
   clears and a new attach starts.
 - **Timeout:** `{zone_hold_review}` between reviews of the hold.
-- **Deviation:** a shard with a fresh need waits on a step the hold stops, as the action lists them: weigh clearing
-  the hold. Weigh it as well for a row in phase `Recorded` under the standby its record names where the owner
+- **Deviation:** a shard with a fresh need waits on a step the hold stops, as the action lists them, and so does a
+  `Replacing` row that waits for the hold alone: weigh clearing the hold, with step 1's count for such rows. A run of
+  [RB-zone-return](RB-zone-return.md) that has started a host clears it by its own step 5 alone. Weigh it as well for a row in phase `Recorded` under the standby its record names where the owner
   reads lost (Expected invariant): the hold withholds the attach that standby needs before it can take over,
   unless the row's blocker reads `ControlPlaneUnavailable`, where the volume's health is unread and
   [RB-control-plane](RB-control-plane.md) comes first. A
-  row the hold does not stop gains nothing from a cleared hold. Planned work can wait as well: with a deploy
+  row the hold does
+  not stop gains nothing from a cleared hold. Planned work can wait as well: with a deploy
   phase open `gate` reads `Held` with `OperatorHold` with or without a wave, a rollback or a handoff behind it,
   and with none open it reads null (What the code does), so learn from the wave's owner whether one waits
   ([RB-wave](RB-wave.md) step 4) and weigh the clear, which step 1's Precondition holds to that owner's reads.

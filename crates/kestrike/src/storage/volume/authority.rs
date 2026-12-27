@@ -4,6 +4,7 @@
 //! An owner turn takes a deadline sample in `poll_terminals` and another in its work step before it applies a terminal or submits a Report.
 //! Serving outside the window and Withdrawn keep metadata state and command custody; Withdrawn issues no medium
 //! command and, after a deposing status or a lapsed deferral's withdrawal, only periodic Reports.
+//! On a failed clock read, the deadline pass closes the window at `mark`. If the clock reports a suspend and the machine is `Recovering` or `Serving`, the pass then withdraws tenure with `Cause::Suspend` before acknowledging the suspend. Engine deadlines use `CLOCK_MONOTONIC`, which pauses during suspend. On load, the next incarnation converts each stored expiry pair using its own physical clock reading.
 
 use super::super::device::{CommandToken, Disk, Refusal, ReservationCommand, Terminal};
 use super::super::os::Platform;
@@ -29,6 +30,10 @@ use crate::storage::EndedPreempt;
 pub trait ServingClock {
     fn now_us(&self) -> Option<u64>;
     fn clear_suspend(&mut self) {}
+    /// `suspended` returns `true` from the reading that detects a suspend until `clear_suspend` clears the latch. For a read failure alone, `now_us` returns `None` and `suspended` returns `false`.
+    fn suspended(&self) -> bool {
+        false
+    }
 }
 
 /// Linux boot time includes suspended time; cooldown uses its separate clock.
@@ -48,6 +53,9 @@ impl ServingClock for BootClock {
     }
     fn clear_suspend(&mut self) {
         self.suspended.set(false);
+    }
+    fn suspended(&self) -> bool {
+        self.suspended.get()
     }
 }
 
@@ -886,12 +894,19 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
     /// pass is a clock fault. The fault records the last deadline sample as `faulted_at` and closes the window at
     /// `mark`. The pass uses the second successful reading as its new deadline sample, or retains `mark` if the
     /// second call to `reading` returns `None`.
+    ///
+    /// If the clock reports a suspend and the machine is `Recovering` or `Serving`, the pass withdraws the machine
+    /// with `Cause::Suspend` after it closes the window and before it acknowledges the suspend.
     pub(crate) fn authority_deadlines(&mut self) -> bool {
         let a = &mut self.authority;
         let now = a.reading();
         if let Some(now) = now {
             a.now = now;
         } else {
+            let suspended = a.clock.suspended()
+                && matches!(a.machine.state(), State::Recovering | State::Serving);
+            #[cfg(test)]
+            let suspended = suspended && !suspend_plant::KEEP_TENURE.get();
             if a.machine.state() != State::Closed {
                 a.refusal = Some(AuthorityRefusal::Clock);
             }
@@ -899,6 +914,10 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
             a.now = a.mark.get();
             // The pass closes the window at `mark` before it acknowledges the fault, so the window stays closed if the second clock read unwinds.
             a.machine.step(Event::Expire { now: a.now });
+            if suspended {
+                self.authority_apply(Event::Withdraw(Cause::Suspend));
+            }
+            let a = &mut self.authority;
             a.clock.clear_suspend();
             a.now = a.reading().unwrap_or(a.now);
             a.machine.step(Event::Expire { now: a.now });
@@ -1859,6 +1878,15 @@ pub(crate) mod fault_plant {
     }
 }
 
+#[cfg(test)]
+pub(crate) mod suspend_plant {
+    use std::cell::Cell;
+
+    thread_local! {
+        pub(crate) static KEEP_TENURE: Cell<bool> = const { Cell::new(false) };
+    }
+}
+
 /// The EndOrder control's planted defect: while `DROP_ON_STATUS` is set, a preempt whose terminal carries a success
 /// status counts as the receipt that its key left, and the next reclaim step returns the ended pairs under that key.
 #[cfg(test)]
@@ -2047,3 +2075,7 @@ mod clock_tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "suspend_tests.rs"]
+mod suspend_tests;

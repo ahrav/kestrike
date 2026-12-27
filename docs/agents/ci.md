@@ -192,7 +192,7 @@ Pull requests and pushes to `main` run, in dependency order:
    which those lanes run in the library's target by name, and the tests of
    `host`, whose `mod.rs` hands them to that target with no module that
    defines its own; and
-   `storage_unit`, which holds the tests of `storage` but those of the 36
+   `storage_unit`, which holds the tests of `storage` but those of the 37
    modules that define their own `unit_test!`: the SPDK hardware tests with
    the measurement cell and `warm_cycle`, which the hardware lane runs, and
    whose commands the binary `kestrike-measure` runs in each measurement once
@@ -209,7 +209,7 @@ Pull requests and pushes to `main` run, in dependency order:
    SPDK hardware tests, `batch`, `cell` and `gated`,
    each of whose `mod.rs` defines the tree's `unit_test!`. Nine modules of
    those trees define their own and hand their tests to
-   `command_unit_test!`: they hold the 36 ignored commands a cell starts
+   `command_unit_test!`: they hold the 43 ignored commands a cell starts
    by name, `cell::commands::*`, `cell::measure::*`, `cell::merge::merge`,
    `cell::binding::kinds::*`, `cell::plan_tests::composed::measure::measure`,
    `gated::commands::*`, `gated::crash::*`,
@@ -541,8 +541,9 @@ Pull requests and pushes to `main` run, in dependency order:
    behind it 17; the step's 2 minutes hold above three times their sum. The
    suite's watchdog and `fmt` each gave the step one of its 2 minutes, so the lane's
    deadlines then still summed to 298 minutes. The census tool's check ahead of `clippy`
-   has 3 minutes for the same check and the start of
-   `classify-atomics --help`.
+   has 1 minute for the same check and the start of
+   `classify-atomics --help`; it gave the step `campaign-perf` 2 of the 3
+   minutes it had.
    The suite runs under a watchdog of 123 minutes. In a run on
    2026-12-11 on an aarch64 host of 32 CPUs, in a cgroup with a runner
    service's four-CPU quota and 12 GiB memory maximum and no swap, on
@@ -675,10 +676,41 @@ Pull requests and pushes to `main` run, in dependency order:
    pull request and `kestrike-ci-heavy` on the schedule and a dispatch,
    as [Runner roles](#runner-roles) lists them.
 
+   The step `campaign-perf` stands behind the census check and the
+   suite's peak bound. It runs, for `campaign-perf/bench/Cargo.toml` and
+   then for `campaign-perf/bench/check/Cargo.toml`,
+   `cargo clippy --locked --manifest-path <manifest> --all-targets -- -D warnings`
+   and `cargo test --locked --manifest-path <manifest>`: four commands in
+   one shell under the step's one deadline, started as the step `measure`
+   starts its two. The two packages are the driver and the check of the
+   performance contract `campaign-perf/`. Each is a Cargo workspace of its
+   own, so `clippy --workspace` and `test --workspace` build neither. A
+   case of the check holds `campaign-perf/bench/workload.json` to the
+   sealed `verification/measurement/targets/workload-ebs.json` but for
+   five values, so a change to that file's `inputs` fails the step until
+   the copy follows. The step's `env` unsets
+   `CARGO_PROFILE_DEV_BUILD_OVERRIDE_DEBUG`, which the lane exports: the
+   check's build refuses an environment that sets a `CARGO_PROFILE_`
+   variable other than the two profile values, and a case of the check
+   runs that build under the environment of its test process. Neither
+   package holds a build script or a procedural macro, so the variable
+   changes no unit of theirs. In three runs of the step's text from an
+   empty target directory, on an aarch64 host of 32 CPUs (Neoverse V2),
+   at two Cargo jobs and four test threads in a cgroup with a four-CPU
+   quota, a 16 GiB memory maximum and no swap, the four commands took 22
+   seconds each time (22.2 to 22.5); the step's 2 minutes hold five
+   times that. The figure is an aarch64 host's, and neither x64 runner
+   class of the lane is measured.
+   The census tool's check ahead of `clippy` gave the step both minutes,
+   so the step adds nothing to the sum of the lane's deadlines. No
+   pre-push row starts the four commands: run them before pushing a
+   change under `campaign-perf/` or to that sealed file.
+
    The protocol contract case's target directory holds nothing the
    build steps built, so where that directory is empty the `contract`
    step compiles the worker's dependencies, the library and the worker.
-   In a hand run on the same host, from an empty directory at two Cargo
+   In a hand run on an m8g.4xlarge aarch64 host (Neoverse V2, 16 CPUs),
+   from an empty directory at two Cargo
    jobs, the step took 275 seconds, 264 of them its compile, at a peak
    of 5.1 GiB resident in its largest process. Its 10 minutes held
    twice that until 2026-12-26; the record of the steps behind the
@@ -2161,6 +2193,10 @@ when the step's test selection or the nightly pin changes.
   workers and 239 in the three witnesses and the variant
   `tenure-mutant-resume-ignores-page-fence` at eight workers, all four on
   shard 0, the variant taking 164,
+  the two tenure cases that read the takeover fence from the attach entries,
+  which took 389 case-seconds one case at a time at eight workers on that
+  host under those builds, beside a build: 383 in the search and 6 in its
+  control,
   the `creation-replay` and
   `detect-witness-replay` cases, whose tests took 21 and 18 seconds on 16
   cores of a 96-vCPU Graviton4 (Neoverse V2) host under Quint 0.33.0 and
@@ -2719,9 +2755,10 @@ their tenures run under fixture authority with a harness-built record and
 coverage copy, and the process-kill case kills a device-holding child outside
 the lane's kill custody. They move to `runs` once their tenures recover
 authority and coverage through the restart path on the SPDK driver and that
-kill runs under the lane's kill custody;
-`Lane.test_each_r8gb_size_has_its_own_unsupported_aarch64_row_and_every_profile_a_disposition_there`
-pins the hold. A profile credits only on a row where
+kill runs under the lane's kill custody; the case
+`recovery_packages::packages::tests::the_committed_packages_validate_and_list_what_keeps_them_uncredited`
+of the tools crate's library holds the two `pending` on the row
+`x86_64-nitro-ebs` of the committed manifest. A profile credits only on a row where
 it `runs`, and `judge` credits it only when every role's receipt names that
 one row: the receipt's `platform.row` selects the row, and the current
 manifest supplies its support, machine, envelope and disposition. A hardware
@@ -4763,7 +4800,13 @@ a ledger that comes to hold the other kind of entries over an
 entry under a credit; a row or a lane-backed property that enters above
 `open` or `unchecked`; a row of the base that comes to read neither `open`
 nor `credited`; and a status that rises beside another edit of an
-entry of a ledger the run reads. A property with no link is the formal
+entry of a ledger the run reads. A held property's compared items hold its
+`text`, `form`, `intent.kind` and `statement`, a member that a side lacks
+reading as `null`, at the commit its `check` names and against the merge
+base alike, so a change of one of them is refused by the property's id and
+the member's name unless the head resets the property to `unchecked` or
+brings a check at a commit that holds the change. A property with no link
+is the formal
 validator's where its `intent.ref` does not name the catalog and its `check`
 has no lane's form; one that does either is refused. A verification ledger
 is read with the `project.yaml` beside
@@ -4887,10 +4930,11 @@ toolchain pin or `RUSTUP_TOOLCHAIN` as a key; the one line
 that are places of a host stay
 the caller's: `SPDK_PKG_CONFIG_PATH`, `RUSTUP_HOME` and `CARGO_HOME`. It exits 0 for a credited row, 1 for a mismatch, 3 for
 an incomplete run and 2 for a tool failure. Every run records a signal
-that reaches the command behind the admission and its reading of the
-project file: a run that a signal interrupts there is an incomplete one,
-but for a signal that
-ends a Git child of a scratch copy, which is exit 2; where its closing
+that reaches the command from its read of `HEAD`'s commit on, which stands
+ahead of every read of the checkout's files: a run that a signal
+interrupts there is an incomplete one, but for a signal that
+ends a Git child of an opening read or of a scratch copy, or that the
+admission's census takes, which is exit 2; where its closing
 comparison of the checkout then
 fails, as under a signal that also ends that comparison's Git, it is exit
 3 still and writes no receipt. Ahead of that point a signal ends the
@@ -4909,12 +4953,19 @@ with the row's expected text, and exit 0 a surviving mutant. A rejection's
 detail, which its receipt's key holds, is `<test id> FAILED: <mutant.expect>`,
 the row's expected text as the ledger states it; the line of the failed
 test's output that holds the text stands in the run's report, as `said`, and
-on standard error, and in no receipt, so cite that line from the report. A rerun builds
+on standard error, and in no receipt, so cite that line from the report. A rerun of the
+workspace lane builds
 its target over the workspace's packages, as the lane's
 `cargo test --locked --workspace` does, so its test executable holds each
 package with the features that the workspace's members ask of it, and it
 runs the test executable of the test's own package and target: a build
-that names no one such executable is exit 2. A rerun holds
+that names no one such executable is exit 2. Ahead of the reruns of the
+workspace lane of a selection that holds a library's test it builds the
+workspace's library tests as the lane does, by the two selections that the
+judged commit's `scripts/rust-lane.sh` states in its arrays `library` and
+`tools_library`, so that the kernel library's test compiler and the tools
+library's never run in one build; a commit whose script states no such
+array, and a build that fails, are exit 2. A rerun holds
 `KESTRIKE_REQUIRE_BODY=1`, under which a case whose body cannot run on
 the host fails, so such a case gives no verdict. The head, the
 evidence and each scratch copy name one commit, the checkout holds no
@@ -4930,7 +4981,13 @@ entry elsewhere. The judge of a lane that lists its models by their names
 in the checkout still does: a model under `tla/` on a row of the TLC lane,
 as that lane's paragraph below states, and a `.qnt` or `.py` entry directly
 under `quint/` on a row of the Quint lane, where the row says that the saved
-receipt differs from the derived one. A judged commit that lists a link whose target is
+receipt differs from the derived one. So does the command itself, for a row
+of every lane, for a file of the declaration that the admission reads for a
+checker job that a record of the catalog names or that the workflow credits
+by profiles (the job's declaration under `verification/`, and for `kani`
+the Verus lane's declaration and trust inventory as well): the judged
+commit holds each such file as a regular file, and an untracked copy at
+its path, where the commit lacks the file, is exit 2. A judged commit that lists a link whose target is
 absolute, passes above the top or names no regular file or directory of
 that commit is exit 2 as well: a copy holds a link by its text and not by
 what it leads to. An exact test is held to an `ok`
@@ -7591,10 +7648,16 @@ pull request that cites a mutation report, follow
   because the base crashes as the declared defect, the pull request cites the
   `red-green refused:` line, or the `red-green rejected:` line when the fixed
   file is the only changed path, and states the red and green runs in prose.
-- Every ignored test has one row in `scripts/test-registry.json` with a class
+- Every ignored test of a target that `scripts/test-inventory.json` declares
+  has one row in `scripts/test-registry.json` with a class
   and a cause that repeats the source attribute's text;
   `bash scripts/tool.sh select-tests check` checks the match and the registry's
-  `baseline` revision. A flaky ignore needs a reviewed tracker ticket, an
+  `baseline` revision. The driver and the check of `campaign-perf/bench/`
+  are packages outside the workspace and the inventory, and the selector
+  refuses a row for a target the inventory does not declare: an ignored
+  case of theirs states its cause in its attribute, and the commit that
+  ignores it carries the `Weakens-Test` line of
+  [the pre-push checks](#pre-push-checks). A flaky ignore needs a reviewed tracker ticket, an
   expiry at most 90 days from the row's date, the reproducer recipe, and the
   first-failure reference. Its row has the class `flaky-quarantine` and
   the five members `ticket`, `date`, `expiry`, `recipe` and `first_failure`,

@@ -18,6 +18,9 @@ use crate::storage::device::disk::{CommandToken, CompletionSink, DmaRange, Refus
 use crate::storage::device::{BlockWrite, Live, ReadShare, recorded_attach};
 use crate::storage::{DeviceRange, Disk, Fenced, OpenReason, PoolKind, ReservationLimits};
 
+#[path = "reach_incarnation_tests.rs"]
+mod incarnation;
+
 const LEN: u32 = 4096;
 
 const FACTS: &str = "attach_facts=identity,vfio-pci,device-lock,connect statement_facts=ready";
