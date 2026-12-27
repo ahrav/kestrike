@@ -3034,6 +3034,7 @@ fn bootstrap_counts_failed_sends_and_restarts_at_a_challenge() {
 /// Witness `get-altered-same-crc`: an on-path change to a sealed GET DATA frame's body that keeps its crc32c is dropped at the client's receive boundary before any request or session state reads it, and the honest frame at the same send sequence, arriving after it, is admitted and delivered, so the GET completes with the owner's exact bytes.
 #[test]
 fn a_get_data_body_altered_on_path_is_dropped_before_delivery() {
+    use crate::isa_witness::{Kernel, detected, runs};
     let source = object(20_000, 89);
     let pool = receive_pool();
     let releases = releases();
@@ -3056,6 +3057,7 @@ fn a_get_data_body_altered_on_path_is_dropped_before_delivery() {
     let crc = Crc32c::detect();
     let (mut altered, mut bytes, mut dropped) = (0, Vec::new(), 0);
     let sessions = client.session_report();
+    let loops = runs(Kernel::PolyvalCrc);
     for turn in start..start + 2_000 {
         net.borrow_mut().advance(turn);
         let report = client.poll(turn * 100);
@@ -3082,9 +3084,17 @@ fn a_get_data_body_altered_on_path_is_dropped_before_delivery() {
                 altered += 1;
             }
             net.borrow_mut().inject(0, &frame);
+            dropped += client.poll(turn * 100).dropped;
         }
     }
     assert_eq!(altered, 3, "premise: each DATA frame was altered once");
+    let folds =
+        cfg!(target_endian = "little") && detected!(aarch64: "neon", "aes", "sha3", "crc").present;
+    assert_eq!(
+        runs(Kernel::PolyvalCrc) - loops,
+        if folds { 4 } else { 0 },
+        "premise: the first altered frame and its honest frame derive the data key, and the later two of each fold"
+    );
     assert_eq!(dropped, altered, "the client dropped each altered frame");
     assert_eq!(
         client.session_report(),
