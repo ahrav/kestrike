@@ -1965,7 +1965,8 @@ fn a_gone_mark_the_fence_waits_for_follows_a_newest_listing_that_shows_the_stand
     let gate = StandbyGate::qualified();
     let shows_c = shown();
     let stale = Err(ReconcileError::Stale);
-    let cases: [(&str, bool, &[String], Result<(), ReconcileError>); 3] = [
+    type Case<'a> = (&'a str, bool, &'a [String], Result<(), ReconcileError>);
+    let cases: [Case<'_>; 3] = [
         (
             "the newest listing shows the standby",
             true,
