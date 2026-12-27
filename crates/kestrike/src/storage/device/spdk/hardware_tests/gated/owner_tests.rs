@@ -1233,6 +1233,7 @@ fn the_gated_connect_starts_the_device_rig_s_driver_under_the_medium_gate_ahead_
     let steps = [
         "letregistered=ArenaRegistration::register(rig.env,rig.arena,policy);",
         "matchconnect(&rig.host.0,lock,&mutregistration){",
+        "Ok((disk,_,compared))=>{rig.started.push(registration.report());Ok((disk,compared))}",
         "Err(ConnectError::Attach(error))=>{",
         ".and_then(|watchdog|registration.unregister(&watchdog).ok());\
          rig.unstopped|=undone.is_none();returnErr(Refused{",

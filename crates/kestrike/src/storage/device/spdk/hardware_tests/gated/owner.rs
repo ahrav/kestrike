@@ -404,7 +404,10 @@ fn connected<'a, 'l>(
     })?;
     let lock: &'l crate::bind::OwnerLock = &rig.lock.0;
     let ended = match connect(&rig.host.0, lock, &mut registration) {
-        Ok((disk, _, compared)) => Ok((disk, compared)),
+        Ok((disk, _, compared)) => {
+            rig.started.push(registration.report());
+            Ok((disk, compared))
+        }
         Err(ConnectError::Attach(error)) => {
             noted("attach", &error);
             let undone = (Watchdog::arm(TEARDOWN, Arc::new(Unreachable)).ok())
