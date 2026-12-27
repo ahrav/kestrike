@@ -2,7 +2,7 @@ use super::command::Asked;
 use super::unit::{Host, Refusal, SAMPLES, Unit};
 use crate::measure::bounds::{COUNT_MAX, P50, P90, P99, Quantile, ranks};
 use crate::measure::input;
-use crate::measure::judge;
+use crate::measure::judge::{self, Verdict};
 use crate::measure::samples::{Op, Outcome, Phase, PhaseName, Row, Samples};
 use crate::measure::workload::Workload;
 use crate::python::hexdigest;
@@ -10,6 +10,7 @@ use crate::python::hexdigest;
 const SAMPLES_MAX_BYTES: u64 = 1 << 33;
 const MICROS: u128 = 1_000_000;
 const SHARED: [PhaseName; 3] = [PhaseName::Load, PhaseName::Steady, PhaseName::Saturation];
+pub(super) const STEADY: usize = 1;
 const QUANTILES: [(&str, Quantile); 3] = [("p50", P50), ("p90", P90), ("p99", P99)];
 
 struct Counted {
@@ -28,7 +29,7 @@ struct Kept {
 
 pub(super) struct Owner {
     pub(super) unit: Unit,
-    pub(super) measures: String,
+    pub(super) verdict: Verdict,
     kept: [Kept; 3],
     misses: Vec<u64>,
 }
@@ -52,7 +53,7 @@ impl Owner {
     fn judged(unit: Unit, run: &str, workload: &Workload, host: &Host) -> Result<Owner, Refusal> {
         let refused = |why: String| Refusal::new("judge", format!("{SAMPLES}: {why}"));
         let bytes = input::file(&unit.dir.join(SAMPLES), SAMPLES_MAX_BYTES);
-        let bytes = bytes.map_err(|why| format!("{SAMPLES}: {why}"))?;
+        let bytes = bytes.map_err(|why| Refusal::new("missing", format!("{SAMPLES}: {why}")))?;
         if hexdigest(&bytes) != unit.samples_sha256 {
             let why = "its bytes have another SHA-256 than the record's samples_sha256";
             return Err(refused(why.to_owned()));
@@ -60,7 +61,7 @@ impl Owner {
         let samples = Samples::read(&bytes).map_err(|refusal| refused(refusal.to_string()))?;
         drop(bytes);
         let header = samples.header();
-        if header.run() != run || header.seed().to_string() != unit.alike[2].1 {
+        if header.run() != run || !unit.alike.contains(&("seed", header.seed().to_string())) {
             return Err(refused("its header names another run or seed".to_owned()));
         }
         let last = samples.phases().last().map_or(0, Phase::end_us);
@@ -80,7 +81,7 @@ impl Owner {
         let steady = phase(PhaseName::Steady).rows().iter();
         let misses = steady.filter(|row| row.outcome() == Outcome::Miss);
         Ok(Owner {
-            measures: verdict.text(),
+            verdict,
             kept,
             misses: misses.map(Row::end_us).collect(),
             unit,
@@ -105,9 +106,9 @@ impl Shared {
     fn of(at: usize, owners: &[Owner]) -> Result<Shared, Refusal> {
         let late = owners.iter().max_by_key(|owner| owner.kept[at].begin_us);
         let early = owners.iter().min_by_key(|owner| owner.kept[at].end_us);
-        let (Some(late), Some(early)) = (late, early) else {
-            return Err("no unit is judged".to_owned().into());
-        };
+        let (late, early) = late
+            .zip(early)
+            .expect("unit::read refuses a call of no owner");
         let mut shared = Shared {
             name: SHARED[at],
             begin_us: late.kept[at].begin_us,
@@ -132,13 +133,13 @@ impl Shared {
             inside.map(|row| u128::from(row.bytes)).sum()
         };
         shared.bytes = owners.iter().map(within).collect();
-        if let Some(at) = idle(&shared.bytes) {
-            let (own, total) = (shared.bytes[at], shared.total());
+        if let Some(least) = idle(&shared.bytes) {
+            let (own, total) = (shared.bytes[least], shared.total());
             let why = format!(
                 "in phase {word} it ended {own} of the {total} bytes that the owners ended in the \
                  shared window, none or under one tenth of an even share"
             );
-            return Err(Refusal::new("idle", why).of(&owners[at].unit.serial));
+            return Err(Refusal::new("idle", why).of(&owners[least].unit.serial));
         }
         Ok(shared)
     }
@@ -229,12 +230,11 @@ impl Figures {
         }
         let phases = (0..3).map(|at| Shared::of(at, &owners));
         let phases = phases.collect::<Result<Vec<_>, _>>()?;
-        let steady = &phases[1];
-        let rows = owners.iter().flat_map(|owner| &owner.kept[1].counted);
-        let mut rows: Vec<&Counted> = rows.filter(|row| steady.holds(row.end_us)).collect();
+        let steady = &phases[STEADY];
+        let rows = owners.iter().flat_map(|owner| &owner.kept[STEADY].counted);
+        let rows: Vec<&Counted> = rows.filter(|row| steady.holds(row.end_us)).collect();
         let pooled = Latency::of(&rows, &QUANTILES);
-        rows.sort_by_key(|row| row.fill);
-        let (hits, fills) = rows.split_at(rows.partition_point(|row| !row.fill));
+        let (fills, hits): (Vec<_>, Vec<_>) = rows.into_iter().partition(|row| row.fill);
         let large = hits.iter().copied();
         let large = large.filter(|row| row.bytes == workload.large_object_bytes());
         let misses = owners.iter().flat_map(|owner| &owner.misses);
@@ -243,9 +243,9 @@ impl Figures {
         let due = u128::from(workload.requests_per_second()) * owners.len() as u128 * steady.us();
         Ok(Figures {
             pooled,
-            hits: Latency::of(hits, &QUANTILES),
+            hits: Latency::of(&hits, &QUANTILES),
             large_hits: Latency::of(&large.collect::<Vec<_>>(), &QUANTILES[2..]),
-            fills: Latency::of(fills, &QUANTILES[2..]),
+            fills: Latency::of(&fills, &QUANTILES[2..]),
             delivered,
             delivered_ppm: delivered as u128 * MICROS * MICROS / due,
             phases,

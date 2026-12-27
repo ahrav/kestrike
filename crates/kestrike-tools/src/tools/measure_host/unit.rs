@@ -15,7 +15,7 @@ pub(super) const SAMPLES: &str = "cell-samples";
 const RECORD: &str = "cell-record";
 const IDENTITY: &str = "cell-identity";
 const FORM: u64 = 1;
-pub(super) const ALIKE: [&str; 6] = ["kind", "class", "seed", "tools_sha256", "shape", "bytes"];
+pub(super) const ALIKE: [&str; 5] = ["class", "seed", "tools_sha256", "shape", "bytes"];
 const TEXT_MAX_BYTES: u64 = 1 << 20;
 const PRODUCT: &str = "/sys/devices/virtual/dmi/id/product_name";
 
@@ -148,7 +148,7 @@ impl Members {
         Err(Refusal::new(word, why))
     }
 
-    fn passed(&self) -> Result<[(&'static str, String); 2], String> {
+    fn carried(&self) -> Result<[(&'static str, String); 2], String> {
         let clock = match self.member("clock") {
             Err(_) | Ok(Value::Null) => "null".to_owned(),
             Ok(_) => quoted(self.text("clock")?),
@@ -198,8 +198,8 @@ pub(super) struct Unit {
     pub(super) cpu: u64,
     pub(super) samples_sha256: String,
     pub(super) generator_ppm: u64,
-    pub(super) passed: [(&'static str, String); 2],
-    pub(super) alike: [(&'static str, String); 6],
+    pub(super) carried: [(&'static str, String); 2],
+    pub(super) alike: [(&'static str, String); 5],
 }
 
 impl Unit {
@@ -219,12 +219,12 @@ impl Unit {
         record.holds("run", text(&asked.run), "stale")?;
         record.holds("cycle", Value::Integer(asked.cycle), "stale")?;
         record.holds("commit", text(&asked.commit), "stale")?;
+        record.holds("executable_sha256", text(&asked.executable), "stale")?;
         let exit = record.number("exit")?;
         if exit != 0 {
             let cut = shown(record.member("cut")?);
             return Err(format!("{RECORD} reads exit {exit} with the cut {cut}").into());
         }
-        record.holds("executable_sha256", text(&asked.executable), "stale")?;
         if record.number("measures")? == 0 {
             return Err(format!("{RECORD} reads exit 0 with no judged line").into());
         }
@@ -259,19 +259,18 @@ impl Unit {
         let cpus = cpus.ok_or(format!("{RECORD} names no owner processor"))?;
         Ok(Unit {
             dir: dir.to_owned(),
-            serial: serial.to_owned(),
+            serial: found.to_owned(),
             namespace: identity.text("namespace")?.to_owned(),
             cpu: cpus.number("owner")?,
             samples_sha256: record.text("samples_sha256")?.to_owned(),
             generator_ppm,
-            passed: record.passed()?,
+            carried: record.carried()?,
             alike: [
-                (ALIKE[0], quoted(workload.kind())),
-                (ALIKE[1], quoted(record.text(ALIKE[1])?)),
-                (ALIKE[2], record.number(ALIKE[2])?.to_string()),
-                (ALIKE[3], quoted(record.text(ALIKE[3])?)),
-                (ALIKE[4], shape),
-                (ALIKE[5], identity.number(ALIKE[5])?.to_string()),
+                ("class", quoted(record.text("class")?)),
+                ("seed", record.number("seed")?.to_string()),
+                ("tools_sha256", quoted(record.text("tools_sha256")?)),
+                ("shape", shape),
+                ("bytes", identity.number("bytes")?.to_string()),
             ],
         })
     }
@@ -279,7 +278,7 @@ impl Unit {
 
 pub(super) fn read(asked: &Asked, workload: &Workload, host: &Host) -> Result<Vec<Unit>, Refusal> {
     let (named, owners) = (asked.units.len(), asked.owners);
-    if named as u64 != owners {
+    if owners == 0 || named as u64 != owners {
         return Err(format!("the call names {named} units and {owners} owners").into());
     }
     let mut places: Vec<(u64, u64)> = Vec::new();

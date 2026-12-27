@@ -19,6 +19,8 @@ const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
 const WITHIN: Duration = Duration::from_secs(120);
 const WORKLOAD: &str = include_str!("measure/workload.json");
 const SAMPLES: &str = include_str!("measure/samples.jsonl");
+const MEASURES: &str = include_str!("measure/measures.txt");
+const SHAPE: &str = "{\"read_ops\":8,\"read_commands\":4,\"read_ahead\":0,\"buffer_bytes\":16384,\"table_depth\":8,\"metadata_commands\":1,\"sha256\":\"of the file\"}";
 const MERGE: &str =
     include_str!("../../kestrike/src/storage/device/spdk/hardware_tests/cell/merge.rs");
 const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
@@ -70,8 +72,6 @@ impl Unit {
     fn new(root: &Path, serial: &str, cpu: u64, samples: String) -> Unit {
         let quoted = |text: &str| format!("\"{text}\"");
         let digest = |of: &str| quoted(&sha256::hex(of.as_bytes()));
-        let shape = "{\"read_ops\":8,\"read_commands\":4,\"read_ahead\":0,\"buffer_bytes\":16384,\
-                     \"table_depth\":8,\"metadata_commands\":1,\"sha256\":\"of the file\"}";
         let run = [
             ("form", "1".to_owned()),
             ("run", quoted("made-run-1")),
@@ -86,7 +86,7 @@ impl Unit {
             ("tools_sha256", digest("tools")),
             ("workload_sha256", digest(WORKLOAD)),
             ("samples_sha256", "null".to_owned()),
-            ("shape", shape.to_owned()),
+            ("shape", SHAPE.to_owned()),
             ("cpus", format!("{{\"owner\":{cpu},\"recovery\":3}}")),
             ("generator", "{\"share_ppm\":249999}".to_owned()),
             ("cut", "null".to_owned()),
@@ -110,7 +110,7 @@ impl Unit {
 
 struct Case {
     scratch: Scratch,
-    units: [Unit; 2],
+    units: Vec<Unit>,
     owners: &'static str,
     extra: Vec<&'static str>,
 }
@@ -119,8 +119,14 @@ impl Case {
     fn new() -> Case {
         let scratch = Scratch::within(scratch_root(), "measure-host");
         let slow = SAMPLES.replace("7000284,\"get\",0,1048576", "7050004,\"get\",0,4096");
-        let units = [
-            Unit::new(&scratch.0, FIRST, 2, SAMPLES.to_owned()),
+        let fast = SAMPLES
+            .replace("\"begin_us\":5000000", "\"begin_us\":4999000")
+            .replace("\"get\",9,1048576,\"miss\"]\n[7666666,7666960,7667010,\"fill\",9,1048576,\"refused\"]", "\"get\",9,1048576,\"refused\"]");
+        let slow = slow
+            .replace("7666950,\"get\",9", "7999740,\"get\",9")
+            .replace("7666960,7667010", "7999750,7999990");
+        let units = vec![
+            Unit::new(&scratch.0, FIRST, 2, fast),
             Unit::new(&scratch.0, SECOND, 5, shifted(&slow, 360)),
         ];
         fs::write(scratch.0.join("workload.json"), WORKLOAD).expect("the workload is written");
@@ -197,6 +203,8 @@ fn two_owners_that_overlap_in_part_give_the_sums_and_quantiles_worked_by_hand() 
         ("clock", "\"scripted\"".to_owned()),
         ("shape_selected", "true".to_owned()),
     ];
+    let shape = SHAPE.replace("of the file", "of another file");
+    set(&mut case.units[1].record, "shape", &shape);
     case.units[1].record.extend(stated);
     case.write();
     let (code, out, err, record) = case.run();
@@ -221,7 +229,7 @@ fn two_owners_that_overlap_in_part_give_the_sums_and_quantiles_worked_by_hand() 
         ("hit-latency-large-p99", "0.284", "0.284", "null"),
         ("submit-fill-latency-p99", "0.890", "0.890", "null"),
         ("fill-latency-p99", "1.184", "1.184", "null"),
-        ("steady-delivered-ppm", "916831", "null", "null"),
+        ("steady-delivered-ppm", "750135", "null", "null"),
     ];
     let expected = expected.map(|(name, value, low, high)| {
         format!(
@@ -261,7 +269,7 @@ fn two_owners_that_overlap_in_part_give_the_sums_and_quantiles_worked_by_hand() 
             ("phases.1.latency.large_hits.submit_us.p99.value", 280),
             ("phases.1.latency.fills.count", 2),
             ("phases.1.latency.fills.intended_us.p99.value", 1_184),
-            ("delivered.requests", 11),
+            ("delivered.requests", 9),
             ("exit", 0),
         ],
     );
@@ -271,6 +279,7 @@ fn two_owners_that_overlap_in_part_give_the_sums_and_quantiles_worked_by_hand() 
     for (path, value) in [
         ("boot_id", text(boot.trim())),
         ("run", text("made-run-1")),
+        ("kind", text("made")),
         ("class", text("baseline")),
         ("commit", text(COMMIT)),
         ("executable_sha256", text(&sha256::hex(b"executable"))),
@@ -279,7 +288,6 @@ fn two_owners_that_overlap_in_part_give_the_sums_and_quantiles_worked_by_hand() 
         ("owners.0.serial", text(FIRST)),
         ("owners.1.namespace", text("nvme5n1")),
         ("owners.1.samples_sha256", text(&samples)),
-        ("owners.0.measures.0.target", text("made.hit-throughput")),
         ("owners.0.clock", Value::Null),
         ("owners.0.shape_selected", Value::Null),
         ("owners.1.clock", text("scripted")),
@@ -291,6 +299,52 @@ fn two_owners_that_overlap_in_part_give_the_sums_and_quantiles_worked_by_hand() 
     ] {
         assert_eq!(*at(&record, path), value, "{path}");
     }
+    let product = fs::read_to_string("/sys/devices/virtual/dmi/id/product_name");
+    let product = product.map_or(Value::Null, |name| text(name.trim()));
+    assert_eq!(*at(&record, "instance_type"), product);
+    let lines = MEASURES.lines().map(|line| line.strip_prefix("MEASURE "));
+    let lines = lines.map(|line| parse(line.expect("a line").as_bytes()).expect("one object"));
+    let lines = lines.collect();
+    assert_eq!(*at(&record, "owners.1.measures"), Value::Array(lines));
+    let target = "made.fill-throughput";
+    assert_eq!(*at(&record, "owners.0.measures.1.target"), text(target));
+    numbers(&record, &[("owners.0.measures.1.value", 1_823_610_434)]);
+    let note = "phase saturation: 1 refused and 0 error rows count for no measure";
+    let Value::Array(notes) = at(&record, "owners.0.notes") else {
+        panic!("the notes are no list");
+    };
+    assert!(notes.contains(&text(note)), "{notes:?}");
+}
+
+#[test]
+fn a_third_owner_joins_the_sums_and_is_held_to_the_first() {
+    let mut case = Case::new();
+    let third = Unit::new(&case.scratch.0, "vol0c3", 7, shifted(SAMPLES, 180));
+    case.units.push(third);
+    case.owners = "3";
+    case.write();
+    let (code, out, err, _) = case.run();
+    assert_eq!((code, err.as_str()), (Some(0), ""));
+    for line in [
+        "made.load-throughput\", \"value\": 6472691358,",
+        "made.steady-delivered-ppm\", \"value\": 833483,",
+    ] {
+        assert!(out.contains(line), "{line}: {out}");
+    }
+    refused("doubled", "vol0c3", "that of the unit vol0a1", |case| {
+        let third = Unit::new(&case.scratch.0, "vol0c3", 2, SAMPLES.to_owned());
+        case.units.push(third);
+        case.owners = "3";
+    });
+}
+
+#[test]
+fn a_record_is_refused_by_its_run_ahead_of_its_exit_and_of_every_samples_file() {
+    refused("stale", SECOND, "run \"another\"", |case| {
+        case.units[0].samples = SAMPLES.replacen("\"hit\"", "\"mismatched\"", 1);
+        set(&mut case.units[1].record, "run", "\"another\"");
+        set(&mut case.units[1].record, "exit", "1");
+    });
 }
 
 fn refused(word: &str, serial: &str, reason: &str, change: impl FnOnce(&mut Case)) {
@@ -312,13 +366,13 @@ fn held(case: &Case, word: &str, serial: &str, reason: &str) {
     assert_eq!(*at(&record, "refusal.word"), text(word));
     assert_eq!(*at(&record, "refusal.serial"), text(serial));
     numbers(&record, &[("form", 1), ("exit", 1), ("cycle", 3)]);
+    assert_eq!(*at(&record, "kind"), text("made"));
     assert_eq!(*at(&record, "phases"), Value::Array(Vec::new()));
     assert_eq!(*at(&record, "latency"), Value::Null);
 }
 
 #[test]
 fn each_word_refuses_a_made_unit_by_its_serial_and_gives_no_line() {
-    let other = "\"another\"";
     let record = |key: &'static str, value: &'static str| {
         move |case: &mut Case| set(&mut case.units[1].record, key, value)
     };
@@ -366,20 +420,11 @@ fn each_word_refuses_a_made_unit_by_its_serial_and_gives_no_line() {
     refused("doubled", SECOND, "its owner processor", cpus);
     let serial = identity("serial", "\"vol0c3\"");
     refused("another-drive", SECOND, "vol0c3", serial);
-    refused("stale", SECOND, "run \"another\"", record("run", other));
-    refused("stale", SECOND, "cycle 2", record("cycle", "2"));
     refused(
         "stale",
         SECOND,
         "cell-identity reads cycle 2",
         identity("cycle", "2"),
-    );
-    refused("stale", SECOND, "commit", record("commit", other));
-    refused(
-        "stale",
-        SECOND,
-        "executable_sha256",
-        record("executable_sha256", other),
     );
     refused("stale", SECOND, "monotonic clock", |case| {
         case.units[1].samples = shifted(SAMPLES, 1 << 60);
@@ -391,6 +436,10 @@ fn each_word_refuses_a_made_unit_by_its_serial_and_gives_no_line() {
     refused("generator", FIRST, "bound of 249999", |case| {
         case.extra = vec!["--generator-ppm", "249999"];
     });
+    refused("judge", SECOND, "another run or seed", |case| {
+        case.units[1].samples = SAMPLES.replacen("made-run-1", "made-run-2", 1);
+    });
+    refused("unlike", SECOND, "in shape", record("shape", "null"));
     refused("judge", SECOND, "line 3", |case| {
         case.units[1].samples = SAMPLES.replacen("\"acked\"", "\"hit\"", 1);
     });
@@ -412,6 +461,7 @@ fn every_key_that_the_merge_compares_is_refused_where_one_unit_holds_another_val
     assert_eq!(keys.len(), 11, "{keys:?}");
     assert!(MERGE.contains("const BOUND_PPM: u64 = 250_000;"));
     let digest = format!("\"{}\"", sha256::hex(b"another"));
+    let shape = SHAPE.replace("\"read_ops\":8", "\"read_ops\":16");
     for key in keys {
         let (word, value) = match key {
             "run" | "commit" => ("stale", "\"another\""),
@@ -420,7 +470,7 @@ fn every_key_that_the_merge_compares_is_refused_where_one_unit_holds_another_val
             "form" => ("unlike", "2"),
             "seed" => ("unlike", "5"),
             "kind" | "class" => ("unlike", "\"another\""),
-            "shape" => ("unlike", "null"),
+            "shape" => ("unlike", shape.as_str()),
             _ => ("unlike", digest.as_str()),
         };
         refused(word, SECOND, key, |case| {
@@ -462,13 +512,19 @@ fn files_that_are_absent_doubled_or_of_another_boot_are_refused() {
 
 #[test]
 fn a_count_of_units_other_than_the_owners_is_refused_as_missing() {
-    let mut case = Case::new();
-    case.write();
-    case.owners = "3";
-    let (code, out, err, record) = case.run();
-    let said = "measure-host: missing: the call names 2 units and 3 owners\n";
-    assert_eq!((code, out.as_str(), err.as_str()), (Some(1), "", said));
-    assert_eq!(*at(&record, "refusal.serial"), Value::Null);
+    for owners in ["1", "3"] {
+        let mut case = Case::new();
+        case.write();
+        case.owners = owners;
+        let (code, out, err, record) = case.run();
+        let said =
+            format!("measure-host: missing no unit: the call names 2 units and {owners} owners\n");
+        assert_eq!(
+            (code, out.as_str(), err.as_str()),
+            (Some(1), "", said.as_str())
+        );
+        assert_eq!(*at(&record, "refusal.serial"), Value::Null);
+    }
 }
 
 #[test]
@@ -482,7 +538,7 @@ fn a_window_of_nine_tenths_passes_and_one_microsecond_less_reads_apart() {
 }
 
 #[test]
-fn an_owner_whose_drive_stops_midway_reads_idle() {
+fn an_owner_that_ends_no_byte_of_a_phase_reads_idle() {
     refused("idle", SECOND, "in phase saturation", |case| {
         let opened = "{\"phase\":\"saturation\",\"begin_us\":8100360}";
         let samples = case.units[1].samples.split_once(opened);

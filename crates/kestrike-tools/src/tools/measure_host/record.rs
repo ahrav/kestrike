@@ -1,5 +1,5 @@
 use super::command::Asked;
-use super::figure::{Figures, Latency, Owner, Ranked, Shared};
+use super::figure::{Figures, Latency, Owner, Ranked, STEADY, Shared};
 use super::unit::{Host, Refusal};
 use crate::measure::tape::quoted;
 use crate::measure::workload::Workload;
@@ -39,8 +39,11 @@ fn latency(latency: &Latency) -> String {
 
 fn owner(owner: &Owner) -> String {
     let unit = &owner.unit;
-    let lines = owner.measures.lines();
-    let lines = lines.map(|line| line.trim_start_matches("MEASURE ").to_owned());
+    let lines = owner.verdict.text();
+    let lines = lines
+        .lines()
+        .map(|line| line.trim_start_matches("MEASURE ").to_owned());
+    let notes = owner.verdict.notes().iter().map(|note| quoted(note));
     let own = [
         ("serial", quoted(&unit.serial)),
         ("namespace", quoted(&unit.namespace)),
@@ -48,8 +51,9 @@ fn owner(owner: &Owner) -> String {
         ("samples_sha256", quoted(&unit.samples_sha256)),
         ("share_ppm", unit.generator_ppm.to_string()),
         ("measures", listed(lines)),
+        ("notes", listed(notes)),
     ];
-    members(own.into_iter().chain(unit.passed.clone()))
+    members(own.into_iter().chain(unit.carried.clone()))
 }
 
 fn phase(at: usize, shared: &Shared, figures: &Figures) -> String {
@@ -62,13 +66,13 @@ fn phase(at: usize, shared: &Shared, figures: &Figures) -> String {
             ("bytes_per_s", rate(*bytes)),
         ])
     });
-    let apart = (at == 1).then(|| {
-        let apart = members([
+    let split = (at == STEADY).then(|| {
+        let split = members([
             ("hits", latency(&figures.hits)),
             ("large_hits", latency(&figures.large_hits)),
             ("fills", latency(&figures.fills)),
         ]);
-        ("latency", apart)
+        ("latency", split)
     });
     let own = [
         ("phase", quoted(shared.name.word())),
@@ -78,7 +82,7 @@ fn phase(at: usize, shared: &Shared, figures: &Figures) -> String {
         ("bytes", shared.total().to_string()),
         ("bytes_per_s", rate(shared.total())),
     ];
-    members(own.into_iter().chain(apart))
+    members(own.into_iter().chain(split))
 }
 
 pub(super) fn text(
@@ -116,12 +120,13 @@ pub(super) fn text(
         ("boot_id", quoted(&host.boot_id)),
         ("run", quoted(&asked.run)),
         ("cycle", asked.cycle.to_string()),
+        ("kind", quoted(workload.kind())),
         ("commit", quoted(&asked.commit)),
         ("executable_sha256", quoted(&asked.executable)),
         ("workload_sha256", quoted(workload.sha256())),
         ("bound_ppm", asked.bound_ppm.to_string()),
     ];
-    let judged = [
+    let outcome = [
         ("owners", listed(owners.map(owner))),
         ("counted", quoted(COUNTED)),
         ("phases", listed(phases)),
@@ -136,7 +141,7 @@ pub(super) fn text(
         ("exit", u8::from(judged.is_err()).to_string()),
         ("refusal", or_null(refusal)),
     ];
-    let record = named.into_iter().chain(alike).chain(judged);
+    let record = named.into_iter().chain(alike).chain(outcome);
     format!("{}\n", members(record))
 }
 

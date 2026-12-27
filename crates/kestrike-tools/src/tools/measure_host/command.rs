@@ -38,16 +38,16 @@ judge gives one figure for the N owners that ran in step on this host in this bo
 kestrike-measure measure or kinds-measure. DIR is an owner's state directory and SERIAL its drive's
 serial, a volume ID with or without its hyphen. Run it behind the owners as the directories' user.
 COMMIT is the starter's word, so SHA256, the executable's digest as measure-symbols prints it, is held
-beside it. PPM bounds each owner's generator share, 1 to 1000000 and 250000 where unset. A refusal
-prints one word, the unit's serial and the reason:
-  missing        another count of units than N; a directory, file or member that is absent, not read
-                 or of another type; an exit other than 0, with its cut; no judged line at exit 0
+beside it. PPM bounds each owner's generator share, which is of saturation alone, 1 to 1000000 and
+250000 where unset. A refusal prints one word, the unit's serial and the reason:
+  missing        another count of units than N (no unit); a directory, file or member that is
+                 absent, not read or of no known form; an exit other than 0; no judged line at exit 0
   doubled        two units of one directory, serial, namespace or owner processor
   another-drive  an identity of another serial than SERIAL
   stale          another run, cycle, commit or executable than the call's, or files of another boot
   unlike         a form other than 1; another kind or workload digest than FILE's; or units that
                  differ in class, seed, tools digest, the members of the shape or the identity's bytes
-  generator      a generator share that is null or at or above PPM
+  generator      a generator that is null or a share at or above PPM
   judge          a samples file of another digest, run or seed than its record's, or one that the
                  reader, the judge or the tape check of measure-judge samples refuses
   apart          a shared window that is empty or under nine tenths of the shortest owner's span
@@ -60,17 +60,17 @@ restart and refill have no figure of the host. A figure is one line HOST of targ
   <kind>.load-throughput, .steady-throughput, .saturation-throughput: bytes a second
   <kind>.request-latency-p50, -p90, -p99: milliseconds of the counted requests of steady over all
     owners, by nearest rank from the intended send; hit-latency-p50, -p90 and -p99 of the hits,
-    hit-latency-large-p99 of the largest object's and fill-latency-p99 of the fills. submit- ahead of
-    a name counts from the submit. low and high are those of the 95 percent interval, null where no
-    rank meets it and above 33554432 requests
-  <kind>.steady-delivered-ppm: the gets that ended hit or miss over those that N owners at the
-    workload's rate make due, in parts per million; it refuses nothing
---record writes one JSON object to FILE, a new file, also at exit 1, where its figures are null or
-empty. clock and shape_selected of an owner are its cell-record's, null where it has none. condition,
-ceiling and share are null: no ceiling stands beside the figure.
+    hit-latency-large-p99 of those of large_object_bytes and fill-latency-p99 of the fills. submit-
+    ahead of a name counts from a row's submit. low and high are the ranks of 95 percent for independent
+    requests, null where no rank meets it, above 33554432 and in the other figures. A name of no
+    request has no line
+  <kind>.steady-delivered-ppm: the gets that ended hit or miss over N times the workload's rate times
+    the window, also past steady_s, in parts per million; it refuses nothing
+--record writes one JSON object to FILE, a new file, also at exit 1, where all that the units state is
+null or empty. No ceiling stands beside the figure: condition, ceiling and share are null.
 Exit 0: the record and every line are written whole. Exit 1: a refusal, with its record and no HOST
 line. Exit 2: a usage fault, another system than 64-bit Linux, a workload file, clock or boot that is
-not read, or an entry at FILE; no record is written. Exit 3: a write failed.
+not read, or an entry at FILE; no record is written. Exit 3: a write failed, and FILE may stand.
 ";
 
 pub(super) struct Asked {
@@ -148,10 +148,8 @@ fn prepared(asked: Asked) -> Result<(Asked, Workload, Host), String> {
         return Err(format!("{:?}: an entry stands at --record", asked.record));
     }
     let workload = input::file(&asked.workload, WORKLOAD_MAX_BYTES);
-    let workload = workload.and_then(|bytes| {
-        let read = Workload::read(&bytes);
-        read.map_err(|refusal| refusal.to_string())
-    });
+    let read = |bytes: Vec<u8>| Workload::read(&bytes).map_err(|why| why.to_string());
+    let workload = workload.and_then(read);
     let workload = workload.map_err(|why| format!("{:?}: {why}", asked.workload))?;
     Ok((asked, workload, Host::read()?))
 }
@@ -178,9 +176,8 @@ pub fn run(_top: &Path, args: &[OsString]) -> u8 {
     let judged = unit::read(&asked, &workload, &host)
         .and_then(|units| Figures::of(&asked, &workload, &host, units));
     if let Err(refusal) = &judged {
-        let serial = refusal.serial.iter().map(|serial| format!(" {serial}"));
-        let serial: String = serial.collect();
-        said(&format!("{}{serial}: {}", refusal.word, refusal.why));
+        let serial = refusal.serial.as_deref().unwrap_or("no unit");
+        said(&format!("{} {serial}: {}", refusal.word, refusal.why));
     }
     let record = record::text(&asked, &workload, &host, &judged);
     let lines = judged
