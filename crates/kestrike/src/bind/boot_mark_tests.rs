@@ -114,6 +114,11 @@ fn said<T>(answer: Result<T, BootMarkRefusal>) -> String {
     answer.map_or_else(|refusal| refusal.to_string(), |_| "ok".to_owned())
 }
 
+/// The words of the refusal of an entry that holds the running boot's id, which stand behind the entry's
+/// name.
+const CURRENT: &str = "holds this boot's id: a process may have taken this state directory's device in this \
+                       boot, and no stop of it was proven; reboot the host before the next start";
+
 /// The steps of a removal that unlinks its file, and of one that puts another writer's entry back.
 const REMOVAL: [RecordStep; 6] = [
     RecordStep::Probe,
@@ -366,10 +371,7 @@ fn an_entry_at_a_process_s_aside_name_is_judged_as_the_mark_is_ahead_of_both_adm
     type Stand = fn(&Path);
     let state = State::new();
     let reboot = "reboot the host before the next start";
-    let current = format!(
-        "holds this boot's id: a process may have taken this state directory's device in this boot, and no \
-         stop of it was proven; {reboot}"
-    );
+    let current = CURRENT.to_owned();
     let malformed = format!("holds no boot's id; {reboot} and remove the file");
     let unbooted = format!("stands and the host's boot id is malformed; {reboot}");
     let unread = format!("stands and the host's boot id cannot be read; {reboot}");
@@ -464,6 +466,39 @@ fn a_stale_entry_at_an_aside_name_admits_the_start_and_stands() {
         before,
         "the stale mark is gone and the other process's entry stands"
     );
+}
+
+/// REFUSED-BY-BOOT over two entries at aside names: a stale entry beside one of the running boot refuses the
+/// start in the name of the entry that holds the running boot's id, whichever of the two the directory lists
+/// first. Both entries stand through the two runs, by their inodes, and only their bytes change places, so
+/// the directory lists them in one order and one of the runs meets the stale entry first. Each run reaches
+/// no step and leaves both entries as they stood. An admission that judges the first listed entry alone, or
+/// that admits at the first stale one, fails the run whose stale entry lists first.
+#[test]
+fn a_current_entry_beside_a_stale_one_refuses_the_start_whichever_the_directory_lists_first() {
+    let state = State::new();
+    let names = asides();
+    let paths = names.each_ref().map(|name| state.dir.join(name));
+    for path in &paths {
+        fs::write(path, EARLIER).unwrap();
+    }
+    let stood = paths.each_ref().map(|path| inode(path));
+    for (running, stale) in [(0, 1), (1, 0)] {
+        fs::write(&paths[running], BOOT).unwrap();
+        fs::write(&paths[stale], EARLIER).unwrap();
+        let before = state.entries();
+        let (answer, reached) = scripted_run(&[], |_| {}, || state.lock.admit_boot(Some(BOOT)));
+        let row = format!("the running boot's id at {}", names[running]);
+        assert_eq!(
+            said(answer),
+            format!("{} {CURRENT}", names[running]),
+            "{row}"
+        );
+        assert_eq!(steps(&reached), [], "{row}: no step is reached");
+        assert_eq!(state.entries(), before, "{row}");
+        let stand = paths.each_ref().map(|path| inode(path));
+        assert_eq!(stand, stood, "{row}: the two entries stand");
+    }
 }
 
 /// REFUSED-BY-BOOT reads a process's aside name by its whole form and no other name: the mark's name, a
