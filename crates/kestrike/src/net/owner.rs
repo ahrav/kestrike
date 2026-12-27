@@ -4840,34 +4840,52 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.volume.certified()
     }
 
-    /// Stages the write of unit `unit` of `staged` into its reserved slot, as
-    /// [`Volume::stage_unit_write`](crate::storage::Volume), for a later poll's tick to submit.
-    ///
-    /// # Errors
-    ///
-    /// `Unadmitted` after a turn unwound or the owner closed; otherwise as the volume's method.
+    pub(crate) fn checkpoint_run(&self) -> u32 {
+        self.volume.checkpoint_run()
+    }
+
+    pub(crate) fn unit_share_holds(&mut self, units: u32) -> bool {
+        self.volume.unit_share_holds(units)
+    }
+
+    pub(crate) fn stage_unit_run(
+        &mut self,
+        possible: &PossiblyNamed,
+        staged: &mut StagedCheckpoint,
+        (unit, count): (u32, u32),
+    ) -> Result<(), UnitRefused> {
+        self.unit_open()?;
+        self.volume.stage_unit_run(possible, staged, (unit, count))
+    }
+
+    pub(crate) fn stage_unit_read_run(
+        &mut self,
+        possible: &PossiblyNamed,
+        (slot, unit): (u32, u32),
+        count: u32,
+    ) -> Result<(), UnitRefused> {
+        self.unit_open()?;
+        self.volume
+            .stage_unit_read_run(possible, (slot, unit), count)
+    }
+
+    #[cfg(test)]
     pub(crate) fn stage_unit_write(
         &mut self,
         possible: &PossiblyNamed,
         staged: &mut StagedCheckpoint,
         unit: u32,
     ) -> Result<(), UnitRefused> {
-        self.unit_open()?;
-        self.volume.stage_unit_write(possible, staged, unit)
+        self.stage_unit_run(possible, staged, (unit, 1))
     }
 
-    /// Stages the read-back of unit `unit` of slot `slot`, as the volume's `stage_unit_read`.
-    ///
-    /// # Errors
-    ///
-    /// As [`Owner::stage_unit_write`].
+    #[cfg(test)]
     pub(crate) fn stage_unit_read(
         &mut self,
         possible: &PossiblyNamed,
         (slot, unit): (u32, u32),
     ) -> Result<(), UnitRefused> {
-        self.unit_open()?;
-        self.volume.stage_unit_read(possible, (slot, unit))
+        self.stage_unit_read_run(possible, (slot, unit), 1)
     }
 
     /// The last unit command's result once it ended, with a read-back of `staged`'s slot recorded in `staged`.

@@ -185,8 +185,8 @@ pub(super) struct Metadata<'a> {
 
 /// Boxing `Copies` lets its fields grow while preserving the size of `Metadata` and the offsets of its other fields.
 pub(super) struct Copies {
-    /// The bytes of the last checkpoint-unit read-back, held from attach so a read-back's terminal allocates nothing.
-    pub(super) unit_bytes: Box<[u8; super::super::recovery::checkpoint::UNIT_LEN]>,
+    /// `unit_bytes` holds the bytes of the last checkpoint-unit read-back. Attach allocates it for the longest run.
+    pub(super) unit_bytes: Box<[u8]>,
     pub(super) root_area: Option<Box<[u8]>>,
     /// Bit `n` is set once a read returned piece `n` of [`UNIT_BYTES`] bytes of `root_area`.
     pub(super) root_read: u64,
@@ -358,8 +358,8 @@ pub(super) enum Target {
     Delta(u64),
     /// The write covers units `unit..unit + count` in checkpoint slot `slot`.
     UnitWrite { slot: u32, unit: u32, count: u32 },
-    /// The read-back of unit `unit` of checkpoint slot `slot`.
-    UnitRead { slot: u32, unit: u32 },
+    /// The read-back covers units `unit..unit + count` in checkpoint slot `slot`.
+    UnitRead { slot: u32, unit: u32, count: u32 },
 }
 
 const _: () = assert!(ROOT_AREA as u64 / UNIT_BYTES <= u64::BITS as u64);
@@ -432,14 +432,9 @@ pub(super) fn scan_end(
 /// The result a checkpoint-unit command of `target` ends with when it leaves its cell without a device terminal.
 pub(super) fn unit_failed(target: Target) -> Option<super::checkpoint::UnitDone> {
     match target {
-        Target::UnitWrite { slot, unit, count } => {
+        Target::UnitWrite { slot, unit, count } | Target::UnitRead { slot, unit, count } => {
             Some(super::checkpoint::UnitDone::Failed { slot, unit, count })
         }
-        Target::UnitRead { slot, unit } => Some(super::checkpoint::UnitDone::Failed {
-            slot,
-            unit,
-            count: 1,
-        }),
         _ => None,
     }
 }
@@ -521,7 +516,12 @@ pub(super) enum Phase {
 }
 
 impl<'a> Metadata<'a> {
-    pub(super) fn new(area: Area, retries: u32, cells: usize, label: Labeled) -> Self {
+    pub(super) fn new(
+        area: Area,
+        retries: u32,
+        cells: usize,
+        (label, unit_copy): (Labeled, usize),
+    ) -> Self {
         let root_area = root_area_len(&area, label);
         let readings = readings_len(&area);
         let marked = vec![0; mark_words(&area)];
@@ -564,7 +564,7 @@ impl<'a> Metadata<'a> {
             fenced: None,
             unit: None,
             copies: Box::new(Copies {
-                unit_bytes: Box::new([0; super::super::recovery::checkpoint::UNIT_LEN]),
+                unit_bytes: vec![0; unit_copy].into_boxed_slice(),
                 root_area: (root_area > 0).then(|| vec![0; root_area].into_boxed_slice()),
                 root_read: 0,
                 readings: Vec::with_capacity(readings),
@@ -1611,12 +1611,10 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             (Terminal::Written { .. }, Target::UnitWrite { slot, unit, count }) if admits => {
                 self.metadata.unit = Some(UnitDone::Written { slot, unit, count });
             }
-            (Terminal::Read { done, .. }, Target::UnitRead { slot, unit }) if admits => {
-                self.metadata
-                    .copies
-                    .unit_bytes
-                    .copy_from_slice(&done.bytes()[..super::super::recovery::checkpoint::UNIT_LEN]);
-                self.metadata.unit = Some(UnitDone::Read { slot, unit });
+            (Terminal::Read { done, .. }, Target::UnitRead { slot, unit, count }) if admits => {
+                let len = count as usize * super::super::recovery::checkpoint::UNIT_LEN;
+                self.metadata.copies.unit_bytes[..len].copy_from_slice(&done.bytes()[..len]);
+                self.metadata.unit = Some(UnitDone::Read { slot, unit, count });
             }
             (ended, _) => drop(ended),
         }

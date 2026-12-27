@@ -1507,10 +1507,12 @@ object's absence is accounted to it.
   `crates/kestrike/src/failover/records.rs`, `UNIT_ENTRIES`:
   "The checkpoint entries one 4 KiB unit holds after its header: `q = (4096 - 128) / 96 = 41`."). The duties
   stage each unit write once the capture policy says the unit is due, and the policy sets the next one due a
-  paced interval behind each submission, so a pass that stages all `U(N)` units spends `U(N) - 1` paced
-  intervals or more on the duties' turn clock between its first and its last unit write
+  paced interval behind the submission of a command of one unit
   (`crates/kestrike/src/storage/recovery/capture_policy.rs`, `CapturePolicy::submitted`:
-  "schedules the next unit one interval after the actual submission time"). No code holds
+  "schedules the next unit one interval after the actual submission time") and as many intervals behind a
+  command of a run as the run holds units, so a pass that stages all `U(N)` units spends `U(N)` paced
+  intervals, less those of its last command's units, or more on the duties' turn clock between its first and
+  its last unit write. No code holds
   the time of one unit's write and read-back: that premise is unchecked, and no place of the tree states an
   upper bound of the span in time. A test of the duties checks the pass at the open on a cold tenure under
   fills from its open, on a fixture that admits the start on the open's turn: it

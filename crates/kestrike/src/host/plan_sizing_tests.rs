@@ -338,7 +338,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
          so its exit status 0 judges the three values alone.",
     );
     let serving = plan.serving(Plane(Box::new(fresh_tests::plane())), alone.periods);
-    let headroom = serving.capture.map(|(_, headroom)| headroom.limit());
+    let headroom = serving.capture.map(|(_, headroom, _)| headroom.limit());
     assert_eq!(
         headroom,
         Some(BUDGET),

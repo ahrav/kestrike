@@ -1994,7 +1994,12 @@ const REPLACEMENTS: [(&str, &str, &str); 74] = [
     ),
     (
         RUN,
-        "    volume.checkpoint_run()\n",
+        concat!(
+            "    match volume.storage().write_join / crate::storage::IO_UNIT as u32 {\n",
+            "        0 => 1,\n",
+            "        joined => joined.min(volume.checkpoint_run()),\n",
+            "    }\n",
+        ),
         concat!("    let _ = volume;\n", "    1\n"),
     ),
     (

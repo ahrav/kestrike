@@ -106,8 +106,10 @@ pub(super) struct Plan {
     /// The owner's recovery I/O share, admitting the largest recovery read plus one suffix block.
     io: super::super::recovery::IoShare,
     cells: usize,
-    /// Units one checkpoint-unit write carries at most.
+    /// Units one checkpoint-unit command carries at most.
     checkpoint_run: u32,
+    /// The checkpoint-unit read-back copy holds `unit_copy` bytes.
+    unit_copy: usize,
     read_share: ReadShare,
     following: Option<super::following::Following>,
 }
@@ -347,8 +349,8 @@ pub struct Volume<'s, 'a, P: Platform, D: Disk> {
     pub(super) read_windows: u32,
     /// Bytes one write command may carry: `min(receive-write buffer length, max_transfer)`.
     pub(super) write_max: u32,
-    /// `checkpoint_run` caps each checkpoint-unit write at 1 unit when `write_join` is 0; otherwise the cap is
-    /// `max(1, min(write_join, maintenance buffer length, recovery I/O share's bulk room) / UNIT_LEN)` units.
+    /// `checkpoint_run` caps each checkpoint-unit command at
+    /// `max(1, min(maintenance buffer length, geometry.max_transfer(), io.bulk_room()) / UNIT_LEN)` units.
     pub(super) checkpoint_run: u32,
     /// The most chunks a header whose lengths fill at most `max_units` units can name: each read slot's share of `crcs`.
     pub(super) max_chunks: u32,
@@ -548,6 +550,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             io,
             cells,
             checkpoint_run,
+            unit_copy,
             read_share,
             following,
         } = match checked() {
@@ -622,7 +625,12 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             }
         };
         *budget = charged;
-        let mut metadata = Metadata::new(area, storage.metadata_retries, cells, authority.label);
+        let mut metadata = Metadata::new(
+            area,
+            storage.metadata_retries,
+            cells,
+            (authority.label, unit_copy),
+        );
         metadata.warm_source = (authority.warm.take().zip(warm)).map(|(source, plan)| {
             let source = match plan.envelope {
                 0 => source.uncovered(),
@@ -894,6 +902,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let write_sets =
             u32::try_from(composed.fill_records.saturating_add(pinned)).unwrap_or(u32::MAX);
         let response_buffers = pooled.pool(PoolKind::ReadResponse).count as usize;
+        let maintenance = pooled.pool(PoolKind::Maintenance).buffer_len;
+        let run_units = (maintenance.min(geometry.max_transfer()) as usize / UNIT_LEN).max(1);
+        let unit_copy = run_units * UNIT_LEN;
         // Saturating, so a sum past `usize` meets the envelope check, which refuses it.
         let arrays = [
             Records::<ReadRecord<'a>>::metadata_bytes(read_ops),
@@ -919,7 +930,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                     * (size_of::<crate::failover::evidence::Registrant>()
                         + size_of::<(crate::failover::evidence::Pair, u64)>())
             }),
-            UNIT_LEN,
+            unit_copy,
             size_of::<super::metadata::Copies>(),
             root_area_len(&area, lent.label),
             readings_len(&area).saturating_mul(size_of::<Reading>()),
@@ -982,9 +993,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 unit: bulk_max as u32,
             },
         )?;
-        // A run's charge fits the share's bulk room, so an empty bucket holds every checkpoint-unit write.
-        let maintenance = pooled.pool(PoolKind::Maintenance).buffer_len;
-        let bytes = u64::from(write_join.min(maintenance));
+        // A run's charge fits the share's bulk room, so an empty bucket holds every checkpoint-unit command.
+        let bytes = unit_copy as u64;
         let checkpoint_run = (bytes.min(io.bulk_room()) / UNIT_LEN as u64).max(1) as u32;
         Ok(Plan {
             read_windows,
@@ -998,6 +1008,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             io,
             cells,
             checkpoint_run,
+            unit_copy,
             read_share: facts.read_share,
             following: super::following::Following::on(facts, read.limit()),
         })
