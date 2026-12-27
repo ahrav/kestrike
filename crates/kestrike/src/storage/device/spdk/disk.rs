@@ -55,7 +55,8 @@ use super::statistics::{
     LOG_PAGE, PAGE_LEN, Shared, StatisticsFailure, StatisticsHandle, StatisticsReceipt, parse,
 };
 use crate::bind::{
-    AttachAuthority, DEVICE_LOCKS, DeviceKind, DeviceLock, Host, NvmeBinding, OwnerLock,
+    AttachAuthority, DEVICE_LOCKS, DeviceKind, DeviceLock, Host, MappingsError, NvmeBinding,
+    OwnerLock,
 };
 use crate::failover::admission::AdmissionError;
 use crate::failover::evidence::Pair;
@@ -646,7 +647,9 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
     /// `SpdkAttachError::Config` for an invalid `config`; `SpdkAttachError::AlreadyAttached` when a driver of this
     /// process holds the mapped address; the refusals of
     /// [`OwnerLock::restart_authority`](crate::bind::OwnerLock::restart_authority) over `record`, in its order, as
-    /// `SpdkAttachError::Authority` or, for unreadable mappings, `SpdkAttachError::Mappings`;
+    /// `SpdkAttachError::Stale` for a host that shows no instance and boot and for a mappings file of another
+    /// instance or boot, `SpdkAttachError::Mappings` for unreadable mappings, and `SpdkAttachError::Authority`
+    /// for the rest;
     /// `SpdkAttachError::Authority(AdmissionError::Binding)` when the mappings hold another entry than `built`, and
     /// when `identity_reach` classifies `built` as another reach than `reach` or the build attaches no device of its
     /// kind; `SpdkAttachError::Identity(IdentityPart::Namespace)` for a namespace ID of 0 or 0xFFFFFFFF; then the
@@ -1364,9 +1367,13 @@ pub(super) fn fresh_authority(
 /// `record`, which the restart checked at its second step, with the device entry of the locked mappings file.
 /// `single` is the reach of a single-reach restart's shard record and the entry its sequence built from.
 ///
+/// A file the admission cannot hold to the running host is refused `Stale`, as the connect's own read of the
+/// file refuses it (`SpdkDisk::current_entry`), so a restart's caller reads one cause whichever read met the file.
+///
 /// # Errors
 ///
-/// In this order: `Mappings` for an unreadable mappings file; `Authority` with the admission's refusal;
+/// In this order: `Stale` for a host that shows no instance and boot; `Mappings` for an unreadable mappings file;
+/// `Stale` for a file of another instance or boot; `Authority` with the admission's refusal;
 /// `Authority(AdmissionError::Binding)` for an admitted entry that differs from `single`'s, then the refusals of
 /// [`single_entry`]; with no `single`, the refusal of [`served`].
 pub(super) fn restart_authority(
@@ -1377,8 +1384,14 @@ pub(super) fn restart_authority(
 ) -> Result<AttachAuthority, SpdkAttachError> {
     let authority = lock
         .restart_authority(host, record)
-        .map_err(|_| SpdkAttachError::Mappings)?
-        .map_err(SpdkAttachError::Authority)?;
+        .map_err(|file| match file {
+            MappingsError::Instance | MappingsError::Boot => SpdkAttachError::Stale,
+            _ => SpdkAttachError::Mappings,
+        })?
+        .map_err(|refused| match refused {
+            AdmissionError::Instance => SpdkAttachError::Stale,
+            refused => SpdkAttachError::Authority(refused),
+        })?;
     if let Some((reach, built)) = single {
         if authority.mapped() != built {
             return Err(SpdkAttachError::Authority(AdmissionError::Binding));

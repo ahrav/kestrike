@@ -2,10 +2,11 @@
 //!
 //! The attach refuses a mappings record that it cannot hold to the running host with `SpdkAttachError::Stale`,
 //! ahead of its device lock and of its connect. A record of another boot is one such record, as a reboot
-//! leaves it in a state directory that it keeps, and the storage case `spdk_attach_error_stale` holds the
-//! attach to that refusal. The case here starts at that error: it runs `Restart::run` over the in-memory store
-//! through a [`Fencer`] whose connect returns it, as the host's recovery runs the restart, and reads what
-//! the hold carries:
+//! leaves it in a state directory that it keeps, and the storage case
+//! `a_restart_over_a_standing_mappings_file_of_another_boot_holds_with_the_stale_record_as_its_driver_cause`
+//! runs a restart's own attach over one. The case here starts at that error: it runs `Restart::run` over the
+//! in-memory store through a [`Fencer`] whose connect returns it, as the host's recovery runs the restart, and
+//! reads what the hold carries:
 //!
 //! - the cause: the refusal prints as the restart's driver check with a driver condition of its own. The ready
 //!   step's check, which a transport failure ends with as well, names no cause, so a restart that passed over

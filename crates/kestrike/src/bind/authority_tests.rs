@@ -479,38 +479,57 @@ fn a_restart_authority_pairs_a_record_with_the_entry_of_its_own_volume_alone() {
     assert_eq!(agreeing.pair(), record().pair());
     let mut elsewhere = record().binding().clone();
     elsewhere.instance = "i-0fedcba9876543210".into();
-    let foreign = LocalRecord::fresh(elsewhere, record().pair().key, || Some([4; 16])).unwrap();
-    let refused = setup.lock.restart_authority(setup.host(), foreign);
+    let foreign =
+        || LocalRecord::fresh(elsewhere.clone(), record().pair().key, || Some([4; 16])).unwrap();
+    let refused = setup.lock.restart_authority(setup.host(), foreign());
     assert_eq!(
         refused.unwrap().map(drop),
         Err(AdmissionError::Binding),
         "a record of another instance"
     );
-    type Rewrite = (&'static str, fn(&mut Mappings));
+    type Rewrite = (&'static str, fn(&mut Mappings), &'static str);
     let rewrites: [Rewrite; 3] = [
-        ("another volume", |mappings| {
-            mappings.nvme.as_mut().unwrap().volume = "vol-0fedcba9876543210".into();
-        }),
-        ("another instance", |mappings| {
-            mappings.instance = "i-0fedcba9876543210".into();
-        }),
-        ("another boot", |mappings| {
-            mappings.boot = "6f2a9a1c-0000-4000-8000-000000000002".into();
-        }),
+        (
+            "another volume",
+            |mappings| {
+                mappings.nvme.as_mut().unwrap().volume = "vol-0fedcba9876543210".into();
+            },
+            "Ok(Err(Binding))",
+        ),
+        (
+            "another instance",
+            |mappings| {
+                mappings.instance = "i-0fedcba9876543210".into();
+            },
+            "Err(Instance)",
+        ),
+        (
+            "another boot",
+            |mappings| {
+                mappings.boot = "6f2a9a1c-0000-4000-8000-000000000002".into();
+            },
+            "Err(Boot)",
+        ),
     ];
-    for (name, rewrite) in rewrites {
+    for (name, rewrite, expected) in rewrites {
         let setup = Setup::new();
         let mut written = setup.lock.mappings().unwrap();
         let before = written.clone();
         rewrite(&mut written);
         assert_ne!(written, before, "{name}");
         written.write(&setup.state.join("mappings")).unwrap();
-        let refused = setup.lock.restart_authority(setup.host(), record());
-        assert_eq!(
-            refused.unwrap().map(drop),
-            Err(AdmissionError::Binding),
-            "{name}"
-        );
+        for (held, local) in [
+            ("its own record", record()),
+            ("a foreign record", foreign()),
+        ] {
+            let refused = setup.lock.restart_authority(setup.host(), local);
+            assert_eq!(
+                format!("{:?}", refused.map(|admitted| admitted.map(drop))),
+                expected,
+                "{name}, under {held}: a file of another instance or boot is the outer error, ahead of \
+                 the refusal of a record of another instance"
+            );
+        }
     }
     let setup = Setup::new();
     let mut bare = setup.lock.mappings().unwrap();

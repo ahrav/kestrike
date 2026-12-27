@@ -776,7 +776,8 @@ fn handed_back_behind_an_unwind(bdf: &str, unwinding: &dyn crate::bind::Metadata
 /// The changed binding: a mappings file rewritten behind the attach, to another device entry or as another boot's,
 /// refuses the install ahead of every command. The rows of another entry pass the admission, which holds the
 /// volume alone, and the install's own read of the file, and refuse where the install holds the entry it read
-/// to the one the attach connected for; the row of another boot refuses inside the restart's admission. The
+/// to the one the attach connected for; the row of another boot refuses inside the restart's admission, as the
+/// stale record it is. The
 /// refusal of the install's own read of the file has a case of its own, over an authority formed before the
 /// file changed.
 #[test]
@@ -797,7 +798,7 @@ fn an_install_over_a_mappings_file_changed_behind_the_attach_refuses_and_hands_t
         (
             "0000:b7:0b.0",
             |mappings| mappings.boot = "6f2a9a1c-0000-4000-8000-000000000002".into(),
-            SpdkAttachError::Authority(AdmissionError::Binding),
+            SpdkAttachError::Stale,
         ),
     ];
     for (bdf, change, expected) in changes {
