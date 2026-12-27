@@ -1267,6 +1267,11 @@ fn an_address_change_whose_earlier_address_refuses_loses_one_tick() {
     let send = || send_to(&wire, "moved.invalid:80", Duration::from_secs(1)).0;
     assert_eq!(send().unwrap().body, b"earlier");
     once.join().unwrap();
+    let closed = ADDRESSES.lock().unwrap()[0];
+    assert!(
+        eventually(|| TcpStream::connect(closed).is_err()),
+        "premise: the earlier address refuses, once no child that another case forked holds its listener"
+    );
     CLOCK.set(Duration::from_secs(10));
     assert_eq!(
         send(),
