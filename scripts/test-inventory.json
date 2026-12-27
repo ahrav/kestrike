@@ -8554,6 +8554,7 @@
             "storage::volume::following_tests::the_owner_s_two_calls_of_one_turn_send_the_following_read_in_the_second",
             "storage::volume::following_tests::the_report_counts_a_following_read_as_ended_from_its_terminal_on",
             "storage::volume::following_tests::up_to_three_following_reads_are_out_and_a_fourth_short_read_is_not_followed",
+            "storage::volume::gate_fixture::a_reserving_double_refuses_a_read_and_a_write_until_a_gate_value_names_its_own_pair",
             "storage::volume::generation_tests::a_restored_slot_holds_one_anchor_and_its_historical_facts",
             "storage::volume::generation_tests::admission_uses_read_predicate",
             "storage::volume::generation_tests::the_return_clears_the_column_and_leaves_another_slot_s",
