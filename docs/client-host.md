@@ -53,7 +53,8 @@ them: from `/sys/devices/virtual/dmi/id/board_asset_tag` and
 `/proc/sys/kernel/random/boot_id`, each only where no mount covers the file
 by the mount table of the unit's mount namespace. A unit whose mount
 namespace puts a mount over either file, or whose start cannot read that
-table, is refused ahead of its first stage.
+table or reads one that fails the bind's check of it, is refused ahead of
+its first stage.
 
 On AArch64 the executable's CPU check runs ahead of `serve`
 (`crates/spdk-sys/src/lib.rs`, under "CPU check"). On a host whose CPU
@@ -285,7 +286,7 @@ ran.
 | `check:state: --state: <path> <check>` | Correct what the line names: the entry's owner, its mode, its file system or the path itself. |
 | `the state directory <state> and the mappings' directory <directory> are one directory on two mounts ...` | `--state` and the directory of `--mappings` reach one directory through two mounts, as a bind mount of the directory gives. The start took no lock and removed no record. Give both words paths that reach the directory through one mount: `findmnt -T <path>` prints the mount each path leads through. |
 | `... <path> came to lead to another directory between this step's walk of the path and its lock ...`, from a start or behind `check:state: --state:` | The directory was renamed, or a link on its path changed its target, while the step ran. The step locked the directory it had checked, found another at the path, removed and read none of its records and gave the lock back. The line names both directories by device and inode. Where a mount came to stand on the path and shows the same directory, the line names the inode once with both mount IDs, and `findmnt -T <path>` prints the mount the path leads through now. Before the step runs again, read which directory the path leads to (`stat -L <path>` prints its device and inode) and hold it against the directory this client's records stand in: a step that runs again works in the directory the path names then. |
-| ``the start failed: the host: its instance and boot identities could not be read as `kestrike-bind` reads them ...`` | The start could not read the two IDs the way the bind stamps them: one of the two files named under "The unit" is unreadable or stands under a mount, or the mount table is unreadable. Read the unit's mount namespace. The mappings and the state directory are not at fault. |
+| ``the start failed: the host: its instance and boot identities could not be read as `kestrike-bind` reads them ...`` | The start could not read the two IDs the way the bind stamps them: one of the two files named under "The unit" is unreadable or stands under a mount, or the mount table is unreadable or fails its check. A table whose records all read can fail the check: it asks each mount ID once, no cycle of parents, each mount point at or below its parent's, at most one parent that the table leaves out, and a root mount the reading can verify. Read the unit's mount namespace. The mappings and the state directory are not at fault. |
 | ``check:state: --state: taking the lock `bind.lock`: <error>`` | Do not remove, replace or give away the lock file. Step 3's Deviation of the bind runbook has the reads of a lock. |
 | `check:state: --state: this thread's user: ...`, `... the rule of owner: ...`, `... the mount table: ...` | The step could not read the host. No entry of the state directory is at fault. |
 | `check:count ...` | The host's counts could not be read. The line's tail says what was read of the records. Where the tail begins `the end record names run=`, read `held` in that record as well. |
