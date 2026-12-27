@@ -1486,7 +1486,7 @@ fn revalidate<P: Platform>(
 ) -> Result<(), FillReserveError> {
     let shard = record.shard;
     let index = storage.index().ok_or(FillReserveError::Superseded)?;
-    let (_, root) = storage.live().ok_or(FillReserveError::TornDown)?;
+    let (live, root) = storage.live().ok_or(FillReserveError::TornDown)?;
     let route = index
         .hasher
         .reroute_prefetching(record.fingerprint, &index.geometry, budget, Prefetch::NONE)
@@ -1530,6 +1530,9 @@ fn revalidate<P: Platform>(
     match outcome {
         Err(FillReserveError::Corrupt) => guard.poison(),
         _ => guard.release(),
+    }
+    if matches!(outcome, Err(FillReserveError::IndexFull)) {
+        live.ask_sweep();
     }
     outcome
 }
