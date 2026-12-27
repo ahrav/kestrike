@@ -1005,13 +1005,27 @@ fn a_sizing_that_keeps_no_object_of_the_largest_size_at_rest_is_refused() {
 /// than one.
 #[test]
 fn one_object_of_the_largest_size_rests_on_the_least_volume_the_plan_admits() {
-    for (object_bytes, payload) in [(1_u64 << 10, 9_u64), (8_128, 24)] {
+    let rows = [
+        (6, 1_u64 << 10, 280, 9_u64),
+        (6, 8_128, 280, 24),
+        (4_096, 1 << 10, 16_808, 9),
+    ];
+    for (keys_max, object_bytes, prefix, payload) in rows {
         let config = Config {
-            volume_bytes: (280 + payload) * IO_UNIT as u64,
+            volume_bytes: (prefix + payload) * IO_UNIT as u64,
+            keys_max,
             object_bytes,
             ..six_keys()
         };
         let plan = planned(&config).expect("the sizing plans");
+        let units = plan.layout().units;
+        assert_eq!(units, prefix);
+        let smaller = Config {
+            volume_bytes: config.volume_bytes - IO_UNIT as u64,
+            ..config.clone()
+        };
+        let (_, words) = refusal(&smaller);
+        assert!(words.starts_with("the sizing keeps no object"), "{words}");
         let volume = Volume::fresh(&plan, config.volume_bytes);
         let (key, object) = (object_key(1), vec![0x5A_u8; object_bytes as usize]);
         let (mut upload, mut outcome, mut idle) = (None, None, 0_u32);
@@ -2749,7 +2763,10 @@ fn changed_over(config: Config, (tenures, seconds): (u64, u64), stepping: Steppi
         };
         let serving = (1, Some(stepping));
         let (exit, _) = tenure_under(&plan, config.volume_bytes, (role, &volume), serving, script);
-        assert!(exit == Exit::Stopped || cut.is_some(), "tenure {tenure}: {exit:?}");
+        assert!(
+            exit == Exit::Stopped || cut.is_some(),
+            "tenure {tenure}: {exit:?}"
+        );
         cached = waiting.iter().map(|&(change, ..)| (change, true)).collect();
         if let Some(cut) = cut {
             volume = cut;
@@ -4074,15 +4091,17 @@ const VICTIMS_OF_TWO_BLOCKS: usize = 2 * 2;
 #[test]
 fn two_clients_puts_of_each_cap_s_size_through_a_warm_tenure_s_journal_are_refused_no_slot() {
     let rows = [
-        (4_096, 4_000),
-        (16_384, 1_000),
-        (16_384, 3_000),
-        (20_000, 2_000),
-        (253_888, 3_000),
+        (1 << 30, 4_096, 4_000),
+        (1 << 30, 16_384, 1_000),
+        (1 << 30, 16_384, 3_000),
+        (1 << 30, 20_000, 2_000),
+        (1 << 30, 253_888, 3_000),
+        (1 << 26, 253_888, 3_000),
     ];
-    for (object_bytes, late_us) in rows {
+    for (volume_bytes, object_bytes, late_us) in rows {
         let config = Config {
             keys_max: 256,
+            volume_bytes,
             object_bytes,
             endpoint: OWNER.endpoint,
             ..configured()
@@ -4096,12 +4115,13 @@ fn two_clients_puts_of_each_cap_s_size_through_a_warm_tenure_s_journal_are_refus
             .count();
         let bound = UploadOutcome::Failed(Status::ObjectPressure);
         let behind = &ends[published..];
-        let words =
-            format!("{object_bytes} bytes at {late_us} us: {published} published, then {behind:?}");
+        let words = format!(
+            "{object_bytes} bytes at {late_us} us on {volume_bytes}: {published} published, then {behind:?}"
+        );
         assert!(behind.iter().all(|end| *end == bound), "{words}");
         assert!(published > 700, "{words}");
         assert!(
-            spare - least <= VICTIMS_OF_TWO_BLOCKS,
+            spare.saturating_sub(least) <= VICTIMS_OF_TWO_BLOCKS,
             "{words}: {least} of {spare} free"
         );
     }
