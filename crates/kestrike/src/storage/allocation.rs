@@ -448,6 +448,8 @@ impl<'s, P: Platform> ExtentReservation<'s, P> {
         if tables.state.note_deadline(expires_at_s) {
             pool.publish_deadline_bound(tables.state.earliest_deadline);
         }
+        let cursor = tables.state.cursor_expiry;
+        tables.runs().bind(slot, cursor, expires_at_s);
         // The whole object's payload, which the slot's extents hold together.
         tables.publish_payload(self.layout.payload());
         tables.state.ledger.filling -= 1;

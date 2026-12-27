@@ -366,3 +366,37 @@ fn a_misaligned_lane_length_refuses_the_split() {
     let capture = live.capture_lock().unwrap();
     let _ = tables.lanes(live, &capture, 72, &[0, 0]).count();
 }
+
+/// A restored install lowers its run's deadline bound to its deadline. Every run's bound is first raised to
+/// `u32::MAX`, the bound the sweep's walk over a run with no resident leaves; behind a range-split install of 300
+/// bindings over four lanes each run's bound is the least deadline installed in the run, taken here from the
+/// bindings, and `u32::MAX` for a run with none. A lane that left the bounds alone would leave every run at
+/// `u32::MAX`, and the sweep would pass the restored residents at every sample. The fold also gives the sweep's walk
+/// in progress the least deadline of all the installs, since one of them can lie in the cursor's run behind the
+/// cursor; a fold that left the walk alone would let the walk close that run above the installed resident.
+#[test]
+fn a_range_split_install_lowers_each_run_bound_to_the_least_deadline_it_installs() {
+    use super::super::super::deadline_runs::RUN;
+
+    let restored = bindings(&mut SplitMix64::new(0x1446c), 300, SLOTS);
+    let storage = storage(SLOTS);
+    let live = storage.live_pool().unwrap();
+    let runs = SLOTS.div_ceil(RUN);
+    let mut access = live.lock().unwrap();
+    let mut tables = access.tables();
+    tables.deadline_runs.fill(u32::MAX);
+    parallel(&mut tables, live, &restored, 4, Plant::None);
+    let bounds = tables.deadline_runs.to_vec();
+    let walk = tables.state.run_earliest;
+    access.release();
+    let mut expected = vec![u32::MAX; runs];
+    for binding in &restored {
+        let run = binding.id.slot_index() / RUN;
+        expected[run] = expected[run].min(binding.expires_at_s);
+    }
+    assert_eq!(bounds, expected);
+    assert_eq!(
+        Some(walk),
+        restored.iter().map(|binding| binding.expires_at_s).min()
+    );
+}

@@ -39,6 +39,10 @@
 //! states the protocol. A search for the next flagged slot therefore reads
 //! summary and bitmap words and loads a record's word only behind a set
 //! parked bit.
+//! The deadline run bounds hold one lower bound, in whole seconds, for the
+//! residents of each run of 64 slots, read and written only under the gate
+//! or by a restore lane for its own runs; the `deadline_runs` module states
+//! their rule, and the expiry sweep passes a run on its bound.
 //! Only the gate holder, or a restore lane worker it starts and joins within
 //! its hold (`word` module), changes a slot's incarnation or state: the claim
 //! installs the next incarnation after the slot's extent is reserved. A
@@ -53,6 +57,7 @@ use super::blocks::Block;
 use super::blocks::{ArenaLists, BIT_WORDS, BlockArena, ROOT_WORDS};
 use super::config::ValidatedConfig;
 use super::control::{ControlLayout, ControlLayoutOverflow, Field};
+use super::deadline_runs::{self, Runs};
 use super::extent::{
     ExtentAllocator, ExtentLocator, ExtentRoot, HeldPhase, RunNode, index_capacity,
     index_table_nodes, space_words,
@@ -152,6 +157,11 @@ pub(crate) struct PoolState {
     /// The least deadline bound or visited since the expiry cursor last
     /// wrapped; the wrap publishes it as `earliest_deadline`.
     pub pass_earliest: u32,
+    /// The least deadline met or bound in the run of slots the expiry
+    /// cursor stands in since the cursor entered it; the walk that reaches
+    /// the run's last slot stores it as the run's bound (the
+    /// `deadline_runs` module).
+    pub run_earliest: u32,
     /// The number of slots the waiting set marks.
     pub waiting: usize,
     /// The durable prefix the waiting set's marks were made under.
@@ -322,6 +332,9 @@ pub(crate) struct TableImage {
     /// bit. A search that finds the word zero clears the bit, loads the
     /// word again, and sets the bit back when a park's bit landed meanwhile.
     parked_summary: Field<AtomicU64>,
+    /// One deadline bound per run of 64 slots, in whole seconds, as the
+    /// `deadline_runs` module states; read and written only under the gate.
+    deadline_runs: Field<u32>,
     /// One gate-owned policy `next` link per slot.
     policy_next: Field<u32>,
     /// The volume's one policy domain record.
@@ -388,6 +401,9 @@ pub struct TableInventory {
     /// Offset and count of the words of its summary, one bit per bitmap
     /// word.
     pub parked_summary: (usize, usize),
+    /// Offset and count of the expiry sweep's 4-byte run bounds, one per
+    /// 64 slots.
+    pub deadline_runs: (usize, usize),
     /// Offset and count of the `O` 4-byte policy `next` links.
     pub policy_next: (usize, usize),
     /// Offset and count of the volume's policy domain record.
@@ -444,6 +460,8 @@ pub(crate) struct Tables<'a> {
     pub parked_slots: &'a [AtomicU64],
     /// One bit per word of `parked_slots`, set by a park without the gate.
     pub parked_summary: &'a [AtomicU64],
+    /// One deadline bound per run of 64 slots.
+    pub deadline_runs: &'a mut [u32],
     /// One policy `next` link per slot.
     pub policy_next: &'a mut [u32],
     /// The volume's one policy domain.
@@ -789,6 +807,16 @@ impl Tables<'_> {
         FreeSlots::attach(self.free_slots, self.records.len())
     }
 
+    /// The expiry sweep's run bounds with the least of the walk in
+    /// progress.
+    #[inline(always)]
+    pub(crate) fn runs(&mut self) -> Runs<'_> {
+        Runs {
+            bounds: self.deadline_runs,
+            walk: &mut self.state.run_earliest,
+        }
+    }
+
     /// The sequence arena over its tables.
     #[inline(always)]
     pub(crate) fn blocks(&mut self) -> BlockArena<'_> {
@@ -864,6 +892,7 @@ impl TableImage {
         let waiting = layout.field::<u64>(retired_words)?;
         let parked_slots = layout.field::<AtomicU64>(retired_words)?;
         let parked_summary = layout.field::<AtomicU64>(retired_words.div_ceil(64))?;
+        let deadline_runs = layout.field::<u32>(deadline_runs::words(slot_count))?;
         // Aligned so the four `next` links of one placement window lie in one
         // line, which a fill's grant hints with the window.
         layout.align_to(4 * free::WINDOW)?;
@@ -901,6 +930,7 @@ impl TableImage {
             waiting,
             parked_slots,
             parked_summary,
+            deadline_runs,
             policy_next,
             domain,
             pending_mark,
@@ -944,6 +974,7 @@ impl TableImage {
             waiting: entry(self.waiting),
             parked_slots: entry(self.parked_slots),
             parked_summary: entry(self.parked_summary),
+            deadline_runs: entry(self.deadline_runs),
             policy_next: entry(self.policy_next),
             domain: entry(self.domain),
             pending_mark: entry(self.pending_mark),
@@ -991,6 +1022,7 @@ impl TableImage {
                 cursor_expiry: 0,
                 earliest_deadline: u32::MAX,
                 pass_earliest: u32::MAX,
+                run_earliest: u32::MAX,
                 waiting: 0,
                 waiting_under: 0,
             });
@@ -1040,6 +1072,7 @@ impl TableImage {
             self.waiting.init(control, |_| 0);
             self.parked_slots.init(control, |_| AtomicU64::new(0));
             self.parked_summary.init(control, |_| AtomicU64::new(0));
+            self.deadline_runs.init(control, |_| 0);
             self.policy_next.init(control, |_| POLICY_NONE);
             self.domain.init(control, |_| Domain::EMPTY);
             self.pending_mark.init(control, |_| PendingMark::empty());
@@ -1390,6 +1423,7 @@ impl PoolAccess<'_> {
                 waiting: &mut *image.waiting.slice_ptr(control).as_ptr(),
                 parked_slots: image.parked_slots.as_slice(control),
                 parked_summary: image.parked_summary.as_slice(control),
+                deadline_runs: &mut *image.deadline_runs.slice_ptr(control).as_ptr(),
                 policy_next: &mut *image.policy_next.slice_ptr(control).as_ptr(),
                 domain: &mut (*image.domain.slice_ptr(control).as_ptr())[0],
                 positions: image.positions.as_slice(control),

@@ -5,7 +5,7 @@
 //! Invariants owned by this module:
 //!
 //! - DISJOINT-LANES: lane boundaries are multiples of 64 slots, so each lane's tails, keys, portable pairs, policy
-//!   links and level-0 free words are `&mut` slices no other lane holds; each lane also borrows only its own range of
+//!   links, level-0 free words and deadline run bounds are `&mut` slices no other lane holds; each lane also borrows only its own range of
 //!   the records and the atomic per-slot words, and refuses a slot outside its range by panic before a write.
 //! - CHECK-BEFORE-WRITE: a binding writes nothing unless the writer's session admits its record, its slot is free and
 //!   its incarnation lies above the one the slot's `Free` word last issued, so a refusal leaves the tables as the
@@ -13,7 +13,7 @@
 //! - FOLD-ONCE: [`Tables::fold_lanes`] applies every effect a lane leaves pending exactly once: the summary bits of
 //!   each level-0 word a lane emptied, the lane's policy sublist spliced at the domain head in lane order, the slot
 //!   ledger, the capture membership count, the insertion clock at the last step a lane gave and the earliest
-//!   deadline.
+//!   deadline, which also enters the least of the expiry sweep's walk in progress.
 //!   A lane installs with the capture lock and the pool gate held by the caller, so the result equals installing the
 //!   same bindings one at a time in lane order.
 
@@ -22,6 +22,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::super::recovery::Capture;
 
+use super::super::deadline_runs;
 use super::super::held::Held;
 use super::super::owner::Pool;
 use super::super::policy::{POLICY_NONE, PolicySlot};
@@ -43,6 +44,8 @@ pub(crate) struct Lane<'t> {
     lifetimes: &'t mut [u32],
     next: &'t mut [u32],
     free: &'t mut [u64],
+    /// The deadline bounds of the lane's runs of 64 slots.
+    runs: &'t mut [u32],
     generations: &'t [AtomicU64],
     versions: &'t [AtomicU64],
     steps: &'t [AtomicU64],
@@ -95,6 +98,7 @@ impl<'t> Tables<'t> {
             (&mut *self.tails, &mut *self.keys, &mut *self.deadlines);
         let (mut lifetimes, mut next) = (&mut *self.lifetimes, &mut *self.policy_next);
         let mut free = &mut self.free_slots[..leaves];
+        let mut runs = &mut *self.deadline_runs;
         let (records, generations, versions, steps_of) =
             (self.records, self.generations, self.versions, self.steps);
         reserve.iter().enumerate().map(move |(k, &steps)| {
@@ -104,14 +108,16 @@ impl<'t> Tables<'t> {
                 "a lane past the slots: lane {k} at {start}..{end} of {slots} with {steps} steps"
             );
             let n = end.saturating_sub(start);
-            let words = match end == slots {
-                true => free.len(),
+            // A lane's runs are the runs of its level-0 free words: both
+            // tables hold one entry for each 64 slots.
+            let (words, bounds) = match end == slots {
+                true => (free.len(), runs.len()),
                 false => {
                     assert!(
                         n.is_multiple_of(64),
                         "a lane boundary off the 64-slot alignment: {n} slots"
                     );
-                    n / 64
+                    (n / 64, n / 64)
                 }
             };
             let last = step
@@ -128,6 +134,7 @@ impl<'t> Tables<'t> {
                 lifetimes: cut(&mut lifetimes, n),
                 next: cut(&mut next, n),
                 free: cut(&mut free, words),
+                runs: cut(&mut runs, bounds),
                 generations: &generations[shared.clone()],
                 versions: &versions[shared.clone()],
                 steps: &steps_of[shared],
@@ -184,6 +191,12 @@ impl<'t> Tables<'t> {
         live.insert_step.store(clock, Ordering::Relaxed);
         live.eligible.fetch_add(installed, Ordering::Relaxed);
         live.member_rows.fetch_add(rows, Ordering::Relaxed);
+        if installed > 0 {
+            // The fold does not know which lane's installs lie in the run
+            // under the sweep's cursor, so the walk in progress takes the
+            // least of them all.
+            self.runs().meet(earliest);
+        }
         installed > 0 && self.state.note_deadline(earliest)
     }
 }
@@ -286,6 +299,7 @@ impl Lane<'_> {
         self.steps[local].store(self.step.0, Ordering::Relaxed);
         let folded = &mut self.folded;
         folded.earliest = folded.earliest.min(restored.expires_at_s);
+        deadline_runs::lower(self.runs, local, restored.expires_at_s);
         if folded.head == POLICY_NONE {
             folded.tail = slot as u32;
         } else {

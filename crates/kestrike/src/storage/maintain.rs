@@ -268,7 +268,9 @@ pub struct MaintainTotals {
 pub struct StageReport {
     /// The stage ran its unit.
     pub ran: bool,
-    /// Records, slots or members the unit visited.
+    /// Records, slots or members the unit visited; for the expiry step,
+    /// the visits it paid, one for each slot it examined and one for each
+    /// run of slots it passed on the run's deadline bound.
     pub visited: usize,
     /// The unit finished its own work without a budget stop, a busy or
     /// poisoned gate, or an unavailable clock.

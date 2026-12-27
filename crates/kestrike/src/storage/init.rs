@@ -798,6 +798,8 @@ mod tests {
             place(8, 8, slots.div_ceil(64));
             place(8, 8, slots.div_ceil(64));
             place(8, 8, slots.div_ceil(64).div_ceil(64));
+            // The expiry sweep's bound for each run of 64 slots.
+            place(4, 4, slots.div_ceil(64));
             // The policy links start on a window of links.
             place(0, 16, 0);
             place(4, 4, slots);

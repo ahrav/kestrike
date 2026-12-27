@@ -408,7 +408,12 @@ fn a_run_wraps_within_one_call_and_stops_at_its_funded_limit() {
     let set_cursor = |at: usize| {
         let live = storage.live_pool().unwrap();
         let mut access = live.lock().unwrap();
-        access.tables().state.cursor_expiry = at;
+        let tables = access.tables();
+        tables.state.cursor_expiry = at;
+        // The cursor now stands behind slots of its run that the walk in
+        // progress never met, so the walk's least is put below every
+        // deadline and the run's close keeps the run walked.
+        tables.state.run_earliest = 0;
     };
     let four = SELECT_MIN + storage.commit_bundle() + 3 * SELECT_PER_VISIT;
     // From slot 5: slots 5, 6, 7 and 0 are funded; slot 1's expired
@@ -758,4 +763,179 @@ fn negative_control_an_omitted_running_minimum_keeps_the_bind_behind_the_cursor(
 #[should_panic(expected = "call 1: the wrap published a bound above the bind's deadline")]
 fn negative_control_an_omitted_pass_minimum_raises_the_bound_at_the_wrap() {
     bind_behind_the_cursor(Omit::PassMinimum);
+}
+
+/// Three runs of 64 slots, every slot resident with deadline 100 but slot
+/// 70, whose deadline is 10. A sample of 5 lies below the volume's bound
+/// and visits nothing. At sample 10 no run has been walked, so the first
+/// call examines slots 0 to 70 and removes slot 70, and its walk of the
+/// first run stores that run's bound, 100. The second call examines the 57
+/// slots that end the second run and the 64 of the third, wraps, passes the
+/// first run for one visit on its bound, and examines the 7 slots of the
+/// second run that complete the call's one pass, since that run's bound
+/// holds the removed deadline: 129 visits, where a walk of all 192 slots
+/// is 192. The third call examines the second run's 57 last slots, which
+/// raises its bound to 100, and passes the third, the first and the second
+/// run for one visit each. The wrap of that call publishes 100, so a fourth
+/// call visits nothing.
+#[test]
+fn a_run_whose_bound_the_sample_has_not_reached_costs_one_visit() {
+    let storage = roomy(192);
+    for n in 0..192u8 {
+        let deadline = if n == 70 { 10 } else { 100 };
+        assert_eq!(publish(&storage, n, deadline), usize::from(n));
+    }
+    ticks(&storage, &[Some(5)]);
+    let report = expire(&storage);
+    assert_eq!((report.visited, report.skipped), (0, 0));
+    ticks(&storage, &[Some(10)]);
+    let report = expire(&storage);
+    assert_eq!(
+        (report.visited, report.skipped, removed(&report)),
+        (71, 0, Some(70))
+    );
+    let report = expire(&storage);
+    assert_eq!(
+        (report.visited, report.skipped, removed(&report)),
+        (129, 64, None)
+    );
+    assert!(report.wrapped && !report.budget_exhausted);
+    let report = expire(&storage);
+    assert_eq!(
+        (report.visited, report.skipped, removed(&report)),
+        (60, 192, None)
+    );
+    assert!(report.wrapped && !report.budget_exhausted);
+    assert_eq!(earliest_deadline(&storage), 100);
+    let report = expire(&storage);
+    assert_eq!((report.visited, report.skipped), (0, 0));
+    drain(&storage);
+}
+
+/// A deadline bound behind the cursor, in the run the cursor stands in,
+/// enters the bound that run's walk closes with. Two runs hold deadline
+/// 1000 in every slot but slot 60, at 50, and slot 3, which an invalidation
+/// frees. At sample 50 the sweep removes slot 60 and its next call ends its
+/// pass at slot 61, inside the first run, with a walk that has met only
+/// 1000 there. A bind of deadline 60 then lands in slot 3, behind the
+/// cursor. The call that walks the run's last three slots closes it at 60,
+/// so the sweep at sample 60 walks the run and removes slot 3. A close that
+/// stored only what the cursor met would store 1000, and the sweep at 60
+/// would pass the run with its expired resident in it.
+#[test]
+fn a_deadline_bound_behind_the_cursor_in_its_run_keeps_the_run_walked() {
+    let storage = roomy(128);
+    let mut freed = None;
+    for n in 0..128u8 {
+        let deadline = if n == 60 { 50 } else { 1000 };
+        let id = super::lookup_tests::publish(&storage, key(n), deadline * SECOND, &body(n));
+        assert_eq!(id.slot_index(), usize::from(n));
+        if n == 3 {
+            freed = Some(id);
+        }
+    }
+    super::lookup_tests::remove(&storage, &key(3), freed.unwrap());
+    drain(&storage);
+    ticks(&storage, &[Some(50)]);
+    let report = expire(&storage);
+    assert_eq!((report.visited, removed(&report)), (61, Some(60)));
+    drain(&storage);
+    // The three slots that end the first run, the second run, and slots 0
+    // to 60 of the first, whose bound holds the removed 50.
+    let report = expire(&storage);
+    assert_eq!(
+        (report.visited, report.skipped, removed(&report)),
+        (128, 0, None)
+    );
+    assert_eq!(in_flight_and_cursor(&storage).1, 61);
+    assert_eq!(publish(&storage, 200, 60), 3, "the bind lands in slot 3");
+    // The first run's last three slots close it; the second run and then
+    // the first are passed on their bounds.
+    let report = expire(&storage);
+    assert_eq!(
+        (report.visited, report.skipped, removed(&report)),
+        (5, 128, None)
+    );
+    ticks(&storage, &[Some(60)]);
+    let report = expire(&storage);
+    assert_eq!((report.visited, removed(&report)), (5, Some(3)));
+    drain(&storage);
+}
+
+/// Seeded histories of binds, clock steps and expiry calls of random
+/// allowances over four runs and a partial fifth. Behind every call no
+/// run's bound lies above the deadline of a resident of the run, and
+/// behind every round a funded loop has removed each resident the sample
+/// expired, as it does where every run is walked.
+#[test]
+fn no_run_bound_exceeds_a_resident_and_a_funded_loop_removes_every_expired_resident() {
+    use super::deadline_runs::RUN;
+    use super::seeded::SplitMix64;
+
+    const SLOTS: usize = 4 * RUN + 20;
+    // Residents by slot, with each run's bound checked against them.
+    let residents = |storage: &Storage<TestPlatform>| -> Vec<(usize, u32)> {
+        let live = storage.live_pool().unwrap();
+        let mut access = live.lock().unwrap();
+        let tables = access.tables();
+        let mut found = Vec::new();
+        for (slot, record) in live.records().iter().enumerate() {
+            let current = record.ident.load(std::sync::atomic::Ordering::Relaxed);
+            if super::word::state(current) == SlotState::Resident {
+                let deadline = record.expires_at_s();
+                assert!(
+                    tables.deadline_runs[slot / RUN] <= deadline,
+                    "run {} is bounded above slot {slot}'s deadline {deadline}",
+                    slot / RUN
+                );
+                found.push((slot, deadline));
+            }
+        }
+        found
+    };
+    let minimum = |storage: &Storage<TestPlatform>| SELECT_MIN + storage.commit_bundle();
+    for seed in 0..6 {
+        let mut rng = SplitMix64::new(0x0e7a_11d0 + seed);
+        let storage = roomy(SLOTS);
+        let (mut now, mut named) = (1u64, 0u64);
+        for round in 0..60 {
+            let room = SLOTS - residents(&storage).len();
+            for _ in 0..rng.below(room as u64 + 1).min(40) {
+                let mut key = [0u8; 32];
+                key[..8].copy_from_slice(&named.to_le_bytes());
+                named += 1;
+                let deadline = now + 1 + rng.below(30);
+                super::lookup_tests::publish(&storage, key, deadline * SECOND, &body(1));
+                residents(&storage);
+            }
+            now += rng.below(4);
+            ticks(&storage, &[Some(now)]);
+            for _ in 0..rng.below(12) {
+                let allowance = minimum(&storage) + rng.below(90) as usize * SELECT_PER_VISIT;
+                let report = storage
+                    .expire_step(&mut WorkBudget::new(allowance))
+                    .unwrap();
+                residents(&storage);
+                if removed(&report).is_some() {
+                    drain(&storage);
+                }
+            }
+            loop {
+                let report = expire(&storage);
+                residents(&storage);
+                if report.visited == 0 && report.commit.is_none() {
+                    break;
+                }
+                drain(&storage);
+            }
+            let late: Vec<(usize, u32)> = residents(&storage)
+                .into_iter()
+                .filter(|&(_, deadline)| u64::from(deadline) <= now)
+                .collect();
+            assert!(
+                late.is_empty(),
+                "seed {seed} round {round}: the loop left {late:?} at sample {now}"
+            );
+        }
+    }
 }
