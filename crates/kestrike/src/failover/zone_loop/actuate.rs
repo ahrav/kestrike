@@ -1311,7 +1311,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 && verdict == Verdict::Advance
                 && reply.is_none()
             {
-                self.survey.slots.attached(shard, host, now_us);
+                let held = records(view, shard);
+                let named = held.is_some_and(|held| held.record.standby == Some(host));
+                self.survey.slots.attached(shard, host, named, now_us);
             }
             let mismatched = verdict == Verdict::Alarm(Reason::RowMismatch);
             if matches!(step, Step::Replace { .. }) && mismatched && self.loss_overdue(&tick, shard)

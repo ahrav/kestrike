@@ -2493,12 +2493,14 @@ impl<'a> Zone<'a> {
             let host = view.entry.host;
             let named = self.roles(host, shard).named + tally.named(host);
             let owned = marks && need == Need::Standby && self.slots.owned(shard, host);
+            let failed = marks.then(|| self.slots.failed_us(shard, host)).flatten();
             let first = match attach {
                 Attach::Open => first_record(&view.entry),
                 Attach::Live | Attach::Closed => 0,
             };
             (
                 owned,
+                failed,
                 *attach != Attach::Live,
                 first,
                 named,

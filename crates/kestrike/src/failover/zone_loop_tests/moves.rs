@@ -512,6 +512,52 @@ fn a_slot_at_the_bound_times_out_no_host_over_an_unread_shard_census_or_director
 }
 
 #[test]
+fn a_reserved_slot_below_the_bound_times_out_no_host_over_an_unread_shard_census_or_directory() {
+    for unread in [Some(Key::Shard(shard(1))), Some(Key::Standbys(ZONE)), None] {
+        let mut cell = Cell::new(6, 1);
+        cell.fixture.waiting = true;
+        cell.run_until(20, |cell| slot_host(cell, 1).is_some());
+        let free = slot_host(&cell, 1).unwrap();
+        assert!(cell.volume(1).live(free).is_none(), "{unread:?}");
+        let records = |survey: &Survey| {
+            let of = |step: &Step| matches!(*step, Step::RecordAttach { host, .. } if host == free);
+            survey.plan().steps.iter().any(of)
+        };
+        let survey = cell.survey();
+        assert!(records(&survey), "{unread:?}: the slot's first survey");
+        assert!(row(&survey).0 != BOUND, "{unread:?}");
+        cell.now_us += 10 * S;
+        cell.faults.borrow_mut().unread = unread;
+        let until = cell.now_us + cell.bounds.config().attach_stuck_us + 20 * S;
+        let mut surveys = 0;
+        while cell.now_us <= until {
+            let survey = match unread {
+                Some(_) => cell.tick().0,
+                None => {
+                    let world = &mut cell.fixture.world;
+                    let survey = (cell.zone).survey(Err(Unreachable), world, cell.now_us);
+                    cell.now_us += 10 * S;
+                    survey
+                }
+            };
+            let state = row(&survey).0.0;
+            assert!(matches!(state, ShardState::Unobserved(_)), "{unread:?}");
+            surveys += 1;
+        }
+        assert_eq!(surveys, 93, "{unread:?}");
+        cell.faults.borrow_mut().unread = None;
+        let survey = cell.survey();
+        let failed = survey.failed().contains(&(shard(1), free));
+        assert!(
+            !failed && records(&survey),
+            "{unread:?}: the first whole read behind 930 s of surveys that gave the slot no step"
+        );
+        cell.run_until(30, enrolled);
+        assert_eq!(cell.shard(1).standby, Some(free), "{unread:?}");
+    }
+}
+
+#[test]
 fn a_slot_host_s_recorded_attach_at_the_bound_is_not_ended_as_stuck() {
     let (mut cell, free, _) = slot_at_the_bound();
     cell.unenrolled.push(free.get());

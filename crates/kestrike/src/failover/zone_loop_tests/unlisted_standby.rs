@@ -435,7 +435,7 @@ fn a_standby_past_the_stuck_bound_on_a_full_volume_frees_a_place_for_a_host_that
     assert_eq!(live(&cell), [record.owner, second, named]);
 }
 
-fn omit_from_zone_listing(cell: &mut Cell, of: Host) {
+pub(super) fn omit_from_zone_listing(cell: &mut Cell, of: Host) {
     let (active, listed) = (cell.shard(1).active, instance(of.get()));
     let mut rows = cell.fixture.world.volumes.clone();
     for row in rows.iter_mut().filter(|row| row.volume == active) {
