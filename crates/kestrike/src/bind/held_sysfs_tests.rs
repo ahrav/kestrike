@@ -14,6 +14,7 @@ use std::time::Duration;
 
 use super::configfs_pin_tests::{NO_MOUNT, in_a_copy, mounted, own_user_namespace};
 use super::fixture::{Fixture, VOLUME, make_fifo, mountinfo, not_run, release, run_body, watched};
+use super::held_directory::CALLS as OPENS;
 use super::host::Host;
 use super::identity::IdentityError;
 use super::kind::DeviceRequest;
@@ -62,6 +63,53 @@ fn a_held_base_that_is_not_the_selected_mount_s_root_certifies_no_miss() {
         missed(&fixture),
         Err(IdentityError::NotFound),
         "the missing listing under the held root of the selected mount"
+    );
+}
+
+#[test]
+fn the_resolved_root_is_held_with_search_permission_alone_by_the_configfs_check_and_a_missed_lookup()
+ {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    if fs::metadata("/proc/self").unwrap().uid() == 0 {
+        not_run("root reads a directory of mode 0o300");
+        return;
+    }
+    let fixture = Fixture::new(4096);
+    let mode = |mode: u32| {
+        fs::set_permissions(&fixture.root, fs::Permissions::from_mode(mode)).unwrap();
+    };
+    mode(0o300);
+    let listed = fs::read_dir(&fixture.root)
+        .map(drop)
+        .map_err(|error| error.kind());
+    OPENS.set(0);
+    let unused = fixture.host.check_unused("nvme1n1").map(drop);
+    let checked = OPENS.replace(0);
+    fixture.mounts(TABLE);
+    OPENS.set(0);
+    let lookup = missed(&fixture);
+    let looked = OPENS.replace(0);
+    mode(0o700);
+    assert_eq!(
+        (listed, unused, lookup),
+        (
+            Err(std::io::ErrorKind::PermissionDenied),
+            Ok(()),
+            Err(IdentityError::NotFound)
+        ),
+        "(a listing of the fixture's root at mode 0o300, the unused check of an idle host, a missed lookup): \
+         each holds the resolved root by an `O_PATH` open, which needs search permission alone; an open of \
+         the root for reading fails, the check then refuses as configfs and the lookup as controllers"
+    );
+    assert_eq!(
+        (checked, looked),
+        (1, 1),
+        "(the bind module's bounded opens on this thread during the unused check, during the missed lookup). \
+         Each is one by hand: the `O_PATH` open of the resolved root, the one open that either makes by its \
+         path. The counter holds that module's opens alone, so a root opened through the standard library's \
+         options leaves none. On a GNU target the answers above show no such open, since the flag reaches \
+         the kernel there: the standard library clears from its custom flags what the C library's access \
+         mask holds, and under a mask that holds `O_PATH` the open asks to read"
     );
 }
 

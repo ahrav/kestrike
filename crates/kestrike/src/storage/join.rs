@@ -478,6 +478,37 @@ impl<P: Platform> std::fmt::Debug for FillFollower<'_, P> {
 }
 
 impl<P: Platform> Storage<P> {
+    /// The least budget under which [`Registration::lookup_or_join`] proves
+    /// a key missing and joins its fill in the largest fill table, or `None`
+    /// without an index, for a drained owner or where no fill table holds a
+    /// record, which join nothing:
+    /// `F + 14 + 15 (1 + D)`, with `F` the records of that table and `D` the
+    /// index's depth. It is the least proved miss and the least join over the
+    /// table, each step at the charge its call makes:
+    ///
+    /// - the miss's guard bundle and hash pass, one attempt's scan bound of
+    ///   `1 + D` visits and `14 (1 + D) + 2` comparisons, and the two
+    ///   comparisons of the bracket that confirms absence;
+    /// - the join's one gate try, one visit for each record of the table, one
+    ///   comparison for the key's own upload and one update of the fill's
+    ///   observer count.
+    ///
+    /// Owner start compares its `lookup_work` against it. The bound is the
+    /// least: the lookup's work inventory and [`join_fill`](Self::join_fill)
+    /// name the further steps a dearer miss or join pays. Where no table
+    /// holds a record, no shard keeps a fill table and a join ends there
+    /// before it spends a step, so a proved miss needs no work behind it.
+    pub(crate) fn join_minimum(&self) -> Option<usize> {
+        let geometry = self.index_geometry()?;
+        let records = geometry.fill_max();
+        if records == 0 {
+            return None;
+        }
+        let miss = AHEAD + (1 + geometry.depth()) + (geometry.chain_pairs() + 2) + 2;
+        let join = 1 + records + 1 + 1;
+        Some(miss + join)
+    }
+
     /// Joins the most recent joinable fill of `key`, as the module
     /// documentation describes, unless it already has `max_observers`
     /// followers, making at most `tries` gate attempts. `budget` is charged

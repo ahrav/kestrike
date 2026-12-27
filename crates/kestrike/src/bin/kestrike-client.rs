@@ -42,7 +42,24 @@
 //! stand. While it binds its socket a served start makes and removes the
 //! directory `requests.new` there. A start removes what an earlier start
 //! left of that directory, one that holds nothing or its socket alone, and
-//! refuses any other entry `requests.new`, with exit 1, as it stands. The lock file of `<dir>`, and of
+//! refuses any other entry `requests.new`, with exit 1, as it stands. A start
+//! reads the `end` record under its locks, ahead of its removal of the two
+//! records and of their staging names, and refuses, with exit 1 and one
+//! line that names the record's `run` and the stage, a state directory
+//! whose whole `end` record names the stage a release held at: that record
+//! is the word of an unresolved stop, no start that reads it as whole
+//! removes it, and a start begins there only once a person has removed
+//! it. The refused start leaves `end`, `ready`, `end.tmp` and `ready.tmp`
+//! as they stand. A start whose read of the entry `end` fails for another
+//! cause than the entry's absence, as it does over a symbolic link under
+//! that name, cannot tell whether that record names a held release: it
+//! is refused the same way, with exit 1 and one line that holds the
+//! read's error, leaves the same four entries as they stand, and a start
+//! begins there once the record reads or is gone.
+//! A `ready` record alone, an `end` record that reads as
+//! none and a whole staged `end.tmp` are no cause of either refusal,
+//! whatever they name: a start goes on to its removal over them, where an
+//! entry `end` that is a directory still ends it. The lock file of `<dir>`, and of
 //! `<bind dir>`, is its directory's owner's, with mode 0600. A step opens
 //! the lock file and makes none: where none stands, only a step that runs
 //! as the directory's owner makes it, and any other is refused with
@@ -160,10 +177,15 @@
 //!                                 charge grows with the count of read-response
 //!                                 buffers; a stage whose charge passes it
 //!                                 refuses the start
-//! --recovery-ms <n>               the deadline of an in-place recovery of the port; zero is refused
-//! --teardown-ms <n>               the deadline of the release's watched steps; zero is refused
+//! --recovery-ms <n>               the deadline of an in-place recovery of the port,
+//!                                 1000 to 86400000
+//! --teardown-ms <n>               the deadline of the release's watched steps,
+//!                                 1000 to 86400000
 //! --no-iommu allowed|refused      whether this host may run without an IOMMU
 //! ```
+//!
+//! A number is decimal digits with no sign and no leading zero, and `0` for zero. A value outside a
+//! word's range or spelling is refused with the usage, at 2, ahead of every lock and record.
 //!
 //! The receive ring's bound is the count of the `packet-receive` pool.
 //!
@@ -175,14 +197,16 @@
 //! `--peer` names, and behind its `READY` line it answers the request
 //! words below, one at a time, until its stop.
 //!
-//! `serve` takes the locks, removes the state directory's `end` and `ready`
+//! `serve` takes the locks, reads the state directory's `end` record and is
+//! refused where it names a held release or its read fails, removes the `end` and `ready`
 //! records, reads
 //! the free hugepages of each page size, brings the dataplane up on the
 //! polling thread of its client's runtime, reads
 //! them again, publishes the `ready` record with each stage's time, prints
 //! its `READY` line and, where the variable `NOTIFY_SOCKET` names the
 //! service manager's socket, sends `READY=1` there. It then answers its
-//! request words until SIGTERM or the word `loaded-stop`, or until its listener fails, stops its runtime, whose polling thread releases the dataplane in order, reads the free hugepages a
+//! request words until SIGTERM, a SIGINT or a SIGHUP that it was not started
+//! with ignored, or the word `loaded-stop`, or until its listener fails, stops its runtime, whose polling thread releases the dataplane in order, reads the free hugepages a
 //! third time, publishes the `end` record and prints its `END` line. It
 //! exits 0 only where it reported ready, its service did not fail, the release ran to its end, the
 //! count behind the arena's stage is the first count less the arena's
@@ -499,11 +523,12 @@
 //! `start-fail`, which runs under no unit, parks until it is killed.
 //!
 //! A start that ends at or behind its environment's native initialization
-//! with no stop of its port proven has its network function's bus
-//! mastering shown off, once, on its polling thread: cleared and read
+//! with no stop of its port proven has its network function shown
+//! stopped, once, on its polling thread: its bus mastering cleared and read
 //! back where the start is shown to control that function, by a port of
 //! its environment at the recorded address, and read, with nothing
-//! written, where it is not. Where that shows bus mastering off, nothing
+//! written, where it is not, and behind either no request of the
+//! function's own pending. Where that shows the function stopped, nothing
 //! of the record changes: `failed` names the stage that refused, or
 //! `none`, and `held` the stage where the release held, or `none`. Where
 //! it does not, the start parks the same way in place of exiting: behind
@@ -515,15 +540,18 @@
 //! refused start, a `start-fail` among them, which parks until it is
 //! killed. The start
 //! prints no `END` line and none of the lines behind the record. As it
-//! parks it makes at most one attempt at one line on the error stream,
+//! parks it makes at most one attempt at two lines on the error stream, its
+//! reason below and the line on what ends the custody,
 //! which a unit's journal can hold where the attempt was made and the
-//! stream took it; the line is best effort, and even a write the stream
+//! stream took it; each line is best effort, and even a write the stream
 //! took need not appear in that journal:
 //! `kestrike: the client's network function may still reach memory: no stop of its port is proven, and the clear of its bus mastering did not read back; custody stays held until the host is contained`.
 //! A client asked to contain makes the same one attempt at its own line:
 //! `kestrike: a stop of the client's dataplane stayed unproven or passed its deadline; custody stays held until the host is contained`.
-//! The parking thread skips its attempt where it cannot block SIGXFSZ and
-//! SIGPIPE, and
+//! The parking thread first blocks SIGXFSZ, SIGPIPE and SIGTTOU on
+//! itself, so the line of a park that runs as a background job goes to
+//! its terminal under the terminal's `TOSTOP` and stops no thread. It
+//! skips its attempt where it cannot block the three, and
 //! a line the error stream refuses is dropped, so a park can stand with
 //! no line, and a `start-fail` run in the foreground has no unit journal.
 //! The runbook of the bind reads either line as a reason to keep custody
@@ -563,6 +591,7 @@
 //! process of a container is, since the kernel sends such a process no
 //! signal whose action is the default. Either start goes on to its guard,
 //! and a stop sent behind `READY` reaches it.
+//! For each of SIGINT and SIGHUP, the guard preserves an inherited ignore disposition and otherwise stops the start as on SIGTERM.
 //! A start ignores SIGXFSZ from ahead of its output streams and its locks:
 //! a write of a line or of a record that meets the process's file size
 //! limit fails as a write, and the start ends by its exit status. The
@@ -588,7 +617,8 @@
 //! the `ready` record's publication, up to two seconds for the `READY`
 //! line and up to two seconds of notify, four seconds at most for the two,
 //! all of which run before the release begins. Then the
-//! port's stop, which waits out the device's own admin timeout and, where
+//! port's stop, which waits about a second at most for the function's
+//! pending requests, then waits out the device's own admin timeout and, where
 //! a reset of the port is pending, the reset's register-read timeouts, and
 //! the pools' release, none under a deadline of the program; the
 //! `--teardown-ms` deadline, which is armed only behind those; the arena's

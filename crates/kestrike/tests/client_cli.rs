@@ -3,7 +3,8 @@
 //! with one line, written with no lock held, runs the stop's words
 //! whatever the records read and
 //! judges the end record behind them, ends a start that cannot run
-//! ahead of any stage, ends a start, a `check` and refused words whose
+//! ahead of any stage, one over an end record of a held release among
+//! them, with that record left, ends a start, a `check` and refused words whose
 //! writes meet the file size limit by their status, refuses a directory named through a process-relative
 //! link, and waits for the state directory's lock where
 //! another holder has it. These tests spawn
@@ -621,6 +622,37 @@ fn every_refused_command_line_exits_two_with_the_usage_before_any_effect() {
         assert_eq!(entries(&dir), ["end", "ready"], "{line:?}");
         assert_eq!(files(&dir), stood, "{line:?}");
     }
+    // `--recovery-ms` and `--teardown-ms` accept 1000 through 86400000 milliseconds inclusive. A leading `+`
+    // or a leading zero makes `--port` invalid; a leading `+` also makes the port in `--peer` invalid.
+    let outside = [
+        ("--recovery-ms", "0"),
+        ("--recovery-ms", "999"),
+        ("--recovery-ms", "86400001"),
+        ("--teardown-ms", "0"),
+        ("--teardown-ms", "999"),
+        ("--teardown-ms", "86400001"),
+        ("--port", "+9000"),
+        ("--port", "09000"),
+        ("--peer", "10.0.2.7:+9000"),
+    ];
+    for step in ["serve", "start-fail"] {
+        for (name, value) in outside {
+            let mut line = start(step, &dir, &mappings);
+            let at = line.iter().position(|word| *word == name).unwrap();
+            line[at + 1] = value.as_ref();
+            let output = client(&line);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let row = format!("{step} {name} {value}: {stderr}");
+            assert_eq!(output.status.code(), Some(2), "{row}");
+            let named = format!(
+                "kestrike-client: {name} does not take \"{value}\"\nusage: kestrike-client serve|start-fail"
+            );
+            assert!(stderr.starts_with(&named), "{row}");
+            assert!(output.stdout.is_empty(), "{row}");
+            assert_eq!(entries(&dir), ["end", "ready"], "{row}");
+            assert_eq!(files(&dir), stood, "{row}");
+        }
+    }
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -874,7 +906,8 @@ fn a_refused_state_directory_names_the_check_its_path_failed() {
         (
             looped.clone(),
             format!(
-                "{looped:?} could not be resolved: its canonical form, the current directory or a link's target is unreadable, or the path passes more links than the kernel follows"
+                "{looped:?} could not be resolved: its canonical form, the current directory or a link's target is unreadable, or the path passes more links than the kernel follows: {}",
+                std::io::Error::from_raw_os_error(libc::ELOOP)
             ),
         ),
         (
@@ -1291,6 +1324,75 @@ fn refused(step: &str, state: &Path, mappings: &Path, reason: &str) -> String {
     stderr.into_owned()
 }
 
+/// A start whose state directory holds a whole end record of a held
+/// release ends at 1 on that record, for `serve` and for `start-fail`
+/// alike, with the one line that names the record's run and the stage and
+/// nothing on standard output, and leaves the `end` and the `ready` record
+/// byte for byte. A `check` behind the two starts still judges that
+/// record: it answers `check:release` where the host's count is the
+/// record's first. The mappings' directory holds no `mappings` file, so a
+/// start that removes the records unread ends on its mappings, as the case
+/// below has it, and leaves the lock's entry alone.
+#[test]
+fn a_start_over_a_held_end_record_ends_at_one_and_leaves_the_records() {
+    let dir = scratch("held-start");
+    let [bound, state] = ["bound", "state"].map(|name| dir.join(name));
+    for made in [&bound, &state] {
+        fs::create_dir(made).unwrap();
+        mode(made, 0o700);
+    }
+    // The record's first count is the host's where the host shows one, so the `check` behind the starts reaches the release.
+    let host = host_count();
+    let first = host.clone().unwrap_or_else(|| "2048kB:10".to_owned());
+    let second = lowered(&first).unwrap_or_else(|| first.clone());
+    let counts = [&first[..], &second, &first];
+    end_record(&state.join("end"), ("serve", A), counts, "PortStop", false);
+    let came_up = format!(
+        "format=1\nword=serve\nrun={A}\nfirst=2048kB:10\nsecond=2048kB:6\nstart_us=1500\nus.Arena=700\nus.Burst=40\n"
+    );
+    written(&state.join("ready"), &came_up);
+    // Each record by its name with its text, so a failure names the record that went or changed.
+    let records = || -> Vec<(String, String)> {
+        let kept = files(&state)
+            .into_iter()
+            .filter(|(name, _)| name != "bind.lock");
+        kept.map(|(name, bytes)| (name, String::from_utf8(bytes).unwrap()))
+            .collect()
+    };
+    let stood = records();
+    let held = format!(
+        "kestrike-client: the state directory: its end record names run={A}, whose release held at PortStop: that stop is unresolved, and a start begins here only once that record is gone\n"
+    );
+    for step in ["serve", "start-fail"] {
+        let said = refused(step, &state, &bound.join("mappings"), &held);
+        assert_eq!(said, held, "{step}");
+        assert_eq!(records(), stood, "{step}: both records stand");
+    }
+    let checked = client(&["check".as_ref(), "--state".as_ref(), state.as_os_str()]);
+    let line = String::from_utf8(checked.stdout).unwrap();
+    let said = String::from_utf8(checked.stderr).unwrap();
+    assert_eq!(checked.status.code(), Some(0), "{said}");
+    let judged = format!("the end record names run={A} word=serve ok=false (the release held)");
+    match host {
+        None => {
+            assert_eq!(line, result(false, "\"check:count\""), "{said}");
+            assert!(said.ends_with(&format!("; {judged}\n")), "{said}");
+        }
+        Some(_) if line == result(false, "\"check:release\"") => {
+            let release =
+                format!("kestrike-client: check:release: {judged}: the release held at PortStop\n");
+            assert_eq!(said, release);
+        }
+        // Another process of the host took or returned a hugepage between this case's read of the count and the child's: the child then answers, rightly, that the counts differ, of the same record.
+        Some(_) => {
+            assert_eq!(line, result(false, "\"check:unequal\""), "{said}");
+            let unequal = format!("kestrike-client: check:unequal: {judged}: ");
+            assert!(said.starts_with(&unequal), "{said}");
+        }
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// A start that cannot run ends at 1 ahead of any stage and prints nothing
 /// on standard output, for `serve` and for `start-fail` alike. One whose
 /// mappings' directory holds no `mappings` file removes, under the two
@@ -1354,6 +1456,11 @@ fn a_start_that_cannot_run_ends_at_one_ahead_of_any_stage() {
             "kestrike-client: the mappings: {record:?}: the file holds no line of the format this build reads and writes\n"
         );
         refused(step, &state, &record, &unversioned);
+        written(&record, "format=3\nan earlier build's record\n");
+        let other_build = format!(
+            "kestrike-client: the mappings: {record:?}: the file holds mappings format 3 in its format= line, and this build reads and writes format 4 alone; this start counts as a hosted client's start on this boot, so no release and no bind of this host follows on this boot: run no reset, take no other state directory, withhold the host and escalate with this output to the owner of the host's bindings; step 9 of RB-wave states the crossing, in which the build that wrote the record releases it\n"
+        );
+        refused(step, &state, &record, &other_build);
         let unformed = format!(
             "kestrike-client: the mappings: {record:?}: the file is no regular file, is longer than a mappings file may be, was read short of its first length, or holds bytes that are no UTF-8\n"
         );

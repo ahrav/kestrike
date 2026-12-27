@@ -23,6 +23,7 @@ use crate::failover::evidence::Pair;
 use crate::failover::record::LocalRecord;
 use crate::native::{
     ArenaRegistration, Kept, RegistrationError, Reserved, Supervisor, Unregistered, Watchdog,
+    write_signals_blocked,
 };
 use crate::storage::device::{
     CommandTable, DeviceAcceptance, Disk, QuiesceProgress, QuiesceStatus, ReservationLimits,
@@ -168,6 +169,10 @@ pub struct FreshAdmission {
 impl FreshAdmission {
     pub fn entry(&self) -> &crate::bind::NvmeBinding {
         self.authority.mapped()
+    }
+
+    pub(crate) fn pair(&self) -> crate::failover::evidence::Pair {
+        self.authority.pair()
     }
 
     #[cfg(test)]
@@ -597,24 +602,22 @@ thread_local! {
     pub(crate) static HELD: std::cell::RefCell<Option<Held>> = const { std::cell::RefCell::new(None) };
 }
 
-/// When `blocked` is true and `AHEAD_OF_A_PARK.try_lock()` succeeds, the thread takes any pending lines and
+const ENDS: &str = "kestrike: SIGKILL, another fatal signal or a unit's stop timeout ends this custody, and none of them proves the device contained";
+
+/// When the mask call and `AHEAD_OF_A_PARK.try_lock()` both succeed, the thread takes any pending lines and
 /// attempts to write them before the notice.
 ///
 /// Parks the calling thread for good, after at most one attempt at a notice on standard error. The thread first
-/// blocks `SIGXFSZ` and `SIGPIPE` on itself, by one mask call: a notice written past the file size limit, or into
-/// a pipe or a socket that nobody reads under a host that keeps the default action of `SIGPIPE`, would end the
-/// process and the custody with it. The block stays on the thread, which parks for good, so a signal that a
-/// refused write leaves pending is never delivered. A thread whose mask call fails skips the notice. A notice
-/// standard error
-/// refuses is dropped: an unwind out of here would end the process with the custody the park exists to keep.
+/// blocks `SIGXFSZ`, `SIGPIPE` and `SIGTTOU` on itself, by one mask call: a notice written past the file size
+/// limit, or into a pipe or a socket that nobody reads under a host that keeps the default action of `SIGPIPE`,
+/// would end the process and the custody with it, and a notice written from a background group to a terminal
+/// that stops such writers would stop the process. The block stays on the thread, which parks for good, so a
+/// signal that a refused write leaves pending is never delivered. A thread whose mask call fails skips the
+/// notice. A notice standard error refuses is dropped: an unwind out of here would end the process with the
+/// custody the park exists to keep.
 pub(crate) fn hold(why: &str) -> ! {
-    let mut signals = crate::net::serving::only(libc::SIGXFSZ);
-    // SAFETY: `signals` is an initialized set and `SIGPIPE` is a signal's number; a null old mask is valid, and
-    // `pthread_sigmask` changes the mask of the calling thread alone.
-    let blocked = unsafe {
-        libc::sigaddset(&mut signals, libc::SIGPIPE) == 0
-            && libc::pthread_sigmask(libc::SIG_BLOCK, &signals, std::ptr::null_mut()) == 0
-    };
+    let blocked = write_signals_blocked();
+    crate::net::serving::ignore_terminal_signals();
     if blocked {
         let ahead = (AHEAD_OF_A_PARK.try_lock().ok()).and_then(|mut ahead| ahead.take());
         let mut error = std::io::stderr().lock();
@@ -623,7 +626,7 @@ pub(crate) fn hold(why: &str) -> ! {
         }
         let _ = writeln!(
             error,
-            "kestrike: {why}; custody stays held until the host is contained"
+            "kestrike: {why}; custody stays held until the host is contained\n{ENDS}"
         );
     }
     #[cfg(test)]

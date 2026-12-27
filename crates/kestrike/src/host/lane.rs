@@ -43,7 +43,8 @@ use super::gate::HostGate;
 use crate::failover::attachments::{ControlPlane, Unlisted};
 use crate::failover::evidence::Pair;
 use crate::failover::flip::volume_state;
-use crate::failover::reconcile::StandbyGate;
+use crate::failover::loss::Receipt;
+use crate::failover::reconcile::{StandbyGate, flip_pends};
 use crate::failover::records::{Host, ShardRecord, VolumeId, VolumeRecord, VolumeState};
 use crate::failover::retire::{Stale, Target};
 use crate::net::ownership::Shard;
@@ -55,7 +56,7 @@ use crate::storage::page_coverage::{PageReply, PageRequest};
 use crate::storage::store::{
     Alarm, Client, Key, Outgoing, Read, Store, StoreError, Tally, Transferred, WatermarkLog,
 };
-use crate::storage::{CpuSet, Platform, Storage, contain};
+use crate::storage::{CpuSet, LoadedEnds, Platform, Storage, contain};
 
 /// The most jobs outstanding at once.
 pub const DEPTH: usize = 4;
@@ -79,15 +80,14 @@ pub enum Job {
         read: Read<ShardRecord>,
         own: Target,
     },
-    /// Opens the tenure's suffix over `read` ([`checkpoint::open_suffix`]), first certifying each `(session, certified
-    /// end)` of `ends`, the predecessor suffix ends the warm load established. The lane passes `ends` on unchecked.
+    /// `ends` identifies the predecessor suffix ends the load certified for the owner's attach.
     /// Over a storage that returns `None` for its block-write verdict the job sends no store request and returns the
     /// read with `false`.
     Open {
         possible: PossiblyNamed,
         read: Read<ShardRecord>,
         own: Target,
-        ends: Vec<(u64, u64)>,
+        ends: LoadedEnds,
         bounds: SuffixBounds,
     },
     /// Lists the attachments of `volume` through `plane`; `sent_at` is the owner's turn time at the submit.
@@ -96,9 +96,8 @@ pub enum Job {
         volume: VolumeId,
         sent_at: u64,
     },
-    Page {
-        request: PageRequest,
-    },
+    /// Each request represents an in-flight write to a distinct page.
+    Page { requests: Vec<PageRequest> },
     /// Runs one store step of the tenure's open suffix over `read`, which shows `own`, under `bounds`.
     Step {
         possible: PossiblyNamed,
@@ -201,7 +200,7 @@ pub enum Done {
         sent_at: u64,
     },
     Page {
-        reply: PageReply,
+        replies: Vec<PageReply>,
     },
     /// The step's set, its last committed read or first refusal, and the signals the log raised before its writes.
     /// `due` is `None` if the step's sample finds the storage in finalization or fails its one try of the capture
@@ -312,8 +311,8 @@ fn ran<S: Store, L: WatermarkLog, P: Platform>(
                 sent_at,
             }
         }
-        Job::Page { request } => Done::Page {
-            reply: request.run(client),
+        Job::Page { requests } => Done::Page {
+            replies: PageRequest::run_all(requests, client),
         },
         Job::Step {
             mut possible,
@@ -378,7 +377,7 @@ fn ran<S: Store, L: WatermarkLog, P: Platform>(
             // A tenure whose log never opened records no suffix of its own: its own exact-version write over the
             // record settles the set and proves the record still holds the tenure.
             let certified = match own_suffix {
-                true => checkpoint::certify(client, &mut possible, (&read, own), (session, end)),
+                true => checkpoint::certify(client, &mut possible, (&read, own), end),
                 false => checkpoint::confirm(client, &mut possible, &read, own),
             };
             Done::Certify {
@@ -399,13 +398,7 @@ fn ran<S: Store, L: WatermarkLog, P: Platform>(
             let skips = false;
             let enrolled = match skips {
                 true => Ok(()),
-                false => (client.read::<VolumeRecord>(Key::Volume(read.value().active))).and_then(
-                    |volume| {
-                        transferable(read.value(), volume.value(), target)
-                            .then_some(())
-                            .ok_or(StoreError::Stale(Stale::Target))
-                    },
-                ),
+                false => admits_transfer(client, read.value(), target),
             };
             let transferred =
                 enrolled.and_then(|()| client.transfer(&gate, &read, &outgoing, target));
@@ -433,8 +426,33 @@ fn ran<S: Store, L: WatermarkLog, P: Platform>(
 
 pub(crate) fn transferable(record: &ShardRecord, held: &VolumeRecord, target: Host) -> bool {
     let active = volume_state(record, held) == Ok(VolumeState::Active);
+    let unmodified = held.modification.is_none();
     let mut owned = (held.pairs.iter()).filter(|recorded| recorded.host == record.owner);
-    active && held.enrolled(target).is_some() && owned.any(|recorded| held.preemptable(recorded))
+    active
+        && unmodified
+        && held.enrolled(target).is_some()
+        && owned.any(|recorded| held.preemptable(recorded))
+}
+
+pub(crate) fn admits_transfer<S: Store, L: WatermarkLog>(
+    client: &mut Client<S, L>,
+    record: &ShardRecord,
+    target: Host,
+) -> Result<(), StoreError> {
+    let refused = StoreError::Stale(Stale::Target);
+    let volume = client.read::<VolumeRecord>(Key::Volume(record.active))?;
+    if !transferable(record, volume.value(), target) {
+        return Err(refused);
+    }
+    if record.spare.is_none() {
+        return Ok(());
+    }
+    match client.read::<Receipt>(Key::Replacement(record.shard)) {
+        Err(StoreError::Absent) => Ok(()),
+        Ok(receipt) if !flip_pends(record, receipt.value()) => Ok(()),
+        Ok(_) => Err(refused),
+        Err(error) => Err(error),
+    }
 }
 
 /// [`Job::Publish`] carries the inputs for [`checkpoint::publish`] to the lane thread.
@@ -891,6 +909,10 @@ impl<S: Store, L: WatermarkLog, P: Platform> Inline<'_, S, L, P> {
 
     pub(crate) fn defer(&mut self) {
         self.deferred.get_or_insert_with(VecDeque::new);
+    }
+
+    pub(crate) fn deferred_len(&self) -> usize {
+        self.deferred.as_ref().map_or(0, VecDeque::len)
     }
 
     pub(crate) fn release_deferred(&mut self) -> bool {

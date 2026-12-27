@@ -1144,9 +1144,15 @@ fn a_listing_that_hangs_behind_the_build_fails_at_the_listing_s_own_deadline() {
         listed.calls,
         stable_calls(&BUILDS, &["test --locked --workspace -- --list"])
     );
-    let stopped =
-        format!("    Finished the test profile\ndeadline: cargo passed {limit}s; stopping it\n");
-    assert_eq!(listed.evidence("list.txt"), stopped);
+    // The tool gives the write of its limit line one second and goes on to its stop, so the line
+    // stands behind the listing's own line or is absent. `exit.txt` holds the stop either way.
+    let finished = "    Finished the test profile\n";
+    let stopped = format!("{finished}deadline: cargo passed {limit}s; stopping it\n");
+    let list = listed.evidence("list.txt");
+    assert!(
+        list == stopped || list == finished,
+        "list.txt holds another line than the listing's and the tool's limit line: {list}"
+    );
     assert_eq!(
         listed.ran.stdout.lines().last(),
         Some(format!("::error::{reason}").as_str())
@@ -1569,6 +1575,7 @@ fn cargo_starts_the_workspace_lane_s_runner_from_a_checkout_path_that_holds_whit
         cleared(&evidence, true);
         let checkout = lane.path(name);
         made(&checkout);
+        tool::evidenced(&checkout);
         let mut command = lane.command("bash");
         command
             .arg(top().join("scripts/rust-lane.sh"))
