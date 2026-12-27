@@ -2523,9 +2523,15 @@ fn stoppable() -> std::io::Result<()> {
     }
 }
 
-/// The process waits up to `wait` for the state directory's lock.
-/// The process checks a standing mark against the boot ID of `host`.
-/// The process reads the start's identity before the native stages begin.
+/// What stands ahead of a start over the process's native stages: the two
+/// directories admitted as private, their locks, MARK and RECORDS under
+/// the locks, the mappings, read from the entry pinned under their lock,
+/// which is held to a local file system type, to the rule of owner and to
+/// a client's inventory, and the start's identity. The state directory's
+/// lock is waited for up to `wait`. No step here reads the mount table for
+/// the proc rule: each directory, and the pinned entry, is judged by the
+/// file system its own descriptor reads. `host` is the host whose boot ID
+/// a standing mark is read against.
 ///
 /// # Errors
 ///

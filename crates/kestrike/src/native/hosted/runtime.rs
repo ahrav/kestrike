@@ -457,7 +457,7 @@ where
 {
     let refused = |cause: String| StartError::Config(ConfigError::Mappings(cause));
     let directory = config.mappings.parent().unwrap_or(&config.mappings);
-    // Because the inventory names devices and peer next hops, startup verifies before locking the inventory directory that only root or the starting thread's user can own or write the directory and its ancestors. Under the lock, startup checks the file system type of the pinned inventory entry and the owner and mode of the file descriptor it reads for decoding.
+    // ONE RULE OF OWNER: the inventory names the devices and the peers' next hops, so its directory and every directory above it are held to the rule ahead of the lock, and under the lock the pinned entry to a local file system type and the file to the rule on the descriptor whose bytes are decoded.
     let trusted = trust().map_err(refused)?;
     let admitted = private(directory, trusted)
         .map_err(|cause| refused(format!("the mappings' directory: {cause}")))?;
