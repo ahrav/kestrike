@@ -3427,17 +3427,23 @@ fn each_restart_clause_fails_alone_and_each_restart_witness_reads_unreached_with
         hosts::RESTART_REGRESSED
     ));
     let healed = window(&lost).healed().expect("a healed window");
-    let holds: [(&str, &dyn Fn(&mut Incarnation)); 4] = [
-        ("a hold at another check", &|of| {
-            let Ending::Refused { check, .. } = &mut of.ending else {
-                unreachable!("a held restart");
-            };
-            assert_eq!(*check, Some(RecoveryCheck::Coverage));
-            *check = Some(RecoveryCheck::Preempt);
-        }),
+    let held = |alter: &dyn Fn(&mut Incarnation)| {
+        altered(&lost, &|r| alter(&mut r.degraded.restarts.incarnations[0]))
+    };
+    let elsewhere = [
+        (
+            "a hold at another check",
+            held(&|of| {
+                let Ending::Refused { check, .. } = &mut of.ending else {
+                    unreachable!("a held restart");
+                };
+                assert_eq!(*check, Some(RecoveryCheck::Coverage));
+                *check = Some(RecoveryCheck::Preempt);
+            }),
+        ),
         (
             "a hold under the tenure of the record the restart read",
-            &|of| {
+            held(&|of| {
                 let Ending::Refused {
                     held: Some(held), ..
                 } = &mut of.ending
@@ -3445,18 +3451,20 @@ fn each_restart_clause_fails_alone_and_each_restart_witness_reads_unreached_with
                     unreachable!("a held restart");
                 };
                 held.a -= 2;
-            },
+            }),
         ),
         (
             "a record one attempt above the one the restart read",
-            &|of| of.to += 1,
+            held(&|of| of.to += 1),
         ),
-        ("a restart at the heal's round", &|of| of.round = healed),
+        (
+            "a restart at the heal's round",
+            held(&|of| of.round = healed),
+        ),
     ];
-    for (clause, hold) in holds {
-        let elsewhere = altered(&lost, &|r| hold(&mut r.degraded.restarts.incarnations[0]));
+    for (clause, elsewhere) in &elsewhere {
         assert!(
-            !witnessed(&elsewhere, Cell::LostWrite, hosts::RESTART_REGRESSED),
+            !witnessed(elsewhere, Cell::LostWrite, hosts::RESTART_REGRESSED),
             "{clause} leaves the witness unreached"
         );
     }
