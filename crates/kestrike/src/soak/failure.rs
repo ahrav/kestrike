@@ -234,6 +234,15 @@ impl SoakFailure {
         )
     }
 
+    pub(crate) fn yields_to_withdrawal(&self) -> bool {
+        matches!(
+            self,
+            Self::Metadata {
+                outcome: MetadataOutcome::FormatMismatch | MetadataOutcome::StaleSession
+            }
+        )
+    }
+
     pub fn remedy(&self, reach: Reach) -> &'static str {
         let single = reach != Reach::Shared;
         match self {

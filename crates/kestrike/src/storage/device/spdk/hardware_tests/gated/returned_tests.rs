@@ -9,7 +9,7 @@ use super::super::cell::measure::Stopped;
 use super::super::cell::owner::{CellRig, Opened, Refused};
 use super::super::cell::sim::{CYCLE, RUN, Sim};
 use super::commands::Road;
-use super::owner::Inside;
+use super::owner::{Admitting, Attacher, Inside, Stored};
 use super::owner_tests::{Run, shape, tenured_by};
 use super::returned::{
     Asked, At, BLOCK, Barred, Clock, Deposed, FORMER, HOLDER, Outcome, Peer, Probe, REFUSAL,
@@ -269,6 +269,16 @@ impl<'a> Inside<'a, Sim<'a>> for Stood {
         let disk = rig.driver()?;
         self.control = rig.control().cloned();
         Ok(disk)
+    }
+
+    fn fresh(
+        &mut self,
+        rig: &mut Sim<'a>,
+        _: &FreshRecords<'_>,
+        _: Admitting,
+        _: &Stored,
+    ) -> Result<(Capped<SimDisk>, Attacher), Refused> {
+        self.gated(rig).map(|disk| (disk, Attacher::Rig))
     }
 
     fn binds(&self, _: &Sim<'a>, _: &FreshRecords<'_>) -> Result<(), String> {
