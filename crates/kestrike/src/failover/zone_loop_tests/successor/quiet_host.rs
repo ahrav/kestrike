@@ -641,46 +641,65 @@ fn doubt_keeps_the_reserved_host(doubt: &str) {
     assert!(designated, "{doubt}: the reserved host is designated");
 }
 
+/// A reservation behind a proven silence leaves its unit to another shard inside a doubt, under a row that
+/// the plan reads ahead of the standby. The zone admits one enrollment at a time, the volume of shard 1 reads
+/// impaired, one bystander's read goes unanswered, and the process of shard 2's standby stops. Each survey
+/// reads shard 1's slot with no unit, and shard 2 takes its reservation. In the second history the reserved
+/// host holds an enrolled pair and publishes its first wait on the first of those surveys. A unit that
+/// follows the standing clocks, which stand only for a host with no enrolled pair, keeps shard 2 waiting.
 #[test]
 fn a_paused_reservation_under_an_impaired_volume_leaves_its_enrollment_unit_to_another_shard() {
     use crate::failover::zone_loop::evidence::{ListedVolumeState, VolumeStatus};
-    let mut config = config_of(2);
-    config.enroll_inflight_max = 1;
-    let mut cell = Cell::with(12, 2, true, config.validate().unwrap());
-    cell.fixture.waiting = true;
-    cell.run_until(80, Cell::designated);
-    for _ in 0..3 {
-        tick(&mut cell);
-    }
-    let (first, second) = (cell.shard(1), cell.shard(2));
-    let (quiet, other) = (first.standby.unwrap(), second.standby.unwrap());
-    let named = [first.owner, quiet, second.owner, other];
-    assert!(quiet != second.owner && quiet != other, "{named:?}");
-    cell.silent.push(quiet.get());
-    let (_, successor) = reserved(&mut cell, 14).expect("a reservation at the bound");
-    let apart = |other: &Host| !named.contains(other) && *other != successor;
-    let bystander = (1..=12).map(host).find(apart).unwrap();
-    cell.fixture.world.faults.reports.insert(bystander);
-    let impaired =
-        super::super::observe::condition(ListedVolumeState::InUse, VolumeStatus::Impaired);
-    cell.fixture.world.volume(first.active, impaired);
-    cell.fixture.stopped.insert((other.get(), 2));
-    let mut rows = Vec::new();
-    let mut reserved_at = None;
-    for at in 0..30 {
-        let (survey, ..) = tick(&mut cell);
-        rows.push(state_of(survey.plan(), 1).0);
-        let reserves =
-            |step: &Step| matches!(step, Step::Reserve { shard: of, .. } if *of == shard(2));
-        if survey.plan().steps.iter().any(reserves) {
-            reserved_at = Some(at);
-            break;
+    for paired in [false, true] {
+        let mut config = config_of(2);
+        config.enroll_inflight_max = 1;
+        let mut cell = Cell::with(12, 2, true, config.validate().unwrap());
+        cell.fixture.waiting = true;
+        cell.run_until(80, Cell::designated);
+        for _ in 0..3 {
+            tick(&mut cell);
         }
+        let (first, second) = (cell.shard(1), cell.shard(2));
+        let (quiet, other) = (first.standby.unwrap(), second.standby.unwrap());
+        let named = [first.owner, quiet, second.owner, other];
+        assert!(quiet != second.owner && quiet != other, "{named:?}");
+        cell.silent.push(quiet.get());
+        let (_, successor) = reserved(&mut cell, 14).expect("a reservation at the bound");
+        if paired {
+            cell.fixture.stopped.insert((successor.get(), 1));
+            cell.run_until(20, |cell| cell.volume(1).enrolled(successor).is_some());
+            assert!(cell.volume(1).enrolled(successor).is_some());
+            assert_eq!(cell.shard(1).standby, Some(quiet));
+            cell.fixture.stopped.remove(&(successor.get(), 1));
+        }
+        let apart = |other: &Host| !named.contains(other) && *other != successor;
+        let bystander = (1..=12).map(host).find(apart).unwrap();
+        cell.fixture.world.faults.reports.insert(bystander);
+        let impaired =
+            super::super::observe::condition(ListedVolumeState::InUse, VolumeStatus::Impaired);
+        cell.fixture.world.volume(first.active, impaired);
+        cell.fixture.stopped.insert((other.get(), 2));
+        let mut rows = Vec::new();
+        let mut reserved_at = None;
+        for at in 0..30 {
+            let (survey, ..) = tick(&mut cell);
+            rows.push(state_of(survey.plan(), 1).0);
+            let unit = survey.plan().shards[0].unit;
+            assert_eq!(unit, Unit::Absent, "paired {paired}, tick {at}: {rows:?}");
+            let reserves =
+                |step: &Step| matches!(step, Step::Reserve { shard: of, .. } if *of == shard(2));
+            if survey.plan().steps.iter().any(reserves) {
+                reserved_at = Some(at);
+                break;
+            }
+        }
+        let impaired = rows.last() == Some(&ShardState::VolumeImpaired);
+        assert!(impaired, "paired {paired}: {rows:?}");
+        let reserved = reserved_at.is_some();
+        assert!(reserved, "paired {paired}: shard 2's reservation: {rows:?}");
+        let slot = census_of(cell.store()).and_then(|census| census.slot(shard(1)));
+        assert_eq!(slot.map(|slot| slot.host), Some(successor));
     }
-    assert_eq!(rows.last(), Some(&ShardState::VolumeImpaired), "{rows:?}");
-    assert!(reserved_at.is_some(), "shard 2's reservation: {rows:?}");
-    let slot = census_of(cell.store()).and_then(|census| census.slot(shard(1)));
-    assert_eq!(slot.map(|slot| slot.host), Some(successor));
 }
 
 /// LISTED-STANDBY beside a doubt: a reservation that the attach bound of an unlisted standby gave goes on. The
@@ -691,74 +710,103 @@ fn a_paused_reservation_under_an_impaired_volume_leaves_its_enrollment_unit_to_a
 /// land. Each request goes out again inside the doubt, the reserved host is designated inside it, and shard 2
 /// asks for the one unit and takes no reservation until then. A pause that stands the request's clock sends no second request for as long as the
 /// doubt lasts, and one that takes the slot's unit starts shard 2's enrollment beside the one under way.
+/// In a second history the standby's instance stands in the volume's listing again behind the reserved host's
+/// first request, which was answered unknown, and the doubt goes on for longer than the stuck bound. The
+/// plan's predicate of LISTED-STANDBY no longer holds, so the request's clock stands and no survey ends the
+/// attach; behind the proof the request goes out again and the reserved host is designated. A pause that
+/// reads the failure of the slot's clock, which outlives that listing, ends the attach at the stuck bound.
 #[test]
 fn a_reservation_at_the_attach_bound_of_an_unlisted_standby_keeps_its_requests_and_its_unit_in_a_doubt()
  {
     use super::super::directory::instance;
     use super::super::world::AttachFault;
     use crate::failover::zone_loop::status::Limit;
-    let mut config = config_of(2);
-    config.enroll_inflight_max = 1;
-    let mut cell = Cell::with(12, 2, true, config.validate().unwrap());
-    cell.fixture.waiting = true;
-    cell.run_until(80, Cell::designated);
-    for _ in 0..3 {
-        tick(&mut cell);
-    }
-    let (first, second) = (cell.shard(1), cell.shard(2));
-    let (quiet, other) = (first.standby.unwrap(), second.standby.unwrap());
-    let named = [first.owner, quiet, second.owner, other];
-    assert!(quiet != second.owner && quiet != other, "{named:?}");
-    let bystander = (1..=12).map(host).find(|host| !named.contains(host));
-    let bystander = bystander.unwrap();
-    cell.silent.extend([quiet.get(), bystander.get()]);
-    let mut unknown = false;
-    for _ in 0..6 {
-        let (survey, ..) = tick(&mut cell);
-        unknown = verdict_of(&survey, quiet) == HostEvidence::Unknown;
-    }
-    assert!(unknown, "the silent host reads unknown");
-    (cell.fixture.world).detach(first.active, instance(quiet.get()));
-    let stuck_us = cell.bounds.config().attach_stuck_us;
-    let ticks = (stuck_us / (10 * SECOND)) as usize + 20;
-    let reserved = reserved(&mut cell, ticks);
-    let (_, successor) = reserved.expect("a reservation at the attach bound");
-    assert!(![first.owner, quiet, bystander].contains(&successor));
-    cell.fixture.stopped.insert((other.get(), 2));
-    let unknown = AttachFault::Unknown { attached: false };
-    cell.fixture.world.faults.attach.extend([unknown; 4]);
-    let to = (first.active, instance(successor.get()));
-    let sent = |cell: &Cell| {
-        cell.attach_calls()
-            .iter()
-            .filter(|call| **call == to)
-            .count()
-    };
-    let (mut limited, mut designated) = (Vec::new(), false);
-    for at in 0..24 {
-        let (survey, named, slot) = tick(&mut cell);
-        assert_eq!(slot, Some(successor), "tick {at}");
-        assert_eq!(reports_of(&cell, &survey), Reports::Doubted, "tick {at}");
-        designated = named == Some(successor);
-        if designated {
-            break;
+    for restored in [false, true] {
+        let mut config = config_of(2);
+        config.enroll_inflight_max = 1;
+        let mut cell = Cell::with(12, 2, true, config.validate().unwrap());
+        cell.fixture.waiting = true;
+        cell.run_until(80, Cell::designated);
+        for _ in 0..3 {
+            tick(&mut cell);
         }
-        let reserves =
-            |step: &Step| matches!(step, Step::Reserve { shard: of, .. } if *of == shard(2));
-        let starts = survey.plan().steps.iter().any(reserves);
-        assert!(!starts, "tick {at}: shard 2 starts beside the enrollment");
-        limited.push(survey.plan().shards[1].limit);
+        let (first, second) = (cell.shard(1), cell.shard(2));
+        let (quiet, other) = (first.standby.unwrap(), second.standby.unwrap());
+        let named = [first.owner, quiet, second.owner, other];
+        assert!(quiet != second.owner && quiet != other, "{named:?}");
+        let bystander = (1..=12).map(host).find(|host| !named.contains(host));
+        let bystander = bystander.unwrap();
+        cell.silent.extend([quiet.get(), bystander.get()]);
+        let mut unknown = false;
+        for _ in 0..6 {
+            let (survey, ..) = tick(&mut cell);
+            unknown = verdict_of(&survey, quiet) == HostEvidence::Unknown;
+        }
+        assert!(unknown, "the silent host reads unknown");
+        (cell.fixture.world).detach(first.active, instance(quiet.get()));
+        let stuck_us = cell.bounds.config().attach_stuck_us;
+        let ticks = (stuck_us / (10 * SECOND)) as usize + 20;
+        let reserved = reserved(&mut cell, ticks);
+        let (_, successor) = reserved.expect("a reservation at the attach bound");
+        assert!(![first.owner, quiet, bystander].contains(&successor));
+        let unknown = AttachFault::Unknown { attached: false };
+        let to = (first.active, instance(successor.get()));
+        let sent = |cell: &Cell| {
+            cell.attach_calls()
+                .iter()
+                .filter(|call| **call == to)
+                .count()
+        };
+        if restored {
+            cell.fixture.world.faults.attach.push_back(unknown);
+            cell.run_until(6, |cell| sent(cell) == 1);
+            assert!(cell.volume(1).enrolled(successor).is_none());
+            (cell.fixture.world).attach(first.active, instance(quiet.get()));
+            for at in 0..stuck_us / (10 * SECOND) + 5 {
+                let (survey, named, slot) = tick(&mut cell);
+                assert_eq!((named, slot), (Some(quiet), Some(successor)), "tick {at}");
+                assert_eq!(reports_of(&cell, &survey), Reports::Doubted, "tick {at}");
+                let ends = kinds(&survey).contains(&("end", successor));
+                assert!(
+                    !ends,
+                    "tick {at}: the reserved host's attach ends in the doubt"
+                );
+            }
+            assert!(cell.volume(1).live(successor).is_some());
+            let before = sent(&cell);
+            cell.silent.retain(|silent| *silent != bystander.get());
+            cell.run_until(60, |cell| cell.shard(1).standby == Some(successor));
+            assert!(sent(&cell) > before, "a request behind the proof");
+            continue;
+        }
+        cell.fixture.stopped.insert((other.get(), 2));
+        cell.fixture.world.faults.attach.extend([unknown; 4]);
+        let (mut limited, mut designated) = (Vec::new(), false);
+        for at in 0..24 {
+            let (survey, named, slot) = tick(&mut cell);
+            assert_eq!(slot, Some(successor), "tick {at}");
+            assert_eq!(reports_of(&cell, &survey), Reports::Doubted, "tick {at}");
+            designated = named == Some(successor);
+            if designated {
+                break;
+            }
+            let reserves =
+                |step: &Step| matches!(step, Step::Reserve { shard: of, .. } if *of == shard(2));
+            let starts = survey.plan().steps.iter().any(reserves);
+            assert!(!starts, "tick {at}: shard 2 starts beside the enrollment");
+            limited.push(survey.plan().shards[1].limit);
+        }
+        assert!(sent(&cell) >= 5, "the attach requests inside the doubt");
+        assert!(
+            designated,
+            "the reserved host is designated inside the doubt"
+        );
+        let waited = limited.contains(&Some(Limit::EnrollInflightMax));
+        assert!(
+            waited,
+            "shard 2 waits for the enrollment's unit: {limited:?}"
+        );
     }
-    assert!(sent(&cell) >= 5, "the attach requests inside the doubt");
-    assert!(
-        designated,
-        "the reserved host is designated inside the doubt"
-    );
-    let waited = limited.contains(&Some(Limit::EnrollInflightMax));
-    assert!(
-        waited,
-        "shard 2 waits for the enrollment's unit: {limited:?}"
-    );
 }
 
 /// A paused reservation holds no unit on a survey that reads its record, whatever the survey reads of the two
@@ -795,9 +843,16 @@ fn a_paused_reservation_under_an_impaired_volume_holds_no_unit_while_no_instance
 /// reserved host retired, the plan ends its attach inside the doubt; where the host stays active, no survey
 /// of the doubt ends it. A pause that stands the sighting of a retired host's attach leaves that attach live
 /// for as long as the doubt lasts.
+/// Two more histories leave the shard's record unread for longer than the stuck bound, inside the doubt. In
+/// the first, one survey reads the active reserved host lost by its stopped instance, and the host runs and
+/// reports again from the first unread survey: its attach stays live once the record is read again. In the
+/// second, the directory lists the reserved host retired from the first unread survey: no survey of the
+/// unread record plans its end, and the first surveys that read the record again do. A run that keeps the
+/// last verdict of the slot's host ends the first attach and keeps the second for another stuck bound.
 #[test]
 fn a_retired_slot_host_s_attach_is_ended_inside_a_doubt_and_an_active_one_s_is_kept() {
     use crate::failover::zone_loop::directory::DirectoryState;
+    use crate::failover::zone_loop::evidence::InstanceState;
     for retired in [true, false] {
         let (mut cell, quiet, _) = quieted(12);
         let record = cell.shard(1);
@@ -825,26 +880,93 @@ fn a_retired_slot_host_s_attach_is_ended_inside_a_doubt_and_an_active_one_s_is_k
         let live = cell.volume(1).live(successor).is_some();
         assert_eq!(live, !retired, "retired {retired}");
     }
+    for unread in ["a retirement", "a loss that ends"] {
+        let (mut cell, quiet, _) = quieted(12);
+        let record = cell.shard(1);
+        let (_, successor) = reserved(&mut cell, 14).expect("a reservation at the bound");
+        let (survey, ..) = tick(&mut cell);
+        assert_eq!(kinds(&survey), [("record", successor)]);
+        super::super::reclaim::rebind(&cell, successor, None);
+        let apart = |other: &Host| ![record.owner, quiet, successor].contains(other);
+        let bystander = (1..=12).map(host).find(apart).unwrap();
+        cell.fixture.world.faults.reports.insert(bystander);
+        let ends = |survey: &Survey| kinds(survey).contains(&("end", successor));
+        let state = |cell: &mut Cell, state: InstanceState| {
+            let mut rows = cell.fixture.world.instances.iter_mut();
+            let of = super::super::directory::instance(successor.get());
+            rows.find(|row| row.instance == of).unwrap().state = state;
+        };
+        if unread == "a loss that ends" {
+            state(&mut cell, InstanceState::Stopped);
+            cell.silent.push(successor.get());
+            let mut lost = false;
+            for at in 0..60 {
+                let (survey, ..) = tick(&mut cell);
+                assert!(!ends(&survey), "{unread}: tick {at}");
+                lost = verdict_of(&survey, successor) == HostEvidence::Lost;
+                if lost {
+                    break;
+                }
+            }
+            assert!(lost, "{unread}: the reserved host reads lost");
+            state(&mut cell, InstanceState::Running);
+            cell.silent.retain(|silent| *silent != successor.get());
+        } else {
+            tick(&mut cell);
+            cell.list(successor, DirectoryState::Retired);
+        }
+        let stuck_us = cell.bounds.config().attach_stuck_us;
+        let mut last = None;
+        for at in 0..stuck_us / (10 * SECOND) + 3 {
+            let survey = unread_round(&mut cell);
+            assert!(!ends(&survey), "{unread}: unread tick {at}");
+            last = Some(verdict_of(&survey, successor));
+        }
+        let read = match unread {
+            "a loss that ends" => HostEvidence::Live,
+            _ => HostEvidence::Lost,
+        };
+        assert_eq!(last, Some(read), "{unread}");
+        let mut ended = false;
+        for _ in 0..3 {
+            let (survey, ..) = tick(&mut cell);
+            ended |= ends(&survey);
+        }
+        assert_eq!(ended, unread == "a retirement", "{unread}");
+        let live = cell.volume(1).live(successor).is_some();
+        assert_eq!(live, unread == "a loss that ends", "{unread}");
+    }
 }
 
 /// The third end of an owner's loss behind the reservation. No survey moves a role while the silent standby
 /// reads unknown. Once that standby's instance ends and its host reads lost, the shard has a fresh need: the
 /// plan designates the reserved host on its slot, and that host takes the shard over. A plan that kept the
 /// reserved host waiting for a live owner behind both losses would leave the shard with no owner.
+/// Where the reserved host is lost with the standby, the plan reserves another host for the fresh need, and
+/// that host takes the shard over. A reading that follows the first reserved host alone misses that recovery.
 #[test]
 fn a_silent_standby_that_reads_lost_behind_the_lost_owner_leaves_the_shard_to_the_reserved_host() {
-    let (mut cell, quiet, _) = quieted(12);
-    let owner = cell.shard(1).owner;
-    let (_, successor) = reserved(&mut cell, 14).expect("a reservation at the bound");
-    cell.lose(owner.get());
-    for at in 0..10 {
-        let (_, named, slot) = tick(&mut cell);
-        assert_eq!((named, slot), (Some(quiet), Some(successor)), "tick {at}");
+    for both in [false, true] {
+        let (mut cell, quiet, _) = quieted(12);
+        let owner = cell.shard(1).owner;
+        let (_, successor) = reserved(&mut cell, 14).expect("a reservation at the bound");
+        cell.lose(owner.get());
+        for at in 0..10 {
+            let (_, named, slot) = tick(&mut cell);
+            assert_eq!((named, slot), (Some(quiet), Some(successor)), "tick {at}");
+        }
+        cell.lose(quiet.get());
+        if both {
+            cell.lose(successor.get());
+        }
+        let gone = |host: Host| host == quiet || (both && host == successor);
+        cell.run_until(90, |cell| {
+            cell.shard(1).standby.is_some_and(|named| !gone(named))
+        });
+        let taker = take_over(&cell, 1);
+        assert_eq!(taker == successor, !both, "both {both}");
+        assert_eq!(cell.shard(1).owner, taker);
     }
-    cell.lose(quiet.get());
-    cell.run_until(60, |cell| cell.shard(1).standby == Some(successor));
-    assert_eq!(take_over(&cell, 1), successor);
-    assert_eq!(cell.shard(1).owner, successor);
 }
 
 /// What a retired host's read still counts for. Beside one silent host, a retired host that publishes nothing

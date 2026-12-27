@@ -1102,6 +1102,29 @@ pub(super) fn owner_serves(view: &ZoneView, records: &ShardRecords) -> bool {
     Zone::owner_entry(records).is_some_and(serving) && view.hosts.iter().any(live)
 }
 
+pub(super) fn unlisted_standby(
+    view: &ZoneView,
+    records: &ShardRecords,
+    host: Host,
+    taking: bool,
+) -> bool {
+    let record = &records.record;
+    let seen = |host: Host| {
+        let at = (view.hosts).binary_search_by_key(&host, |seen| seen.entry.host);
+        at.ok().map(|at| &view.hosts[at])
+    };
+    let live = seen(record.owner).is_some_and(|seen| seen.verdict == HostEvidence::Live);
+    let report = seen(host).and_then(|seen| seen.report.as_ref());
+    let fencing =
+        |report: &Arc<HostReport>| report.entries.iter().any(|entry| nominates(entry, record));
+    let waits = report.is_some_and(fencing) || taking;
+    let omitted = view.directory.host(host).and_then(|entry| {
+        let ids = view.listing(record.active)?;
+        Some(ids.iter().all(|id| id != entry.instance.as_str()))
+    });
+    live && !waits && omitted == Some(true)
+}
+
 fn end_deferred(view: &ZoneView, records: &ShardRecords, host: Host) -> bool {
     records.active.enrolled(host).is_some() && !owner_serves(view, records)
 }
@@ -1749,12 +1772,8 @@ impl<'a> Zone<'a> {
         // LISTED-STANDBY: beside a live owner, the slot's clock fails an enrolled named standby that a whole
         // listing omits. Behind a lost owner, and while its report holds the entry of a takeover that waits
         // for its fence, that standby keeps its attach requests and the fence.
-        let live = self.verdict(record.owner) == HostEvidence::Live;
-        let report = (self.hosts.get(&host)).and_then(|view| view.report.as_ref());
-        let fencing =
-            |report: &Arc<HostReport>| report.entries.iter().any(|entry| nominates(entry, record));
-        let waits = report.is_some_and(fencing) || self.taking.contains(&record.shard);
-        !named || (live && !waits && self.listed(records, host) == Some(false))
+        let taking = self.taking.contains(&record.shard);
+        !named || unlisted_standby(self.view, records, host, taking)
     }
 
     fn unhealthy(&self, host: Host) -> bool {
@@ -1775,7 +1794,7 @@ impl<'a> Zone<'a> {
     }
 
     fn paused(&self, records: &ShardRecords) -> bool {
-        self.slots.paused(records.record.shard)
+        self.slots.doubted(records.record.shard)
     }
 
     /// For the shard's census entry, [`displaced`] identifies the SLOT-HOST.
