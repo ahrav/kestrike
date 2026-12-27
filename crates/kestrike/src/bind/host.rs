@@ -157,8 +157,9 @@ pub trait Kernel {
     /// This is the plain listing primitive: [`list`](Self::list),
     /// [`list_within`](Self::list_within) and [`list_at`](Self::list_at)
     /// are built on it, so an implementation that judges a listing run, or
-    /// answers one itself, does so here and in none of the three. A
-    /// capture's programs and a replay's route read start through
+    /// answers one itself, does so here and in none of the three. The
+    /// two programs of a capture that list routes and rules and a
+    /// replay's route read start through
     /// [`start_settled_listing`](Self::start_settled_listing) instead. An
     /// implementation that starts a process for a listing, or wraps one
     /// that does, overrides or forwards this method as well: with no bound,
@@ -212,8 +213,9 @@ pub trait Kernel {
     /// later one, which stood throughout, out of the listing. The kernel
     /// flags no such listing as interrupted, so `ip` prints nothing on its
     /// standard error and a plain listing run reads the listing as whole. A
-    /// read of routes or of rules is therefore a settled listing run: a
-    /// capture's two programs and a replay's route read. No one change of
+    /// read of routes or of rules is therefore a settled listing run: the
+    /// two programs of a capture that list routes and rules and a
+    /// replay's route read. No one change of
     /// the table hides an entry from both of the two runs that agree, and
     /// the listing handed out lacks no line that any run of the read
     /// printed: an entry that one run listed and the two that agree lack

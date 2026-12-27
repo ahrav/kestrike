@@ -34,7 +34,8 @@
 //! The kernel flags no listing of routes whose table changed between two
 //! of its replies, and such a listing can lack a route that stood
 //! throughout: `ip` prints the rest, nothing on its standard error, and
-//! ends with status 0. A capture's programs and a release's route read are
+//! ends with status 0. The two programs of a capture that list routes and
+//! rules and a release's route read are
 //! therefore settled listing runs ([`Kernel::start_settled_listing`]),
 //! which run the program again until two runs in a row agree and hold each
 //! line of the runs before them. The cases at the end of this file put
