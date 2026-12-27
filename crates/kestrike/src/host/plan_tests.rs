@@ -1994,12 +1994,15 @@ fn an_owner_from_the_plan_names_a_checkpoint_at_its_open_and_the_next_a_time_cei
 /// the layout's four slots free, and at the two ceilings behind those it names none. The shard record names a
 /// standby, so the handoff that comes due at the margin starts a roll, and the roll's pass takes the fourth slot:
 /// the tenure ends in the roll's planned restart with each of the 995 PUTs published, and the record names the
-/// tenure's fourth capture at a cut of 995 blocks.
+/// tenure's fourth capture at a cut of 995 blocks. The warm tenure behind it opens at the first tenure's bound
+/// with four slots to name: the slot the record names at its start goes free at its own first publication. It
+/// names a checkpoint at each of its first three ceilings and none at the fourth, and its roll's pass publishes
+/// its fourth capture at a cut of 995 blocks more.
 ///
-/// A tenure whose ceiling takes the fourth slot names it at the third ceiling, finds no slot free at the fourth,
-/// sets its roll due there and restarts with a part of its journal unused, behind a roll that publishes nothing.
-/// The case rejects that tenure by the checkpoint it names at the third ceiling, by its count of published PUTs
-/// and by the record's cut.
+/// A tenure whose ceiling takes the fourth slot names it one ceiling earlier than its roll, finds no slot free
+/// at the ceiling behind that, sets its roll due there and restarts with a part of its journal unused, behind a
+/// roll that publishes nothing. The case rejects that tenure by the checkpoint it names at that ceiling, by its
+/// count of published PUTs and by the record's cut.
 #[test]
 fn an_owner_from_the_plan_keeps_the_slot_above_the_format_s_least_for_the_roll_at_its_journal_s_bound()
  {
@@ -2009,68 +2012,91 @@ fn an_owner_from_the_plan_keeps_the_slot_above_the_format_s_least_for_the_roll_a
     let (config, plan) = lab();
     let layout = plan.layout();
     assert_eq!(u64::from(layout.slots), MIN_SLOTS + 1);
-    let changes = delta_blocks(&layout) - SUFFIX.margin;
-    assert_eq!(changes, 995);
+    let (blocks, changes) = (delta_blocks(&layout), delta_blocks(&layout) - SUFFIX.margin);
+    assert_eq!((blocks, changes), (1_027, 995));
     let volume = Volume::fresh(&plan, config.volume_bytes);
     designate(&volume.store, Host::new(9));
     let object = vec![0x5A_u8; 1024];
-    let (mut rounds, mut named, mut last) = (0_u64, Vec::new(), None);
-    let (mut upload, mut next, mut published) = (None, 0_u64, 0_u64);
-    let mut others = Vec::new();
-    let script = &mut |round: &mut Round<'_, '_>| {
-        rounds += 1;
-        if rounds % 100 == 0 {
-            let record = volume.shard();
-            if record.checkpoint != last {
-                named.push(rounds);
-                last = record.checkpoint;
+    // Each tenure's role, the ceilings at which it names a checkpoint behind the one of a fresh tenure's open,
+    // and the cut its roll's pass publishes at.
+    let tenures = [
+        (Role::Fresh, &[1, 2][..], changes),
+        (Role::Restart, &[1, 2, 3][..], blocks + changes),
+    ];
+    let mut version = 0_u64;
+    for (role, ceilings, cut) in tenures {
+        let (mut rounds, mut named, mut last) = (0_u64, Vec::new(), volume.shard().checkpoint);
+        let (mut upload, mut next, mut published) = (None, 0_u64, 0_u64);
+        let mut others = Vec::new();
+        let script = &mut |round: &mut Round<'_, '_>| {
+            rounds += 1;
+            if rounds % 100 == 0 {
+                let record = volume.shard();
+                if record.checkpoint != last {
+                    named.push(rounds);
+                    last = record.checkpoint;
+                }
             }
-        }
-        let open = round.storage.with_suffix(|log| log.is_open());
-        let resting = upload.is_none() && (rounds < next || published == changes);
-        if !matches!(open, Ok(true)) || resting {
-            return;
-        }
-        let key = (object_key(1), published);
-        let client = &mut round.clients[0];
-        match put_for(client, &mut upload, key, (&object, 600_000), round.now).0 {
-            None => {}
-            Some(UploadOutcome::Published) => (published, next) = (published + 1, rounds + EVERY),
-            Some(other) => others.push(other),
-        }
-    };
-    let fresh = (Role::Fresh, &volume);
-    let (exit, warm) = tenure(&plan, config.volume_bytes, fresh, (1, true), script);
-    assert_eq!(
-        (exit, warm),
-        (Exit::Rerun(Rerun::Planned), false),
-        "the checkpoints: {named:?}"
-    );
-    assert!(others.is_empty(), "each PUT is published: {others:?}");
-    assert_eq!(published, changes, "the checkpoints: {named:?}");
-    let [first, second, third, ref later @ ..] = named[..] else {
-        panic!("the tenure names three checkpoints from its open and its ceilings: {named:?}");
-    };
-    assert!(first <= 1_000, "the checkpoint from the open: {named:?}");
-    for (at, ceilings) in [(second, 1), (third, 2)] {
-        let from = ceilings * CEILING_ROUNDS;
+            let open = round.storage.with_suffix(|log| log.is_open());
+            let resting = upload.is_none() && (rounds < next || published == changes);
+            if !matches!(open, Ok(true)) || resting {
+                return;
+            }
+            let key = (object_key(1), version);
+            let client = &mut round.clients[0];
+            match put_for(client, &mut upload, key, (&object, 600_000), round.now).0 {
+                None => {}
+                Some(UploadOutcome::Published) => {
+                    (published, version, next) = (published + 1, version + 1, rounds + EVERY);
+                }
+                Some(other) => others.push(other),
+            }
+        };
+        let (exit, warm) = tenure(
+            &plan,
+            config.volume_bytes,
+            (role, &volume),
+            (1, true),
+            script,
+        );
+        assert_eq!(
+            (exit, warm),
+            (Exit::Rerun(Rerun::Planned), role == Role::Restart),
+            "{role:?}: the checkpoints: {named:?}"
+        );
         assert!(
-            (from..from + 2_000).contains(&at),
-            "a checkpoint at each of the next two ceilings: {named:?}"
+            others.is_empty(),
+            "{role:?}: each PUT is published: {others:?}"
+        );
+        assert_eq!(published, changes, "{role:?}: the checkpoints: {named:?}");
+        // A fresh tenure's first checkpoint is its open's.
+        let opened = usize::from(role == Role::Fresh);
+        assert!(
+            named.len() >= opened + ceilings.len() && named[..opened].iter().all(|&at| at <= 1_000),
+            "{role:?}: a checkpoint from a fresh open and one at each ceiling of {ceilings:?}: {named:?}"
+        );
+        for (&at, &ceiling) in named[opened..].iter().zip(ceilings) {
+            let from = ceiling * CEILING_ROUNDS;
+            assert!(
+                (from..from + 2_000).contains(&at),
+                "{role:?}: a checkpoint at each ceiling of {ceilings:?}: {named:?}"
+            );
+        }
+        // The script reads the record each hundredth round, so it may or may not read the roll's checkpoint,
+        // which the roll publishes behind the fourth ceiling's two thousand rounds.
+        let later = &named[opened + ceilings.len()..];
+        assert!(
+            later.iter().all(|&at| at >= 4 * CEILING_ROUNDS + 2_000),
+            "{role:?}: no checkpoint at a later ceiling: {named:?}"
+        );
+        let record = volume.shard();
+        let capture = record.checkpoint.map(|named| named.capture);
+        assert_eq!(
+            (capture, record.cut),
+            (Some(4), cut),
+            "{role:?}: the roll's pass publishes the tenure's fourth capture at the handoff margin"
         );
     }
-    // The script reads the record each hundredth round, so it may or may not read the roll's checkpoint.
-    assert!(
-        later.iter().all(|&at| at > 4 * CEILING_ROUNDS),
-        "no checkpoint at the third ceiling or the fourth: {named:?}"
-    );
-    let record = volume.shard();
-    let capture = record.checkpoint.map(|named| named.capture);
-    assert_eq!(
-        (capture, record.cut),
-        (Some(4), changes),
-        "the roll's pass publishes the tenure's fourth capture at the handoff margin"
-    );
 }
 
 /// A power cut behind an acknowledged PUT on a fresh volume restarts warm on that object. A fresh tenure's
