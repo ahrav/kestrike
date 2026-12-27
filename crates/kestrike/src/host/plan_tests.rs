@@ -3403,7 +3403,9 @@ fn a_shard_created_at_the_coverage_ceiling_loads_every_page_full_inside_a_warm_s
     let disk = device();
     let layout = plan.layout();
     let blocks = delta_blocks(&layout);
-    let journal = [Suffix {
+    let chained = Cell::new(false);
+    let four = four_suffixes(blocks);
+    let one = [Suffix {
         session: 1,
         start: 0,
         certified: blocks,
@@ -3455,7 +3457,10 @@ fn a_shard_created_at_the_coverage_ceiling_loads_every_page_full_inside_a_warm_s
                 units: layout.slot_units,
                 ..NamedCheckpoint::default()
             }),
-            ancestry: Ancestry::new(&journal).unwrap(),
+            ancestry: match chained.get() {
+                true => Ancestry::new(&four).unwrap(),
+                false => Ancestry::new(&one).unwrap(),
+            },
             ..record
         };
         let source = WarmSource::new(&manifest, layout, session, coverage).unwrap();
@@ -3487,6 +3492,9 @@ fn a_shard_created_at_the_coverage_ceiling_loads_every_page_full_inside_a_warm_s
     let over = ReconcileError::Store(StoreError::Codec(over));
     assert_eq!(refused.map(drop), Err(over));
     assert_eq!(doubled, (1 << 20) * 392 + 2_048 * 9);
+    chained.set(true);
+    let (_, _, shares, _) = opened(678, 5_413);
+    chained.set(false);
 
     let mut side = EngineBudget::new(BUDGET);
     CapturePolicy::new(plan.capture, 0, &mut side).expect("the side list alone");
@@ -3511,6 +3519,11 @@ fn a_shard_created_at_the_coverage_ceiling_loads_every_page_full_inside_a_warm_s
         "the pages' entries add no byte to the attach's charge"
     );
     assert!(past + beside <= BUDGET, "{past} + {beside}");
+    assert!(within < shares, "{within} < {shares}");
+    assert!(
+        shares + beside <= BUDGET,
+        "four suffixes: {shares} + {beside}"
+    );
     let again = plan.storage(TestPlatform::heap(4096));
     let again = again.expect("a second storage initializes");
     let unsourced = ServingAuthority::fixture();
