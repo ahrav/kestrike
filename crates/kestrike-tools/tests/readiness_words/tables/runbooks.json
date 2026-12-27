@@ -6009,7 +6009,7 @@
   {"case": "the_committed_unserved_runbook_says_what_a_class_with_no_row_a_restart_and_a_standing_clock_leave_out",
    "document": "docs/runbooks/failover/RB-shard-unserved.md",
    "region": [{"row": "Revision"}],
-   "equals": "21"},
+   "equals": "22"},
   {"case": "the_committed_unserved_runbook_says_what_a_class_with_no_row_a_restart_and_a_standing_clock_leave_out",
    "document": "docs/runbooks/failover/RB-shard-unserved.md",
    "region": [{"section": "## What the code does"}, {"before": "### Step 1: Name the shards"}],

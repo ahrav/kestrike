@@ -1828,12 +1828,13 @@ impl<'a> Zone<'a> {
         let record = &records.record;
         let standby = record.standby.and_then(|standby| self.hosts.get(&standby));
         let live = standby.filter(|view| view.verdict == HostEvidence::Live);
+        let report = live.and_then(|view| view.report.as_ref());
+        let suspecting = report.and_then(|report| report.host.detector.self_suspect_us);
         let owner = self.hosts.get(&record.owner);
         let unhealthy = (owner.and_then(|view| view.report.as_ref()))
             .is_some_and(|report| report.host.health == Some(HostHealth::Unhealthy));
         let takes_over = self.verdict(record.owner) != HostEvidence::Live || unhealthy;
-        let suspects = live.is_some_and(|view| suspects_itself(view));
-        (takes_over && suspects).then_some(Blocker::SelfSuspect)
+        (takes_over && suspecting.is_some_and(|left| left > 0)).then_some(Blocker::SelfSuspect)
     }
 
     fn quorum_unreachable(&self, record: &ShardRecord) -> bool {
