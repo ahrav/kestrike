@@ -667,15 +667,32 @@ fn a_next_interval_bound_below_the_serving_fencing_s_is_refused_before_any_drain
 #[test]
 fn a_shared_record_s_restart_is_refused_before_any_drain_under_limits_the_next_fencer_refuses() {
     use crate::storage::ReservationLimits;
-    let limits =
-        |preempt| ReservationLimits::new(8, 2, 100, preempt).expect("valid reservation limits");
-    assert_eq!(crate::storage::gate_fixture::limits(), limits(100));
-    let slower = hosted().changed(|composition| composition.inputs = Some(limits(200)));
+    let limits = |registrants, preempt| {
+        ReservationLimits::new(registrants, 2, 100, preempt).expect("valid reservation limits")
+    };
+    assert_eq!(crate::storage::gate_fixture::limits(), limits(8, 100));
+    let slower = hosted().changed(|composition| composition.inputs = Some(limits(8, 200)));
     let refused = StartRefusal::Unreserved {
-        driver: Some(limits(100)),
-        fencer: limits(200),
+        driver: Some(limits(8, 100)),
+        fencer: limits(8, 200),
     };
     refused_before_any_drain(slower, refused);
+    let lower = hosted().changed(|composition| composition.limits = Some(limits(7, 100)));
+    let refused = StartRefusal::Plan(PlanShort {
+        member: PlanMember::Registrants,
+        serving: 8,
+        next: 7,
+    });
+    refused_before_any_drain(lower, refused);
+}
+
+#[test]
+fn a_next_storage_that_carries_a_sequence_arena_is_refused_before_any_drain() {
+    let sequenced = hosted().changed(|composition| composition.storage.volume.block_roots = 1);
+    assert!(sequenced.storage_built().has_sequence_arena());
+    assert!(!hosted().storage_built().has_sequence_arena());
+    assert_eq!(StartRefusal::SequenceArena.stage(), "capture");
+    refused_before_any_drain(sequenced, StartRefusal::SequenceArena);
 }
 
 #[test]
