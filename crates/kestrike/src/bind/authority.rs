@@ -667,7 +667,8 @@ impl OwnerLock {
     ///
     /// The errors of [`verified_assignment`](Self::verified_assignment); `Instance` for a host that shows no
     /// instance and boot as the binder stamps them (an ID file that cannot be read, a mount that covers an ID's
-    /// lookup by the cover rule, a
+    /// lookup by the cover rule, an ID file that does not stand on the mount the cover rule accepts, a host that
+    /// refuses `openat2`, a
     /// mount table that cannot be read or checked), an instance `metadata` does not confirm and an assignment
     /// that names another instance; `Volume` for a mappings file that cannot be read or holds no NVMe mapping and
     /// `Binding` for one that is not of this instance and boot; and the admission checks' errors.
