@@ -746,7 +746,7 @@ impl State {
         tally.note(Seen::CrossRefused);
     }
 
-    /// ONE BUFFER: a table of the same build lends the entry that the lent buffer in `slot` is of, and that loan, offered to this table, comes back.
+    /// ONE BUFFER: a table of the same build lends the entry that the lent buffer in `slot` is of, and that loan, offered to this table, comes back whole: the table that lent it takes it.
     fn foreign(&mut self, slot: usize, tally: &mut Tally) {
         let own = self.lents[slot].as_mut();
         let place = place_of(own.expect("the call names a lent buffer").buffer());
@@ -758,8 +758,10 @@ impl State {
         let mut lend = || twin.lend(EARLY_US).expect("a new table lends each entry");
         let (first, second) = (lend(), lend());
         let theirs = if entry == 0 { first } else { second };
-        if self.table.unlend(theirs).is_err() {
+        // A loan this table takes stands in its entry beside the entry's own, which the check of the buffers behind this call reads.
+        if let Err(back) = self.table.unlend(theirs) {
             tally.note(Seen::ForeignRefused);
+            self.hold(twin.unlend(back).is_ok(), STRAYED);
         }
     }
 

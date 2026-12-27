@@ -1140,8 +1140,8 @@ fn a_token_of_another_table_is_refused_ahead_of_any_change() {
     table.unlend(free).unwrap();
 }
 
-/// A terminal taken from entry 1 of another table of two entries, which carries that entry's buffer where `carried`.
-fn a_done_of_another_table(carried: bool) -> Done {
+/// A terminal taken from entry 1 of another table of two entries, which carries that entry's buffer where `carried`, with the table it was taken from, which alone takes it back.
+fn a_done_of_another_table(carried: bool) -> (Table, Done) {
     let mut source = Table::new(2, LIMITS);
     let _first = source.lend(30).unwrap();
     let theirs = get(&mut source, 2, 31, 9).unwrap();
@@ -1150,7 +1150,8 @@ fn a_done_of_another_table(carried: bool) -> Done {
         let (started, terminal) = start(&mut source, 32, Outcome::Complete);
         assert_eq!(source.publish(started, terminal, 33), Ok(true));
     }
-    done(source.take(theirs, 40))
+    let done = done(source.take(theirs, 40));
+    (source, done)
 }
 
 /// A token is held to the kind of hold its entry stands under. A `Lent` of another table is refused at an entry whose own taken terminal is out, by `unlend` and by `put`. A `Done` of another table, with a buffer or without, is refused at an entry that is lent, and one without a buffer at an entry whose own taken terminal carries it. A token whose entry lies past the table is refused. Each refusal leaves the table as it was: its own `Lent` and `Done` return, and each entry's next request takes the generation it would have taken.
@@ -1174,11 +1175,13 @@ fn a_token_of_the_other_kind_is_refused_at_a_held_entry() {
     source.unlend(lent).expect("its own table takes the loan");
 
     for carried in [true, false] {
-        let theirs = a_done_of_another_table(carried);
-        assert!(
-            table.release(theirs).is_err(),
-            "a terminal that carries its buffer ({carried}) at a lent entry"
-        );
+        let (mut source, theirs) = a_done_of_another_table(carried);
+        let Err(theirs) = table.release(theirs) else {
+            panic!("a terminal that carries its buffer ({carried}) at a lent entry");
+        };
+        source
+            .release(theirs)
+            .expect("its own table takes the terminal");
     }
 
     let mut source = Table::new(1, LIMITS);
@@ -1262,16 +1265,18 @@ fn a_done_of_another_table_is_refused_at_an_entry_taken_with_its_buffer() {
     let own = done(table.take(ticket, 13));
     let before = table.counters();
 
-    let theirs = a_done_of_another_table(true);
-    assert!(
-        table.release(theirs).is_err(),
-        "a terminal of another table"
-    );
+    let (mut source, theirs) = a_done_of_another_table(true);
+    let theirs = table
+        .release(theirs)
+        .expect_err("a terminal of another table");
     assert_eq!(
         table.counters(),
         before,
         "the refused release moved no count"
     );
+    source
+        .release(theirs)
+        .expect("its own table takes the terminal");
 
     table.release(own).unwrap();
     assert!(table.retired(started));
