@@ -277,6 +277,7 @@ pub(crate) fn generation_wait(authority: &crate::storage::ServingAuthority) -> s
     std::time::Duration::ZERO
 }
 
+#[cfg(test)]
 pub(crate) fn warm_sourced(authority: &crate::storage::ServingAuthority) -> bool {
     let _ = authority;
     false
@@ -301,6 +302,7 @@ pub(crate) fn joins(join: u32) -> bool {
     join == 0
 }
 
+#[cfg(test)]
 pub(crate) fn watermarks(
     low_units: u64,
     min_free_slots: usize,
