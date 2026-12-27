@@ -1,16 +1,19 @@
-//! The environment's kept native log on the error stream of a start that parks: a served start whose port's stop stays unproven writes it ahead of its park, the write returns inside its bound over a stream no reader takes, the log goes out once, and the program's bench gives its supervisor the slot its stages keep the log in. Each case runs in a process of its own: a start under its guard holds SIGTERM, a parked thread ends with its process, and so does a helper that stays inside a write no reader takes.
+//! The environment's kept native log on the error stream: a served start whose port's stop stays unproven writes it ahead of its park, the write returns inside its bound over a stream no reader takes and over one that refuses it, the bound cuts the log, the log goes out once, a start that ends with a log returns its status over a stream no reader takes, the program's bench gives its supervisor the slot its stages keep the log in, and a client asked to contain ignores the terminal's signals from ahead of the write. A case runs in a process of its own where its start under its guard holds SIGTERM, where a thread parks for good, where it sets a signal's action and where a helper stays inside a write no reader takes: each ends with that process.
 
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, mpsc};
+use std::time::{Duration, Instant};
 
 use super::super::bringup::{KeptLog, ReleaseStage};
 use super::super::bringup_tests::{Hooks, Plant, Process, hosted_guarded, run_in_scratch};
 use super::super::dataplane_tests::{BOOT, mappings};
-use super::super::hosted::{Locked, Logged, Stream, Streams, native_bench};
+use super::super::hosted::{Locked, Logged, Streams, native_bench};
+use super::super::watchdog::Supervisor;
 use super::{
-    DEADLINE, Kept, ROUTED, RUN, UNRETURNED, UNROUTED, UNSTOPPED, credential, free, full, lines_of,
-    manager, reader, record, scratch, scripted, served_counts, stalled, start_of, stop_the_unit,
-    value,
+    DEADLINE, Kept, ROUTED, RUN, Taken, UNRETURNED, UNSTOPPED, credential, fails_over, free, full,
+    handler_of, lines_of, manager, reader, record, scratch, scripted, stalled, start_of,
+    stop_the_unit, value,
 };
 use crate::bind::{BOOT_MARK_NAME, OwnerLock};
 use crate::storage::device::connect::HELD;
@@ -21,6 +24,7 @@ const BOUND: &str = "native::hosted_tests::kept_log::the_write_of_the_kept_log_r
 const ONCE: &str = "native::hosted_tests::kept_log::a_containment_behind_a_log_written_with_the_end_record_writes_no_second_copy";
 const UNREAD: &str = "native::hosted_tests::kept_log::a_start_that_ends_with_a_native_log_returns_its_status_over_an_error_stream_no_reader_takes";
 const BENCH: &str = "native::hosted_tests::kept_log::the_program_s_bench_gives_its_supervisor_the_slot_its_stages_keep_the_log_in";
+const IGNORED: &str = "native::hosted_tests::kept_log::a_client_asked_to_contain_ignores_the_terminal_s_signals_from_ahead_of_its_write_of_the_log";
 
 /// The native log the cases' environment stage keeps: a probe report of two lines.
 const PROBE: &str = "EAL: probe line one\nEAL: probe line two\n";
@@ -28,15 +32,23 @@ const PROBE: &str = "EAL: probe line one\nEAL: probe line two\n";
 /// The notice of the supervisor's park.
 const CONTAINED: &str = "a stop of the client's dataplane stayed unproven or passed its deadline";
 
+/// The bound of the write ahead of the park as the program's own text and the bind runbook state it, two seconds, held apart from the constant the write reads.
+const BOUND_OF_THE_WRITE: Duration = Duration::from_secs(2);
+
 /// The lines of [`PROBE`] as a kept stream holds them, each with whether the end record stood where it was written.
 fn probe(stood: bool) -> Vec<(String, bool)> {
     let line = |line: &str| (line.to_owned(), stood);
     PROBE.lines().map(line).collect()
 }
 
+/// The writes `taken` held where a park's notice went out, as [`lines_of`] reads them on the case's own thread: a write that is no whole line then fails the case and not the parking thread.
+fn lines_at(at_park: Vec<(Vec<u8>, bool)>) -> Vec<(String, bool)> {
+    lines_of(&Arc::new(Mutex::new(at_park)))
+}
+
 /// A served start whose port's stop stays unproven writes the environment's kept native log on the error stream ahead of its park. The start comes up over scripted stages whose environment stage keeps a probe report of two lines, reports ready, and takes the service manager's stop; its release reaches the port's stop, whose driver refuses, and the port asks the program's supervisor to contain. The park's notice goes out with what the error stream held at that moment: both lines, in order, written while no end record stood. The start prints no end line, publishes no end record and does not return, and the mark of the boot it laid ahead of its arena stands.
 ///
-/// The case rejects a supervisor that parks with the log unwritten, as a contained start did, and one that writes it behind the park's notice.
+/// The case rejects a supervisor that parks with the log unwritten, and one that writes it behind the park's notice.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -59,7 +71,8 @@ fn a_served_start_whose_port_s_stop_stays_unproven_writes_the_kept_native_log_ah
                 process.script.plant.set(Some(driver_stop));
                 // This closure runs on the polling thread, where the supervisor's park writes its notice: the notice goes out with what the error stream held at the park.
                 HELD.set(Some(Box::new(move |why: &str| {
-                    let _ = told.send(Some((why.to_owned(), lines_of(&said))));
+                    let at_park = said.lock().unwrap().clone();
+                    let _ = told.send(Some((why.to_owned(), at_park)));
                 })));
                 let supervisor = Logged::over(process.script.kept.clone(), contained);
                 Hooks {
@@ -102,7 +115,11 @@ fn a_served_start_whose_port_s_stop_stays_unproven_writes_the_kept_native_log_ah
         );
         stop.join()
             .expect("the premise: the start reported ready and took its stop");
-        assert_eq!(at_park, probe(false), "the kept log, ahead of the park");
+        assert_eq!(
+            lines_at(at_park),
+            probe(false),
+            "the kept log, ahead of the park"
+        );
         assert_eq!(
             lines_of(&said),
             probe(false),
@@ -122,9 +139,9 @@ fn a_served_start_whose_port_s_stop_stays_unproven_writes_the_kept_native_log_ah
     });
 }
 
-/// The write of the kept log comes back to its caller, which then parks, though no reader takes the error stream: the stream is a pipe with no room that nothing reads, so the write of the first line never returns, and the supervisor's wait on its helper ends at the bound of a start's last lines. The log went to that one write, and the pipe took no byte of it.
+/// The write of the kept log comes back to its caller, which then parks, though no reader takes the error stream: the stream is a pipe with no room that nothing reads, so the write of the first line never returns, and the supervisor's wait on its helper ends at the bound of a start's last lines and not before it. The log went to that one write, and the pipe took no byte of it.
 ///
-/// The case rejects a write made on the asking thread, and one that waits on its helper with no bound: each keeps the thread from its park for as long as the stream takes nothing.
+/// The case rejects a write made on the asking thread, a wait on the helper with no bound, and a write that starts its helper and does not wait for it.
 #[test]
 fn the_write_of_the_kept_log_returns_inside_its_bound_over_an_error_stream_no_reader_takes() {
     crate::exact_child::run(BOUND, DEADLINE, || {
@@ -134,15 +151,109 @@ fn the_write_of_the_kept_log_returns_inside_its_bound_over_an_error_stream_no_re
         let supervisor = Logged::over(kept.clone(), Box::new(err));
         let (told, returned) = mpsc::channel();
         let asked = std::thread::spawn(move || {
+            let began = Instant::now();
             supervisor.write_log();
-            let _ = told.send(());
+            let _ = told.send(began.elapsed());
         });
-        let returned = returned.recv_timeout(UNSTOPPED);
-        assert_eq!(returned, Ok(()), "the write came back to its caller");
+        let waited = returned.recv_timeout(UNSTOPPED);
+        let waited = waited.expect("the write came back to its caller");
         asked.join().expect("the asking thread ended");
+        assert!(
+            waited >= BOUND_OF_THE_WRITE,
+            "the wait ended early: {waited:?}"
+        );
         assert_eq!(kept.take(), None, "the premise: the write took the log");
         assert!(full(&taken), "the premise: the stream took no byte");
     });
+}
+
+/// A stream that refuses every write, as a pipe whose reader closed does for a writer that blocks SIGPIPE, and counts the writes it refused.
+struct Refusing(Arc<AtomicUsize>);
+
+impl std::io::Write for Refusing {
+    fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Err(std::io::ErrorKind::BrokenPipe.into())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Err(std::io::ErrorKind::BrokenPipe.into())
+    }
+}
+
+/// A write the error stream refuses changes nothing else: the write of the kept log comes back to its caller, which then parks, and the log went to that one write.
+///
+/// The case rejects a write that unwinds its caller, or that keeps the log for a second try, where the stream refuses a line.
+#[test]
+fn a_write_of_the_kept_log_that_the_error_stream_refuses_comes_back_to_its_caller() {
+    let kept = KeptLog::default();
+    kept.keep(PROBE.to_owned());
+    let refused = Arc::new(AtomicUsize::new(0));
+    let supervisor = Logged::over(kept.clone(), Box::new(Refusing(Arc::clone(&refused))));
+    supervisor.write_log();
+    let refused = refused.load(Ordering::SeqCst);
+    assert_ne!(refused, 0, "the premise: the stream refused a line");
+    assert_eq!(kept.take(), None, "the write took the log");
+}
+
+/// A stream that keeps each line it is written, takes each line in half the write's bound, and tells where its writer lets it go.
+struct Slow {
+    taken: Taken,
+    gone: mpsc::Sender<()>,
+}
+
+impl std::io::Write for Slow {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        std::thread::sleep(BOUND_OF_THE_WRITE / 2);
+        self.taken.lock().unwrap().push((bytes.to_vec(), false));
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Drop for Slow {
+    fn drop(&mut self) {
+        let _ = self.gone.send(());
+    }
+}
+
+/// The bound cuts the kept log, and it is one bound for the whole log. Over a stream that takes each line in half the bound, the write comes back to its caller with two lines of an eight-line log taken at the most, and the helper begins no line past the bound: where it lets the stream go, the stream holds the lines it began inside the bound and no other.
+///
+/// The case rejects a bound that starts again at each line, which keeps the asking thread from its park for the log's length, and a helper that goes on through the log behind the bound, whose lines would follow the park's notice for as long as the log lasts.
+#[test]
+fn the_bound_cuts_the_kept_log_behind_the_line_the_stream_was_taking() {
+    let kept = KeptLog::default();
+    let lines = (0..8).map(|line| format!("EAL: probe line {line}\n"));
+    kept.keep(lines.collect());
+    let taken = Taken::default();
+    let (gone, ended) = mpsc::channel();
+    let slow = Slow {
+        taken: Arc::clone(&taken),
+        gone,
+    };
+    let supervisor = Logged::over(kept, Box::new(slow));
+    supervisor.write_log();
+    let at_return = taken.lock().unwrap().len();
+    assert!(
+        at_return <= 2,
+        "the write came back behind {at_return} lines"
+    );
+    let ended = ended.recv_timeout(UNSTOPPED);
+    assert_eq!(ended, Ok(()), "the helper let its stream go");
+    let written = lines_of(&taken);
+    let first = written.first().map(|(line, _)| line.as_str());
+    assert_eq!(
+        first,
+        Some("EAL: probe line 0"),
+        "the premise: a line went out"
+    );
+    assert!(
+        written.len() <= 2,
+        "a line begun past the bound: {written:?}"
+    );
 }
 
 /// The log goes out once. A start that ends writes it behind its end record, and a containment asked behind that finds the slot empty and writes no second copy: here a `start-fail` whose stages share their slot with the program's supervisor, whose write the case then calls with the park not entered.
@@ -171,18 +282,7 @@ fn a_containment_behind_a_log_written_with_the_end_record_writes_no_second_copy(
                 }
             }
         };
-        let (kind, start) = start_of("start-fail", &state, UNROUTED);
-        let locked = Locked {
-            kind,
-            words: &start,
-            credential: &credential(),
-            run: RUN,
-            mappings: &mappings(false),
-            locks: (OwnerLock::acquire(&state).unwrap(), None),
-        };
-        let read = reader(scripted(&served_counts()));
-        let out: Stream = Box::new(std::io::sink());
-        let status = hosted_guarded(locked, prepare, &read, None, Streams { out, err });
+        let status = fails_over(&state, prepare, err);
         assert_eq!(status, 0, "a start that failed at its stations and freed");
         let written = lines_of(&said);
         let logged = &written[..written.len().min(2)];
@@ -218,19 +318,7 @@ fn a_start_that_ends_with_a_native_log_returns_its_status_over_an_error_stream_n
         let (told, ended) = mpsc::channel();
         let served = state.clone();
         let start = std::thread::spawn(move || {
-            let (kind, words) = start_of("start-fail", &served, UNROUTED);
-            let locked = Locked {
-                kind,
-                words: &words,
-                credential: &credential(),
-                run: RUN,
-                mappings: &mappings(false),
-                locks: (OwnerLock::acquire(&served).unwrap(), None),
-            };
-            let read = reader(scripted(&served_counts()));
-            let (out, err): (Stream, Stream) = (Box::new(std::io::sink()), Box::new(err));
-            let status = hosted_guarded(locked, prepare, &read, None, Streams { out, err });
-            let _ = told.send(status);
+            let _ = told.send(fails_over(&served, prepare, Box::new(err)));
         });
         let status = ended.recv_timeout(UNSTOPPED);
         assert_eq!(status, Ok(0), "the start's status, inside the bound");
@@ -253,7 +341,7 @@ fn the_program_s_bench_gives_its_supervisor_the_slot_its_stages_keep_the_log_in(
         let state = scratch("kept-bench");
         let (err, said) = Kept::over(&state);
         let (told, parked) = mpsc::channel();
-        let written = Arc::clone(&said);
+        let at_park = Arc::clone(&said);
         // The bench is its thread's own: it binds the thread it is built on, and its supervisor parks the thread that asks it.
         let asked = std::thread::spawn(move || {
             let bench = native_bench(u32::MAX, err);
@@ -263,7 +351,8 @@ fn the_program_s_bench_gives_its_supervisor_the_slot_its_stages_keep_the_log_in(
             );
             bench.stages.kept_log().keep(PROBE.to_owned());
             HELD.set(Some(Box::new(move |why: &str| {
-                let _ = told.send((why.to_owned(), lines_of(&written)));
+                let at_park = at_park.lock().unwrap().clone();
+                let _ = told.send((why.to_owned(), at_park));
             })));
             bench.supervisor.contain();
         });
@@ -272,8 +361,69 @@ fn the_program_s_bench_gives_its_supervisor_the_slot_its_stages_keep_the_log_in(
             notice, CONTAINED,
             "the premise: the park is the supervisor's"
         );
-        assert_eq!(at_park, probe(false), "the stages' log, ahead of the park");
+        assert_eq!(
+            lines_at(at_park),
+            probe(false),
+            "the stages' log, ahead of the park"
+        );
         assert_eq!(lines_of(&said), probe(false), "the log alone");
+        // The asking thread is parked for the life of this process.
+        std::mem::forget(asked);
+    });
+}
+
+/// A stream that notes, at its first write, whether SIGINT, SIGHUP and SIGQUIT each read ignored.
+struct Watching(Arc<OnceLock<bool>>);
+
+impl std::io::Write for Watching {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        let terminal = [libc::SIGINT, libc::SIGHUP, libc::SIGQUIT];
+        let _ = self.0.set(terminal.map(handler_of) == [libc::SIG_IGN; 3]);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// A client asked to contain ignores the terminal's interrupt, hangup and quit from ahead of its write of the kept log, as its park ignores them: the three signals have their default action where the supervisor is asked, and each reads ignored where the log's first line is written, ahead of the park's notice.
+///
+/// The case rejects a supervisor that leaves the three signals to the park, behind a write that can take its whole bound: a quit inside that bound would end a process that was asked to keep its custody.
+#[test]
+fn a_client_asked_to_contain_ignores_the_terminal_s_signals_from_ahead_of_its_write_of_the_log() {
+    run_in_scratch(IGNORED, DEADLINE, || {
+        let terminal = [libc::SIGINT, libc::SIGHUP, libc::SIGQUIT];
+        for signal in terminal {
+            crate::exact_child::default_action(signal);
+        }
+        let open = terminal.map(handler_of) == [libc::SIG_DFL; 3];
+        assert!(
+            open,
+            "the premise: the three signals have their default action"
+        );
+        let ignored = Arc::new(OnceLock::new());
+        let kept = KeptLog::default();
+        kept.keep(PROBE.to_owned());
+        let supervisor = Logged::over(kept, Box::new(Watching(Arc::clone(&ignored))));
+        let (told, parked) = mpsc::channel();
+        let asked = std::thread::spawn(move || {
+            HELD.set(Some(Box::new(move |why: &str| {
+                let _ = told.send(why.to_owned());
+            })));
+            supervisor.contain();
+        });
+        let notice = parked.recv_timeout(DEADLINE).expect("the supervisor parks");
+        assert_eq!(
+            notice, CONTAINED,
+            "the premise: the park is the supervisor's"
+        );
+        let ignored = ignored.get().copied();
+        assert_eq!(
+            ignored,
+            Some(true),
+            "ignored where the log's first line is written"
+        );
         // The asking thread is parked for the life of this process.
         std::mem::forget(asked);
     });

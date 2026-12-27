@@ -4169,9 +4169,11 @@ fn a_start_refuses_an_inventory_that_is_not_a_client_s_and_admits_the_client_s_b
 type Taken = Arc<Mutex<Vec<(Vec<u8>, bool)>>>;
 
 /// A stream of a guarded start that keeps what it is written. At the end
-/// line it raises SIGTERM on the writing thread: the guard stands until
-/// that line is written, so the signal sets the stop's flag again and ends
-/// no process.
+/// line it raises SIGTERM on the writing thread. Where that write is made
+/// inside the bound of the start's last lines the guard stands, and the
+/// signal sets the stop's flag again and ends no process; a later write
+/// can find the signal's default action, so a case whose end line can be
+/// late gives its start another output stream ([`fails_over`]).
 struct Kept {
     taken: Taken,
     /// The end record of the start the stream is given to.
@@ -4257,6 +4259,33 @@ fn serve_over(
     assert_eq!(scene.contained(), 0);
     assert!(!scene.kept(), "the scripted process ended with its start");
     status
+}
+
+/// A `start-fail` under its guard over fresh scripted stages that `prepare`
+/// scripts, in the state directory `state`, with `err` as its error
+/// stream: its status. The start fails at its stations and releases. Its
+/// output stream takes every line and raises no signal: the helper of the
+/// start's last lines can write the end line behind the end of the start's
+/// guard, as where the error stream ahead of it takes its lines late, and a
+/// stream that raised the stop's signal at that line would then end the
+/// process. Each caller runs in a process of its own.
+fn fails_over(
+    state: &Path,
+    prepare: impl FnOnce(&Process) -> Hooks + Send + 'static,
+    err: Stream,
+) -> u8 {
+    let (kind, start) = start_of("start-fail", state, UNROUTED);
+    let locked = Locked {
+        kind,
+        words: &start,
+        credential: &credential(),
+        run: RUN,
+        mappings: &mappings(false),
+        locks: (OwnerLock::acquire(state).unwrap(), None),
+    };
+    let read = reader(scripted(&served_counts()));
+    let out: Stream = Box::new(std::io::sink());
+    hosted_guarded(locked, prepare, &read, None, Streams { out, err })
 }
 
 /// What a guarded start over streams that keep their lines showed.
@@ -5515,9 +5544,7 @@ fn a_served_start_over_a_pipe_that_is_read_prints_both_lines_and_ends_at_zero() 
 /// record's publication, line by line and ahead of its own lines, and
 /// writes none of it before: here a `start-fail`, which also says which
 /// stage refused. The case reads nothing of the output stream, which
-/// takes every line and raises no signal: the end line's helper can write
-/// that line behind the end of the start's guard, where a stream that
-/// raised the stop's signal at it would end the process.
+/// raises no signal at the end line ([`fails_over`]).
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -5532,19 +5559,8 @@ fn the_environment_s_native_log_goes_out_behind_the_end_record() {
             process.script.probe.set(Some(log));
             Hooks::default()
         };
-        let (kind, start) = start_of("start-fail", &state, UNROUTED);
-        let locked = Locked {
-            kind,
-            words: &start,
-            credential: &credential(),
-            run: RUN,
-            mappings: &mappings(false),
-            locks: (OwnerLock::acquire(&state).unwrap(), None),
-        };
-        let read = reader(scripted(&served_counts()));
-        let out: Stream = Box::new(std::io::sink());
         let (err, said) = Kept::over(&state);
-        let status = hosted_guarded(locked, prepare, &read, None, Streams { out, err });
+        let status = fails_over(&state, prepare, err);
         assert_eq!(status, 0, "a start that failed at its stations and freed");
         let said = lines_of(&said);
         assert_eq!(said.len(), 3, "{said:?}");
