@@ -1278,6 +1278,17 @@ fn a_point_arms_the_cycle_s_first_tenure_behind_a_publication_and_stands_beside_
         both.starts_with("KESTRIKE_CELL_POINT: it admits no word beside a state"),
         "{both}"
     );
+    for (arm, word) in [(Some("control"), "segment-write"), (None, "streaming")] {
+        let worded = pointing("suffix-landed", Some(word));
+        let var = |name: &str| match name {
+            "KESTRIKE_CELL_ARM" => arm.map(OsString::from),
+            name => worded(name),
+        };
+        let refused = arms(&var, dir, own).unwrap_err();
+        let beside =
+            "KESTRIKE_CELL_POINT: it admits no word beside a word of KESTRIKE_CELL_INSTANT";
+        assert!(refused.starts_with(beside), "{arm:?} and {word}: {refused}");
+    }
     for word in ["root-slot-write", "root-slot-landed", "activation-write"] {
         let refused = arms(&pointing(word, None), dir, own).unwrap_err();
         assert!(
@@ -1297,6 +1308,16 @@ fn a_point_arms_the_cycle_s_first_tenure_behind_a_publication_and_stands_beside_
     assert_eq!(own, [&word], "the unit is handed the point alone");
     drop(Writes::begin(dir, &header("made-run-1", 4, held)).unwrap());
     assert_eq!(arms(&point, dir, own_cycle()), Ok(Armed::Later(held, 1)));
+    let other = arms(&pointing("header-write", None), dir, own_cycle()).unwrap_err();
+    assert!(
+        other.starts_with("KESTRIKE_CELL_POINT: cell-writes states the instant suffix-landed")
+            && other.ends_with(WORDS),
+        "{other}"
+    );
+    assert!(
+        WORDS.contains("\n  KESTRIKE_CELL_POINT "),
+        "the text names the point"
+    );
     let later = Worded(
         Cased(binder(), given),
         Armed::Later(held, 1),
