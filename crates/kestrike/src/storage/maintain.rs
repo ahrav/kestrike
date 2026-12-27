@@ -93,6 +93,10 @@
 //! contiguous free run at least as long as the target. After a claim,
 //! KEPT-RUN reads short only if the longest remaining free run is shorter
 //! than the target. Warm loading sets the target before the first claim.
+//! Units from evictions in flight count toward KEPT-RUN wherever they lie,
+//! so KEPT-RUN can read met before a run of the target's length is free.
+//! Creating the run requires a victim that maintenance can remove, record,
+//! and return.
 //!
 //! FREE-SLOTS. A claim moves one slot from free to `Filling`, which leaves
 //! the reading unchanged, and its publication moves the slot out of the

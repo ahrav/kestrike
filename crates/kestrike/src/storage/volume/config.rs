@@ -141,6 +141,8 @@ pub enum GeometryRefusal {
 /// The volume's headroom watermarks for budgeted maintenance.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct VolumeWatermarks {
+    /// Maintenance seeks an eviction victim while free units plus units from evictions in flight total less than `low_units`.
+    ///
     /// An empty volume maximizes placeable units at `payload_units - (payload_units mod c)`, the [`placeable_ceiling`](super::super::ValidatedConfig::placeable_ceiling). `LowUnitsOutOfRange` caps `low_units` at that ceiling, so an empty volume satisfies the threshold when in-flight evictions are zero.
     ///
     /// An eviction whose retirement parks on a busy pool gate counts toward `in_flight_units` before service counts it toward `retired_units`, and in between the claimable units can fall short of the floor's bound. The owner's start check counts its PUTs alone; local fills claim against the same clean reserve, so a deployment that streams them beside PUTs sizes `low_units` from the floor of their sum.
