@@ -247,6 +247,9 @@ const FILLS: usize = 4;
 const SHARDS: usize = 1;
 /// The most visible entries the shards admit in all at a depth of one overflow link.
 const ONE_LINK: usize = 14_336;
+/// The most visible entries a shard holds at a base load of one half in `2^18` base buckets. A shard of more
+/// entries keeps those buckets at the base load [`load`] gives it.
+const HALF_LOAD: usize = 14 << 17;
 /// Buffers of the packet receive pool, which bound the port's receive ring, and the buffers of it that the
 /// view keeps from data use.
 const RECEIVE: (u32, u32) = (1024, 600);
@@ -569,16 +572,47 @@ fn watermarked(
 
 /// `limit` counts visible entries per shard. The return value counts overflow links per chain.
 ///
-/// The sizing model assumes `B = next_power_of_two(ceil(N / 7))` base buckets for `N` visible entries per shard,
+/// The sizing model assumes the base buckets `B` that [`load`] gives `N` visible entries per shard,
+/// `next_power_of_two(ceil(N / 7))` up to [`HALF_LOAD`] entries and `2^18` above it,
 /// `14 * (1 + D)` pairs per chain of depth `D`, and `N` keys placed independently and uniformly, so that one base
 /// bucket receives `Bin(N, 1 / B)` keys. Under that model `B * P(Bin(N, 1 / B) > 14 * (1 + D))` bounds the
 /// probability that some chain of a full shard receives more keys than it has pairs: `8.8e-7` at depth 1 for
-/// `N = 14336`, `1.8e-6` at depth 1 for `N = 28672`, and `1.1e-14` at depth 2 for `N = 1835008`.
+/// `N = 14336`, `1.8e-6` at depth 1 for `N = 28672`, `1.1e-14` at depth 2 for `N = 1835008`, and `1.1e-13`
+/// at depth 2 for `N = 1957341`, the most entries of `2^18` base buckets at a base load of 8/15.
 fn links(limit: usize) -> usize {
     if limit.saturating_mul(SHARDS) > ONE_LINK {
         2
     } else {
         1
+    }
+}
+
+/// The base load of a shard of `limit` visible entries: one half up to [`HALF_LOAD`] entries, and 8/15 above
+/// it. The engine budget holds the slots' tables beside `2^18` base buckets and beside no `2^19`, so a shard
+/// past [`HALF_LOAD`] entries plans only where its base table stays at `2^18` buckets, which 8/15 keeps up to
+/// 1,957,341 entries, a mean of 7.47 keys a base bucket.
+fn load(limit: usize) -> Ratio {
+    let (numerator, denominator) = if limit > HALF_LOAD { (8, 15) } else { (1, 2) };
+    Ratio {
+        numerator,
+        denominator,
+    }
+}
+
+/// The overflow reserve of a shard of `limit` visible entries, in overflow buckets for each 14 entries: one
+/// at a depth of one link, and a quarter at a depth of two.
+///
+/// A chain links an overflow bucket while it holds an entry that arrived at a full base bucket, and gives the
+/// bucket back when its last entry leaves. Under the model of [`links`] a base bucket of a full shard holds
+/// more than 14 keys with probability `5.7e-3` at a mean of 7 keys a bucket and `9.9e-3` at a mean of 7.47, and
+/// a chain whose keys were replaced keeps its overflow bucket for as long as one entry of it stays, so more
+/// chains hold one than that tail counts. A quarter reserves an overflow bucket for 12.5 to 13.3 percent of
+/// the base buckets of a shard whose mean is 7 or more. A shard of one link holds at most 2,048 base buckets,
+/// where the count of such chains strays far from its mean, so it keeps a bucket for each 14 entries.
+fn reserve(limit: usize) -> Ratio {
+    Ratio {
+        numerator: 1,
+        denominator: if links(limit) > 1 { 4 } else { 1 },
     }
 }
 
@@ -591,14 +625,8 @@ fn index(storage: &ValidatedConfig) -> Result<ValidatedIndex, String> {
     let (limits, fills) = ([room; SHARDS], [FILLS; SHARDS]);
     let index = IndexConfig {
         shards: ShardLimits::Explicit(&limits),
-        load: Ratio {
-            numerator: 1,
-            denominator: 2,
-        },
-        overflow: Ratio {
-            numerator: 1,
-            denominator: 1,
-        },
+        load: load(room),
+        overflow: reserve(room),
         depth: links(room),
         batch_max: 4,
         fills: &fills,

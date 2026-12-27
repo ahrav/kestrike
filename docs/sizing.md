@@ -39,7 +39,7 @@ and a PUT takes one while the slot of the object it evicts waits for the
 journal's block.
 
 ```sh
-kestrike-inspect plan --volume-bytes 68719476736 --keys-max 1817612 --object-bytes 20000
+kestrike-inspect plan --volume-bytes 68719476736 --keys-max 1928507 --object-bytes 20000
 ```
 
 The command builds the plan of the three values and opens no device. Its
@@ -74,12 +74,12 @@ size, the count stood.
 
 | Volume | Most `keys_max` | 4,096 | 20,000 | 65,536 | 253,888 |
 | --- | --- | --- | --- | --- | --- |
-| 4 GiB | 1,834,944 | 434,247 | 173,694 | 51,081 | 13,778 |
-| 16 GiB | 1,831,802 | 1,831,802 | 802,901 | 236,142 | 63,715 |
-| 20 GiB | 1,830,628 | 1,830,628 | 1,012,639 | 297,830 | 80,361 |
-| 64 GiB | 1,817,612 | 1,817,612 | 1,817,612 | 976,395 | 263,466 |
-| 256 GiB | 1,760,860 | 1,760,860 | 1,760,860 | 1,760,860 | 1,062,469 |
-| 1 TiB | 1,533,858 | 1,533,858 | 1,533,858 | 1,533,858 | 1,533,858 |
+| 4 GiB | 1,947,329 | 428,765 | 171,501 | 50,436 | 13,604 |
+| 16 GiB | 1,943,556 | 1,943,556 | 800,721 | 235,501 | 63,542 |
+| 20 GiB | 1,942,312 | 1,942,312 | 1,010,460 | 297,189 | 80,188 |
+| 64 GiB | 1,928,507 | 1,928,507 | 1,928,507 | 975,758 | 263,294 |
+| 256 GiB | 1,868,308 | 1,868,308 | 1,868,308 | 1,868,308 | 1,062,303 |
+| 1 TiB | 1,627,443 | 1,627,443 | 1,627,443 | 1,627,443 | 1,627,443 |
 
 - **The plan admits a `keys_max` under two million, and a lower one on a
   larger volume.** The storage's memory, with its index, is charged to an
@@ -305,14 +305,14 @@ steps for both.
 
 ## A worked example
 
-For 200,000,000 objects of 20,000 bytes: an owner on 64 GiB rests 1,817,612
-of them, so the workload takes 111 owners with every slot full and no room
-for skew. That is 111 volumes of 64 GiB and 222 processes with a standby for
-each shard, on 23 hosts or more at a `host_roles_max` of 10. 4 volumes of
-1 TiB rest 6,135,432 objects, under 4 percent of the workload.
+For 200,000,000 objects of 20,000 bytes: an owner on 64 GiB rests 1,928,507
+of them, so the workload takes 104 owners with every slot full and no room
+for skew. That is 104 volumes of 64 GiB and 208 processes with a standby for
+each shard, on 21 hosts or more at a `host_roles_max` of 10. 4 volumes of
+1 TiB rest 6,509,772 objects, under 4 percent of the workload.
 
-- **Hosts.** 23 hosts leave 8 roles free. To keep a standby for each shard
-  with one host lost takes 24. A host of 10 roles takes 11 network
+- **Hosts.** 21 hosts leave 2 roles free. To keep a standby for each shard
+  with one host lost takes 22. A host of 10 roles takes 11 network
   interfaces, 11 CPUs, 10 volume attachments, 24,159,191,040 bytes of memory
   and 190 hugepages of 2 MiB, beside what the native environment takes. The
   coverage of 10 owners adds at most 7,633,631,200 bytes where each shard's
@@ -321,14 +321,14 @@ each shard, on 23 hosts or more at a `host_roles_max` of 10. 4 volumes of
   from 100 to 256,000 and at most 1,000 for each GiB
   (`crates/kestrike-aws/src/ec2/actions.rs`), so at most 64,000 on 64 GiB.
   No document states what an owner needs.
-- **Clients.** At most 222 client processes read the zone, 2 for each
-  owner. A host that reads every owner runs 111 client processes, with 111
-  network interfaces and 111 polling CPUs, and no more than 2 hosts do. A
+- **Clients.** At most 208 client processes read the zone, 2 for each
+  owner. A host that reads every owner runs 104 client processes, with 104
+  network interfaces and 104 polling CPUs, and no more than 2 hosts do. A
   service of more hosts routes each key to a process of its owner.
 - **First protection.** The loop admits 16 new attach starts in 600 s, so
-  the first standbys of 111 shards take at least 7 such windows.
+  the first standbys of 104 shards take at least 7 such windows.
 - **Filling.** Filled by one client behind the log's opening, an owner of
-  1,817,612 objects takes at least 1,770 tenures, and 1,827 where each rolls
+  1,928,507 objects takes at least 1,878 tenures, and 1,939 where each rolls
   32 blocks ahead of the last. On a full owner each PUT also brings an
   eviction: 2 changes an object, so 513 PUTs fill a tenure's blocks.
 - **The store table.** [Store reads](agents/reconciler.md#store-reads)
