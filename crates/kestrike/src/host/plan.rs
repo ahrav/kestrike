@@ -834,6 +834,7 @@ impl Plan {
             receive_reserve: RECEIVE.1,
             batch: self.owner.batch,
         };
+        // A receive-ring size of zero limits the reserve requirement to the batch.
         let judged = shape.validate::<()>(arena, 0);
         (judged.map(drop)).map_err(|error| format!("endpoint config: {error:?}"))
     }

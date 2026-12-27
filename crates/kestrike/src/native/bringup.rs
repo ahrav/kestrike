@@ -153,6 +153,8 @@ use crate::storage::{
 /// What one start is configured with, beside its arguments. The value is
 /// plain: [`BufferConfig::validate`] checks the arena's part, and every other
 /// field reaches the stage that uses it as given.
+/// [`check_values`](Self::check_values) rejects an invalid configuration
+/// value before the first stage begins.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DataplaneConfig<'a> {
     /// The arena's pools with their page size and nodes: the packet kinds,
@@ -289,6 +291,7 @@ pub enum StartError<E> {
     /// The caller's stage refused its claim of its device, as where the PCI pair at the recorded address is not
     /// the recorded one; no stage ran, this start reserved nothing and the environment was given no address.
     CallerClaim(E),
+    /// [`DataplaneConfig::check_values`] rejects an invalid configuration value before the first stage begins.
     Value(ValueError),
     /// Another start of the process holds or spent its one environment; no stage ran.
     Second,

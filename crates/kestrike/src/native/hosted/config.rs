@@ -489,6 +489,7 @@ impl Config {
             receive_reserve,
             batch: client.batch,
         };
+        // A receive-ring size of zero limits the reserve requirement to the batch.
         let endpoint = shape.validate(&arena, 0).map_err(ConfigError::Endpoint)?;
         // CALLED, NOT COPIED: the engine's own range check judges both session caps, the window among them, which no check ahead of it reads.
         if !client.caps.in_range() {
