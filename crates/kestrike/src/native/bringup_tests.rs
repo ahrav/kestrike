@@ -227,12 +227,12 @@ const KEPT: OsCode = OsCode(libc::EBUSY);
 /// The status the port's driver gives its close under [`Plant::FailedClose`].
 const CLOSE_STATUS: i32 = -libc::EIO;
 
-/// What a script has recorded, for a case on another thread than the script's own: a hosted start's stages run on its polling thread. It counts the acquisition and the release steps and how often a hosted start asked the stages to show its network function's bus mastering off, and holds that function's command register as the stages left it.
+/// What a script has recorded, for a case on another thread than the script's own: a hosted start's stages run on its polling thread. It counts the acquisition and the release steps and how often a hosted start asked the stages to show its network function stopped, its bus mastering off and no request of its own pending, and holds that function's command register as the stages left it.
 #[derive(Default)]
 pub(super) struct Steps {
     ups: AtomicUsize,
     downs: AtomicUsize,
-    /// How often a start asked the stages to show the scripted function's bus mastering off, which it owes where it ends with no stop of a port proven.
+    /// How often a start asked the stages to show the scripted function stopped, its bus mastering off and no request of its own pending, which it owes where it ends with no stop of a port proven.
     clears: AtomicUsize,
     /// The scripted function's command register where the stages dropped, beside [`LEFT`]; zero until then.
     left: AtomicU32,
@@ -248,7 +248,7 @@ impl Steps {
         (read(&self.ups), read(&self.downs))
     }
 
-    /// How often a start asked the stages to show the scripted function's bus mastering off.
+    /// How often a start asked the stages to show the scripted function stopped, its bus mastering off and no request of its own pending.
     pub(super) fn clears(&self) -> usize {
         self.clears.load(Ordering::SeqCst)
     }
