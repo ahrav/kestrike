@@ -894,8 +894,9 @@ impl Scene {
         body: impl FnOnce(&mut Episode<'_, Case>, &mut Stage<'_>, &mut Record<'_>) -> T,
     ) -> T {
         // Another case's child holds the observer log's lock for the moment between its fork and its
-        // exec, so each sleep also passes on the system's clock and a lock wait gets real time.
-        let _ = self.plane.clock.clone().patient();
+        // exec, so a sleep that finds the lock taken also passes on the system's clock and a lock wait
+        // gets real time.
+        let _ = self.plane.clock.clone().patient(&self.path("observer"));
         let eligible = volume(&[]);
         let named: Vec<String> = match super::member(&self.contract, &["volumes"]) {
             Value::Array(volumes) => volumes

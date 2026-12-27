@@ -609,7 +609,7 @@ impl Scene {
             .unwrap_or_else(|| Closing::of(&run.lane));
         closing.episode = Box::leak(episode.to_owned().into_boxed_str());
         self.close(closing);
-        let _ = self.plane.clock.clone().patient();
+        let _ = self.plane.clock.clone().patient(&self.path("observer"));
         let delivered = match run.signal {
             Some((_, _, delivered)) => delivered,
             None => self.signals.unwrap_or_else(delivered),
@@ -742,7 +742,7 @@ impl Scene {
         files: &impl Files,
         served: Served,
     ) -> Closed {
-        let _ = self.plane.clock.clone().patient();
+        let _ = self.plane.clock.clone().patient(&self.path("observer"));
         let delivered = match run.signal {
             Some((_, _, delivered)) => delivered,
             None => self.signals.unwrap_or_else(delivered),

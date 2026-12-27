@@ -2541,7 +2541,7 @@ fn published(mark: Mark, signalled: bool) -> (Result<(), Failure>, Vec<String>) 
     section
         .insert("effect_window", Value::Object(window))
         .expect("the caller's key");
-    let mut clock = Clock::at(100.0).patient();
+    let mut clock = Clock::at(100.0).patient(&scratch.path().join("obs"));
     let experiment = Text::from("EXP1");
     let result = match mark {
         Mark::Start => marks

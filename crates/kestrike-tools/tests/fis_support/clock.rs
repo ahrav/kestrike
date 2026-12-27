@@ -1,7 +1,8 @@
 //! [`Clock`], a monotonic clock that a case moves: by a sleep, by the time a reply or a case's wait
 //! takes, and by a step at each reading, which is zero until the case sets one.
 //!
-//! A patient clock's sleeps also pass on the system's clock. A reading returns the clock's time and
+//! A patient clock's sleep also passes on the system's clock while a lock of an observer log may be
+//! taken, as [`contended`] finds it. A reading returns the clock's time and
 //! then moves it by the step. With no step, a reading at a
 //! deadline stays at that deadline, so a loop that leaves only on a reading past its deadline needs a
 //! step to end. A sleep, a call and a wait each move the clock through [`Clock::pass`], which reads
@@ -19,7 +20,8 @@
 use std::cell::{Cell, RefCell};
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
-use std::path::PathBuf;
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -40,7 +42,7 @@ struct State {
     signal: Cell<Option<(u64, Signal, &'static Delivered)>>,
     still: Cell<(u64, u32)>,
     ceiling: Cell<Option<u64>>,
-    patient: Cell<bool>,
+    patient: RefCell<Option<PathBuf>>,
     posts: RefCell<Vec<(u64, PathBuf, Post)>>,
 }
 
@@ -64,12 +66,15 @@ impl Clock {
         clock
     }
 
-    /// The clock, whose sleeps from now on also pass on the system's clock, so a wait for a lock that
-    /// a child forked by another case holds for a moment gets the time the real wait gets. A patient
-    /// sleep reads the record first, then sleeps on the system's clock for its length or the
-    /// observer's retry pause, whichever is shorter; the fake time passes by the whole length.
-    pub(crate) fn patient(self) -> Self {
-        self.0.patient.set(true);
+    /// The clock, whose sleeps from now on also pass on the system's clock while [`contended`] finds
+    /// a lock of a log in the observer's directory `logs` taken, so a wait for a lock that a child
+    /// forked by another case holds for a moment gets the time the real wait gets. A patient sleep
+    /// reads the record first, then, where a lock may be taken, sleeps on the system's clock for its
+    /// length or the observer's retry pause, whichever is shorter; the fake time passes by the whole
+    /// length. A sleep that finds every log free passes on the fake clock alone: the controller's
+    /// polls toward a deadline wait on no lock.
+    pub(crate) fn patient(self, logs: &Path) -> Self {
+        *self.0.patient.borrow_mut() = Some(logs.to_path_buf());
         self
     }
 
@@ -261,12 +266,47 @@ impl Clocks for Clock {
             "10,000 sleeps of zero at one time: set Clock::step so readings move the clock"
         );
         self.0.sleeps.borrow_mut().push(length);
-        if self.0.patient.get() {
+        if let Some(logs) = self.0.patient.borrow().as_deref() {
             record.read()?;
-            std::thread::sleep(length.min(kestrike_tools::hardware_host::POLL));
+            if contended(logs) {
+                std::thread::sleep(length.min(kestrike_tools::hardware_host::POLL));
+            }
         }
         self.pass(record, length)
     }
+}
+
+/// Whether a wait for the lock of a log in the directory `logs` may need the system's time: `false`
+/// where `logs` is absent or each of its entries is a regular file whose exclusive `flock` this call
+/// took through a description of its own and released, and `true` for every other finding, a
+/// directory that cannot be listed and an entry that is no regular file or cannot be opened among
+/// them. An exclusive lock is refused while any other description holds the log's lock, shared or
+/// exclusive, so a `false` says that an attempt at either lock made at that moment is granted.
+///
+/// # Panics
+///
+/// Where the lock this call took cannot be released.
+fn contended(logs: &Path) -> bool {
+    let mut entries = match fs::read_dir(logs) {
+        Ok(entries) => entries,
+        Err(error) => return error.kind() != io::ErrorKind::NotFound,
+    };
+    entries.any(|entry| {
+        let Ok(entry) = entry else { return true };
+        if !entry.file_type().is_ok_and(|kind| kind.is_file()) {
+            return true;
+        }
+        let opened = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(entry.path());
+        let Ok(log) = opened else { return true };
+        if log.try_lock().is_err() {
+            return true;
+        }
+        log.unlock().expect("the probe releases the log's lock");
+        false
+    })
 }
 
 /// Appends `bytes` to the file at `path`, making the file and its directories where absent.
@@ -282,4 +322,77 @@ pub(crate) fn append(path: &std::path::Path, bytes: &[u8]) -> io::Result<()> {
 /// `seconds` on the clock, to the nearest nanosecond.
 pub(crate) fn nanoseconds(seconds: f64) -> u64 {
     (seconds * 1e9).round() as u64
+}
+
+/// A probe through a shared lock would read a log free under a shared holder, whose lock refuses an
+/// append's exclusive attempt, and a probe that passed over an entry it cannot lock would read a
+/// link or a directory free.
+#[test]
+fn a_log_reads_contended_under_either_lock_of_another_description_and_where_no_probe_can_tell() {
+    let scratch = super::Scratch::new("clock-contended");
+    let logs = scratch.path().join("obs");
+    assert!(!contended(&logs), "an absent directory holds no log");
+    fs::create_dir(&logs).expect("the directory is made");
+    assert!(!contended(&logs), "an empty directory holds no log");
+    let log = logs.join("e1.jsonl");
+    let holder = fs::File::create(&log).expect("the log is made");
+    assert!(!contended(&logs), "the log's lock is free");
+    holder.lock_shared().expect("the shared lock is taken");
+    assert!(contended(&logs), "a shared lock stands");
+    holder.unlock().expect("the shared lock is released");
+    holder.lock().expect("the exclusive lock is taken");
+    assert!(contended(&logs), "an exclusive lock stands");
+    holder.unlock().expect("the exclusive lock is released");
+    assert!(!contended(&logs), "the lock is free again");
+    let second = fs::File::open(&log).expect("the log opens");
+    second
+        .try_lock()
+        .expect("the probes left no lock of their own");
+    second.unlock().expect("the second lock is released");
+    for entry in ["link.jsonl", "deeper"] {
+        let other = logs.join(entry);
+        if entry == "deeper" {
+            fs::create_dir(&other).expect("the directory is made");
+        } else {
+            std::os::unix::fs::symlink(&log, &other).expect("the link is made");
+        }
+        assert!(contended(&logs), "{entry} is no regular file");
+        if entry == "deeper" {
+            fs::remove_dir(&other).expect("the directory is removed");
+        } else {
+            fs::remove_file(&other).expect("the link is removed");
+        }
+        assert!(!contended(&logs), "{entry} is gone");
+    }
+    assert!(
+        contended(&log),
+        "a file where the directory stands lists nothing"
+    );
+}
+
+/// The fake time passes by the sleep's whole length under a held lock and under a free one; the
+/// system's clock passes by the observer's retry pause under the held lock.
+#[test]
+fn a_patient_sleep_passes_on_the_system_s_clock_while_the_log_s_lock_is_held() {
+    let scratch = super::Scratch::new("clock-patient");
+    let logs = scratch.path().join("obs");
+    fs::create_dir(&logs).expect("the directory is made");
+    let holder = fs::File::create(logs.join("e1.jsonl")).expect("the log is made");
+    let delivered = Delivered::new();
+    let mut record = Record::new(&delivered);
+    let mut clock = Clock::at(100.0).patient(&logs);
+    for (held, end) in [(true, 101.0), (false, 102.0)] {
+        if held {
+            holder.lock().expect("the lock is taken");
+        }
+        let began = std::time::Instant::now();
+        clock
+            .sleep(&mut record, Duration::from_secs(1))
+            .expect("no signal interrupts the sleep");
+        if held {
+            assert!(began.elapsed() >= kestrike_tools::hardware_host::POLL);
+            holder.unlock().expect("the lock is released");
+        }
+        assert_eq!(clock.now(), nanoseconds(end), "held {held}");
+    }
 }

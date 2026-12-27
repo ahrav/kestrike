@@ -106,7 +106,7 @@ fn marked(scratch: &Scratch, name: &str, arranged: &Arranged) -> (Marked, usize)
             .insert("effect_window", Value::Object(members))
             .expect("effect_window is the caller's");
     }
-    let clock = Clock::at(100.0).patient();
+    let clock = Clock::at(100.0).patient(&log);
     let delivered = Delivered::new();
     let mut record = Record::new(&delivered);
     let experiment = text("EXP1");
@@ -425,7 +425,7 @@ fn found_json(
         OsStr::new("e1"),
         text("p"),
     );
-    let mut clock = Clock::at(100.0).patient();
+    let mut clock = Clock::at(100.0).patient(&directory.join("obs"));
     let delivered = Delivered::new();
     let mut record = Record::new(&delivered);
     let mut got = Vec::new();
@@ -559,7 +559,7 @@ fn a_failed_append_leaves_the_section_and_the_mark_as_they_were() {
             let mut clock = if arm == "signal" {
                 Clock::at(100.0)
             } else {
-                Clock::at(100.0).patient()
+                Clock::at(100.0).patient(&log.join("deeper"))
             };
             let held = (arm == "signal").then(|| {
                 fs::create_dir_all(log.join("deeper")).expect("the directory is made");
@@ -675,7 +675,7 @@ fn the_marks_stand_under_the_resolved_directory_and_a_link_at_a_mark_is_refused(
     let marked = marks.start(
         &Disk,
         &observer,
-        &mut Clock::at(100.0).patient(),
+        &mut Clock::at(100.0).patient(&scratch.path().join("obs")),
         &mut record,
         &mut section,
         &text("EXP1"),
@@ -819,7 +819,7 @@ fn an_observer_failure_reaches_a_mark_and_an_event_by_its_kind() {
 
     let directory = scratch.path().join("malformed");
     fs::create_dir_all(directory.join("obs")).expect("the directory is made");
-    let mut clock = Clock::at(100.0).patient();
+    let mut clock = Clock::at(100.0).patient(&directory.join("obs"));
     let matching = "{\"name\": \"t\", \"ordinal\": 1, \"profile\": \"p\", \"role\": \"r\"}\n";
     fs::write(directory.join("obs/e1.jsonl"), matching).expect("the log is written");
     let log = observer(
@@ -948,7 +948,7 @@ fn an_observer_failure_keeps_a_log_name_that_is_no_utf8() {
         drop(holder);
 
         fs::write(&path, "not json\n").expect("the log is written");
-        let mut clock = Clock::at(100.0).patient();
+        let mut clock = Clock::at(100.0).patient(&directory.join("obs"));
         let marked = marks.start(
             &Disk,
             &log,
@@ -1021,7 +1021,7 @@ fn a_stored_signal_ends_a_mark_before_its_append_makes_anything() {
         }
         let mut record = Record::new(store);
         record.arm();
-        let mut clock = Clock::at(100.0).patient();
+        let mut clock = Clock::at(100.0).patient(&directory.join("obs"));
         let mut section = section();
         let marked = marks.start(
             &Disk,
@@ -1061,7 +1061,7 @@ fn a_stored_signal_ends_an_event_s_read_before_the_log_is_read() {
         }
         let mut record = Record::new(store);
         record.arm();
-        let mut clock = Clock::at(100.0).patient();
+        let mut clock = Clock::at(100.0).patient(&directory);
         let read = event(
             &log,
             &mut clock,

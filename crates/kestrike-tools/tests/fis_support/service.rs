@@ -594,7 +594,7 @@ impl Scene {
         behind: impl FnOnce(&mut Episode<'_, Case>, &mut Stage<'_>, &mut Record<'_>),
     ) -> Cleaned {
         let mut between = Some(between);
-        let _ = self.plane.clock.clone().patient();
+        let _ = self.plane.clock.clone().patient(&self.path("observer"));
         let closing = run.closing.unwrap_or_else(|| Closing::of(&run.lane));
         let handle = self.close(closing);
         if let Some((_, _, delivered)) = run.signal {
