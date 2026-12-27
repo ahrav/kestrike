@@ -463,10 +463,10 @@ fn pool(mock: &MockPool, lease: &DeviceLease) -> PacketMempool<'static> {
 /// Asserts that every buffer of `kind` is free: no handle of one is out, so
 /// no reference into the kind's bytes is live while a mock writes its
 /// mbufs, whoever calls the stage and in whatever order.
-fn all_free(arena: &BufferArena<TestPlatform>, kind: PoolKind) {
+fn all_free(arena: &BufferArena<TestPlatform>, kind: PoolKind, stage: Stage) {
     let free = arena.pools().pool(kind).free_count();
     let count = arena.config().pool(kind).count;
-    assert_eq!(free, count, "every buffer of the kind is free");
+    assert_eq!(free, count, "{stage:?}: every buffer of {kind:?} is free");
 }
 
 /// The pair gives the refused dequeue count and the outstanding object count for the pool refused at `stage`, in that order.
@@ -697,7 +697,7 @@ impl Stages<TestPlatform> for Scripted {
             return Err(PacketPoolError::Reserve);
         }
         assert_eq!(reserve, self.script.sizes().1);
-        all_free(arena, PoolKind::PacketReceive);
+        all_free(arena, PoolKind::PacketReceive, Stage::View);
         // SAFETY: the assertion above shows every buffer of the receive kind free, so no handle of one is out and no reference into its bytes is live while the mock writes their mbufs. The mock's ops run through the pool the receive stage returns and the burst over it, which borrow the arena and so end ahead of its release and of its drop; a mock that no receive stage took is dropped unused when the start's call ends, and so is the state a late release kept. Behind a release the arena refused, the script only ends the kind's served claim, which is the arena's own state: a refused release hands the arena back alive and mapped.
         let mock =
             unsafe { mock::unarmed_pool_over(arena, PoolKind::PacketReceive, Role::Receive) };
@@ -719,7 +719,7 @@ impl Stages<TestPlatform> for Scripted {
         budget
             .charge(POOL_CHARGES[0])
             .map_err(MempoolError::Budget)?;
-        all_free(arena, PoolKind::PacketHeader);
+        all_free(arena, PoolKind::PacketHeader, Stage::HeaderPool);
         // SAFETY: as for the receive pool's mock: the assertion above shows every buffer of the header kind free, and the returned pool borrows the arena.
         let mock = unsafe { mock::unarmed_pool_over(arena, PoolKind::PacketHeader, Role::Header) };
         mock.arm();
@@ -3122,6 +3122,52 @@ fn the_receive_stage_refuses_a_mock_made_over_another_arena() {
     };
     let text = panic.downcast_ref::<&str>().copied();
     assert_eq!(text, Some("the view stage's mock serves this view's arena"));
+}
+
+/// The words `stage` unwinds with over a leaked arena that has one buffer of `kind` out, which the case holds as its premise ahead of the stage's call. A stage that returns fails the case here.
+fn unwound_with_a_buffer_out(
+    kind: PoolKind,
+    stage: impl FnOnce(&mut Scripted, &'static BufferArena<TestPlatform>),
+) -> String {
+    let arena = mock::arena();
+    let mut process = Process::new();
+    // Forgetting the handle keeps one buffer checked out for the leaked arena's lifetime.
+    std::mem::forget(arena.acquire(kind).unwrap());
+    let free = arena.pools().pool(kind).free_count();
+    assert_eq!(free, mock::COUNT - 1, "premise: one {kind:?} buffer is out");
+    let refused = catch_unwind(AssertUnwindSafe(|| stage(&mut process.stages, arena)));
+    let Err(panic) = refused else {
+        panic!("the stage made its mock over {kind:?} with a buffer out");
+    };
+    let formatted = panic.downcast_ref::<String>().cloned();
+    let literal = panic.downcast_ref::<&str>().map(|text| (*text).to_owned());
+    formatted.or(literal).expect("a panic with words")
+}
+
+/// The scripted view stage refuses to make its mock while a receive buffer is out, in its own words: a handle that is out can reference bytes the mock writes. The case rejects a view stage without its own assertion, which makes the mock and returns its view.
+#[test]
+fn the_view_stage_refuses_its_mock_with_a_receive_buffer_out() {
+    let words = unwound_with_a_buffer_out(PoolKind::PacketReceive, |stages, arena| {
+        std::mem::forget(stages.view(arena, config().reserve));
+    });
+    let own = "View: every buffer of PacketReceive is free";
+    assert!(words.contains(own), "the view stage's refusal: {words}");
+}
+
+/// The scripted header stage refuses to make its mock while a header buffer is out, in its own words. The case rejects a header stage without its own assertion, which unwinds later, at the fixture's served claim, in that claim's words.
+#[test]
+fn the_header_stage_refuses_its_mock_with_a_header_buffer_out() {
+    let words = unwound_with_a_buffer_out(PoolKind::PacketHeader, |stages, arena| {
+        let env = &*Box::leak(Box::new(Environment::detached()));
+        // The leaked `registration` and `lease` survive the stage's unwind.
+        let registration = register(env, arena, &Fake::iommu(), config().dma).unwrap();
+        let registration = Box::leak(Box::new(registration));
+        let lease = &*Box::leak(Box::new(registration.device_attached()));
+        let mut budget = EngineBudget::unlimited();
+        std::mem::forget(stages.header_pool(arena, registration, lease, &mut budget));
+    });
+    let own = "HeaderPool: every buffer of PacketHeader is free";
+    assert!(words.contains(own), "the header stage's refusal: {words}");
 }
 
 /// The port's stop is callable apart from the release: a body that takes
