@@ -1493,6 +1493,10 @@ impl<'a> Datagrams<'a> for Throttled<'a> {
         self.end.reclaim();
     }
 
+    fn recovered(&self) -> bool {
+        self.end.recovered()
+    }
+
     fn send(&mut self, batch: &[Outgoing<'_, 'a>]) -> Result<usize, DatagramError> {
         let lengths = batch.iter().map(Outgoing::len).collect();
         self.limits.offered.borrow_mut().push(lengths);

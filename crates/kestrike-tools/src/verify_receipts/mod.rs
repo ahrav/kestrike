@@ -151,7 +151,6 @@ pub use envelope::{
     Enveloped, basis_gaps, console_gaps, envelope_gaps, enveloped_fields, guest_gaps, lineage_gaps,
     namespace_ids, qualification_gaps, required_controls,
 };
-#[cfg(target_os = "linux")]
 pub(crate) use evidence::open_named;
 pub use fault::Fault;
 pub use fuzz::fuzz_completion;
@@ -176,6 +175,7 @@ pub(crate) use receipt::COMMIT_RECORD;
 #[cfg(target_os = "linux")]
 pub use receipt::{LaneRun, build_receipt, ci_of, declared_lanes, selection_args};
 pub use records::unlisted;
+#[cfg(target_os = "linux")]
 pub(crate) use register::{
     DESCRIPTORS, Unreopened, on_procfs, open_at, open_followed, reopened, reopened_within,
 };

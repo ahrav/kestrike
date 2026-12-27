@@ -7,8 +7,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use super::{
     Announce, Begun, Composition, Device, Ending, Fell, Held, OPEN, OpenLine, Opening, Point,
-    Serving, Stopped, UNANNOUNCED, UNCOMPOSED, UNVETTED, UNWINDOWED, Waiting, begin, dutied,
-    incarnate, settle, unserved, written,
+    Serving, Stopped, UNANNOUNCED, UNCOMPOSED, UNVETTED, UNWINDOWED, Unbegun, Waiting, begin,
+    dutied, incarnate, settle, unserved, written,
 };
 use crate::failover::admission::AdmissionError;
 use crate::failover::arbiter::Partition;
@@ -54,15 +54,18 @@ use crate::host::recover_tests::{
 };
 use crate::host::serve::clock_line_tests::Dropping;
 use crate::host::serve::tests::{
-    Wire, attachment, earlier_format, endpoint, host_over, inline, turns, warm_volume_with,
+    Wire, attachment, earlier_format, endpoint, endpoint_on, host_over, inline, turns,
+    warm_volume_with,
 };
 use crate::host::serve::{
-    Attachment, Handover, Rising, bring_up, ended_short, start_up, teardown, turn_up,
+    Attachment, Endpoint, Handover, Rising, bring_up, ended_short, start_up, teardown, turn_up,
 };
+use crate::host::time_namespace::{PROC_TIME_INIT_INO, Refused, Source};
 use crate::host::{Duties, Exit, HostGate, Refusal, Rerun};
-use crate::net::Owner;
-use crate::net::owner_tests::Mux;
+use crate::net::link::{Faults, network};
+use crate::net::owner_tests::{Mux, collect, keyed_client};
 use crate::net::ownership::{ActivatedEpoch, ShardGeneration};
+use crate::net::{KEY_LEN, Keys, Outcome as Fetched, Owner, Releases, SessionState};
 use crate::storage::device::connect::ConnectError;
 use crate::storage::device::sim::{Media, SimControl, Unwind};
 use crate::storage::gate_fixture::{
@@ -74,7 +77,7 @@ use crate::storage::store::sim::{Arm, AsReconciler, MemLog, Recorder, Request, S
 use crate::storage::store::{Client, Item, Key, Outcome, Store, StoreError, Unavailable, Write};
 use crate::storage::store_tests::shard;
 use crate::storage::test_platform::TestPlatform;
-use crate::storage::warm_sim::storage;
+use crate::storage::warm_sim::{object_key, storage};
 use crate::storage::{
     AttachError, CaptureConfig, EngineBudget, LoadCause, LoadRefusal, OpenReason, QuiesceProgress,
     ServingClock, SpdkAttachError, Storage, WarmSource,
@@ -95,11 +98,11 @@ mod unheld_park;
 #[path = "incarnation_drop_record_tests.rs"]
 mod drop_record;
 
-#[path = "incarnation_held_sequence_tests.rs"]
-mod held_sequence;
-
 #[path = "incarnation_single_reach_tests.rs"]
 mod single_reach;
+
+#[path = "incarnation_held_sequence_tests.rs"]
+mod held_sequence;
 
 /// The records, the reservation and the media one incarnation runs over: the warm volume its owner restarts on,
 /// or a volume that awaits its fresh first acquisition.
@@ -420,6 +423,7 @@ struct Drive<'d> {
     /// The step that persists the local record of a standby role's enrollment ([`Composition::persist`]).
     persist: Box<dyn FnMut(ReservationKey) -> Result<LocalRecord, AdmissionError>>,
     storage: fn() -> Storage<TestPlatform>,
+    keyed: Option<(Keys<'d>, [u8; KEY_LEN])>,
     attached: Box<dyn FnMut() -> bool>,
 }
 
@@ -498,6 +502,7 @@ impl Drive<'_> {
             window_us: 2 * STATUS_US,
             persist: Box::new(|_| panic!("an enrolled standby persists no local record")),
             storage: || storage(1),
+            keyed: None,
             attached: Box::new(|| true),
         }
     }
@@ -544,6 +549,7 @@ struct Ran {
     /// For each serving turn whose duties returned an exit, the events that stood at the point of that exit.
     duty_ends: Vec<usize>,
     charged: usize,
+    client: Option<(SessionState, Option<Fetched>)>,
 }
 
 /// The custody a caller's stop was handed.
@@ -763,6 +769,7 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
         window_us,
         mut persist,
         storage: stored,
+        keyed,
         mut attached,
     } = drive;
     let (disk, control) = world.driver();
@@ -774,7 +781,7 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
     };
     let recorder = Recorder::new(&world.store);
     let client = Client::open(recorder.clone(), log).unwrap();
-    let (mut local, mut plane) = (world.local(), fresh_tests::plane());
+    let (mut local, mut plane) = (world.local(), fresh_tests::plane_of(&holder));
     let (mut refusals, mut status) = (Refusals::default(), recovery);
     let recorded = (world.store.0.borrow())
         .current(&Key::Volume(holder.volume))
@@ -804,6 +811,22 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
     };
     let wire = Wire::new();
     let receive = wire.pool();
+    let client_wire = Wire::new();
+    let client_pool = client_wire.pool();
+    let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).expect("the release board");
+    let (endpoint, outside) = match keyed {
+        None => (endpoint(&wire, &receive), None),
+        Some((keys, held)) => {
+            let (client_end, owner_end, net) = network(64, 8384, 21, [Faults::default(); 2]);
+            let client = keyed_client(0, &held, &client_pool, &releases, client_end);
+            let endpoint = Endpoint {
+                keys,
+                ..endpoint_on(&wire, &receive, owner_end)
+            };
+            (endpoint, Some((RefCell::new(client), net)))
+        }
+    };
+    let (asked, fetched, client_end) = (Cell::new(None), RefCell::new(Vec::new()), Cell::new(None));
     let mut budget = EngineBudget::new(budget);
     let stop = AtomicBool::new(false);
     let events = Rc::new(RefCell::new(Vec::new()));
@@ -870,7 +893,7 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
             clock: physical,
             ..attachment(&volume)
         },
-        endpoint: endpoint(&wire, &receive),
+        endpoint,
         budget: &mut budget,
         serving,
         stop: &stop,
@@ -882,6 +905,7 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
         sink: &mut sink,
         opens: &mut opens,
         patience_us,
+        time: &Source::INITIAL,
     };
     let opened = RefCell::new(None);
     let opening = RefCell::new(Vec::new());
@@ -1021,6 +1045,30 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
             turned.set(turned.get() + 1);
             let ran_on = turned.get() == 100_000;
             let never = ran_on.then(|| Exit::Fault("the tenure never ended".to_owned()));
+            if let Some((client, _)) = &outside {
+                let mut client = client.borrow_mut();
+                let get = match (client.state(), asked.get()) {
+                    (SessionState::Idle, _) => {
+                        client.session(now);
+                        return never;
+                    }
+                    (SessionState::Opening, _) => return never,
+                    (SessionState::Active, None) => {
+                        let get = client.get(object_key(1), 1 << 16, 1 << 20, now, 30_000_000);
+                        asked.set(Some(get.expect("an admitted GET")));
+                        return never;
+                    }
+                    (SessionState::Active | SessionState::Failed, get) => get,
+                };
+                if let Some(get) = get {
+                    collect(&mut client, get, &mut fetched.borrow_mut());
+                }
+                let outcome = get.map(|get| client.outcome(get));
+                if outcome == Some(None) {
+                    return never;
+                }
+                client_end.set(Some((client.state(), outcome.flatten())));
+            }
             if entered && owner.report_entry(now, &duties.observed()).is_none() {
                 return never;
             }
@@ -1065,7 +1113,12 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
                 drained.set(drained.get() + 1);
                 drain(&control, drained.get());
             }
-            ticks()
+            let at = ticks();
+            if let Some((client, net)) = &outside {
+                net.borrow_mut().advance(at / 100);
+                client.borrow_mut().poll(at);
+            }
+            at
         };
         incarnate(
             gates,
@@ -1120,6 +1173,7 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
         soured: soured.load(Ordering::SeqCst),
         duty_ends: duty_ends.take(),
         charged: budget.used(),
+        client: client_end.take(),
     };
     if !twice {
         assert_eq!(one_line(&ran), Ok(()), "{:?}", ran.order);
@@ -1708,6 +1762,8 @@ fn locked(link: &'static Link) -> impl Fn() -> Option<Phase> + Clone {
     move || link.status.hold().map(|status| status.phase)
 }
 
+type Noted = Vec<(&'static str, Option<Phase>)>;
+
 /// `begun` runs [`begin`] for a restart on a warm volume and calls `phase` at the first store read and at connect.
 /// `drive` runs caller code on the incarnation's client before [`begin`].
 fn begun(
@@ -1715,7 +1771,18 @@ fn begun(
     tries: u32,
     phase: impl Fn() -> Option<Phase> + Clone + 'static,
     drive: impl FnOnce(&mut Client<Watched, MemLog>),
-) -> (Vec<(&'static str, Option<Phase>)>, Option<Exit>) {
+) -> (Noted, Option<Exit>) {
+    let (seen, ended, _) = begun_under(&Source::INITIAL, link, tries, phase, drive);
+    (seen, ended.map(|(exit, _)| exit))
+}
+
+fn begun_under(
+    time: &Source<'_>,
+    link: &'static Link,
+    tries: u32,
+    phase: impl Fn() -> Option<Phase> + Clone + 'static,
+    drive: impl FnOnce(&mut Client<Watched, MemLog>),
+) -> (Noted, Option<(Exit, Cause)>, u32) {
     let world = World::warm(false);
     let seen = Seen::default();
     let (read, at_read) = (Rc::clone(&seen), phase.clone());
@@ -1745,7 +1812,7 @@ fn begun(
     let unbound = |_| None;
     let reads = Cell::new(0_u32);
     let begun = begin(
-        (&HostGate::qualified(), &StandbyGate::qualified()),
+        (&HostGate::qualified(), &StandbyGate::qualified(), time),
         &announce,
         (
             &inputs(),
@@ -1778,9 +1845,12 @@ fn begun(
             assert_eq!(reads.get(), 1, "a wait of zero reads the turn clock once");
             None
         }
-        Begun::Ended(ended) => Some(ended.exit),
+        Begun::Ended(ended) => {
+            let Unbegun { exit, cause, .. } = *ended;
+            Some((exit, cause))
+        }
     };
-    (seen.take(), exit)
+    (seen.take(), exit, reads.get())
 }
 
 /// STARTING-ORDER: the incarnation's `Starting` status, with its run, stands in the cell at its first store read
@@ -1923,7 +1993,11 @@ fn the_wait_for_the_agent_s_take_ends_at_the_take_or_after_one_status_period() {
         };
         let unbound = |_| None;
         let begun = begin(
-            (&HostGate::qualified(), &StandbyGate::qualified()),
+            (
+                &HostGate::qualified(),
+                &StandbyGate::qualified(),
+                &Source::INITIAL,
+            ),
             &announce,
             (
                 &inputs(),
@@ -2506,7 +2580,7 @@ fn the_phases_stepped_one_turn_a_call_settle_a_held_load_as_the_blocking_driver_
     let mut ticks = turns(&control);
     let (settled, turned) = inline(|| {
         let begun = begin(
-            (&gate, &StandbyGate::qualified()),
+            (&gate, &StandbyGate::qualified(), &Source::INITIAL),
             &announce,
             (&inputs, &unbound, Execution::new([0; EXECUTION]), admitted),
             Sources {
@@ -2662,7 +2736,8 @@ fn a_bring_up_held_on_a_clock_refusal_writes_its_line_to_the_sink_and_nothing_to
             &ending.open,
             Opening::Refused(Cause::Open(OpenReason::Clocked(
                 LoadRefusal::Unrestorable,
-                _
+                _,
+                None
             )))
         ),
         "the load refused on the clock: {:?}",
@@ -2784,7 +2859,7 @@ fn control_a_held_bring_up_with_no_fall_back_fails_the_pairing_rule() {
     let brought = inline(|| {
         let (attached, ended) = (attachment(&volume), endpoint(&wire, &receive));
         bring_up(
-            &gate,
+            (&gate, &Source::INITIAL),
             *tenure,
             attached,
             ended,
@@ -2843,7 +2918,7 @@ fn settle_ends_unwound_where_the_last_driver_call_of_its_release_unwinds() {
         let (attached, ended) = (attachment(&volume), endpoint(&wire, &receive));
         let given = tenure.warm().map(WarmSource::named);
         let brought = bring_up(
-            &gate,
+            (&gate, &Source::INITIAL),
             *tenure,
             attached,
             ended,
@@ -2937,7 +3012,7 @@ fn settle_hands_the_fallback_the_checkpoint_its_caller_gave_it() {
         let (settled, record, at) = inline(|| {
             let (attached, ended) = (attachment(&volume), endpoint(&wire, &receive));
             let brought = bring_up(
-                &gate,
+                (&gate, &Source::INITIAL),
                 *tenure,
                 attached,
                 ended,
@@ -3242,7 +3317,7 @@ fn the_duties_keep_whether_their_host_gate_requires_the_granted_shape() {
 fn a_request_intake_with_no_composition_of_the_next_start_is_refused_from_the_serving_inputs() {
     let judged = |serving: &Serving| {
         let unlimited = EngineBudget::unlimited();
-        unserved(serving, &inputs().bounds(), unlimited, false)
+        unserved(serving, &inputs().bounds(), unlimited, (false, true))
     };
     for mask in [[false, false, true, false], [true; 4]] {
         let uncomposed = Serving {
@@ -5489,6 +5564,7 @@ enum Ends {
     /// Behind a restart that met the name at step 1: the park takes its parked status at the one role read it
     /// judges, its first.
     Named,
+    Reach,
 }
 
 /// A park whose first role read ends it passes no period. The caller's stop moves the shard record, so the
@@ -5502,6 +5578,8 @@ enum Ends {
 /// read returned it nothing: it publishes nothing. No status comes back unpublished in any row.
 #[test]
 fn a_park_whose_first_role_read_unwinds_or_fails_on_a_withdrawn_client_passes_no_period() {
+    use crate::failover::single_reach::SingleReachCheck;
+    use crate::failover::single_reach::tests::single;
     let (shard, holder) = (inputs().shard(), *inputs().holder());
     let another = crate::net::ownership::Shard::new(shard.get() + 1).unwrap();
     let starting = Status::idle(shard, holder.volume, run(2), Phase::Starting);
@@ -5509,6 +5587,8 @@ fn a_park_whose_first_role_read_unwinds_or_fails_on_a_withdrawn_client_passes_no
         ended: Some(Label::Retired),
         ..Status::idle(shard, holder.volume, run(2), Phase::Parked)
     };
+    let of_reach = unheld_park::reach_parked(&holder, run(2), RecoveryKind::Fresh);
+    let reach = Refusal::SingleReach(SingleReachCheck::Reach(Reach::Attached));
     // Whether the log's write unwinds, where it otherwise fails; the park; and what the cell holds behind it.
     let rows = [
         (true, Ends::Retired, None),
@@ -5517,6 +5597,8 @@ fn a_park_whose_first_role_read_unwinds_or_fails_on_a_withdrawn_client_passes_no
         (false, Ends::Foreign, Some(parked)),
         (true, Ends::Named, None),
         (false, Ends::Named, None),
+        (true, Ends::Reach, Some(of_reach)),
+        (false, Ends::Reach, Some(of_reach)),
     ];
     for (unwinds, park, published) in rows {
         let world = match park {
@@ -5536,6 +5618,11 @@ fn a_park_whose_first_role_read_unwinds_or_fails_on_a_withdrawn_client_passes_no
                 }
             }
             Ends::Named => World::warm(false),
+            Ends::Reach => {
+                let world = World::fresh();
+                rewrite(&world.store, |record| single(record, Reach::Attached));
+                world
+            }
         };
         let (link, log) = (Rc::new(Link::default()), MemLog::default());
         let (armed, store, lands) = (log.clone(), world.store.clone(), world.store.clone());
@@ -5580,6 +5667,7 @@ fn a_park_whose_first_role_read_unwinds_or_fails_on_a_withdrawn_client_passes_no
                 );
             }
             Ends::Retired | Ends::Foreign => assert_eq!(ending.exit, Exit::Retired, "{row:?}"),
+            Ends::Reach => assert_eq!(ending.exit, Exit::Refused(reach.clone()), "{row:?}"),
         }
         assert_eq!(ending.left, Some(Exit::Rerun(left)), "{row:?}");
         assert_eq!(ran.events, ["told", "stop"], "{row:?}: no period passed");
@@ -5745,7 +5833,11 @@ fn started_under<R: HoldSource + HoldRecords>(
     };
     let mut client = Client::open(store, MemLog::default()).unwrap();
     let begun = begin(
-        (&HostGate::qualified(), &StandbyGate::qualified()),
+        (
+            &HostGate::qualified(),
+            &StandbyGate::qualified(),
+            &Source::INITIAL,
+        ),
         &announce,
         (
             &inputs(),
@@ -5905,7 +5997,11 @@ fn a_clock_reading_or_an_instance_lookup_that_unwinds_ahead_of_the_sequence_ends
         };
         let mut client = Client::open(store, MemLog::default()).unwrap();
         let begun = begin(
-            (&HostGate::qualified(), &StandbyGate::qualified()),
+            (
+                &HostGate::qualified(),
+                &StandbyGate::qualified(),
+                &Source::INITIAL,
+            ),
             &announce,
             (
                 &inputs(),
@@ -6134,7 +6230,11 @@ fn a_vetting_step_that_refuses_or_unwinds_ends_the_incarnation_ahead_of_every_wr
         };
         let mut client = Client::open(recorder.clone(), MemLog::default()).unwrap();
         let begun = begin(
-            (&HostGate::qualified(), &StandbyGate::qualified()),
+            (
+                &HostGate::qualified(),
+                &StandbyGate::qualified(),
+                &Source::INITIAL,
+            ),
             &announce,
             (&fixed, &unbound, Execution::new([0; EXECUTION]), vet),
             Sources {
@@ -6574,6 +6674,7 @@ fn the_statuses_of_a_run_carry_the_exit_label_its_starter_gave_it() {
 /// connect. The refusal stands ahead of the lookup of the peers, which a refused role does not ask: under a
 /// lookup that unwinds, over volume records that hold another host's attach to ask it about, each record ends
 /// in the same refusal.
+/// `started_under` hands `single: None` and a bare closure, so `begin` refuses each single-reach record.
 #[test]
 fn a_record_of_another_reach_is_refused_ahead_of_its_sequence_with_no_write_and_no_connect() {
     use crate::failover::single_reach::SingleReachCheck;
@@ -6786,7 +6887,7 @@ fn agent_at(own: Host) -> (Agent, [(Host, Partition); 4]) {
 fn agent_on(own: Host, peer: Host) -> (Agent, [(Host, Partition); 4]) {
     let peers = [peer, host(21), host(22)];
     let agent = Agent::new(
-        &HostGate::qualified(),
+        (&HostGate::qualified(), &Source::INITIAL),
         (own, boot_of(own), 1_000),
         watch_bounds(),
         keys(own, &peers),
@@ -7045,10 +7146,7 @@ enum Lands {
 /// where the shard record names another host owner by that read, written the same way: the name stands on a
 /// volume this host no longer owns, and the process of a shard another host owns is none whose silence the
 /// host's agent counts, so the host reads healthy.
-///
-/// The last row is a restart that the reach check refuses ahead of its vetting step and of its sequence, over a
-/// shard record of single reach. The name lands in the caller's stop, the park's first role read returns it, and
-/// that park publishes a parked status too, with the label `refused`.
+/// `NameBehindReach` expects `reach_parked` with `RecoveryKind::Restart` in all four turns.
 #[test]
 fn a_restart_that_meets_another_shard_s_name_behind_its_role_read_parks_on_a_parked_status() {
     use crate::failover::single_reach::SingleReachCheck;
@@ -7206,6 +7304,10 @@ fn a_restart_that_meets_another_shard_s_name_behind_its_role_read_parks_on_a_par
         let took: Vec<_> = read.iter().map(|(took, _)| took.clone()).collect();
         let starting = Status::idle(shard, holder.volume, run(2), Phase::Starting);
         let expected = match publishes {
+            Some(Label::Refused) => {
+                let restart = RecoveryKind::Restart;
+                vec![vec![unheld_park::reach_parked(&holder, run(2), restart)]; 4]
+            }
             Some(label) => {
                 let parked = Status {
                     ended: Some(label),
@@ -7978,6 +8080,8 @@ enum Stamp {
 /// shard's name on the volume.
 /// The park returns `Rerun::RoleChanged` on its first later successful read satisfying
 /// `volume_state(record, volume) != Err(VolumeMismatch::ForeignShard)`, including when the role is `Role::Retired`.
+///
+/// For `Unserved::Reach`, all four turns observe the parked refusal entry and the park ends with `Exit::Stopped`.
 #[test]
 fn a_park_of_a_fresh_or_a_retired_role_takes_its_status_at_its_first_read_of_another_shard_s_name_and_ends_once_the_name_is_gone()
  {
@@ -7994,19 +8098,20 @@ fn a_park_of_a_fresh_or_a_retired_role_takes_its_status_at_its_first_read_of_ano
         ..Status::idle(shard, holder.volume, run(2), Phase::Parked)
     };
     let (refused, retired) = (parked(Label::Refused), parked(Label::Retired));
+    let of_reach = |pid| unheld_park::reach_parked(&holder, run(pid), RecoveryKind::Fresh);
     let (stops, changed) = (Exit::Stopped, Exit::Rerun(Rerun::RoleChanged));
     let rows = [
         (
             Unserved::Reach,
             Stamp::Stays,
             &stops,
-            &[Some(refused); 4][..],
+            &[Some(of_reach(2)); 4][..],
         ),
         (
             Unserved::Reach,
             Stamp::Leaves,
-            &changed,
-            &[Some(refused); 2][..],
+            &stops,
+            &[Some(of_reach(2)); 4][..],
         ),
         (
             Unserved::PageCap,
@@ -8142,10 +8247,12 @@ fn a_park_of_a_fresh_or_a_retired_role_takes_its_status_at_its_first_read_of_ano
         let ending = next
             .ending
             .expect("a fresh role and a retired role end their incarnation");
+        let republished = (end == Unserved::Reach).then(|| of_reach(3));
         assert_eq!(
             (ending.exit, ending.left, again.take()),
-            (exit, Some(Exit::Stopped), vec![None; 4]),
-            "{row:?}: the next incarnation ends as the first did, and its park publishes nothing to its stop"
+            (exit, Some(Exit::Stopped), vec![republished; 4]),
+            "{row:?}: the next incarnation ends as the first did, and its park publishes a refusal of single \
+             reach alone to its stop"
         );
     }
 }
@@ -9017,4 +9124,39 @@ fn a_gate_reads_no_handled_exit_from_a_tenure_withdrawn_to_a_no_holder_hold_unde
         [kept, released],
         "the report as sealed, then with the planned cause"
     );
+}
+
+#[test]
+fn an_incarnation_in_the_initial_time_namespace_publishes_starting_and_runs_its_sequence() {
+    for time in [Source::INITIAL, Source::SINGLE] {
+        let link: &'static Link = Box::leak(Box::default());
+        let (seen, ended, reads) = begun_under(&time, link, 1, locked(link), |_| {});
+        assert_eq!((starting_precedes(&seen), ended), (Ok(()), None));
+        assert_eq!(reads, 1);
+        let starting = link.status.take().expect("the Starting status");
+        assert_eq!(starting.phase, Phase::Starting);
+    }
+}
+
+#[test]
+fn an_incarnation_in_another_time_namespace_ends_ahead_of_its_starting_status() {
+    let other = PROC_TIME_INIT_INO + 1;
+    let link: &'static Link = Box::leak(Box::default());
+    let (seen, ended, reads) = begun_under(&Source::reading(other), link, 1, locked(link), |_| {});
+    let cause = Cause::TimeNamespace(Refused::Other { inode: other });
+    assert_eq!(ended, Some((Exit::Rerun(Rerun::TimeNamespace), cause)));
+    assert_eq!((seen, reads), (Vec::new(), 0));
+    assert_eq!(link.status.take(), None);
+}
+
+#[test]
+fn an_incarnation_whose_time_namespace_is_unread_ends_the_same_way() {
+    let kind = std::io::ErrorKind::NotFound;
+    let link: &'static Link = Box::leak(Box::default());
+    let (seen, ended, reads) =
+        begun_under(&Source::unreadable(kind), link, 1, locked(link), |_| {});
+    let cause = Cause::TimeNamespace(Refused::Unverified { kind });
+    assert_eq!(ended, Some((Exit::Rerun(Rerun::TimeNamespace), cause)));
+    assert_eq!((seen, reads), (Vec::new(), 0));
+    assert_eq!(link.status.take(), None);
 }

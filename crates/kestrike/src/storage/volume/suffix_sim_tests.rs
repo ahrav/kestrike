@@ -87,7 +87,7 @@ pub(super) fn record_changes(storage: &Storage<TestPlatform>, session: u64, layo
 }
 
 /// Ticks until the suffix holds no record and its last write's result was given to the log.
-fn settle<D: Disk>(
+pub(super) fn settle<D: Disk>(
     storage: &Storage<TestPlatform>,
     volume: &mut super::super::Volume<'_, '_, TestPlatform, D>,
     control: &SimControl,
@@ -116,7 +116,7 @@ fn served<'s, D: Disk>(
 
 /// Publishes a fill of `key` with `body`, then services both shards' fill tables so departed fills free their rows
 /// whichever shard the key routes to.
-fn publish<'s, 'a>(
+pub(super) fn publish<'s, 'a>(
     storage: &'s Storage<TestPlatform>,
     dev: &mut Device<'s, 'a>,
     key: &[u8; 32],
@@ -188,7 +188,7 @@ fn one_resident<'s, 'a>(
 }
 
 /// Publishes a fill of `key(n)` whose deadline is `expires` ticks, then services the fill tables.
-fn expiring<'s, 'a>(
+pub(super) fn expiring<'s, 'a>(
     storage: &'s Storage<TestPlatform>,
     dev: &mut Device<'s, 'a>,
     n: u8,
@@ -232,7 +232,7 @@ pub(in crate::storage::volume) fn first_write(
 }
 
 /// Ticks until the block of LSN `lsn` is submitted, then faults that first write.
-fn fail_first_write(dev: &mut Device<'_, '_>, lsn: u64) {
+pub(super) fn fail_first_write(dev: &mut Device<'_, '_>, lsn: u64) {
     let Some(token) = first_write(dev, lsn) else {
         panic!("the block of LSN {lsn} was submitted");
     };
@@ -2075,6 +2075,9 @@ fn an_eviction_and_an_expiry_record_their_removes_and_hold_their_slots_until_dur
         low_units: 4,
         min_free_slots: 1,
         retired_units: u64::MAX,
+        apart_units: u64::MAX,
+        read_units: 0,
+        spare_rights: 0,
     };
     let storage = super::sim_tests::storage_with(1, Some(marks));
     let buffers = arena_with(4, 9);
@@ -3090,6 +3093,23 @@ fn a_retired_slot_waiting_for_its_block_is_visited_once_until_the_prefix_moves()
     invalidate(3);
     let walked = service();
     assert_eq!((walked.visited, walked.serviced), (1, 0), "{walked:?}");
+    // On the slot's final visit, `service` counts it as the third slot in `awaiting_journal` because only the
+    // durable prefix still blocks reuse.
+    let mut calls = vec![(walked.visited, walked.awaiting_journal)];
+    for _ in 0..8 {
+        let _ = storage.certify(&mut WorkBudget::new(1 << 10)).unwrap();
+        let pass = service();
+        calls.push((pass.visited, pass.awaiting_journal));
+    }
+    let last = calls
+        .iter()
+        .rposition(|&(visited, _)| visited == 1)
+        .unwrap();
+    assert_eq!(calls[last], (1, 3), "{calls:?}");
+    assert!(
+        calls[last + 1..].iter().all(|&call| call == (0, 3)),
+        "{calls:?}"
+    );
     serve(&storage);
     let idle = service();
     assert_eq!((idle.visited, idle.awaiting_journal), (0, 3));
@@ -3835,6 +3855,9 @@ fn a_headroom_eviction_the_suffix_refuses_ends_the_stage_with_no_more_work() {
         low_units: 4,
         min_free_slots: 63,
         retired_units: u64::MAX,
+        apart_units: u64::MAX,
+        read_units: 0,
+        spare_rights: 0,
     };
     let storage = super::sim_tests::storage_with(1, Some(marks));
     let buffers = arena_with(4, 9);
@@ -3872,6 +3895,9 @@ fn a_crash_behind_a_call_that_evicted_five_members_revives_none_of_them() {
         low_units: 4,
         min_free_slots: 63,
         retired_units: u64::MAX,
+        apart_units: u64::MAX,
+        read_units: 0,
+        spare_rights: 0,
     };
     let storage = super::sim_tests::storage_with(1, Some(marks));
     let buffers = arena_with(4, 9);
@@ -4010,6 +4036,9 @@ fn a_suffix_that_closes_behind_the_second_victim_ends_the_stage_and_keeps_the_th
         low_units: 4,
         min_free_slots: 63,
         retired_units: u64::MAX,
+        apart_units: u64::MAX,
+        read_units: 0,
+        spare_rights: 0,
     };
     let storage = super::sim_tests::storage_with(1, Some(marks));
     let buffers = arena_with(4, 9);
@@ -6033,13 +6062,13 @@ fn a_taken_delta_block_the_area_qualifies_no_write_of_ends_the_metadata_whatever
 thread_local! {
     /// The barrier a retirement hook shares with its pool-gate holder. Per thread, so tests running in parallel
     /// never share one.
-    static RETIREMENT_BARRIER: std::cell::RefCell<Option<std::sync::Arc<std::sync::Barrier>>> =
+    pub(super) static RETIREMENT_BARRIER: std::cell::RefCell<Option<std::sync::Arc<std::sync::Barrier>>> =
         const { std::cell::RefCell::new(None) };
 }
 
 /// Holds the pool gate on another thread from this thread's next retirement, after the commit's removal record was
 /// appended under the gate, until the third wait on [`RETIREMENT_BARRIER`], so the retirement parks.
-fn hold_pool_gate_from_the_retirement(
+pub(super) fn hold_pool_gate_from_the_retirement(
     storage: &'static Storage<TestPlatform>,
 ) -> std::thread::JoinHandle<()> {
     use super::super::super::lease::INTERPOSE_BEFORE_TERMINAL_CLOSE;
@@ -6084,6 +6113,9 @@ fn eviction_awaiting_its_block(parked: bool, low: u64) -> EvictionSeen {
         low_units: low,
         min_free_slots: 1,
         retired_units: u64::MAX,
+        apart_units: u64::MAX,
+        read_units: 0,
+        spare_rights: 0,
     };
     let storage: &'static Storage<TestPlatform> =
         Box::leak(Box::new(super::sim_tests::storage_with(1, Some(marks))));
@@ -6151,6 +6183,9 @@ fn an_eviction_awaiting_its_block_stays_in_flight_when_its_mark_applies_late() {
             low_units: 4,
             min_free_slots: 1,
             retired_units: u64::MAX,
+            apart_units: u64::MAX,
+            read_units: 0,
+            spare_rights: 0,
         };
         let storage = super::sim_tests::storage_with(1, Some(marks));
         let buffers = arena_with(4, 9);
@@ -6206,6 +6241,9 @@ fn eviction_a_reader_holds(
         low_units: low,
         min_free_slots: 1,
         retired_units: u64::MAX,
+        apart_units: u64::MAX,
+        read_units: 0,
+        spare_rights: 0,
     };
     let storage: &'static Storage<TestPlatform> =
         Box::leak(Box::new(super::sim_tests::storage_with(1, Some(marks))));
@@ -6293,6 +6331,9 @@ fn low_one_unit_short() -> u64 {
         low_units: 4,
         min_free_slots: 1,
         retired_units: u64::MAX,
+        apart_units: u64::MAX,
+        read_units: 0,
+        spare_rights: 0,
     };
     let storage = super::sim_tests::storage_with(1, Some(marks));
     let buffers = arena_with(4, 9);
