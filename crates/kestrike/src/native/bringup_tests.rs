@@ -1270,7 +1270,7 @@ impl Process {
                 inside_arena: None,
                 inside_release: None,
                 fake: Fake::iommu(),
-                pci: Dir::new(PROBED, None),
+                pci: Dir::new(PROBED, Some(false)),
                 receive: None,
                 late: None,
                 armed: 0,

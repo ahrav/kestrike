@@ -580,7 +580,6 @@ fn a_held_mark_writer_admits_a_mark_only_over_the_same_attempt_s_same_mark() {
     let writer_held = WriterHeld::set();
     let admitted = [&stored, &moved, &changed, &cleared].map(|next| next.admits(&stored));
     let mut creator = super::reconciler_client(&crate::storage::store::sim::Shared::new());
-    creator.admit_single_reach_creates();
     let made = creator.create(Key::Replacement(shard(1)), stored.clone());
     drop(writer_held);
     assert_eq!(admitted, [Ok(()), refused, refused, Ok(())]);
@@ -588,7 +587,7 @@ fn a_held_mark_writer_admits_a_mark_only_over_the_same_attempt_s_same_mark() {
     assert_eq!(
         made.map(drop),
         Err(StoreError::Codec(CodecError::Version)),
-        "a client that admits single-reach creates"
+        "a create of a receipt that holds a mark"
     );
 }
 
