@@ -2225,7 +2225,7 @@ impl Report {
         if self.config.scenario.repairs() {
             let volumes = &self.volumes;
             lines.push(format!(
-                "fleet: {id} volumes stalled {:?} lost {:?} retained {} latched {} released {} calls-at-release {:?} calls {} made {} created {:?} flipped {} cold {:?} fresh-refused {:?} crashed {:?} guarded {} replaced {:?} stranded {:?}",
+                "fleet: {id} volumes stalled {:?} lost {:?} retained {} latched {} released {} calls-at-release {:?} calls {} made {} created {:?} flipped {} cold {:?} fresh-refused {:?} crashed {:?} replaced {:?} stranded {:?}",
                 volumes.stalled,
                 volumes.lost,
                 volumes.retained,
@@ -2239,7 +2239,6 @@ impl Report {
                 volumes.cold,
                 volumes.fresh_refused,
                 volumes.crashed,
-                volumes.guarded,
                 self.evidence.replaced,
                 volumes.stranded,
             ));

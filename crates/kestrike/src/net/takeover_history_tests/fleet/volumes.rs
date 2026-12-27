@@ -322,9 +322,6 @@ pub(crate) struct VolumeLog {
     pub(crate) crashed: Vec<String>,
     /// What the step of each crash that ran left, in the order of `crashed`.
     pub(crate) crash_points: Vec<CrashPoint>,
-    /// Status rows that named `NoCandidate` with `DeviceFailureHold`, the loop's device-hold guard, for a shard whose
-    /// restart or takeover held at a device step on two hosts.
-    pub(crate) guarded: u32,
     /// The round a receipt was first read held or a create step first refused `Held`.
     pub(crate) held_since: Option<u64>,
     /// The round of the injector's last loss or impairment of a volume.
@@ -524,9 +521,9 @@ impl Fleet<'_> {
             super::owners::Incarnation::Ended(exit, refusal) => {
                 let flip = matches!(exit, crate::host::Exit::Retire(_));
                 self.cells[at].refuse(super::owners::blocker(&exit, refusal), flip);
-                if let crate::host::Exit::Held { .. } = exit {
+                if let crate::host::Exit::Held { recovery } = exit {
                     let role = role.expect("the role an ended incarnation read");
-                    self.held_as_marked(at, member, Held::of_role(role, refusal), &exit);
+                    self.held_as_marked(at, member, Held::of_role(role, refusal), recovery);
                 }
                 self.queue_rerun(at, member, &exit, true);
             }
@@ -854,11 +851,8 @@ impl Fleet<'_> {
         at: usize,
         member: usize,
         recovery: Held,
-        exit: &crate::host::Exit,
+        target: Target,
     ) {
-        let crate::host::Exit::Held { recovery: target } = *exit else {
-            panic!("cell {at}: the incarnation of member {member} ended {exit:?} and holds nothing")
-        };
         let recovery = Held {
             target: Some(target),
             ..recovery
@@ -1274,9 +1268,9 @@ impl Fleet<'_> {
                 self.cells[at].holder = member;
                 let flip = matches!(exit, crate::host::Exit::Retire(_));
                 self.cells[at].refuse(super::owners::blocker(&exit, refusal), flip);
-                if let crate::host::Exit::Held { .. } = exit {
+                if let crate::host::Exit::Held { recovery } = exit {
                     let role = role.expect("the role an ended incarnation read");
-                    self.held_as_marked(at, member, Held::of_role(role, refusal), &exit);
+                    self.held_as_marked(at, member, Held::of_role(role, refusal), recovery);
                 }
                 return Ok(Restarted::Held);
             }
@@ -1643,11 +1637,12 @@ impl Fleet<'_> {
             // the held process's rerun retries the activation over the installed replacement (`Fleet::queue_held`).
             // An exit that names a rerun keeps the activation due, as a failed role read does; any other exit ends
             // the replacement's activation.
-            super::owners::Incarnation::Ended(exit @ crate::host::Exit::Held { .. }, refusal) => {
+            super::owners::Incarnation::Ended(crate::host::Exit::Held { recovery }, refusal) => {
+                let exit = crate::host::Exit::Held { recovery };
                 slots.put_back(member, ground.0);
                 self.cells[at].refuse(super::owners::blocker(&exit, refusal), false);
                 let role = role.expect("the role an ended incarnation read");
-                self.held_as_marked(at, member, Held::of_activation(role, refusal), &exit);
+                self.held_as_marked(at, member, Held::of_activation(role, refusal), recovery);
                 return Ok(());
             }
             super::owners::Incarnation::Ended(exit @ crate::host::Exit::Rerun(_), refusal) => {

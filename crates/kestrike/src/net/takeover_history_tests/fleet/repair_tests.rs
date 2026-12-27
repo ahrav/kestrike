@@ -375,7 +375,7 @@ fn another_hosts_pause_counts_no_silent_tick_of_the_silent_standby() {
         pause(4, hosts::PAUSE_ROUNDS),
     ];
     let config = Config::standby_silent(1);
-    let report = super::host_tests::scripted_with(&config, script, false);
+    let report = super::host_tests::scripted(&config, script);
     let fired = &report.hosts.fired;
     assert!(matches!(fired[..], [Some(_), Some(_)]), "{fired:?}");
     let silent = u64::from(report.recon.paused_ticks) * reconcile::TICK_ROUNDS;
