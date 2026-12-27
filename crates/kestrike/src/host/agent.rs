@@ -820,11 +820,7 @@ impl Agent {
                     own.recovery.age_us =
                         (age.filter(|_| kept)).and_then(|(age, waited)| age.checked_add(waited));
                 }
-                let entry = VolumeEntry {
-                    phase: Some(status.phase),
-                    ended: status.ended,
-                    ..own
-                };
+                let entry = Self::stamped(status, own);
                 let left = (self.left.iter()).find(|left| {
                     (left.volume, left.shard) == (status.volume, status.shard)
                         && left.incarnation < status.incarnation
@@ -980,6 +976,15 @@ impl Agent {
         let again = (self.unserved.iter()).any(|kept| kept.role == role && kept.starts > 1);
         let unentered = status.tenure.is_none() && status.entry.is_none();
         owned && early && unentered && (status.ended == Some(Ended::Held) || again)
+    }
+
+    /// A report carries `own` with `status.phase` and `status.ended`.
+    fn stamped(status: &Status, own: VolumeEntry) -> VolumeEntry {
+        VolumeEntry {
+            phase: Some(status.phase),
+            ended: status.ended,
+            ..own
+        }
     }
 
     fn own_entry(status: &Status) -> Option<VolumeEntry> {
@@ -1304,13 +1309,15 @@ impl Agent {
         let view = self.synced.as_deref().unwrap_or_default();
         let admitted = |left: &Left| !view.iter().any(|listed| Self::passed(left, listed));
         let left = left.filter(|left| kept.is_some() || admitted(left));
+        let reported = || Self::stamped(status, entry).encode().is_ok();
         match (left, at) {
+            (None, None) => {}
+            _ if !reported() => {}
             (Some(left), Some(at)) => self.left[at] = left,
             (Some(left), None) => self.left.push(left),
             (None, Some(at)) => {
                 self.left.swap_remove(at);
             }
-            (None, None) => {}
         }
     }
 
