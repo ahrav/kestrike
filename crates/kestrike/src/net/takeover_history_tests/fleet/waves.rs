@@ -903,12 +903,8 @@ impl<'c> Fleet<'c> {
         if schema == crate::failover::report::READS.1 {
             let writer = (host, &super::hosts::host_key(host), report.writer.boot);
             let slot = (report.sequence, report.sealed_at_us);
-            return crate::failover::report::form_tests::sealed_10(
-                writer,
-                &report.host,
-                &report.entries,
-                slot,
-            );
+            use crate::failover::report::{ENTRY_10, form_tests::sealed_as};
+            return sealed_as::<ENTRY_10>(10, writer, &report.host, &report.entries, slot);
         }
         bytes[4..6].copy_from_slice(&schema.to_be_bytes());
         bytes
@@ -1814,7 +1810,12 @@ fn ended_witnesses(report: &super::Report, transfer: &Transfer) -> Vec<(bool, &'
                 ))
             && park.commands.is_empty()
             && (park.left.as_ref()).is_some_and(|(_, exit)| {
-                *exit == Some(crate::host::Exit::Rerun(crate::host::Rerun::RoleChanged))
+                matches!(
+                    exit,
+                    Some(crate::host::Exit::Rerun(
+                        crate::host::Rerun::RoleChanged | crate::host::Rerun::RoleUnsettled
+                    ))
+                )
             })
     });
     let fresh = super::reconcile::Repair::Need(Need::Fresh);
