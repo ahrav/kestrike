@@ -2344,9 +2344,11 @@ While the remedy is open, the operator does not:
   `unloadable` names a slot, which the recovery guide's row `load-refused` covers. For a `stale-write` entry one
   further cause is no damage: the refusing build's declared row for the checkpoint unit reads through version 1
   alone, as an earlier artifact's does, and the build that last served the volume declares writes of version 2.
-  Such a build refuses every slot that states a pair, a whole one among them, so its entry shows the version, and
+  Such a build refuses every slot that states a pair, a whole one among them, so its entry says nothing of
+  the device either way, and an `unloadable` entry shows that the record still names the checkpoint:
   [RB-rollback](RB-rollback.md#what-the-code-does) states the floor and what a start below it leaves. Compare
-  the two builds' declared rows for the checkpoint unit (`kestrike-inspect format-set`) before reading the entry
+  the two builds' declared rows for the checkpoint unit (`kestrike-inspect format-set`), under the marks
+  above, before reading the entry
   as damage. A `stale-write` entry whose
   `entries.retention` reads `first_damage` null and `failed_units` 0 and counts `suffix_damage` above 0 can come
   from a suffix insert, or the new entry of a REPLACE, of the incarnation 0 or of an expiry pair that is neither

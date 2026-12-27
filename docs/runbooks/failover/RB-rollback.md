@@ -101,24 +101,28 @@ slot that states a pair at unit 0's content check and loads nothing from it. The
 commit of the change that brought the read of version 2, or of a later commit: a build that reads version 2 under
 a row that declares writes of version 0 alone keeps a stated pair that its row leaves out.
 
-A start below that floor is final for the warm set of the volume it opens, and it reads as another fault.
+A start below that floor can cost the volume it opens its whole warm set, and it reads as another fault. An
+emergency return begins with a build at or above the floor: an artifact below it reads a slot of the later
+version as a stale write, and its cold fallback drops the checkpoint as it drops one.
 Such a start comes by a road around the gate's refusal: a host started from an older image, a host moved
 outside the gate, or a return of every host to such an artifact over kept volumes. The warm load of an artifact
 that reads through version 1 alone, over a slot that states a pair, ends `entries.metadata` `unloadable` with
 `entries.load_refusal` `stale-write` and, where its report carries the field, `entries.load_cause` `saved`.
 Those labels name a stale write in the saved
-state, and here they show no damage of the device: such an artifact refuses every slot that states a pair, a
-whole one among them, and a build at or above the floor loads a whole slot. Where the entry of an artifact below the floor
-reads those labels on a volume that a build which declares writes of checkpoint unit version 2 served last, the
-entry shows the version, and no step for a damaged device follows from it. The cause
+state, and here they say nothing of the device either way: such an artifact refuses every slot that states a pair, a
+whole one among them, and a start of a build at or above the floor reads whether the slot is whole. An entry
+that reads `unloadable` with them shows that no clear committed: the shard record still names the
+checkpoint. Let that artifact start no more over the volume and start a build at or above the floor. No run
+has shown that start open warm. The cause
 `Saved` is one the cold fallback drops for
 ([RB-blocker](RB-blocker.md#the-cold-fallback-behind-an-unloadable-warm-load)). Where the artifact's
-composition calls the fallback and its conditions hold, the refusing tenure clears the checkpoint, the cut and
-the suffixes from the shard record, and the next incarnation opens cold with an empty index and the reason
-`LoadRefusal::StaleWrite cause=Saved`. The record then
-names no checkpoint for any build: a build at or above the floor that starts behind the clear opens cold as
+composition calls the fallback and its conditions hold, the refusing tenure, whose open ends with the reason
+`LoadRefusal::StaleWrite cause=Saved`, clears the checkpoint, the cut and
+the suffixes from the shard record, and the next incarnation opens cold with an empty index: its entry reads
+`open`, with `stale-write` and `saved` beside it or with neither. The record then
+names no checkpoint for any build, until a tenure publishes a checkpoint of its own: a build at or above the floor that starts behind the clear opens cold as
 well, so a return to the later build brings back nothing of the warm set, and the index refills from the
-origin. Where the artifact's composition holds, each of its starts refuses the same way and the shard record
+origin. Where no entry is at hand, read the checkpoint of `kestrike-record 'shard#<shard>'`. Where the artifact's composition holds, each of its starts refuses the same way and the shard record
 keeps the checkpoint's name.
 
 A build of this revision declares reads and writes of shard formats 2 to 7.

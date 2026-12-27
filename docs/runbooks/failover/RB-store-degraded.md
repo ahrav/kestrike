@@ -184,7 +184,8 @@
       before a complete reply, which the outage itself gives. The unit starts again by itself; read
       `status.json` once a run publishes again, and go on to step 2 where the provider's check of this step
       or the hosts' entries show an outage. Where the provider's check passes and
-      the runs still end so, the store is not the cause: read the line's `step` with its `kind` and this
+      the runs still end so, that check shows no outage of the store, and the cause can stand on the host's
+      own path: read the line's `step` with its `kind` and this
       step's two reads on
       `{reconciler_host}` by [the reconciler guide](../../agents/reconciler.md#name-service-and-network-path).
       Read first the host that the line names behind the word `at`, the endpoint that the open asked. Where
@@ -218,7 +219,7 @@
       whose name reads `ExpiredTokenException`, `InvalidSignatureException` or `UnrecognizedClientException` goes
       to `{escalation_owner}` as well, with the line and the time
       `date -u` prints on `{reconciler_host}` beside a reference clock's. For
-      every other code escalate to
+      every other code, and for a `DescribeTable reply is unusable` line, which holds no code, escalate to
       `{escalation_store}` with the line and the provider's check of this step, and go on to step 2 for the
       hosts where their entries or that check show an outage. Issue no start and stop nothing for a unit that
       ended on such a line. A unit that reads `inactive`
@@ -254,7 +255,8 @@
     `entries.serving` `serving`, `entries.withheld` false and `entries.refusal` null.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
-- **Evidence:** the unit's state, the documents and entries, the two readings on `{reconciler_host}`, and,
+- **Evidence:** the unit's state, the documents and entries, the two readings on `{reconciler_host}` where
+  a branch made them, and,
   where the unit runs, a tick's line for the store's failed reads or the record that none was found.
 
 ### Step 2: Wait and observe
@@ -447,9 +449,12 @@ backup, so a tenure on the restored table can activate a session number under wh
 journal blocks, and a load then applies such a block where it stands behind the later tenure's own and its
 first part continues their record sequence, the
 history that the premise RESTORE of `docs/storage-assumptions.md` rules out; a person asked to reopen first
-keeps the fleet closed and starts no process that opens `{store_table}`, so that no host takes a tenure and
-attaches a volume, and escalates to `{escalation_store}` for a raise
-of each shard's generation above every generation ever issued for the shard, before the restore and behind it.
+keeps the fleet closed and starts no process that opens `{store_table}`, so that no host takes a tenure on
+the restored table, and escalates to `{escalation_store}` for the conditions of that premise: a raise
+of each shard's generation above every generation ever issued for the shard, before the restore and behind it,
+the latest record and complete coverage. Where the restore wrote to a new name, owners on `{store_table}`
+still run, attach volumes and issue generations, and the raise counts those up to the stop of the last of
+them.
 
 ### Step R1: Stop the reconciler before the restore
 

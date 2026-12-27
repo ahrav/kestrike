@@ -2710,7 +2710,7 @@ The files:
   run before it: behind a step back across a restart, and behind a clock
   that ran ahead through earlier runs and was set right. The stamp counts
   only from a file of the service's user with no group or other permission
-  and at most 17,280 bytes, the longest status, that verifies under the
+  and at most 17,488 bytes, the longest status, that verifies under the
   run's status key as a status of its `writer` in the schema the build
   seals. The first tick whose seal the floor raised prints, behind its
   publish,
@@ -2726,7 +2726,14 @@ The files:
   for a file that fails those checks or a read that fails, and
   `the state directory's status.sealed does not verify as a status of this run's writer (<refusal>), ...`
   for a damaged file, another key, another `writer` or a status of another
-  schema. Behind such a line, and under a state directory made anew, the
+  schema. The first run on a build of another sealed schema prints the
+  last of the three with `Schema { found: <n> }`, the schema of the file
+  the earlier build left, under a clock that never moved; a zone's first
+  run behind `init` and a host's first run behind a takeover that brought
+  no `status.sealed` print the first. The line states what the run read at
+  its start and shows no refusal by itself: a verifier that reads the
+  run's schema accepts such a run where the wall clock did not step.
+  Behind such a line, and under a state directory made anew, the
   floor is absent: after the wall clock steps back across that restart, or
   is set right behind four runs under a clock that ran ahead, a verifier
   can refuse the new run's statuses as `Duplicate` until a
@@ -3657,6 +3664,21 @@ An executable of an earlier build prints
 ``no watermark is recorded; run `init` for a new state directory`` there, with
 other words behind it, and the rule for it is this paragraph's: a host
 that takes a zone over runs no `init`.
+Bring that host's `status.sealed` the same way, as its last run left it,
+as a file of the service's user with mode 0600:
+`install -o kestrike-reconciler -g kestrike-reconciler -m 0600 <copy> /var/lib/kestrike-reconciler/status.sealed`.
+The new host's first run reads the seal stamp in it and seals above it
+([Status output](#status-output)). A new host that starts without the file
+prints
+`the state directory holds no status.sealed, so this run's seals carry the wall clock's reading`
+and seals by its own clock: where the former host's last four runs sealed
+above that clock, under a clock that ran ahead or behind the line
+`... so each seal carries <f> us until the clock passes it` of a run that
+followed its correction, a verifier refuses each status of the new host as
+`Duplicate` until the new host's clock passes the lowest stamp it kept. A
+copy that belongs to another user, or that grants its group or others a
+permission, starts the same way, behind
+`the state directory's status.sealed could not be read (<error>), ...`.
 Where that host is gone,
 or no copy is shown to hold every mark its runs raised, start nothing and
 take step W1 of `docs/runbooks/failover/RB-store-degraded.md`, which keeps
@@ -4017,7 +4039,8 @@ The run resolves an endpoint's name through the host's C library: the
 resolver file and the name service switch. A lookup sends two queries,
 for the IPv4 and the IPv6 addresses, and returns when both are answered.
 Each of the run's three clients, the store's and the two EC2 listings',
-keeps the most recent answer that holds an address. A request takes the
+keeps one answer that holds an address, that of the lookup that began
+last among those that held one. A request takes the
 kept addresses while they are younger than 30 s and waits for no lookup.
 From an age of 5 s, a request also starts one lookup that renews them,
 on a helper thread, one at a time for each client. So in the steady
@@ -4119,7 +4142,8 @@ What a failure of the name service or of the path reads as:
   `step` and `kind` ([Failed reads](#failed-reads)). The status line
   leaves the source out of `complete=`, the shards whose reads failed
   read `Unobserved` with the blocker `StoreUnavailable`. A tick that
-  lasts longer than `tick_us`, by a lookup wait or by any other cause,
+  lasts longer than `tick_us` ahead of its publish, by a lookup wait or by
+  any other cause,
   prints `tick N took ... us, longer than tick_us`, unless the run ends in
   that tick ahead of the line ([Tick timing](#tick-timing)).
 

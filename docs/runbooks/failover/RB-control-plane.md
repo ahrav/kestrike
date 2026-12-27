@@ -210,7 +210,11 @@
     of the run before it ([the reconciler guide](../../agents/reconciler.md#status-output)). Read the journal
     back to the time the clock was set right. The line of any run since then counts for each later run: a later
     run reads the low stamp that the refused run wrote and prints no line. A run of an earlier build prints
-    none. Where the journal holds no such line, read the
+    none. The line states what the run read at its start and shows no refusal by itself: a zone's first run
+    behind `init`, a host's first run behind a takeover that brought no `status.sealed` and the first run on a
+    build of another sealed schema each print it under a clock that never moved, the last as
+    `... does not verify as a status of this run's writer (Schema { found: <n> }), ...` with the schema of the
+    file the earlier build left. With such a line or without one, read the
     schema the service seals and the time of the unit's last start: the `status_schema=<n>` line of the unit's running
     invocation, which each run prints once, ahead of the status line of the first tick whose sealed status it published,
     and the start that `--timestamp=unix` prints as `ExecMainStartTimestamp=@<seconds>`, a count of seconds since the Unix
@@ -836,13 +840,13 @@
 
     | Row | The reply | What it shows | Act |
     | --- | --- | --- | --- |
-    | 1 | No reply, or a reply that lacks one of the seven values | The read failed. | Start and repair nothing. Escalate to `{escalation_owner}` with what the command printed. |
-    | 2 | `LoadState=not-found` | No unit is installed on this host. | Start nothing. Confirm the host is `{reconciler_host}`; the unit is installed and enabled as [the reconciler guide](../../agents/reconciler.md#deployment) states before this procedure applies. Escalate to `{escalation_owner}`. |
+    | 1 | No reply, or a reply that does not print all seven names. A name with nothing behind its `=`, as `Job=`, is printed. | The read failed. | Start and repair nothing. Escalate to `{escalation_owner}` with what the command printed. |
+    | 2 | A `LoadState` other than `loaded` | The service manager holds no unit that it can start: `not-found` shows that none is installed on this host, and every other word, as `masked` or `bad-setting`, a unit file that it refuses. | Start nothing. For `not-found`, confirm the host is `{reconciler_host}`; the unit is installed and enabled as [the reconciler guide](../../agents/reconciler.md#deployment) states before this procedure applies. Escalate to `{escalation_owner}` with the reply. |
     | 3 | `ActiveState=active` | The unit runs. | Issue no start. A unit that prints no line and a unit whose loop refuses the directory file take their branches below. A run that ended ahead of the active one takes the branch of its ending by the journal read, with no start. |
     | 4 | A `Job` that is not empty, or an `ActiveState` other than `inactive`, `failed` and `activating` with the `SubState` `auto-restart` | The service manager has queued a job for the unit, as the start of a restart it scheduled, or the unit is between two states. | Issue no start. Take the wait below. |
     | 5 | An `InvocationID` with no value | The service manager kept nothing of the last run: a stopped unit that no loaded unit refers to reads so. The reply classes the unit, and its enablement does not. | The journal read below gives the ending, and rows 6 to 8 give the branch by it. |
     | 6 | `ExecMainCode=1` with an `ExecMainStatus` of 2, 3, 4 or 126 | The run ended by an exit that the unit does not restart (`RestartPreventExitStatus=2 3 4 126`). | Issue no start on this reply, whatever an earlier reply read. Take that exit's branch. |
-    | 7 | `ExecMainCode=1` with an `ExecMainStatus` of 0 or 1 | The run ended by a stop (0) or by exit 1. | The branch for 1, or a stop. |
+    | 7 | `ExecMainCode=1` with an `ExecMainStatus` of 0 or 1 | The run ended by exit 1, or by exit 0: a stop, or a SIGTERM or SIGINT that the program caught. | The branch for 1, or a stop. |
     | 8 | `ExecMainCode=1` with another `ExecMainStatus`, or an `ExecMainCode` of 2 or 3 | The run ended by another exit status, or by a signal, whose number `ExecMainStatus` then holds. | The branch for any other exit status or a death by a signal. |
     | 9 | Every other reply, as an `ExecMainCode` of 0 | The service manager holds no ended run. | Start and repair nothing. Escalate to `{escalation_owner}` with the reply. |
 
@@ -864,6 +868,9 @@
     - Anything else, and a read that does not count: the exit is unread. Start and repair nothing, and
       escalate to `{escalation_owner}` with what the command printed.
 
+    A `Dependency failed` or `Failed to start` record behind the ending shows a start that made no run:
+    start nothing and escalate to `{escalation_owner}` with the records.
+
     The wait, for row 4. Make the read again every 15 s. Where the reply still fits row 4 at 300 s behind
     the first reply that did (the unit's `TimeoutStopSec`; a job that waits in the queue has no time limit
     of its own), start and repair nothing, record the first and the last reply with the reply of
@@ -877,7 +884,8 @@
     reply, make the read once more: a reply that still reads `auto-restart` under the same `InvocationID`
     is escalated to `{escalation_owner}` with both replies, and every other reply goes by the table.
 
-    The start rule, for rows 7 and 8. Where a branch of row 7 or row 8 calls for a start, make the read
+    The start rule, for every start of this step. Where a branch calls for a start, behind a repair as
+    well, make the read
     again directly ahead of it, under the lock that the Action takes for a start. Start the unit
     (`sudo systemctl start kestrike-reconciler`) only where that reply reads `inactive` or `failed` with an
     empty `Job` and holds the `InvocationID`, the `ExecMainCode` and the `ExecMainStatus` of the recorded
@@ -885,18 +893,27 @@
     read, made again, also prints the recorded `Started` line as its last one. Every other reply gets no
     start: record it in place of the earlier one and take the table from its first row. A start is tried
     behind at most two such reads: where the second reply gets no start either, issue none in this step
-    and escalate to `{escalation_owner}` with each reply. Behind an exit 2, 4 or 126 that such a reply
+    and escalate to `{escalation_owner}` with each reply. Issue no start either where the journal read
+    shows the unit's last two runs in a row, by the rule below, and the Deviation counts both: the
+    Deviation stopped that unit, and its next start is `{escalation_owner}`'s. Ahead of a start, where
+    step 1's Action allows a read of the last `status.json`, record its shard rows whose `moved` is an
+    object, which the start clears. Where the start command exits above 0, or has not returned at
+    300 s, no run is shown: start nothing further, record what it printed with the journal read, and
+    escalate to `{escalation_owner}`. Behind an exit 2, 4 or 126 that such a reply
     first shows, step 1's rule on `status.json` and `{state_dir}` holds from that reply on.
 
     Two runs in a row, for the Deviation. Another `InvocationID`, or another last `Started` line, shows a
     later run and does not show the next one. Two runs that ended by exit 1, by another status outside 2
     to 4 and 126 or by a signal stand in a row only where the journal read prints the later run's `Started`
-    line as the first one behind the earlier run's ending. A later run that stands in no row with the
+    line as the first one behind the earlier run's ending. Where the recorded reply holds an
+    `InvocationID`, the journal read with `INVOCATION_ID=<InvocationID>` behind
+    `UNIT=kestrike-reconciler.service` prints the records of that run alone, its `Started` line first. A
+    later run that stands in no row with the
     recorded one is a first run, by the row of its own reply.
   - 1, or a stop: where the ended run's line reads `store table ...: DescribeTable call failed` with
     `stage: Connect`, read the line's `step` with its `kind` ahead of any start and make the two reads of
     [RB-store-degraded step 1](RB-store-degraded.md#step-1-confirm-the-outage) on `{reconciler_host}`, a few
-    times each: `time getent ahosts dynamodb.{region}.amazonaws.com` and the `openssl s_client` read of
+    times each and each under `timeout 10`: `time getent ahosts dynamodb.{region}.amazonaws.com` and the `openssl s_client` read of
     [the reconciler guide](../../agents/reconciler.md#name-service-and-network-path). Read the `step`, its
     `kind` and the two readings as that step's exit 1 branch does, and a `lookup` of another `kind` than
     `WouldBlock` or a cause of the TLS handshake by
@@ -908,9 +925,10 @@
     host's name service or its network path, escalate to `{escalation_network}` with the line and
     the readings and tell `{escalation_owner}`; a referral to step H1 keeps the escalation that step
     selects, `{escalation_owner}` for a host clock that reads wrong. In each of these cases issue no start
-    while the fault is
+    and stop nothing while the fault is
     named: a start ends the same
-    way while it stands. Change no resolver file and no trust store under this runbook. A line
+    way while it stands, and the unit starts again by itself every 75 s and opens the table once the
+    open's call answers. Change no resolver file and no trust store under this runbook. A line
     `store table ...: DescribeTable returned ...` or `store table ...: DescribeTable reply is unusable`, and a
     `DescribeTable call failed` line with `stage: Exchange`, is the line of a failed open of the store table:
     the branch of [RB-store-degraded step 1](RB-store-degraded.md#step-1-confirm-the-outage) for a unit that
@@ -1500,7 +1518,9 @@
     exits 126 with another line or with none goes by the next branch's record and its escalation, with no
     start: the unit does not restart on 126.
   - Any other exit status, or a death by a signal (row 8 of the read; a Rust panic exits 101): record the
-    status and the ended run's journal lines: of the
+    status and the ended run's journal lines: where the reply holds the run's `InvocationID`, the
+    program's lines that `journalctl _SYSTEMD_INVOCATION_ID=<InvocationID> -n 50 --no-pager` prints, the
+    run's last 50; else of the
     journal's last lines (`journalctl -u kestrike-reconciler -n 50`) those of that run alone, which stand
     behind its `Started` line, and no line of an earlier run. The unit restarts by itself after 75 s; when it is stopped,
     start it once, by the start rule above. When the next run also ends by exit 1, by another
@@ -1515,7 +1535,8 @@
   tick. The load, the link check and the reload are read from the new run's journal: a run reaches its first
   status line only behind all three, and a run whose watermark fails one of them ends with exit 4 and its
   `state directory <path>: ...` line. Where the journal of the start is not read, record the reload as unread.
-- **Timeout:** two tick periods (`tick_us`, default 10 s). A first tick that takes longer than two tick periods
+- **Timeout:** two tick periods (`tick_us`, default 10 s); 10 s for each of the exit 1 branch's two reads
+  on `{reconciler_host}`. A first tick that takes longer than two tick periods
   delays the `status_schema=<n>` line and the first status line past this timeout. While the unit stays active
   that delay is no failure of the restart: wait the time that
   [the reconciler guide](../../agents/reconciler.md#a-tick-that-runs-over) gives for the zone's tick, from its two
@@ -1525,8 +1546,8 @@
   end by exit 1, by another status
   outside 2 to 4 and 126 or by a signal, whether or not the two match: stop the unit
   (`sudo systemctl stop kestrike-reconciler`) and escalate to `{escalation_owner}`. A run that ended by exit 1
-  on a line that the Action sends to RB-store-degraded step 1 or to `{escalation_owner}` as a failed credential
-  read is not stopped here, however many such runs stand in a row: its party holds the line, and a stopped
+  on a `store table ...: DescribeTable` line is not stopped here, whatever its `stage` reads and however
+  many such runs stand in a row: RB-store-degraded step 1 stops nothing for a failed open, its party holds the line, and a stopped
   unit would not open the table when the cause ends.
 - **Retry or reconcile:** at most one start per repair, each under the Action's lock and read of the unit's
   holds.
