@@ -274,7 +274,7 @@ fn the_rows_of_a_slot_of_two_read_each_endpoint_s_session_and_count_no_stranger(
     assert_eq!(free, 1, "each client took 4 of the pool's 9 buffers");
 }
 
-/// The scripted stages' configuration as a slot of an owner and its standby whose standby's client holds `boxes` fetch boxes and `slots` request slots, beside the owner's 4 boxes and 2 request slots, over 10 data buffers of the receive pool.
+/// The scripted stages' configuration as a slot of an owner and its standby whose standby's client holds `boxes` fetch boxes and `slots` request slots, beside the owner's 4 boxes and 2 request slots, over 20 data buffers of the receive pool.
 fn scripted_pair(boxes: u32, slots: u32) -> Config {
     let mut config = config_tests::config();
     config_tests::paired_at_one_address(&mut config);
@@ -307,20 +307,20 @@ fn a_start_of_a_slot_of_an_owner_and_its_standby_stands_over_the_scripted_stages
     assert_eq!(release.stages, RELEASE);
 }
 
-/// The fetch boxes of a slot's clients are held together to the receive pool's data buffers, at the start's driver stage. The receive pool of the scripted pair holds 12 buffers of which the reserve keeps 2, so 10 serve data. With the owner's 4 boxes, a standby of 6 boxes starts; a standby of 7 passes the load, since each client's boxes are within the 10, and is refused by the request driver's build as `Boxes`, at the driver's stage, behind the bring-up's stages. The load reads no client's fetch boxes, so a pool sized for one endpoint is refused there for two.
+/// The fetch boxes of a slot's clients are held together to the receive pool's data buffers, at the start's driver stage. The receive pool of the scripted pair holds 22 buffers of which the reserve keeps 2, so 20 serve data. With the owner's 4 boxes, a standby of 16 boxes starts; a standby of 17 passes the load, since each client's boxes are within the 20, and is refused by the request driver's build as `Boxes`, at the driver's stage, behind the bring-up's stages. The load reads no client's fetch boxes, so a pool sized for one endpoint is refused there for two.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
 )]
 #[test]
 fn the_fetch_boxes_of_both_clients_are_held_to_the_receive_pool_at_the_driver_s_stage() {
-    let fitting = Scripted::new().start(scripted_pair(6, 2), None, None);
-    let runtime = fitting.expect("10 boxes over 10 data buffers start");
+    let fitting = Scripted::new().start(scripted_pair(16, 2), None, None);
+    let runtime = fitting.expect("20 boxes over 20 data buffers start");
     assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
     let scene = Scripted::new();
-    let refused = scene.start(scripted_pair(7, 2), None, None).err();
+    let refused = scene.start(scripted_pair(17, 2), None, None).err();
     let Some(StartError::Stage(refusal)) = refused else {
-        panic!("11 boxes over 10 data buffers are refused at a stage: {refused:?}");
+        panic!("21 boxes over 20 data buffers are refused at a stage: {refused:?}");
     };
     assert_eq!(refusal.stage, Stage::Driver);
     assert_eq!(refusal.cause, Failure::Driver(DriverError::Boxes));
