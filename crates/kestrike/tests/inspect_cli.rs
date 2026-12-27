@@ -52,6 +52,13 @@ mod version;
 )]
 mod format_set_word;
 
+#[path = "support/file_size_limit.rs"]
+#[allow(
+    dead_code,
+    reason = "the format helper's runs under a file size limit call it, and this target starts none of them"
+)]
+mod file_size_limit;
+
 fn scratch(name: &str) -> PathBuf {
     // SAFETY: `geteuid` has no caller-side safety preconditions.
     let owner = unsafe { libc::geteuid() };

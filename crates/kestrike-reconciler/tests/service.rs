@@ -43,6 +43,9 @@ mod format_set_word;
 #[path = "../../kestrike/tests/support/format_set_refusal.rs"]
 mod format_set_refusal;
 
+#[path = "../../kestrike/tests/support/file_size_limit.rs"]
+mod file_size_limit;
+
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::fs;

@@ -1,8 +1,8 @@
 //! What a program's word `format-set` owes, for the case of each program beside the inspector that has the
 //! word. A test target includes this file by path and gives [`printed_set`] the program it built.
-//! The helper creates directories under `scratch::temp_base()`. The test target defines `scratch` and
-//! `local_fs` at its crate root. The child-side setup of each run under a file size limit is `capped` of
-//! `file_size_limit.rs`, which this file includes by path, so both format helpers share one ([`run_limited`]).
+//! The helper creates directories under `scratch::temp_base()`. The test target defines `scratch`,
+//! `local_fs` and `file_size_limit` at its crate root. The child-side setup of each run under a file size
+//! limit is `capped` of `file_size_limit.rs`, so both format helpers share one ([`run_limited`]).
 
 use std::fs::{self, File};
 use std::io::{ErrorKind, Read, Seek, SeekFrom};
@@ -11,9 +11,6 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
-
-#[path = "file_size_limit.rs"]
-mod file_size_limit;
 
 /// The name [`printed_set`] starts its program under: the path of the shell, a file of the host that is no
 /// program of this workspace, which [`at_the_file_size_limit`] starts as well.
@@ -76,7 +73,9 @@ pub fn not_run(reason: &str) {
 /// core file in `dir`.
 pub fn run_limited(command: &mut Command, dir: &Path, bytes: u64) -> Output {
     let command = command.env_clear().current_dir(dir).stdin(Stdio::null());
-    file_size_limit::capped(command, bytes).output().unwrap()
+    crate::file_size_limit::capped(command, bytes)
+        .output()
+        .unwrap()
 }
 
 /// Starts `program` with the word on a standard output that is a regular file under a file size limit of
