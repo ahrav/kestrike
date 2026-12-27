@@ -145,7 +145,8 @@ pub trait Kernel {
     /// are built on it, so an implementation that judges a listing run, or
     /// answers one itself, does so here and in none of the three. An
     /// implementation that starts a process for a listing, or wraps one
-    /// that does, overrides or forwards this method as well: the provided
+    /// that does, overrides or forwards this method as well: with no bound,
+    /// the provided
     /// primitive starts the program as `start` does, which for the system
     /// kernel is a run that is no listing run, with neither that run's
     /// judgment nor the bound on its drop (`Running::listing` in

@@ -437,7 +437,8 @@ impl Running {
     /// would make one word of two names `ip` printed apart. A run
     /// of `ip` that writes is no listing run: a text behind its
     /// commands does not undo them. A listing run that is dropped
-    /// unfinished kills its tool, awaits the reap for up to the cleanup
+    /// unfinished kills its tool where a signal reaches it, awaits the
+    /// reap for up to the cleanup
     /// bound and then leaves the tool unreaped where its exit has not
     /// come, where the drop of every other run waits until the tool's
     /// exit: the mode is for a tool that changes nothing on the host and
@@ -611,11 +612,11 @@ impl Running {
     /// unsettled, a failed capture, a failed read of its standard output
     /// or a failed wait for its exit, and at the drop of a
     /// [listing](Self::listing) run that left it unsettled, and
-    /// awaits its reap for the cleanup bound, as [`stop`](Self::stop) does,
+    /// awaits its reap for up to the cleanup bound, as [`stop`](Self::stop) does,
     /// and gives up the runner's handle. A stop's refusal records whether
-    /// the tool was reaped, and the error this run answers records
-    /// nothing of the tool. Where the wait in `poll` answers an error with the
-    /// tool unsettled, the run waits on
+    /// the tool was reaped, and neither the error this run answers nor
+    /// the drop records anything of the tool. Where the wait in `poll` answers an error with the
+    /// tool unsettled, the run or the drop waits on
     /// without blocking until the exit or the bound
     /// ([`Tool::reap_killed`]): through the confirmed descriptor where
     /// `poll` on it failed, and by PID where the kill went by PID and the

@@ -1030,7 +1030,8 @@ impl Kernel for Withholding {
 /// go.
 /// Behind that judgment it holds its premise: at the bind's return each
 /// program had ended and its exit was still withheld. The premise is read
-/// last because a bind that waited the tracers out has reaped both
+/// at the bind's return, ahead of the tracers' end, and judged last,
+/// because a bind that waited the tracers out has reaped both
 /// programs by its return, and its failure is the judgment's, on its
 /// time. The case ends and reaps each tracer and then each program, and a
 /// tracer it does not reach ends behind [`WITHHELD`].
