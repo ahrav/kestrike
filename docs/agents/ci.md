@@ -2390,7 +2390,8 @@ started in the clone without the `+` form, a `cargo kani` among them, rustup
 adds those components to the release's toolchain, whose tree the lane's
 identity records. `cargo kani --version` then prints the version in the place
 of the loader's line. The lane's identity records the bundle's tree with that
-driver in it, under another digest than the release's.
+driver in it, under another digest than the release's, and the lane's
+judgment holds the bundle to the digest that identity took and to no pin.
 
 ### The Kani subject list
 
