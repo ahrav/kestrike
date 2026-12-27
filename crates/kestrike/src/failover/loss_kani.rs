@@ -362,7 +362,7 @@ mod verification {
         let rows = Rows {
             records: &held,
             owner: verdict(),
-            known_us: kani::any(),
+            parked_us: kani::any(),
             dwell_us: kani::any(),
             terminated: &[ended],
             error_views: kani::any::<bool>().then(kani::any),
@@ -401,7 +401,7 @@ mod verification {
             && device
             && stopped
             && rows.owner == Some(HostEvidence::Live)
-            && (!committed || rows.known_us >= rows.dwell_us);
+            && (!committed || rows.parked_us >= rows.dwell_us);
         assert_eq!(opened.is_some(), parked);
 
         let bound = match record.binding {
@@ -422,7 +422,7 @@ mod verification {
         kani::cover!(opened.is_some() && record.reach == Reach::Instance && committed);
         kani::cover!(opened.is_some() && record.reach == Reach::Attached && !committed);
         kani::cover!(opened.is_none() && own.metadata == Some(Metadata::SlotUnreadable));
-        kani::cover!(opened.is_none() && committed && rows.known_us < rows.dwell_us);
+        kani::cover!(opened.is_none() && committed && rows.parked_us < rows.dwell_us);
         kani::cover!(instance.is_some() && record.reach == Reach::Instance);
         kani::cover!(instance.is_some() && record.attempts == 0 && record.binding.is_none());
         kani::cover!(instance.is_some() && record.reach == Reach::Attached);

@@ -618,7 +618,7 @@ pub(crate) mod single_reach {
     pub(crate) struct Tick {
         records: ShardRecords,
         owner: Option<HostEvidence>,
-        known_us: u64,
+        parked_us: u64,
         terminated: Vec<InstanceId>,
         error_views: Option<u32>,
         loss_ticks: u32,
@@ -651,7 +651,7 @@ pub(crate) mod single_reach {
                     },
                 },
                 owner: Some(HostEvidence::Live),
-                known_us: DWELL_US,
+                parked_us: DWELL_US,
                 terminated: Vec::new(),
                 error_views: Some(0),
                 loss_ticks: 2,
@@ -662,7 +662,7 @@ pub(crate) mod single_reach {
             Rows {
                 records: &self.records,
                 owner: self.owner,
-                known_us: self.known_us,
+                parked_us: self.parked_us,
                 dwell_us: DWELL_US,
                 terminated: &self.terminated,
                 error_views: self.error_views,
@@ -784,7 +784,7 @@ pub(crate) mod single_reach {
             ..committed()
         });
         let blank = |record| Tick::parked(record, BlankDevice);
-        let short = |tick: Tick| tick.with(|tick| tick.known_us = DWELL_US - 1);
+        let short = |tick: Tick| tick.with(|tick| tick.parked_us = DWELL_US - 1);
         let beside = |tick: Tick| tick.with(|tick| tick.records.judgement.others = 1);
         let verdict = |owner| blank(instance).with(|tick| tick.owner = owner);
         let of = |metadata| Tick::parked(instance, metadata);
@@ -808,12 +808,12 @@ pub(crate) mod single_reach {
             ("a tenure known for less", short(blank(instance)), Nothing),
             (
                 "a pending label waits for nothing",
-                Tick::parked(labeled(pending), OtherDevice).with(|tick| tick.known_us = 0),
+                Tick::parked(labeled(pending), OtherDevice).with(|tick| tick.parked_us = 0),
                 Lost,
             ),
             (
                 "no label waits for nothing",
-                Tick::parked(labeled(None), OtherDevice).with(|tick| tick.known_us = 0),
+                Tick::parked(labeled(None), OtherDevice).with(|tick| tick.parked_us = 0),
                 Lost,
             ),
             (
@@ -951,7 +951,7 @@ pub(crate) mod single_reach {
                 "the bound instance ended beside a cut-off host",
                 Tick::ended(instance).with(|tick| {
                     tick.owner = Some(HostEvidence::Unknown);
-                    tick.known_us = 0;
+                    tick.parked_us = 0;
                 }),
                 Lost,
             ),

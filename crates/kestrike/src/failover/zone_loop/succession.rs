@@ -11,11 +11,12 @@ use std::collections::BTreeMap;
 
 use crate::failover::attachments::InstanceId;
 use crate::failover::loss::{
-    CreateError, Decision, Evidence, Phase, Provider, Receipt, single_reach,
+    CreateError, Decision, Evidence, Phase, Provider, Receipt, refused, single_reach,
 };
 use crate::failover::reconcile::{StandbyGate, marks, misstated};
 use crate::failover::records::{Host, Layout, MIN_ERA, Reach, VolumeId, VolumeState};
 use crate::failover::report::status::AttachOutcome;
+use crate::failover::retire::Target;
 use crate::failover::zone_loop::ZoneLoop;
 use crate::failover::zone_loop::actuate::{Budget, Reason, Tick, Verdict};
 use crate::failover::zone_loop::directory::{DirectoryState, DiskEntry};
@@ -186,6 +187,17 @@ fn read_of(shard: &ShardView) -> Option<&ShardRecords> {
 impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     pub(super) fn prove(&mut self, view: &mut ZoneView, now_us: u64) {
         let single = |records: &&ShardRecords| records.record.reach != Reach::Shared;
+        for records in view.shards.iter().filter_map(read_of).filter(single) {
+            let record = &records.record;
+            let owner = view
+                .hosts
+                .iter()
+                .find(|host| host.entry.host == record.owner);
+            if owner.is_some_and(|host| host.report.is_some()) {
+                let (shard, target) = (record.shard, Target::of(record));
+                (self.survey.exposure).park(shard, target, refused(records), now_us);
+            }
+        }
         let proves = |records: &ShardRecords| {
             let evidence = self.judged(view, records, now_us)?;
             let decision = single_reach(&records.record, &evidence);

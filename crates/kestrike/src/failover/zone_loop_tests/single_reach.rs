@@ -282,10 +282,39 @@ fn a_parked_entry_under_a_committed_label_is_evidence_from_the_300th_second_of_i
             });
             none_over(&mut cell, own, 40, &format!("{row}: the attempt ahead"));
             let own = Some(parked(&cell, metadata));
+            none_over(&mut cell, own, 30, &format!("{row}: the raised attempt"));
             let evidence = next(&mut cell, own);
-            provisions(&cell, evidence, &format!("{row}: the raised attempt"));
+            let row = format!("{row}: the raised attempt at 300 s");
+            provisions(&cell, evidence, &row);
             cell.clean();
         }
+    }
+}
+
+#[test]
+fn the_dwell_counts_from_the_first_survey_that_read_the_parked_entry_and_starts_again_behind_another()
+ {
+    for reach in [Reach::Instance, Reach::Attached] {
+        let mut cell = single_cell(reach, labeled(LabelState::Committed));
+        let own = parked(&cell, Metadata::BlankDevice);
+        let starts = VolumeEntry {
+            metadata: None,
+            phase: Some(OwnerPhase::Starting),
+            ended: None,
+            ..own
+        };
+        let row = |what: &str| format!("{reach:?}: {what}");
+        none_over(&mut cell, Some(starts), 40, &row("a starting owner"));
+        none_over(&mut cell, Some(own), 20, &row("parked"));
+        none_over(&mut cell, Some(starts), 1, &row("started again"));
+        none_over(&mut cell, Some(own), 10, &row("parked again"));
+        cell.silent.push(owner_host());
+        none_over(&mut cell, None, 2, &row("two ticks with no new report"));
+        cell.silent.clear();
+        none_over(&mut cell, Some(own), 18, &row("reported again"));
+        let evidence = next(&mut cell, Some(own));
+        provisions(&cell, evidence, &row("300 s of the second park"));
+        cell.clean();
     }
 }
 
@@ -544,16 +573,15 @@ fn a_failed_volume_with_no_status_is_evidence_behind_its_run_and_beside_a_second
             failed.status, neighbor.status
         );
         let valued = neighbor.status != VolumeStatus::InsufficientData;
-        if ended {
-            listed(&mut cell, owner_host(), InstanceState::Terminated);
-        }
-        let entry = own.map(|own| VolumeEntry {
-            metadata: Some(Metadata::SlotUnreadable),
-            ..own
-        });
-        none_over(&mut cell, entry, 30, &row);
+        let (held_back, shown) = match ended {
+            true => (InstanceState::Terminated, InstanceState::Terminated),
+            false => (InstanceState::Stopping, InstanceState::Running),
+        };
+        listed(&mut cell, owner_host(), held_back);
+        none_over(&mut cell, own, 30, &row);
         cell.fixture.world.volume(volume(2), neighbor);
-        none_over(&mut cell, entry, 4, &format!("{row}: the volume whole"));
+        none_over(&mut cell, own, 4, &format!("{row}: the volume whole"));
+        listed(&mut cell, owner_host(), shown);
         cell.fixture.world.volume(volume(1), failed);
         let beside = |cell: &mut Cell| {
             let survey = surveyed(cell, own);

@@ -5140,14 +5140,14 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     ) -> Option<Evidence> {
         let record = &records.record;
         let shard = record.shard;
-        let since_us = (self.survey.exposure).owned_us(shard, Target::of(record), now_us);
+        let since_us = (self.survey.exposure).parked_us(shard, Target::of(record), now_us);
         let host = (zone.hosts.iter())
             .find(|view| view.entry.host == record.owner && !zone.late_instances);
         let config = self.bounds.config();
         let rows = Rows {
             records,
             owner: host.map(|view| view.verdict),
-            known_us: now_us.saturating_sub(since_us),
+            parked_us: now_us.saturating_sub(since_us),
             dwell_us: config.stopped_dwell_us,
             terminated: &zone.terminated,
             error_views: match zone.late_volumes {
