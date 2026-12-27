@@ -25,7 +25,7 @@ use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, Reads, any, unrecognized}
 use crate::fixtures::close;
 use crate::json::{self, Object, Value};
 use crate::paths;
-use crate::python::{equal, iterated, repr, truthy};
+use crate::python::{equal, iterated, repr, say, truthy};
 use crate::text::{Text, text};
 
 mod run_files;
@@ -302,7 +302,10 @@ const OPTIONS: [Opt; 5] = [
 /// `rejected input: <sentence>` and 2, where the manifest cannot be read or is refused, `registry` or
 /// `revision` fails, a receipt cannot be read or decoded, the manifest declares no such profile,
 /// [`judge_profile`] returns a fault, or the credited or not credited line holds a surrogate, which
-/// UTF-8 cannot encode. A usage fault writes the reader's usage and refusal to `err`
+/// UTF-8 cannot encode. It writes that line through [`say`], which escapes each code point of
+/// U+0000 to U+001F, U+007F to U+009F, U+2028 and U+2029 as Python's `repr` does, so the answer is
+/// one line whatever a name or a text in it holds. A usage fault writes the reader's usage and
+/// refusal to `err`
 /// and returns 2; `-h` writes the help to `out` and returns 0. The caller gives `registry` and
 /// `revision` for the checkout at `top`. `judge` opens each receipt path of `args`, and the
 /// `--manifest` path or `manifest_path(top)`, through any links, and reads each file whole, so the
@@ -359,7 +362,10 @@ pub fn judge<E: fmt::Display, R: fmt::Display>(
         Ok(judged) => judged,
         Err(sentence) => (2, text!("rejected input: ", sentence)),
     };
-    written(out, &format!("{line}\n"), code)
+    let mut out = out;
+    say(&mut out, &line)?;
+    out.flush()?;
+    Ok(code)
 }
 
 /// `receipts` returns the receipt paths of `args`, which `reader` has parsed: the run of values that
