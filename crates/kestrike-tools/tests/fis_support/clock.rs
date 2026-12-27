@@ -330,7 +330,7 @@ pub(crate) fn nanoseconds(seconds: f64) -> u64 {
 #[test]
 fn a_log_reads_contended_under_either_lock_of_another_description_and_where_no_probe_can_tell() {
     let scratch = super::Scratch::new("clock-contended");
-    let logs = scratch.path().join("obs");
+    let logs = scratch.0.join("obs");
     assert!(!contended(&logs), "an absent directory holds no log");
     fs::create_dir(&logs).expect("the directory is made");
     assert!(!contended(&logs), "an empty directory holds no log");
@@ -375,7 +375,7 @@ fn a_log_reads_contended_under_either_lock_of_another_description_and_where_no_p
 #[test]
 fn a_patient_sleep_passes_on_the_system_s_clock_while_the_log_s_lock_is_held() {
     let scratch = super::Scratch::new("clock-patient");
-    let logs = scratch.path().join("obs");
+    let logs = scratch.0.join("obs");
     fs::create_dir(&logs).expect("the directory is made");
     let holder = fs::File::create(logs.join("e1.jsonl")).expect("the log is made");
     let delivered = Delivered::new();
