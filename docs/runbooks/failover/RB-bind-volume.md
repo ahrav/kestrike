@@ -1481,10 +1481,10 @@ What the read does not see:
        behind a bind that met its Expected invariant. Exit 0 with three lines, the last
        `record: of another boot: no read of a device`: go on at 3. Any other answer: make no release, start no
        bind in that directory, and escalate.
-    3. First meet the two prerequisites that the sentences behind this list state for this release, and run
-       no release without both: the checks of the unit `kestrike-bind.service`, where it is installed, and
-       the vouch that the directory, its record and the device's assignment stand unreplaced from item 2's
-       read through the release's return.
+    3. First meet the two prerequisites of this release, and run no release without both: the checks of the
+       unit `kestrike-bind.service`, where it is installed, which the sentences behind this list state, and
+       the vouch for the directory that the Rollback sets ahead of every release, which runs here from item
+       2's read.
        Only under the conditions the Rollback sets ahead of every release, with the hold of item 2 kept, and
        as the next command of this shell:
        `kestrike-bind --release --state-dir {bind_state_dir}`, with `--other-state-dir {other_state_dir}` for
@@ -1527,11 +1527,9 @@ What the read does not see:
     `systemctl list-jobs kestrike-bind.service` prints `No jobs running.` or `No jobs listed.`: under
     `activating` a run of it is in progress or pending, and a unit whose start job waits reads `inactive` as
     well (The bind at boot). A run that binds in between writes a record of this boot, whose devices that
-    command would return to their kernel drivers. Have it vouched first, by whoever can restore or maintain the directory, that the directory, its
-    record and the device's assignment stand unreplaced from that read through the release's return, with no
-    restore and no maintenance of them in between: the release names the directory and acts on the record it
-    then finds, which a restore can have put there with no bind and no release. Where that vouch is not given,
-    leave the record as it stands, run no release and escalate to `{escalation_owner}` with the read's output.
+    command would return to their kernel drivers. Ask first for the vouch for the directory that the Rollback
+    sets ahead of every release: it runs here from the read of the record, and the Rollback states its reason
+    and what follows where it is not given.
     Keep every other bind, release and client start off `{bind_state_dir}` from the read until that command
     has returned, and run it under the conditions the Rollback sets ahead of every release, as the next command of
     that shell:
@@ -2031,7 +2029,15 @@ What the read does not see:
   `{escalation_owner}` for the host's
   containment with the reads. From those reads until the release returns, no hosted client is
   started on `{bind_host}`, as this step's Precondition states for a bind; where that cannot be
-  kept, run no release and escalate the same way. A release that prints
+  kept, run no release and escalate the same way. A vouch for the directory is a condition ahead of
+  every release as well: whoever can restore or maintain the state directory the release names vouches
+  that the directory, its record and the device's assignment stand unreplaced from the read of the record
+  that the release rests on through the release's return, with no restore and no maintenance of the
+  directory or of its mappings file, no other write of them, and no change of the device attached at the
+  recorded address. The release names the directory and acts on the record it then finds,
+  which a restore can have put there with no bind and no release. Where that vouch is not given, leave the
+  record as it stands, run no release and escalate to `{escalation_owner}` with the read's output. A
+  release that prints
   `kestrike-bind: RecordChanged { state_dir: "<directory>" }` refused before any restore, for the cause the
   Deviation states. Run no release again on that print: a release takes the record that `{bind_state_dir}` then
   holds, and while the other owner's operation ran, another bind or release can have changed it. Escalate to
@@ -2232,14 +2238,13 @@ What the read does not see:
   stands open on the binding, and no bind and no release of `{bind_state_dir}` ran since that read. A line of that
   read that holds `no answer inside the read's bound` or `unread:` in a value's place is a read that was not
   made, under its `driver:` or `override:` label and at the inspector's exit 0 as well. It needs as well
-  that the directory, its record and the device's assignment are vouched unreplaced from that read through
-  the release's return: no restore and no maintenance of `{bind_state_dir}` or of its mappings file, no other
-  write of them, and the volume attached at the address step 3's read named. Whoever can restore or maintain
+  the vouch for the directory that step 3's Rollback sets ahead of every release, which runs here from that
+  read. Whoever can restore or maintain
   the directory is asked for that vouch at entry, gives it inside the clock's bound, and holds the directory
   so from the request until this operator reports the release
-  returned or the step ended with none. Where that is not vouched, the binding is left alone and the step
-  escalates; a volume that was detached inside the boot is such a case, and step 3's Rollback names the
-  runbook that holds its release. A second read of the
+  returned or the step ended with none. Where it is not given inside that bound, the Deviation's clause on
+  step 3's verified result holds; a volume that was detached inside the boot is such a case, and step 3's
+  Rollback names the runbook that holds its release. A second read of the
   record is no cure, since nothing holds the interval behind it. `bound` and exit 0
   do not show it: where the inspector could not read the record or show each of its devices, step 3 released
   nothing, and neither does this step. The release names a directory and no volume, and it acts on the record
@@ -2252,7 +2257,7 @@ What the read does not see:
   `ExtendedReportUnsupported`, or one whose item
   of step 3's Deviation sends its release here, as the item on `SpdkAttachError::Geometry` does in the cases
   it names, where step
-  3's verified result stands and its record is vouched unreplaced, where each read counted, where neither
+  3's verified result stands and the vouch for the directory is given, where each read counted, where neither
   read of the owner's lines holds a custody notice, where the second read prints the heading alone and no line
   of a lock's holder, each at status 1, and where the confirmation and the account came inside the clock's
   bound,
@@ -2314,9 +2319,8 @@ What the read does not see:
     result does not stand for this binding: its read of the record and its devices was not made on the present
     boot, printed other lines than the Expected invariant's or a line of no answer in a value's place, an item
     of step 3's Deviation other than the one that sent the refused attach here stands open on the binding,
-    a bind or a release of `{bind_state_dir}` ran since that read, or the directory, its record and the
-    device's assignment are not vouched unreplaced, inside the clock's bound, from that read through the
-    release's return. Run no
+    a bind or a release of `{bind_state_dir}` ran since that read, or the vouch for the directory was not
+    given inside the clock's bound. Run no
     release, start no new bind, leave
     the bind and every process as they are, and escalate to `{escalation_owner}` with what is in hand: the
     owner's lines, the reads of this step and what step 3 recorded.
