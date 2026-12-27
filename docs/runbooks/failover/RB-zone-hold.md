@@ -292,20 +292,26 @@ entry, and a row that leaves `Recorded` shows no clear.
   that pass, under the lock and before reading the hold, take the reconciler unit's state and `InvocationID`
   from one reply (`systemctl show -p ActiveState -p InvocationID kestrike-reconciler` on `{reconciler_host}`)
   and record the `InvocationID`; behind the last document of this check take both again from one reply of the
-  same command. This reading holds where both replies read `active` and the second reads the recorded
-  `InvocationID`; a reply that lacks one of the two is a reading that failed. The second is of the documents: on
-  that pass, still under the lock and behind the first reply, read the status document's `directory_version`,
-  `tick` and `run.invocation`; it is the pass's document where its `directory_version` equals that `version`
-  digit for digit. This reading holds where the review's document reads a higher `tick` than the pass's document
-  and both documents read in `run.invocation` the `InvocationID` of the first reply and of the second reply.
-  Together the two show one invocation of the unit from the first reply to the second. For documents read from
-  the state directory it holds, it published the review's document and the pass's document, under the limits of
-  step 1's target proof. They do not show that a tick read the directory file as this run read it under the
-  lock. Nor do they show that the file was not set back to its previous content and `version` and then written
-  again at the `version` read under the lock without a restart: ruling that out rests on every writer keeping
-  the rule of [editing the directory file](README.md#editing-the-directory-file). Where the versions differ, or
-  equal versions lack either reading, go back to step 1 under the lock to read the hold and look for its setter
-  again, whatever `holds.operator` reads.
+  same command. This reading holds where both replies read `active`, the first reads the `InvocationID` under
+  which step 1's target proof counted its document on that pass and the second reads the recorded
+  `InvocationID`; a reply that lacks one of the two is a reading that failed, and an `InvocationID` of the
+  target proof that was not read or not recorded counts as one that differs. Where the first reply's
+  `InvocationID` differs from the target proof's when the hold is to be read, also where the pass writes no
+  flag, read no hold, do not rely on the hold and take no document of this check: write nothing, release the
+  lock and run step 1 again. The second is of the documents: on that pass, still under the lock and behind the
+  first reply, read the status document's `directory_version`, `tick` and `run.invocation`; it is the pass's
+  document where its `directory_version` equals that `version` digit for digit. This reading holds where the
+  review's document reads a higher `tick` than the pass's document and both documents read in `run.invocation`
+  the `InvocationID` of the first reply and of the second reply.
+  Together the two show one invocation of the unit from the first reply to the second, the one under which step
+  1's target proof counted its document on that pass. For documents read from the state directory it holds, it
+  published the review's document and the pass's document, under the limits of step 1's target proof. They do
+  not show that a tick read the directory file as this run read it under the lock. Nor do they show that the
+  file was not set back to its previous content and `version` and then written again at the `version` read under
+  the lock without a restart: ruling that out rests on every writer keeping the rule of [editing the directory
+  file](README.md#editing-the-directory-file). Where the versions differ, or equal versions lack either reading,
+  go back to step 1 under the lock to read the hold and look for its setter again, whatever `holds.operator`
+  reads.
   After this run sets the hold, expect one repeat at the raised version; if the hold still reads true, that pass
   writes no flag.
   If a fresh document cannot be read, record that, do not rely on the hold an older document displays, and, if
