@@ -2693,7 +2693,9 @@ neither the state directory nor the reconciler key.
 
 The files:
 
-- `status.json`, `"format": 12`: the tick's `ZoneStatus`. Per zone: `zone`
+- `status.json`, `"format": 13`: the tick's `ZoneStatus`. Per zone:
+  `status_schema` (the schema of the reconciler status that the build
+  seals, whose zone part the document prints under `part`), `zone`
   (the zone's number), `tick`,
   `started_us` (the run's first tick), `observed_us` (the tick's start)
   and `ended_us` (the tick's end, read after its survey and seal) on the
@@ -3212,8 +3214,20 @@ member as unread and never as zero. Builds of schemas 6 and 7 wrote
 `format` 7, later builds of schema 7 write `format` 8 and `format` 9, a
 build of schema 8 writes `format` 9, a build of schema 9 writes
 `format` 10, the first builds of schema 10 write `format` 11, later
-ones `format` 12, and a build of schema 11 writes `format` 12: the `format` of `status.json`
+ones `format` 12, the first builds of schema 11 write `format` 12 and later ones `format` 13: the `format` of `status.json`
 numbers the document's other members and does not step with the schema.
+From format 13 on the document names that schema as `status_schema`, the
+number its run prints on the `status_schema=<n>` line, on every tick, a
+tick whose seal failed included. A document of a lower format names none:
+read the schema from the `status_schema=<n>` line of the run that the
+document's `run.invocation` names, and where that line is not read, record
+the document's `part.receipts` as counts of an unread schema. The schema
+decides what a count of `part.receipts` holds. Under schema 11 each receipt
+counts once, a held one under `held` alone and every other one under its
+phase. Under schema 10 and each earlier one a held receipt counts under its
+phase and under `held` as well. A document of format 12 is of either schema,
+so its `part.receipts.open`, `issued` and `created` hold the held receipts
+or leave them out, and the document does not say which.
 
 Each run prints the schema it seals once, as the line `status_schema=<n>`
 on standard output, ahead of the status line of the first tick whose

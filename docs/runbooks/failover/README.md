@@ -640,13 +640,13 @@ the file whole.
 sudo -u {reconciler_user} /usr/bin/dd if={state_dir}/status.json iflag=nofollow status=none | jq .
 sudo -u {reconciler_user} /usr/bin/dd if={state_dir}/status.json iflag=nofollow status=none | jq '.shards[] | select(.shard == <shard>)'
 sudo -u {reconciler_user} /usr/bin/dd if={state_dir}/status.json iflag=nofollow status=none | jq '{format, zone, tick, observed_at_us, blocked: [.shards[] | select(.class == "Blocked")]}'
-sudo -u {reconciler_user} /usr/bin/dd if={state_dir}/status.json iflag=nofollow status=none | jq '{format, zone, tick, observed_at_us, part}'
+sudo -u {reconciler_user} /usr/bin/dd if={state_dir}/status.json iflag=nofollow status=none | jq '{format, status_schema, zone, tick, observed_at_us, part}'
 journalctl -u kestrike-reconciler --since '{since}'
 ```
 
 The third line selects rows of class `Blocked` with their document's `format`, `zone`, `tick` and
 `observed_at_us`; below format 4 its list is empty. The fourth line prints the zone part with the same four
-members; below format 5 its `part` reads `null`. For [RB-blocker step 1](RB-blocker.md#step-1-find-the-blocked-shard),
+members and `status_schema`; below format 5 its `part` reads `null`, and below format 13 its `status_schema`. For [RB-blocker step 1](RB-blocker.md#step-1-find-the-blocked-shard),
 use the first line once per document for the list, the rows' states, any named row outside the list and the
 document's identity. Below format 4 take `RetirementRequested`, `VolumeImpaired` and `LossUnconfirmed` by state.
 A second read can meet the next tick's document. The fifth line reads the unit's journal from `{since}`, the
@@ -678,7 +678,14 @@ no standby past their target, each with its `class`, `standby` and
 `age_us`, with `part.omitted` for the shards the rows leave out. A document
 carries `part` from `"format": 5` on: between an upgrade and the new run's
 first publish the document of a lower format stands, so read `format` first
-and take the next tick's document for a field of `part`. `part` carries no
+and take the next tick's document for a field of `part`. From
+`"format": 13` on the document names the schema of its `part` as
+`status_schema`, and a count of `part.receipts` is read by that schema:
+under schema 11 a held receipt counts under `held` alone, and under an
+earlier schema under its phase as well. A document of a lower format names
+no schema: record `status_schema` as unread and read the schema as
+[the reconciler guide](../../agents/reconciler.md#the-sealed-statuss-schema)
+states. `part` carries no
 tag, and a verifier accepts `status.sealed` alone. A tick whose seal failed
 still writes `status.json` with its `part`. An absent or `null` member of
 `part` does not mean its condition ended. Three rules bound what a member
