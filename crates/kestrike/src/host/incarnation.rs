@@ -133,8 +133,9 @@ use super::inputs::{self, Inputs};
 use super::lane::{Lane, Plane};
 use super::link::{Incarnation, Link, Run, Status, StatusCell};
 use super::recover::{
-    Ended, Reached, Recovery, Role, Signals, Sources, Tenure, device_status, discarded,
-    fresh_rerun_status, hand_over, held_status, recover, retried, stand_by, survey, unheld_status,
+    Ended, Reached, Recovery, Role, Selected, Settling, Signals, Sources, Tenure, Vet,
+    device_status, discarded, fresh_rerun_status, hand_over, held_status, recover, retried,
+    stand_by, survey, unheld_status,
 };
 use super::renewal::Renewal;
 use super::serve::{
@@ -207,6 +208,7 @@ pub struct Announce<'l> {
     /// release behind a hand-over of the bring-up unwinds: that release ends the run [`Rerun::Unwound`] behind
     /// the hand-over ([`settle`]).
     pub ended: Option<Label>,
+    pub unsettled: bool,
     /// The tries of the `Starting` publication and of each hand-over of a final status.
     pub tries: NonZeroU32,
     /// How long [`begin`] waits for the agent to take the `Starting` status before its role read, in microseconds
@@ -323,8 +325,6 @@ pub enum Parking {
 impl Parking {
     /// The role a park waits in behind an incarnation that ended in `role` ahead of a tenure, where `bumped` is
     /// [`Ended::bumped`]. `None` for a standby role and for an unnamed one.
-    /// For a parked single-reach refusal of a fresh role, `bumped` is true when the refusal's flip target has
-    /// `attempts > 0`.
     fn behind(role: Role, bumped: bool) -> Option<Self> {
         match role {
             Role::Restart => Some(Self::Restart),
@@ -437,8 +437,7 @@ pub struct Unbegun<'a, D: Disk> {
 /// the lookup of the peers, the vetting step and the fencer, which are a restart's and a fresh
 /// acquisition's: the branch builds the standby's fencer, unconnected (STANDBY-UNCONNECTED), and waits through
 /// `waiting`, with the link and the run of `announce` and with `recovery`. The first reading of `now_us` dates
-/// no attempt for that role: each takeover's attempt is dated on `waiting.now`. The vetting step is not called
-/// for that role: the records of this role read select the wait alone, and a takeover reads its own. `begin`
+/// no attempt for that role: each takeover's attempt is dated on `waiting.now`. `begin`
 /// drops the uncalled step, and the closures of `waiting`, as it returns: outside every unwind boundary, and
 /// behind the tenure or the released driver where a takeover reached the device. A caller of this phase passes
 /// a step and closures whose drops do not unwind, or lends ones that own nothing, as [`incarnate`] does. The
@@ -458,11 +457,11 @@ pub struct Unbegun<'a, D: Disk> {
 pub fn begin<'a, P, D, C, S, L, R, K, W, T, F>(
     (gate, enrolling, time): (&HostGate, &StandbyGate, &time_namespace::Source<'_>),
     announce: &Announce<'_>,
-    (inputs, instance, execution, vet): (
+    (inputs, instance, execution, mut vet): (
         &Inputs,
         &dyn Fn(Host) -> Option<InstanceId>,
         Execution,
-        impl FnOnce(&mut Client<S, L>, Role, &VolumeRecord, &ShardRecord) -> Result<(), String>,
+        impl FnMut(&mut Client<S, L>, Role, &VolumeRecord, &ShardRecord) -> Result<(), String>,
     ),
     sources: Sources<'_, S, L, R, K>,
     device: Device<'a, P, C>,
@@ -618,8 +617,9 @@ where
             single,
         };
         let records = (&mut *sources.client, sources.plane, &*sources.local);
-        let published = (announce.link, announce.run);
-        let selected = (inputs, instance);
+        let mut settling = Settling::new(announce.unsettled);
+        let published = (announce.link, announce.run, &mut settling);
+        let selected = (inputs, instance, &mut vet as Vet<'_, S, L>);
         let gates = (gate, enrolling, time);
         return match standby(
             gates, published, selected, records, device, clock, recovery, waiting,
@@ -649,7 +649,8 @@ where
     // reads through the client the sequence holds from here on, so a refusal is ahead of every write and of
     // the connect, and an unwind of it ends as an unwind of the lookup does.
     if matches!(role, Role::Restart | Role::Fresh) {
-        match contain(|| vet(&mut *sources.client, role, &volume, &record)) {
+        let (client, read) = (&mut *sources.client, (&volume, &record));
+        match contain(move || vet(client, role, read.0, read.1)) {
             Ok(Ok(())) => {}
             Ok(Err(reason)) => {
                 let exit = Exit::Fault(format!("{UNVETTED}: {reason}"));
@@ -808,8 +809,8 @@ fn named_elsewhere(holder: &Holder, record: &ShardRecord, volume: &VolumeRecord)
 )]
 pub fn standby<'a, P, D, C, S, L, R, K, W, T, F>(
     (gate, enrolling, time): (&HostGate, &StandbyGate, &time_namespace::Source<'_>),
-    (link, run): (&Link, Run),
-    (inputs, instance): (&Inputs, &dyn Fn(Host) -> Option<InstanceId>),
+    (link, run, settling): (&Link, Run, &mut Settling),
+    (inputs, instance, vet): Selected<'_, S, L>,
     (client, plane, local): (&mut Client<S, L>, &mut K, &R),
     device: Device<'a, P, C>,
     clock: Box<dyn ServingClock>,
@@ -858,10 +859,11 @@ where
         run,
         window_us,
         recovery,
+        settling,
     };
     stand_by(
         (gate, enrolling, time),
-        (inputs, instance),
+        (inputs, instance, vet),
         (client, plane),
         local,
         (persist, attached),
@@ -1291,8 +1293,6 @@ pub struct Composition<'r, 's, 'a, 'm, 'l, P: Platform, C, T, S: Store, L: Water
     /// issue, which is how [`bring_up`] is stopped; a caller with a stop condition of its own withdraws the
     /// storage from its `now_us` in those readings. Behind the call of `lane`, which marks the owner `Live`, the
     /// flag ends the tenure, and a withdrawal would withhold a serving owner's storage.
-    /// If the caller sets `stop` during `records.read` or `write_label`, [`bring_up`] observes it at the next
-    /// turn-clock reading after the call returns.
     pub stop: &'r AtomicBool,
     /// The clock a nomination's expiry is read against while a standby or unnamed role waits: the observer's
     /// `CLOCK_BOOTTIME` in microseconds ([`Waiting::now`]). A takeover's attempt is dated at its reading and
@@ -1651,7 +1651,7 @@ pub fn incarnate<'s, 'a, 'm, 'l, P, D, C, T, S, L, R, K, Z>(
     incarnation: Composition<'_, 's, 'a, 'm, 'l, P, C, T, S, L, R, K>,
     mut now_us: impl FnMut() -> u64,
     (vet, lane, opened): (
-        impl FnOnce(&mut Client<S, L>, Role, &VolumeRecord, &ShardRecord) -> Result<(), String>,
+        impl FnMut(&mut Client<S, L>, Role, &VolumeRecord, &ShardRecord) -> Result<(), String>,
         impl FnOnce(&mut Option<Client<S, L>>) -> std::io::Result<Lane<'l, S, L, P>>,
         impl FnOnce(&Opening),
     ),
@@ -1698,6 +1698,7 @@ where
     } = incarnation;
     let (shard, holder) = (inputs.shard(), *inputs.holder());
     let (cell, run, tries) = (&announce.link.status, announce.run, announce.tries.get());
+    let unsettled = announce.unsettled;
     // The offer of the open's line and the caller's report are one call that is taken once, the offer first: no
     // path offers a line without the report behind it, or either of them twice. The writer is the caller's: its
     // unwind is dropped as its error is, inside a boundary of its own, so the report still runs.
@@ -1753,16 +1754,19 @@ where
             plane,
             refusals,
         };
-        // `begin` drops a vetting step it does not call as it returns, outside every unwind boundary, so it is
-        // given this closure in the step's place, which owns nothing. `begin` calls its step at most once; a
-        // call that found the step taken would refuse the records.
-        let vetting = |client: &mut Client<S, L>,
-                       role: Role,
-                       volume: &VolumeRecord,
-                       record: &ShardRecord| match vet.take() {
-            Some(vet) => vet(client, role, volume, record),
-            None => Err("the vetting step was taken".to_owned()),
-        };
+        // `vetting` borrows `vet`, so dropping the closure when `begin` returns leaves any uncalled step in `vet`.
+        let vetting =
+            |client: &mut Client<S, L>, role: Role, volume: &VolumeRecord, record: &ShardRecord| {
+                let step = match role {
+                    Role::Standby { .. } | Role::Unnamed => {
+                        vet.as_mut().map(|vet| vet(client, role, volume, record))
+                    }
+                    Role::Restart | Role::Fresh | Role::Retired => {
+                        vet.take().map(|mut vet| vet(client, role, volume, record))
+                    }
+                };
+                step.unwrap_or_else(|| Err("the vetting step was taken".to_owned()))
+            };
         let selecting = (inputs, instance, execution, vetting);
         let dated = (&mut *recovery, &mut now_us);
         // A standby role's wait is told through the stop flag and the caller's `park`, its view period, which
@@ -1798,7 +1802,7 @@ where
         let burst = unvetted(&mut vet);
         let (mut tenure, role) = match (begun, burst) {
             (Begun::Tenure { tenure, role }, None) => (tenure, role),
-            // A standby's takeover acquired this tenure with its step uncalled. Where the step's drop unwound,
+            // Where the step's drop unwound,
             // the tenure is not brought up: the incarnation ends on that unwind's exit as a refused open, and
             // the tenure's driver goes to the caller's stop.
             (Begun::Tenure { tenure, role }, Some(exit)) => {
@@ -2149,6 +2153,10 @@ where
             let named = parks_named.map(|status| status.parked(&exit));
             let publishing = (inputs, cell, status, named);
             let (left, published) = parked(gate, publishing, role, client, stopping, park);
+            let left = match left {
+                Exit::Rerun(Rerun::RoleChanged) if unsettled => Exit::Rerun(Rerun::RoleUnsettled),
+                left => left,
+            };
             // A parked status is built on the final status and stands for it: none is left unpublished once
             // the cell took it, and where the cell took it at no publication it is the status to hand over. A
             // park that publishes nothing is no hand-over, and leaves an unpublished status as it is.

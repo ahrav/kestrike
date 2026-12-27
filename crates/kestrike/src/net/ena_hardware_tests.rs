@@ -607,6 +607,10 @@ impl<C: CallerStage<TestPlatform>> CallerStage<TestPlatform> for Edges<'_, C> {
     fn completed(&mut self, stage: crate::native::Stage) {
         self.0.completed(stage);
     }
+
+    fn ahead_of_arena_release(&mut self, view: bool) {
+        self.0.ahead_of_arena_release(view);
+    }
 }
 
 /// One host's dataplane through the one bring-up, with `caller` as the
@@ -1750,10 +1754,15 @@ fn stop_with_put_data_outstanding<'e>(
     let releases = Releases::new(4, &mut budget).unwrap();
     let (mut requests, mut core, id) = staged_upload(arena, &releases, &mut budget, 0x5500);
     let (staged, taken) = send_data(&mut core, &mut requests, &mut burst);
+    // The count holds a frame the device may hold as well as each frame it accepted; the burst's own word tells the two apart.
+    assert!(
+        !burst.poisoned(),
+        "no post of a DATA frame was uncertain: the burst set no frame aside"
+    );
     assert_eq!(
         (staged.len(), taken),
         (2, 2),
-        "the device accepted both DATA frames"
+        "the transport took both DATA frames and set neither aside, so the device accepted both"
     );
     // The outstanding witness, before the first stop call: no reclaim ran, so the device's references stand.
     let before = outstanding(&burst, arena, &mut core, &staged);
@@ -2296,6 +2305,11 @@ fn fetch_rounds<'e>(
     drop((held, turn));
     let (report, burst) = client.close(now_us(start));
     assert!(!report.blocked);
+    // A close frame that met an uncertain post counts as taken and leaves the report unblocked; the burst's own word tells such a post from a frame the device accepted.
+    assert!(
+        !burst.poisoned(),
+        "no post of the close was uncertain: the burst set no frame aside"
+    );
     let sent = burst.report();
     eprintln!("burst report {sent:?}");
     assert_eq!(burst.link(), Link::Up);

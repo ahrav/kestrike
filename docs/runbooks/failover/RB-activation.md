@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 109 |
+| Revision | 113 |
 | Status | DRAFT |
 | Outcome | Every condition of activation that no code enforces is confirmed and recorded before the change that opens the production gate or a production gate of a sealed kind (step 9), that ships or enables an owner process or its supervisor under a gate an earlier change opened, that wires or enables the reconciler service, a caller of `ZoneLoop::open_deploy` or a request transport under a gate an earlier change opened, that ships or enables a production build that seals a host report under a gate an earlier change opened, or that gives an ungated pairing write a caller outside the zone loop's actuation (step 8), ships; or the gate stays closed and no such owner process, supervisor, service, transport, report-sealing build or caller ships, or is wired or enabled. Behind step 13's signature, a change of an input that step 12's retake rule names ships once step 12 is taken again and step 13 is signed again, or no owner process starts, restarts or takes over a shard warm on a host it bears on. On an open gate, whether or not such a change is proposed, step 11's per-release entry passes for a release and its send, its `Resume` or its move of a host outside the gate goes on at the step of RB-wave or RB-rollback that asked for the entry; or the entry records why it failed and RB-wave or RB-rollback withholds the send, the `Resume` or the move at that step. Ahead of each install of a reconciler executable at the path its unit starts, step 11's status reader entry shows the evaluator's reader for the schema that executable seals, or records the check as waived, and the install goes on; or the entry records why it failed and that executable is kept from that path, or is taken out of it again by a put-back that is read back; behind a put-back that fails or is cut, the file at that path is recorded as unconfirmed. The entry holds no start. |
 | Applies to / excludes | A change that gives one of `HostGate`, `StandbyGate` and `OperatorRelease` a production constructor, ships an owner process or its supervisor, or lets the reconciler service actuate, alone or with the others, and a change that ships or wires such a part ahead of its gate enters with the change that opens that gate; a change that ships or enables an owner process or its supervisor under a gate an earlier change opened; a change that wires or enables the reconciler service, a caller of `ZoneLoop::open_deploy` or a request transport under a gate an earlier change opened; a change that ships or enables a production build that seals a host report under a gate an earlier change opened; a change that opens a production gate of a sealed kind (step 9); and a change that gives an ungated pairing write a caller outside the zone loop's actuation, an operator's retire command among them. Behind step 13's signature it applies also to a change of an input that step 12's retake rule names, on a host that runs an owner process or on which a supervisor can start one; such a change enters at step 12 where no clause ahead of this sentence admits it, and a change that one of them admits runs from step 1. Behind step 13's signature it applies also to a change of an input that the record of one of steps 1 to 11 names, which no other clause of this row admits: such a change takes that step and step 13 again. A directory version, a reported digest and a stored record that change by a step of another runbook are no such change. The ungated pairing writes are the seven that take no gate and take a volume and a shard from their caller as separate inputs: `Reconciler::provision_first`, `Reconciler::provision`, `Reconciler::record_attach_bound`, `Reconciler::retire`, `Reconciler::retire_spare`, `Reconciler::add_spare` and `Reconciler::create_shard` (step 8). On an open gate it applies also to a release sent through [RB-wave](RB-wave.md) step 2 or [RB-rollback](RB-rollback.md) step 2, to an installed release ahead of its `Resume` (RB-wave step 6, RB-rollback step 3) and to one ahead of a move of a host outside the gate (RB-wave step 3, RB-rollback step 3), whether or not such a change is proposed: that release takes step 11's per-release entry alone. On a closed gate as on an open one it applies also to each install of a reconciler executable at the path its unit starts, an install, an upgrade or a rollback of the reconciler service alone and one that a change which enters at step 12 brings among them: that install takes step 11's status reader entry alone, which on an open gate also makes the comparisons of the staged executable's declared set, and a start of the file that stands at that path takes none. Excludes the readiness gates of `verification/readiness/failover.json`, which `bash scripts/tool.sh readiness judge --inputs F` judges through `judge` of `crates/kestrike-tools/src/readiness/receipt.rs`. Excludes also a constructor of `HostGate` or `StandbyGate` that compiles only under the lab cfg `kestrike_lab`, which is no production constructor, and a binary whose default build holds its refusal alone, which is no shipped owner process or supervisor. The exclusion of a build made with the lab cfg holds under three conditions. A setter of the cfg built it: on this tree that is the lab step of the `workspace` lane alone, and a lab run of the hardware sweep becomes a setter when a role's lab build names the owner binary's package with a target directory of its own. Every artifact of the build stays on the test host that built it and runs there alone. None is shipped, released or enabled as a production artifact. A build made with the lab cfg that does not meet all three, or is not known to meet them, is moved, released and run nowhere. Step 13 decides the change that would open a default build, and it waives none of the three for a lab build. The change that makes such a constructor, or such a binary's serving path, compile in a default build gives a gate a production constructor or ships an owner process: this procedure applies to it, and step 13 decides it. |
@@ -631,22 +631,22 @@ blocked for a host that lacks one of the three conditions of its Pass.
 - **Target proof:** each runbook step that reads `TBD - BLOCKS EXECUTION`.
 - **Action:** for each such step, confirm that the change names the command, its access and its approvers, and
   that the runbook is revised to name them. Confirm also that an alarm row or a named monitor opens each procedure
-  whose Entry points row names a state that only a report entry shows. Five such states exist today, and a row of
+  whose Entry points row names a state that only a report entry shows. Six such states exist today, and a row of
   the alarm catalog reads each, at ticket severity. `retirement-parked-fresh` reads a fresh acquisition that
   parked at `E = 0` with a retirement request: its entry reads `entries.ended` `retire`, kind `fresh`, `next`
   `flip`, `entries.flip` false and class `fresh`, so neither `retirement-requested` nor `shard-blocked` fires on
   it ([RB-retirement](RB-retirement.md)). The row reads `next` `flip` so that it stays silent on the successor of
   the parked incarnation, which carries the label `retire` on its own entry and requests nothing once it acquires
   its tenure. `fresh-refused` reads a fresh acquisition that refuses with no retirement request and reruns at
-  `E = 0`, or parks over a shard record of single reach: it reads class `fresh`, kind `fresh`, outcome `refused` and `next` `stop` on each attempt (a fresh
+  `E = 0`, or parks over a shard record of single reach: it reads kind `fresh`, outcome `refused` and `next` `stop`, at `E = 0` with class `fresh`, on each attempt (a fresh
   refusal reads `next` `restart` only beside a record whose `E` is above 0), so neither `shard-blocked` nor
   `recovery-stuck` fires on it, and the row fires on three consecutive reports of it
   ([RB-blocker](RB-blocker.md#a-fresh-acquisition-that-refused-with-no-retirement-request)). `owner-stalled` reads an owner
   that stalls while its health bit reads true, which keeps `entries.served` flat on fresh reports
   ([RB-blocker](RB-blocker.md#an-owner-that-stalls-while-its-health-bit-reads-true)). Its window is six
   consecutive reports of one tenure that show no rise behind a baseline report: six times the zone's configured
-  `report_period_us`, which is 60 s at a period of 10 s. The baseline is the tenure's first report, a report
-  whose count rose, or the first report behind one that stood outside the row's filter or carried no count, and
+  `report_period_us`, which is 60 s at a period of 10 s.
+  That section names the baseline report, and
   it is none of the six. The six is an assumed number of the alarm catalog, ruled in the owner's place by an
   entry of the campaign's decision ledger that `docs/DECISIONS.md` records with its terms; no measured span
   stands behind it, and the owner has adopted no value. The window's terms hold for a zone whose
@@ -656,8 +656,8 @@ blocked for a host that lacks one of the three conditions of its Pass.
   from each zone's `{config}`. The report holds no count of reads offered, so the row
   also fires on an idle owner, and step T1 of the stall procedure tells the two apart from the client's side.
   The row fires once on a flat run and raises nothing more until the count rises or the run ends another way,
-  so step T1 keeps an idle owner's ticket open and repeats its reads meanwhile. The count is of completed reads alone, so the row fires
-  as well on an owner that answers every read without completing one, and step T1 confirms a stall only where
+  so step T1 keeps an idle owner's ticket open and repeats its reads meanwhile. The count is of completed reads alone,
+  and step T1 confirms a stall only where
   one named read, still unanswered, is linked to its receipt by the tenure's process and waits on the owner's
   work, with the owner process's own counts as supporting evidence. The device-hold rows read no such stall on this tree: a
   stalled serving owner keeps its tenure and a true health bit,
@@ -666,19 +666,19 @@ blocked for a host that lacks one of the three conditions of its Pass.
   ([RB-hold-device](RB-hold-device.md#step-d1-read-the-hold)).
   `owner-ended-fault` reads an owner entry that reads `entries.ended` `fault`, which is a refused root area or
   another setup fault, and `metadata-unsupported` reads an entry that reads `entries.metadata` `unsupported` in
-  phase `recovering` or `withdrawn`, where it classes the shard `recovering` or `withdrawn` unless a hold or a
-  survey state of the shard classes it `blocked`
-  ([RB-blocker](RB-blocker.md#a-volume-whose-stored-format-this-build-refuses)). An entry that reads
+  phase `recovering` or `withdrawn`,
+  which classes the shard as
+  [RB-blocker](RB-blocker.md#a-volume-whose-stored-format-this-build-refuses) states. `first-format-held` reads an entry that reads `entries.metadata` `unformatted` in the same two phases, the entry of a bring-up whose first format the volume's guard held back ([RB-blocker](RB-blocker.md#a-volume-whose-first-format-is-held-back)). An entry that reads
   `unsupported` in phase `starting`, `standby` or `closing` would class the shard the same way, and no row reads
-  it. No code of this tree publishes such an entry, and it is none of the five: a change whose build can publish
-  one names a row or a monitor for it, or the gate stays closed. Of the five rows, `owner-stalled` reads an
+  it. No code of this tree publishes such an entry, and it is none of the six: a change whose build can publish
+  one names a row or a monitor for it, or the gate stays closed. Of the six rows, `owner-stalled` reads an
   entry that code of this tree publishes: the serving duties publish a serving owner's entry, and the host agent
   seals it. So does `fresh-refused` over a shard record of single reach, whose parked refusal publishes its entry
-  (`single_refused_status` in `host/incarnation.rs`). Otherwise `fresh-refused`, `retirement-parked-fresh` and
-  `metadata-unsupported` read an entry that no production code of this tree publishes and seals: a park with a
+  (`single_refused_status` in `host/incarnation.rs`). Otherwise `fresh-refused`, `retirement-parked-fresh`,
+  `metadata-unsupported` and `first-format-held` read an entry that no production code of this tree publishes and seals: a park with a
   retirement request publishes its exit's label with no entry, and the supervisor that hands on a rerun's final
-  status, or a bring-up's that parked, held or faulted, ships on no tree. None of the three fires in a deployment until a build seals its
-  entry. The fifth row's entry is published for a serving successor alone: the next incarnation carries its
+  status, or a bring-up's that parked, held or faulted, ships on no tree. None of these four fires in a deployment until a build seals its
+  entry. The sixth row's entry is published for a serving successor alone: the next incarnation carries its
   predecessor's exit label on every status, the serving duties publish it and the host agent seals it, so
   `owner-ended-fault`, which reads the label and no phase, fires on the first report that carries the entry of a
   successor that serves behind a faulted incarnation. The row reads no tenure: it fires once on a run of
@@ -710,7 +710,7 @@ blocked for a host that lacks one of the three conditions of its Pass.
   of the change only where a fresh acquisition that refuses and reruns at `E = 0`, kept refusing across the
   row's run of three at the zone's configured `report_period_us`, opens the row's ticket through the publisher
   and the sealer of the build each owner host runs behind the change and through the alarm evaluator the
-  deployment runs.
+  deployment runs. `exit-restarting` reads `entries.ended_exit`, which an agent seals from schema 10 on: a host whose agent seals schema 9 gives the row nothing to fire on ([RB-route-deploy](RB-route-deploy.md)).
 - **Expected invariant:** no runbook step a paging alarm reaches reads `TBD - BLOCKS EXECUTION` on a path the
   owner wants verified, and every state named above, the stalled owner included, has an alarm row of the catalog
   whose entry the build that runs on the deployment's owner hosts behind the change publishes and seals, the
@@ -834,7 +834,7 @@ blocked for a host that lacks one of the three conditions of its Pass.
   send it counts from and the read of an entry's status published after it. With the bound and without either
   read, that step's wait still ends by its three proofs alone, and its stop holds the zone's dispatch as it
   does with no bound. It ends no hold for an action whose owner's report shows the
-  request taken (`received`, `draining`, `withdrawn`, `waiting`, `exited` or `restarting-*`), and it shows
+  request taken (`received`, `draining`, `withdrawn`, `waiting`, `exited`, `overtaken` or `restarting-*`), and it shows
   nothing of a transfer write an owner already submitted: there that step's three proofs, and for a transfer
   its read of the write, stand past the bound. An `Abandon`
   cancels no request, so without the bound that step keeps a zone's deploy dispatch stopped, a rollback included,
@@ -1181,7 +1181,7 @@ blocked for a host that lacks one of the three conditions of its Pass.
   against the set the release lists for the build of a host with a fresh report (`failover/rollout/gate.rs`). So
   where the release lists each build's own set, the deploy gate admits a wave between host builds of two report
   schemas only where each reads the other's. It also refuses one whose target writes a report version that its own build does not read (`own_build`), so under the gate the loop that reads the reports moves first. The question opens with the change that ships such a build: the first report a production build seals
-  freezes schema 9, and from then on a change to its layout, its label tables, its unavailable encodings, its
+  freezes schema 10, and from then on a change to its layout, its label tables, its unavailable encodings, its
   decoder's field rules or its units, an appended label included, uses a new schema (the module documentation of
   `failover/report.rs`). A reader accepts schemas 9 and 10. `authenticated` refuses other bytes at the schema
   field, before it reads the writer or verifies the tag, so the zone's loop counts the refusal under
@@ -1516,7 +1516,7 @@ blocked for a host that lacks one of the three conditions of its Pass.
   retained item of that family such a build wrote migrated or removed. Where such a build's declared set
   cannot be read, or a retired host's deployment record cannot be read, the deployment evidence shows each
   retained item that the build, or any build of that host, wrote migrated or removed in every
-  family.
+  family. In the `Link` family `rollout::compatible` reads one direction, by the command and the restart order of [RB-wave](RB-wave.md) step 1 and [RB-rollback](RB-rollback.md) step 1: a `Start` passes where the target reads every link version the present build writes, and a `Rollback` where the present build reads every link version the target writes.
 - **Timeout:** none.
 - **Deviation:** the change names no release; a listed host's deployment record cannot be read; a retired
   host's deployment record cannot be read and the deployment evidence does not show each item that a build

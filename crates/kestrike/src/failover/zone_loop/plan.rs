@@ -3036,15 +3036,8 @@ impl<'a> Zone<'a> {
         if foreign(volume, shard) {
             return;
         }
-        let marks = volume
-            .events
-            .iter()
-            .filter(|event| event.kind == EventKind::Detach && event.instance.is_none());
-        let mut visited = BTreeSet::new();
-        for host in marks.map(|event| event.host) {
-            if !visited.insert(host) {
-                continue;
-            }
+        let hosts: BTreeSet<Host> = volume.events.iter().map(|event| event.host).collect();
+        for host in hosts {
             let Some((_, instance)) = volume.marked(host) else {
                 continue;
             };
