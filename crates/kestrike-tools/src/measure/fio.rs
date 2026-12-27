@@ -566,6 +566,7 @@ pub fn shape_job_file(
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Refusal {
     Unreadable(Fault),
+    Terminated(usize),
     Unfit(String),
     Shape(String),
     Global(String),
@@ -600,7 +601,9 @@ pub enum Refusal {
     Jobs(usize, usize),
     Name(usize),
     Error(String),
-    Options(String),
+    /// `Options` holds the job's name and the first option on which the job file and the
+    /// output differ.
+    Options(String, Unlike),
     Percentile(String, &'static str),
     Longest(String, &'static str, u128, u128, String, u128),
     /// `Table` records the entry count of a table of fewest terms whose reservation failed.
@@ -611,6 +614,10 @@ impl fmt::Display for Refusal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Refusal::Unreadable(fault) => write!(f, "{fault}"),
+            Refusal::Terminated(at) => write!(
+                f,
+                "byte {at}: the output ended early: fio wrote there that a signal ended its run"
+            ),
             Refusal::Unfit(reason) => write!(f, "{reason}"),
             Refusal::Shape(path) => write!(f, "{path}: is missing or of another type"),
             Refusal::Global(key) => write!(f, "global options: {key:?} is no option of the run"),
@@ -697,7 +704,10 @@ impl fmt::Display for Refusal {
             }
             Refusal::Name(at) => write!(f, "jobs[{at}]: the job is not the job file's"),
             Refusal::Error(job) => write!(f, "job {job}: error is not 0"),
-            Refusal::Options(job) => write!(f, "job {job}: its options are not the job file's"),
+            Refusal::Options(job, Unlike(first)) => write!(
+                f,
+                "job {job}: its options are not the job file's: at the first that differs {first}"
+            ),
             Refusal::Percentile(job, key) => write!(f, "job {job}: lat_ns lacks percentile {key}"),
             Refusal::Longest(job, side, max, count, mean, min) => write!(
                 f,
@@ -714,6 +724,20 @@ impl fmt::Display for Refusal {
 }
 
 impl std::error::Error for Refusal {}
+
+/// `Unlike` describes the first option mismatch of a job and states each side as `key=value`,
+/// a key with a non-text value, or `no option`. `Unlike` values always compare equal, so two
+/// `Refusal::Options` are equal when they name the same job.
+#[derive(Clone, Debug, Default)]
+pub struct Unlike(String);
+
+impl PartialEq for Unlike {
+    fn eq(&self, _: &Unlike) -> bool {
+        true
+    }
+}
+
+impl Eq for Unlike {}
 
 type Members = [(String, Value)];
 
@@ -761,6 +785,10 @@ fn one_device(name: &str) -> bool {
 /// holds `;`, `#` or a control byte.
 pub fn device_word(path: &str) -> Option<String> {
     Some(path.replace(':', "\\:")).filter(|word| one_device(word))
+}
+
+pub fn device_path(word: &str) -> String {
+    word.replace("\\:", ":")
 }
 
 /// `global_name` returns the output's global `filename` where it is a string. It returns `None`
@@ -963,10 +991,18 @@ pub fn shape_judge(
     workload: &Workload,
     shape: &Shape,
     devices: &Devices,
+    opened: Option<&Devices>,
     output: &[u8],
 ) -> Result<Verdict, Refusal> {
     shape_fit(workload, shape)?;
-    let expected = shape_jobs(workload, shape, devices);
+    let opened = opened.unwrap_or(devices);
+    let (names, words) = (devices.names.len(), opened.names.len());
+    if names != words {
+        return Err(Refusal::Listed(format!(
+            "holds {names} names where fio opened {words} devices"
+        )));
+    }
+    let expected = shape_jobs(workload, shape, opened);
     judged(workload, &expected, output, Mode::Shape(devices))
 }
 
@@ -1013,6 +1049,19 @@ fn stripped<'o>(expected: &[Job], output: &'o [u8]) -> &'o [u8] {
     output.strip_prefix(notices.as_bytes()).unwrap_or(output)
 }
 
+const TERMINATING: &[u8] = b"fio: terminating on signal ";
+
+fn terminated(output: &[u8]) -> Option<usize> {
+    let mut at = 0;
+    for line in output.split_inclusive(|byte| *byte == b'\n') {
+        if line.starts_with(TERMINATING) {
+            return Some(at);
+        }
+        at += line.len();
+    }
+    None
+}
+
 fn syncing(job: &Job) -> bool {
     job.options.iter().any(|(key, _)| *key == "fsync")
 }
@@ -1024,6 +1073,9 @@ fn judged(
     mode: Mode,
 ) -> Result<Verdict, Refusal> {
     let output = stripped(expected, output);
+    if let Some(at) = terminated(output) {
+        return Err(Refusal::Terminated(at));
+    }
     let root = reader::parse(output).map_err(Refusal::Unreadable)?;
     let Value::Object(root) = &root else {
         return Err(Refusal::Shape("output".to_owned()));
@@ -1079,20 +1131,37 @@ fn judged(
             return Err(Refusal::Error(job.name.clone()));
         }
         let (options, _) = child(members, "job options", &path)?;
-        let same = options.len() == last_job.options.len()
-            && options
-                .iter()
-                .zip(&last_job.options)
-                .all(|((key, value), (name, given))| {
-                    key == name && matches!(value, Value::Text(text) if text == given)
-                });
+        let agreed = options
+            .iter()
+            .zip(&last_job.options)
+            .take_while(|((key, value), (name, given))| {
+                key == name && matches!(value, Value::Text(text) if text == given)
+            })
+            .count();
+        let same = agreed == options.len() && agreed == last_job.options.len();
         let stamp = job.options.iter().find(|(key, _)| *key == "description");
         let stamped = |(_, given): &(&str, String)| {
             let desc = members.iter().find(|(key, _)| key == "desc");
             matches!(desc, Some((_, Value::Text(text))) if text == given)
         };
         if !same || !stamp.is_some_and(stamped) {
-            return Err(Refusal::Options(job.name.clone()));
+            let desc = members.iter().find(|(key, _)| key == "desc");
+            let (file, output) = match same {
+                true => (stamp, desc),
+                false => (last_job.options.get(agreed), options.get(agreed)),
+            };
+            let file = file.map_or("no option".to_owned(), |(key, given)| {
+                format!("{key}={given}")
+            });
+            let output = match output {
+                Some((key, Value::Text(text))) => {
+                    format!("{}={}", key.escape_debug(), text.escape_debug())
+                }
+                Some((key, _)) => format!("{} with a value that is no text", key.escape_debug()),
+                None => "no option".to_owned(),
+            };
+            let first = format!("the job file gives {file} and the output gives {output}");
+            return Err(Refusal::Options(job.name.clone(), Unlike(first)));
         }
         if let Mode::Shape(devices) = &mode
             && let (found, group) = (
