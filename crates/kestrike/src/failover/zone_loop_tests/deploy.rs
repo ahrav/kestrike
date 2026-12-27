@@ -5092,7 +5092,7 @@ fn an_exit_the_owner_reports_ended_for_the_operation_stops_the_resend() {
 #[test]
 fn an_ended_exit_stops_the_resend_at_the_admitted_tenure_alone() {
     use crate::failover::report::{ENTRY_10, form_tests::sealed_as};
-    for (above, copies) in [(0, 1), (1, 4)] {
+    for (later, above, copies) in [(0, 0, 1), (0, 1, 4), (1, 0, 4)] {
         let mut zone = Zone::new();
         zone.open(100);
         zone.rebuild(Vec::new());
@@ -5110,7 +5110,8 @@ fn an_ended_exit_stops_the_resend_at_the_admitted_tenure_alone() {
                 status: ExitStatus::Restarting(Restart::TransferUnknown),
             },
             tenure: (
-                record.generation,
+                crate::net::ownership::ShardGeneration::new(record.generation.get() + later)
+                    .unwrap(),
                 crate::net::ownership::ActivatedEpoch::new(epoch).unwrap(),
             ),
             withdrawal: Some(Withdrawal::Planned),
@@ -5132,7 +5133,7 @@ fn an_ended_exit_stops_the_resend_at_the_admitted_tenure_alone() {
         assert_eq!(
             zone.requests().len(),
             copies,
-            "{above} above the admitted tenure"
+            "{later} generations and {above} attempts above the admitted tenure"
         );
         assert_eq!(zone.unreleased(), 1);
     }
@@ -5144,11 +5145,12 @@ fn a_transfer_whose_target_the_record_no_longer_names_holds_the_shard_over_an_en
     use crate::failover::report::{ENTRY_10, form_tests::sealed_as};
     use std::collections::BTreeSet;
     let rows = [
-        (0, ExitStatus::Waiting, true),
-        (1, ExitStatus::Waiting, false),
-        (0, ExitStatus::Exited, false),
+        (0, 0, ExitStatus::Waiting, true),
+        (0, 1, ExitStatus::Waiting, false),
+        (1, 0, ExitStatus::Waiting, false),
+        (0, 0, ExitStatus::Exited, false),
     ];
-    for (above, status, holds) in rows {
+    for (later, above, status, holds) in rows {
         let mut zone = Zone::new();
         zone.open(100);
         zone.rebuild(Vec::new());
@@ -5168,7 +5170,8 @@ fn a_transfer_whose_target_the_record_no_longer_names_holds_the_shard_over_an_en
                 status,
             },
             tenure: (
-                record.generation,
+                crate::net::ownership::ShardGeneration::new(record.generation.get() + later)
+                    .unwrap(),
                 crate::net::ownership::ActivatedEpoch::new(epoch).unwrap(),
             ),
             withdrawal: Some(Withdrawal::Planned),
@@ -5191,7 +5194,7 @@ fn a_transfer_whose_target_the_record_no_longer_names_holds_the_shard_over_an_en
         assert_eq!(
             held_on(&zone, &survey),
             held,
-            "{status:?}, {above} above the admitted tenure"
+            "{status:?}, {later} generations and {above} attempts above the admitted tenure"
         );
     }
 }

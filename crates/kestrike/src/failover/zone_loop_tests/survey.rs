@@ -369,6 +369,7 @@ fn plan_holding(
         overdue: &BTreeSet::new(),
         silent: &BTreeSet::new(),
         orphaned: &BTreeSet::new(),
+        due: &BTreeSet::new(),
         slots: &Slots::default(),
         units,
         withheld: &BTreeMap::new(),
@@ -418,6 +419,7 @@ fn plan_at(
         overdue: &BTreeSet::new(),
         silent: &BTreeSet::new(),
         orphaned: &BTreeSet::new(),
+        due: &BTreeSet::new(),
         slots: &Slots::default(),
         units: &counted(observation),
         withheld: &BTreeMap::new(),
@@ -461,6 +463,7 @@ fn plan_withheld(scene: &Scene, bounds: &ZoneBounds, withheld: &[(u32, u64)]) ->
         overdue: &BTreeSet::new(),
         silent: &BTreeSet::new(),
         orphaned: &BTreeSet::new(),
+        due: &BTreeSet::new(),
         slots: &Slots::default(),
         units: &counted(&scene.observation()),
         withheld: &withheld,
@@ -496,6 +499,7 @@ fn plan_under_moves(scene: &Scene, bounds: &ZoneBounds, moving: &Moves) -> Plan 
         overdue: &BTreeSet::new(),
         silent: &BTreeSet::new(),
         orphaned: &BTreeSet::new(),
+        due: &BTreeSet::new(),
         slots: &Slots::default(),
         units: &counted(&scene.observation()),
         withheld: &BTreeMap::new(),
@@ -844,6 +848,7 @@ fn plan_owing(scene: &Scene, bounds: &ZoneBounds, debts: &Debts) -> Plan {
         overdue: &BTreeSet::new(),
         silent: &BTreeSet::new(),
         orphaned: &BTreeSet::new(),
+        due: &BTreeSet::new(),
         slots: &Slots::default(),
         units: &counted(&observation),
         withheld: &BTreeMap::new(),
@@ -1443,6 +1448,7 @@ fn at_most_sixteen_new_attach_starts_are_admitted_in_any_window() {
             overdue: &BTreeSet::new(),
             silent: &BTreeSet::new(),
             orphaned: &BTreeSet::new(),
+            due: &BTreeSet::new(),
             slots: &Slots::default(),
             units: &counted(&observation),
             withheld: &BTreeMap::new(),
@@ -1740,6 +1746,46 @@ fn a_predecessor_s_sealed_store_refusal_gates_no_standby_reservation() {
         assert_eq!(state_of(&plan, 1), state_of(&absent, 1), "{check:?}");
     }
     let device = beside(sealed(Check::FirstReport(Failed(None))));
+    assert!(guarded(&device), "a device step's entry keeps the guard");
+}
+
+/// DEVICE-HOLD-GUARD applies the same rule to owner and predecessor entries: a sealed refusal at the bump or the
+/// coverage check permits standby reservation; a sealed refusal at a device step keeps the guard.
+#[test]
+fn an_owner_s_sealed_store_refusal_beside_a_predecessor_s_device_hold_reserves_the_standby() {
+    use crate::failover::restart::{Check, Failed};
+    use crate::storage::page_coverage::FenceRefused;
+    let beside = |check: Check| {
+        let mut scene = guard_scene(true, true);
+        scene.shards[0].record.attempts = 2;
+        let run = crate::host::link::tests::run(7);
+        let last = crate::host::agent::tests::refused_final(&scene.shards[0].record, run, check);
+        let sealed = last.entry.expect("the refusal's entry");
+        let tenure = crate::failover::report::held_tenure(Target::of(&scene.shards[0].record));
+        assert_eq!(sealed.tenure, tenure);
+        let owner = &mut scene.shards[0].entries[0].1;
+        *owner = VolumeEntry {
+            volume: owner.volume,
+            shard: owner.shard,
+            ..sealed
+        };
+        scene.plan()
+    };
+    let mut serving = guard_scene(false, true);
+    serving.shards[0].record.attempts = 2;
+    let serving = serving.plan();
+    assert_eq!(reserves(&serving), [(1, 16)]);
+    let store = [
+        Check::Bump(StoreError::Unavailable),
+        Check::Coverage(FenceRefused::Unresolved { page: 0 }),
+    ];
+    for check in store {
+        let plan = beside(check.clone());
+        assert_eq!(reserves(&plan), reserves(&serving), "{check:?}");
+        let (_, blocker) = state_of(&plan, 1);
+        assert_eq!(blocker, Some(Blocker::DeviceFailureHold), "{check:?}");
+    }
+    let device = beside(Check::FirstReport(Failed(None)));
     assert!(guarded(&device), "a device step's entry keeps the guard");
 }
 
@@ -2675,6 +2721,7 @@ fn new_reservations_order_by_need_then_exposure_then_owner_then_shard() {
         overdue: &BTreeSet::new(),
         silent: &BTreeSet::new(),
         orphaned: &BTreeSet::new(),
+        due: &BTreeSet::new(),
         slots: &Slots::default(),
         units: &counted(&scene.observation()),
         withheld: &BTreeMap::new(),
@@ -3460,6 +3507,7 @@ fn a_stuck_or_overdue_named_standby_slot_leaves_its_inflight_unit_to_another_sta
             overdue,
             silent: &BTreeSet::new(),
             orphaned: &BTreeSet::new(),
+            due: &BTreeSet::new(),
             slots: &Slots::default(),
             units: &counted(&scene.observation()),
             withheld: &BTreeMap::new(),
@@ -4996,6 +5044,7 @@ fn plan_seen(
         overdue: &BTreeSet::new(),
         silent,
         orphaned: &BTreeSet::new(),
+        due: &BTreeSet::new(),
         slots,
         units,
         withheld: &withheld,
@@ -5694,6 +5743,7 @@ fn plan_exposed(scene: &Scene, bounds: &ZoneBounds, exposure: &Exposure) -> Plan
         overdue: &BTreeSet::new(),
         silent: &BTreeSet::new(),
         orphaned: &BTreeSet::new(),
+        due: &BTreeSet::new(),
         slots: &Slots::default(),
         units: &counted(&scene.observation()),
         withheld: &BTreeMap::new(),
@@ -8264,6 +8314,7 @@ fn plan_on_tick(scene: &Scene, tick: u64) -> Plan {
         overdue: &BTreeSet::new(),
         silent: &BTreeSet::new(),
         orphaned: &BTreeSet::new(),
+        due: &BTreeSet::new(),
         slots: &Slots::default(),
         units: &counted(&scene.observation()),
         withheld: &BTreeMap::new(),
@@ -8493,6 +8544,7 @@ fn a_stuck_entry_is_ended_only_while_it_holds_no_enrolled_pair() {
             overdue: &BTreeSet::new(),
             silent: &BTreeSet::new(),
             orphaned: &BTreeSet::new(),
+            due: &BTreeSet::new(),
             slots: &Slots::default(),
             units: &counted(&scene.observation()),
             withheld: &BTreeMap::new(),
@@ -11321,6 +11373,7 @@ fn an_unenrolled_named_standby_without_a_census_entry_is_the_only_host_its_shard
         overdue: &BTreeSet::new(),
         silent: &BTreeSet::new(),
         orphaned: &BTreeSet::new(),
+        due: &BTreeSet::new(),
         slots: &Slots::default(),
         units: &counted(&scene.observation()),
         withheld: &BTreeMap::new(),
@@ -11794,6 +11847,7 @@ fn plan_stuck_of(
         overdue: &BTreeSet::new(),
         silent: &BTreeSet::new(),
         orphaned: &BTreeSet::new(),
+        due: &BTreeSet::new(),
         slots: &Slots::default(),
         units: &counted(observation),
         withheld: &withheld,

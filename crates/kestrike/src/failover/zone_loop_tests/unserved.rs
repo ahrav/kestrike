@@ -149,6 +149,9 @@ fn row(run: &Run) -> (ShardState, Option<Blocker>) {
     (row.state, row.blocker)
 }
 
+const STALLED: (ShardState, Option<Blocker>) =
+    (ShardState::Protected, Some(Blocker::StandbyStalled));
+
 /// Losing H2 and H6 confines the standby H3's possible probers outside H2's partition to partition 1 (H1 and H4);
 /// losing H2 alone leaves H6 in partition 0 as well, so a takeover can gather its quorum. The two blocker counts
 /// are the alarm row's control pair.
@@ -164,7 +167,7 @@ fn a_lost_owner_whose_standby_has_probers_in_one_partition_reads_quorum_unreacha
     assert_eq!(steps, &[], "no fence of the lost owner with no nomination");
     assert!(!fault.wrote, "the blocker writes no store key");
     let clean = stop(&[2], &[], &[]);
-    assert_eq!(row(&clean), (ShardState::Protected, None));
+    assert_eq!(row(&clean), STALLED);
     assert_eq!(
         (
             class(&fault.tick, Class::Fresh),
@@ -215,7 +218,7 @@ fn the_control_that_counts_lost_hosts_as_probers_misses_quorum_unreachable() {
     LOST_PROBERS_COUNTED.set(false);
     assert_eq!(
         row(&planted),
-        (ShardState::Protected, None),
+        STALLED,
         "the planted count of lost probers misses quorum-unreachable"
     );
 }
@@ -256,13 +259,13 @@ fn lost_prober(prober: Prober) -> Run {
 }
 
 /// A retired H6 whose instance runs can still answer the standby's probes, so it counts as a possible prober in
-/// partition 0 and the shard carries no blocker, as the twin with H6 alive does. Impaired checks with a publishing
+/// partition 0 and the shard reads `StandbyStalled`, as the twin with H6 alive does. Impaired checks with a publishing
 /// report, and a silent report with passing checks, leave it counted, as they leave an active host's verdict short
 /// of lost. A retired H6 whose instance ended, and an H6 with a silent report and impaired checks past their dwell,
 /// retired or active, answer no probe, and the shard reads quorum-unreachable.
 #[test]
 fn a_retired_prober_counts_as_a_possible_prober_while_its_instance_runs() {
-    let counted = (ShardState::Protected, None);
+    let counted = STALLED;
     let unreachable = (ShardState::Protected, Some(Blocker::QuorumUnreachable));
     let retired = Prober {
         retired: true,
@@ -344,8 +347,7 @@ fn a_silent_or_self_suspecting_host_is_no_possible_prober_and_one_whose_report_r
     let dwelling = suspecting(5 * S);
     assert_eq!(dwelling.tick.part.hosts.verdicts, [5, 1, 0, 0]);
     assert_eq!(row(&dwelling), unreachable, "H6 suspects itself");
-    let counted = (ShardState::Protected, None);
-    assert_eq!(row(&suspecting(0)), counted, "H6 reports a dwell of zero");
+    assert_eq!(row(&suspecting(0)), STALLED, "H6 reports a dwell of zero");
     let mut unread = Stopped::new(&[2], &[], &[], |fixture| {
         fixture.suspects.insert(6, 5 * S);
     });
@@ -355,7 +357,7 @@ fn a_silent_or_self_suspecting_host_is_no_possible_prober_and_one_whose_report_r
     assert_eq!(ticks[30].part.hosts.verdicts, [1, 1, 0, 4]);
     let last = ticks[30].survey.status().shards[0];
     let last = (last.state, last.blocker);
-    assert_eq!(last, counted, "four report reads fail");
+    assert_eq!(last, STALLED, "four report reads fail");
     let named = |tick: &Tick| tick.part.flags.reports || tick.part.blockers[at] != 0;
     assert!(!ticks.iter().skip(3).any(named), "four report reads fail");
 }
@@ -419,8 +421,7 @@ fn a_lost_owner_s_last_device_hold_yields_to_quorum_unreachable() {
     let unreachable = (ShardState::Protected, Some(Blocker::QuorumUnreachable));
     assert_eq!(row(&fault), unreachable);
     let clean = stop(&[2], &[], &[held]);
-    let device = (ShardState::Protected, Some(Blocker::DeviceFailureHold));
-    assert_eq!(row(&clean), device);
+    assert_eq!(row(&clean), STALLED);
 }
 
 /// The live owner's fresh report omits the shard in both cases: the record matches the owner's last tenure or
@@ -460,7 +461,7 @@ fn a_live_owner_with_no_entry_for_the_shard_reads_protected_with_no_blocker() {
 /// A tick whose instance listing fails holds no instance evidence for any host, so every active host, the named
 /// standby among them, reads unknown: the shard leaves `Protected` for `LossUnconfirmed`, and QUORUM-PREMISE, which
 /// only a `Protected` shard reads, counts no host on that tick. The retired owner H2 and the retired H6 read lost on
-/// it. On the complete tick before, a running H6 leaves the shard with no blocker and a terminated H6 leaves it
+/// it. On the complete tick before, a running H6 leaves the shard `StandbyStalled` and a terminated H6 leaves it
 /// quorum-unreachable.
 #[test]
 fn a_failed_instance_listing_reads_the_standby_unknown_ahead_of_the_quorum_premise() {
@@ -476,13 +477,14 @@ fn a_failed_instance_listing_reads_the_standby_unknown_ahead_of_the_quorum_premi
         (row.state, row.blocker)
     };
     for (lost, complete) in [
-        (&[2][..], None),
-        (&[2, 6][..], Some(Blocker::QuorumUnreachable)),
+        (&[2][..], Blocker::StandbyStalled),
+        (&[2, 6][..], Blocker::QuorumUnreachable),
     ] {
         let mut stopped = Stopped::new(lost, &[], &[], retire);
         let before = stopped.run();
         assert_eq!(before.part.hosts.verdicts, [4, 2, 0, 0], "{lost:?}");
-        assert_eq!(row(&before), (ShardState::Protected, complete), "{lost:?}");
+        let complete = (ShardState::Protected, Some(complete));
+        assert_eq!(row(&before), complete, "{lost:?}");
         stopped.fixture.world.faults.instances = true;
         let gap = stopped.tick();
         assert!(!gap.part.flags.instances, "{lost:?}");
