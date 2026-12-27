@@ -250,7 +250,12 @@
 //!   supervisor writes that log itself ahead of its park, through a
 //!   handle of the error stream of its own: line by line on a helper
 //!   thread that the asking thread waits on for at most `SAID`, and the
-//!   park follows whatever the write did. So a contained start's log goes
+//!   park follows whatever the write did. The supervisor makes that
+//!   helper where it is built, ahead of every stage of the start, and
+//!   nothing is allocated between the request to contain and the park,
+//!   on the asking thread or on the helper: a refused allocation ends a
+//!   Rust process, and the park is there to keep this one and the memory
+//!   its device may still reach. So a contained start's log goes
 //!   out whole, cut or not at all inside that bound, and the park, the
 //!   missing end record and the held locks are the same in each case. The
 //!   helper begins no line past the bound; the one line it was inside at
