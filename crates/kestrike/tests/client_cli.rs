@@ -182,7 +182,7 @@ fn ran(command: &mut Command) -> Output {
     command.output().unwrap()
 }
 
-/// What a child is started with for SIGTERM.
+/// Each variant specifies the disposition and mask the child inherits for SIGTERM or SIGCHLD.
 #[derive(Debug, Clone, Copy)]
 enum Inherited {
     /// The default action, unblocked.
@@ -191,12 +191,23 @@ enum Inherited {
     Ignored,
     /// The child keeps the default action and blocks SIGTERM.
     Blocked,
+    /// The child ignores SIGCHLD, so the kernel reaps that child's own children with no wait.
+    Reaping,
 }
 
 /// A case's child process. Dropping it kills the child and waits for it.
 struct Started(Option<Child>);
 
 impl Started {
+    /// The guard kills its child by PID. Requiring [`children_stay_until_waited_for`] keeps that PID reserved until the guard waits for the child.
+    fn spawn(command: &mut Command) -> Self {
+        assert!(
+            children_stay_until_waited_for(),
+            "a guarded child starts only where SIGCHLD has its default action and SA_NOCLDWAIT is clear: elsewhere a child can be reaped with no wait of its guard's, and its id can name another process where the guard kills it"
+        );
+        Self(Some(command.spawn().unwrap()))
+    }
+
     /// As [`Child::wait_with_output`].
     fn wait_with_output(mut self) -> std::io::Result<Output> {
         let child = self.0.take().expect("the child stands until this call");
@@ -227,10 +238,11 @@ impl Drop for Started {
     }
 }
 
-/// Starts the program with `args` and its output streams piped, and
+/// Starts `program` with `args` and its output streams piped, and
 /// returns at once. `inherited` is the child's disposition and mask of
 /// SIGTERM, which stand across its `exec`. The caller runs inside
 /// [`alone`]: it holds a lock while the child runs.
+/// [`Inherited::Reaping`] sets the child's SIGCHLD disposition.
 fn spawned_as(program: &OsStr, args: &[&OsStr], inherited: Inherited) -> Started {
     use std::os::unix::process::CommandExt;
     assert!(ALONE.get(), "a child beside a held lock is spawned alone");
@@ -242,24 +254,25 @@ fn spawned_as(program: &OsStr, args: &[&OsStr], inherited: Inherited) -> Started
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let prepared = move || {
-        // SAFETY: `signal` changes the calling process's disposition of SIGTERM alone and `sigprocmask` its mask of SIGTERM alone; the set is zeroed storage that `sigemptyset` initializes ahead of its use, and a null old mask is valid.
+        // SAFETY: `sigemptyset` initializes `one` before `sigaddset` adds the selected signal. `signal` and `sigprocmask` change only that signal's disposition and mask in the calling process. `sigprocmask` accepts a null old-mask pointer.
         let done = unsafe {
-            let (action, how) = match inherited {
-                Inherited::Default => (libc::SIG_DFL, libc::SIG_UNBLOCK),
-                Inherited::Ignored => (libc::SIG_IGN, libc::SIG_UNBLOCK),
-                Inherited::Blocked => (libc::SIG_DFL, libc::SIG_BLOCK),
+            let (signal, action, how) = match inherited {
+                Inherited::Default => (libc::SIGTERM, libc::SIG_DFL, libc::SIG_UNBLOCK),
+                Inherited::Ignored => (libc::SIGTERM, libc::SIG_IGN, libc::SIG_UNBLOCK),
+                Inherited::Blocked => (libc::SIGTERM, libc::SIG_DFL, libc::SIG_BLOCK),
+                Inherited::Reaping => (libc::SIGCHLD, libc::SIG_IGN, libc::SIG_UNBLOCK),
             };
-            let mut term: libc::sigset_t = std::mem::zeroed();
-            libc::sigemptyset(&raw mut term);
-            libc::sigaddset(&raw mut term, libc::SIGTERM);
-            libc::signal(libc::SIGTERM, action) != libc::SIG_ERR
-                && libc::sigprocmask(how, &raw const term, std::ptr::null_mut()) == 0
+            let mut one: libc::sigset_t = std::mem::zeroed();
+            libc::sigemptyset(&raw mut one);
+            libc::sigaddset(&raw mut one, signal);
+            libc::signal(signal, action) != libc::SIG_ERR
+                && libc::sigprocmask(how, &raw const one, std::ptr::null_mut()) == 0
         };
         done.then_some(()).ok_or_else(std::io::Error::last_os_error)
     };
-    // SAFETY: between `fork` and `exec` the closure calls `signal` and `sigprocmask`, which change the child's disposition and mask of SIGTERM and nothing of this process.
+    // SAFETY: `pre_exec` requires async-signal-safe code in the child when the parent has several threads. Between `fork` and `exec`, the `pre_exec` closure uses only stack-local storage and async-signal-safe operations. `sigemptyset`, `sigaddset`, `signal`, and `sigprocmask` are async-signal-safe; `last_os_error` reads only `errno`.
     unsafe { command.pre_exec(prepared) };
-    Started(Some(command.spawn().unwrap()))
+    Started::spawn(&mut command)
 }
 
 #[test]
@@ -429,8 +442,7 @@ fn key_file() -> &'static Path {
     })
 }
 
-/// The free hugepages of each page size as an end record holds them, read
-/// as the program reads them; `None` where this host shows no readable count.
+/// `host_count` formats free hugepage counts for an end record. Any read or parse error makes the entire result `None`.
 fn host_count() -> Option<String> {
     let mut sizes = Vec::new();
     for entry in fs::read_dir("/sys/kernel/mm/hugepages").ok()? {
@@ -495,6 +507,13 @@ fn end_record(path: &Path, (word, run): (&str, &str), counts: [&str; 3], held: &
         "format=1\nword={word}\nrun={run}\nready={ready}\nfailed={failed}\nheld={held}\npage=2048kB\nbacking=1\nfirst={first}\narena={arena}\nenvironment={arena}\nshare={share}\nsecond={second}\nthird={third}\nstayed={stayed}\nok={ok}\n"
     );
     written(path, &text);
+}
+
+/// The `serve` ready-record fixture preserves both count fields even when `first` and `second` match.
+fn ready_text(run: &str, first: &str, second: &str) -> String {
+    format!(
+        "format=1\nword=serve\nrun={run}\nfirst={first}\nsecond={second}\nstart_us=1500\nus.Arena=700\nus.Burst=40\n"
+    )
 }
 
 /// Writes `text` at `path` as a record the program takes: a file of this
@@ -890,7 +909,7 @@ fn check_names_the_start_it_judges_on_the_error_stream() {
         let _running = kestrike::bind::OwnerLock::acquire(&dir).unwrap();
         let (line, said) = check_of(&dir);
         assert_eq!(line, result(false, "\"check:running\""));
-        let holder = "kestrike-client: check:running: --state: another holder has the lock: a start that names this directory has not exited, another check runs, or, where kestrike-bind wrote this directory, its bind or its release runs; no record was read\n";
+        let holder = "kestrike-client: check:running: --state: another holder has the lock, and this step cannot tell which: it can be a start that names this directory and has not exited, another check, a kestrike-bind bind or release where kestrike-bind wrote this directory, or another program that locks it; no record was read\n";
         assert_eq!(said, holder);
     });
     let came_up = "format=1\nword=serve\nrun=0f8fad5b-d9cb-469f-a165-70867728950a\nfirst=2048kB:10\nsecond=2048kB:6\nstart_us=1500\nus.Arena=700\nus.Burst=40\n";
@@ -1159,16 +1178,9 @@ fn stop_runs_its_words_and_reads_the_end_record_they_left() {
     let good = [ten, six, ten];
     let plant = |run: &str| end_record(&planted, ("serve", run), good, "none", true);
     // A ready record as a `serve` publishes it: its word, its run, both counts, its start's time and the stages' times, the last stage's last.
-    let whole = |run: &str| {
-        format!(
-            "format=1\nword=serve\nrun={run}\nfirst={ten}\nsecond={six}\nstart_us=1500\nus.Arena=700\nus.Burst=40\n"
-        )
-    };
+    let whole = |run: &str| ready_text(run, ten, six);
     let is_ready = |run: &str| written(&ready, &whole(run));
-    let ready_with = |first: &str, second: &str| {
-        let up = whole(A).replacen(ten, first, 1).replacen(six, second, 1);
-        written(&ready, &up);
-    };
+    let ready_with = |first: &str, second: &str| written(&ready, &ready_text(A, first, second));
     plant(A);
     // No ready record: the unit is still coming up and its stop reaches it, and the end record the words leave is bound to no start.
     let unbound = |what: &str| {
@@ -1314,7 +1326,7 @@ fn stop_runs_its_words_and_reads_the_end_record_they_left() {
             "none",
             false,
             format!(
-                "the end record is another start's than the one that was up: it holds first={ten} second=unasked, and the ready record held first={ten} second={six}\n"
+                "the ready and end records of run={A} disagree on their counts: the end record holds first={ten} second=unasked, and the ready record held first={ten} second={six}\n"
             ),
         ),
         // A verdict the record's own counts do not give.
@@ -1907,6 +1919,34 @@ fn children_stay_until_waited_for() -> bool {
     stays(action, flags)
 }
 
+/// With SIGCHLD ignored, `/dev/null/none` distinguishes the [`Started::spawn`] precondition panic from the error a spawn attempt would produce.
+#[test]
+fn a_process_that_ignores_sigchld_starts_no_guarded_child() {
+    const CASE: &str = "a_process_that_ignores_sigchld_starts_no_guarded_child";
+    if children_stay_until_waited_for() {
+        let again = std::env::current_exe().unwrap();
+        let exact = ["--exact".as_ref(), CASE.as_ref()];
+        let output = alone(|| {
+            let child = spawned_as(again.as_os_str(), &exact, Inherited::Reaping);
+            child.wait_with_output().unwrap()
+        });
+        let printed = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && printed.contains("test result: ok. 1 passed"),
+            "in a process that ignores SIGCHLD: {printed}"
+        );
+        return;
+    }
+    let refused = std::panic::catch_unwind(|| Started::spawn(&mut Command::new("/dev/null/none")));
+    let Err(refused) = refused else {
+        panic!("a guarded child started in a process that reaps its children with no wait");
+    };
+    let said = refused.downcast_ref::<&str>().copied();
+    let said = said.or_else(|| refused.downcast_ref::<String>().map(String::as_str));
+    let premise = "a guarded child starts only where SIGCHLD has its default action and SA_NOCLDWAIT is clear: elsewhere a child can be reaped with no wait of its guard's, and its id can name another process where the guard kills it";
+    assert_eq!(said, Some(premise), "the constructor's panic");
+}
+
 /// A stop that arrives while a start waits for the state directory's lock
 /// ends the process by the signal. The start has not reached the guard
 /// that holds SIGTERM, which stands behind its locks: it removes no
@@ -1920,7 +1960,7 @@ fn children_stay_until_waited_for() -> bool {
 fn a_stop_inside_the_wait_for_the_state_directory_s_lock_ends_the_start_by_the_signal() {
     assert!(
         children_stay_until_waited_for(),
-        "this process reaps its children with no wait (SIGCHLD is ignored or set with SA_NOCLDWAIT), so a child's id can name another process where the case signals it"
+        "this case requires SIGCHLD at its default action with SA_NOCLDWAIT clear: otherwise a child can be reaped ahead of the case's own wait, and its id can name another process where the case signals it"
     );
     let client = Locked::new("stopped");
     let given = [Inherited::Default, Inherited::Ignored, Inherited::Blocked];
@@ -2029,7 +2069,7 @@ fn a_check_whose_output_takes_no_byte_holds_no_lock_against_a_start() {
             .stdin(Stdio::null())
             .stdout(writer)
             .stderr(Stdio::piped());
-        let check = Started(Some(command.spawn().unwrap()));
+        let check = Started::spawn(&mut command);
         // The command's own handle of the write end goes here, so the pipe ends with the child.
         drop(command);
         let id = check.id();
@@ -2058,12 +2098,8 @@ fn a_check_whose_output_takes_no_byte_holds_no_lock_against_a_start() {
     assert_eq!(check.wait().unwrap().code(), Some(0));
 }
 
-/// A refused command line ends at 2 though its error stream takes no
-/// byte: the usage is a best effort that the step waits on for a bound of
-/// its own, two seconds. A start with a recovery deadline of zero, whose
-/// error stream is a full pipe that this case does not read while the
-/// start runs, exits 2 inside this case's bound of thirty seconds, with
-/// nothing on standard output and no entry made in its state directory.
+/// Usage output has a two-second timeout independent of `--recovery-ms`.
+/// When a full pipe blocks usage output, `serve` with `--recovery-ms 0` exits with status 2, leaves stdout empty, and preserves its state directory's contents.
 /// The pipe ends with the process and holds its fill alone: no byte of the
 /// line went in.
 #[test]
@@ -2084,7 +2120,7 @@ fn a_refused_command_line_whose_error_stream_takes_no_byte_still_exits_two() {
             .stdout(Stdio::piped())
             .stderr(writer);
         let began = now();
-        let refused = Started(Some(command.spawn().unwrap()));
+        let refused = Started::spawn(&mut command);
         // The command's own handle of the write end goes here, so the pipe ends with the child.
         drop(command);
         let (ended, output) = ended_or_killed(refused);
@@ -2122,7 +2158,7 @@ fn a_start_whose_error_stream_takes_no_byte_ends_at_one_two_seconds_behind_its_s
             .stdout(Stdio::piped())
             .stderr(writer);
         let began = now();
-        let child = Started(Some(command.spawn().unwrap()));
+        let child = Started::spawn(&mut command);
         // Dropping `command` closes the parent's pipe writer, so `reader.read_to_end` can reach EOF after the child exits.
         drop(command);
         let (ended, output) = ended_or_killed(child);
@@ -2249,7 +2285,7 @@ fn a_start_refused_at_a_held_lock_whose_error_stream_takes_no_byte_still_exits_o
                 .stdout(Stdio::piped())
                 .stderr(writer);
             let began = now();
-            let refused = Started(Some(command.spawn().unwrap()));
+            let refused = Started::spawn(&mut command);
             // Dropping `command` closes this process's pipe writer, so `reader` sees the end of the pipe when the child exits.
             drop(command);
             let (ended, output) = ended_or_killed(refused);
@@ -2656,25 +2692,24 @@ fn stop_holds_the_end_record_to_the_two_counts_of_the_ready_record_it_found() {
     let (ten, six) = ("2048kB:10,1048576kB:0", "2048kB:6,1048576kB:0");
     let (seven, five) = ("2048kB:7,1048576kB:0", "2048kB:5,1048576kB:0");
     end_record(&planted, ("serve", A), [ten, six, ten], "none", true);
-    let stopped = |first: &str, second: &str| {
-        let up = format!(
-            "format=1\nword=serve\nrun={A}\nfirst={first}\nsecond={second}\nstart_us=1500\nus.Arena=700\nus.Burst=40\n"
-        );
-        written(&ready, &up);
-        let output = client(&[
+    let stop = |words: &[&OsStr]| {
+        let head = [
             "stop".as_ref(),
             "--state".as_ref(),
             dir.as_os_str(),
             "--".as_ref(),
-            "cp".as_ref(),
-            planted.as_os_str(),
-            end.as_os_str(),
-        ]);
+        ];
+        let line: Vec<&OsStr> = head.into_iter().chain(words.iter().copied()).collect();
+        let output = client(&line);
         assert!(output.stdout.is_empty());
         assert!(end.exists(), "the stop command ran");
         fs::remove_file(&end).unwrap();
         let said = String::from_utf8_lossy(&output.stderr).into_owned();
         (output.status.code(), said)
+    };
+    let stopped = |first: &str, second: &str| {
+        written(&ready, &ready_text(A, first, second));
+        stop(&["cp".as_ref(), planted.as_os_str(), end.as_os_str()])
     };
     let (status, said) = stopped(ten, six);
     assert_eq!(status, Some(0), "the control: {said}");
@@ -2682,16 +2717,40 @@ fn stop_holds_the_end_record_to_the_two_counts_of_the_ready_record_it_found() {
         let (status, said) = stopped(first, second);
         assert_eq!(status, Some(1), "first={first} second={second}: {said}");
         let other = format!(
-            "kestrike-client: the end record is another start's than the one that was up: it holds first={ten} second={six}, and the ready record held first={first} second={second}\n"
+            "kestrike-client: the ready and end records of run={A} disagree on their counts: the end record holds first={ten} second={six}, and the ready record held first={first} second={second}\n"
         );
         assert_eq!(said, other, "first={first} second={second}");
     }
+    let shell = |script: &'static str, files: &[&Path]| {
+        let words = ["sh", "-c", script, "sh"].into_iter().map(OsStr::new);
+        let files = files.iter().map(|file| file.as_os_str());
+        stop(&words.chain(files).collect::<Vec<_>>())
+    };
+    // `stop` reports the original `first` mismatch even though the same-run replacement matches `end`.
+    let (replacement, replaced) = (root.join("replacement"), ready_text(A, ten, six));
+    written(&replacement, &replaced);
+    written(&ready, &ready_text(A, seven, six));
+    let replace = "cp \"$1\" \"$2\" && cp \"$3\" \"$4\"";
+    let (status, said) = shell(replace, &[&replacement, &ready, &planted, &end]);
+    assert_eq!(fs::read_to_string(&ready).unwrap(), replaced);
+    assert_eq!(status, Some(1), "a replaced ready record: {said}");
+    let original = format!(
+        "kestrike-client: the ready and end records of run={A} disagree on their counts: the end record holds first={ten} second={six}, and the ready record held first={seven} second={six}\n"
+    );
+    assert_eq!(said, original, "a replaced ready record");
+    // `stop` exits 0 for an `end` that matches the `ready` record its command removed.
+    written(&ready, &replaced);
+    let remove = "rm \"$1\" && cp \"$2\" \"$3\"";
+    let (status, said) = shell(remove, &[&ready, &planted, &end]);
+    assert!(!ready.exists(), "the stop command removed the ready record");
+    assert_eq!(status, Some(0), "a removed ready record: {said}");
     let _ = fs::remove_dir_all(&root);
 }
 
 /// `check` exits 0 after writing `RESULT` to standard output even when
 /// standard error is full. It waits two seconds for the diagnostic write
 /// and exits at least two but less than four seconds after spawn.
+/// When standard output also rejects `RESULT`, `check` exits 1 and both diagnostics share that one wait.
 #[test]
 fn a_check_whose_error_stream_takes_no_byte_still_ends_by_its_line() {
     use std::io::Read;
@@ -2703,9 +2762,29 @@ fn a_check_whose_error_stream_takes_no_byte_still_ends_by_its_line() {
         Some(_) => result(false, "\"check:record\""),
         None => result(false, "\"check:count\""),
     };
-    for (state, line) in [
-        (&absent, result(false, "\"check:state\"")),
-        (&empty, unjudged),
+    let unwritable = || Stdio::from(fs::File::open("/dev/null").unwrap());
+    let mut control = Command::new(env!("CARGO_BIN_EXE_kestrike-client"));
+    control
+        .env_clear()
+        .args(["check".as_ref(), "--state".as_ref(), absent.as_os_str()])
+        .stdin(Stdio::null())
+        .stdout(unwritable());
+    let control = ran(&mut control);
+    let said = String::from_utf8_lossy(&control.stderr);
+    assert_eq!(control.status.code(), Some(1), "the control: {said}");
+    let refused = format!(
+        "kestrike-client: check:state: --state: {absent:?} names no entry; no record was read\n"
+    );
+    let unwritten = said.strip_prefix(&refused).unwrap_or_default();
+    assert!(
+        unwritten.starts_with("kestrike-client: standard output: ")
+            && unwritten.lines().count() == 1,
+        "the control's two diagnostics: {said}"
+    );
+    for (state, piped, line) in [
+        (&absent, true, result(false, "\"check:state\"")),
+        (&empty, true, unjudged),
+        (&absent, false, String::new()),
     ] {
         let (mut reader, writer) = full_pipe();
         let (ended, output, waited) = alone(|| {
@@ -2714,17 +2793,22 @@ fn a_check_whose_error_stream_takes_no_byte_still_ends_by_its_line() {
                 .env_clear()
                 .args(["check".as_ref(), "--state".as_ref(), state.as_os_str()])
                 .stdin(Stdio::null())
-                .stdout(Stdio::piped())
+                .stdout(if piped { Stdio::piped() } else { unwritable() })
                 .stderr(writer);
             let began = now();
-            let check = Started(Some(command.spawn().unwrap()));
+            let check = Started::spawn(&mut command);
             // The command holds a copy of the pipe's write end. Dropping it leaves the child as the only writer, so the read below ends when the child exits.
             drop(command);
             let (ended, output) = ended_or_killed(check);
             (ended, output, began.elapsed())
         });
         let status = ended.and_then(|ended| ended.code());
-        assert_eq!(status, Some(0), "{state:?}: the check inside the bound");
+        let expected = i32::from(!piped);
+        assert_eq!(
+            status,
+            Some(expected),
+            "{state:?}: the check inside the bound"
+        );
         held_to(STREAM_WAIT, waited);
         assert_eq!(String::from_utf8_lossy(&output.stdout), line, "{state:?}");
         let mut taken = Vec::new();

@@ -256,8 +256,8 @@
 //! A start reads the free hugepages once after its arena is mapped and once after the storage environment starts; the drop between those two reads is the environment's share: the most the environment can keep to the process's exit, and no measurement of the pages that stay, so the rule cannot tell a page the environment keeps from another stage's page within that share.
 //! The environment retains its pages until process exit, so the third count is measured while those pages are still allocated.
 //! For each page size, the first count bounds the arena count and the third count, and the arena count bounds the environment count and the second count, which is read with the arena still mapped; a count above its bound is a failed read and ends the start at 1.
-//! The arena lays out nonempty pools in kind order, aligning each start to its pool's buffer length. The backing page count is the arena's end offset, including alignment padding, divided by the `--page` size and rounded up.
-//! The arena's stage maps and populates exactly those, so for the `--page` size the first count less the arena count equals the backing pages, and for every other page size the arena count equals the first count. This is an equality and no bound: a start whose arena's stage took no page of that size, another number of them or a page of another size ends at 1 and says so, and so does a start on a host where a page of the arena comes from the pool's surplus, which leaves the free count where it was, or on which another process takes or returns a page of that size across the arena's stage.
+//! The arena lays out nonempty pools in one fixed order of their kinds, `read-response`, `receive-write`, `maintenance`, `packet-receive`, `packet-header` and `reservation`, whatever the order of the `--pool` words, aligning each start to its pool's buffer length. The backing page count is the arena's end offset, including alignment padding, divided by the `--page` size and rounded up.
+//! The arena's stage maps and populates exactly those, so for the `--page` size the first count less the arena count equals the backing pages, and for every other page size the arena count equals the first count. This is an equality on the net change between those two reads and no bound: a start whose free count of the `--page` size fell between them by another number than the backing pages, or whose free count of another size changed between them, ends at 1 and says so. An arena's stage that took no page of that size, another number of them or a page of another size gives such a difference, and so does a page of the arena that comes from the pool's surplus, which leaves the free count where it was. Another process that takes or returns a page of that size across the arena's stage gives such a difference only where its takes and returns leave a net change: changes that cancel out between the two reads pass unseen. Exclusive use of the pool across the start is the operator's prerequisite, which the end of this text states.
 //! No count is read between the receive view's drop and the arena's release, so which of the returned pages come back ahead of the arena's unmap and which at it is subtraction over the counts and no reading.
 //!
 //! `stop` runs the words behind `--` as the service manager's stop of the
@@ -311,8 +311,9 @@
 //! other step. `reason_code` names the first that fails:
 //! `check:state` (the state directory is refused), `check:running`
 //! (another holder has the state directory's lock: a running start that
-//! names the directory, another `check`, or a `kestrike-bind` bind or
-//! release of a state directory that `kestrike-bind` wrote), `check:count` (the
+//! names the directory, another `check`, a `kestrike-bind` bind or
+//! release of a state directory that `kestrike-bind` wrote, or another
+//! program that locks the directory), `check:count` (the
 //! host's count is unreadable), `check:record` (no whole `end` record),
 //! `check:first` (the record holds no first count), `check:unequal` (the
 //! host's count differs from the first), `check:release` (the release
@@ -613,6 +614,7 @@
 //! The start waits at most two seconds for the helper.
 //! The start exits 1 even if the refusal write fails.
 //! The thread writes a line only if it blocks SIGXFSZ, SIGPIPE and SIGTTOU. The process reports readiness only if it writes the `READY` line.
+//! On AArch64 Linux, the CPU check runs before `main`. If the host CPU lacks a required feature, the check attempts to write its own refusal line to standard error and exits with status 126 regardless of the write result (`crates/spdk-sys/src/lib.rs`, under "CPU check", and `docs/client-host.md`).
 //! A `check` and every step whose words are refused block SIGXFSZ on the writing thread. If a `RESULT` or usage line reaches the process's file size limit, the write fails and the step exits with status 1 or 2.
 //! A `stop` that runs its words keeps the disposition and the mask it was started with, which those words inherit.
 //! For a stop asked for ahead of ready: the rest of the bring-up,
