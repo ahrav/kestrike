@@ -2,7 +2,7 @@
 //!
 //! - PROBED-NODE: the node a run hands `fio-run` is, at the check, a block device of the number and the serial that the kernel shows for the volume the cell's probe read. `fio-run` opens the name again, so the check prevents no write to a node put there behind it.
 
-use std::ffi::OsString;
+use std::ffi::OsStr;
 use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
 use std::path::Path;
 
@@ -29,12 +29,9 @@ pub(super) fn volume_admitted((step, size): (Binding, u64), bytes: u64) -> Resul
     cell_form::fitted(bytes, size)
 }
 
-/// Holds the volume that the cell's probe read to the serial that the caller names in `KESTRIKE_CELL_ADMITTED_SERIAL`. A caller that names none takes the volume at the device's name.
-pub(super) fn serial_admitted(
-    var: &dyn Fn(&str) -> Option<OsString>,
-    serial: &str,
-) -> Result<(), String> {
-    match var("KESTRIKE_CELL_ADMITTED_SERIAL") {
+/// Holds the volume that the cell's probe read to `named`, the serial that the caller names in `KESTRIKE_CELL_ADMITTED_SERIAL`. A caller that names none takes the volume at the device's name.
+pub(super) fn serial_admitted(named: Option<&OsStr>, serial: &str) -> Result<(), String> {
+    match named {
         Some(admitted) if admitted != serial => Err(format!(
             "KESTRIKE_CELL_DEVICE: the volume's serial reads {serial:?}, and KESTRIKE_CELL_ADMITTED_SERIAL names another"
         )),
@@ -45,7 +42,7 @@ pub(super) fn serial_admitted(
 /// A node's device number, and whether it is a block device.
 type Node = (u64, bool);
 
-/// The attributes of the entry at `path` itself, through one descriptor that opens nothing for data (`O_PATH`), so no open of a device's driver runs and none is waited on. A link at the name is read as the link, which is no block device. A mount of the device, another process's exclusive open and a policy that refuses an open for data are not looked for here: `fio-run` refuses each, behind the run's mark.
+/// The attributes of the entry at `path` itself, through one descriptor that opens nothing for data (`O_PATH`), so no open of a device's driver runs and none is waited on. The crate is built for gnu targets alone: on musl the standard library takes `O_PATH` out of the flags. A link at the name is read as the link, which is no block device. A mount of the device, another process's exclusive open and a policy that refuses an open for data are not looked for here: `fio-run` refuses each, behind the run's mark.
 pub(super) fn node_opened(path: &Path) -> Option<Node> {
     let flags = libc::O_PATH | libc::O_NOFOLLOW;
     let mut options = std::fs::OpenOptions::new();

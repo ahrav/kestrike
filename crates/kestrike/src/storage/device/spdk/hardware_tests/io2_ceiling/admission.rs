@@ -13,6 +13,7 @@ use super::super::cell::measure::{Checked, Reads, checked, clock_us, device, reg
 use super::super::cell::tools::{Pinned, Tools, children_awaited, limits_as_errors};
 use super::super::io2::admission::admitted;
 use super::super::io2::measure::{AdmittedDir, reread, stepped};
+use super::cell_form;
 use super::fio::{fio_named, fio_of, fio_placed};
 use super::held::{guarded_lock_beside, held_admitted, unmarked};
 use super::node::{node_of, node_opened, serial_admitted, volume_admitted};
@@ -108,7 +109,7 @@ pub(super) struct Admission {
 ///
 /// # Errors
 ///
-/// The text of the first refusal. It opens with the refused variable's name, but for a caller that is not root in the host's PID namespace, a workload of another kind, a shape that the input check's dry attach refuses, which opens with `shape-record`, and what the host refuses: a signal's disposition, the clock, the CPUs, the hugepages, the test executable and the device directory.
+/// The text of the first refusal. It opens with the refused variable's name, but where the caller is not shown to be root in the host's PID namespace, for which a namespace that cannot be read counts as well, and but for a workload of another kind, a shape that the input check's dry attach refuses, which opens with `shape-record`, and what the host refuses: a signal's disposition, the clock, the CPUs, the hugepages, the test executable and the device directory.
 pub(super) fn admission(var: &dyn Fn(&str) -> Option<OsString>) -> Result<Admission, String> {
     limits_as_errors().and_then(|()| children_awaited())?;
     if let Some(refusal) = stepped(var) {
@@ -172,7 +173,8 @@ pub(super) fn admission(var: &dyn Fn(&str) -> Option<OsString>) -> Result<Admiss
     let read = unmarked(binder.host(), |lock| device(&inputs.base(), &binder, lock));
     let device = read(&lock).map_err(|why| format!("KESTRIKE_CELL_DEVICE: {why}"))?;
     // The probe is asked with no serial of the caller's, so the volume it read is held to that serial here, ahead of all that a run does to it.
-    serial_admitted(var, &device.serial)?;
+    let named = cell_form::serial_named(var, &inputs);
+    serial_admitted(named.as_deref(), &device.serial)?;
     volume_admitted((device.step, device.size), inputs.bytes)?;
     let host = binder.host().clone();
     let rdev = node_of(&host, (&device.serial, &device.namespace), &node_opened)?;

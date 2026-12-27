@@ -1,6 +1,6 @@
 //! The read of a regular file whose type is known ahead of its open for data.
 //!
-//! - TYPE-AHEAD: an open for data of a device runs its driver and can wait on it. An entry is pinned with nothing opened for data, its type is read on the pin, and the pinned file is the one that is opened.
+//! - TYPE-AHEAD: an open for data of a device runs its driver and can wait on it. An entry is pinned with nothing opened for data, its type is read on the pin, and the pinned file is the one that is opened. The crate is built for gnu targets alone: on musl the standard library takes `O_PATH` out of the flags, and the pin would be an open for data.
 
 use std::fs::{File, OpenOptions};
 use std::os::fd::AsRawFd;

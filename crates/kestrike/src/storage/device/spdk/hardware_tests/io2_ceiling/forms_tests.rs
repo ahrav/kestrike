@@ -22,7 +22,7 @@ const CALLS: [(&str, &str); 5] = [
 ];
 
 /// The places where the copy departs from the kind's driver to cure a fault of it, each with the kind's text and the text here. The kind's driver keeps them while its files are sealed.
-const CURED: [(&str, &str); 11] = [
+const CURED: [(&str, &str); 12] = [
     // The root of an attribute is a directory, and the attribute is opened for data only behind a read of its type and its mount.
     (
         "let root = File::open(sys).ok()?;",
@@ -45,10 +45,20 @@ const CURED: [(&str, &str); 11] = [
         r#""a path that the check reads to an entry other than the owner lock's file in the state directory""#,
         r#""a path that the check reads to an entry apart from the owner lock's file and from each entry of the state directory that the lock's acquisition can remove or move""#,
     ),
-    // The probed volume is held to the serial that the caller names.
+    // The probed volume is held to the serial that the caller names, by the input check's one read of it.
     (
         "volume_admitted((device.step, device.size), inputs.bytes)?;",
-        "serial_admitted(var, &device.serial)?; volume_admitted((device.step, device.size), inputs.bytes)?;",
+        "let named = cell_form::serial_named(var, &inputs); serial_admitted(named.as_deref(), &device.serial)?; volume_admitted((device.step, device.size), inputs.bytes)?;",
+    ),
+    // The stop mark is opened for data, under both locks, only behind a read of its type.
+    (
+        "marked(&binding::held_state(lock), &boot)?;",
+        r#"let held = binding::held_state(lock);
+        let mark = std::fs::symlink_metadata(held.join("cell-unstopped"));
+        if mark.is_ok_and(|mark| !mark.is_file()) {
+            return Err("cell-unstopped: an entry that is no regular file".to_owned());
+        }
+        marked(&held, &boot)?;"#,
     ),
     // The program is opened for data only behind a read of its type.
     (
@@ -276,20 +286,21 @@ fn each_function_of_the_driver_is_the_io2_kind_s_but_for_the_listed_calls() {
     }
 }
 
-/// The two forms hold the same functions with the same signatures. The start form names none of the four items that the start commit lacks. As controls, a start form with a function commented out or doubled differs from the compiled one.
+/// The two forms hold the same functions with the same signatures. The start form names none of the five items that the start commit lacks. As controls, a start form with a function commented out or doubled differs from the compiled one.
 #[test]
 fn the_two_forms_of_the_cell_s_calls_hold_the_same_functions_with_the_same_signatures() {
     let forms = [COMPILED, START];
     let [compiled, start] = forms.map(|form| form_functions(form).unwrap());
     assert_eq!(compiled, start);
     let names: Vec<&str> = start.iter().map(|(name, _)| name.as_str()).collect();
-    let held = ["refused", "misplaced", "fitted", "supplied"];
+    let held = ["refused", "misplaced", "fitted", "supplied", "serial_named"];
     assert_eq!(names, held);
     for lacked in [
         "Reader::refused",
         "Reader::misplaced",
         "measure::fitted",
         "tools::supplied",
+        "admitted_serial",
     ] {
         assert!(!START.contains(lacked), "the start form names {lacked}");
     }

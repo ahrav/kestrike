@@ -1,7 +1,7 @@
 //! The refusals of a characterization's admission. The class is refused through the admission itself. The node, the volume's size, a binding on record and the owner lock stand behind the admission's refusal of a caller that is not root in the host's PID namespace, so each is entered through the part the admission calls for it. The first three stand behind the probe of a real volume as well, so no case without a device reaches them through the admission, whatever user runs it.
 
 use std::collections::HashMap;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -12,9 +12,9 @@ use super::super::cell::tools::children_awaited;
 use super::super::io2::measure::AdmittedDir;
 use super::super::io2::tenure_tests::{Dir, names};
 use super::admission::admission;
-use super::cell_form::{refused, supplied};
+use super::cell_form::{refused, serial_named, supplied};
 use super::fio::{fio_named, fio_of, fio_placed};
-use super::held::guarded_lock_beside;
+use super::held::{guarded_lock_beside, unmarked};
 use super::node::{node_of, node_opened, serial_admitted, serial_shown, volume_admitted};
 use super::reserved::unlocked;
 use crate::storage::CpuSet;
@@ -72,7 +72,7 @@ fn on_low_cpus(run: impl FnOnce() + Send) {
     });
 }
 
-/// The admission refuses each class of the cache that takes no targets file, by the class's variable, with a program for fio named in the form its variable takes. Under the class `characterization` and with no such program, the same variables pass that check and the next refusal they reach is fio's, so no other variable gave the class's refusal. The state directory is made at neither end. The admission sets the process's dispositions of two signals, so the case runs in a child of its own.
+/// The admission refuses each class of the cache that takes no targets file, by the class's variable, with a program for fio named in the form its variable takes and ahead of fio's refusal with none. Under the class `characterization` and with no such program, the same variables pass that check and the next refusal they reach is fio's, so no other variable gave the class's refusal. The state directory is made at neither end. The admission sets the process's dispositions of two signals, so the case runs in a child of its own.
 #[test]
 fn a_class_of_the_cache_is_refused_by_the_admission_ahead_of_the_state_directory() {
     let id = concat!(
@@ -85,14 +85,16 @@ fn a_class_of_the_cache_is_refused_by_the_admission_ahead_of_the_state_directory
         let class = "KESTRIKE_CELL_CLASS: this entry characterizes the raw volume, under the class characterization alone";
         // The start commit's cell states an unset variable by its name alone.
         let fio = "KESTRIKE_CELL_FIO";
-        for (given, refusal) in [
-            ("baseline", class),
-            ("noise", class),
-            ("characterization", fio),
+        for (given, program, refusal) in [
+            ("baseline", true, class),
+            ("baseline", false, class),
+            ("noise", true, class),
+            ("noise", false, class),
+            ("characterization", false, fio),
         ] {
             let dir = Dir::new();
             let mut variables = variables(dir.path(), given);
-            if given != "characterization" {
+            if program {
                 let program = dir.path().join("tools");
                 variables.insert("KESTRIKE_CELL_FIO".to_owned(), program.into());
             }
@@ -128,23 +130,30 @@ fn a_volume_with_a_binding_on_record_is_refused_by_the_device_s_variable() {
     }
 }
 
-/// A volume whose serial is another than the one the caller names in `KESTRIKE_CELL_ADMITTED_SERIAL` is refused by the device's variable. The named volume is taken, and so is each where the caller names none.
+/// A volume whose serial is another than the one the caller names in `KESTRIKE_CELL_ADMITTED_SERIAL` is refused by the device's variable. The named volume is taken, and so is each where the caller names none. The serial is the one that the variable gave first: a second answer of none drops nothing.
 #[test]
 fn a_volume_that_the_caller_did_not_name_is_refused_by_the_device_s_variable() {
     let probed = "vol0123456789abcdef";
-    let named = |serial: Option<&str>| {
-        let var = |name: &str| {
-            assert_eq!(name, "KESTRIKE_CELL_ADMITTED_SERIAL");
-            serial.map(OsString::from)
-        };
-        serial_admitted(&var, probed)
-    };
+    let named = |serial: Option<&str>| serial_admitted(serial.map(OsStr::new), probed);
     assert_eq!(named(None), Ok(()));
     assert_eq!(named(Some(probed)), Ok(()));
     let refusal = r#"KESTRIKE_CELL_DEVICE: the volume's serial reads "vol0123456789abcdef", and KESTRIKE_CELL_ADMITTED_SERIAL names another"#;
     for other in ["vol0123456789abcde0", "vol0123456789abcdef0", ""] {
         assert_eq!(named(Some(other)), Err(refusal.to_owned()), "{other:?}");
     }
+    let dir = Dir::new();
+    let variables = variables(dir.path(), "characterization");
+    let asked = std::cell::Cell::new(false);
+    let once = |name: &str| match name {
+        "KESTRIKE_CELL_ADMITTED_SERIAL" => {
+            (!asked.replace(true)).then(|| "vol0123456789abcde0".into())
+        }
+        _ => variables.get(name).cloned(),
+    };
+    let inputs = Inputs::read(&once).unwrap();
+    let kept = serial_named(&once, &inputs);
+    let refused = serial_admitted(kept.as_deref(), probed);
+    assert_eq!(refused, Err(refusal.to_owned()), "the first answer");
 }
 
 /// The node is taken where one open of it gives a block device of the number that the kernel shows under the volume's name and with the probe's serial. It is refused by the device's variable where that open gives no block device, another number or nothing, where the number shows another serial or the same one behind a space, and where a regular file stands at the name. The open itself reads a node's own number and type, here a character device's.
@@ -428,6 +437,25 @@ fn an_input_that_the_lock_s_acquisition_can_remove_is_refused_ahead_of_it() {
         assert_eq!((taken, stands), (Ok(()), true), "{name}");
     }
     assert_eq!(entered("mappings.tmp", "neither").0, Ok(()));
+}
+
+/// An entry at the stop mark's name that is no regular file refuses the run with the device unread, and is not opened for data. With no entry there the run reaches the probe.
+#[test]
+fn a_stop_mark_that_is_no_regular_file_is_refused_unopened() {
+    let _live = crate::bind::fixture::Live::enter();
+    let (root, state) = (Dir::new(), Dir::new());
+    let host = Host::rooted(root.path(), INSTANCE, BOOT);
+    let lock = OwnerLock::acquire(state.path()).unwrap();
+    let probe = |_: &OwnerLock| Err("the probe".to_owned());
+    let read = || unmarked(&host, probe)(&lock).map(drop);
+    assert_eq!(read(), Err("the probe".to_owned()));
+    let mark = state.path().join("cell-unstopped");
+    std::fs::create_dir(&mark).unwrap();
+    let mut refused = Ok(());
+    let opened = data_opened(&mark, || refused = read());
+    let refusal = "cell-unstopped: an entry that is no regular file";
+    assert_eq!(refused, Err(refusal.to_owned()));
+    assert!(!opened, "an open for data of the mark");
 }
 
 /// An owner lock that another descriptor holds refuses the run by the state's variable, and the same directory gives the guard and the lock once it is free. A refusal of the check made ahead of the acquisition makes no lock file in the empty directory.
