@@ -581,7 +581,7 @@ pub(super) fn convert<const BEHIND: bool>(job: Convert) -> Converted {
     let entries = job.chunks.iter().map(Chunk::len).sum();
     let mut out = Converted {
         destination: job.destination,
-        placed: Vec::with_capacity(entries),
+        placed: Vec::with_capacity(if BEHIND { 0 } else { entries }),
         late: Vec::new(),
         extents: vec![Vec::new(); split.lanes],
         omitted: 0,
@@ -652,11 +652,10 @@ pub(super) fn convert<const BEHIND: bool>(job: Convert) -> Converted {
                 continue;
             };
             if AllocationId::of_record_tag(named.allocation).incarnation() == 0 {
-                out.refuse(LoadRefusal::Unrestorable, Some(LoadCause::Saved));
-                if BEHIND {
-                    continue;
+                if out.refuse(LoadRefusal::Unrestorable, Some(LoadCause::Saved)) || !BEHIND {
+                    break;
                 }
-                break;
+                continue;
             }
             let locator = ExtentLocator::from_bits(bits);
             let (start, units) = (locator.start_unit(), locator.len_units());
@@ -670,12 +669,14 @@ pub(super) fn convert<const BEHIND: bool>(job: Convert) -> Converted {
                     false => LoadCause::Saved,
                     true => LoadCause::Limit,
                 };
-                out.refuse(LoadRefusal::Unrestorable, Some(cause));
-                if BEHIND {
-                    continue;
+                if out.refuse(LoadRefusal::Unrestorable, Some(cause)) || !BEHIND {
+                    break;
                 }
-                break;
+                continue;
             };
+            if BEHIND {
+                continue;
+            }
             let band = ((start / 64) as usize / split.band).min(split.lanes - 1);
             out.extents[band].push(bits);
             (out.units, out.payload) = (out.units + units as usize, out.payload + payload as usize);

@@ -3147,7 +3147,8 @@ fn a_checkpoint_row_that_no_writer_makes_is_omitted_as_a_sound_row_is_or_refused
     assert_eq!(
         row_ended((narrow, &store), whole(&unissued), &[], true),
         held,
-        "under a refused clock a kept row of the incarnation 0 with a present pair holds the load for the clock"
+        "control of the stage: under a refused clock it holds a kept row of the incarnation 0 with a present pair \
+         for the clock, ahead of the conversion"
     );
     let mut absent = unpaired.clone();
     (absent[1].deadline_ns, absent[1].lifetime_ms) = (0, 0);
@@ -3185,6 +3186,23 @@ fn a_checkpoint_row_that_no_writer_makes_is_omitted_as_a_sound_row_is_or_refused
             (0, 0, 0)
         ),
         "a kept row of the incarnation 0 is refused at the conversion, ahead of the unit total of a set past the capacity"
+    );
+    let mut several = unissued.clone();
+    let second = several[0].extents[0];
+    several[0].extents.push(second);
+    assert_eq!(
+        row_ended(
+            (narrow, &store),
+            |storage, _| handed(storage, several),
+            &[],
+            false
+        ),
+        (
+            MetadataOutcome::Unloadable(LoadRefusal::Unrestorable),
+            Some(Limit),
+            (0, 0, 0)
+        ),
+        "a kept row of the incarnation 0 of two extents answers by its extent count, as a sound row of two extents does"
     );
 }
 
@@ -4178,6 +4196,13 @@ fn a_conversion_stops_at_a_refusal_that_holds_and_reads_on_behind_one_that_drops
             twice <= clean,
             "a job whose last entry drops converts its piece twice and peaks at {twice} bytes, past the \
              {clean} bytes of one conversion with no refusal"
+        );
+        let places = converted.placed.len() + converted.late.len();
+        let packed: usize = converted.extents.iter().map(Vec::len).sum();
+        assert_eq!(
+            (places, packed, converted.units, converted.chunks.len()),
+            (0, 0, 0, 2),
+            "the pass that reads on judges the seven sound entries of both chunks and places none"
         );
     });
 }
