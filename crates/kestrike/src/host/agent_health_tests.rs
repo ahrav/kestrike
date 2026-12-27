@@ -4,7 +4,10 @@ use super::tests::{
 use super::{Agent, Inputs, RESTART_GRACE_US, STALE_US, Synced};
 use crate::failover::detect::tests::clock;
 use crate::failover::records::{ShardRecord, VolumeId};
-use crate::failover::report::{Ended, Members, Phase, Reader, VolumeEntry};
+use crate::failover::report::{
+    Ended, Members, Phase, Reader, RecordedRole, VolumeEntry, Withdrawal,
+};
+use crate::failover::serving::State;
 use crate::host::link::{Incarnation, Status, StatusCell};
 use crate::host::supervise::{
     BACKOFF_CAP_US, BACKOFF_US, Core, Event, Output, PUBLISH_TRIES, Policy, Terms, Unpublished,
@@ -1256,4 +1259,51 @@ fn a_second_unserved_start_and_a_start_behind_a_held_end_seal_their_phase_and_la
     let mut waiting = self::agent();
     let read = sealed(&mut waiting, 0, Some(&standby), &[held]);
     assert!(read.0.is_empty(), "a role this host does not own");
+}
+
+fn held_short(withdrawal: Option<Withdrawal>) -> Status {
+    let entry = VolumeEntry {
+        role: Some(RecordedRole::Owner),
+        serving: withdrawal.map(|_| State::Withdrawn),
+        withdrawal,
+        ..short(Phase::Withdrawn, Ended::Held)
+    };
+    Status {
+        entry: Some(entry),
+        ..start(1, Phase::Withdrawn, Some(Ended::Held))
+    }
+}
+
+#[test]
+fn a_final_status_whose_entry_names_a_suspend_turns_no_bit_and_the_next_start_s_label_turns_it() {
+    let starting = start(1, Phase::Starting, Some(Ended::Rerun));
+    let mut agent = agent();
+    let read = sealed(&mut agent, 0, Some(&named()), &[starting]);
+    assert_eq!(read, (Vec::new(), MISSING), "premise: the start");
+    assert!(agent.healthy(0), "premise");
+    let suspended = held_short(Some(Withdrawal::Suspend));
+    let read = sealed(&mut agent, 10 * S, None, &[suspended]);
+    assert_eq!(
+        read,
+        (vec![suspended.entry.unwrap()], MISSING),
+        "the entry seals as it was handed over and credits no produced role"
+    );
+    assert!(
+        agent.healthy(10 * S),
+        "a start that a suspend held: the host declares nothing"
+    );
+    let next = start(2, Phase::Starting, Some(Ended::Held));
+    turn(&mut agent, 11 * S, None, &[next]);
+    assert!(
+        !agent.healthy(11 * S),
+        "the next start's Starting status carries the label held"
+    );
+
+    let mut control = self::agent();
+    turn(&mut control, 0, Some(&named()), &[starting]);
+    turn(&mut control, 10 * S, None, &[held_short(None)]);
+    assert!(
+        !control.healthy(10 * S),
+        "control: the same end with no withdrawal label holds at its take"
+    );
 }

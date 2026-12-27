@@ -316,13 +316,13 @@ pub(crate) trait Rig<D> {
 
     fn stop(&self, disk: D) -> bool;
 
-    /// `reads` counts the reads the device has delivered.
+    /// `reads` counts the reads the device has delivered. [`Drive::Fails`] asks it, and the default panics.
     fn reads(&self) -> usize {
         unimplemented!("a rig under Drive::Fails counts the reads its device delivers")
     }
 
     /// `fail` marks each command the device holds ready, and the rig's next `tick` ends the marked commands with an
-    /// error.
+    /// error. [`Drive::Fails`] asks it, and the default panics.
     fn fail(&self) {
         unimplemented!("a rig under Drive::Fails fails the commands its device holds ready")
     }
@@ -471,9 +471,12 @@ where
         patience_us: u64::MAX,
     };
     let (failing, served) = (Cell::new(false), Cell::new(None));
+    // The product contains a panic of its clock, so the bound is read once more behind the incarnation's end.
+    let unended = Cell::new(false);
     let now = || {
         let at = turn.get() * 100;
-        assert!(turn.get() < 40_000, "the incarnation never ended");
+        unended.set(unended.get() || turn.get() >= 40_000);
+        assert!(!unended.get(), "the incarnation never ended");
         net.borrow_mut().advance(turn.get());
         let _ = peer.borrow_mut().poll(at);
         if failing.get() {
@@ -522,8 +525,9 @@ where
             },
             Some(Step::Invalidates(n)) => {
                 let mut work = crate::storage::WorkBudget::new(1 << 20);
-                let removed = owner.invalidate(&object_key(n), 4, &mut work);
-                removed.expect("an open owner removes the key");
+                let ended = owner.invalidate(&object_key(n), 4, &mut work);
+                let ended = ended.expect("an open owner invalidates the key");
+                assert!(ended.removed.is_some(), "premise: the key was present");
                 true
             }
             Some(Step::Names) => shard_now(store).checkpoint.is_some(),
@@ -600,6 +604,7 @@ where
             park,
         )
     });
+    assert!(!unended.get(), "the incarnation never ended");
     assert_eq!(opened.into_inner().as_ref(), Some(&ending.open));
     let healthy = turns.borrow().iter().map(|turn| turn.healthy).collect();
     Ran {
@@ -1827,6 +1832,8 @@ fn an_owner_beside_a_failed_volume_still_answers_so_the_volume_s_error_alone_is_
         ],
         "object 2 was read ahead of the error, and the index alone answers for object 3"
     );
+    assert_eq!(ran.exit, Exit::Stopped, "the stop ends the tenure");
+    assert_eq!(ran.custody, Some("driver"));
     let failed = Fetched::Failed(crate::net::Status::DeviceError);
     assert_eq!(ran.fetched[2], (failed, Vec::new()));
     assert!(ran.failed_reads > 0, "premise: the device failed a read");
@@ -1952,6 +1959,11 @@ fn an_owner_over_another_or_a_blank_device_parks_at_one_attempt_and_the_recorded
             ran.open
         );
         assert_eq!(ran.fetched, [(Fetched::Complete, content(2, 0xee))]);
+        assert_eq!(
+            (ran.exit, ran.custody),
+            (Exit::Stopped, Some("driver")),
+            "{reach:?}"
+        );
 
         let (unlabeled, mut first) = fresh_at(reach);
         let arm = format!("{reach:?}: another device under no label");

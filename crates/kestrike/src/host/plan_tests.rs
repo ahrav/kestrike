@@ -1344,6 +1344,12 @@ impl Store for Slow {
         store.write(key, write)
     }
 
+    fn write_all(&mut self, writes: &[(Key, Write)]) -> Vec<Outcome> {
+        let mut store = self.request();
+        let each = |(key, write): &(Key, Write)| store.write(key, write);
+        writes.iter().map(each).collect()
+    }
+
     fn namespace(&self) -> Namespace {
         self.store.lock().unwrap().namespace
     }
@@ -5261,5 +5267,371 @@ fn an_owner_from_the_plan_whose_pass_outlasts_the_cap_rolls_twice_over_one_pass(
     assert_eq!(
         passes, units,
         "a tenure that follows a roll publishes once, in its roll, over 995 + 963 residents a tenure"
+    );
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct Rested {
+    installed: u64,
+    kept: u64,
+    longest: u64,
+    members: usize,
+    evicted: u64,
+    placed: u64,
+    blocks: u64,
+    met: Option<u64>,
+    published: u32,
+}
+
+fn rested(fill: &[u32]) -> Vec<Rested> {
+    const STREAMS: usize = 13;
+    const IDLE: u64 = 40_000;
+    let (payload, keys) = (8192_u64, 16384_u32);
+    let sized = |volume_bytes| Config {
+        endpoint: OWNER.endpoint,
+        keys_max: u64::from(keys),
+        volume_bytes,
+        ..configured()
+    };
+    let prefix = planned(&sized(1 << 30))
+        .expect("the keys plan")
+        .layout()
+        .units;
+    let config = sized((prefix + payload) * IO_UNIT as u64);
+    let plan = planned(&config).expect("the sizing plans");
+    let mut volume = Volume::fresh(&plan, config.volume_bytes);
+    let object = vec![0x5A_u8; LARGEST];
+    let body = |units: u32| match units {
+        1 => 1024,
+        units => (units as usize - 1) * IO_UNIT - 64,
+    };
+    let mut stream = SplitMix64::new(14);
+    let mut rests = Vec::new();
+    for turn in 0..STREAMS + 3 {
+        let idle = turn > STREAMS;
+        let named = volume.shard().checkpoint.map(|named| named.session);
+        let (mut rounds, mut open, mut refused) = (0_u64, false, 0_u32);
+        let (mut fetch, mut upload, mut cut) = (None, None, None::<Volume>);
+        let (mut reading, mut putting, mut rest) = (None::<u32>, None::<u32>, 0_u32);
+        let mut filled = if turn == STREAMS { 0 } else { fill.len() };
+        let (mut seen, mut start, mut read) = (false, None::<u64>, false);
+        let mut behind = 0_u32;
+        let mut opened = None::<u64>;
+        let mut rested = Rested::default();
+        let script = &mut |round: &mut Round<'_, '_>| {
+            rounds += 1;
+            if !open && rounds % 50 == 0 {
+                let record = volume.shard();
+                let own = record.checkpoint.map(|named| named.session);
+                open = own.is_some() && own != named && !record.ancestry.as_slice().is_empty();
+            }
+            if !open && rounds == CEILING_ROUNDS + if idle { 100_000 } else { 1_000 } {
+                round.stop.store(true, Ordering::Relaxed);
+            }
+            let head = |round: &Round<'_, '_>| round.storage.with_suffix(|log| log.head()).ok();
+            if idle && cut.is_none() {
+                let domain = round.storage.domain_report().expect("a live storage");
+                if !seen {
+                    rested.installed = round.installed;
+                    (rested.kept, rested.longest) = (domain.kept_run, domain.longest_run);
+                    rested.members = domain.members;
+                    seen = true;
+                }
+                if start.is_none() {
+                    start = head(round).filter(|head| *head > 0);
+                }
+                if rested.met.is_none() && domain.longest_run >= domain.kept_run {
+                    rested.met = Some(rounds);
+                }
+                if !open {
+                    return;
+                }
+                let at = *opened.get_or_insert(rounds);
+                if rounds < at + IDLE {
+                    return;
+                }
+                if !read {
+                    let totals = round.storage.maintain_totals();
+                    (rested.evicted, rested.placed) = (totals.evicted, totals.placed);
+                    rested.blocks = head(round)
+                        .zip(start)
+                        .map_or(0, |(head, start)| head - start);
+                    read = true;
+                }
+                if behind < 3 {
+                    let key = (turning_key(1 << 21 | behind), 0);
+                    let client = &mut round.clients[0];
+                    if let Some(outcome) =
+                        put(client, &mut upload, key, &object[..1024], round.now).0
+                    {
+                        rested.published += u32::from(outcome == UploadOutcome::Published);
+                        behind += 1;
+                    }
+                    return;
+                }
+                if journal_at_rest(round) {
+                    round.control.cut(7);
+                    cut = Some(volume.copied());
+                    round.stop.store(true, Ordering::Relaxed);
+                }
+                return;
+            }
+            if !open || cut.is_some() {
+                return;
+            }
+            if refused == 2 {
+                if journal_at_rest(round) {
+                    round.control.cut(7);
+                    cut = Some(volume.copied());
+                    round.stop.store(true, Ordering::Relaxed);
+                }
+                return;
+            }
+            if rest > 0 {
+                rest -= 1;
+                return;
+            }
+            let client = &mut round.clients[0];
+            if filled < fill.len() {
+                let units = fill[filled];
+                let key = (turning_key(1 << 20 | filled as u32), 0);
+                match put(client, &mut upload, key, &object[..body(units)], round.now).0 {
+                    None => {}
+                    Some(UploadOutcome::Published) => filled += 1,
+                    Some(other) => {
+                        panic!("a PUT of {units} units ahead of the stream ended {other:?}")
+                    }
+                }
+                return;
+            }
+            if let Some(index) = putting {
+                let key = (turning_key(index), 0);
+                match put(client, &mut upload, key, &object[..1024], round.now).0 {
+                    None => return,
+                    Some(UploadOutcome::Failed(Status::ObjectPressure)) => {
+                        (refused, rest) = (refused + 1, 600);
+                        return;
+                    }
+                    Some(
+                        UploadOutcome::Published | UploadOutcome::Failed(Status::StoragePressure),
+                    ) => {}
+                    Some(other) => panic!("a PUT of tenure {turn} ended {other:?}"),
+                }
+                (refused, putting) = (0, None);
+                return;
+            }
+            let index = *reading.get_or_insert_with(|| drawn_key(&mut stream, keys));
+            let hit = match get(client, &mut fetch, turning_key(index), round.now) {
+                None => return,
+                Some((Fetched::Complete, _)) => true,
+                Some((Fetched::Missing, _)) => false,
+                Some((other, _)) => panic!("a GET of tenure {turn} ended {other:?}"),
+            };
+            reading = None;
+            putting = (!hit).then_some(index);
+        };
+        let role = match turn {
+            0 => Role::Fresh,
+            _ => Role::Restart,
+        };
+        tenure(
+            &plan,
+            config.volume_bytes,
+            (role, &volume),
+            (1, true),
+            script,
+        );
+        volume = cut.expect("the tenure ended at its journal's bound or behind its rest");
+        if idle {
+            rests.push(rested);
+        }
+    }
+    rests
+}
+
+fn one_window_a_restart(fill: &[u32]) {
+    let rests = rested(fill);
+    let [first, second] = rests[..] else {
+        panic!("two tenures with no request: {rests:?}");
+    };
+    assert!(
+        first.kept == 63 && first.longest < 63,
+        "premise: the load keeps the run of its 63-unit resident over a longest free run that is shorter: \
+         {first:?}"
+    );
+    let window = first.kept - first.longest;
+    assert!(
+        first.met.is_some() && (1..=window).contains(&first.evicted),
+        "a tenure with no request evicts at the most the {window} residents of one window: {first:?}"
+    );
+    assert!(
+        first.placed == first.evicted && first.blocks <= first.evicted,
+        "each victim is the window's and the journal holds a block a victim at the most: {first:?}"
+    );
+    assert_eq!(first.published, 3, "three PUTs behind the rest: {first:?}");
+    assert!(
+        second.longest >= second.kept && second.evicted == 0 && second.blocks == 0,
+        "the next restart finds the run and evicts none: {second:?}"
+    );
+    assert_eq!(second.published, 3, "{second:?}");
+}
+
+#[test]
+fn a_restart_with_no_request_evicts_one_window_behind_fifteen_objects_of_twenty_units() {
+    let mut fill = vec![63];
+    fill.extend([20; 15]);
+    one_window_a_restart(&fill);
+}
+
+#[test]
+fn a_restart_with_no_request_evicts_one_window_behind_sixty_objects_of_five_units() {
+    let mut fill = vec![63];
+    fill.extend([5; 60]);
+    one_window_a_restart(&fill);
+}
+
+#[test]
+fn a_restart_with_no_request_evicts_one_window_behind_five_objects_of_sixty_two_units() {
+    let mut fill = vec![63];
+    fill.extend([62; 5]);
+    one_window_a_restart(&fill);
+}
+
+fn fills_at_the_cap(fills: usize) -> (usize, Vec<u64>, u32) {
+    let payload = 8192_u64;
+    let sized = |volume_bytes| Config {
+        endpoint: OWNER.endpoint,
+        keys_max: payload,
+        volume_bytes,
+        ..configured()
+    };
+    let prefix = planned(&sized(1 << 30))
+        .expect("the keys plan")
+        .layout()
+        .units;
+    let config = sized((prefix + payload) * IO_UNIT as u64);
+    let plan = planned(&config).expect("the sizing plans");
+    let mut volume = Volume::fresh(&plan, config.volume_bytes);
+    let object = vec![0x5A_u8; LARGEST];
+    let (mut pool, mut taken, mut refusals) = (0, Vec::new(), 0_u32);
+    let (mut loaded, mut next) = (false, 0_u32);
+    for turn in 0.. {
+        let filling = loaded;
+        let named = volume.shard().checkpoint.map(|named| named.session);
+        let (mut rounds, mut open, mut refused) = (0_u64, false, 0_u32);
+        let (mut upload, mut cut) = (None, None::<Volume>);
+        let (mut rest, mut settled) = (0_u32, None::<u64>);
+        let script = &mut |round: &mut Round<'_, '_>| {
+            rounds += 1;
+            if cut.is_some() {
+                return;
+            }
+            if !open && rounds % 50 == 0 {
+                let record = volume.shard();
+                let own = record.checkpoint.map(|named| named.session);
+                open = own.is_some() && own != named && !record.ancestry.as_slice().is_empty();
+            }
+            open = open || (filling && round.storage.with_suffix(|log| log.is_open()) == Ok(true));
+            if !open && rounds == CEILING_ROUNDS + 1_000 {
+                round.stop.store(true, Ordering::Relaxed);
+            }
+            if !open {
+                return;
+            }
+            if rest > 0 {
+                rest -= 1;
+                return;
+            }
+            let domain = round.storage.domain_report().expect("a live storage");
+            let client = &mut round.clients[0];
+            if !filling {
+                if upload.is_none() && domain.free_units <= domain.low_units + 2 {
+                    (loaded, pool) = (true, domain.members);
+                }
+                if loaded || refused == 2 {
+                    if journal_at_rest(round) {
+                        round.control.cut(7);
+                        cut = Some(volume.copied());
+                        round.stop.store(true, Ordering::Relaxed);
+                    }
+                    return;
+                }
+                let key = (turning_key(next), 0);
+                match put(client, &mut upload, key, &object[..1024], round.now).0 {
+                    None => {}
+                    Some(UploadOutcome::Published) => (next, refused) = (next + 1, 0),
+                    Some(UploadOutcome::Failed(Status::ObjectPressure)) => {
+                        (refused, rest) = (refused + 1, 600);
+                    }
+                    Some(other) => panic!("a PUT of the pool ended {other:?}"),
+                }
+                return;
+            }
+            let evicted = round.storage.maintain_totals().evicted;
+            if rounds >= 300_000 {
+                taken.push(evicted);
+                round.control.cut(7);
+                cut = Some(volume.copied());
+                round.stop.store(true, Ordering::Relaxed);
+                return;
+            }
+            if let Some(at) = settled {
+                if rounds == at + 3_000 {
+                    taken.push(evicted);
+                    round.control.cut(7);
+                    cut = Some(volume.copied());
+                    round.stop.store(true, Ordering::Relaxed);
+                }
+                return;
+            }
+            if upload.is_none() {
+                if taken.len() == fills {
+                    settled = Some(rounds);
+                    return;
+                }
+                taken.push(evicted);
+            }
+            let key = (turning_key(1 << 20 | taken.len() as u32), 0);
+            match put(client, &mut upload, key, &object, round.now).0 {
+                None | Some(UploadOutcome::Published) => {}
+                Some(UploadOutcome::Failed(Status::StoragePressure)) => {
+                    taken.pop();
+                    (refusals, rest) = (refusals + 1, 100);
+                }
+                Some(other) => panic!("fill {} at the cap ended {other:?}", taken.len()),
+            }
+        };
+        let role = match turn {
+            0 => Role::Fresh,
+            _ => Role::Restart,
+        };
+        tenure(
+            &plan,
+            config.volume_bytes,
+            (role, &volume),
+            (1, true),
+            script,
+        );
+        volume =
+            cut.expect("the tenure ended at its journal's bound, at its pool or behind its fills");
+        if filling {
+            break;
+        }
+    }
+    let each = taken.windows(2).map(|pair| pair[1] - pair[0]).collect();
+    (pool, each, refusals)
+}
+
+#[test]
+fn a_fill_at_the_cap_over_a_pool_of_one_unit_objects_takes_two_runs_of_residents_at_the_most() {
+    let (pool, each, refusals) = fills_at_the_cap(12);
+    assert!(
+        each.iter().all(|taken| *taken <= 126),
+        "each fill takes at the most the 63 residents that bring the free units back to the mark and the 63 \
+         of the window that makes its run again: {each:?} of {pool}, {refusals} refusals"
+    );
+    assert!(
+        pool >= 7_800 && each.len() == 12,
+        "premise: twelve fills at the cap in a warm tenure over a pool of {pool} one-unit objects: {each:?}"
     );
 }

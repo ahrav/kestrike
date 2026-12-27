@@ -16,6 +16,7 @@ use super::super::cell::ledger::{Book, LEDGER, Ledger, Line};
 use super::super::cell::ops::{Op, Request};
 use super::super::cell::pattern::Pattern;
 use super::super::cell::rules::{Arm, Event, Opening};
+use super::super::cell::said::Deferred;
 use super::super::cell::state;
 use super::check::{failed_as, stated};
 use super::commands::usage;
@@ -226,6 +227,7 @@ pub(crate) fn checked<C: Call, D: Call>(
     clock: &mut dyn FnMut() -> Option<u64>,
     printed: &mut Vec<u8>,
 ) -> i32 {
+    let _said = Deferred::begin();
     let replaced = Exercise::read(var)
         .is_ok_and(|exercise| (exercise.event, exercise.arm) == (Event::Replace, Arm::Event));
     if !replaced {
