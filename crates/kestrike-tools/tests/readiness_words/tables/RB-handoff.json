@@ -1147,7 +1147,7 @@
   {"case": "a_committed_moved_exit_reads_ended_for_admission_and_keeps_its_ticket",
    "document": "docs/runbooks/failover/RB-route-deploy.md",
    "region": [{"row": "Revision"}],
-   "equals": "30"},
+   "equals": "31"},
   {"case": "the_committed_runbooks_say_what_a_park_over_another_shard_s_name_takes_and_what_ends_it",
    "document": "docs/runbooks/failover/RB-blocker.md",
    "region": [{"after": "- A **park** ("}, {"before": "- A **stop** ("}, {"flat": true}],
