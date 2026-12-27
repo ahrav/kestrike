@@ -231,7 +231,6 @@ The actor of each sentence is the controller, its record, its log or its queue. 
 ### Step 1 of RB-emergency-stop: Stop the wave's dispatch at the controller
 
 - **Action:** The controller is outside this repository, and the path its commands take into the gate, `ZoneLoop::command`, has no production caller on this tree (`failover/zone_loop/deploy.rs`).
-- **Expected invariant:** the controller sends no new renewal of the wave's authorization, and no deploy command of the zone leaves the controller.
 
 ### Step 4 of RB-emergency-stop: Account for each abandoned action, then decide the way forward
 

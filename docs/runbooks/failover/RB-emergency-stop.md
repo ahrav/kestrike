@@ -135,7 +135,8 @@ Beside this step: [the controller's rules](../../agents/deploy-controller.md#ste
   for an action abandoned in an earlier wave can still reach its owner. That readback is `TBD - BLOCKS EXECUTION`,
   as step 2's target proof states; until it exists the controller's own abandons cannot be listed, so step 4
   cannot let dispatch resume: keep it stopped and escalate to `{escalation_owner}`.
-- **Expected invariant:** A `Start` or a `Rollback` of the release that the controller sent before
+- **Expected invariant:** the controller sends no new renewal of the wave's authorization, and no deploy command
+  of the zone leaves the controller. A `Start` or a `Rollback` of the release that the controller sent before
   the stop and whose decision is unread can still install a later authorization (`Gate::start`).
 - **Timeout:** one tick.
 - **Deviation:** the operator file names no stop command, or the controller keeps dispatching: escalate to
