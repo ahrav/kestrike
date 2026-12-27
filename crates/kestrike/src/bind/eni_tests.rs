@@ -1587,43 +1587,30 @@ impl Started for Relay<'_> {
     }
 }
 
-impl Relayed<'_> {
-    /// The live tool that relays the listing of the program of `family`:
-    /// `cat`, or for the family `failing` a tool that reads its input and
-    /// exits 1.
-    fn tool(&self, family: &str) -> Box<Running> {
-        let script = if self.failing == Some(family) {
-            "cat >/dev/null; exit 1"
-        } else {
-            "exec cat"
-        };
-        Box::new(Running::new(spawn_sh(script)))
-    }
-}
-
 impl Kernel for Relayed<'_> {
     fn write(&self, _: &std::path::Path, _: &str) -> std::io::Result<()> {
         unreachable!("a capture writes nothing")
     }
 
-    fn start<'k>(&'k self, program: &str, args: &[&str]) -> std::io::Result<Box<dyn Started + 'k>> {
-        Ok(Box::new(Relay {
-            listed: self.kernel.start(program, args)?,
-            tool: self.tool(args[0]),
-        }))
+    fn start<'k>(&'k self, _: &str, _: &[&str]) -> std::io::Result<Box<dyn Started + 'k>> {
+        unreachable!("a capture starts each of its programs as a settled listing run")
     }
 
-    /// A settled listing run is relayed as a plain start is: the fake
-    /// kernel's same start prints the listing, and one live tool relays
-    /// it.
+    /// A settled listing run is the fake kernel's same start, which prints
+    /// the listing, with one live tool that relays it.
     fn start_settled_listing<'k>(
         &'k self,
         program: &str,
         args: &[&str],
     ) -> std::io::Result<Box<dyn Started + 'k>> {
+        let script = if self.failing == Some(args[0]) {
+            "cat >/dev/null; exit 1"
+        } else {
+            "exec cat"
+        };
         Ok(Box::new(Relay {
             listed: self.kernel.start_settled_listing(program, args)?,
-            tool: self.tool(args[0]),
+            tool: Box::new(Running::new(spawn_sh(script))),
         }))
     }
 
