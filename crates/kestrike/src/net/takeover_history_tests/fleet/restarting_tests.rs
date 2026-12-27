@@ -709,6 +709,30 @@ pub(super) fn kill_cells_on(root: u64) {
                     assert!(rerun.commands.is_empty(), "{rerun:?}");
                 }
                 assert_eq!(report.hosts.refused_reruns as usize, reruns.len() - 1);
+                let last = reruns.last().map(|of| of.round);
+                assert_eq!(
+                    last,
+                    Some(report.degraded.restarts.last_dispatch),
+                    "the last regressed read runs in the round of the host loop's last check for a due rerun"
+                );
+                assert!(report.degraded.restarts.last_dispatch > again, "{own:?}");
+                let mut stopped = report.clone();
+                for gone in own_at(&report)[2..].iter().rev() {
+                    stopped.degraded.restarts.incarnations.remove(*gone);
+                }
+                stopped.hosts.refused_reruns = 0;
+                retotal(&mut stopped);
+                assert_eq!(
+                    restarts(&stopped)[..],
+                    own[..2],
+                    "the held restart and one regressed read"
+                );
+                assert_eq!(stopped.degraded.end, report.degraded.end);
+                assert_eq!(
+                    rerun_place(&stopped),
+                    format!("round {again}: no next incarnation"),
+                    "a loop that stops at its first regressed read, with the host loop's later rounds as logged"
+                );
                 let witness = (true, hosts::RESTART_REGRESSED);
                 assert!(oracles::restart_witnesses(&report, Cell::LostWrite).contains(&witness));
                 let mut unlooped = report.clone();
@@ -1252,7 +1276,7 @@ fn each_restart_rule_fails_an_altered_report_and_each_witness_needs_its_event() 
         }),
         Some(oracles::RESTART_UNRECOVERED)
     );
-    let rerun = "an incarnation of a restart cell's restarting process for its shard ran as a takeover; or the cell's host returned other than once, at or before its first incarnation, and once more after it where the cell's script returns the host twice; or an incarnation after the first ran other than one round after one a failed record read ended, and other than on that second return; or the host returned after an incarnation a failed record read ended and at or before the next one; or the fleet counted other than one rerun for each incarnation that followed a failed record read; or the last incarnation was one such a read ended in a cell whose store window healed, or in a cell with no store window, other than the lost-write cell";
+    let rerun = "an incarnation of a restart cell's restarting process for its shard ran as a takeover; or the cell's host returned other than once, at or before its first incarnation, and once more after it where the cell's script returns the host twice; or an incarnation after the first ran other than one round after one a failed record read ended, and other than on that second return; or the host returned after an incarnation a failed record read ended and at or before the next one; or the fleet counted other than one rerun for each incarnation that followed a failed record read; or the last incarnation was one such a read ended in a cell whose store window healed, or in a cell with no store window, other than one of the lost-write cell that ran in the round of the host loop's last check for a due rerun";
     assert_eq!(oracles::RESTART_RERUN, rerun);
     let place = |alter: fn(&mut Report)| {
         let mut report = outage.clone();

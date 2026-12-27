@@ -5662,6 +5662,7 @@ impl<'c> Fleet<'c> {
                 self.restart_named(live, slots, at)?;
                 continue;
             }
+            self.restart_looked();
             if let Some(due) = self.refused_due() {
                 self.rerun_refused(live, slots, due)?;
                 continue;
