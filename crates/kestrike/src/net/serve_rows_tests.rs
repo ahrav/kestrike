@@ -39,7 +39,7 @@ fn built(ahead: u8) -> (Core<Chunk>, usize) {
         &requests,
         BATCH,
         0,
-        (WINDOWS as u32, ahead, SLOTS),
+        (WINDOWS as u32, ahead, SLOTS, u32::MAX),
         &mut budget,
     )
     .unwrap();
@@ -226,7 +226,7 @@ fn a_core_refuses_a_reply_geometry_past_its_bounds_under_an_unlimited_budget() {
             &requests,
             BATCH,
             0,
-            (WINDOWS as u32, read_ahead, SLOTS),
+            (WINDOWS as u32, read_ahead, SLOTS, u32::MAX),
             &mut budget,
         )
         .err();

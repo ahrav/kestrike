@@ -617,7 +617,7 @@ pub(super) fn native(config: &Config) -> Result<Rig<bringup::Native, LinuxPlatfo
 ///         window: 64,
 ///         // At least the fetch window as the engine clamps it, to 1 through 4,096, and at most
 ///         // the receive pool's count less the reserve: the start's driver stage judges both.
-///         boxes: 256,
+///         boxes: 64,
 ///     },
 ///     upload: UploadConfig { retry_us: 10_000, attempts: 5 },
 ///     bootstrap_retry_us: 10_000,

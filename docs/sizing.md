@@ -58,7 +58,9 @@ alone.
 
 The table gives, for a volume size, the largest `keys_max` that the plan
 admits and, at that count, the most objects that rest for four values of
-`object_bytes`. One key more is refused at the engine budget.
+`object_bytes`. One key more is refused at the engine budget. The counts
+are those of an owner on each device kind, `ebs`, `nvme` and `hdd`, which
+holds 4 puts in all.
 
 `object_bytes` is the largest body an owner takes, and no mean of the
 bodies. Each count of objects is for objects that are all of that size. An
@@ -72,17 +74,17 @@ Set `object_bytes` to the largest body that arrives and no higher. The owner
 keeps one free run, of the longest object that stood at its load or that a
 PUT was refused a run for, and makes it by evicting the residents of one
 window around its longest free run. On a simulated device, on a volume whose
-units bind, objects of one unit under an `object_bytes` of 253,888 held 95
+units bind, objects of one unit under an `object_bytes` of 253,888 held 90
 percent of the units or more at every publication behind the fill.
 
 | Volume | Most `keys_max` | 4,096 | 20,000 | 65,536 | 253,888 |
 | --- | --- | --- | --- | --- | --- |
-| 4 GiB | 1,834,944 | 434,247 | 173,695 | 51,082 | 13,779 |
-| 16 GiB | 1,831,802 | 1,831,802 | 802,902 | 236,143 | 63,716 |
-| 20 GiB | 1,830,628 | 1,830,628 | 1,012,640 | 297,831 | 80,362 |
-| 64 GiB | 1,817,612 | 1,817,612 | 1,817,612 | 976,396 | 263,467 |
-| 256 GiB | 1,760,860 | 1,760,860 | 1,760,860 | 1,760,860 | 1,062,470 |
-| 1 TiB | 1,533,858 | 1,533,858 | 1,533,858 | 1,533,858 | 1,533,858 |
+| 4 GiB | 1,834,944 | 426,561 | 170,617 | 50,173 | 13,530 |
+| 16 GiB | 1,831,821 | 1,831,821 | 799,823 | 235,233 | 63,467 |
+| 20 GiB | 1,830,647 | 1,830,647 | 1,009,562 | 296,921 | 80,112 |
+| 64 GiB | 1,817,612 | 1,817,612 | 1,817,612 | 975,486 | 263,217 |
+| 256 GiB | 1,760,879 | 1,760,879 | 1,760,879 | 1,760,879 | 1,062,220 |
+| 1 TiB | 1,533,878 | 1,533,878 | 1,533,878 | 1,533,878 | 1,533,878 |
 
 - **The plan admits a `keys_max` under two million, and a lower one on a
   larger volume.** The storage's memory, with its index, is charged to an
@@ -95,7 +97,7 @@ percent of the units or more at every publication behind the fill.
 - **The volume has a ceiling of its own near 2 TiB.** The warm load's guard
   holds one bit for each object slot and each unit of 4 KiB, and the plan
   holds it to 67,108,864 bytes. At 1,024 keys a volume of
-  2,199,023,501,312 bytes plans, and one of 4,096 bytes more is refused.
+  2,199,036,084,224 bytes plans, and one of 4,096 bytes more is refused.
 - **The largest object an owner stores is 253,952 bytes, metadata and body
   together,** which is one extent's payload. An `object_bytes` of 253,888
   leaves room for the 64 bytes of the metadata cap. The plan refuses a
@@ -167,14 +169,48 @@ listed its standby, of one shard
 ([One owner a process](agents/hosted-client.md#one-owner-a-process-and-what-one-owner-holds)),
 and an owner's plan admits 2 clients, so at most 2 client processes read one
 owner. Two is a value of this plan and no limit of the product: the plan
-gives an owner a table of 8 request slots and each client a share of 4, and
+gives an owner a table of 12 request slots and each of two clients a share of 6, and
 no key of an owner's configuration sets either. The owner file's loader takes
 862 `client.<n>` lines, and the plan refuses the third client ahead of the
 owner's start:
 
 ```text
-the values of client are refused: endpoint config: PeerRequests: 3 clients at a share of 4 request slots each pass the owner's table of 8, which admits 2 clients; the table and the share are values of this plan, and no key of the configuration sets them
+the values of client are refused: endpoint config: PeerRequests: 3 clients at a share of 6 request slots each pass the owner's table of 12, which admits 2 clients; the table and the share are values of this plan, and no key of the configuration sets them
 ```
+
+A client's session gets 6 request slots. The owner holds a client's gets
+and its puts on places of their own: 4 places for the gets of each of two
+clients, 8 for the gets of an owner's one client, and 2 for a client's
+puts. The owner holds 4 puts in all, so two clients that each hold 2 fill
+that cap. A get past its client's places ends in pressure and a put past
+them ends `Failed`, each with status 7, whatever the other kind holds. A get
+that ended keeps its place until the owner's port has returned the buffers
+its bytes left in, so a client whose gets end faster than those buffers
+return meets that pressure with fewer gets in flight than its places. The
+caps are the same on each device kind. On a device of the kind `hdd`,
+whose reads and writes share one queue, the storage holds a fill's write
+back while a get's read command stands at the device: one held write goes
+for each 8 such commands that end, and every held write goes once 1,000 ms
+have passed since the first was held. A put keeps its place and its READY
+through that wait and ends by its own deadline. The count and the time start
+again behind each write that the count lets go, and held puts go in the
+order of their BEGINs, so where reads end at about 8 a second the last of
+four held puts waits close to 4,000 ms; at fewer, every held put goes at
+1,000 ms. A put of an object with no byte meets no such wait: its one write
+goes beside a standing read. A put holds its place from its BEGIN until the
+owner releases its record behind the put's end. A BEGIN that arrives at one
+of those limits ends `Failed` with status 7: the attempt did not publish,
+and the status names a limit on live requests and nothing of the volume
+([A put that ends `Failed`](agents/hosted-client.md#a-put-that-ends-failed)).
+The plan's index holds 4 fill records, one for each put of the widest cap,
+and a BEGIN that found none free would end `Failed` with status 9: in the
+plan's cases two clients that keep 4 fills in flight meet none.
+
+A window is 16 fragments of 8,192 bytes, 131,072 bytes, for a get's
+session and for a put, where both ends advertise it: a session takes the
+lesser of its two ends' windows, so a client that advertises 4 keeps 4
+([Sizing a get](agents/hosted-client.md#sizing-a-get-the-window-and-the-boxes)).
+The owner takes 16 datagrams in a poll and sends as many.
 
 So a service whose hosts each read every key does not fit. The service
 routes each key to a process of that key's owner: which owner holds a key is
@@ -197,13 +233,24 @@ make a roll due:
   ceiling finds no slot: about 4 minutes. A tenure that starts warm finds
   none at the fifth: about 5. A pass that the suffix asks brings either
   sooner. An owner with no change behind its last checkpoint starts no pass.
-  No case runs a tenure of that length for this page.
+  Runs of this journal on a simulated device, for a sizing of 5,400 keys,
+  ended the first tenure of an empty volume 240.6 s behind its open. They
+  ended a tenure that started warm 300.2 to 300.4 s behind its open, where
+  the blocks did not end it sooner. Such a tenure rolls with no publication,
+  and the next start replays up to 60 seconds of changes.
 - **The delta blocks.** A tenure records its changes in the layout's delta
-  blocks: 1,027 for a sizing of 256 keys or more, and 259 for one of 64
-  keys. A PUT's publication, an invalidation, an eviction and an expiry are
-  each a change, and behind the log's opening one client's changes, a round
-  trip apart, take a block each. The roll is due 32 blocks ahead of the
-  last.
+  blocks, four for each key of `keys_max`: 259 for a sizing of 64 keys,
+  1,027 for one of 256 keys and 16,387 for one of 4,096 keys or more. A
+  PUT's publication, an invalidation, an eviction and an expiry are each a
+  change, and behind the log's opening one client's changes, a round trip
+  apart, take a block each. The roll is due 32 blocks ahead of the last.
+- **The records' bytes.** Changes that arrive together share a block, and
+  the records of one tenure fill at most the room of 1,027 blocks:
+  4,087,460 bytes with their part headers, which is what a warm start is
+  charged for a tenure's records. A publication takes 96 of those bytes, a
+  removal 73 and a replacement 153, so a tenure holds at most 42,577
+  publications. The roll is due the room of 32 blocks ahead of that bound
+  as well, at 3,960,100 bytes.
 
 A due roll starts only where the shard record names a standby, or on a
 shard of single reach (`Instance` or `Attached`), which takes no standby:
@@ -214,11 +261,60 @@ stops.
 The next incarnation holds the delta blocks again
 (`host::plan::tests::a_tenure_at_its_journals_bound_refuses_puts_and_restarts_warm_on_its_objects`).
 
+So the delta blocks bound what an owner takes in the long run:
+
+- **With a standby named** a tenure's blocks bound no rate. The owner takes
+  changes at the pace of its device and its store, and each 16,355 blocks
+  end a tenure in a restart, which fences every page of the shard's
+  coverage again.
+- **On a shard of single reach** a tenure's blocks are all the owner
+  records in 50 seconds: 327 blocks a second at 4,096 keys or more, 81 at
+  1,024 keys and 20 at 256 keys. A change of a cached key whose refill takes
+  a block of its own takes two, so such an owner acknowledges 163, 40 and
+  10 of those changes a second. Past that pace the tenure reaches its last
+  block, and until its roll each PUT ends failed and each removal that
+  needs a record is refused.
+
+A restart behind a tenure that filled 16,387 blocks reads them again, on an
+EBS volume in 257 reads of 262,144 bytes, two outstanding, which the
+recovery share below admits in 0.98 s. No device was read for this page. The
+agent gives a restart 60 seconds.
+
 So an owner that rolls under a steady load restarts about every 5 minutes,
 or sooner.
-No document gives the time an owner is dark across a restart:
+No document gives the whole time an owner is dark across a restart:
 [Silence does not name a successor](agents/hosted-client.md#silence-does-not-name-a-successor)
 promises a client no time to service.
+
+One part of that time follows from the plan. A warm start reads its
+checkpoint slot and the delta blocks behind it before it serves, in commands
+of the attach shape's length, 262,144 bytes on an EBS volume and a rotating
+disk and 131,072 on an NVMe device, two outstanding at the most, under a
+recovery share of 64 MiB a second (`WARM_READS`, `pools` and `recovery` in
+`crates/kestrike/src/host/plan.rs`). On an EBS volume the share admits a
+first burst of 1,310,720 bytes, five commands. A slot holds 41 entries in
+each unit of 4 KiB behind its first unit, so a checkpoint of 131,072 objects
+is 13,099,008 bytes in 51 commands, which the share admits in 0.18 s, and one
+of 1,835,008 objects, the most a plan admits, is 183,328,768 bytes in 700
+commands, which it admits in 2.7 s.
+
+The share bounds the read from below on every device. One command at a time
+keeps up with it on a device that answers 262,144 bytes inside 3.9 ms, and
+two inside 7.8 ms. On a slower device that serves two commands side by side
+the read takes the count of commands times the answer time, over two. The
+delta blocks add at most 67,121,152 bytes in 257 commands of the same kind,
+and the commands at and behind the journal's first unwritten block are
+issued a second time.
+`host::plan::tests::a_warm_start_of_the_plan_reads_its_checkpoint_slot_in_commands_of_256_kib_two_at_a_time`
+holds the commands' count, the two outstanding and the read's time for
+131,072 objects on a simulated device that holds each command 1 ms and
+10 ms. No run on a device stands behind these figures, and the stages behind
+the read, which convert, install and publish the entries, are not in them.
+
+Where the device cannot read a command, the load reads the command's units
+one at a time. It opens without the units that stay unreadable, up to 4 in a
+load on either device, and holds the start above that
+([the durability record](durability-guarantees.md) states the rule).
 
 ## Invalidated keys
 
@@ -313,7 +409,10 @@ form beside the new one, up to 56 bytes an entry more. The copy runs with
 the coverage's later changes, at most 64 entries for each entry a change
 adds, and the old form's slots are released as they are copied. Where the
 changes stop, both forms stay until the tenure ends. The figure at the
-ceiling holds both.
+ceiling holds both. Inside a start the coverage stood above the 208 bytes at
+three of six entry counts of one measure on a simulated store, by up to 6
+percent: 221 bytes an entry at 458,964 entries. At the ceiling every start of
+that measure stood under the ceiling's bytes.
 
 ## When a host or a volume is lost
 
@@ -389,7 +488,7 @@ steps for both.
 - Hold an object above 253,952 bytes with its metadata, whatever the count
   of owners.
 - Rest more objects on a larger volume once the keys bind.
-- Record more than 1,027 delta blocks of changes in one tenure, which ends
+- Record more than 16,387 delta blocks of changes in one tenure, which ends
   by a roll only where the shard record names a standby or the shard is of
   single reach.
 - Release an invalidated key's entry: coverage never shrinks, and a
@@ -405,7 +504,7 @@ For 200,000,000 objects of 20,000 bytes: an owner on 64 GiB rests 1,817,612
 of them, so the workload takes 111 owners with every slot full and no room
 for skew. That is 111 volumes of 64 GiB and 222 processes with a standby for
 each shard, on 23 hosts or more at a `host_roles_max` of 10. 4 volumes of
-1 TiB rest 6,135,432 objects, under 4 percent of the workload.
+1 TiB rest 6,135,512 objects, under 4 percent of the workload.
 
 - **Hosts.** 23 hosts leave 8 roles free. To keep a standby for each shard
   with one host lost takes 24. A host of 10 roles takes 11 network
@@ -424,7 +523,7 @@ each shard, on 23 hosts or more at a `host_roles_max` of 10. 4 volumes of
 - **First protection.** The loop admits 16 new attach starts in 600 s, so
   the first standbys of 111 shards take at least 7 such windows.
 - **Filling.** Filled by one client behind the log's opening, an owner of
-  1,817,612 objects takes at least 1,770 tenures, and 1,827 where each rolls
+  1,817,612 objects takes at least 111 tenures, and 112 where each rolls
   32 blocks ahead of the last. On a full owner each PUT also brings an
   eviction. In runs on a simulated device the two records shared a block
   where no read fell between the PUTs, so a tenure took one PUT for each

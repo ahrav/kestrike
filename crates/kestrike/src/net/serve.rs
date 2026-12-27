@@ -523,7 +523,7 @@ pub struct ServeReport {
     pub refused_pressure: PressureRefusals,
 }
 
-/// GET refusals for request pressure: `busy` counts [`NamespaceRefusal::Busy`](super::NamespaceRefusal::Busy), `peer` and `table` count [`RequestPressure::Peer`] and [`RequestPressure::Table`], and `reads` counts the GETs the namespace had room for while the live GET records stood at the read-backed count.
+/// `busy` counts [`NamespaceRefusal::Busy`](super::NamespaceRefusal::Busy) refusals for GETs; `peer` and `table` count [`RequestPressure::Peer`] and [`RequestPressure::Table`] refusals, respectively. When the namespace has capacity, `reads` counts GET refusals at the read-backed limit, and `peer` also counts GET refusals when the requesting peer holds `get_places` live GET records.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct PressureRefusals {
     pub busy: u64,
@@ -644,6 +644,9 @@ pub struct ServeCore {
     gets: u32,
     /// The GET records the caller's reads back at once: a fresh GET is admitted only while `gets` stands below it.
     read_backed: u32,
+    peer_gets: Box<[u32]>,
+    /// To reserve slots for a peer's PUTs, GET admission requires that the peer hold fewer than `get_places` GET records.
+    get_places: u32,
     /// The checksum mechanism DATA fragments' body crcs come from.
     crc: Crc32c,
     /// Table slot `s` owns rows `s * rows` up to `(s + 1) * rows` of each of the three tables below. A chunk keeps one of its slot's rows from delivery until it is dropped.
@@ -686,6 +689,7 @@ impl ServeCore {
             )?
             .checked_add(usize::from(peers) * size_of::<(u32, u32)>())?
             .checked_add(usize::from(peers) * size_of::<u8>())?
+            .checked_add(usize::from(peers) * size_of::<u32>())?
             .checked_add(Self::ready_words(u32::from(peers)) * size_of::<u64>())?
             .checked_add(5 * Self::ready_words(request_slots) * size_of::<u64>())?
             .checked_add((request_slots as usize) * size_of::<u64>())?
@@ -747,7 +751,7 @@ impl ServeCore {
         requests: &Requests<C, F>,
         batch: u32,
         now_us: u64,
-        (windows, read_ahead, read_backed): (u32, u8, u32),
+        (windows, read_ahead, read_backed, get_places): (u32, u8, u32, u32),
         budget: &mut EngineBudget,
     ) -> Result<Self, EngineBudgetExceeded> {
         let (request_slots, peers) = (requests.table().slots(), requests.table().peers());
@@ -803,6 +807,8 @@ impl ServeCore {
             commands: 1 + read_ahead.min(MAX_READ_AHEAD),
             gets: 0,
             read_backed,
+            peer_gets: vec![0; usize::from(peers)].into_boxed_slice(),
+            get_places,
             crc: Crc32c::detect(),
             rows: slot_rows,
             window_crcs,
@@ -1083,7 +1089,9 @@ impl ServeCore {
             })
         };
         // The bound stands behind the namespace's own checks: at the bound the namespace is asked first, and its refusal answers where it has one, so a table whose every slot a read backs is refused as it is without the bound.
-        let admitted = if self.gets < self.read_backed {
+        let peer = usize::from(session.peer.0);
+        let places = (self.peer_gets.get(peer)).is_some_and(|held| *held < self.get_places);
+        let admitted = if self.gets < self.read_backed && places {
             requests.admit(session.peer, id, serve).map(Some)
         } else {
             requests.admissible(session.peer, id).map(|()| None)
@@ -1095,7 +1103,8 @@ impl ServeCore {
             Err(Refusal::Exhausted) => return self.refuse(&ask, Status::CounterExhausted),
             refused @ (Ok(None) | Err(Refusal::Busy | Refusal::Pressure(_))) => {
                 match refused {
-                    Ok(_) => self.report.refused_pressure.reads += 1,
+                    Ok(_) if places => self.report.refused_pressure.reads += 1,
+                    Ok(_) => self.report.refused_pressure.peer += 1,
                     Err(Refusal::Busy) => self.report.refused_pressure.busy += 1,
                     Err(Refusal::Pressure(RequestPressure::Peer)) => {
                         self.report.refused_pressure.peer += 1;
@@ -1125,6 +1134,7 @@ impl ServeCore {
         };
         self.report.requests += 1;
         self.gets += 1;
+        self.peer_gets[peer] += 1;
         // The due time covers a retry from admission too, so a wait that starts before it passes needs no arming.
         self.arm(
             table,
@@ -2023,6 +2033,7 @@ impl ServeCore {
             }
             if requests.release(id, peer, wire.slot()) {
                 self.gets -= 1;
+                self.peer_gets[usize::from(peer.0)] -= 1;
                 self.unmark(slot);
                 let at = slot as usize;
                 self.ended[at / 64] &= !(1 << (at % 64));
@@ -2666,6 +2677,8 @@ impl Clone for ServeCore {
             commands,
             gets,
             read_backed,
+            peer_gets,
+            get_places,
             crc,
             rows,
             window_crcs,
@@ -2710,6 +2723,8 @@ impl Clone for ServeCore {
             commands: *commands,
             gets: *gets,
             read_backed: *read_backed,
+            peer_gets: peer_gets.clone(),
+            get_places: *get_places,
             crc: *crc,
             rows: *rows,
             window_crcs: window_crcs.clone(),
@@ -2754,6 +2769,8 @@ impl std::fmt::Debug for ServeCore {
             commands,
             gets,
             read_backed,
+            peer_gets,
+            get_places,
             crc,
             rows,
             window_crcs,
@@ -2796,6 +2813,8 @@ impl std::fmt::Debug for ServeCore {
             .field("commands", commands)
             .field("gets", gets)
             .field("read_backed", read_backed)
+            .field("peer_gets", peer_gets)
+            .field("get_places", get_places)
             .field("crc", crc)
             .field("rows", rows)
             .field("window_crcs", window_crcs)
@@ -2858,6 +2877,7 @@ impl ServeCore {
         let retry_us = self.config.retry_us;
         let bit = |words: &[u64], slot: usize| words[slot / 64] & (1 << (slot % 64)) != 0;
         let mut gets = 0u32;
+        let mut peer_gets = vec![0u32; self.peer_gets.len()];
         for slot in 0..requests.table().slots() as usize {
             let (ready, ended, due) = (
                 bit(&self.ready, slot),
@@ -2883,6 +2903,7 @@ impl ServeCore {
                     .is_some_and(|manifest| manifest.count() > 1 && serve.base < manifest.count()),
                 "slot {slot}'s long bit"
             );
+            peer_gets[usize::from(serve.peer.0)] += 1;
             assert!(
                 ready || next_frame(serve).is_none(),
                 "slot {slot} has a frame but no ready bit"
@@ -2960,6 +2981,10 @@ impl ServeCore {
         assert_eq!(
             self.gets, gets,
             "the GET count matches the table's live GET records"
+        );
+        assert_eq!(
+            &*self.peer_gets, &*peer_gets,
+            "each peer's GET count matches its live GET records"
         );
     }
 }
