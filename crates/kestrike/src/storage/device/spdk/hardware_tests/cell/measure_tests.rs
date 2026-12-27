@@ -7,6 +7,7 @@ use sha2::{Digest, Sha256};
 
 use super::binding::OwnerLock;
 use super::device::io_shape;
+use super::device_tests::Substituted;
 use super::inputs::{Inputs, USAGE, Workload};
 use super::inputs_tests::given;
 use super::measure::{
@@ -225,18 +226,45 @@ pub(crate) fn inputs(state: &Path) -> Inputs {
     read(&variables(state)).unwrap()
 }
 
-pub(crate) fn shell_in(dir: &Path) -> PathBuf {
+pub(crate) fn shell_in(scratch: &Scratch) -> PathBuf {
     use std::os::unix::fs::PermissionsExt;
-    let shell = dir.join("sh");
+    let shell = scratch.anchored().join("sh");
     std::fs::copy("/bin/sh", &shell).unwrap();
     std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o755)).unwrap();
     shell
 }
 
-pub(crate) fn sh() -> Tools {
-    let scratch = Scratch::new();
-    let pinned = Tools::pinned(&shell_in(scratch.path()));
+pub(crate) fn with_shell(
+    mut whole: HashMap<String, String>,
+    scratch: &Scratch,
+) -> HashMap<String, String> {
+    let shell = shell_in(scratch).to_str().unwrap().to_owned();
+    whole.insert("KESTRIKE_CELL_TOOLS".to_owned(), shell);
+    whole
+}
+
+fn pinned_in(scratch: &Scratch) -> Tools {
+    let pinned = Tools::pinned(&shell_in(scratch));
     pinned.unwrap_or_else(|refused| panic!("premise: the case's own shell is pinned: {refused:?}"))
+}
+
+pub(crate) fn sh() -> Tools {
+    pinned_in(&Scratch::new())
+}
+
+#[test]
+fn the_shell_s_copy_and_its_pin_stay_in_the_held_directory_where_another_stands_at_its_name() {
+    let (aside, stand_in) = (Scratch::new(), Scratch::new());
+    let scratch = Scratch::under(aside.path());
+    let moved = aside.path().join("moved");
+    let mut substituted = Substituted::new(scratch.path(), &moved, stand_in.path());
+    let held = pinned_in(&scratch);
+    let copy =
+        std::fs::read(scratch.anchored().join("sh")).expect("the copy in the held directory");
+    assert_eq!(held.sha256(), sha256_of(&copy), "the pin reads the copy");
+    let named = std::fs::read_dir(scratch.path()).unwrap().count();
+    assert_eq!(named, 0, "the directory at the fixture's name");
+    substituted.restored().unwrap();
 }
 
 pub(crate) fn stand_in(inputs: &Inputs, body: &str) {
@@ -1373,7 +1401,7 @@ fn the_command_hands_ended_the_generator_as_the_probe_states_it() {
 
 fn preflighted(scratch: &Scratch, first: &[u8]) -> (Checked, PathBuf, PathBuf) {
     let state = scratch.path().join("state");
-    let mut candidate = variables(&state);
+    let mut candidate = with_shell(variables(&state), scratch);
     let at = |name: &str| scratch.path().join(name);
     let (workload, targets) = (at("workload.json"), at("targets.json"));
     std::fs::write(&workload, WORKLOAD).unwrap();

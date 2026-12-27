@@ -2777,7 +2777,7 @@ fn the_stage_the_image_and_the_samples_each_name_a_write_past_the_limit() {
     let inputs = inputs(scratch.path());
     let held = sh();
     let aside = Scratch::new();
-    let shell = shell_in(aside.path());
+    let shell = shell_in(&aside);
     stand_in(&inputs, "head -c 1000000 /dev/zero");
     let limit = libc::rlimit {
         rlim_cur: 4096,
@@ -3398,7 +3398,9 @@ fn the_tools_image_refuses_a_write_through_every_descriptor_the_run_holds() {
 /// A kernel that refuses the memory file, or a memory file that refuses its seals, is a named refusal of the image and no tools; a kernel without the execute flag is asked once more without it; a file with no ELF magic or above the image's bound is refused.
 #[test]
 fn a_refused_image_is_named_by_its_step_and_leaves_no_tools() {
-    let source = File::open("/bin/sh").unwrap();
+    let aside = Scratch::new();
+    let shell = shell_in(&aside);
+    let source = File::open(&shell).unwrap();
     let image = |refused: String| Err(Unpinned::Image(refused));
     let calls = std::cell::RefCell::new(Vec::new());
     let refusing = |code: i32| {
@@ -3454,7 +3456,7 @@ fn a_refused_image_is_named_by_its_step_and_leaves_no_tools() {
         match kept {
             true => assert_eq!(
                 (right.ok(), digest.ok()),
-                (Some(true), Some(digest_of("/bin/sh")))
+                (Some(true), Some(digest_of(shell.to_str().unwrap())))
             ),
             false => assert_eq!(digest.map_err(Clone::clone), image(unexecutable)),
         }
