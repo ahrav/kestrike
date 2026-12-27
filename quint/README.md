@@ -4460,8 +4460,8 @@ tail to the code's, unless a later block of the suffix passes its checks.
 
 ### Replay against the suffix log and its store steps
 
-`crates/kestrike/src/storage/suffix_replay_fixtures` holds thirty directed
-traces of the unchanged model, 369 steps together: the recipe of each
+`crates/kestrike/src/storage/suffix_replay_fixtures` holds twenty-eight directed
+traces of the unchanged model, 336 steps together: the recipe of each
 run of the two tables above, the four planned-exit runs among them. The
 mutants, which run on an altered model text, have no trace,
 `suffix-mutant-release-before-durable` and every other one whose recipe is
@@ -4474,13 +4474,13 @@ pick one of two pending blocks at a `complete`; at seven more seeds, each
 
 `crates/kestrike/src/storage/suffix_replay_tests.rs` replays the opening steps
 of each: it drives a `SuffixLog` and the store's record through each trace up
-to its first step that it has no call for, and compares 221 of the 369 steps,
-in twenty-nine traces. Of `handoffResumeAdmitsFill`, which opens with
+to its first step that it has no call for, and compares 202 of the 336 steps,
+in twenty-seven traces. Of `handoffResumeAdmitsFill`, which opens with
 `stopFills`, the initial state alone is compared. `logFull` and
 `uncertifiedCap` are driven to their last state. The other runs stop ahead of a
 `corrupt`, a `lose` or a `stopFills`, and `frontierBehindHole` ahead of its
 ninth step, a `land` of block 2 while block 1 is pending: the log hands its
-writer the front block alone. 52 later steps of the driven actions stand behind
+writer the front block alone. 53 later steps of the driven actions stand behind
 a stop.
 
 An append is `frame` and `record` with an INSERT, a REMOVE or a REPLACE. Behind
@@ -4576,7 +4576,7 @@ Behind the last driven state of a run, once it is compared, the replay reads
 what that state leaves unread in the log: it acknowledges the landed write,
 reads each block still pending as the front one and acknowledges it, and seals
 and reads a record that is still open. So the bytes of block 2 of
-`frontierBehindHole` and of the last record of six runs are compared there. None
+`frontierBehindHole` and of the last record of four runs are compared there. None
 of these calls is a step of the model.
 
 A trace is held to its own recipe by the names of the recorded actions. A
@@ -4584,10 +4584,10 @@ driven step takes its picks as Quint recorded them: the lane's runner holds
 each file to the recipe and the limit registered for its name, and the bytes
 made again hold the picks. Every other variable of the model is compared
 nowhere; the record `suffix-trace-correspondence` lists them. No step of
-the 221 disagrees.
+the 202 disagrees.
 
-The steps take `fill` 51 times, `evict` 15, `replace` 4, `seal` 62, `land`
-twice, `complete` 57 times, `certify` 13, `extend` 4, `publish` 11, and
+The steps take `fill` 47 times, `evict` 13, `replace` 4, `seal` 58, `land`
+twice, `complete` 52 times, `certify` 10, `extend` 4, `publish` 10, and
 `startPass` and `publishPass` once each. Two driven appends are refused: the
 third `fill` of `logFull` at the reserved end and the first `evict` of
 `uncertifiedCap` at the uncertified limit. The log takes the append of each
@@ -4604,8 +4604,8 @@ block ahead of the `seal`, though the log hands it out from the append on, a
 REPLACE that fits one block, a refused `replace`, a refusal of a span that
 never fits, at the capacity or past both bounds, a refused I/O share and a
 charge kept past a failed write, since each take's share is new. Of the driven
-store steps, none is taken while the open block holds a record, and no `certify`
-or `extend` while a block is pending, so nothing here tells the durable prefix
+store steps, none is taken while the open block holds a record or while a block
+is pending, so nothing here tells the durable prefix
 from the head at a certification. No store write is refused or of unknown
 outcome. Each driven prefix publishes at most once, as its first store write, so
 no publish carries a raised end or settles the set over an earlier write, and
@@ -4627,7 +4627,7 @@ another version of an entry fails `sameLevelDamage` at state 5, one that hands
 the log a REPLACE as an INSERT, or lands a split record's second block under
 another sequence number, fails `splitTombFirstDamaged` at states 5 and 7, a
 landed block handed back as failed fails `splitCut` at state 3, and a front
-block that a comparison keeps fails `damagedTombReused` at state 2. A split
+block that a comparison keeps fails `tombLost` at state 2. A split
 record's early block kept with a byte altered fails `splitCut` at state 2 on
 the early block. A log
 closed behind the first `fill` of `tombLost` holds no open record and fails
@@ -4654,13 +4654,14 @@ refused by name.
 
 The `suffix-replay` case makes the traces again with `suffix_fixtures`,
 requires each to equal its committed fixture byte for byte and replays them;
-the runner holds its report to the 221 steps the family declares as driven.
-The 148 steps behind a stop are held to the model's bytes alone.
+the runner holds its report to the 202 steps the family declares as driven.
+The 134 steps behind a stop are held to the model's bytes alone.
 Its result and its receipt state under `trace_bounds`, by the name of each
 trace, the `BOUND` and the `UNCERTIFIED` it ran under and, apart from them,
 the steps driven of it. They stand there in the place of the `constants` of
 every other case, since the defaults of the replay's own case text describe
-two of the thirty traces alone, `logFull` and `midRegion`. The replay is a
+five of the twenty-eight traces alone, `midRegion`, `logFull`,
+`sameLevelDamage`, `splitTombFirstDamaged` and `splitTombLastDamaged`. The replay is a
 simulation result: it shows agreement on these schedules and is
 exhaustive over no bound of the model or of the code. It rests on no
 assumption about a provider, and a reader who takes it to a deployment takes

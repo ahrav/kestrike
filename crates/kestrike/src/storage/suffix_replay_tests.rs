@@ -2,8 +2,8 @@
 //! the store's record of its suffix and checkpoint.
 //!
 //! Each trace under `suffix_replay_fixtures` is one run of the suffix family, its recipe as the unchanged
-//! `quint/suffix.qnt` takes it: thirty traces of 369 steps. The replay drives each trace from its initial state up
-//! to its first step that the table below has no call for, 221 steps in twenty-nine traces, and compares the log, the
+//! `quint/suffix.qnt` takes it: twenty-eight traces of 336 steps. The replay drives each trace from its initial state up
+//! to its first step that the table below has no call for, 202 steps in twenty-seven traces, and compares the log, the
 //! region and the record with the trace's state at the initial state and after each of those steps. [`RUNS`] names,
 //! for each trace, the steps driven and the action it stops at. `logFull` and `uncertifiedCap` are driven to their last
 //! state. `handoffResumeAdmitsFill` opens with an action of the planned exit, so its initial state alone is compared.
@@ -116,7 +116,7 @@
 //! trace. So the model's chain is empty at every compared state and its record names a checkpoint at each, no publish
 //! reaches the tenure's reserved end and drops its suffix, none raises the capacity, and none finds an earlier
 //! checkpoint with an entry. Each driven publish is the first store write of its trace, so none carries a raised end and
-//! none settles the set over an earlier write. Each `certify` and `extend` finds no block pending, so nothing here tells
+//! none settles the set over an earlier write. Each store step finds no block pending, so nothing here tells
 //! the durable prefix from the head there. Every store write is acknowledged. No store step is taken while the open
 //! block holds a record. No driven step completes a block behind a
 //! `land`, replaces with a record that fits one block, or is refused at a `replace`, as a span that never fits, at the
@@ -189,50 +189,48 @@ macro_rules! runs {
     };
 }
 
-static RUNS: [Run; 30] = runs![
+static RUNS: [Run; 28] = runs![
     "tombLost": 6 of 8, "lose";
     "replaceOther": 7 of 9, "lose";
     "replaceWhole": 8 of 10, "lose";
-    "removeLostInsertRetained": 11 of 14, "corrupt";
+    "removeLostInsertRefused": 11 of 13, "corrupt";
     "splitCut": 3 of 5, "lose";
     "midRegion": 10 of 12, "lose";
     "logFull": 12 of 12, END;
     "chainABC": 3 of 9, "lose";
     "ringReuse": 4 of 14, "lose";
     "wrapRefused": 3 of 9, "lose";
-    "sameLevelDamage": 10 of 13, "corrupt";
+    "sameLevelDamage": 10 of 12, "corrupt";
     "frontierBehindHole": 8 of 11, "land";
-    "crossLevelDamage": 8 of 16, "lose";
+    "crossLevelDamage": 8 of 15, "lose";
     "exhaustedSuccessor": 13 of 19, "lose";
     "staleUnit": 6 of 13, "lose";
     "publishAfterRecordedRemoval": 11 of 13, "lose";
     "uncertifiedCap": 9 of 9, END;
-    "damagedTombReused": 9 of 20, "corrupt";
-    "splitTombFirstDamaged": 10 of 13, "corrupt";
-    "splitTombLastDamaged": 10 of 13, "corrupt";
-    "removedAgain": 8 of 15, "lose";
+    "splitTombFirstDamaged": 10 of 12, "corrupt";
+    "splitTombLastDamaged": 10 of 12, "corrupt";
     "coldFallback": 7 of 11, "corrupt";
     "coldFallbackRemovedKey": 11 of 15, "corrupt";
     "coldThenWarm": 7 of 17, "corrupt";
-    "coldAgain": 7 of 16, "corrupt";
-    "fallBackUnnames": 7 of 10, "corrupt";
+    "coldAgain": 7 of 18, "corrupt";
+    "fallBackUnnames": 5 of 16, "stopFills";
     "handoffCutExact": 5 of 15, "stopFills";
-    "handoffCutDamageReported": 5 of 16, "stopFills";
+    "handoffCutDamageRefused": 5 of 15, "stopFills";
     "handoffLostDuringDrain": 3 of 9, "stopFills";
     "handoffResumeAdmitsFill": 0 of 3, "stopFills";
 ];
 /// The steps the replay drives, by the action they take. Later steps of these actions stand behind a trace's stop.
 const TAKEN: [(&str, usize); 11] = [
-    ("certify", 13),
-    ("complete", 57),
-    ("evict", 15),
+    ("certify", 10),
+    ("complete", 52),
+    ("evict", 13),
     ("extend", 4),
-    ("fill", 51),
+    ("fill", 47),
     ("land", 2),
-    ("publish", 11),
+    ("publish", 10),
     ("publishPass", 1),
     ("replace", 4),
-    ("seal", 62),
+    ("seal", 58),
     ("startPass", 1),
 ];
 const MODEL: &[u8] = include_bytes!("../../../../quint/suffix.qnt");
@@ -1512,7 +1510,7 @@ fn a_driver_that_departs_from_the_model_and_a_log_under_a_wider_limit_fail_at_th
         (split, Driver::AnotherSequence, "state 7: region unit 2"),
         ("splitCut", Driver::LandFailed, "state 3: outstanding write"),
         (
-            "damagedTombReused",
+            "tombLost",
             Driver::FrontKept,
             "state 2: the read of the front block changed the log",
         ),
