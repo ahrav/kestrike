@@ -851,6 +851,7 @@ mod survey {
     /// Shard 1's records owned by host 11 with `change` applied, on the restart fixture's volume.
     pub(super) fn records(change: impl FnOnce(&mut ShardRecords)) -> ShardRecords {
         let mut records = ShardRecords {
+            receipt_version: None,
             record: ShardRecord {
                 shard: Shard::new(1).unwrap(),
                 owner: host(11),
@@ -1219,6 +1220,13 @@ fn the_status_builder_gives_the_status_rows() {
             refusals(None, Refused::Schema)
         ),
         controls::report_schema()
+    );
+    assert_eq!(
+        twin(
+            refusals(Some(ReportError::Flag), Refused::Flag),
+            refusals(None, Refused::Flag)
+        ),
+        controls::report_label()
     );
     let stale = |serving| {
         let mut entry = super::controls::owner();

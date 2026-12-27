@@ -62,9 +62,7 @@ fn fires_at(histories: &[(&[Read], &[usize])]) {
     }
 }
 
-#[test]
-fn the_rows_that_hear_a_rise_of_a_standing_count_are_the_listed_ones() {
-    let catalog = catalog();
+pub(crate) fn rising(catalog: &Value) -> Vec<&str> {
     let rows = catalog["rows"].as_array().unwrap();
     let rising =
         |row: &&Value| row["condition"]["op"] == "positive" && row[AGAIN] == json!({"reports": 0});
@@ -72,7 +70,12 @@ fn the_rows_that_hear_a_rise_of_a_standing_count_are_the_listed_ones() {
         .map(|row| row["id"].as_str().unwrap())
         .collect();
     stated.sort_unstable();
-    assert_eq!(stated, RISING.map(|(id, _)| id));
+    stated
+}
+
+#[test]
+fn the_rows_that_hear_a_rise_of_a_standing_count_are_the_listed_ones() {
+    assert_eq!(rising(&catalog()), RISING.map(|(id, _)| id));
 }
 
 #[test]

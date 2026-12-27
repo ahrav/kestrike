@@ -15,7 +15,7 @@
     "\nEnvironmentFile=/etc/kestrike/bind.env\n",
     "\nExecStart=/usr/local/bin/kestrike-bind --earlier-boot ",
     "\nRestart=on-failure\n",
-    "\nRestartPreventExitStatus=2\n",
+    "\nRestartPreventExitStatus=2 126\n",
     "\nRestartSec=60\n",
     "\nTimeoutStartSec=1800\n",
     "\nTimeoutStopSec=90\n",
@@ -24,7 +24,14 @@
     "One unit serves one state directory",
     "a value that\n# needs either is no value for this file",
     "or whose KESTRIKE_BIND_OPTIONS names another owner's state\n# directory under another mount, adds that directory in a drop-in",
-    "a restart of such a unit that is active and still stopping when a run of this unit ends\n# with exit 2 starts it again"
+    "a restart of such a unit that is active and still stopping when a run of this unit ends\n# with exit 2 starts it again",
+    "a later start of this unit queues it again only where a\n# drop-in of this unit names it in Wants=.",
+    "only the units that name it in Requisite= open that namespace and no\n# hosted client starts.",
+    "\n# The deployment holds the volume's type and its Multi-Attach setting fixed while this unit is enabled.\n",
+    "Exit 126 is the CPU check's refusal of this build on this host's processor.",
+    "The restart that Restart= makes behind exit 1 stops such a unit as well, where it is active then.",
+    "for a name it lacks, the command takes the value that the service\n# manager's own environment holds for that name",
+    "A run that exits 0 inside TimeoutStopSec= leaves its bind\n# beside a unit that reads failed"
    ]
   },
   {
@@ -39,7 +46,28 @@
     "All three miss a process that opens the namespace behind the count's last open, and a process that holds a character device of the controller or of the namespace where the check's readings do not show it.",
     "Every directory on the path of the unit, the tool, `/etc/kestrike/bind.env`, the drop-in and `{wc_manifest}` is root's and writable by root alone, as each of those files is.",
     "LC_ALL=C namei -l /usr/local/lib/systemd/system/kestrike-bind.service /usr/local/bin/kestrike-bind /etc/kestrike/bind.env /etc/systemd/system/kestrike-bind.service.d/order.conf {wc_manifest}",
-    "Where both conditions of the install are answered yes: run `systemctl daemon-reload`, then `systemd-analyze verify /usr/local/lib/systemd/system/kestrike-bind.service`",
+    "Where each condition of the install is answered yes: run `systemctl daemon-reload`, then `systemd-analyze verify /usr/local/lib/systemd/system/kestrike-bind.service`",
+    "Where the bind's own record and the write that puts the earlier one back both failed ahead of their rename, the earlier boot's record still stands, and the next start binds over it.",
+    "take that item's lines out of each unit of `{namespace_units}` again, return each unit to the enablement the install recorded and run `systemctl daemon-reload`",
+    "four starts is the bound until a `systemctl daemon-reload` or a `systemctl reset-failed` of that boot, behind which up to four more starts follow",
+    "The answer is yes only where the host's order keeps each such start behind this unit's `active`, through the pauses between its starts.",
+    "The answer is yes only where every line it prints opens with a type of step 2's list and a blank: `1021994`, `ef53`, `58465342`, `9123683e`, `f2f52010` or `ca451a4e`.",
+    "While the unit is enabled, the deployment holds the type and the Multi-Attach setting of `{volume_id}` fixed at the values that step 1's read printed for the record's bind, and it disables the unit ahead of a change of either.",
+    "on a host of 4,096-byte pages the kernel takes no such string above 131,072 bytes with its end byte",
+    "`--eni <id>` and 5,696 peers at the longest spelling of an address",
+    "A unit that was not enabled takes the two `[Unit]` lines alone and stays disabled",
+    "For such a unit write `Wants=<unit>` under `[Unit]` in the drop-in of item 3, which queues its start at each start of this unit as the `WantedBy=` line does.",
+    "as does a run that passes the bound and exits 0 inside the 90 seconds of `TimeoutStopSec=`: the unit then reads `Result=timeout` and starts again over the record of that bind",
+    "Where that item says that the tool's record is removed, a run of this unit left a record of the earlier boot, as this section's opening states.",
+    "the act here is step 2's read and a start of the unit by hand, where the unit reads `failed`",
+    "each boot in which a run of this unit was killed, ended with no line of the tool, or printed a refusal that reads `Unrestored` or `Identity(OpenFile(..))` or holds `; device now`, whatever the unit's state reads then",
+    "the run refuses on the cause `rings-listing` of step 3's Deviation, and the unit's next start makes the check again",
+    "`Result=exit-code` beside `ExecMainStatus=126`: the CPU check of the tool's native layer refused this build on the host's processor",
+    "a controller whose serial comes from the other of those two sources, as a directly attached `hdd` disk beside a file with no `--serial`",
+    "First `systemctl show kestrike-bind.service -p NeedDaemonReload` prints `NeedDaemonReload=no`",
+    "`systemctl disable` takes away the start that the unit's own `[Install]` lines give at a boot and no other",
+    "That directory stands on the root file system: `findmnt -no TARGET --target /usr/local/lib/systemd/system` prints `/`.",
+    "`systemctl list-jobs kestrike-bind.service` prints `No jobs running.` or `No jobs listed.` too, ahead of the first line taken out of a unit",
     "Write `/etc/kestrike/bind.env`",
     "The unit starts behind the mounts of `/var/lib/kestrike` and `/etc/kestrike` (`RequiresMountsFor=`), behind `systemd-modules-load.service` and behind `network-online.target`.",
     "write `Requisite=kestrike-bind.service` and `After=kestrike-bind.service` under `[Unit]` and `WantedBy=kestrike-bind.service` under `[Install]`",
@@ -55,12 +83,49 @@
     "The unit starts again behind every exit 1, a refusal for such a holder among them, and four starts is the bound",
     "So write no `\"`, no `'` and no backslash into a value, no space into a path of `KESTRIKE_BIND_OPTIONS`, and no comment behind a value",
     "an approved module file or a directory that `KESTRIKE_BIND_OPTIONS` names as `--other-state-dir` stands under another mount",
-    "set `TimeoutStartSec=` to `{bind_wait}` or more under `[Service]` in the same drop-in",
+    "this bound ends a run by a kill, so `{bind_wait}` is the bound's floor and not its size",
+    "set `TimeoutStartSec=` under `[Service]` in the same drop-in to the longest time that a run on `{bind_host}` is left to wait in its readings and for the route-step lock before a kill is the better end, at `{bind_wait}` or more",
+    "the restart that the service manager makes behind a run that exited 1 stops each unit that names this one in `Requisite=` and is active then",
+    "Write each path of the file as an absolute path, each `--other-state-dir` among them",
+    "for a name that the file lacks, the command takes the value that the service manager's own environment holds for it",
+    "a run whose write of the earlier boot's record failed ahead of that write's rename and behind the bind's own record",
+    "where it prints a job of the unit, its start still waits behind the network or a mount, and this item holds only once that job has ended",
+    "A run that exited 0 inside those 90 seconds was not killed",
+    "the mount that holds `{bind_state_dir}` came behind the run, where no `RequiresMountsFor=` names it",
+    "No act that this runbook gives ends those starts ahead of the unit's last run",
     "`systemctl cat kestrike-bind.service` prints the unit as installed and its drop-ins, with one `ExecStart=` and one `EnvironmentFile=`",
     "it is up to four binds",
     "Only where `systemctl show kestrike-bind.service -p ActiveState` prints `active`, `failed` or `inactive`",
     "The state is that run's result and no read of the devices"
+   ],
+   "order": [
+    "apply the Entry conditions' rule on a hosted client: where one ran on this boot",
+    "stop no unit, run no release and escalate to `{escalation_owner}`",
+    "Only where the rule admits the release, stop each unit of `{namespace_units}`"
    ]
+  },
+  {
+   "case": "the_bind_unit_s_lines_stand_beside_the_sentences_that_quote_them",
+   "document": "docs/runbooks/failover/RB-bind-volume.md",
+   "region": [{"section": "## The bind at boot"}],
+   "order": [
+    "Where one of those starts cannot be taken away in the same act, leave this unit installed and make none of the acts below.",
+    "`systemctl disable kestrike-bind.service`. Take the `Requisite=`, `After=` and `WantedBy=` lines of the install's item 4 out of each unit of `{namespace_units}`"
+   ]
+  },
+  {
+   "case": "the_bind_unit_s_lines_stand_beside_the_sentences_that_quote_them",
+   "document": "docs/runbooks/failover/RB-bind-volume.md",
+   "region": [{"step": "3", "field": "Deviation"}],
+   "in": ["run that command only while `systemctl show kestrike-bind.service -p ActiveState` prints `failed` or `inactive` and `systemctl list-jobs kestrike-bind.service` prints `No jobs running.` or `No jobs listed.`"]
+  },
+  {
+   "case": "the_bind_unit_s_lines_stand_beside_the_sentences_that_quote_them",
+   "document": "docs/runbooks/failover/RB-bind-volume.md",
+   "region": [{"section": "## What has been run"}],
+   "in": ["a kernel reset, behind which the unit bound at its first start, 9.6 seconds into the boot",
+          "a volume that was attached 33 seconds behind the unit's first start, where that start refused with `identity: not-found` and the second start bound"],
+   "out": ["33 seconds later"]
   },
   {
    "case": "the_bind_unit_s_lines_stand_beside_the_sentences_that_quote_them",
@@ -70,10 +135,15 @@
     "(`Restart=on-failure`, `RestartSec=60`, and `StartLimitBurst=4` under `StartLimitIntervalSec=infinity`, an interval with no end, so the count stands until `systemctl reset-failed`; on systemd 252 a reload of the service manager returns the four starts as well)",
     "is killed 90 seconds later (`TimeoutStopSec=90`)",
     "a run that passes its 1,800 seconds (`TimeoutStartSec=1800`)",
-    "takes no restart (`RestartPreventExitStatus=2`)",
+    "take no restart (`RestartPreventExitStatus=2 126`)",
     "The unit refuses a stop and a restart by hand (`RefuseManualStop=yes`)",
-    "names it in `Requisite=` and `After=` and holds `WantedBy=kestrike-bind.service`"
-   ]
+    "takes the host's `{bind_wait}` as the floor of `TimeoutStartSec=` in a drop-in",
+    "The restart that the service manager makes behind a run that exited 1 stops such a unit as well, where it is active then",
+    "names it in `Requisite=` and `After=` and holds `WantedBy=kestrike-bind.service`",
+    "the unit under the system's service manager bound at its first start, 9.6 seconds into the boot",
+    "so the operator names it in `Wants=` in a drop-in of the bind unit"
+   ],
+   "out": ["A reboot of a cache host with the unit under the system's service manager, with the time"]
   },
   {
    "case": "the_bind_unit_s_lines_stand_beside_the_sentences_that_quote_them",

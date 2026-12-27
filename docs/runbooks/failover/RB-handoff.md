@@ -3,13 +3,13 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 63 |
+| Revision | 67 |
 | Status | DRAFT |
 | Outcome | Each shard of the plan moved to its recorded standby on the same volume and serves warm there, or it resumed in place on its owner before the withdrawal, or, after a withdrawal whose transfer write did not move the record, its owner restarted once on its own tenure and serves there, or a confirmed non-enqueue (`Closed` or `Full`) stopped the procedure at step 2 with no action admitted for that submission, or the gate refused the handoff at step 2 and the procedure stopped there: the gate admitted no action for it and this procedure wrote nothing, a read of the shard record issued after the refusal names the owner at step 1's `(g, E)` or a tenure that another writer recorded since step 1's read, from which a handoff starts again at step 1, and the escalation stays open where the reason reads `receipts`; a drained host takes no new role, and a drain in which a designation gave it a standby role is not complete: it stays open at step 5's escalation. |
 | Applies to / excludes | A planned transfer of one shard to the standby its record names, and a drain of one host (every shard it owns, one handoff at a time). Excludes a deploy wave's restarts in place ([RB-wave](RB-wave.md)) and the replacement of a host ([RB-host-replacement](RB-host-replacement.md)). |
 | Entry conditions | The shard record names a standby on another host; the standby's pair is enrolled for its live attach of the active volume; no emergency stop of the zone waits at its accounts ([RB-emergency-stop](RB-emergency-stop.md) step 4). |
 | Global abort | A step would name a replacement standby, create a volume, or act on an unknown transfer outcome before a record read issued after it. |
-| Required access | `{directory_file}` and the zone's directory lock `{directory_lock}` on `{reconciler_host}` (the file's reads of steps 1 and 2 and the drain edit of step 5; the lock through steps 1 and 2, and in step 5 from check 2 through the edit); `{state_dir}` (the `status.json` reads of steps 1, 4 and 5); `{config}` (its `standby_target_us`, for step 4's Timeout); `{report_viewer}`; `{store_read_role}`. The handoff command's access, the controller's dispatch hold of step 5, and step 5's readbacks of the gate's actions and of each sent command's decision: `TBD - BLOCKS EXECUTION`. |
+| Required access | `{directory_file}` and the zone's directory lock `{directory_lock}` on `{reconciler_host}` (the file's reads of steps 1 and 2 and the drain edit of step 5; the lock through steps 1 and 2, and in step 5 from check 2 through the edit); `{state_dir}` (the `status.json` reads of steps 1, 4 and 5); `{config}` (its `standby_target_us`, for step 4's Timeout); `{report_viewer}`; `{store_read_role}`. The handoff command's access, the controller's dispatch hold of step 5, and step 5's readbacks of the gate's actions and of each sent command's decision: `TBD - BLOCKS EXECUTION`. The decoder `kestrike-record`, for each store record that this runbook decodes: built from `main`'s head and put on `PATH` as [reading a store record](README.md#reading-a-store-record) states, on a host that holds the native SPDK install the crate links. On a host with no such install the read stops, as that section states. |
 | Decision authority | `{oncall}` |
 | Highest effect and overlays | REVERSIBLE (by a second handoff once enrollment names the former owner standby); the point of no return is the transfer write |
 | Execution ownership | `{oncall}` executes. |
@@ -103,7 +103,14 @@
   step holds from its read of `{directory_file}`, with no edit made under it, and escalate to `{escalation_owner}`
   with the shard row ([RB-blocker](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one)).
   On a shard of shared reach, no standby, or the target's entry reads ended or unenrolled: the owner would resume
-  `standby`; wait for enrollment and stop.
+  `standby`; wait for enrollment and stop. Behind the end of a loss attempt on the same volume the loop names no host
+  standby on an entry that the volume held at that time, the former owner's among them, until one tick and
+  `detach_settle_us` have passed behind the survey that dated the end (`ZoneLoop::detach_reaches` in
+  `failover/zone_loop/reclaim.rs`), since a detach request of the attempt can still name that host's instance. A host
+  that returned to the volume behind a gone entry waits as long behind the first two surveys of a restarted loop. The
+  gate refuses a handoff of the shard `no-standby` until then: wait, and read the record again. A record that names a
+  spare whose receipt awaits its flip, and an active volume with a recorded modification, refuse the transfer write
+  as well (`admits_transfer` in `host/lane.rs`): stop, and take the shard by its row.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the records.
@@ -471,7 +478,7 @@
   [RB-wave](RB-wave.md) step 4's `moved`; a change of another field moves nothing, and a record that cannot be
   read is no proof of a move.
   RB-wave step 4 takes that referral only where the published `gate` pair reads `Held` with `moved`: its
-  Precondition asks `gate.state` `Held`, and its `moved` input and RB-wave step 7's proof 2 ask that reason. A
+  Precondition asks `gate.state` `Held`, and its `moved` input asks that reason, as RB-wave step 7's proof 2 does outside a latched `takeover` halt of a resumed handoff. A
   latched halt and a zone input are read ahead of every retry, and of several resumed actions the pair reads
   the refusal of the first in admission order (`Gate::advance`), so the pair can read `Halted`, `Held` with
   another reason, `Verifying` or `Admitting` while the record stands changed. Under `Halted` or such a `Held`
