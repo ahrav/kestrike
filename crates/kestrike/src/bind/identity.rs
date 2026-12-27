@@ -2428,7 +2428,7 @@ impl Host {
     /// `..` and passes on its lookup no link whose text leads outside its
     /// base, as an absolute text does, and no link of `proc` that leads to
     /// a held place and not along a path, as a descriptor link does. The
-    /// rule walks the names of the base as spelled, then the entry from
+    /// rule walks the names of the base as spelled and the entry from
     /// its base's canonical name, and a link by its text, where the
     /// kernel starts an entry that is not absolute at the working
     /// directory, steps up at a `..` into a mount on the thread's root
