@@ -20,7 +20,8 @@
 //!   silence rules judge it by its phase and its receipt times. When a status that names another shard replaces a
 //!   role's row, the agent measures that role's wait for its next status from the replaced row's silence anchor.
 //!   A process holds while its status shows the phase `Held`, or carries the exit label `Held` in a phase other
-//!   than `Serving`. For refused-start and rerun exit labels, the `Held` phase determines the hold.
+//!   than `Serving`. A withdrawal label `suspend` in the status's entry overrides both conditions, and the next
+//!   start's `Starting` status, which carries the exit label `Held`, turns the bit. For refused-start and rerun exit labels, the `Held` phase determines the hold.
 //!   A `Parked` or `Closing` row is exempt from silence while its receipt is at most [`STALE_US`] old. A receipt is
 //!   the turn that handed the agent a status its process published since the previous turn. During `Parked` status
 //!   publication and during `Closing`, the process publishes once per status period. At the end of a view period,
@@ -138,7 +139,7 @@ use crate::failover::records::{self, Host, ShardRecord, VolumeId};
 use crate::failover::report::{
     BuildIdentity, ClockTrust, Detector, Ended, EndedExit, Gauge, Headroom, Health, HeldShape,
     HostState, MAX_ENTRIES, Members, Phase, RecordedRole, RecoveryOutcome, SealError, VolumeEntry,
-    Writer, ended, held_tenure, pending, producer_missing, withdrew,
+    Withdrawal, Writer, ended, held_tenure, pending, producer_missing, withdrew,
 };
 use crate::failover::retire::Target;
 use crate::failover::zone_loop::directory::{Directory, HostEntry, HostProjection, Projection};
@@ -1649,7 +1650,8 @@ impl Agent {
     }
 
     /// The host health bit at `now` under HOST-HEALTH. A process holds while its status shows the phase `Held`, or
-    /// carries the exit label `Held` in a phase other than `Serving`. A process is silent when its row's silence,
+    /// carries the exit label `Held` in a phase other than `Serving`; a withdrawal label `suspend` in its entry
+    /// overrides both. A process is silent when its row's silence,
     /// counted from `Received::since`, exceeds the agent's restart grace, [`RESTART_GRACE_US`] unless a test set
     /// another. A `Parked` or `Closing` row is exempt from silence while its own receipt is at most [`STALE_US`]
     /// old.
@@ -1691,8 +1693,11 @@ impl Agent {
     }
 
     fn holds(status: &Status) -> bool {
-        status.phase == Phase::Held
-            || (status.ended == Some(Ended::Held) && status.phase != Phase::Serving)
+        let suspended =
+            (status.entry).is_some_and(|entry| entry.withdrawal == Some(Withdrawal::Suspend));
+        let held = status.phase == Phase::Held
+            || (status.ended == Some(Ended::Held) && status.phase != Phase::Serving);
+        held && !suspended
     }
 
     /// Sets the restart grace. Three reads compare it with timestamps the agent already holds. `sync` keeps a status
