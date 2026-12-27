@@ -587,9 +587,10 @@ impl<'c> Fleet<'c> {
         let member = self.cells[at].holder;
         let host = self.topology.members[member].host;
         let now_us = serving.turn * ROUND_US;
-        // A tenure that opens once its zone's wave has started takes the policy whose first pass is due at its open,
-        // so the record names a checkpoint of its own tenure. One that opened before the wave publishes only for
-        // its planned exit.
+        // A tenure that opens once its zone's wave has started takes the policy whose time ceiling is due at its
+        // open, so the record names a checkpoint of its own tenure. One that opened before the wave over a named
+        // checkpoint publishes only for its planned exit. A cold tenure owes its first publication from its open
+        // under either policy (`Duties::settle`).
         let zone = self.cells[at].placement.zone.0;
         let waving = (self.waves.controllers.get(&zone)).is_some_and(|c| c.started.is_some());
         let policy = match waving {
@@ -1033,6 +1034,12 @@ impl<'c> Fleet<'c> {
     /// bound to its record's tenure, with a sequence below every sequence the zone's deploy phase sends.
     fn inject(&self, at: usize) {
         use crate::failover::planned::{Kind, PlannedRequest, Sequence, encode};
+        let sweeping = (self.flights.iter())
+            .any(|flight| flight.at == at && matches!(flight.purpose, super::Purpose::Sweep));
+        assert!(
+            !sweeping || self.restart_in_sweep,
+            "cell {at} takes a restart no gate admitted while a GET of its recovery sweep is in flight"
+        );
         let record = self.record_now(at);
         let request = PlannedRequest {
             kind: Kind::Restart,
