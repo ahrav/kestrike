@@ -1,4 +1,4 @@
-//! The form of `cell_form.rs` over the cell of the io2 kind's start commit, laid over that file where the module is built in that commit's tree. No `mod` line names it, and a case of `forms_tests` holds it to the names and the signatures of the compiled form.
+//! The form of `cell_form.rs` over the cell of the io2 kind's start commit, laid over that file where the module is built in that commit's tree, beside the `io2` that the root's doc names. No `mod` line names it, and a case of `forms_tests` holds it to the names and the signatures of the compiled form.
 
 use std::path::Path;
 
@@ -25,13 +25,13 @@ pub(super) fn fitted(bytes: u64, size: u64) -> Result<(), String> {
     }
 }
 
-/// The serial at the sysfs attribute `path` below the root `sys`, less one final line feed and the spaces that then end it. This cell has no read of an attribute that keeps its leading white space, so the read is stated here: one open with no link followed at the name, of a regular file of at most 4,096 bytes in UTF-8 on the mount of `sys`, which is of sysfs where `sys` is its root. `None` where a check or a read fails.
+/// The serial at the sysfs attribute `path` below the root `sys`, less one final line feed and the spaces that then end it. This cell shows its siblings no read of an attribute that keeps its leading white space, so the read is stated here: one open with no link followed at the name, of a regular file of at most 4,096 bytes in UTF-8 on the mount of `sys`, which is of sysfs where `sys` is its root. `None` where a check or a read fails.
 pub(super) fn serial_shown(sys: &Path, path: &Path) -> Option<String> {
     use std::fs::File;
     use std::io::Read;
     use std::os::fd::AsRawFd;
     use std::os::unix::fs::OpenOptionsExt;
-    /// The id of the mount that holds `file`, and whether `file` is that mount's root.
+    /// `mount` returns the mount ID of `file` and whether `file` is the root of that mount.
     fn mount(file: &File) -> Option<(u64, bool)> {
         let mut found = std::mem::MaybeUninit::<libc::statx>::zeroed();
         let flags = libc::AT_EMPTY_PATH | libc::AT_NO_AUTOMOUNT;
