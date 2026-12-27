@@ -2812,10 +2812,9 @@ impl Writer {
         // A label its table lacks encodes to code 255, which the decoder refuses, and every other field encodes
         // without loss, so a body the decoder accepts decodes to the report it encodes.
         decode(&bytes, &mut Discard).map_err(SealError::Field)?;
-        let carried = ENTRY_LEN == ENTRY_10 || entries.iter().all(VolumeEntry::fits_6);
         let stated = (entries.iter())
             .all(|e| e.witness != Some(false) && (e.witness.is_none() || e.retention.is_some()));
-        field(carried && stated).map_err(SealError::Field)?;
+        field(stated).map_err(SealError::Field)?;
         let host = self.envelope.id.host;
         self.carried = (entries.iter())
             .filter_map(|entry| Carried::of(host, entry))
