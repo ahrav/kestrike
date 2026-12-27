@@ -962,9 +962,9 @@ fn a_last_component_above_the_carry_is_passed_over_and_the_scan_reads_on() {
 
 /// The kernel ends each line it prints, so a record that ends inside a
 /// line ahead of its count is a part of a record, and no table is read
-/// from a part: it reads as unread, and the reading refuses at once under
-/// the rings' unread label, on either kind of kernel, where a table
-/// listed short would be read again and refuse under the reads' label.
+/// from a part: it reads as unread, and the reading refuses under the
+/// rings' unread label, on either kind of kernel, where a table listed
+/// short refuses under the reads' label.
 /// Here each cut stands inside a line ahead of the count: in the record's
 /// first line, in a later one, behind a line's text with no line end, in
 /// the count's own word and behind that word with no colon. Controls: the
