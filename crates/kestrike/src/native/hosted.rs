@@ -289,7 +289,8 @@ use crate::bind::{
     Alias, HeldDirectory, Host, LOCK_NAME, MAPPINGS_NAME, Mappings, MappingsError, Misplaced,
     OtherDirectory, OwnerLock, Trusted,
 };
-use crate::host::keys::PrincipalKeys;
+use crate::host::config::FileError;
+use crate::host::keys::{KeysError, PrincipalKeys};
 use crate::net::driver::INVALIDATED_INBOX;
 use crate::net::serving::Serving;
 use crate::net::{CONFIRM_REPEATS, Caps, ClientConfig, FetchConfig, UploadConfig};
@@ -702,7 +703,8 @@ pub(crate) fn credential(words: &Start) -> Result<Credential, String> {
     let principals = [words.principal];
     let keys = match (admitted.held, HeldDirectory::split(&words.key_file)) {
         (Ok(held), Ok((_, name))) => PrincipalKeys::load_in(&held, name, &principals, &[]),
-        _ => PrincipalKeys::load(&words.key_file, &principals, &[]),
+        (Err(_), _) => Err(KeysError::File(FileError::Open)),
+        (Ok(_), Err(_)) => Err(KeysError::File(FileError::Kind)),
     };
     let keys = keys.map_err(|error| refused(&format_args!("{error:?}")))?;
     keys.with_view(|view| {
