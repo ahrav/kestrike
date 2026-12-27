@@ -5,14 +5,16 @@
 
 use super::frame::{Kind, Status};
 use super::owner::OwnerConfig;
-use super::owner_tests::{OWNER, key};
+use super::owner_tests::{OWNER, client_config, key};
+use super::parked_tests::drive;
 use super::put::{PutConfig, PutReport};
 use super::put_tests::{
     Scene, error, escrow, fragmentable_storage, one_extent, pin_holes, request, run_wait_scene,
     three_extents,
 };
 use super::put_waiter_bound_tests::settle;
-use crate::storage::WorkBudget;
+use super::upload::UploadOutcome;
+use crate::storage::{CacheVersion, IO_UNIT, WorkBudget};
 
 /// `UNITS` exceeds the fragmented volume's 41-unit upper bound on free-run length.
 const UNITS: u32 = 50;
@@ -47,6 +49,7 @@ fn a_one_extent_prepare_with_no_free_run_waits_and_reaches_ready_once_a_run_form
         let at = request(1, 1);
         let serial = scene.begin(1, at, 10);
         let (before, rest) = (scene.owner.put_report(), held(&scene));
+        let written = scene.owner.volume_report().writes_submitted;
         let header = scene.frame(1, Kind::PutPrepare, at, 10, one_extent(serial, UNITS));
         scene.inject(1, &header);
         scene.polls(1);
@@ -101,6 +104,11 @@ fn a_one_extent_prepare_with_no_free_run_waits_and_reaches_ready_once_a_run_form
                 "poll {poll}: {report:?}"
             );
             assert_eq!(held(&scene), rest, "poll {poll}");
+            assert_eq!(
+                scene.owner.volume_report().writes_submitted,
+                written,
+                "poll {poll}: a waiting claim writes nothing, so a restart finds nothing of it"
+            );
         }
         pins.remove(0).cancel().unwrap();
         scene.polls(4);
@@ -178,6 +186,15 @@ fn of_two_fills_at_once_the_second_waits_for_a_second_run_and_with_two_runs_neit
                     "two runs: neither fill waited: {report:?}"
                 );
             } else {
+                super::put::take_proven_run_waits();
+                scene.polls(3);
+                assert_eq!(
+                    super::put::take_proven_run_waits(),
+                    3,
+                    "one run: the first fill's claim left the run bound above the longest run and the \
+                     waiter's refused claim stored it, so each pass proves the wait from the bound; the \
+                     wrong form claims under the pool gate each pass"
+                );
                 pins.remove(1).cancel().unwrap();
                 scene.polls(4);
                 seen = (0..2).flat_map(|peer| answers(&mut scene, peer)).collect();
@@ -347,4 +364,45 @@ fn a_run_waiter_ends_at_the_client_s_resend_span_and_a_served_one_keeps_its_own_
             drop(pins);
         });
     }
+}
+
+#[test]
+fn a_client_whose_fill_finds_no_run_hears_storage_pressure_inside_its_resends() {
+    let upload = client_config(0).upload;
+    let config = OwnerConfig {
+        put: PutConfig {
+            run_wait_us: u64::from(upload.attempts) * upload.retry_us,
+            ..OWNER.put
+        },
+        ..OWNER
+    };
+    run_wait_scene(fragmentable_storage(), config, |mut scene| {
+        let pins = pin_holes(scene.storage, 8);
+        settle(&mut scene);
+        let id = scene.clients[0]
+            .put(key(10), CacheVersion(0), scene.turn * 100, 2_000_000)
+            .expect("the client admits its PUT");
+        let metadata_len = UNITS * IO_UNIT as u32 - 2048;
+        let (mut prepared, mut waited) = (false, false);
+        for _ in 0..1_000 {
+            prepared = prepared
+                || scene.clients[0]
+                    .prepare(id, metadata_len, 1, 60_000)
+                    .is_ok();
+            drive(&mut scene, 1);
+            waited |= scene.owner.put_report().run_waiters == 1;
+            if scene.clients[0].put_outcome(id).is_some() {
+                break;
+            }
+        }
+        assert!(waited, "premise: the client's fill waited for a run");
+        assert_eq!(
+            scene.clients[0].put_outcome(id),
+            Some(UploadOutcome::Failed(Status::StoragePressure)),
+            "a span of the client's resends times its retry time leaves the owner's answer one retry time \
+             to arrive; the wrong form waits out the client's whole ladder and the client ends Unknown"
+        );
+        assert_eq!(scene.owner.put_report().run_waiters, 0);
+        drop(pins);
+    });
 }
