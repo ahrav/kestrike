@@ -4155,7 +4155,7 @@ fn reserved_on(survey: &Survey, host: Host) -> Vec<u32> {
 fn exposed_beside_a_debt() -> Exposed {
     let mut cell = Cell::new(4, 3);
     cell.run_until(200, Cell::designated);
-    let (lost, exposed) = (cell.shard(3), cell.shard(2));
+    let (lost, exposed) = (cell.shard(1), cell.shard(2));
     let attacher = lost.owner;
     let standby = exposed.standby.unwrap();
     assert!(standby != attacher && exposed.owner != attacher);
@@ -4164,11 +4164,11 @@ fn exposed_beside_a_debt() -> Exposed {
     for _ in 0..60 {
         let (_, outcomes) = cell.tick();
         if effects(&outcomes).contains(&Replaced::Recorded) {
-            replacement = receipt(&cell, 3).and_then(|held| held.phase.volume());
+            replacement = receipt(&cell, 1).and_then(|held| held.phase.volume());
             break;
         }
     }
-    let replacement = replacement.expect("shard 3's attach record");
+    let replacement = replacement.expect("shard 1's attach record");
     assert_eq!(attachers(&cell, replacement), [attacher]);
     assert_eq!(attach_requests(&cell, replacement), 0);
     cell.lose(standby.get());
@@ -4231,7 +4231,7 @@ fn a_standby_s_live_attach_is_admitted_beside_a_debt_only_where_the_gauge_holds_
         ..crate::failover::report::tests::bare(active.as_str(), RecordedRole::Standby)
     };
     let created = VolumeEntry {
-        shard: shard(3),
+        shard: shard(1),
         ..crate::failover::report::tests::bare(replacement.as_str(), RecordedRole::Unrecorded)
     };
     let mut survey_at = |used: u64, entries: &[VolumeEntry]| {
