@@ -2,6 +2,7 @@
 //!
 //! The cases read the mark as a file of the mappings' directory, by the name and the bytes written out here, and the stages a start called from the script's own count of them.
 
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -105,7 +106,7 @@ fn the_public_start_marks_the_boot_ahead_of_its_first_stage_and_lifts_the_mark_b
     assert_eq!(synced, [none, whole], "the directory's two syncs");
 }
 
-/// A start from `bound`'s configuration on the public start's own path, whose mappings' directory holds a mark of `held`, with `plant` as the defect planted on its polling thread: asserts that the start is refused as the mappings' own with a line that names the reboot, with no stage called, the mark as it stood and the lock given back.
+/// A start from `bound`'s configuration on the public start's own path, whose mappings' directory holds a mark of `held`, with `plant` as the defect planted on its polling thread: asserts that the start is refused as the mappings' own with a line that names the reboot, with no stage called, the mark as it stood, the lock given back and the process's reservation unspent.
 fn refused_by(held: &str, what: &str, plant: Option<Plant>) {
     let bound = Bound::new("mark-refused");
     std::fs::write(bound.root.join(MARK), held).expect("the case's own directory");
@@ -125,6 +126,8 @@ fn refused_by(held: &str, what: &str, plant: Option<Plant>) {
     let stood = Some(held.as_bytes().to_vec());
     assert_eq!(mark(&bound), stood, "{what}: the mark stands");
     assert!(!bound.held(), "{what}: the lock is given back");
+    let spent = scene.latch.load(Ordering::Acquire);
+    assert!(!spent, "{what}: the reservation is given back");
 }
 
 /// The control of `hosted-start-is-refused-in-a-boot-its-mappings-directory-is-marked-for`: a start that reads no mark of the boot and lays none comes up in a boot its mappings' directory is marked for.
@@ -241,6 +244,8 @@ fn a_start_that_cannot_lay_its_mark_is_refused_ahead_of_every_stage() {
         assert_eq!(scene.steps().read(), (0, 0), "{step:?}: no stage called");
         assert_eq!(mark(&bound), None, "{step:?}: no mark stands");
         assert!(!bound.held(), "{step:?}: the lock is given back");
+        let spent = scene.latch.load(Ordering::Acquire);
+        assert!(!spent, "{step:?}: the reservation is given back");
     }
 }
 
@@ -274,8 +279,10 @@ fn a_start_that_ends_ahead_of_its_arena_leaves_no_mark_and_a_corrected_start_com
     assert!(arena, "a configuration with no pool: {refused:?}");
     assert_eq!(mark(&bound), None, "an invalid arena: no mark");
 
+    // The start with no core runs in the scene's own process, so the corrected start below takes the reservation this one gave back.
     let coreless = Scripted {
         staged: Some(bringup_tests::Plant::Coreless),
+        latch: scene.latch,
         ..Scripted::new()
     };
     let taken = Taken::default();
