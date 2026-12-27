@@ -1853,7 +1853,8 @@ const KEPT_CASE: &str =
     "run::tests::a_kept_process_s_line_and_a_run_s_end_each_name_the_panic_the_process_kept";
 /// The case whose child answers a lab word with its standard error a regular file at its soft size limit.
 const UNPROTECTED_CASE: &str = "run::tests::a_lab_word_answered_under_a_file_size_limit_ends_with_its_status_and_not_on_a_signal";
-/// The case whose child answers command lines that open with no lab word, with its standard error a pipe.
+/// The case whose child calls the binary's entry with a pipe or the full device in standard error's place:
+/// for command lines that open with no lab word, and for `reset`.
 const UNANSWERED_CASE: &str = "run::tests::a_command_line_that_opens_with_no_lab_word_ends_with_the_lab_build_s_refusal_and_status_2";
 
 /// The standard stream `stream` of this process as `target` until the guard drops, which puts the process's
