@@ -683,7 +683,7 @@ fn entry_view(e: &VolumeEntry) -> Value {
 pub(crate) fn view(report: &HostReport) -> Value {
     let (h, d) = (report.host.headroom, report.host.detector);
     json!({
-        "schema": SCHEMA,
+        "schema": report.schema,
         "writer": { "host": report.writer.host.get(), "boot": hex(&report.writer.boot) },
         "sequence": report.sequence,
         "sealed_at_us": report.sealed_at_us,
@@ -6485,7 +6485,11 @@ fn an_entry_serves_from_its_serving_state_under_no_phase_and_under_each_phase_bu
 pub(crate) fn tables_digest(contract: &Value) -> String {
     let text: String = ["labels", "label_first_code", "wire"]
         .iter()
-        .map(|part| contract[*part].to_string())
+        .map(|part| {
+            let mut part = contract[*part].clone();
+            part.sort_all_objects();
+            part.to_string()
+        })
         .collect();
     hex(&Sha256::digest(text.as_bytes()))
 }

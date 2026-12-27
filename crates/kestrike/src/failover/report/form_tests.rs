@@ -487,13 +487,14 @@ fn the_schema_9_writer_s_sealed_reports_read_as_that_writer_stated_them() {
         let case = &cases[name];
         let bytes = super::tests::unhex(case["bytes"].as_str().unwrap());
         let report = Reader::default().accept(&bytes, key).unwrap();
-        assert_eq!((report.schema, &case["report"]["schema"]), (9, &9.into()));
-        let (mut stated, mut read) = (case["report"].clone(), super::tests::view(&report));
-        for view in [&mut stated, &mut read] {
-            view.as_object_mut().unwrap().remove("schema");
-        }
+        assert_eq!(report.schema, 9, "{name}");
         let mut absent = Vec::new();
-        added(&stated, &read, "", &mut absent);
+        added(
+            &case["report"],
+            &super::tests::view(&report),
+            "",
+            &mut absent,
+        );
         assert_eq!(absent, added_by_schema_10, "{name}");
     }
 }
