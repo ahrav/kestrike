@@ -1525,8 +1525,8 @@ fn cut(trace: &mut Value, steps: usize) {
 
 /// A trace of another model text, one whose step count is not its recipe's length or whose states are not one more, one
 /// of another recipe than its run's, in its arguments alone or in its length, and one that records another action than
-/// its recipe's are refused by name ahead of the replay, also where an earlier state disagrees. The recipe that is
-/// pinned is the one driven, also where another record stands beside it in an ITF form.
+/// its recipe's are refused by name ahead of the replay, also where an earlier state disagrees. A trace that holds
+/// another record beside the pinned one in an ITF form is refused as well.
 #[test]
 fn a_coverage_trace_of_another_model_text_step_count_or_recipe_is_refused() {
     const NEWER: &str = "newerFenceWithdraws";
@@ -1550,8 +1550,8 @@ fn a_coverage_trace_of_another_model_text_step_count_or_recipe_is_refused() {
         other["#meta"]["coverage"]["recipe"][0] = "fence(2, 1)".into();
         trace["#map"] = serde_json::json!([["#meta", other["#meta"]], ["states", other["states"]]]);
     });
-    let driven = replay(NEWER, &beside, Driver::Faithful);
-    assert_eq!(driven.map(|(steps, _)| steps), Ok(4));
+    let refused = replay(NEWER, &beside, Driver::Faithful);
+    assert_eq!(refused.unwrap_err(), "fixture #map");
 }
 
 /// Quint makes each recipe's trace again; the committed fixture must equal it byte for byte, so the workspace replay

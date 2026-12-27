@@ -113,7 +113,7 @@ impl Driven<'_, '_> {
         assert_eq!(serving.client.state(), SessionState::Active);
     }
 
-    fn judged(mut self) -> Report {
+    pub(super) fn judged(mut self) -> Report {
         for (cell, serving) in self.fleet.cells.iter_mut().zip(&self.live) {
             if let Some(serving) = serving {
                 cell.close(serving, true);
@@ -310,7 +310,7 @@ fn a_shard_that_lacks_one_condition_of_a_served_shard_is_not_served() {
         held[at] = false;
         held
     };
-    let faults: [(&str, Fault, [bool; 5]); 7] = [
+    let faults: [(&str, Fault, [bool; 5]); 8] = [
         (
             "an expired Report window",
             |fleet| {
@@ -353,6 +353,17 @@ fn a_shard_that_lacks_one_condition_of_a_served_shard_is_not_served() {
         (
             "a route bound to a later tenure",
             |fleet| fleet.raise_route(2, FrameKind::Ready),
+            every,
+        ),
+        (
+            "a record with no standby",
+            |fleet| {
+                let record = ShardRecord {
+                    standby: None,
+                    ..fleet.fleet.cells[2].record_read()
+                };
+                super::tests::commit_shard(&fleet.fleet, &record);
+            },
             every,
         ),
     ];
@@ -1171,6 +1182,7 @@ fn a_published_capture_records_its_checkpoints_entries_after_the_resident_set_ch
                 duties_opened(serving, &mut actors::duties),
                 "the duties' open"
             );
+            owe_publication(serving);
             for _ in 0..4 * OPEN_ROUNDS {
                 if unobserved(world).is_some() {
                     break;
@@ -1316,6 +1328,11 @@ fn unobserved(world: &super::super::World) -> Option<crate::failover::records::N
     named.filter(|named| world.cuts.iter().all(|(of, _)| of != named))
 }
 
+fn owe_publication(serving: &mut super::super::Serving<'_>) {
+    let duties = serving.duties.as_mut().expect("the tenure's duties");
+    duties.owe_publication();
+}
+
 /// Turns `serving`'s duties, with no observation after a turn, until the shard record names a checkpoint `world`
 /// holds no capture of: a Publish the World has yet to observe.
 fn publish_unobserved(world: &super::super::World, serving: &mut super::super::Serving<'_>) {
@@ -1323,6 +1340,7 @@ fn publish_unobserved(world: &super::super::World, serving: &mut super::super::S
         duties_opened(serving, &mut actors::duties),
         "the duties' open"
     );
+    owe_publication(serving);
     for _ in 0..4 * OPEN_ROUNDS {
         if unobserved(world).is_some() {
             return;
@@ -1907,7 +1925,8 @@ fn turned_until_a_cut_of(
         }
         fleet.turns(1);
     }
-    published(&fleet.fleet).unwrap_or_else(|| panic!("no pass published a cut of {rows:?}"))
+    published(&fleet.fleet)
+        .unwrap_or_else(|| panic!("no pass published a cut of {rows:?} from index {from}"))
 }
 
 /// F3 over a restart from a published cut that leaves out both objects of one group while the history holds them
@@ -2078,6 +2097,8 @@ fn control_a_published_cut_that_holds_an_entry_the_history_removed_fails_retenti
             (world.members.borrow_mut()).set(tenure, BOOT_INVALIDATE, false);
             assert!(world.off_walk.is_empty(), "the boot tenure's first cut");
             let recorded = world.cuts.len();
+            fleet.turns(2);
+            owe_publication(fleet.live[0].as_mut().expect("a live tenure"));
             let next = turned_until_a_cut_of(&mut fleet, recorded, &seeded);
             let world = &fleet.fleet.cells[0].world;
             assert!(
@@ -2085,6 +2106,8 @@ fn control_a_published_cut_that_holds_an_entry_the_history_removed_fails_retenti
                 "a pass that can have walked first"
             );
             let recorded = world.cuts.len();
+            fleet.turns(2);
+            owe_publication(fleet.live[0].as_mut().expect("a live tenure"));
             let last = turned_until_a_cut_of(&mut fleet, recorded, &seeded);
             assert!(boot != next && next != last, "three published cuts");
             assert_eq!(fleet.fleet.cells[0].world.off_walk, [last]);
@@ -2125,7 +2148,7 @@ fn a_hold_after_a_recovery_that_served_counts_both_attempts() {
             let live: Live<'_> = fleet.cells.iter().map(|_| None).collect();
             for attempts in [2, 3] {
                 fleet.held(0, member, super::volumes::Held::of_restart(Some(refusal)));
-                let (_, held, _) = fleet.holds(&live, member).next().expect("the hold");
+                let (_, held) = fleet.holds(&live, member).next().expect("the hold");
                 assert_eq!(held.status().recovery(0).attempts, Some(attempts));
             }
         },
@@ -2157,7 +2180,7 @@ fn a_hold_after_its_hosts_crash_counts_from_one() {
             let idle: Live<'_> = fleet.cells.iter().map(|_| None).collect();
             let held = |fleet: &mut Fleet<'_>| {
                 fleet.held(0, member, super::volumes::Held::of_restart(Some(refusal)));
-                let (_, held, _) = fleet.holds(&idle, member).next().expect("the hold");
+                let (_, held) = fleet.holds(&idle, member).next().expect("the hold");
                 held.status().recovery(0).attempts
             };
             assert_eq!(held(fleet), Some(2), "the boot recovery and the hold");

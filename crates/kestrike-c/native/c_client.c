@@ -1173,10 +1173,14 @@ static int serve(struct start *start)
 	    (unlinkat(state, SOCKET, 0) != 0 && errno != ENOENT))
 		return failed("an earlier start's record could not be removed", "");
 	/*
-	 * The two signals a write can raise whose default action ends the
-	 * process are ignored, and the stop's two set a flag: the stop itself is
-	 * called in ordinary code, behind the step under way. Both are opened on
-	 * this thread, so a start launched with one blocked still takes its stop.
+	 * The three signals a write can raise are ignored, and the stop's two set
+	 * a flag: the stop itself is called in ordinary code, behind the step
+	 * under way. The default action of SIGPIPE and of SIGXFSZ ends the
+	 * process. That of SIGTTOU stops it, every thread with the port held and
+	 * the service manager not told ready: it answers a line written from the
+	 * background of a terminal that has `TOSTOP` set, as the `READY` line of
+	 * a `serve` started with `&` is. The stop's two are opened on this
+	 * thread, so a start launched with one blocked still takes its stop.
 	 */
 	asked.sa_handler = stop_asked;
 	asked.sa_flags = SA_RESTART;
@@ -1184,6 +1188,7 @@ static int serve(struct start *start)
 	sigaddset(&asked.sa_mask, SIGTERM);
 	sigaddset(&asked.sa_mask, SIGINT);
 	if (signal(SIGPIPE, SIG_IGN) == SIG_ERR || signal(SIGXFSZ, SIG_IGN) == SIG_ERR ||
+	    signal(SIGTTOU, SIG_IGN) == SIG_ERR ||
 	    sigaction(SIGTERM, &asked, NULL) != 0 || sigaction(SIGINT, &asked, NULL) != 0 ||
 	    pthread_sigmask(SIG_UNBLOCK, &asked.sa_mask, NULL) != 0)
 		return failed("the signals' actions could not be set", "");

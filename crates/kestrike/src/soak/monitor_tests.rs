@@ -54,7 +54,7 @@ fn soak_of<'s, 'a>(
         Vec::new(),
     );
     soak.device = Some(control.clone());
-    soak.clock = Some(10);
+    soak.clock = Some(super::stepped::Stepped::still(10));
     for n in 0..published {
         soak.fill(n).unwrap();
         for _ in 0..100 {
@@ -168,11 +168,11 @@ fn stalled_case() -> Option<SoakFailure> {
     let (run, id, op) = (soak.reads[0].run, soak.reads[0].id, soak.reads[0].op);
     soak.read(1).unwrap();
     let other_id = soak.reads[1].id;
-    soak.clock = Some(109);
+    soak.clock = Some(super::stepped::Stepped::still(109));
     soak.poll();
     assert!(soak.reads.iter().all(|read| read.id != other_id));
     assert_eq!(monitored(&soak), (None, (0, 0, 0)));
-    soak.clock = Some(110);
+    soak.clock = Some(super::stepped::Stepped::still(110));
     soak.poll();
     assert_eq!(
         monitored(&soak),
@@ -489,19 +489,19 @@ fn terminal_wins_deadline_tie_and_deadline_saturates_case() -> Option<SoakFailur
     let (storage, arena) = fixture();
     let (mut soak, control) = soak(&storage, &arena);
     soak.read(0).unwrap();
-    soak.clock = Some(110);
+    soak.clock = Some(super::stepped::Stepped::still(110));
     soak.poll();
     assert!(soak.reads.is_empty());
     assert_eq!(soak.stalled, 0);
     assert_eq!(soak.failure(), None);
-    soak.clock = Some(u64::MAX - 20);
+    soak.clock = Some(super::stepped::Stepped::still(u64::MAX - 20));
     soak.read(1).unwrap();
     let op = soak.reads[0].op;
     let token = last_read(&control).unwrap();
     control.try_hold(token).unwrap();
     assert_eq!(soak.reads[0].admitted_at, u64::MAX - 20);
     assert_eq!(soak.reads[0].deadline, u64::MAX);
-    soak.clock = Some(u64::MAX - 1);
+    soak.clock = Some(super::stepped::Stepped::still(u64::MAX - 1));
     soak.poll();
     assert_eq!(soak.stalled, 0);
     assert_eq!(soak.failure(), None);
@@ -581,7 +581,7 @@ fn earlier_failure_survives_while_all_monitor_categories_count_case() -> Option<
     let (mut soak, control) = soak(&storage, &arena);
     soak.fail(SoakFailure::Interrupted);
     let token = held(&mut soak, &control, 0);
-    soak.clock = Some(110);
+    soak.clock = Some(super::stepped::Stepped::still(110));
     soak.poll();
     let op = soak.reads[0].op;
     soak.volume.cancel_read(op).unwrap();
@@ -654,7 +654,7 @@ fn close_sweeps_all_overdue_identities_before_cancellation_case() -> Option<Soak
     let first = held(&mut soak, &control, 0);
     let second = held(&mut soak, &control, 1);
     let (run, id, op) = (soak.reads[0].run, soak.reads[0].id, soak.reads[0].op);
-    soak.clock = Some(110);
+    soak.clock = Some(super::stepped::Stepped::by(110, 1_000));
     soak.observe_cancel = Some(|read| {
         assert!(read.stalled);
         assert_eq!(read.cancellation, None);
@@ -746,7 +746,7 @@ fn requested_cancel_withheld_terminal_case() -> Option<SoakFailure> {
     assert_eq!(soak.reads[0].cancellation, Some(Ok(())));
     assert!(!soak.reads[0].stalled);
     soak.events = Vec::new();
-    soak.clock = Some(110);
+    soak.clock = Some(super::stepped::Stepped::still(110));
     soak.poll();
     assert_eq!(
         soak.failure(),

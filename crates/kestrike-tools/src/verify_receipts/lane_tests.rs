@@ -1206,10 +1206,12 @@ fn an_interpreter_line_that_opens_a_comment_or_a_literal_below_it_is_a_fault_of_
                 "plain.rs",
                 b"#!/usr/bin/env tool // note\n#![cfg(any())]\n#[test]\nfn t() {}\n",
             ),
+            ("first.rs", b"#!/usr/bin/env tool\n#[test]\nfn t() {}\n"),
         ],
     );
     let source = scratch.0.join("lib.rs");
-    let root = LaneRoot::new("mod m;\nmod quoted;\nmod plain;\n", &scratch.0, &source);
+    let declared = "mod m;\nmod quoted;\nmod plain;\nmod first;\n";
+    let root = LaneRoot::new(declared, &scratch.0, &source);
     let words = "the file's interpreter line opens a comment or a literal that ends below it";
     let told_so = |fault: &Fault, module: &str| {
         let reason = told(fault).1;
@@ -1232,6 +1234,47 @@ fn an_interpreter_line_that_opens_a_comment_or_a_literal_below_it_is_a_fault_of_
     let compiled = both(|arch| root.lane_compiles("plain::t", arch, false));
     assert_eq!(compiled, (false, false));
     assert_eq!(both(|arch| root.lane_witness("plain", arch)), (None, None));
+    let compiled = both(|arch| root.lane_compiles("first::t", arch, false));
+    assert_eq!(compiled, (true, true));
+    let witness = Some("first::t".to_owned());
+    let found = both(|arch| root.lane_witness("first", arch));
+    assert_eq!(found, (witness.clone(), witness));
+}
+
+#[test]
+fn an_included_file_is_read_without_its_interpreter_line_as_the_compiler_reads_it() {
+    let scratch = Scratch::new("lane-included-interpreter-line");
+    let packages = ["quoted", "plain"].map(|package| scratch.0.join(package));
+    for package in &packages {
+        std::fs::create_dir_all(package.join("src")).unwrap();
+    }
+    let root = b"//! docs\ninclude!(\"part.rs\");\n";
+    let ghost =
+        b"#!/usr/bin/env tool \"\nconst HEAD: &str = \"\n;\n#[test]\nfn ghost() {}\n// \";\n";
+    written(
+        &scratch,
+        &[
+            ("quoted/src/lib.rs", root),
+            ("quoted/src/part.rs", ghost),
+            ("plain/src/lib.rs", root),
+            (
+                "plain/src/part.rs",
+                b"#!/usr/bin/env tool\n#[test]\nfn t() {}\n",
+            ),
+        ],
+    );
+    let refused = placed_root(&packages[0], false).unwrap_err().to_string();
+    let words = "the file's interpreter line opens a comment or a literal that ends below it";
+    assert!(
+        refused.contains(words) && refused.contains("/quoted/src/part.rs"),
+        "{refused}"
+    );
+    let (_, read) = placed_root(&packages[1], false).unwrap().unwrap();
+    let source = packages[1].join("src");
+    let lib = source.join("lib.rs");
+    let plain = LaneRoot::new(&read.text, &source, &lib).with_siblings(&read);
+    let compiled = both(|arch| plain.lane_compiles("t", arch, false));
+    assert_eq!(compiled, (true, true));
 }
 
 #[test]
@@ -2088,6 +2131,28 @@ fn the_listing_and_the_admission_weigh_a_direct_cfg_alike() {
     let root = LaneRoot::new(&library, &directory, &source);
     let compiled = both(|arch| root.lane_compiles("child", arch, true));
     assert_eq!(compiled, (true, true));
+}
+
+#[test]
+fn a_test_behind_the_negation_of_its_package_s_sanitizer_flag_is_compiled_by_both_readers() {
+    use super::lane::{Build, Mode, SANITIZED};
+
+    let scratch = Scratch::new("lane-sanitized");
+    let source = scratch.0.join("lib.rs");
+    for (krate, flag) in SANITIZED {
+        let run = format!("#[cfg(not({flag}))]\n#[test]\n");
+        for arch in Arch::LANE {
+            let mode = Mode::Plain;
+            let listed = attributes_hold(&run, arch).ok();
+            let admitted = Build { arch, mode }.compiles(krate, &run);
+            assert_eq!((listed, admitted), (Some(true), Some(true)), "{flag}");
+        }
+        let text = format!("{run}fn kept() {{}}\n#[cfg({flag})]\n#[test]\nfn dropped() {{}}\n");
+        let root = LaneRoot::new(&text, &scratch.0, &source);
+        let compiles = |test: &str| both(|arch| root.lane_compiles(test, arch, false));
+        assert_eq!(compiles("kept"), (true, true), "{flag}");
+        assert_eq!(compiles("dropped"), (false, false), "{flag}");
+    }
 }
 
 /// U+200E and U+200F are white space to the Rust lexer and to no pattern of the two gates.

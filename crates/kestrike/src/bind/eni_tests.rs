@@ -3,14 +3,15 @@
 use std::fs;
 use std::net::Ipv4Addr;
 use std::num::NonZeroU32;
+use std::os::fd::AsFd;
 use std::path::Path;
 use std::time::Duration;
 
 use super::eni::{Eni, EniError, LISTING_LIMIT, NetState, Sighting, next_hop};
 use super::fixture::{
-    ENI, ENI_BDF, ENS6_LINK, ENS6_LOCAL, FakeKernel, FakeMetadata, Fixture, LOOPBACK6_LOCAL,
-    NET_DEV_HEADER, hold_readers, make_fifo, neighbor_entry, net_dev_line, rename_listed,
-    tmpfs_or_temp_dir,
+    ENI, ENI_BDF, ENS6_LINK, ENS6_LOCAL, FakeKernel, FakeMetadata, Fixture, LOOPBACK_LOCAL,
+    LOOPBACK6_LOCAL, NET_DEV_HEADER, hold_readers, make_fifo, neighbor_entry, net_dev_line,
+    rename_listed, tmpfs_or_temp_dir,
 };
 use super::host::{Fed, Host, Kernel, Started, SysfsKernel};
 use super::metadata::body;
@@ -100,13 +101,18 @@ fn the_configured_eni_resolves_to_its_device() {
     assert_eq!((eni.device_number, eni.network_card), (1, 0));
     let (_, during, _) = fixture
         .host
-        .resolve_eni_while(&SysfsKernel, &FakeMetadata::new(), ENI, None, |netdev| {
-            netdev.to_owned()
-        })
+        .resolve_eni_while(
+            &SysfsKernel,
+            &FakeMetadata::new(),
+            ENI,
+            None,
+            |(netdev, mac)| (netdev.to_owned(), mac),
+        )
         .unwrap();
     assert_eq!(
-        during, "ens6",
-        "the work beside the field requests gets the device"
+        during,
+        ("ens6".to_owned(), eni.mac),
+        "the work beside the field requests gets the device and the MAC the listing matched"
     );
 }
 
@@ -183,7 +189,7 @@ fn a_sighting_resolves_the_same_eni() {
         let ran = std::cell::Cell::new(0);
         let (again, netdev, _) = fixture
             .host
-            .resolve_eni_while(&SysfsKernel, &counting, ENI, Some(&seen), |netdev| {
+            .resolve_eni_while(&SysfsKernel, &counting, ENI, Some(&seen), |(netdev, _)| {
                 ran.set(ran.get() + 1);
                 netdev.to_owned()
             })
@@ -213,7 +219,7 @@ fn a_sighting_reruns_the_device_work_on_a_renamed_device() {
             &FakeMetadata::new(),
             ENI,
             Some(&seen),
-            |netdev| {
+            |(netdev, _)| {
                 if ran.borrow().is_empty() {
                     fs::rename(net.join("ens6"), net.join("ens9")).unwrap();
                     rename_listed(
@@ -762,6 +768,19 @@ fn the_capture_refuses_each_unrepresented_address_word() {
         ("inet 10.0.1.5/24 scope global ens6 eth0", "label"),
         ("inet 10.0.1.5/24 scope global ens6x", "label"),
         ("inet 10.0.1.5/24 scope global foo", "label"),
+        ("inet 10.0.1.5/33 scope global ens6", "addresses"),
+        ("inet 10.0.1.5/024 scope global ens6", "addresses"),
+        ("inet 10.0.1.5/08 scope global ens6", "addresses"),
+        ("inet 10.0.1.5/+24 scope global ens6", "addresses"),
+        ("inet 10.0.1.5/x scope global ens6", "addresses"),
+        ("inet 10.0.1.5 scope global ens6", "addresses"),
+        ("inet ten.0.1.5/24 scope global ens6", "addresses"),
+        ("inet default scope global ens6", "addresses"),
+        (
+            "inet 10.0.1.5/33 scope global deprecated ens6",
+            "deprecated",
+        ),
+        ("inet 10.0.1.5/33 ens6", "scope"),
     ];
     for (words, detail) in refused {
         set(&format!("3: ens6    {words}"));
@@ -1492,6 +1511,37 @@ fn the_capture_feeds_both_programs_before_it_finishes_either() {
     assert_eq!(
         *kernel.events.borrow(),
         ["feed -4", "feed -6", "finish -4", "finish -6"]
+    );
+}
+
+/// A kernel that does not say how a program it starts holds a file runs
+/// none through [`Kernel::run_holding`]. `Ordered` forwards its starts to
+/// the fake kernel and keeps the trait's body for that method: asked for a
+/// route batch with an open file, it answers `Unsupported` in a line that
+/// names the method, starts, feeds and finishes no program, and the fake
+/// kernel runs no command line.
+#[test]
+fn a_kernel_that_keeps_the_provided_run_holding_is_refused_by_the_method_s_name_and_runs_nothing() {
+    let fixture = Fixture::new(512);
+    let fake = FakeKernel::new(&fixture.host);
+    let kernel = Ordered {
+        kernel: &fake,
+        events: std::cell::RefCell::default(),
+    };
+    let held = fs::File::open(&fixture.root).expect("premise: the fixture's root opens");
+    let batch = "route replace 10.0.2.0/24 dev if6\n";
+    let told = |error: std::io::Error| {
+        let named = error.to_string().contains("Kernel::run_holding");
+        (error.kind(), named)
+    };
+    let answer = (kernel.run_holding("ip", &["-batch", "-"], batch, held.as_fd())).map_err(told);
+    let (started, ran) = (fake.starts.borrow().len(), fake.runs.borrow().len());
+    let noted = kernel.events.borrow().len();
+    assert_eq!(
+        (answer, started, ran, noted),
+        (Err((std::io::ErrorKind::Unsupported, true)), 0, 0, 0),
+        "(the answer, as its kind and whether its line names the method; the programs the fake kernel \
+         started; the command lines it ran; the feeds and finishes noted)"
     );
 }
 
@@ -3982,15 +4032,16 @@ fn the_capture_admits_a_gateway_whose_lookup_returns_a_unicast_route() {
     }
 }
 
-/// The state captured for `ens6` when `ip -4 -o` prints each of `listings`,
-/// a command's words and its output. Behind the output of the complete
-/// route listing stands the local-table entry of the ENI's address, as a
-/// listing of every table holds it.
 fn captured_state(listings: &[(&str, &str)]) -> Result<NetState, EniError> {
     let fixture = Fixture::new(512);
     let kernel = FakeKernel::new(&fixture.host);
-    for (command, output) in listings {
-        let local = if *command == COMPLETE { ENS6_LOCAL } else { "" };
+    let complete = [(COMPLETE, "")];
+    for (command, output) in complete.iter().chain(listings) {
+        let local = if *command == COMPLETE {
+            LOOPBACK_LOCAL
+        } else {
+            ""
+        };
         kernel.outputs.borrow_mut().insert(
             format!("ip -4 -o {command}"),
             Some(format!("{output}{local}")),
@@ -4184,10 +4235,10 @@ fn the_capture_reads_no_route_and_no_table_witness_behind_a_label_s_or_an_alias_
             captured(None, Some(aliased("")), &witnessed),
             captured(None, Some(aliased("7: from all lookup table")), &witnessed),
         ],
-        [tables(), tables(), Ok(vec![]), Ok(vec![])],
+        [tables(), text(), Ok(vec![]), text()],
         "(the routes recorded, or the refusal) with an alias whose second line is blank and one whose \
-         second line an index leads, beside the named table's route alone and beside a route that lists \
-         its table"
+         second line an index leads, which could hold the other names of the link, beside the named \
+         table's route alone and beside a route that lists its table"
     );
 }
 

@@ -278,6 +278,7 @@ pub(crate) fn facts_sized(fields: Fields, sectors: u64) -> AttachFacts {
             capacity: sectors * u64::from(sector_size),
         },
         identify: IdentifySnapshot::new(IdentifyRaw::from_parts(1, c, n), fields.limits),
+        kind: crate::bind::DeviceKind::Ebs,
         block_write: BlockWrite::Atomic,
         read_share: ReadShare::Lent,
     }

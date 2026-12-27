@@ -57,7 +57,6 @@ fn listed(kind: u8, status: u16) -> bool {
     }
 }
 
-/// The first version 3 vector of each kind, in wire order: its kind, parsed header and whole datagram.
 fn bases() -> Vec<(Kind, Header, Vec<u8>)> {
     let mut bases: Vec<(Kind, Header, Vec<u8>)> = Vec::new();
     for (name, bytes) in vectors() {

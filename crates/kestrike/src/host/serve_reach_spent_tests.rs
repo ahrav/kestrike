@@ -27,10 +27,10 @@ use crate::storage::{
 };
 
 #[derive(Debug, PartialEq, Eq)]
-struct Seen {
+pub(super) struct Seen {
     readiness: Readiness,
     residents: usize,
-    format: Option<FormatId>,
+    pub(super) format: Option<FormatId>,
     opens: Vec<Result<bool, WriteRefused>>,
     stopped: bool,
     spent: bool,
@@ -61,7 +61,7 @@ fn commits(world: &World) -> usize {
 /// The owner reaches `Live` after a restart over `world`. With `serving` enabled, serving duties run beside the
 /// owner's turns, and the run tries four operations after the open stops: a FILL of object 9, an INVALIDATE of object
 /// 1, and an INVALIDATE of object 9 through both `invalidate_interval` and the wire.
-fn spent_incarnation(world: &World, serving: bool) -> Seen {
+pub(super) fn spent_incarnation(world: &World, serving: bool) -> Seen {
     let arena = arena_with(16, 9);
     let (tenure, control) = if serving {
         let media = world.media.as_ref().expect("a warm world");

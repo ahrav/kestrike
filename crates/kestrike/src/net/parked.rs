@@ -16,7 +16,8 @@
 //!   joinable fill with any count at its cap ends `RequestPressure`, the
 //!   status of every request-accounting cap the client retries after, and
 //!   the report counts the cap. A GET whose lookup misses with no joinable fill
-//!   ends `Missing`.
+//!   ends `Missing`, and so does one whose join runs out of the lookup work
+//!   behind the proved miss, which the report counts apart from the caps.
 //! - A parked GET's deadline is its request's, `min(remaining, max_wait)`
 //!   from admission; a duplicate only tightens it, and the deadline, a
 //!   cancellation or a session retirement ends the request with its own
@@ -278,6 +279,12 @@ pub struct ParkedReport {
     pub peer_saturated: u64,
     /// GETs refused `RequestPressure` at their fill's cap.
     pub fill_saturated: u64,
+    /// GETs answered `Missing` whose join ran out of the lookup work behind
+    /// the proved miss, before any follower cap refused it. Start refuses a
+    /// lookup work below the least that funds a miss and a join
+    /// (`OwnerError::LookupWork`), and `OwnerConfig::lookup_work` lists what
+    /// can still end a join on its budget at or above it.
+    pub work_exhausted: u64,
     /// The most GETs parked at once.
     pub high_water: u32,
     /// PARKED answers the reply rings took.
@@ -446,6 +453,11 @@ impl<'s, P: Platform> Parked<'s, P> {
             Cap::Peer => self.report.peer_saturated += 1,
             Cap::Fill => self.report.fill_saturated += 1,
         }
+    }
+
+    /// Counts a GET whose join ran out of the lookup work.
+    pub(super) fn exhausted(&mut self) {
+        self.report.work_exhausted += 1;
     }
 
     /// Whether no GET is parked.
@@ -1001,6 +1013,7 @@ pub(super) enum Plant {
     StartedUncounted,
     AnswerUnspaced,
     RingUnchecked,
+    MaintenanceUnchecked,
 }
 
 #[cfg(test)]

@@ -272,7 +272,12 @@ fn header_only_groups_run_one_tail_pass_each() {
         &mut with_body,
     )
     .unwrap();
-    let covered = mac_input_for(&with_body, [&body, &[]], ENDPOINT, direction).unwrap();
+    let covered = MacInput {
+        endpoint: ENDPOINT,
+        direction,
+        header: with_body.first_chunk().unwrap(),
+        body: [&body, &[]],
+    };
     let peer = PeerId(0);
     let other = control(1, 1);
     let other_input = header_only(&other, direction);
@@ -435,7 +440,12 @@ fn drawn_frames(
             let (header, body) = if len == 0 {
                 (base, Vec::new())
             } else {
+                let kind = match direction {
+                    Direction::ClientToOwner => Kind::PutData,
+                    Direction::OwnerToClient => Kind::Data,
+                };
                 let header = Header {
+                    kind,
                     total: len as u64,
                     body_len: len as u32,
                     datagram_len: len as u32,
@@ -445,7 +455,16 @@ fn drawn_frames(
             };
             let mut out = [0; HEADER_LEN];
             encode(crc(), &header, [&body, &[]], &mut out).unwrap();
-            let input = mac_input_for(&out, [&body, &[]], endpoint, direction).unwrap();
+            let mut digest = [0; 16];
+            let input = oracle
+                .mac_input(
+                    PeerId(peer as u16),
+                    &out,
+                    [&body, &[]],
+                    (endpoint, direction),
+                    &mut digest,
+                )
+                .unwrap();
             let tag = oracle.tag(PeerId(peer as u16), &input).unwrap();
             seal(&mut out, tag);
             let mut datagram = out.to_vec();
@@ -602,16 +621,16 @@ fn drawn_groups_match(shard: usize) {
 fn a_get_an_ack_and_a_cancel_tag_as_three_literal_tags() {
     const TAGS: [[u8; 16]; 3] = [
         [
-            0xd1, 0x81, 0x41, 0xdb, 0xdd, 0xc1, 0xee, 0x94, 0xc7, 0x9d, 0x07, 0x15, 0x09, 0xf2,
-            0xe5, 0x60,
+            0xd6, 0x68, 0x79, 0x3e, 0xb1, 0x96, 0x0c, 0xd9, 0xe5, 0x72, 0xc7, 0x52, 0x87, 0x63,
+            0xfd, 0x72,
         ],
         [
-            0xef, 0x8f, 0x50, 0x45, 0x68, 0x96, 0x65, 0x14, 0x9c, 0x4c, 0x1d, 0x32, 0xee, 0x91,
-            0x11, 0x01,
+            0x88, 0x3c, 0xb9, 0x48, 0xf9, 0x60, 0xe8, 0x33, 0x4d, 0x59, 0x30, 0x83, 0xc3, 0x20,
+            0x03, 0x38,
         ],
         [
-            0x4e, 0x0d, 0x09, 0xa2, 0x1b, 0xfc, 0x9f, 0x4e, 0xc4, 0x7b, 0xa0, 0x3e, 0x36, 0x74,
-            0xeb, 0x83,
+            0x27, 0xca, 0x1d, 0x62, 0xbc, 0x76, 0x4f, 0x4b, 0xa8, 0xdb, 0x84, 0xaf, 0xbd, 0x30,
+            0x7b, 0x70,
         ],
     ];
     let ring = ring_over(&fixed_keys(1));

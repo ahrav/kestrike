@@ -117,18 +117,41 @@ fn a_run_whose_error_read_fails_still_returns_the_tool_s_output() {
     assert_eq!(output.as_deref(), Ok("listed\n"));
 }
 
+/// The sentence `ip` prints on its standard error, ahead of an exit with
+/// status 0, for a listing in which the kernel flagged a reply as
+/// interrupted: what the listing reads changed between two of its replies,
+/// and an entry that stood throughout may be missing from it. The words
+/// are those of iproute2 from 6.1.0 to 6.10.0.
+pub(crate) const DUMP_INTERRUPTED: &str = "Dump was interrupted and may be inconsistent.";
+
+/// The words `ip` prints on its standard error where a listing's dump
+/// ended with an error ahead of its last reply. Most of its commands then
+/// fail; the link and address listings of iproute2 6.10.0 print the words,
+/// print no line of that listing and end with status 0, and a batch goes on
+/// to its next command.
+const DUMP_TERMINATED: &str = "Dump terminated";
+
+/// The error of a listing run that ended with status 0 beside `stderr` on
+/// its standard error: `InvalidData`, with the text it shows of `stderr`.
+fn refused(stderr: &str) -> Result<String, (ErrorKind, String)> {
+    Err((
+        ErrorKind::InvalidData,
+        format!("the listing run wrote to its standard error: {stderr:?}"),
+    ))
+}
+
 /// A listing run is judged by its standard error beside its exit: the tool
 /// prints a line and ends with status 0, and the run fails as `InvalidData`
-/// with an error that names `ip`'s sentence where the tool's standard error
-/// holds that sentence, alone or among other lines. The same run succeeds
-/// where standard error holds other text, the sentence cut short among it,
-/// and a run that is no listing run succeeds beside the whole sentence, as
-/// a run of `ip` that writes does. A nonzero exit answers as it does for
-/// every run, with the tool's standard error.
+/// with an error that shows the text where the tool's standard error holds
+/// any: `ip`'s sentence of an interrupted dump, alone or among other
+/// lines, another line, the sentence cut short. The same run succeeds
+/// beside an empty standard error, and a run that is no listing run
+/// succeeds beside the whole sentence, as a run of `ip` that writes does. A
+/// nonzero exit answers as it does for every run, with the tool's standard
+/// error. The error shows 240 bytes of a longer text.
 #[test]
 fn a_listing_run_fails_where_its_standard_error_holds_ip_s_sentence_and_no_other_run_does() {
-    let flagged = tool::DUMP_INTERRUPTED;
-    assert_eq!(flagged, "Dump was interrupted and may be inconsistent.");
+    let flagged = DUMP_INTERRUPTED;
     let run = |listing: bool, stderr: &str, status: u8| {
         let script = format!("echo listed; printf '%s' '{stderr}' >&2; exit {status}");
         let running = Running::new(spawn_sh_quiet(&script));
@@ -139,35 +162,36 @@ fn a_listing_run_fails_where_its_standard_error_holds_ip_s_sentence_and_no_other
         running.feed("");
         (running.run()).map_err(|error| (error.kind(), error.to_string()))
     };
-    let refused = Err((
-        ErrorKind::InvalidData,
-        format!("`ip` flagged its listing: {flagged}"),
-    ));
     let listed = Ok("listed\n".to_owned());
     let among = format!("a line ahead\n{flagged}\na line behind\n");
     let short = "Dump was interrupted and may be\n";
+    let long = "x".repeat(300);
     assert_eq!(
         [
             run(true, &format!("{flagged}\n"), 0),
             run(true, &among, 0),
             run(true, "a line that flags no listing\n", 0),
             run(true, short, 0),
+            run(true, " ", 0),
+            run(true, &long, 0),
             run(true, "", 0),
             run(false, &format!("{flagged}\n"), 0),
             run(true, &format!("{flagged}\n"), 1),
         ],
         [
-            refused.clone(),
-            refused,
-            listed.clone(),
-            listed.clone(),
+            refused(&format!("{flagged}\n")),
+            refused(&among),
+            refused("a line that flags no listing\n"),
+            refused(short),
+            refused(" "),
+            refused(&long[..240]),
             listed.clone(),
             listed,
             Err((ErrorKind::Other, format!("{flagged}\n"))),
         ],
         "(a listing run beside the sentence, beside it among other lines, beside another line, beside the \
-         sentence cut short, beside nothing; a run that is no listing run beside the sentence; a listing \
-         run that ends with status 1)"
+         sentence cut short, beside one space, beside 300 bytes, beside nothing; a run that is no listing \
+         run beside the sentence; a listing run that ends with status 1)"
     );
 }
 
@@ -175,14 +199,10 @@ fn a_listing_run_fails_where_its_standard_error_holds_ip_s_sentence_and_no_other
 /// dump ended with an error ahead of its last reply, and its link and
 /// address listings then end with status 0 and no line of that listing.
 /// A listing run that ends with status 0 beside those words fails as
-/// `InvalidData` with an error that names them, as it does beside the
-/// sentence of an interrupted dump, alone or among other lines. A run
-/// that is no listing run succeeds beside them, and so does a listing run
-/// beside the words cut short.
+/// `InvalidData` with an error that shows them, alone, behind another
+/// line and cut short. A run that is no listing run succeeds beside them.
 #[test]
 fn a_listing_run_fails_where_its_standard_error_holds_ip_s_words_of_a_dump_it_ended() {
-    let flagged = tool::DUMP_TERMINATED;
-    assert_eq!(flagged, "Dump terminated");
     let run = |listing: bool, stderr: &str| {
         let script = format!("echo listed; printf '%s' '{stderr}' >&2");
         let running = Running::new(spawn_sh_quiet(&script));
@@ -193,29 +213,28 @@ fn a_listing_run_fails_where_its_standard_error_holds_ip_s_words_of_a_dump_it_en
         running.feed("");
         (running.run()).map_err(|error| (error.kind(), error.to_string()))
     };
-    let refused = Err((
-        ErrorKind::InvalidData,
-        format!("`ip` flagged its listing: {flagged}"),
-    ));
-    let listed = Ok("listed\n".to_owned());
+    let ended = format!("{DUMP_TERMINATED}\n");
+    let behind = format!("RTNETLINK answers: Operation not permitted\n{DUMP_TERMINATED}\n");
     assert_eq!(
         [
-            run(true, "Dump terminated\n"),
-            run(
-                true,
-                "RTNETLINK answers: Operation not permitted\nDump terminated\n"
-            ),
+            run(true, &ended),
+            run(true, &behind),
             run(true, "Dump term\n"),
-            run(false, "Dump terminated\n"),
+            run(false, &ended),
         ],
-        [refused.clone(), refused, listed.clone(), listed],
+        [
+            refused(&ended),
+            refused(&behind),
+            refused("Dump term\n"),
+            Ok("listed\n".to_owned()),
+        ],
         "(a listing run beside the words, beside them behind another line, beside the words cut \
          short; a run that is no listing run beside the words)"
     );
 }
 
 /// A listing run whose read of standard error fails cannot tell whether
-/// `ip` flagged the listing, and fails with that read's error, where a run
+/// `ip` wrote there, and fails with that read's error, where a run
 /// that is no listing run goes on
 /// ([`a_run_whose_error_read_fails_still_returns_the_tool_s_output`]). The
 /// tool prints a line and exits 0, and the run reads a directory in the
@@ -1756,6 +1775,7 @@ fn the_crate_sources_outside_test_modules_name_the_syscall_wrapper_in_raw_and_th
         ("all(test, unix)", true),
         ("any(test, feature = \"measure\")", false),
         ("feature = \"measure\"", false),
+        ("not(any(test, feature = \"measure\"))", false),
         ("not(test)", false),
     ] {
         let planted = format!("#[cfg({gate})]\nmod seccomp;\n");
@@ -3403,12 +3423,12 @@ fn a_released_spawn_outside_a_one_case_child_panics_and_leaves_sigchld_as_it_sto
         return;
     }
     exact_child::report(&exact_child::entered(ID));
-    let action = || {
-        let read = super::lock_state_path_tests::sigchld(None);
-        read.expect("SIGCHLD's action reads").sa_sigaction
-    };
+    let action = || super::lock_state_path_tests::sigchld(None).expect("SIGCHLD's action reads");
     let before = action();
-    assert_ne!(before, libc::SIG_IGN, "premise: SIGCHLD is not ignored");
+    assert!(
+        super::lock_state_path_tests::keeps_ended_children(&before),
+        "premise: an ended child stays until a wait"
+    );
     let refused = std::panic::catch_unwind(|| drop(spawn_released_at_exit("exit 0"))).err();
     let text = refused.and_then(|refused| {
         let text = refused
@@ -3418,5 +3438,10 @@ fn a_released_spawn_outside_a_one_case_child_panics_and_leaves_sigchld_as_it_sto
     });
     let refused = text.is_some_and(|text| text.contains("belongs in a one-case child"));
     assert!(refused, "the call panics with no marker");
-    assert_eq!(action(), before, "SIGCHLD's action");
+    let after = action();
+    assert_eq!(
+        (after.sa_sigaction, after.sa_flags),
+        (before.sa_sigaction, before.sa_flags),
+        "SIGCHLD's handler and flags"
+    );
 }

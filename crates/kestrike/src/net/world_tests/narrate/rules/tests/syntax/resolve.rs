@@ -769,12 +769,23 @@ impl Corpus {
     /// import in either file makes the imported name visible in both.
     fn imported_beside(&self, file: usize, site: &Site, name: &str) -> bool {
         let group = self.group(file, &site.inline);
-        self.events().any(|(other, at, event)| {
-            matches!(event, Event::PathImport { name: imported, block: None, .. } if imported == name)
-                && other != file
-                && self.same_root(file, other)
-                && (self.group(other, &at.inline) == group
-                    || self.includes_at(other, &at.inline, file, &site.inline))
+        let path = &self.files[file].path;
+        self.files.iter().enumerate().any(|(other, source)| {
+            if other == file || !self.same_root(file, other) {
+                return false;
+            }
+            let inline = group.strip_prefix(self.modules[&source.path].as_str());
+            let includes = source
+                .include_modules
+                .iter()
+                .any(|(target, _)| target == path);
+            (inline.is_some() || includes)
+                && source.found.iter().any(|(at, event)| {
+                    matches!(event, Event::PathImport { name: imported, block: None, .. } if imported == name)
+                        && !self.pruned[other][at.owner]
+                        && (inline == Some(at.inline.as_str())
+                            || self.includes_at(other, &at.inline, file, &site.inline))
+                })
         })
     }
 
@@ -1038,6 +1049,19 @@ impl<'a> Solver<'a> {
             impl_owner: sink.impl_owner.clone(),
         };
         let (name, prefix) = path.split_last().expect("a constant path has a name");
+        if let Some(first) = prefix.first()
+            && self.corpus.files[file].type_params.contains(first)
+        {
+            // A type parameter in scope binds `first` ahead of a module or a type of that name.
+            let path = path.join("::");
+            return self.error(
+                file,
+                sink,
+                &format!(
+                    "a type parameter of the file can bind {first} in rule constant path {path}"
+                ),
+            );
+        }
         let group = self.corpus.group(file, &site.inline);
         let qualified = if prefix.is_empty() {
             None

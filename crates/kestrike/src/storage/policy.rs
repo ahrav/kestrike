@@ -72,6 +72,11 @@
 //! neighbour, or to none when the slot was the head, so the hand always
 //! names a member or none.
 //!
+//! Cover repair: unlinking the slot `covered` names moves `covered` to its
+//! tail-side neighbour, or to none when the slot was the tail. While
+//! `covered` names a member, every member from the tail through `covered`
+//! was already linked when `covered` was set.
+//!
 //! SIEVE's visited bit lives in each slot's lifetime word (see the `word`
 //! module), beside the incarnation it describes: the registered retain sets
 //! it in the exchange that takes its right, the hand clears it under the
@@ -98,6 +103,10 @@ use super::word::{self, DETACHED, EVICTED, LINKED, POLICY};
 /// Validation refuses a volume with `O >= 2^31 - 1`, so no slot index
 /// reaches it.
 pub(crate) const POLICY_NONE: u32 = u32::MAX;
+
+/// A retired slot's `next` link holds this value exactly while the slot's
+/// units count in the domain's `apart_units`.
+pub(crate) const POLICY_APART: u32 = u32::MAX - 1;
 
 /// One slot's policy fields as the queue reaches them: the head-side link
 /// and the lifetime word that holds the policy bits. The volume's
@@ -162,6 +171,8 @@ pub(crate) struct Domain {
     /// The member the next selection examines, or [`POLICY_NONE`] to start
     /// from the tail.
     pub hand: u32,
+    /// `covered` names a linked member or equals [`POLICY_NONE`].
+    pub covered: u32,
     /// Linked members.
     pub members: u32,
     /// Slots with [`DETACHED`] set: retired members whose extent has not
@@ -175,15 +186,13 @@ pub(crate) struct Domain {
     /// final return subtracts its own, and the bit's clearing subtracts the
     /// rest.
     pub in_flight_units: u64,
-    /// Units of every retired slot's extents not yet returned, the retired
-    /// charge the allowance `T` bounds: each retirement adds the slot's held
-    /// units and each return of a retired extent subtracts its own. It
-    /// counts an extent from retirement to return, whatever holds it. An
+    /// An
     /// abandonment that parks, finding the gate busy, and that no retirement
     /// absorbs returns from its owned phase without retiring: its units stay
     /// charged to that phase, outside this count, and its slot counts in the
     /// pending marks.
     pub retired_units: u64,
+    pub apart_units: u64,
 }
 
 impl Domain {
@@ -191,11 +200,13 @@ impl Domain {
         head: POLICY_NONE,
         tail: POLICY_NONE,
         hand: POLICY_NONE,
+        covered: POLICY_NONE,
         members: 0,
         detached: 0,
         in_flight: 0,
         in_flight_units: 0,
         retired_units: 0,
+        apart_units: 0,
     };
 }
 
@@ -210,13 +221,16 @@ impl Domain {
 /// reads the incarnation written with it.
 #[derive(Debug)]
 pub(crate) struct PendingMark {
-    /// The victim's slot, or [`MARK_NONE`].
+    /// The victim's slot, or [`MARK_NONE`]. [`MARK_EXPIRED`] identifies a
+    /// pending expiry mark.
     pub slot: AtomicU64,
     pub incarnation: AtomicU32,
 }
 
 /// The pending mark's "no mark" slot value.
 pub(crate) const MARK_NONE: u64 = u64::MAX;
+
+pub(crate) const MARK_EXPIRED: u64 = 1 << 62;
 
 impl PendingMark {
     pub(crate) fn empty() -> Self {
@@ -384,6 +398,9 @@ impl<'a, S: PolicySlot> Queue<'a, S> {
         if self.domain.hand == slot as u32 {
             self.domain.hand = prev;
         }
+        if self.domain.covered == slot as u32 {
+            self.domain.covered = next;
+        }
         if prev == POLICY_NONE {
             self.domain.head = next;
         } else {
@@ -535,6 +552,10 @@ impl<S: PolicySlot> Queue<'_, S> {
     pub(crate) fn members_len(&self) -> usize {
         self.domain.members as usize
     }
+
+    pub(crate) fn is_member(&self, slot: usize) -> bool {
+        member(self.bits(slot))
+    }
 }
 
 /// Checks every structural invariant of one domain over `nodes`, one per
@@ -549,11 +570,13 @@ pub(crate) fn check_domain(nodes: &[Node], domain: &Domain, in_domain: impl Fn(u
     let mut prev = POLICY_NONE;
     let mut at = domain.head;
     let mut hand_found = domain.hand == POLICY_NONE;
+    let mut covered_found = domain.covered == POLICY_NONE;
     while at != POLICY_NONE {
         let node = nodes[at as usize];
         assert_eq!(node.prev, prev, "back link of {at}");
         assert_eq!(node.state, LINKED, "member {at} state");
         hand_found |= domain.hand == at;
+        covered_found |= domain.covered == at;
         seen += 1;
         assert!(seen <= domain.members, "list longer than its count");
         prev = at;
@@ -562,6 +585,7 @@ pub(crate) fn check_domain(nodes: &[Node], domain: &Domain, in_domain: impl Fn(u
     assert_eq!(domain.tail, prev, "tail");
     assert_eq!(seen, domain.members, "count");
     assert!(hand_found, "hand {} names no member", domain.hand);
+    assert!(covered_found, "covered {} names no member", domain.covered);
     let detached = nodes
         .iter()
         .enumerate()
@@ -674,6 +698,41 @@ mod tests {
             assert_eq!(queue.domain.hand, 2);
             exit(&mut queue, 2);
             assert_eq!(queue.domain.hand, POLICY_NONE);
+            check_domain(&queue.nodes(), &domain, |_| true);
+        }
+    }
+
+    /// Unlinking the slot `covered` names moves `covered` one step toward the
+    /// tail, or to none from the tail, at both exits: detach and clear. The
+    /// exit of another member leaves `covered` in place.
+    #[test]
+    fn unlinking_the_covered_slot_moves_covered_tail_side() {
+        for exit_by_clear in [false, true] {
+            let (records, mut next, mut domain) = fresh(4);
+            let mut queue = Queue::new(&records, &mut next, &mut domain);
+            for slot in 0..3 {
+                queue.link(slot);
+            }
+            let exit = |queue: &mut Queue<'_>, slot: usize| {
+                if exit_by_clear {
+                    let previous = records[slot].ident.fetch_and(0, Ordering::Relaxed);
+                    queue.clear(slot, 1, previous);
+                } else {
+                    assert!(queue.detach(slot));
+                }
+            };
+            queue.domain.covered = 2;
+            queue.link(3);
+            // Head to tail: 3, 2, 1, 0.
+            exit(&mut queue, 1);
+            assert_eq!(queue.domain.covered, 2, "an older member's exit");
+            exit(&mut queue, 3);
+            assert_eq!(queue.domain.covered, 2, "a newer member's exit");
+            exit(&mut queue, 2);
+            assert_eq!(queue.domain.covered, 0);
+            check_domain(&queue.nodes(), queue.domain, |_| true);
+            exit(&mut queue, 0);
+            assert_eq!(queue.domain.covered, POLICY_NONE);
             check_domain(&queue.nodes(), &domain, |_| true);
         }
     }

@@ -7,10 +7,10 @@ use super::evidence::{runner, shard_of, text, top};
 use super::observed::started;
 
 /// The usage block ahead of each usage fault's line.
-const USAGE: &str = "usage: judge-quint [-h] [--shard {0,1}] [--java JAVA] [--node NODE]\n\
+const USAGE: &str = "usage: judge-quint [-h] [--shard {0,1}] [--jdk JDK] [--java JAVA] [--node NODE]\n\
     \x20                  [--apalache APALACHE] [--quint QUINT] [--modules MODULES]\n\
     \x20                  [--evidence EVIDENCE] [--revision REVISION]\n\
-    \x20                  {trees,identity,judge,pins,shard,artifact,host-run,derive,model-files,\
+    \x20                  {trees,installed,identity,judge,pins,shard,artifact,host-run,derive,model-files,\
     blocked-cases,outcomes,properties,sources}\n";
 
 #[test]

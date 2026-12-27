@@ -104,6 +104,7 @@ fn each_writer_has_its_style_and_its_limit_for_one_quint_run() {
         (tools::visit_fixtures::MODEL, Style::Record, Some(120)),
         (tools::creation_fixtures::MODEL, Style::Format, Some(120)),
         (tools::capture_fixtures::MODEL, Style::Record, Some(60)),
+        (tools::suffix_fixtures::MODEL, Style::Record, Some(60)),
         (tools::coverage_fixtures::MODEL, Style::Record, Some(60)),
     ];
     for (model, style, seconds) in models {
@@ -185,8 +186,7 @@ fn a_recipe_writer_refuses_a_seeded_trace_and_records_a_directed_one_s_recipe_an
     script(
         &quint,
         &format!(
-            "#!/bin/sh\nfor arg; do out=$arg; done\nprintf '%s\\n' \"$out\" >> '{}'\nprintf '%s' '{raw}' > \"$out\"\n",
-            calls.display()
+            "#!/bin/sh\nfor arg; do out=$arg; done\nprintf '%s\\n' \"$out\" >> \"${{0%/*}}/calls\"\nprintf '%s' '{raw}' > \"$out\"\n"
         ),
     );
     let output = scratch.0.join("directed");
@@ -1491,6 +1491,9 @@ fn a_terminal_at_a_trace_or_model_path_does_not_become_the_controlling_terminal(
     assert_eq!(controlling(), none, "the model's open took the terminal");
     assert_eq!(recorded(&file), Err(refusal));
     assert_eq!(controlling(), none, "the trace's open took the terminal");
+    let shared = crate::verify_receipts::open_nowait(&file, crate::verify_receipts::Link::Followed);
+    drop(shared.expect("the terminal opens"));
+    assert_eq!(controlling(), none, "the shared open took the terminal");
     let _taken = fs::File::open(&file).expect("the terminal opens");
     assert_eq!(
         controlling(),
@@ -1543,6 +1546,64 @@ fn a_trace_or_model_past_the_bound_is_refused() {
 #[test]
 fn the_writers_bound_is_the_judges_bound() {
     assert_eq!(super::write::LIMIT, crate::quint_check::FIXTURE_LIMIT);
+}
+
+#[test]
+fn a_rewrite_past_the_readers_bound_is_refused_and_one_at_the_bound_is_published() {
+    use super::write::LIMIT;
+
+    const OPEN: &str = r##"{"#meta":{"format":"ITF"},"states":[{}],"pad":""##;
+    let limit = usize::try_from(LIMIT).expect("the bound fits a usize");
+    super::write::fits(limit + 1).expect("the soft RLIMIT_FSIZE admits a file past the bound");
+    let scratch = Scratch::new("rewrite-bound");
+    let quint = scratch.0.join("quint");
+    script(
+        &quint,
+        "#!/bin/sh\nfor arg; do out=$arg; done\ncp ../../raw \"$out\"\n",
+    );
+    let padded = |length: usize| {
+        let pad = "a".repeat(length - OPEN.len() - 2);
+        fs::write(scratch.0.join("raw"), format!("{OPEN}{pad}\"}}"))
+            .expect("the raw trace is written");
+    };
+    let rewritten = |name: &str| {
+        let output = scratch.0.join(name);
+        let outcome = generate(
+            &tools::gate_fixtures::MODEL,
+            &checkout(),
+            quint.as_os_str(),
+            &output,
+            &[seeded("first", 0)],
+            keep,
+        );
+        (outcome, output.join("first.itf.json"))
+    };
+    let held = |file: &Path| fs::metadata(file).expect("the trace has a status").len();
+    padded(100);
+    let (outcome, file) = rewritten("short");
+    assert_eq!(outcome, Ok(()));
+    let growth = usize::try_from(held(&file)).expect("the length fits a usize") - 100;
+    assert!(growth > 1, "the record lengthens the trace: {growth}");
+    padded(limit - growth);
+    let (outcome, file) = rewritten("at");
+    assert_eq!(outcome, Ok(()));
+    assert_eq!(held(&file), LIMIT);
+    assert!(recorded(&file).is_ok(), "the reader takes the trace");
+    padded(limit - growth + 1);
+    let (outcome, file) = rewritten("past");
+    assert_eq!(
+        outcome,
+        Err(format!(
+            "{}: the rewritten trace holds more than {LIMIT} bytes",
+            file.display()
+        ))
+    );
+    assert_eq!(held(&file), LIMIT - growth as u64 + 1, "Quint's bytes stay");
+    let staged = scratch.0.join("past/first/first.itf.json.new");
+    assert!(
+        fs::symlink_metadata(&staged).is_err(),
+        "the refusal precedes the new file"
+    );
 }
 
 #[test]
@@ -1617,6 +1678,37 @@ fn an_absent_trace_is_refused_in_the_words_of_its_style() {
 }
 
 #[test]
+fn a_trace_whose_values_find_no_room_is_refused_by_its_path() {
+    let scratch = Scratch::new("read-room");
+    let file = scratch.0.join("t.itf.json");
+    let items = vec!["0"; 4096].join(",");
+    fs::write(&file, format!(r#"{{"states":[{items}]}}"#)).expect("the trace is written");
+    let held = fs::metadata(&file).expect("the trace has a status").len();
+    let limit = usize::try_from(held).expect("the length fits a usize") + 1;
+    let read = |trace: &Trace, style| read_trace(&file, trace, style, &mut crate::fixtures::close);
+    let refusal = format!(
+        "{}: the parsed trace does not fit in memory",
+        file.display()
+    );
+    for (trace, style) in [
+        (seeded("t", 0), Style::Record),
+        (seeded("t", 0).declared(0), Style::Format),
+        (seeded("t", 0).unreadable(), Style::Record),
+        (seeded("t", 0), KEPT),
+        (seeded("t", 0), Style::RecipeWithTraceCount),
+    ] {
+        let refused = crate::heap::limited(limit, || read(&trace, style));
+        assert_eq!(
+            refused.map(|(_, mode)| mode),
+            Err(refusal.clone()),
+            "{style:?}"
+        );
+        let taken = read(&trace, style);
+        assert!(taken.is_ok(), "{style:?}: {:?}", taken.err());
+    }
+}
+
+#[test]
 fn a_read_past_or_short_of_the_given_size_is_refused() {
     use super::write::sized;
 
@@ -1642,6 +1734,18 @@ fn a_read_past_or_short_of_the_given_size_is_refused() {
     let failed = sized(Failing, 3).expect_err("the read fails");
     assert_eq!(failed.kind(), std::io::ErrorKind::Other);
     assert_eq!(failed.to_string(), "the device failed");
+    struct Probed(&'static [u8]);
+    impl std::io::Read for Probed {
+        fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+            if self.0.is_empty() {
+                return Err(std::io::Error::other("the probe failed"));
+            }
+            self.0.read(buffer)
+        }
+    }
+    let probed = sized(Probed(b"abc"), 3).expect_err("the read behind a whole prefix fails");
+    assert_eq!(probed.kind(), std::io::ErrorKind::Other);
+    assert_eq!(probed.to_string(), "the probe failed");
 }
 
 /// `/proc/self/stat` yields more bytes than its reported size of 0; `/sys/devices/system/cpu/online` yields fewer bytes than its reported size. These mismatches exercise the growth and shrinkage checks in `sized`.

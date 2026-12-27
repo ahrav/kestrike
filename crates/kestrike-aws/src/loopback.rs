@@ -356,6 +356,24 @@ pub(crate) fn metadata(credentials: Arc<Mutex<Credentials>>) -> Server {
     })
 }
 
+pub(crate) fn slow_metadata(delays: [Duration; 3]) -> Server {
+    imds(move |path| {
+        let (delay, answer) = match path {
+            TOKEN_PATH => (delays[0], reply("200 OK", b"token")),
+            LISTING_PATH => (delays[1], reply("200 OK", b"cache-role")),
+            _ => (
+                delays[2],
+                reply(
+                    "200 OK",
+                    document("AKIDSLOW", origin() + Duration::from_secs(3600)).as_bytes(),
+                ),
+            ),
+        };
+        thread::sleep(delay);
+        Answer::Reply(answer)
+    })
+}
+
 pub(crate) fn document(key: &str, expiry: SystemTime) -> String {
     format!(
         r#"{{"Code":"Success","LastUpdated":"2026-01-01T00:00:00Z","Type":"AWS-HMAC","AccessKeyId":"{key}","SecretAccessKey":"secret-{key}","Token":"token-{key}","Expiration":"{}"}}"#,
