@@ -385,7 +385,7 @@ fn a_flip_request_for_a_tenure_the_record_left_counts_apart_from_one_it_names() 
     let record = cell.record_read();
     let (g, a) = (record.generation.get(), u64::from(record.attempts) * 2);
     let (present, left) = (Tenure { g, a }, Tenure { g, a: a - 2 });
-    let seen = |tenure: Tenure| Some(((tenure.g, tenure.a), false, 1));
+    let seen = |tenure: Tenure| Some((tenure.g, tenure.a));
     let requests = [
         (left, None, (0, 1)),
         (left, seen(present), (0, 2)),

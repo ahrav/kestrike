@@ -4773,7 +4773,9 @@ fn each_store_result_outcome_fails_by_its_rule_and_a_missing_witness_reads_unrun
                     .copied(),
                 closed: (tenure.g, tenure.a),
                 roll_due: false,
-                fenced: false,
+                fenced: None,
+                withdrawal: None,
+                lapse_verified: false,
             },
         ));
     });
@@ -4943,7 +4945,9 @@ fn an_unscripted_duty_exit_fails_the_credit_by_name() {
         version: Some(0),
         closed,
         roll_due: false,
-        fenced: false,
+        fenced: None,
+        withdrawal: None,
+        lapse_verified: false,
     };
     let exited = |report: &Report, at: u32| {
         let mut report = report.clone();
@@ -5016,28 +5020,158 @@ fn an_unscripted_duty_exit_fails_the_credit_by_name() {
         report.credit()
     };
     assert_eq!(held(true, &holder, own(earlier)), Verdict::Pass);
-    let fenced = |exit: &crate::host::Exit| {
+    let boot = host_loss.shards[0].recoveries[0].tenure;
+    let (_, versions) = &host_loss.evidence.histories[0];
+    let names = |version: &ShardRecord| {
+        (version.generation.get(), u64::from(version.attempts) * 2) == own(boot)
+    };
+    let first = versions.iter().position(names);
+    let first = first.expect("a version that names the boot tenure");
+    let named = &versions[first];
+    let stored = &host_loss.evidence.shard_versions[0].1;
+    let met = stored[first];
+    let moved = versions.iter().position(|version| !names(version));
+    let moved = stored[moved.expect("a version that names a later tenure")];
+    assert!(!stored.contains(&u64::MAX));
+    let mut volumes = host_loss.evidence.volume_histories.iter();
+    let (_, history) = volumes
+        .find(|(volume, _)| *volume == named.active)
+        .expect("the history of the shard's volume record");
+    let ended = |(_, record): &&(u64, VolumeRecord)| {
+        let entry = record.latest_entry(named.owner);
+        entry.is_some_and(|(_, entry)| entry.kind == crate::failover::records::EventKind::Ended)
+    };
+    let look = history.iter().find(ended);
+    let look = look.expect("the fence's end of the owner's attach").0;
+    let attached = history.iter().find(|version| !ended(version));
+    let attached = attached.expect("the owner's live attach").0;
+    let marks = |(_, record): &&(u64, VolumeRecord)| record.marked(named.owner).is_some();
+    let marked = history.iter().find(marks);
+    let marked = marked.expect("the fence's mark behind the ended entry").0;
+    assert!(!marks(
+        &&history.iter().find(ended).expect("the end").clone()
+    ));
+    assert!(!history.iter().any(|(version, _)| *version == u64::MAX));
+    let left = crate::host::Exit::Rerun(crate::host::Rerun::Withdrawn);
+    use crate::failover::serving::{Cause, Deposing};
+    let conflict = Cause::Status(Deposing::Conflict);
+    let fenced = |exit: &crate::host::Exit,
+                  (version, look): (u64, Option<u64>),
+                  named: (u64, u64),
+                  (cause, lapse): (Option<Cause>, bool)| {
         let mut report = host_loss.clone();
         let records = super::ExitRecords {
-            fenced: true,
-            ..seen(own(earlier), false, own(earlier))
+            version: Some(version),
+            fenced: look,
+            withdrawal: cause,
+            lapse_verified: lapse,
+            ..seen(named, false, own(boot))
         };
-        report
-            .duties
-            .exits
-            .push((1, earlier, exit.clone(), records));
+        report.duties.exits.push((1, boot, exit.clone(), records));
         report.credit()
     };
     assert_eq!(
-        fenced(&holder),
+        fenced(&holder, (met, Some(look)), own(boot), (None, false)),
         Verdict::Pass,
         "a fenced tenure's recorded-holder exit"
     );
     assert_eq!(
-        fenced(&unwound).rule(),
-        Some(hosts::DUTY_EXIT),
-        "a fenced tenure's unwind"
+        fenced(
+            &left,
+            (met, Some(look)),
+            own(boot),
+            (Some(Cause::Unverified), true)
+        ),
+        Verdict::Pass,
+        "a fenced tenure's withdrawal on a lapse its exit's turn read verified"
     );
+    assert_eq!(
+        fenced(
+            &left,
+            (met, Some(marked)),
+            own(boot),
+            (Some(conflict), false)
+        ),
+        Verdict::Pass,
+        "a fenced tenure's withdrawal on a conflict behind the fence's mark"
+    );
+    let last = versions.iter().rposition(names);
+    let last = last.expect("the last version that names the boot tenure");
+    let next = versions.get(last + 1).expect("the successor's write");
+    let successor = (next.generation.get(), u64::from(next.attempts) * 2);
+    let behind = stored[last + 1];
+    assert_eq!(
+        fenced(
+            &left,
+            (behind, Some(marked)),
+            successor,
+            (Some(conflict), false)
+        ),
+        Verdict::Pass,
+        "a fenced tenure's withdrawal on a conflict behind its successor's write"
+    );
+    let no = |cause: Cause| (Some(cause), false);
+    for (exit, read, named, cause) in [
+        (&left, (behind, Some(look)), successor, no(conflict)),
+        (
+            &left,
+            (behind, Some(marked)),
+            successor,
+            (Some(Cause::Unverified), true),
+        ),
+        (&left, (met, Some(marked)), successor, no(conflict)),
+        (&holder, (behind, Some(marked)), successor, (None, false)),
+        // A regression behind a lapse keeps the lapse's cause, and no turn read that lapse verified.
+        (&left, (met, Some(look)), own(boot), no(Cause::Unverified)),
+        (&left, (met, Some(marked)), own(boot), no(Cause::Unverified)),
+        // A conflict ahead of the mark: the turn read the entry ended and unmarked.
+        (&left, (met, Some(look)), own(boot), no(conflict)),
+        (&left, (met, Some(look)), own(boot), (Some(conflict), true)),
+        (&left, (met, Some(look)), own(boot), (None, false)),
+        (&left, (met, Some(look)), own(boot), no(Cause::Regression)),
+        (&left, (met, Some(look)), own(boot), no(Cause::Unheld)),
+        (
+            &left,
+            (met, Some(look)),
+            own(boot),
+            no(Cause::RecordedHolder),
+        ),
+        (&left, (met, Some(look)), own(boot), no(Cause::Planned)),
+        (
+            &left,
+            (met, Some(look)),
+            own(boot),
+            no(Cause::Status(Deposing::PreemptAborted)),
+        ),
+        (
+            &left,
+            (met, Some(attached)),
+            own(boot),
+            (Some(Cause::Unverified), true),
+        ),
+        (&left, (met, None), own(boot), no(conflict)),
+        (
+            &left,
+            (met, Some(look)),
+            later,
+            (Some(Cause::Unverified), true),
+        ),
+        (&left, (moved, Some(marked)), own(boot), no(conflict)),
+        (&unwound, (met, Some(look)), own(boot), (None, false)),
+        (&unwound, (met, Some(marked)), own(boot), no(conflict)),
+        (&holder, (met, Some(attached)), own(boot), (None, false)),
+        (&holder, (met, None), own(boot), (None, false)),
+        (&holder, (met, Some(look)), later, (None, false)),
+        (&holder, (met, Some(u64::MAX)), own(boot), (None, false)),
+        (&holder, (u64::MAX, Some(look)), own(boot), (None, false)),
+        (&holder, (moved, Some(look)), own(boot), (None, false)),
+    ] {
+        assert_eq!(
+            fenced(exit, read, named, cause).rule(),
+            Some(hosts::DUTY_EXIT),
+            "{exit:?} {read:?} {named:?} {cause:?}"
+        );
+    }
     assert_eq!(
         held(false, &holder, own(earlier)).rule(),
         Some(hosts::DUTY_EXIT)
@@ -5054,7 +5188,9 @@ fn an_unscripted_duty_exit_fails_the_credit_by_name() {
         version: None,
         closed: later,
         roll_due: false,
-        fenced: false,
+        fenced: None,
+        withdrawal: None,
+        lapse_verified: false,
     };
     unnamed.duties.exits.push((1, earlier, deposed, records));
     assert_eq!(
@@ -5251,7 +5387,9 @@ fn control_an_exit_one_clause_short_of_its_script_fails_the_duty_exit_rule() {
             version: None,
             closed,
             roll_due: false,
-            fenced: false,
+            fenced: None,
+            withdrawal: None,
+            lapse_verified: false,
         };
         let holder = Exit::Rerun(Rerun::RecordedHolder);
         let mut report = host_loss.clone();
@@ -7608,7 +7746,9 @@ fn a_replacement_s_first_tenure_rolls_at_its_fourth_capture_start_and_restarts_w
         version: Some(stored[met]),
         closed: (4, 2),
         roll_due: true,
-        fenced: false,
+        fenced: None,
+        withdrawal: Some(crate::failover::serving::Cause::Planned),
+        lapse_verified: false,
     };
     let planned = Exit::Rerun(Rerun::Planned);
     assert_eq!(
@@ -16606,6 +16746,123 @@ fn a_get_whose_owner_withdraws_behind_its_data_joins_the_history_as_a_read_cut_s
         Judged::Passed,
         "the shard's history with the cut"
     );
+}
+
+#[test]
+fn a_get_no_owner_answers_ends_at_its_client_s_wait_one_ladder_behind_its_admission() {
+    use super::super::{Answer, Event};
+    use crate::failover::serving::{Cause, Event as Authority};
+    use crate::host::{Exit, Rerun};
+    use crate::net::fetch::Decider;
+    const LADDER_ROUNDS: u64 = 6_930;
+    let (at, n) = (1, 6);
+    let fetch = crate::net::owner_tests::client_config(0).fetch;
+    assert_eq!(
+        (fetch.retry_us, fetch.attempts, ROUND_US),
+        (3_000, 30, 100),
+        "`LADDER_ROUNDS`: 3,000 us x (1 + 2 + 4 + 28 x 8) = 693,000 us, which is 6,930 rounds of 100 us"
+    );
+    let waited = |fleet: &Fleet<'_>| {
+        let events = fleet.cells.iter().flat_map(|cell| cell.world.events.iter());
+        let waited = events.filter(|event| {
+            matches!(
+                event,
+                Event::Read {
+                    answer: Answer::Unanswered(Decider::Wait),
+                    ..
+                }
+            )
+        });
+        waited.count()
+    };
+    let config = Config::lost_alone(10);
+    let ran = settled_fleet(&config, |fleet, live, _| {
+        assert_eq!(
+            waited(fleet),
+            0,
+            "premise: an owner answered every GET of the boot"
+        );
+        let shard = fleet.cells[at].placement.shard.get();
+        let serving = live[at].as_mut().expect("the boot tenure");
+        let (tenure, now) = (serving.tenure, serving.turn * ROUND_US);
+        (serving.owner).authority_event(Authority::Withdraw(Cause::Planned), now);
+        assert_eq!(
+            super::withdrawn(serving.owner.authority_report()),
+            Some(Cause::Planned),
+            "premise: the owner withdrew for a planned exit, which ends each of its sessions with no reply"
+        );
+        let before = serving.client.fetch_report();
+        let events = fleet.cells[at].world.events.len();
+        let work = |fleet: &Fleet<'_>| (fleet.cycles.work.served, fleet.cycles.work.interrupted);
+        let (settled, counted) = (fleet.neighbours.len(), work(fleet));
+        let sent = fleet.round;
+        fleet.send(live, at, n, Purpose::Background);
+        assert_eq!(
+            fleet.flights.len(),
+            1,
+            "premise: the client admitted the GET under the session it holds"
+        );
+        fleet.drain(live)?;
+        assert_eq!(
+            fleet.round - sent,
+            LADDER_ROUNDS + 1,
+            "the client's wait ends the GET in its poll one ladder behind the admission, and the fleet collects the outcome in that poll's round"
+        );
+        let [
+            Event::Read {
+                n: read,
+                tenure: of,
+                answer: Answer::Unanswered(Decider::Wait),
+                ..
+            },
+        ] = &fleet.cells[at].world.events[events..]
+        else {
+            panic!("the GET added no single read that its client's wait decided with no reply");
+        };
+        assert_eq!((*read, *of), (n, tenure));
+        assert_eq!(
+            waited(fleet),
+            1,
+            "the client's wait decided the one GET no owner answered, and no other GET of the run"
+        );
+        let serving = live[at].as_ref().expect("the tenure of the GET");
+        let after = serving.client.fetch_report();
+        assert_eq!(
+            (
+                after.get_retries - before.get_retries,
+                after.outcomes.timed_out - before.outcomes.timed_out,
+                after.outcomes.total() - before.outcomes.total(),
+            ),
+            (u64::from(fetch.attempts), 1, 1),
+            "the client sent the GET again once for each attempt of its ladder, and its wait decided that GET alone"
+        );
+        assert_eq!(
+            (fleet.neighbours.len(), work(fleet)),
+            (settled, counted),
+            "the GET settles unserved, as no watch GET and with no interruption by the fleet"
+        );
+        assert_eq!(
+            serving.duty_exit,
+            Some(Exit::Rerun(Rerun::Planned)),
+            "premise: the tenure's turn named its planned exit"
+        );
+        let torn = |fleet: &Fleet<'_>| -> Vec<(u32, Tenure, bool)> {
+            let of_shard = fleet.torn.iter().filter(|(of, ..)| *of == shard);
+            of_shard.copied().collect()
+        };
+        assert!(
+            torn(fleet).is_empty(),
+            "the tenure stands until its GET's outcome"
+        );
+        fleet.turn(live);
+        assert_eq!(
+            torn(fleet),
+            [(shard, tenure, true)],
+            "the turn behind the GET's outcome tears the tenure down with its owner shut down"
+        );
+        Ok(())
+    });
+    ran.expect("a run inside the limits: no wait of the fleet stalls on the GET's outcome");
 }
 
 #[test]

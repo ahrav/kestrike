@@ -422,7 +422,7 @@ fn a_listing_gap_under_a_standing_loss_ends_no_firing_inside_the_row_s_count_of_
     assert_eq!(fired_on_parts(ROW, &parts), 1, "one firing across the gap");
 }
 
-fn stamp(cell: &Cell, fence: u64) {
+pub(super) fn stamp(cell: &Cell, fence: u64) {
     use crate::failover::records::CoveragePage;
     use crate::storage::store::{Outcome as Written, Store, Tracked, Write};
     let key = Key::Page(shard(1), 0);
@@ -452,16 +452,31 @@ fn a_page_0_stamp_that_no_session_writes_keeps_the_attach_waiting_and_counts_not
     }
     assert!(counted, "the stretch behind the bump counts");
     let generation = bumped.generation.get();
+    let page = Key::Page(shard(1), 0);
     for (fence, why) in [
+        (
+            ((generation - 1) << 32) | 3,
+            "an odd epoch of an earlier generation",
+        ),
         ((generation << 32) | 3, "an odd epoch of the generation"),
+        (
+            (generation << 32) | 4,
+            "a fence of the generation at an attempt above the record's",
+        ),
         (
             ((generation + 1) << 32) | 2,
             "a fence of a later generation",
         ),
     ] {
         stamp(&cell, fence);
+        let before = cell.store().0.borrow().requests(&page);
         let (_, outcomes) = round(&mut cell);
         assert!(waited_on_the_owner(&outcomes, 1), "{why}: {outcomes:?}");
+        assert_eq!(
+            cell.store().0.borrow().requests(&page) - before,
+            1,
+            "{why}: the step reads page 0 once and makes no attach record's read of it"
+        );
         let (behind, _) = round(&mut cell);
         assert_eq!(lost_hosts(&behind.part), 1, "{why}");
         assert_eq!(counts(&behind.part), (0, 0), "{why}");

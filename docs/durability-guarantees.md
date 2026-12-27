@@ -306,7 +306,11 @@ beside them, only a build under the lab cfg, which no manifest, Cargo configurat
   committed page value that the tenure's fencing adopted from that write's acknowledged reply, which blocks the
   versions it names whether or not the owner acknowledged an INVALIDATE through that write
   (`Owner::hold_invalidation` and
-  `Fencing::acknowledged_blocks` state the rule in the tree, as COMMITTED-REPEAT). An INVALIDATE that the owner made
+  `Fencing::acknowledged_blocks` state the rule in the tree, as COMMITTED-REPEAT). The owner has also since come
+  to acknowledge, with the commit of a page write that committed its page saturated, each entry held on that
+  page, whether or not the write carried it: a saturated page blocks every version of every key on it, so the
+  committed page covers each such entry (the documentation of `Owner::cover_end` states it in the tree).
+  An INVALIDATE that the owner made
   locally has no wire asker and takes no reply. A coverage write that committed and that the owner did not
   adopt is no acknowledged invalidation. It is the second case of the tenth entry of the decisions
   (`docs/DECISIONS.md`, the decision that opens "An INVALIDATE that was never acknowledged":
