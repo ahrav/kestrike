@@ -58,8 +58,10 @@ impl OwnersSide<'_> {
         let nonce = 0xA0 + self.launched;
         self.launched += 1;
         let station = &mut self.stations[endpoint];
+        // Each owner of the scene starts under the fixtures' own attachment pair: the driver that the caller builds reads no pair of an owner.
+        let token = (tenured, crate::storage::gate_fixture::own());
         let (owner, control, coverage) =
-            owners::launched(home, tenured, station.receive, &station.address, nonce);
+            owners::launched(home, token, station.receive, &station.address, nonce);
         station.coverage = Some(coverage);
         (station.owner, station.control) = (Some(owner), Some(control));
     }

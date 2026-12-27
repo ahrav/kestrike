@@ -62,7 +62,7 @@
    "document": "docs/runbooks/failover/RB-activation.md",
    "region": [{"step": "1", "field": "Action"}],
    "in": [
-    "it states 42 s for the time an incarnation runs behind its last status and 10 s for a start up to its first status, a sum at the 60 s of the grace",
+    "it states 42 s for the time an incarnation runs behind its last status that renewed the agent's clock and 10 s for a start up to its first status, a sum at the 60 s of the grace",
     "Without a core dump the 42 s derive from the status period (`STATUS_US` of `host/duties_status.rs`, 1 s) and the unit's stop time (`TimeoutStopSec=40`), 41 s together.",
     "A stop sends SIGTERM to the unit's control group (`KillMode=control-group`, `KillSignal=SIGTERM`)"
    ]
