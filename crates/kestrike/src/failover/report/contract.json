@@ -1280,7 +1280,7 @@
     "entries.checkpoint.session": "capturing session (g * 2^32 + a)",
     "entries.checkpoint.capture": "capture number within the capturing session",
     "entries.checkpoint.units": "unit count of the checkpoint",
-    "entries.checkpoint_age_us": "microseconds on the owner's turn clock since this owner tenure first read a shard record naming the checkpoint; restarts with each tenure; null when the clock reads before that first read",
+    "entries.checkpoint_age_us": "microseconds on the owner's turn clock since the later of two times: this owner tenure's first read of a shard record naming the checkpoint, and the last turn on which its capture duty found that checkpoint current and deferred a start; restarts with each tenure; null when the clock reads before that time",
     "entries.captures.refused": "capture refusals in the entry's tenure",
     "entries.captures.abandoned": "capture abandonments in the entry's tenure",
     "entries.captures.side_list": "a capture pass of the entry's tenure ended abandoned at its side-list bound, or ended with its side-list mark unread: at the bound a removal ahead of the walk found the side list at its entry bound or would have taken it past its extent-word bound, so the pass published no checkpoint; the mark is unread when the walk's visit found the storage finalizing or holding no pass under the walk's counter, and the pass the walk then ended published no checkpoint; false until such a pass and false again from the next tenure; true only beside an entries.captures.abandoned count above zero, which counts that pass; bit 6 of the flags byte",

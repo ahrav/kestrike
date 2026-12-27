@@ -52,9 +52,11 @@
 //! - WAITING-TARGET: a waiting standby's entry whose last attempt is a takeover carries the [`held_tenure`] of the
 //!   takeover's target `(g, owner, E)` as its tenure ([`VolumeEntry::waiting_takeover`]). That tenure is the
 //!   predecessor's, the session the takeover would preempt.
-//! - `report_age_us` is the authority's Report age on its serving clock. `checkpoint_age_us` counts from this owner
-//!   tenure's first read of a shard record naming the checkpoint, on the owner's turn clock, and restarts with each
-//!   tenure, so a monitor compares checkpoint identity across reports for the checkpoint's age across tenures.
+//! - `report_age_us` is the authority's Report age on its serving clock. `checkpoint_age_us` counts on the owner's
+//!   turn clock from the later of two times, this owner tenure's first read of a shard record naming the checkpoint
+//!   and the last turn on which its capture duty found that checkpoint current and deferred a start, and restarts
+//!   with each tenure, so a monitor compares checkpoint identity across reports for the checkpoint's age across
+//!   tenures.
 //! - `own_records` is the own host ID's record count among the rows the authority inspected in the last Report it
 //!   evaluated, absent when that Report gave no count. The inspected rows stop at the registrant bound, so a count
 //!   above one is a lower bound, and a count of one also covers one row under a wrong key.
@@ -778,9 +780,9 @@ pub struct VolumeEntry {
     pub own_records: Option<u32>,
     /// The checkpoint the shard record names.
     pub checkpoint: Option<NamedCheckpoint>,
-    /// The time since this owner tenure first read a shard record naming `checkpoint`, on the owner's turn clock,
-    /// present only with `checkpoint` and absent when the clock reads before that first read; each tenure restarts
-    /// it.
+    /// The time on the owner's turn clock since the later of this owner tenure's first read of a shard record naming
+    /// `checkpoint` and the last turn on which its capture duty found `checkpoint` current and deferred a start,
+    /// present only with `checkpoint` and absent when the clock reads before that time; each tenure restarts it.
     pub checkpoint_age_us: Option<u64>,
     pub captures: Captures,
     /// The last exit request the producer tracks, `None` when it tracks none, either because it has received no

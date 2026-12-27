@@ -1701,6 +1701,14 @@ fn prepare_refusals_end_the_attempt_with_their_status() {
                 counts(&refused),
                 "{status:?}: the replay counts nothing"
             );
+            // The refused row keeps the shape its PREPARE named. A resend whose life is one millisecond longer names the request with another fingerprint, so it is answered `ConflictingRequest` whatever refused the first PREPARE. A row that dropped its shape would match the resend and replay `status`.
+            let longer = prepare(serial, body, life + 1);
+            let changed = scene.frame(1, Kind::PutPrepare, at, name, longer);
+            assert_eq!(
+                error(&scene.one(1, &changed)),
+                Some(Status::ConflictingRequest),
+                "{status:?}: a resend with another life conflicts"
+            );
             scene.turns(50);
         }
     });
