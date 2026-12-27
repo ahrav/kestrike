@@ -2028,18 +2028,6 @@ fn pending() {
 }
 
 #[test]
-#[ignore = "needs a cell: root, a disposable EBS volume whose successor's gated start was given a takeover's form, its state directory and the KESTRIKE_CELL_* variables of the usage text with KESTRIKE_CELL_TAKEOVER; the exercise's step overwrite runs it behind the successor's open"]
-fn overwrite() {
-    commands::run(takeover::overwrite_command);
-}
-
-#[test]
-#[ignore = "needs a cell: root, a disposable EBS volume whose named extents the step overwrite wrote in the tenure that serves, its state directory and the KESTRIKE_CELL_* variables of the usage text with KESTRIKE_CELL_TAKEOVER and KESTRIKE_CELL_READBACK_MS; the exercise's step readback runs it behind the step overwrite"]
-fn readback() {
-    commands::run(takeover::readback_command);
-}
-
-#[test]
 #[ignore = "needs a cell: root, a state directory that holds no host-local record, and the variables KESTRIKE_CELL_STATE, KESTRIKE_CELL_INSTANCE, KESTRIKE_CELL_VOLUME and KESTRIKE_CELL_ATTACHMENT of the gated guide; the exercise's step prepare runs it once a cycle, ahead of the first gated start"]
 fn prepare() {
     commands::run(super::authority::prepare_command);

@@ -1,5 +1,7 @@
 //! The adapter of an armed tenure: it stands between the gated owner and the adapter the tenure would run through
-//! unarmed, and puts the recording disk inside the cap of each driver that adapter hands out.
+//! unarmed, and puts the recording disk inside the cap of each driver that adapter hands out. The hold's adapter
+//! [`hold::Recording`] keeps a record of the cache's own writes, and [`TakeoverAdapter`] keeps none of them: its
+//! disk writes blocks of its own to the named extents and records those.
 
 use std::cell::RefCell;
 use std::mem::ManuallyDrop;
@@ -19,7 +21,7 @@ use crate::host::incarnation::Single;
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::{BufferArena, Disk, ReservationLimits};
 
-struct Recording<'a, W> {
+struct TakeoverAdapter<'a, W> {
     inner: W,
     arena: &'a BufferArena<TestPlatform>,
     shared: Rc<RefCell<Shared<'a>>>,
@@ -51,7 +53,7 @@ fn roomy<'a, R: CellRig<'a>>(rig: &mut R, disk: R::Disk) -> Result<R::Disk, Refu
     Err(refused.behind(rig.stop_driver(disk)))
 }
 
-impl<'a, R: CellRig<'a>, W: Inside<'a, R>> Inside<'a, R> for Recording<'a, W> {
+impl<'a, R: CellRig<'a>, W: Inside<'a, R>> Inside<'a, R> for TakeoverAdapter<'a, W> {
     type Inner = Recorder<'a, W::Inner>;
 
     fn limits(&self) -> ReservationLimits {
@@ -101,7 +103,7 @@ impl<'a, R: CellRig<'a>, W: Inside<'a, R>> Inside<'a, R> for Recording<'a, W> {
         let capped = self.inner.wrap(capped, pair);
         let bytes = capped.geometry().capacity;
         let shared = Rc::clone(&self.shared);
-        let recorder = Recorder::new(capped.into_inner(), self.arena, pair, shared);
+        let recorder = Recorder::new(capped.into_inner(), self.arena, shared);
         recapped(recorder, bytes)
     }
 
@@ -140,7 +142,7 @@ where
         return hold::tenured(rig, inside, arming, tenure);
     };
     let shared = Rc::new(RefCell::new(Shared::new(armed)));
-    let recording = Recording {
+    let recording = TakeoverAdapter {
         inner: inside,
         arena: rig.arena(),
         shared: Rc::clone(&shared),

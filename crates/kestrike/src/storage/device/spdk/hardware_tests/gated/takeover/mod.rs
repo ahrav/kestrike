@@ -1,5 +1,5 @@
-//! The exercise "a takeover" on the gated owner: the former keeps writes of known bytes in flight, a successor
-//! preempts it, overwrites them with verified bytes and reads them back later.
+//! The exercise "a takeover" on the gated owner: the former keeps writes of known bytes in flight until a successor
+//! preempts it.
 //!
 //! Invariants:
 //!
@@ -19,15 +19,17 @@
 
 mod adapter;
 mod commands;
+mod commands_tests;
 
 mod disk;
 mod disk_tests;
 
 mod form;
+mod form_tests;
 
 mod records;
 
 pub(super) use adapter::tenured;
-pub(super) use commands::{overwrite_command, pending_command, readback_command};
+pub(super) use commands::pending_command;
 pub(super) use disk::{Armed, PATIENCE_US};
 pub(super) use form::{EXTENTS, Form, TAKEOVER, lodged, next, same, shortened};

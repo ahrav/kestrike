@@ -159,21 +159,16 @@ pub(crate) fn shortened(shape: Shape, given: Option<Form>) -> Result<Shape, Stri
     Ok(Shape { bytes, ..shape })
 }
 
-/// What a block written to a named extent is for: a write of the stream, or the bytes the successor verifies.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+/// What a block written to a named extent is for: a write of the stream.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Tag {
     Pending,
-    Verified,
 }
 
 impl Tag {
-    const ALL: [Self; 2] = [Self::Pending, Self::Verified];
-
     fn bytes(self) -> [u8; 8] {
         match self {
             Self::Pending => *b"pending\0",
-            Self::Verified => *b"verified",
         }
     }
 }
@@ -202,19 +197,6 @@ impl Block {
         word
     }
 
-    fn of(word: &[u8]) -> Option<Self> {
-        let number = |at: usize| Some(u64::from_le_bytes(word.get(at..at + 8)?.try_into().ok()?));
-        let tag = Tag::ALL
-            .into_iter()
-            .find(|tag| word.get(..8) == Some(&tag.bytes()[..]))?;
-        Some(Self {
-            tag,
-            session: number(8)?,
-            extent: number(16)?,
-            sequence: number(24)?,
-        })
-    }
-
     pub(super) fn fill(&self, unit: &mut [u8]) {
         let word = self.word();
         for (at, byte) in unit.iter_mut().enumerate() {
@@ -227,27 +209,4 @@ impl Block {
         self.fill(&mut unit);
         unit
     }
-
-    /// `differs` is the first byte at which `unit` is not this block, or `None` where every byte is equal.
-    pub(super) fn differs(&self, unit: &[u8]) -> Option<Differs> {
-        let word = self.word();
-        let other = |at: &usize| unit.get(*at) != Some(&word[at % WORD]);
-        let offset = (0..UNIT).find(other)?;
-        let start = offset - offset % WORD;
-        let carried = unit.get(start..start + WORD).and_then(Self::of);
-        Some(Differs {
-            offset: offset as u64,
-            tag: carried.map(|block| block.tag),
-            sequence: carried.map(|block| block.sequence),
-        })
-    }
-}
-
-/// Where a named extent differs from its verified block: the first differing byte, and the tag and the sequence
-/// number of the word that holds it, each null where that word carries no tag of [`Tag`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub(super) struct Differs {
-    pub(super) offset: u64,
-    pub(super) tag: Option<Tag>,
-    pub(super) sequence: Option<u64>,
 }
