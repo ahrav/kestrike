@@ -2009,6 +2009,33 @@ fn a_retry_on_a_host_reporting_an_omitted_shard_holds_inventory_until_the_view_l
     assert_eq!(retried.admitted[0].retry, 1);
 }
 
+#[test]
+fn a_retry_holds_inventory_while_the_listing_alone_shows_an_omitted_shard_s_volume_on_its_host() {
+    let mut world = solo();
+    let mut gate = gate();
+    let first = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
+    let action = first.admitted[0];
+    world.later(1);
+    world.entry(1).exit = exit(action.id, resumed());
+    let resumed = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(resumed.reason, Some(Reason::Resumed));
+    world.put(sixth(2, 1));
+    world.inputs.inventory = false;
+    world.omitted.push(shard(6));
+    world.unlisted.push(shard(6));
+    world.later(100);
+    let held = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(
+        (held.state, held.reason, held.admitted),
+        (State::Held, Some(Reason::Inventory), Vec::new())
+    );
+    world.relist = owner_alone;
+    world.later(1);
+    let retried = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(admitted_pairs(&retried), [(1, 1)]);
+    assert_eq!(retried.admitted[0].retry, 1);
+}
+
 /// The gate enters `Held` with `Inventory` on a resumed transfer's retry when only the target, of the two transfer
 /// endpoints, reports a volume of the omitted shard, and it admits the retry once the view lists the shard.
 #[test]
