@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 22 |
+| Revision | 23 |
 | Status | DRAFT |
 | Outcome | The zone's reconciler starts no new attach and runs no replacement step past the correlated hold's write while the hold is set, and its deploy gate admits no planned restart, handoff or host move; once it is cleared the hold stops none of them. A run that cannot read back its claim on an inherited hold at step 1 leaves the hold set, releases the lock and stops. |
 | Applies to / excludes | The directory's `zone_hold` flag of one zone. Excludes the zone host hold, which the loop computes from host verdicts. |
@@ -58,7 +58,7 @@ stands in front. The decision
 of a `Rollback` reads no hold: one
 that the gate installs under the hold restarts nothing until a tick reads the hold clear, so a rollback's restarts
 wait for the clear, which follows step 1's rules: a hold whose reason is unresolved, or on which another run relies,
-stays set. A hold set
+stays set. A `Rollback` that the gate decided under the hold is not sent a second time for the clear: the installed wave goes on by itself, the same command under the same order reads its first answer and changes nothing, and a new `Rollback` takes a new order ([RB-wave](RB-wave.md), ORDERED). A hold set
 while the gate holds an unreleased action withholds each copy that the gate has yet to send. An action with no copy out spends none of its progress bound under it; one with a copy out that stays unverified, and that the gate has not read resumed in place, halts the gate once a tick reads its age past the bound, which a tick refused whole does not read ([RB-wave](RB-wave.md) step 4). A first attempt that the gate read resumed in place stands outside that bound: it waits for its one retry, which the gate judges anew once a tick reads the hold clear. A hold is best set while the gate holds no unreleased action. A clear
 ends no latched halt and renews no authorization. An installed wave or rollback goes on with no further command
 where the authorization the gate holds still stands and no other check of the gate holds it; where that
