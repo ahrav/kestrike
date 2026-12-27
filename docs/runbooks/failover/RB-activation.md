@@ -1116,7 +1116,7 @@ blocked for a host that lacks one of the three conditions of its Pass.
   - No link: the turn drains no inbox and publishes no status (`inbound` and `publish` in
     `host/duties_status.rs`). No planned request reaches the intake that `Duties::requesting` sets, so the deploy
     gate's restart and a transfer start nothing, and no peer read time reaches the owner's authority. The host's
-    agent receives no status of the serving tenure, and reads the process silent once its last status that renewed the agent's clock is older
+    agent receives no status of the serving tenure, and reads the process silent once the role's silence clock is older
     than `RESTART_GRACE_US` (HOST-HEALTH, step 1).
 
   Where a place of the change calls the cold fallback behind a held bring-up (`fall_back`, `host/fallback.rs`;

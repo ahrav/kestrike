@@ -525,7 +525,7 @@
           "the deploy gate's restart and a transfer start nothing",
           "no peer read time reaches the owner's authority",
           "agent receives no status of the serving tenure",
-          "reads the process silent once its last status that renewed the agent's clock is older than `RESTART_GRACE_US` (HOST-HEALTH, step 1)"]},
+          "reads the process silent once the role's silence clock is older than `RESTART_GRACE_US` (HOST-HEALTH, step 1)"]},
   {"case": "a_committed_activation_asks_all_four_builders_of_every_owner_and_no_sequence_arena_of_every_host",
    "document": "docs/runbooks/failover/RB-activation.md",
    "region": [{"step": "9"}, {"after": "**Action:**"}, {"before": "- **Expected invariant:**"},
