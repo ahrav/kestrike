@@ -6106,6 +6106,83 @@ fn a_load_that_can_only_hold_splits_no_further_read_and_reads_no_further_unit_al
     let slot = counts.load();
     assert!(!slot.installable() && slot.lost.is_empty());
     assert_eq!(slot.damage.expect("the unread units").unread, all);
+
+    let mut other = reader();
+    let (first, second) = (other.next_read().unwrap(), other.next_read().unwrap());
+    assert!(
+        matches!(other.unreadable(second), Taken::Split),
+        "the second window splits"
+    );
+    let unit = other.next_read().expect("a unit of the split window");
+    assert_eq!(unit.byte_len() as usize, IO_UNIT, "a read of one unit");
+    other.fail_read(unit);
+    assert_eq!(
+        unit_reads_that_fail(&mut other),
+        0,
+        "behind a unit read that ended another way neither that unit nor a later one is read alone"
+    );
+    let job = other.unreadable(first).job();
+    assert!(
+        job.is_some(),
+        "behind a unit read that ended another way a slot read that ends in an unrecovered read error is not split"
+    );
+    settle(other.decode(), job);
+    while let Some(job) = other.resume() {
+        settle(other.decode(), Some(job));
+    }
+    let slot = other.load();
+    assert!(!slot.installable() && slot.lost.is_empty());
+    assert_eq!(slot.damage.expect("the unread units").unread, all);
+}
+
+const A_SECOND_READ_THAT_ENDS_IN_AN_UNRECOVERED_READ_ERROR_SPLITS: bool = false;
+
+#[test]
+fn a_second_read_and_every_later_read_that_end_in_an_unrecovered_read_error_end_the_load_held() {
+    let (entries, layout, ck, mut encoded) = two_windows();
+    encoded[5][IO_UNIT - 1] ^= 1;
+    let bytes = prefix(&layout, 0, &encoded);
+    let mut reader = two_window_reader(&layout, ck, entries.len()).reading_units(4);
+    let (first, second) = (reader.next_read().unwrap(), reader.next_read().unwrap());
+    let at = first.start() as usize;
+    reader.complete(first, &bytes[at..at + first.byte_len() as usize]);
+    assert_eq!(
+        reader.next_read(),
+        Some(first),
+        "premise: the read that held the unit that failed its check is issued once more"
+    );
+    let at = second.start() as usize;
+    reader.complete(second, &bytes[at..at + second.byte_len() as usize]);
+    let job = reader.unreadable(first).job();
+    settle(reader.decode(), job);
+    let mut alone = Vec::new();
+    while let Some(range) = reader.next_read() {
+        alone.push(range);
+        let job = reader.unreadable(range).job();
+        settle(reader.decode(), job);
+    }
+    assert!(
+        reader.done(),
+        "the load ends behind a second read that ended in an unrecovered read error"
+    );
+    let first_unit = DeviceRange::new(first.start(), IO_UNIT as u32).expect("one unit");
+    let expected = match A_SECOND_READ_THAT_ENDS_IN_AN_UNRECOVERED_READ_ERROR_SPLITS {
+        true => vec![first_unit],
+        false => Vec::new(),
+    };
+    assert_eq!(
+        alone, expected,
+        "the reads of a unit alone behind the second read: none where it is not split, and where it is split the \
+         window's first unit once, whose failed read holds the load"
+    );
+    let slot = reader.load();
+    assert!(!slot.installable() && slot.lost.is_empty());
+    let decoded = first.byte_len() / IO_UNIT as u32;
+    assert_eq!(
+        slot.damage.expect("the unread units").unread,
+        (0..decoded).collect::<Vec<_>>(),
+        "each unit of the read is unread"
+    );
 }
 
 struct Windowed {
