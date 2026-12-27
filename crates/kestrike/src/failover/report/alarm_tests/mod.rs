@@ -2454,8 +2454,10 @@ fn the_withdrawal_filters_name_their_causes() {
     assert_eq!(named("retirement-requested"), unplanned);
 }
 
-/// An entry withdrawn for a store regression pages once whatever its watermark reads: the row of the client's alarm
-/// pages it where the client raised one, and `withdrawn-regression` where it raised none or none was read.
+/// Of the store route's rows one pages an entry withdrawn for a store regression, once, whatever its watermark reads:
+/// the row of the client's alarm where the client raised one, and `withdrawn-regression` where it raised none or none
+/// was read. A row on another signal can fire beside it: an entry that keeps a deferred registrant's label fires
+/// `registrant-foreign` as well.
 #[test]
 fn a_regression_withdrawal_pages_once_under_each_watermark() {
     use crate::failover::report::{VolumeEntry, WATERMARKS, Watermark, Withdrawal};
