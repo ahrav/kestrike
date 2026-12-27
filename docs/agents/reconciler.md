@@ -591,8 +591,8 @@ no receipt and the reads go on. Each added read has its condition (`shard_record
 - A shard whose record names a spare adds the read of the spare's volume
   record, behind the read of its active volume's record and ahead of the
   receipt's.
-- A shard of `Shared` reach whose receipt is of a later generation than
-  its record and names a created volume that
+- A shard whose receipt is of a later generation than its record and
+  names a created volume that
   is neither its active volume nor its spare adds the read of that
   volume's record. A shard therefore costs five store reads at most, and
   one where the store holds no shard record.
@@ -618,6 +618,14 @@ no receipt and the reads go on. Each added read has its condition (`shard_record
   tick read, and at most five reads, once a tick, for each shard the
   directory omits that such a record names
   ([Tick timing](#tick-timing)).
+- Each disk that the directory lists under `disks` adds one record read
+  (`ZoneLoop::prove` in
+  `crates/kestrike/src/failover/zone_loop/succession.rs`) on the first
+  survey behind a directory snapshot, on each later one until the store
+  answered every read of such a pass, on a survey that reads another
+  active volume of a single-reach shard than the last whole pass did, and
+  on each survey on which the replacement of such a shard stands at `Open`
+  or `Issued`.
 
 Each listing has
 a deadline of 10 s and each store read one of 1 s
@@ -951,14 +959,14 @@ the tick the listing answered. A dwell can therefore read longer than the
 state stood, by at most the time the listing that began it took to answer,
 two listings' deadlines and one tick period at the most.
 
-`stopped_dwell_us` sets a second time as well: how long the loop has known a
-single-reach shard's owner at its attempt, under a committed label, before the
-owner's parked entry on another or a blank device counts as evidence that the
-tenure is lost (`ZoneLoop::evidence` in
-`crates/kestrike/src/failover/zone_loop/plan.rs`). That time is the loop's own
-clock since the first survey that read the tenure, a raised attempt and a new
-loop start it again, and it reads no listing. A person who undoes a wrong bind
-has what is left of it when the entry first shows, which can be nothing.
+`stopped_dwell_us` sets a second time as well: how long the parked entry of a
+single-reach shard's owner on another or a blank device has to stand, under a
+committed label, before it counts as evidence that the tenure is lost
+(`ZoneLoop::evidence` in `crates/kestrike/src/failover/zone_loop/plan.rs`).
+That time is the loop's own clock since the first survey that read the entry
+at the attempt. A report of the owner without the entry, a raised attempt and
+a new loop start it again, and it reads no listing. A person who undoes a
+wrong bind has the whole of it.
 
 The loop seals one status a tick, so ticks that run over stretch every
 alarm window that counts statuses: a window of six reports
@@ -1074,6 +1082,10 @@ tick's status goes by the read (`ZoneLoop::observe` in
 - A lookup, or a read of the count of unnamed volumes: `complete.store`
   reads false, and each shard's row stands as the shard's own reads left
   it.
+- A read of a listed disk's record: `complete.store` and every row stand
+  as the tick's other reads left them, but for a shard whose replacement
+  waits for that record. Its row reads `Replacing` with the blocker
+  `StoreUnavailable` and prints no source.
 - A read of the restart read: `complete.store` and every row stand as the
   tick's other reads left them, and the volume stays due
   ([Tick timing](#tick-timing)).
@@ -2020,7 +2032,8 @@ the list (`pick` in `crates/kestrike/src/failover/zone_loop/disks.rs`), and the
 loop's `Replace` step of a shard whose disk is lost takes the disk it gives. An
 entry stays in the list until the disk's volume record reads retired: the loop
 finds a lost disk whose retirement an earlier loop left by that entry, and it
-gives up a disk it has picked once the entry goes. The list is optional, and an
+gives up a disk it has picked once two lists in a row omit that disk's entry
+and still hold the entry of the shard's own lost disk. The list is optional, and an
 entry holds four fields:
 
 | Field | Meaning |
@@ -2028,7 +2041,7 @@ entry holds four fields:
 | `host` | The number of a host that `hosts` lists in the file's `zone`. |
 | `volume` | The volume ID that the disk was given at its bind on that host, `vol-` and 1 to 17 lowercase hexadecimal digits. |
 | `reach` | `instance` for a disk of the host's instance, `attached` for a volume attached to that instance alone. |
-| `units` | The whole disk's size in units of 4,096 bytes, the unit that a shard's `layout` counts in. |
+| `units` | The whole disk's size in units of 4,096 bytes, the unit that a shard's `layout` counts in. A disk holds a layout where this is the layout's `units` plus 2 or more. |
 
 Each refusal has a name of its own: `TooManyDisks` for more than 4,096 disks,
 `UnlistedDisk` for a host that `hosts` does not list, `ForeignDisk` for one
@@ -3047,7 +3060,7 @@ columns read this way:
 | `.part.blockers["quorum-unreachable"]` | > 0 | 1 | - | `.part.flags.store` false; `.part.flags.reports` false; `.part.flags.instances` false | - | `quorum-unreachable` (page) | the condition on this tick: the evaluator fires the row at one accepted status that meets it, where no firing stands, and again at each later one whose count is above the last one read. One document shows no rise | `.shards[] \| select(.blocker == "QuorumUnreachable") \| .shard` | RB-blocker.md, a lost owner whose standby cannot gather a quorum, step Q1: read the premise |
 | `.part.blockers["replacement-exhausted"]` | > 0 | 1 | - | `.part.flags.store` false | - | `replacement-exhausted` (page) | the condition on this tick: the evaluator fires the row at one accepted status that meets it, where no firing stands, and again at each later one whose count is above the last one read. One document shows no rise | `.shards[] \| select(.blocker == "ReplacementExhausted") \| .shard` | decision table of RB-route-recovery: read the shard row's state, then RB-correlated-hold step X1 (an exhausted generation) |
 | `.part.blockers["standby-silent"]` | > 0 | 1 | - | `.part.flags.store` false; `.part.flags.reports` false; `.part.flags.instances` false | - | `standby-silent` (ticket) | the condition on this tick: the evaluator fires the row at one accepted status that meets it, where no firing stands | `.shards[] \| select(.blocker == "StandbySilent") \| .shard` | decision table of RB-route-standby-capacity: read the shard rows whose blocker reads StandbySilent, each shard record's standby and active volume, then the last report of that standby's host; an observation |
-| `.part.blockers["store-unavailable"]` | > 0 | 6; again after 30 clear | - | - | - | `store-unread` (ticket) | the condition on this tick. The row needs 6 accepted statuses in a row that meet it: read 5 more documents one tick apart, or read what the service printed on the earlier ticks from status line: `blockers=StoreUnavailable:<n>` | `.shards[] \| select(.blocker == "StoreUnavailable") \| {shard, source, error, ticks}` | decision table of RB-route-store: read the shard rows with source Store, then a record that does not decode, or RB-store-degraded for failed reads |
+| `.part.blockers["store-unavailable"]` | > 0 | 6; again after 30 clear | - | - | - | `store-unread` (ticket) | the condition on this tick. The row needs 6 accepted statuses in a row that meet it: read 5 more documents one tick apart, or read what the service printed on the earlier ticks from status line: `blockers=StoreUnavailable:<n>` | `.shards[] \| select(.blocker == "StoreUnavailable") \| {shard, source, error, ticks}` | decision table of RB-route-store: read the shard rows with source Store, then a record that does not decode, or RB-store-degraded for failed reads; a `Replacing` row prints no source and names a listed disk whose record did not read: step L1 of RB-correlated-hold |
 | `.part.budgets.attempts` | used / limit >= 0.9 | 1 | - | `.part.flags.store` false | - | `budget-attempts` (ticket) | the condition on this tick: the evaluator fires the row at one accepted status that meets it, where no firing stands | none: the gauge names no shard | decision table of RB-route-ownership: record the gauge with the tick and escalate |
 | `.part.budgets.generation` | used / limit >= 0.9 | 1 | - | `.part.flags.store` false | - | `budget-generation` (ticket) | the condition on this tick: the evaluator fires the row at one accepted status that meets it, where no firing stands | none: the gauge names no shard | decision table of RB-route-ownership: record the gauge with the tick and escalate |
 | `.part.budgets.lsn` | used / limit >= 0.9 | 1 | - | `.part.flags.store` false | - | `budget-lsn` (ticket) | the condition on this tick: the evaluator fires the row at one accepted status that meets it, where no firing stands | none: the gauge names no shard | decision table of RB-route-ownership: record the gauge with the tick and escalate |

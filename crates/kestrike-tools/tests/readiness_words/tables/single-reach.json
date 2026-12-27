@@ -26,7 +26,7 @@
    "in": ["In a build whose gate is open the first way ends with the zone loop's own move, behind the same proofs: the loop reads the ended instance and replaces the disk",
           "an instance whose row left with no mark written leaves no evidence, and its shard goes to `{escalation_owner}`.",
           "The provider documents that a stop erases the instance's own disks, so the recorded disk's data is gone already.",
-          "so the time that is left when the parked entry first shows can be zero."],
+          "waits `stopped_dwell_us`, 300 s by default, from its first survey that reads the parked entry at this attempt."],
    "out": ["the zone loop plans no replacement step for it", "no standby, spare or replacement"]},
   {"case": "the_committed_runbooks_give_one_act_for_each_state_of_the_instance_behind_a_lost_disk",
    "document": "docs/runbooks/failover/RB-shard-unserved.md",
@@ -82,7 +82,7 @@
   {"case": "the_committed_runbooks_read_a_receipt_beside_a_single_reach_record_as_pending",
    "document": "docs/runbooks/failover/RB-blocker.md",
    "region": [{"step": "M2", "field": "Action"}],
-   "in": ["Beside a shard record of single reach two more rules hold: the receipt counts only while its `judged:` line reads as the record's `owner:`, `attempts:` and `label:` lines do, and one at `Issued` whose row reads the blocker `NoEligibleHost` or `StoreUnavailable` holds no unit."],
+   "in": ["Beside a shard record of single reach two more rules hold: the receipt counts only while its `judged:` line reads as the record's `owner:`, `attempts:` and `label:` lines do, and one at `Issued` or `Created` whose row reads the blocker `NoEligibleHost`, or `OwnerNotReady` because the disk's host lives at another instance than its attach event names, has yielded its unit."],
    "out": ["of single reach holds none either"]},
 
   {"case": "the_committed_guides_name_the_evidence_that_moves_a_single_reach_shard_and_no_other",
@@ -210,5 +210,5 @@
    "document": "docs/runbooks/failover/RB-route-recovery.md",
    "region": [{"flat": true}],
    "in": ["A receipt beside a shard record of single reach sends no create and waits on a listed disk",
-          "in a build whose gate is open the zone loop replaces the disk on it, under a committed label no sooner than `stopped_dwell_us` (300 s by default) behind its first survey of the tenure"]}
+          "in a build whose gate is open the zone loop replaces the disk on it, under a committed label no sooner than `stopped_dwell_us` (300 s by default) behind its first survey that reads the entry"]}
 ]}

@@ -445,7 +445,8 @@ impl Lookup {
     /// made it as another shard's volume. That create is any other shard's `Issued` receipt, or this shard's own
     /// `Issued` receipt of a generation the shard record already holds. The shard's own `Issued` receipt of a later
     /// generation leaves it known: the volume is then that create's product, one of the shard's own volumes once
-    /// recorded, or another workload's.
+    /// recorded, or another workload's. `issuers` holds `Shared` shards alone, since the create of any other shard
+    /// takes a listed disk.
     fn unknown(&self, records: &ShardRecords) -> bool {
         let shard = records.record.shard;
         let pending = created_generation(&records.record, records.receipt.as_ref());

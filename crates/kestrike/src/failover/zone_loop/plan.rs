@@ -305,7 +305,8 @@
 //!   host hold withholds `RecordAttach` and those reservations. Each hold also withholds the `End` by which
 //!   `Zone::crowded` frees a full volume's slot for a new attach; the ends of `Zone::ends` and the steps of
 //!   `Zone::unwinds` run under both. Under either hold a `Replace` runs only when its one write is the correlated
-//!   hold: the start of a held receipt or the latch. A survey whose directory read fails or is refused reports the
+//!   hold, the start of a held receipt or the latch, or the claim of a shard of `Instance` or `Attached` reach, which
+//!   records the loss evidence in the receipt. A survey whose directory read fails or is refused reports the
 //!   operator hold of the last admitted directory.
 //! - `Zone::fences` plans the owner's `End` only when the record's named standby reads `Live` and the report the loop
 //!   holds for it carries its nomination (`Zone::nominated`): an entry at the record's own tenure `(g, 2E)`, role
@@ -431,6 +432,8 @@ pub enum Step {
     /// host the plan chose to attach it, else `None` when no host qualifies. It is `None` as well for a created
     /// receipt whose volume's row of the listing refuses its layout (`listed_layout`), with or without an attach
     /// event; a failed listing and one with no row of the volume refuse nothing and leave the host as above.
+    /// For a shard of `Instance` or `Attached` reach, `host` is the picked disk's host at `Open` and `Issued` and the
+    /// created disk's host at `Created`, and `None` for a claim and for a receipt that waits.
     Replace {
         shard: Shard,
         target: Target,
@@ -3257,6 +3260,10 @@ impl<'a> Zone<'a> {
         self.picks = picks;
     }
 
+    /// Grants `free` units of `replacements_inflight_max` to the receipts of `Instance` and `Attached` shards at
+    /// `Issued` or `Created` that a step can move: first the shards that held a unit on the last survey, then the
+    /// receipts whose disk has a record, then the rest, each group ascending by shard. A receipt past the last unit
+    /// waits with [`NoDisk::Unit`].
     fn grant_replacements(&mut self, ordered: &[&ShardView], free: usize) {
         let asks = |(records, receipt): (&ShardRecords, &Receipt)| {
             let shard = records.record.shard;
@@ -3829,11 +3836,13 @@ fn zone_host_hold(view: &ZoneView, bounds: &ZoneBounds) -> bool {
     beyond_partition && fraction.exceeded_by(active().filter(bad).count(), active().count())
 }
 
+/// The shard's receipt of a later generation than its record, at every reach.
 pub(crate) fn pending(records: &ShardRecords) -> Option<&Receipt> {
     (records.receipt.as_ref())
         .filter(|receipt| receipt.request.generation > records.record.generation)
 }
 
+/// The pending receipt of a `Shared` shard, whose replacement ends in a flip to the created volume.
 pub(crate) fn flips(records: &ShardRecords) -> Option<&Receipt> {
     pending(records).filter(|_| records.record.reach == Reach::Shared)
 }
