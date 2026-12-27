@@ -1132,9 +1132,16 @@ impl Record {
     ///
     /// Why the record could not be published, as a line for the error
     /// stream, which the caller writes where SIGNAL lets it.
+    /// `publish` returns `Err` before calling `Mappings::write_bytes_in` if the encoded record exceeds [`RECORD_BYTES`].
     pub(crate) fn publish(&self, state: &HeldDirectory, name: &str) -> Result<(), String> {
         let pairs = self.0.iter().map(|(key, value)| format!("{key}={value}\n"));
         let bytes = pairs.collect::<String>();
+        if bytes.len() as u64 > RECORD_BYTES {
+            return Err(format!(
+                "the {name} record: its pairs hold {} bytes, above the {RECORD_BYTES} a record holds at most",
+                bytes.len()
+            ));
+        }
         Mappings::write_bytes_in(state, OsStr::new(name), bytes.as_bytes())
             .map_err(|error| format!("the {name} record: {error}"))
     }
