@@ -5,15 +5,61 @@ use super::super::commands::recorded;
 use super::super::hold::{self, Arming, Recording, TRIP, Trip, WRITES};
 use super::super::instant::Instant as State;
 use super::super::ops::{Link, PLANT, Plant};
-use super::super::owner::{BOUNDS, Inside, TIME_CEILING_NS};
+use super::super::owner::{BOUNDS, Inside, SERVING_CLOCK, TIME_CEILING_NS, boot_ticks};
 use super::super::owner_tests::{Made, shard_record, widened};
 use super::super::sizing;
 use super::*;
 use crate::failover::records::{CoveragePage, FIRST_SLOT_UNIT};
+use crate::storage::ServingClock;
 use crate::storage::page_coverage::{ENTRY_LEN, page_of};
 use crate::storage::store::Key;
 
 const CEILING_NS: u64 = 1_000_000_000;
+
+/// The most one reading of a tenure's clock adds to the reading before it, in nanoseconds: the working value
+/// that the doc of [`SERVING_CLOCK`] states with its reason.
+const READING_NS: u64 = 10_000_000;
+
+/// The clock of a case's tenure, in nanoseconds. Its first reading is its source's, and each later one adds
+/// what the source added since the reading before it, [`READING_NS`] at the most. The cases' source is the
+/// host's boot clock. Under an armed record the owner's thread syncs each line of the writes record ahead of
+/// its write. On the boot clock, a sync that the volume holds past the Report's deadline lets the cache time
+/// the owner's Report out ahead of the pick of its completion: the serving window closes and the fill in
+/// flight ends refused, with no write held. On this clock the time that holds the thread counts as one
+/// reading's, so a deadline of the tenure passes only while the owner turns.
+struct Paced<R> {
+    source: R,
+    /// The source's last reading and the reading this clock gave for it.
+    last: Cell<Option<(u64, u64)>>,
+}
+
+impl<R: Fn() -> Option<u64>> Paced<R> {
+    fn over(source: R) -> Self {
+        Self {
+            source,
+            last: Cell::new(None),
+        }
+    }
+
+    /// The next reading. A reading that the source refuses is `None` and moves nothing.
+    fn ticks(&self) -> Option<u64> {
+        let read = (self.source)()?;
+        let ticks = match self.last.get() {
+            None => read,
+            Some((before, ticks)) => ticks + read.saturating_sub(before).min(READING_NS),
+        };
+        self.last.set(Some((read, ticks)));
+        Some(ticks)
+    }
+}
+
+/// The readings of [`Paced::ticks`] in microseconds, so a tenure's turns and its serving authority read one
+/// clock.
+impl<R: Fn() -> Option<u64>> ServingClock for Rc<Paced<R>> {
+    fn now_us(&self) -> Option<u64> {
+        self.ticks().map(|ticks| ticks / 1_000)
+    }
+}
 
 fn given(point: State) -> Given {
     Given {
@@ -41,6 +87,9 @@ fn served<'a, W: Inside<'a, Sim<'a>>, T: Send>(
         attached.borrow_mut().extend(control.cloned());
     }));
     let requested = AtomicBool::new(false);
+    let clock = Rc::new(Paced::over(boot_ticks));
+    SERVING_CLOCK.set(Some(Box::new(Rc::clone(&clock))));
+    let ticks = || clock.ticks();
     let open = cycle.dir().join(record_name("open", ordinal));
     let served = std::thread::scope(|threads| {
         let client = threads.spawn(|| {
@@ -59,12 +108,15 @@ fn served<'a, W: Inside<'a, Sim<'a>>, T: Send>(
             stops_at_open: false,
             patience_us: if ordinal == 1 { 200_000 } else { 10_000_000 },
             ceiling_ns,
+            ticks_ns: &ticks,
             ..Run::of(ordinal)
         };
         let tenured = tenured_by(rig, adapter, &cycle.setup, run);
         (tenured, client.join().unwrap())
     });
     unhooked();
+    // A tenure that ended ahead of its incarnation took no clock, and none stays planted behind it.
+    SERVING_CLOCK.take();
     served
 }
 
@@ -1140,4 +1192,37 @@ fn a_tenure_reaches_its_point_where_three_syncs_of_the_writes_record_outlast_the
         "premise: three syncs behind the first fill's start stalled"
     );
     assert_eq!((first.fill.0, first.parks), (0, 1));
+}
+
+/// A tenure's clock gives its source's first reading as read. Behind it a step of the source of ten
+/// milliseconds or less is added whole and a longer one adds ten milliseconds, a source that reads below its
+/// last reading adds nothing, and a reading that the source refuses is refused and moves nothing. The serving
+/// clock states the same readings in microseconds.
+#[test]
+fn a_tenure_s_clock_adds_at_each_reading_what_its_source_added_and_ten_milliseconds_at_the_most() {
+    let script = [
+        Some(7_000_000),
+        Some(9_500_000),
+        Some(2_009_500_000),
+        None,
+        Some(2_019_500_000),
+        Some(2_019_400_000),
+        Some(2_019_400_001),
+        Some(2_019_401_001),
+    ];
+    let source = RefCell::new(script.into_iter());
+    let scripted = || source.borrow_mut().next().expect("a scripted reading");
+    let clock = Rc::new(Paced::over(scripted));
+    let read: Vec<Option<u64>> = (0..7).map(|_| clock.ticks()).collect();
+    let stated = [
+        Some(7_000_000),
+        Some(9_500_000),
+        Some(19_500_000),
+        None,
+        Some(29_500_000),
+        Some(29_500_000),
+        Some(29_500_001),
+    ];
+    assert_eq!(read, stated);
+    assert_eq!(clock.now_us(), Some(29_501));
 }
