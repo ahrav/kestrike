@@ -5584,6 +5584,7 @@
             "net::parked_tests::ladder::an_answered_get_outlasts_its_ladder_at_one_resend_a_wait",
             "net::parked_tests::ladder::an_unanswered_get_ends_at_its_ladders_end",
             "net::parked_tests::ladder::the_ladder_check_names_the_value_under_its_low_end_and_the_defaults_pass",
+            "net::parked_tests::ladder::the_least_resends_of_a_retry_time_are_the_fewest_whose_last_resend_meets_the_owners_answer",
             "net::parked_tests::negative_control_a_duplicate_that_extends_the_wait_fails",
             "net::parked_tests::negative_control_a_first_detach_that_aborts_the_producer_fails",
             "net::parked_tests::negative_control_a_parked_slot_released_before_its_detach_fails_the_census",
@@ -5594,6 +5595,7 @@
             "net::parked_tests::reads::a_read_that_fails_after_the_ladders_end_ends_the_get_with_the_owners_status",
             "net::parked_tests::reads::a_reader_that_keeps_a_started_requests_count_still_waits_before_start",
             "net::parked_tests::reads::a_ready_get_and_a_stalled_reads_answers_take_a_peers_pacing_tokens_in_turn",
+            "net::parked_tests::reads::a_refused_ladder_ends_on_a_healthy_owner_and_an_admitted_one_outlasts_each_read",
             "net::parked_tests::reads::a_ring_of_one_starves_the_fifth_get_of_a_reader_polled_every_5_ms",
             "net::parked_tests::reads::a_ring_of_one_that_start_refuses_starves_three_of_eight_gets",
             "net::parked_tests::reads::a_slow_healthy_disk_draws_no_answer",
@@ -9349,6 +9351,7 @@
             "interface::the_header_s_fetch_ladder_numbers_are_the_engine_s_own",
             "interface::each_member_of_a_put_is_named_in_the_comment_ahead_of_its_record",
             "interface::the_header_s_list_of_wire_statuses_is_the_engine_s_own",
+            "interface::the_header_s_words_state_the_engine_s_least_resends_for_three_retry_times",
             "interface::the_first_program_stays_alive_or_ends_as_the_header_s_table_asks",
             "interface::control_each_check_fails_on_its_planted_defect"
           ]
