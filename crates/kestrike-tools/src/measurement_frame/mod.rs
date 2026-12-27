@@ -190,7 +190,8 @@
 //! - `policy`, `frame`, `statistics`: `{version, sha256}` of each record the runs were registered
 //!   under. When a campaign omits `policy`, `report` returns `exploratory`. A campaign naming an
 //!   earlier logged policy reads `retained` where its revision's commit holds the three records it
-//!   names and its campaign id is the one that `campaign` below derives for it: it is registered
+//!   names, the policy record there states the pin's version and its campaign id is the one that
+//!   `campaign` below derives for it: it is registered
 //!   under that version, and its receipt records that registration alone. A receipt issued under
 //!   the campaign's own policy version shows whether it was judged, and with what verdict.
 //!   `report` refuses such a campaign where its commit holds the three records it names under
@@ -210,10 +211,13 @@
 //!   field, and its stratum where that is one of the hit gate's phases or `all` where it is not,
 //!   since every other stratum selects all postures of the class. Any other key adds no part, a key
 //!   whose own text holds a lone surrogate among them, and a campaign under policy version 6 or
-//!   below leaves its target out of its id. The pin decides, so a later policy alone leaves a
-//!   campaign's id as it was; the id stands while the list of phases and the reading of a cell key
-//!   stand. `report` derives the id of a campaign that names a policy from the campaign file alone
-//!   and names it in a reason of the receipt where the campaign's own `campaign` differs. Where
+//!   below leaves its target out of its id. The pin decides the id's form, so a later policy alone
+//!   leaves a campaign's id as it was; the id stands while the list of phases and the reading of a
+//!   cell key stand. A pin whose version differs from the one the policy record at the campaign's
+//!   commit states is a reason of the receipt, and so is a pin above version 6 over a record that
+//!   states none. `report` derives the id of a campaign that names a policy from the campaign file
+//!   alone and names it in a reason of the receipt where the campaign's own `campaign` differs.
+//!   Where
 //!   the field or the stratum of a key that adds its parts holds a lone surrogate, which has no
 //!   UTF-8 form, `report` exits 2 with that fault on standard error and writes no receipt.
 //! - `header`: every path checks that a supplied header is an object. Under the records' policy its

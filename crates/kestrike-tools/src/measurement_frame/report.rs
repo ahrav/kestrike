@@ -74,9 +74,12 @@ const UNHELD: &str = "the campaign's policy record is not JSON: the JSON object 
 /// every block's order seeded with that id. Where the campaign's policy pin names a version above
 /// `LAST_TARGETLESS`, the last version whose ids leave the target out, the id also takes the class,
 /// the field and the projected stratum of the cell key its `target` names, where that key passes the
-/// test [`cited`] applies to a cited cell's key. The pin decides, whatever policy `records` hold, so
-/// a later policy alone leaves a campaign's id as it was; a build that changes which strata are
-/// phases can change it. The derivation reads the key from the campaign and opens no receipt. A
+/// test [`cited`] applies to a cited cell's key. The pin decides the id's form, whatever policy
+/// `records` hold, so a later policy alone leaves a campaign's id as it was; a build that changes
+/// which strata are phases can change it. A pin whose version differs from the one the policy record
+/// at the campaign's commit states is a reason of the receipt, and so is a pin above
+/// `LAST_TARGETLESS` over a record that states none, so neither campaign reads `retained`. The
+/// derivation reads the key from the campaign and opens no receipt. A
 /// citation problem is a reason of the ticket of a revision contrast judged under the records'
 /// policy, and there the key still gives the id its words. The seeded order is held against the
 /// order in which the campaign lists its blocks, which is the driver's declaration: a block listed
@@ -497,6 +500,29 @@ fn report_with(
             };
             if !(pinned("frame") && pinned("statistics")) {
                 return Err(another_frame());
+            }
+            // The pin's version selects the id's form, so the held record must state it. A record
+            // that states none passes under a pin at or below `LAST_TARGETLESS` alone.
+            let stated = match &policy_record {
+                Value::Object(members) => members.get("version"),
+                _ => None,
+            };
+            let label = index(get("policy"), "campaign's policy", "version")?;
+            let states = match stated {
+                Some(stated) if equal(stated, label) => None,
+                Some(stated) => Some(text!("version ", str_of(stated))),
+                None => targeted.then(|| Text::from("no version")),
+            };
+            if let Some(states) = states {
+                provenance.push(text!(
+                    "commit ",
+                    commit,
+                    " holds a policy record that states ",
+                    states,
+                    ", not version ",
+                    str_of(label),
+                    ", so nothing shows it preceded the runs"
+                ));
             }
         }
         if !provenance.is_empty() {

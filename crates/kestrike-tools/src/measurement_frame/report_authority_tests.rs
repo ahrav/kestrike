@@ -1790,6 +1790,131 @@ fn a_retained_campaign_keeps_the_target_in_the_id_of_its_own_policy_version() {
     );
 }
 
+/// A campaign reads `retained` only where the policy record at its commit states the version its pin
+/// names. Each arm pins a log entry whose version the held record does not state, with the log's
+/// versions in a row and its last entry the loaded record's pin, each held blob under its pinned
+/// digest and the file's id the one its pin derives: a pin of 7 over a record that states 6, a pin of
+/// 5 over a record that states 7, and a pin of 7 over a record that states none. Each reads
+/// `inconclusive` with that one reason. That rejects a judge that takes the pin's label alone. The
+/// retention case holds the control, a held record that states its pin's version.
+#[test]
+fn a_pin_whose_version_the_held_policy_record_does_not_state_is_not_retained() {
+    let (six, six_log) = policy_at(6);
+    let (seven, _) = policy_at(7);
+    let (eight, _) = policy_at(8);
+    let digest = |records: &Records| records.get(RecordKind::Policy).sha256().to_owned();
+    let entry = |version: u64, sha256: &str| {
+        let mut entry = Object::new();
+        entry.insert("version", Value::Integer(Integer::from(version)));
+        entry.insert("sha256", word(sha256));
+        Value::Object(entry)
+    };
+    let policies = |log: &mut Value, edit: &dyn Fn(&mut Vec<Value>)| {
+        edit(list_mut(at_mut(log, RecordKind::Policy.name())));
+    };
+    let mut unversioned = six.get(RecordKind::Policy).document().clone();
+    object(&mut unversioned)
+        .remove("version")
+        .expect("the policy states its version");
+    let unversioned = json::dump(&unversioned).into_bytes();
+    let frame_and_statistics =
+        [RecordKind::Frame, RecordKind::Statistics].map(|kind| six.get(kind).sha256().to_owned());
+    let ten_parts = [COMMIT, PATCH, BASE, PATCH, WARM, "rto", "all"];
+    // A log that names version 7 over the digest `sha256` ahead of the loaded version 8.
+    let later_log = |sha256: &str| {
+        let mut log = six_log.clone();
+        policies(&mut log, &|entries| {
+            entries.push(entry(7, sha256));
+            entries
+                .push(pin(&eight, RecordKind::Policy).expect("a built record holds its version"));
+        });
+        log
+    };
+    // A log that names version 5 over the digest of the record that states 7, under version 6.
+    let mut earlier_log = six_log.clone();
+    policies(&mut earlier_log, &|entries| {
+        entries[4] = entry(5, &digest(&seven));
+    });
+    let unversioned_id = {
+        let mut parts = frame_and_statistics.to_vec();
+        parts.push(hexdigest(&unversioned));
+        parts.extend(ten_parts.iter().map(|part| (*part).to_owned()));
+        format!("measure-{}", &hexdigest(parts.join("/").as_bytes())[..16])
+    };
+    // Each arm: the records the campaign is built under, the held policy bytes where they are not
+    // those records', the pin, the file's id, the loaded records with their log, and what the held
+    // record states.
+    type Arm<'a> = (
+        &'a Records,
+        Option<&'a [u8]>,
+        Value,
+        String,
+        &'a Records,
+        Value,
+        &'a str,
+    );
+    let arms: [Arm<'_>; 3] = [
+        (
+            &six,
+            None,
+            entry(7, &digest(&six)),
+            worked(&six, &ten_parts),
+            &eight,
+            later_log(&digest(&six)),
+            "version 6, not version 7",
+        ),
+        (
+            &seven,
+            None,
+            entry(5, &digest(&seven)),
+            worked(&seven, &[COMMIT, PATCH, BASE, PATCH]),
+            &six,
+            earlier_log,
+            "version 7, not version 5",
+        ),
+        (
+            &six,
+            Some(&unversioned),
+            entry(7, &hexdigest(&unversioned)),
+            unversioned_id,
+            &eight,
+            later_log(&hexdigest(&unversioned)),
+            "no version, not version 7",
+        ),
+    ];
+    for (built, bytes, pinned, id, loaded, log, states) in arms {
+        let mut campaign = Comparison::new(built);
+        campaign.cite(None);
+        object(&mut campaign.value).insert("policy", pinned);
+        identified(&mut campaign.value, &id);
+        let mut files = held(built);
+        if let Some(bytes) = bytes {
+            files.insert(
+                Text::from(format!("{RECORDS_PATH}/policy.json")),
+                bytes.to_vec(),
+            );
+        }
+        let seams = Seams::default()
+            .held(move |_, _, path| Ok(files.get(path).cloned()))
+            .binding(|_, _, _| panic!("a campaign under another policy reaches no hit gate"));
+        let value = campaign.value.clone();
+        let receipt = campaign
+            .report_value(loaded, &log, &value, manifest(), seams)
+            .unwrap_or_else(|refusal| panic!("the campaign reports: {refusal}"));
+        assert_eq!(
+            (string(at(&receipt, "verdict")), reasons_of(&receipt)),
+            (
+                "inconclusive".to_owned(),
+                vec![format!(
+                    "commit {COMMIT} holds a policy record that states {states}, so nothing shows \
+                     it preceded the runs"
+                )]
+            ),
+            "{states}"
+        );
+    }
+}
+
 /// The committed frame and statistics under a policy of `version`, with the log [`build`] gives
 /// them: the committed entries of a lower version, then the built policy's pin.
 fn policy_at(version: u64) -> (Records, Value) {
