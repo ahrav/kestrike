@@ -1551,7 +1551,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
                 let next = VolumeRecord {
                     state: VolumeState::Fresh,
                     next: attach.seq + 1,
-                    events: vec![attach],
+                    events: Vec::from([attach]),
                     ..held.clone()
                 };
                 self.client.replace(read, next)?;
