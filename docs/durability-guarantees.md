@@ -1393,7 +1393,7 @@ object's absence is accounted to it.
   "{trigger:?}: the restart runs at E + 1"), and the obligation record that lists the test says that such a roll skips
   the Publish (`verification/obligations.json`, the record
   `tenure-roll-restarts-at-e-plus-one-and-resumes-before-the-withdrawal`:
-  "a suffix-bound roll publishes and a roll for no free slot or a placement refusal skips the Publish"). The
+  "a roll for no free slot or a placement refusal skips the Publish"). The
   prefix model's section states the same limit for its slots (`quint/README.md`, the prefix model: "With no"
   "in-tenure barrier, a tenure of `SLOTS` slots publishes at most `SLOTS` captures.").
 - **The pass at the open of a cold tenure.** This point states the behavior of the tree that holds this
