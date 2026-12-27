@@ -1083,8 +1083,11 @@ on the evaluator's receive clock and read a zone's status itself:
   10 s, deploy the evaluator with this row's window raised to twice that
   `tick_us`: under the shipped window a zone whose `tick_us` is above 20 s
   reads late on every status of a healthy loop.
-- `status-absent` fires after 60 s. At the shipped windows one long
-  silence fires `status-late` first and `status-absent` 40 s behind it.
+- `status-absent` fires after 60 s. Each of the two rows fires at the
+  evaluator's first evaluation past its own window, so at the shipped
+  windows one long silence passes the window of `status-late` 40 s ahead
+  of that of `status-absent`, and an evaluation that comes more than
+  60 s behind the last accepted status fires both.
   On an evaluator deployed with the window of `status-late` raised to
   twice a zone's `tick_us`, as the entry above states, `status-late`
   fires at twice that `tick_us` and `status-absent` at its own 60 s, both
@@ -3279,7 +3282,8 @@ every other row that reads the status stays quiet, the pages among them,
 as each row's `missing` member states. A zone whose status the evaluator
 never accepted has no series that the two rows read absent, so neither fires
 there, and their silence shows no reader. The service keeps running.
-`status-late` fires 20 s behind the last accepted status, 40 s ahead of
+`status-late` fires at the first evaluation past its window behind the
+last accepted status, 20 s as shipped against the 60 s of
 `status-absent`, and stays quiet where that row does. An evaluator
 that holds both readers, as the rule below asks, raises the same two
 rows from the earlier reader's catalog behind every change of the schema,

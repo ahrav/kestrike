@@ -180,7 +180,10 @@ new owner, raise `E` by one and clear the standby. So the shard and volume recor
 an owner whose attach has ended, and this guide routes the row by the state alone. In either case a third host
 recovers a shard of shared reach through a fresh attach and takeover. Where the owner's process is parked and
 silent, the host's health bit turns false once the loop names a standby
-([RB-handoff](RB-handoff.md#a-transfer-to-an-ended-target)). No row names the parked owner, but for `fresh-refused` on
+([RB-handoff](RB-handoff.md#a-transfer-to-an-ended-target)), unless the agent marked the role as taken over:
+[the health bit of a host](RB-blocker.md#the-health-bit-of-a-host) marks a role by the record its sync reads, so a transfer's target that
+had sent a nomination of the transferred tenure is marked as a takeover's successor is, and its park leaves the
+bit true. No row names the parked owner, but for `fresh-refused` on
 a parked fresh refusal of a shard of single reach. `owner-attach-ended`
 fires for its shard, and on shared reach `need-fresh` fires beside it while `E` is above 0 and the record names no standby, or
 names one whose host reads lost, that holds no live attach of the active volume, or whose live attach of it holds

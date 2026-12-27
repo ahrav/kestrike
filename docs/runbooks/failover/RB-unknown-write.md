@@ -259,10 +259,17 @@ values at equal versions as bytes by the `Item.val.B` strings of the two saved r
   tenure. Save the reply as it came, decide nothing from it, and take step 2's Deviation for that reply.
   The entry now reads another class in `entries.recovery.store`, as where a later entry of the writer superseded
   the one that fired the alarm: keep the alarm record as the evidence of the unknown write, and route the later
-  entry by its own labels. An entry of kind `fresh` and check `confirm` goes to
-  [RB-blocker](RB-blocker.md#a-fresh-acquisition-that-refused-with-no-retirement-request), whose `log` branch
-  escalates. Every other entry leaves this runbook for the
-  [store hold](RB-blocker.md#a-restart-held-on-a-store-error). For the blocker: where the deciding item and the
+  entry by its own labels through [step 3 of RB-blocker](RB-blocker.md#step-3-open-the-section-of-the-check),
+  whose table reads the shard record's reach and the entry's `entries.recovery.next` beside its check and its kind
+  and takes the first row that matches. An entry of kind `fresh` and check `confirm` takes one of three rows there.
+  Beside a shard record of single reach, with `next` `stop` or `restart`, it is that sequence's failed reread or
+  Confirm and goes to [a single-reach sequence that refused](RB-blocker.md#a-single-reach-sequence-that-refused).
+  With `next` `flip` it asks for a retirement and goes to [RB-retirement](RB-retirement.md). On a shard of shared
+  reach with `next` `stop` or `restart` it goes to
+  [a fresh acquisition that refused with no retirement request](RB-blocker.md#a-fresh-acquisition-that-refused-with-no-retirement-request),
+  whose `log` branch escalates. Every other entry takes the row of that table that its labels match: the
+  [store hold](RB-blocker.md#a-restart-held-on-a-store-error) is the row of a store class other than `unknown`
+  with `next` `hold`. For the blocker: where the deciding item and the
   saved evidence of the held attempt establish a third host or a later generation, take step 3's Deviation.
   For the former-standby branch the saved evidence must tie the deciding item to a direct takeover from the
   held writer by its named standby on that shard and active volume, at the same generation and a later `E`.

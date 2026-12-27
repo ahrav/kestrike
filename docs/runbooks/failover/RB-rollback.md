@@ -288,7 +288,7 @@ holds among them, on a step up of the schema and on a return to the earlier one 
 collector's queue and of the evaluator's acceptance: `TBD - BLOCKS EXECUTION`. The check gates the
 install of an executable and holds no start. An equal schema waives no check for an executable whose service opens a deploy phase, since a gate reason appended at an unchanged schema reads in no earlier contract of that schema. A waived check covers the reader alone: it reads no alarm
 catalog at an equal schema. Where the evaluator holds no reader of the schema a run seals, the service keeps
-running, and `status-late` fires, and `status-absent` 40 s behind it, only for a writer and zone of which the
+running, and `status-late` and `status-absent` fire, each at the evaluator's first evaluation past its own configured window behind the last accepted status (20 s and 60 s as shipped; `evaluate` of the reference evaluator in `failover/report/alarm_tests/mod.rs`), only for a writer and zone of which the
 evaluator accepted a status ahead of the silence; both rows are tickets. At a zone's first start with no reader
 the two rows stay quiet: their silence shows no reader, and the check ahead of the install is the one guard.
 [RB-activation step 11](RB-activation.md#step-11-each-release-entry-lists-the-format-set-its-artifact-declares)

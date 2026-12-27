@@ -1197,7 +1197,7 @@
    "document": "docs/runbooks/failover/RB-handoff.md",
    "region": [{"section": "## A transfer to an ended target"}, {"before": "### An active volume whose record names another shard"}],
    "in": ["the park publishes nothing behind the `Starting` status of its incarnation",
-          "the agent reads the parked owner silent once the last status that renewed its silence clock is older than `RESTART_GRACE_US`"],
+          "the agent reads the parked owner silent once the role's silence clock is more than `RESTART_GRACE_US` old"],
    "out": ["no production caller of `Status::parked`",
            "reads unreported past"]},
   {"case": "the_committed_runbooks_say_what_a_park_over_another_shard_s_name_takes_and_what_ends_it",
