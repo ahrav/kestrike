@@ -637,6 +637,9 @@ struct Core {
     refusals: VecDeque<SubmitRefusal>,
     /// Injected completions posted and not yet delivered or reset.
     injected: usize,
+    /// Tokens [`SimDisk::hold_outer`] registered: the driver wrapping this device holds their commands in its own
+    /// queue.
+    outer: Vec<CommandToken>,
     footprint: Footprint,
     /// The next driver call of this kind unwinds.
     unwind: Option<Unwind>,
@@ -1004,6 +1007,7 @@ pub(crate) fn sim_over(config: SimConfig, store: Media) -> (SimDisk, SimControl)
         posted,
         refusals,
         injected: 0,
+        outer: Vec::new(),
         footprint,
         unwind: None,
         unwind_skips: 0,
@@ -2182,6 +2186,42 @@ impl SimDisk {
         core.pending[at].unrung = true;
     }
 
+    /// Registers `token` for a command the driver wrapping this device accepted into its own queue. While the
+    /// registration stands, [`SimControl::try_inject`] refuses a completion for `token` as `Pending`: the wrapping
+    /// driver may still write the command's memory.
+    ///
+    /// # Panics
+    ///
+    /// `hold_outer` panics if the device holds `token` pending or posted, an injection included: the caller's
+    /// `Disk` precondition keeps an outstanding token to one command.
+    pub(crate) fn hold_outer(&mut self, token: CommandToken) {
+        let mut core = self.0.borrow_mut();
+        assert!(
+            core.position(token).is_none()
+                && !core
+                    .posted
+                    .iter()
+                    .any(|posted| posted.completion.token == token),
+            "an outer submission breaks the Disk precondition: {token:?} is outstanding\n{}",
+            core.describe()
+        );
+        core.outer.push(token);
+    }
+
+    /// Each call releases one matching registration, if present. Remaining registrations for `token` continue to
+    /// block injection.
+    pub(crate) fn settle_outer(&mut self, token: CommandToken) {
+        let mut core = self.0.borrow_mut();
+        if let Some(at) = core.outer.iter().position(|held| *held == token) {
+            core.outer.swap_remove(at);
+        }
+    }
+
+    /// Clears the injection guard for all outer registrations.
+    pub(crate) fn drop_outer(&mut self) {
+        self.0.borrow_mut().outer.clear();
+    }
+
     pub(crate) fn ring(&mut self) {
         for command in &mut self.0.borrow_mut().pending {
             command.unrung = false;
@@ -2734,7 +2774,7 @@ impl SimControl {
     ///
     /// # Errors
     ///
-    /// `Gone` when the device is gone, `Pending` when the device still holds the named command pending, since a table would then return a buffer this device may later write, or `Full` when the injections in flight fill the [`ScriptCapacity`].
+    /// `try_inject` returns `Gone` if the device is gone. It returns `Pending` if the device holds the command pending or [`SimDisk::hold_outer`] has an active registration for its token: a table would then return a buffer the command may still write. It returns `Full` if in-flight injections fill the [`ScriptCapacity`].
     pub(crate) fn try_inject(
         &self,
         completion: Completion,
@@ -2744,7 +2784,9 @@ impl SimControl {
         let capacity = core.config.script.injections;
         let refused = if core.gone {
             Some(ScriptReason::Gone)
-        } else if core.position(completion.token).is_some() {
+        } else if core.position(completion.token).is_some()
+            || core.outer.contains(&completion.token)
+        {
             Some(ScriptReason::Pending(completion.token))
         } else if core.injected >= capacity as usize {
             Some(ScriptReason::Full { capacity })
