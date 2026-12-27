@@ -433,7 +433,10 @@ const ZONE_LOST: &[&str] = &[
 /// slot's host and the named standby both hold an attach. The foreign registrant withdraws s0's owner, whose entry
 /// reads the foreign registrant and the retirement request, and the status rows its shard blocked; a zone loss under
 /// impaired evidence rows its shards blocked the same way. The regressed coverage read withdraws the faulted tenure
-/// with its client's alarm clear (`withdrawn-regression`). The regressed shard-record read puts the store
+/// with its client's alarm clear (`withdrawn-regression`): each tenure's duties open a store client over an empty
+/// watermark log, so the page's first version, whose fence is below the tenure's, passes the client and reaches the
+/// fencing. A client that holds the tenure's fence as the page's mark refuses that read as its own regression, which
+/// `store-regression` pages. The regressed shard-record read puts the store
 /// regression watermark on the faulted tenure's entry, and its read under another namespace the store-instance
 /// watermark (`store-instance-change`). A reconciler loop whose read of a shard record returns it under another
 /// namespace, or below a version its client read, withdraws its store client, which its status names
