@@ -126,8 +126,9 @@ such a refusal is the host's setting; the page's bytes are valid and stay as the
 The successor's first start formats and enrolls a device whose two root slots are invalid. A device that holds a
 valid root, of generation `g` or of another enrollment, the device whose `other-device` outcome was the evidence
 included, is refused at `g + 1` until its root slots are cleared: it ends `other-device` when its roots pass root
-validation and reach the label comparison, and an earlier refusal of root validation keeps its own code
-([RB-blocker](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one)).
+validation and reach the label comparison, and an earlier refusal of root validation keeps its own code. No step of this
+guide clears them, and [RB-blocker](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one) names the proofs
+that a clear lacks.
 
 No shipped build performs this change in this increment: no step of the loop reads the evidence, and an owner that
 meets `other-device` or `blank-device` parks with that code

@@ -2812,7 +2812,8 @@ of `Exit::Refused`, HOST-LOSS-KEEPS-VOLUME): the process releases the device, ke
   Neither `other-device` nor `blank-device` shows which device stands behind
   the name, and a root of another format ID can be another shard's enrollment: on a cold open and on a warm one,
   under every label state, retain both root slots and the record. No step of this runbook clears a root slot. No
-  operator and no escalation owner clears a root slot or a root area of a bound device on this runbook's text, and no clear made
+  operator and no escalation owner clears a root slot or a root area of a bound device, or of a disk that any shard's record or any
+  retained copy names, on this runbook's text, and no clear made
   outside the runbook takes the place of a step; the one clear it names is that of a new device ahead of its bind,
   in the second way on below. A
   cleared pair does not make a warm attempt cold, and under a committed label it reads `blank-device`. On an
@@ -2888,7 +2889,9 @@ and the record and escalate to `{escalation_owner}`. The proofs that such a step
 - the disk that is bound is the recorded one by a source other than the host's mappings file, which names the disk that
   was bound last;
 - the shard record, read right ahead of the bind, still names this generation. Behind the shard write of a replacement
-  the recorded device is refused while its roots stand, and what it kept is never served again.
+  the recorded device is refused while its roots stand, and what it kept is never served again;
+- no supervisor starts an owner of the shard between the stop and the end of the bind, and an act whose outcome is
+  unknown is read and settled ahead of a repeat and ahead of the start.
 
 Under a committed label a zone loop that acts on the evidence waits `stopped_dwell_us`, 300 s by default. It counts from
 its first survey that reads the record at this attempt, while the start is still ahead of the roots, so the time that is
@@ -2918,8 +2921,9 @@ or failed, end nothing and zero nothing:
 
 1. The end of the instance takes every process and every local disk of it along, so first prove that nothing else needs
    it. A full scan of the shard records shows no other shard whose `binding:` names the instance or whose owner, standby
-   or spare host is its host. No volume record and no pending receipt names that host for an attach, and no other
-   workload runs there. A record that cannot be read fails the proof. No command keeps a new role off a host between that
+   or spare host is its host. The zone's census reserves no slot on that host, no volume record and no pending receipt
+   names it for an attach, and no other workload runs there. A record that cannot be read fails the proof, and the scan
+   is made again right ahead of the act. No command keeps a new role off a host between that
    scan and the act. Behind the act the instance's `terminated` row is evidence by itself that the tenure is lost,
    whatever the new disk holds, and it counts on a whole and timely listing of a loop that surveys at that time. The row
    leaves the listing within about an hour, and an instance that ended while no loop looked leaves no evidence. A stopped
@@ -2930,8 +2934,9 @@ or failed, end nothing and zero nothing:
    kept, and a zeroing of another shard's disk destroys that shard's. So first prove that the disk is new: a record of
    its hand-out to this instance names its serial, no shard, mappings file or other workload holds it, and one open
    device is held from the check to the write. The bytes prove none of that, since a damaged root whose first bytes are
-   lost reads as the random bytes of a new disk. They can only forbid the act: zero nothing over an area with any other
-   byte in its first 16,384, with a later root slot that starts with the root magic, or with a read that fails.
+   lost reads as the random bytes of a new disk. They can only forbid the act: zero nothing over an area with a byte
+   other than zero in its first 16,384, with a later root slot that starts with the root magic, or with a read that
+   fails.
 
 Neither way is for a shard of `Reach::Attached`. A network volume states its volume ID as its serial, so no new volume
 stands under the recorded name. Its owner's parked entry counts only from a live host, and beside an ended instance
