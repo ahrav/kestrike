@@ -1257,12 +1257,16 @@ impl Agent {
     /// restart that parked ahead of any served tenure on a refusal for want of a holder (`recover::unheld_status`)
     /// or of a shard record that no host can complete on (`recover::uncompletable_status`). It reads `Parked` with
     /// the label `refused`, and its own entry holds the role `Owner`, no tenure and a refused recovery whose check
-    /// is `unheld`, or is `named` or `coverage` under the recovery kind `restart`. A park that stands publishes the
-    /// status every status period, so the
-    /// agent's last receipt of it grows older than the restart grace only where the process hangs, is suspended
-    /// or has ended, or where one park call and the role read behind it together outlast the grace. The agent
-    /// cannot tell these apart, and it reads no record for a repair. A parked refusal of any other check stays
-    /// outside the silence rule.
+    /// is `unheld`, or is `named` or `coverage` under the recovery kind `restart`. A takeover and a fresh first
+    /// acquisition refuse under the labels `named` and `coverage` as well, and the kind keeps their refusals out.
+    /// The label `coverage` covers every refusal of a restart's coverage fence, and this predicate cannot tell the
+    /// page cap's from another: it relies on `recover::uncompletable`, which gives a parked status with such an
+    /// entry to the page cap's alone. A park that published this shape for another coverage refusal would count
+    /// toward silence here with no edit of this match. A park that stands publishes the status every status
+    /// period, so the agent's last receipt of it grows older than the restart grace only where the process hangs,
+    /// is suspended or has ended, or where one park call and the role read behind it together outlast the grace.
+    /// The agent cannot tell these apart, and it reads no record for a repair. A parked refusal under any other
+    /// label stays outside the silence rule.
     fn refused_park(status: &Status) -> bool {
         let refused = |entry: VolumeEntry| {
             let part = entry.recovery;
