@@ -6133,7 +6133,7 @@
    "document": "docs/runbooks/failover/RB-zone-hold.md",
    "region": [{"flat": true}],
    "in": ["a document that counts reads `refused` or `unread` under `directory_read.outcome`: the loop refused the file, or could not read it, and the two take different acts",
-          "That rule acts on `directory_read` alone and waits three tick periods where this step's timeout is shorter."],
+          "The README's rule acts on `directory_read` alone and waits three tick periods where this step's timeout is shorter."],
    "out": ["the file was refused; ",
            "waits two tick periods"]},
   {"case": "the_committed_runbooks_read_the_run_and_the_directory_read_of_a_status_document",

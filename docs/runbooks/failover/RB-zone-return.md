@@ -105,9 +105,12 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   calling for another read under the lock.
 - **Target proof:** `{zone_name}`.
 - **Action:** set the operator hold with [RB-zone-hold](RB-zone-hold.md), so no fresh host attaches to a shard
-  whose owner is about to return. Under the directory lock of that runbook's edit and ahead of the write, record
-  the three things that runbook's step 1 asks: the hold's value as read, the reason recorded for it, and whether
-  this run changes it.
+  whose owner is about to return. Under the directory lock of that runbook's edit and ahead of the write, on
+  every pass through this step, whatever ordered it and also where it writes no flag, first take the first reply
+  and the pass's document as the check in step 2 of RB-zone-hold places and judges them, and where a stop of
+  that check ends the pass, read no hold and record no claim on that pass, and repeat this step as that stop
+  orders; otherwise record the three things that runbook's step 1 asks: the hold's value as read, the reason
+  recorded for it, and whether this run changes it.
   At each read under the lock that finds the hold true, this run writes no flag: the hold is its own if step 1
   of RB-zone-hold names this run as setter; otherwise record it as inherited with its reason and go on under it.
   On the first or any
@@ -138,10 +141,10 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   step's pass, and the sample's document stands for the review's. If the sample cannot be read fresh or reads
   `directory_version` null, follow the pause or the directory refusal route below. Otherwise, where the versions
   differ, or equal versions lack either reading, go back to this step under the lock to read the hold and look
-  for its setter again, whatever `holds.operator` reads. On every pass through this step, whatever ordered it
-  and also where it writes no flag, record with the `version` read with the hold under the directory lock,
-  before any write on that pass, the reconciler unit's `InvocationID` as the target proof's readings of step 1
-  of RB-zone-hold print it beside that `version`.
+  for its setter again, whatever `holds.operator` reads. On every pass through this step that reaches the read
+  of the hold, whatever ordered it and also where it writes no flag, record with the `version` read with the
+  hold under the directory lock, before any write on that pass, the reconciler unit's `InvocationID` as the
+  target proof's readings of step 1 of RB-zone-hold print it beside that `version`.
   After this run sets the hold, expect one repeat at the raised version; if the hold still reads true, that pass
   writes no flag.
   If a fresh document cannot be read, record that and stay paused. If `directory_version` is null, record the
@@ -205,9 +208,13 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   hold, also its execution, the `zone` and `version` read, the time of that read under the lock, and that it
   relies on the hold from that read on, recorded before this run releases the directory lock, and, at this
   step's rollback (not a restore of a refused edit after which the run goes on), this run's end; where this run
-  set the hold, also its own reason for the hold, as step 1 of RB-zone-hold records it. On every pass through
-  this step, keep beside the `version` the reconciler unit's `InvocationID` that the Action records with it from
-  the target proof's readings.
+  set the hold, also its own reason for the hold, as step 1 of RB-zone-hold records it. For a pass through this
+  step that a stop of the check in step 2 of RB-zone-hold ended, keep what step 1's Evidence of that runbook
+  asks of such a pass. On every pass through this step that reaches the read of the hold, keep beside the
+  `version` the reconciler unit's `InvocationID` that the Action records with it from the target proof's
+  readings. For each hold sample's check, keep the sample's document (`directory_version`, `tick` and
+  `run.invocation`), the reconciler unit's state and `InvocationID` from the second reply behind the sample's
+  document, and whether both readings held together.
   Where this run records a stop as this step's Rollback orders, record here what stopped it, with the step and
   any read it stopped at; on a repeat of this step, the step or the review that ordered it and whether that pass
   reached its read under the lock; each host started in step 3 that still awaits step 4's verification and each
@@ -533,23 +540,23 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   stopped: the verified batches keep running, the later hosts stay down, and the record names the shard, its
   blocker and the batches started. While the return is stopped, read `holds.operator` at each review of it, as
   step 2 of RB-zone-hold reviews a hold, and record it as read; where it reads false, step 1's Action applies.
-  A stopped return that is shown not to have relied on an inherited hold or whose step 1 Evidence, read then,
-  records no abandonment of this run (step 1 of RB-zone-hold) continues once the shard's owner entry reads
-  `entries.recovery.outcome` `completed` and `entries.serving` `serving`, or once RB-blocker ends with the shard
-  served by the host its record names. Then repeat step 2, and verify by step 4 the hosts of the stopped batch
-  that were started, every owner entry of theirs included: those two fields are short of step 4's reads, and step
-  4's Deviation applies, so an entry that serves with a withhold or a refusal label, an entry that serves
-  without the warm load, a host that does not run or report, or an
-  origin rate past `{origin_load_budget}` above `{origin_baseline}` keeps the return stopped. Then repeat step 2
-  once more, right before the start, as the Precondition asks before each batch: that step 4 pass takes time and
-  reads the shards of the started hosts alone, and a write that a stopped host left in flight can commit in the
-  meantime (this step's Rollback row). Then start the hosts of the stopped batch that were not yet started, in
-  the Action's order within a batch: each shard's owner first, verified by step 4 before any other host of the
-  batch that holds a live attach of that shard's volume, and the hosts of a cycle together in one act. The
-  operator hold does not stand in for that order: it withholds a new attach and not the designation of a host
-  that holds a live attach (HOLDS in `failover/zone_loop/plan.rs`). Verify the whole batch by step 4, and only
-  then start the next batch. A stop that RB-blocker ends at an escalation stays stopped until
-  `{escalation_owner}` decides.
+  A stopped return that is shown not to have relied on an inherited hold or whose step 1 Evidence, read then
+  under the directory lock still held for step 1's read of the hold, records no abandonment of this run (step 1
+  of RB-zone-hold) continues once the shard's owner entry reads `entries.recovery.outcome` `completed` and
+  `entries.serving` `serving`, or once RB-blocker ends with the shard served by the host its record names. Then
+  repeat step 2, and verify by step 4 the hosts of the stopped batch that were started, every owner entry of
+  theirs included: those two fields are short of step 4's reads, and step 4's Deviation applies, so an entry
+  that serves with a withhold or a refusal label, an entry that serves without the warm load, a host that does
+  not run or report, or an origin rate past `{origin_load_budget}` above `{origin_baseline}` keeps the return
+  stopped. Then repeat step 2 once more, right before the start, as the Precondition asks before each batch:
+  that step 4 pass takes time and reads the shards of the started hosts alone, and a write that a stopped host
+  left in flight can commit in the meantime (this step's Rollback row). Then start the hosts of the stopped
+  batch that were not yet started, in the Action's order within a batch: each shard's owner first, verified by
+  step 4 before any other host of the batch that holds a live attach of that shard's volume, and the hosts of a
+  cycle together in one act. The operator hold does not stand in for that order: it withholds a new attach and
+  not the designation of a host that holds a live attach (HOLDS in `failover/zone_loop/plan.rs`). Verify the
+  whole batch by step 4, and only then start the next batch. A stop that RB-blocker ends at an escalation stays
+  stopped until `{escalation_owner}` decides.
 - **Retry or reconcile:** the supervisor reruns; the operator starts each host once.
 - **Rollback or roll-forward:** keep a verified batch running and pause the later starts (step 4's deviation).
   Stopping hosts whose owners serve is no rollback: a live standby of an earlier batch is nominated and takes the
@@ -865,19 +872,25 @@ ends the tenure short of `live`, so its entry never reads `serving`.
 - **Action:** clear the operator hold with [RB-zone-hold](RB-zone-hold.md), where the hold that this step
   reads under the directory lock is this run's own: this run is the run that set it, as step 1 of RB-zone-hold
   finds that run. Under the directory lock of that runbook's edit and ahead of the write, record again the hold's
-  value as read, the reason recorded for it, and whether this run changes it.
+  value as read, the reason recorded for it, and whether this run changes it. Where a stop of the check in step
+  2 of RB-zone-hold ends this step's pass under the lock before the hold is read, write nothing, record no
+  completion, release the lock, run step 1 again and then repeat this step's full precondition once a fresh
+  admitted sample reads true without calling for another read under the lock.
   If the hold reads false under the lock, take the false branch below.
   If it reads true, before clearing the hold or recording completion, the two persons compare the `version`
   now read under the
   lock with the `version` this run read with the hold under the lock before any write on its latest pass through
   step 1, each together with the reconciler unit's `InvocationID` that the target proof's readings print beside
-  it, which this run records with the `version` on every pass; an `InvocationID` that was not read or not
-  recorded counts as one that differs; where they differ, or where they are equal and the check in step 2 of
-  RB-zone-hold lacks either reading (under the limits stated there; the first reply and the pass's document are
-  those of that pass, and a fresh admitted sample at that `version` reading `holds.operator` true in the place
-  of the review's and then the second reply are read under this lock), write nothing, record no completion,
-  release the lock and run step 1 again, then repeat this step's full precondition once a fresh admitted sample
-  reads true without calling for another read under the lock.
+  it, which this run records with the `version` on every pass that reaches the read of the hold; an
+  `InvocationID` that was not read or not recorded counts as one that differs; where they differ, or where they
+  are equal and the check in step 2 of RB-zone-hold lacks either reading (under the limits stated there; the
+  first reply and the pass's document are those of that pass, and a fresh admitted sample at that `version`
+  reading `holds.operator` true in the place of the review's and then the second reply are read under this lock,
+  behind the last reading of this step's target proof and behind this step's read of the hold), write nothing,
+  record no completion, release the lock and, where the sample under this lock cannot be read fresh or reads
+  `directory_version` null, follow first the pause or the directory refusal route of step 1's Action; then run
+  step 1 again, then repeat this step's full precondition once a fresh admitted sample reads true without
+  calling for another read under the lock.
   An inherited hold stays set at
   the return's completion, whether step 1 recorded it as set before this run or another run set it since: this
   step clears it only where its
@@ -931,7 +944,10 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   an inherited hold, also what showed that its reason's event had ended, as step 1 of RB-zone-hold records it.
   For the Action's compare, keep beside each `version` compared the reconciler unit's `InvocationID` that the
   target proof's readings print beside it: the one recorded with the `version` on this run's latest pass through
-  step 1, and the one read with the `version` under this step's lock.
+  step 1, and the one read with the `version` under this step's lock. Where that compare goes on to the check,
+  keep the sample's document read under this step's lock (`directory_version`, `tick` and `run.invocation`), the
+  reconciler unit's state and `InvocationID` from the second reply behind that sample, and whether both readings
+  held together.
   For each named row, keep the row, its shard record and its receipt as last read ahead of the clear, the count told
   with the bound and the units it was taken from, and the row of the first document behind the clear.
   Where this run recorded a hold as relied on, at completion record the return's completion as this run's end in

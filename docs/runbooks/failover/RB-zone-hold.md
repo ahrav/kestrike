@@ -146,35 +146,38 @@ escalate to `{escalation_owner}` with the rows.
   which [RB-correlated-hold](RB-correlated-hold.md) does past `{replacement_wait}` at the latest.
 - **Target proof:** the directory file's `zone` is `{zone_name}`'s number, and the proof
   [editing the directory file](README.md#editing-the-directory-file) asks.
-- **Action:** under the directory lock that the edit holds, and ahead of the write, read `zone_hold` in the
-  current file and record three things: the hold's value as read, the reason recorded for it, and whether this
-  run changes it. The directory file holds the hold as one flag and has no field for a reason (`zone_hold` in
-  `failover/zone_loop/directory.rs`; [the reconciler guide](../../agents/reconciler.md#directory-file) lists the
-  file's fields), so the reason of a hold stands in the Evidence of the run that set the hold: read the reason
-  there, and where no evidence names one, record that. A run is one execution of this runbook by itself, or of
-  the runbook that sets or clears the hold through this step. For a hold read under the lock, look for the
-  latest admitted set from `false` that meets the following rule for naming the setter, latest by order of
-  admission and not by `version` alone; where the runs' Evidence does not show which run made that set, name no
-  setter and record the reason as unknown. If the runs' Evidence links that admitted set to the run that made it
-  and to this file without a later admitted clear and records no flag change above this `version`, name that run
-  as setter, with its reason; otherwise name no setter and record the reason as unknown. Where a restore kept
-  the hold set over an attempted set whose admission the runs' Evidence still leaves unknown, name a run as
-  setter, with its reason, if the Evidence shows that it read `false` under the lock before the attempt and made
-  both the attempt and the admitted restore, excludes any flag change between them, and links that run's
-  admitted set from `false`, whether the attempt or the restore, to this file without a later admitted clear and
-  records no flag change above this `version`. Its clear still waits for the two persons' read of relying runs
-  from the attempted set's `version` (inclusive), or the lowest such attempted `version` (inclusive) where
-  restores follow one another for this hold. At either start, the search and read cover all lower versions as
-  well where the Evidence does not rule out a directory file below that start since the change that set the
-  hold. Without that proof name no setter, record the reason as unknown and leave the hold set under step 2's
-  reviews; this runbook gives no clear for it. For any hold that reads `true` under the lock with no setter
-  named, the question goes to this runbook's escalation owner, who decides nothing new. A run changes the
-  flag only
-  where the value read is the opposite of the value it sets, and writes nothing otherwise. A hold that already
-  reads `true` when the run begins is an inherited hold: another run set it, for that run's reason. A hold that
-  this run itself set, at its start or behind another run's clear, is its own and not inherited, while this run
-  is still the run that set it by that rule: where another run changed the flag since, the hold now read is an
-  inherited hold, whatever this run recorded earlier.
+- **Action:** under the directory lock that the edit holds, and ahead of the write, on every pass through this
+  step, the first or a repeat, of this runbook or of a runbook that sets or clears the hold through this step,
+  and also where it writes no flag, first take the first reply and the pass's document as the check in step 2's
+  Action places and judges them, and where a stop of that check ends the pass, follow it and read no hold;
+  otherwise read `zone_hold` in the current file and record three things: the hold's value as read, the reason
+  recorded for it, and whether this run changes it. The directory file holds the hold as one flag and has no
+  field for a reason (`zone_hold` in `failover/zone_loop/directory.rs`;
+  [the reconciler guide](../../agents/reconciler.md#directory-file) lists the file's fields), so the reason of a
+  hold stands in the Evidence of the run that set the hold: read the reason there, and where no evidence names
+  one, record that. A run is one execution of this runbook by itself, or of the runbook that sets or clears the
+  hold through this step. For a hold read under the lock, look for the latest admitted set from `false` that
+  meets the following rule for naming the setter, latest by order of admission and not by `version` alone; where
+  the runs' Evidence does not show which run made that set, name no setter and record the reason as unknown. If
+  the runs' Evidence links that admitted set to the run that made it and to this file without a later admitted
+  clear and records no flag change above this `version`, name that run as setter, with its reason; otherwise
+  name no setter and record the reason as unknown. Where a restore kept the hold set over an attempted set whose
+  admission the runs' Evidence still leaves unknown, name a run as setter, with its reason, if the Evidence
+  shows that it read `false` under the lock before the attempt and made both the attempt and the admitted
+  restore, excludes any flag change between them, and links that run's admitted set from `false`, whether the
+  attempt or the restore, to this file without a later admitted clear and records no flag change above this
+  `version`. Its clear still waits for the two persons' read of relying runs from the attempted set's `version`
+  (inclusive), or the lowest such attempted `version` (inclusive) where restores follow one another for this
+  hold. At either start, the search and read cover all lower versions as well where the Evidence does not rule
+  out a directory file below that start since the change that set the hold. Without that proof name no setter,
+  record the reason as unknown and leave the hold set under step 2's reviews; this runbook gives no clear for
+  it. For any hold that reads `true` under the lock with no setter named, the question goes to this runbook's
+  escalation owner, who decides nothing new. A run changes the flag only where the value read is the opposite of
+  the value it sets, and writes nothing otherwise. A hold that already reads `true` when the run begins is an
+  inherited hold: another run set it, for that run's reason. A hold that this run itself set, at its start or
+  behind another run's clear, is its own and not inherited, while this run is still the run that set it by that
+  rule: where another run changed the flag since, the hold now read is an inherited hold, whatever this run
+  recorded earlier.
   A run that reads the hold as inherited and goes on under it relies on the hold, and records that in its
   Evidence under this step before it releases the lock, also where it writes no flag: beside the three things,
   it gives its execution a name unique among the runs that relied on any hold of this zone and records the
@@ -290,9 +293,9 @@ escalate to `{escalation_owner}` with the rows.
   `zone_hold` alone behind it. Where the Precondition asks for
   the controller's proof, hand over the two lines that part 5's `install` printed behind its rename; the line
   that part 4's `check` printed ahead of the rename is no proof.
-- **Expected invariant:** the next document reads the new `directory_version` and `holds.operator`. After a run
-  that wrote nothing, the document reads the `directory_version` the run found and `holds.operator` as the run
-  read the flag.
+- **Expected invariant:** the next document reads the new `directory_version` and `holds.operator`. After a pass
+  that read the hold and wrote nothing, the document reads the `directory_version` that pass found and
+  `holds.operator` as that pass read the flag.
 - **Timeout:** one tick.
 - **Deviation:** a document that counts reads `refused` or `unread` under `directory_read.outcome`: the loop
   refused the file, or could not read it, and the two take different acts; leave
@@ -300,7 +303,8 @@ escalate to `{escalation_owner}` with the rows.
   follow the README's rule, and ahead of a restore that writes `false` make the read if this step's Rollback
   asks for it. A run cannot complete the search for its claim's read-back, or cannot read back that claim
   through it: it stops as the Action states.
-  That rule acts on `directory_read` alone and waits three tick periods where this step's timeout is shorter.
+  The README's rule acts on `directory_read` alone and waits three tick periods where this step's timeout is
+  shorter.
   Check the restore with `--prior` and the kept copy, as that rule's repair states: its line names the kept copy as
   the file last admitted and reads from the kept version to the restore's, with `zone_hold false -> true` beside it
   where the restore keeps the hold set over a kept copy that reads `false`, and it holds only under the
@@ -316,9 +320,9 @@ escalate to `{escalation_owner}` with the rows.
   restore admitted, do not count it as having returned the flag or kept the hold set: record in this step's
   Evidence whether the reads exclude its admission or leave it unknown. Where the README's wait ends without
   proof, change nothing and take its escalation. On a refusal of this file follow the README's rule for the
-  journal check, and ahead of a restore that writes `false` make the read if this Rollback asks for it. A
-  restore of a refused edit after which the run goes on is not the run's end and ends no claim; record that
-  run's end only where the execution goes no further.
+  end of an edit and the repair of a refused edit, and ahead of a restore that writes `false` make the read if
+  this Rollback asks for it. A restore of a refused edit after which the run goes on is not the run's end and
+  ends no claim; record that run's end only where the execution goes no further.
   For a later clear by that run, follow the Action's rule for the run it
   names as setter, with the two persons' read of relying runs under the lock first. A run
   that found the hold inherited and wrote nothing returns nothing: the hold stays set, and so does a hold that
@@ -338,13 +342,18 @@ escalate to `{escalation_owner}` with the rows.
   of this step that wrote no flag or at any other point: leave any claim standing, and record a stop, not a
   rollback.
 - **Evidence:** both versions, and the three things the Action records. For this pass, keep the reconciler
-  unit's state and `InvocationID` from the check's first reply, taken under the lock before the hold was read,
-  and `directory_version`, `tick` and `run.invocation` from the status document read under the same lock behind
-  that reply. For each write through this step, including a rollback, keep the compared versions and what the
-  comparison showed, without key material. Record the document showing the written `directory_version` and
-  `holds.operator` if seen, and any refusal; mark an unproved outcome unknown. On refusal record the attempted
-  version and the refusal tick and journal check as available. If the previous content was not restored, record
-  that. For a restore, link those records to its recorded new version.
+  unit's state and `InvocationID` from the check's first reply, taken under the lock behind the last reading of
+  this step's target proof and before the hold was read, the `InvocationID` under which this step's target proof
+  counted its document on that pass, and `directory_version`, `tick` and `run.invocation` from the status
+  document read under the same lock behind that reply. For a pass that a stop of that check ended, keep of these
+  what the pass read, and that it read no hold and took no document of the check; the other records that this
+  Evidence asks are those of a pass that reaches the read of the hold, also where it writes no flag, and no
+  release of the lock waits for the record of a pass that a stop ended. For each write through this step,
+  including a rollback, keep the compared versions and what the comparison showed, without key material. Record
+  the document showing the written `directory_version` and `holds.operator` if seen, and any refusal; mark an
+  unproved outcome unknown. On refusal record the attempted version and the refusal tick and journal check as
+  available. If the previous content was not restored, record that. For a restore, link those records to its
+  recorded new version.
   Keep the document showing the restored version and flag, or record whether the reads exclude its admission
   or leave it unknown. Record whether the reads from the attempt through the restore rule out admission of the
   attempted edit. A run that sets the hold records its
@@ -393,18 +402,22 @@ escalate to `{escalation_owner}` with the rows.
   With no such read, watch without comparing versions; take step 1 before relying on the hold.
   Equal versions stand for the hold read on that latest pass only where two readings hold together, drawn from
   item 9 of the capacity proof of [RB-host-replacement](RB-host-replacement.md). The first is of the unit: on
-  that pass, under the lock and before reading the hold, take the reconciler unit's state and `InvocationID`
-  from one reply (`systemctl show -p ActiveState -p InvocationID kestrike-reconciler` on `{reconciler_host}`)
-  and record the `InvocationID`; behind the last document of this check take both again from one reply of the
-  same command. This reading holds where both replies read `active`, the first reads the `InvocationID` under
-  which step 1's target proof counted its document on that pass and the second reads the recorded
-  `InvocationID`; a reply that lacks one of the two is a reading that failed, and an `InvocationID` of the
-  target proof that was not read or not recorded counts as one that differs. Where the first reply's
-  `InvocationID` differs from the target proof's when the hold is to be read, also where the pass writes no
+  that pass, under the lock, behind the last reading of step 1's target proof and before reading the hold, take
+  the reconciler unit's state and `InvocationID` from one further reply
+  (`systemctl show -p ActiveState -p InvocationID kestrike-reconciler` on `{reconciler_host}`) and record the
+  `InvocationID`; behind the last document of this check take both again from one reply of the same command.
+  This reading holds where both replies read `active`, the first reads the `InvocationID` under which step 1's
+  target proof counted its document on that pass and the second reads the recorded `InvocationID`; a reply that
+  lacks one of the two is a reading that failed, and an `InvocationID` of the target proof that was not read or
+  not recorded counts as one that differs. Where the first reply fails, lacks one of the two or reads another
+  state than `active`, or its `InvocationID` differs from the target proof's, also where the pass writes no
   flag, read no hold, do not rely on the hold and take no document of this check: write nothing, release the
-  lock and run step 1 again. The second is of the documents: on that pass, still under the lock and behind the
-  first reply, read the status document's `directory_version`, `tick` and `run.invocation`; it is the pass's
-  document where its `directory_version` equals that `version` digit for digit. This reading holds where the
+  lock and run step 1 again. The second is of the documents: on that pass, still under the lock, behind the
+  first reply and before reading the hold, read the status document's `directory_version`, `tick` and
+  `run.invocation`; it is the pass's document where its `directory_version` equals that `version` digit for
+  digit. Where that document cannot be read, or reads in `run.invocation` null or another value than the first
+  reply's `InvocationID`, also where the pass writes no flag, it is no document of this check: read no hold, do
+  not rely on the hold, write nothing, release the lock and run step 1 again. This reading holds where the
   review's document reads a higher `tick` than the pass's document and both documents read in `run.invocation`
   the `InvocationID` of the first reply and of the second reply.
   Together the two show one invocation of the unit from the first reply to the second, the one under which step
@@ -413,9 +426,22 @@ escalate to `{escalation_owner}` with the rows.
   not show that a tick read the directory file as this run read it under the lock. Nor do they show that the
   file was not set back to its previous content and `version` and then written again at the `version` read under
   the lock without a restart: ruling that out rests on every writer keeping the rule of [editing the directory
-  file](README.md#editing-the-directory-file). Where the versions differ, or equal versions lack either reading,
-  go back to step 1 under the lock to read the hold and look for its setter again, whatever `holds.operator`
-  reads.
+  file](README.md#editing-the-directory-file). Where the review's document is a fresh document, read while this
+  run holds no directory lock, and reads `holds.operator` true and the `tick` of the pass's document, with the
+  same `directory_version` digit for digit and in `run.invocation` the `InvocationID` of the first reply, and no
+  reply already taken behind it (none is taken to learn this) would fail as the second reply, it decides
+  nothing: record that, rely on no hold by it, set, start, clear and complete nothing on it, leave the pass's
+  document as taken and, still holding no directory lock, read the status document again until it reads another
+  `tick` or another `run.invocation`, for at most two tick periods (`tick_us`) of elapsed time behind the first
+  read of the document that decided nothing; no later read, reply or document starts that time again, and it
+  holds in the place of the calling step's timeout for that read; the first document that reads so is the
+  review's document and the last document of this check, whatever it reads; a read so made is no repeat of step
+  1; and where each read inside that time still shows that `tick` under that `run.invocation`, the reading of
+  the documents is lacking, which is no case of a fresh document that cannot be read. If a fresh document cannot
+  be read at a review or the review's document reads `directory_version` null, follow first the rule below on a
+  fresh document that cannot be read or the rule on a null version below, each of which takes this review again.
+  Otherwise, where the versions differ, or equal versions lack either reading, go back to step 1 under the lock
+  to read the hold and look for its setter again, whatever `holds.operator` reads.
   After this run sets the hold, expect one repeat at the raised version; if the hold still reads true, that pass
   writes no flag.
   If a fresh document cannot be read, record that, do not rely on the hold an older document displays, and, if
@@ -472,7 +498,8 @@ escalate to `{escalation_owner}` with the rows.
   clears and a new attach starts.
 - **Timeout:** `{zone_hold_review}` between reviews of the hold.
 - **Deviation:** a shard with a fresh need waits on a step the hold stops, as the action lists them, and so does a
-  `Replacing` row that waits for the hold alone: weigh clearing the hold, with step 1's count for such rows. A run of
+  `Replacing` row that waits for the hold alone: weigh clearing the hold, with step 1's count for such rows,
+  where step 1 gives a clear for this hold; where step 1 gives none, the hold stays set. A run of
   [RB-zone-return](RB-zone-return.md) that has started a host clears it by its own step 5 alone. Weigh it as well for a row in phase `Recorded` under the standby its record names where the owner
   reads lost (Expected invariant): the hold withholds the attach that standby needs before it can take over,
   unless the row's blocker reads `ControlPlaneUnavailable`, where the volume's health is unread and
