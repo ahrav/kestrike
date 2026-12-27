@@ -9991,8 +9991,8 @@
     },
     "source-anchors": {
       "targets": [
-        "source_anchors",
-        "streams"
+        "listing_streams",
+        "source_anchors"
       ]
     },
     "spdk-sys": {
