@@ -1,6 +1,6 @@
 //! The shared inputs held apart from the entries a run reserves in its state directory and in the cell's device directory.
 //!
-//! - NO-INPUT-RESERVED: at the check, no input that these checks pass leads to or through a name that the cell reserves in the state directory or the kind's measure case publishes its capture samples under, by the spelling of its path, or through an entry of [`reserved_numbers`] or of [`acquired_numbers`], by the device and inode of each level it leads through. The second are compared ahead of the owner lock's acquisition, which removes or moves such an entry. A level that cannot be read, otherwise than as a missing entry, is held as taken. Held by their spelling alone are the tools' outputs `cell-tape` and `cell-measures` and the aside names of the record and the samples, so a hard link of one passes. The names that a characterization's own `fio-run` writes, its job, its output and its receipt with the receipt's `.part` form, are held by no check here.
+//! - NO-INPUT-RESERVED: at the check, no input that these checks pass leads to or through a name that the cell reserves in the state directory or the kind's measure case publishes its capture samples under, by the spelling of its path, or through an entry of [`reserved_numbers`] or of [`acquired_numbers`], by the device and inode of each level it leads through. The second are compared ahead of the owner lock's acquisition, which can remove or move such an entry. An entry that takes one of their names between the comparison and the acquisition is not compared. A level that cannot be read, otherwise than as a missing entry, is held as taken. A reserved name whose entry neither set reads is held by its spelling alone, so a hard link of it passes: among them are the tools' outputs `cell-tape` and `cell-measures` and, in this tree's cell alone, the aside names of the record and the samples. The names that a characterization's own `fio-run` writes, its job, its output and its receipt with the receipt's `.part` form, are held by no check here.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -11,6 +11,7 @@ use super::super::cell::inputs::Inputs;
 use super::super::cell::measure::collides;
 use super::super::cell::record::{self, SAMPLES};
 use super::super::cell::state;
+use super::super::cell::units::digest_formed;
 use super::cell_form;
 
 /// The name the kind's measure case publishes its capture samples under. That case's next run removes the entry as an earlier run's output.
@@ -22,7 +23,7 @@ fn missing(error: &std::io::Error) -> bool {
     matches!(error.kind(), NotFound | NotADirectory)
 }
 
-/// `path` resolved at its deepest standing directory, with the rest of the path below it. `None` where a level cannot be resolved for another reason than a missing entry.
+/// `path` with its longest leading part that resolves in its resolved form, links followed, and the rest of the path below it. That part can be the whole path, and it can lead to a file. `None` where a level cannot be resolved for another reason than a missing entry.
 fn resolved(path: &Path) -> Option<PathBuf> {
     for above in path.ancestors() {
         let here = above.as_os_str().is_empty();
@@ -125,7 +126,7 @@ type Reserved = std::collections::HashSet<(u64, u64)>;
 ///
 /// # Errors
 ///
-/// The error of a listing, and that of a lookup or an open that reads other than a missing entry. An entry that is no directory at a name of the store is no error: it has no records.
+/// The error of a listing, and that of a lookup or an open that reads other than a missing entry. An entry that is no directory at a name of the store is no error: it has no records. At the device directory's name it is one.
 fn reserved_numbers(held: &Path, device: &Path) -> std::io::Result<Reserved> {
     reserved_numbers_by(held, device, &|dir| std::fs::read_dir(dir))
 }
@@ -273,47 +274,48 @@ fn aliased_among(
     given(targets.as_ref(), inputs).iter().find_map(aliased)
 }
 
-/// Whether an acquisition of the owner lock can remove or move an entry `name` of the state directory: it sweeps the staged form of each record of the bind, and it moves the bind's discarded record back to the record's name.
+/// The bind's discarded record in the state directory, which an acquisition of the owner lock in this tree can move back to the record's name. The start commit's cell has no such name, so it is spelled here.
+const DISCARD: &str = "cell-discard";
+
+/// Whether `name` is the staged form of a record of the bind, which an acquisition of the owner lock in this tree sweeps from the state directory. The match is by name alone, so an entry that the sweep would keep, as one with a second link, counts too. The start commit's acquisition sweeps and moves nothing, and the comparison there is the same.
 fn swept(name: &std::ffi::OsStr) -> bool {
     use crate::bind::{
         AUTHORITY_NAME, MAPPINGS_NAME, REFUSAL_PREFIX, STAGING_SUFFIX, UNCONFIRMED_PREFIX,
     };
-    let digest = |text: &str| {
-        text.len() == 64
-            && text
-                .bytes()
-                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
-    };
     let record = |name: &str| {
         let of_digest = [REFUSAL_PREFIX, UNCONFIRMED_PREFIX].map(|ahead| name.strip_prefix(ahead));
         [MAPPINGS_NAME, AUTHORITY_NAME].contains(&name)
-            || of_digest.into_iter().flatten().any(digest)
+            || of_digest.into_iter().flatten().any(digest_formed)
     };
-    name.to_str().is_some_and(|name| {
-        name == "cell-discard" || name.strip_suffix(STAGING_SUFFIX).is_some_and(record)
-    })
+    let staged = name
+        .to_str()
+        .and_then(|name| name.strip_suffix(STAGING_SUFFIX));
+    staged.is_some_and(record)
 }
 
-/// The numbers of the owner lock's file in `held`, whose mode an acquisition of the lock can change, and of each entry there that [`swept`] names. A name with no entry gives no numbers.
+/// The numbers of each entry of `held` that an acquisition of the owner lock can act on: the lock's own file, whose mode it can change, [`DISCARD`], and each entry that [`swept`] names. The first two are looked up by name, as the acquisition looks them up, and give no numbers where nothing stands.
 ///
 /// # Errors
 ///
-/// The error of the listing, and that of a lookup that reads other than a missing entry.
+/// The error of the listing, that of a lookup by name that reads other than a missing entry, and that of the lookup of a listed entry, a missing one among them: the directory changed under the scan.
 fn acquired_numbers(held: &Path) -> std::io::Result<Reserved> {
     use std::os::unix::fs::MetadataExt;
-    let mut names = vec![OsString::from(OWNER_LOCK)];
-    for entry in std::fs::read_dir(held)? {
-        names.push(entry?.file_name());
-    }
+    let numbers = |name: &std::ffi::OsStr| -> std::io::Result<(u64, u64)> {
+        let entry = std::fs::symlink_metadata(held.join(name))?;
+        Ok((entry.dev(), entry.ino()))
+    };
     let mut named = Reserved::new();
-    for name in names
-        .into_iter()
-        .filter(|name| name == OWNER_LOCK || swept(name))
-    {
-        match std::fs::symlink_metadata(held.join(name)) {
-            Ok(entry) => drop(named.insert((entry.dev(), entry.ino()))),
+    for name in [OWNER_LOCK, DISCARD] {
+        match numbers(name.as_ref()) {
+            Ok(entry) => drop(named.insert(entry)),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => return Err(error),
+        }
+    }
+    for entry in std::fs::read_dir(held)? {
+        let name = entry?.file_name();
+        if swept(&name) {
+            named.insert(numbers(&name)?);
         }
     }
     Ok(named)

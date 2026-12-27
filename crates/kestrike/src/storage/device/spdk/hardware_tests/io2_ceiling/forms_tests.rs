@@ -80,13 +80,38 @@ const CURED: [(&str, &str); 11] = [
     ),
 ];
 
-/// The functions that the cures add, which the kind's driver has none of.
-const ADDED: [&str; 4] = [
+/// The functions and the constant that the cures add, which the kind's driver has none of.
+const ADDED: [&str; 5] = [
     "serial_admitted",
+    "DISCARD",
     "swept",
     "acquired_numbers",
     "regular_opened",
 ];
+
+/// The bind's own rule of the staged records that an acquisition of the owner lock sweeps, which `swept` states again.
+const SWEEP: &str = r"
+    const OWNER_RECORDS: [Family<'static>; 2] = [
+        Mappings::FAMILY,
+        Family {
+            names: &authority_record,
+            bound: crate::failover::record::RECORD_BYTES as u64,
+            whole: &whole_authority,
+        },
+    ];
+    fn authority_record(name: &[u8]) -> bool {
+        let digest = [super::REFUSAL_PREFIX, super::UNCONFIRMED_PREFIX]
+            .iter()
+            .find_map(|prefix| name.strip_prefix(prefix.as_bytes()));
+        name == super::AUTHORITY_NAME.as_bytes()
+            || digest.is_some_and(|hex| {
+                hex.len() == 64
+                    && hex
+                        .iter()
+                        .all(|&b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            })
+    }
+";
 
 /// `text` with one spacing of its tokens and no comment.
 fn tokens(text: &str) -> String {
@@ -94,7 +119,7 @@ fn tokens(text: &str) -> String {
     tokens.to_string()
 }
 
-/// Each function of `source` with the tokens of its signature and its body, and each constant with those of its type and its value. A function of an inherent impl stands under its type's name and its own. An attribute and a visibility are left out, and so is an item of another kind: an import, a type, a static, a macro and an impl of a trait.
+/// Each function of `source` with the tokens of its signature and its body, and each constant with those of its type and its value, and each macro with those of its rules. A function of an inherent impl stands under its type's name and its own. An attribute and a visibility are left out, and so is an item of another kind: an import, a type, a static and an impl of a trait.
 fn items(source: &str) -> Vec<(String, String)> {
     use syn::spanned::Spanned;
     let file = syn::parse_file(source).expect("the source parses");
@@ -114,6 +139,11 @@ fn items(source: &str) -> Vec<(String, String)> {
                 let (of, value) = (text(item.ty.span()), text(item.expr.span()));
                 found.push((item.ident.to_string(), format!("{of} = {value}")));
             }
+            syn::Item::Macro(syn::ItemMacro {
+                ident: Some(name),
+                mac,
+                ..
+            }) => found.push((name.to_string(), mac.tokens.to_string())),
             syn::Item::Impl(item) if item.trait_.is_none() => {
                 let of = text(item.self_ty.span());
                 for item in &item.items {
@@ -129,12 +159,13 @@ fn items(source: &str) -> Vec<(String, String)> {
     found
 }
 
-/// The names of `own`'s functions and constants that no one item of `sealed` equals by name and tokens, but for [`CALLS`], [`CURED`] and [`ADDED`].
+/// The names of `own`'s functions, constants and macros that no one item of `sealed` equals by name and tokens, but for [`CALLS`], [`CURED`] and [`ADDED`].
 fn departures(own: &str, sealed: &[&str]) -> Vec<String> {
     let mut sealed: Vec<_> = sealed.iter().flat_map(|source| items(source)).collect();
-    for (_, text) in &mut sealed {
-        for (from, to) in CALLS.iter().chain(&CURED) {
-            *text = text.replace(&tokens(from), &tokens(to));
+    for (from, to) in CALLS.iter().chain(&CURED) {
+        let (from, to) = (tokens(from), tokens(to));
+        for (_, text) in &mut sealed {
+            *text = text.replace(&from, &to);
         }
     }
     let own = items(own);
@@ -150,7 +181,7 @@ fn departures(own: &str, sealed: &[&str]) -> Vec<String> {
         .collect()
 }
 
-/// Each function and constant of the driver's files equals, token for token, the one of the same name in the kind `io2`'s driver or its measure as this tree holds them, but for the listed calls and the listed cures: elsewhere the copy refuses what that driver refuses, in its order and its words. The read of an attribute equals the one of the kind's start form. The files are those that the module's root declares beside `cell_form` and the cases. The one name that the copy imports where the measure states it, the lock's, has the measure's value. The start form's rule on the supplier of a program is the cell's. As controls, a parameter of another type, a function of another name, a changed comparison and an attribute's read over an unwritten record are each found.
+/// Each function, constant and macro of the driver's files equals, token for token, the one of the same name in the kind `io2`'s driver or its measure as this tree holds them, but for the listed calls and the listed cures: elsewhere the copy refuses what that driver refuses, in its order and its words. The read of an attribute equals the one of the kind's start form. The files and the three beside them are all that the module's root declares, each by a plain `mod` line. Each listed difference stands in the kind's text, so none outlives the text that it was written for. The one name that the copy imports where the measure states it, the lock's, has the measure's value. The rule on the supplier of a program and the discarded record's name are the cell's, and the bind's rule of the records that the owner lock's acquisition sweeps is the one that `swept` was written from. As controls, a parameter of another type, a function of another name, a changed comparison and an attribute's read over an unwritten record are each found.
 #[test]
 fn each_function_of_the_driver_is_the_io2_kind_s_but_for_the_listed_calls() {
     let (admission, held) = (include_str!("admission.rs"), include_str!("held.rs"));
@@ -169,24 +200,47 @@ fn each_function_of_the_driver_is_the_io2_kind_s_but_for_the_listed_calls() {
         ("sums.rs", include_str!("sums.rs"), &[DRIVER]),
     ];
     let root = syn::parse_file(include_str!("mod.rs")).expect("the root parses");
-    let declared = root.items.iter().filter_map(|item| match item {
-        syn::Item::Mod(item) => Some(format!("{}.rs", item.ident)),
-        _ => None,
-    });
-    let driver: Vec<String> = declared
-        .filter(|file| file != "cell_form.rs" && !file.ends_with("_tests.rs"))
+    let declared: Vec<String> = (root.items.iter())
+        .filter_map(|item| match item {
+            syn::Item::Mod(item) => {
+                let plain = item.attrs.is_empty() && item.content.is_none();
+                assert!(plain, "{} is no plain `mod` line", item.ident);
+                Some(format!("{}.rs", item.ident))
+            }
+            _ => None,
+        })
         .collect();
-    assert_eq!(driver, files.map(|(file, ..)| file), "the driver's files");
+    let mut held_files = files.map(|(file, ..)| file).to_vec();
+    held_files.extend(["admission_tests.rs", "cell_form.rs", "forms_tests.rs"]);
+    held_files.sort_unstable();
+    assert_eq!(declared, held_files, "the root's files");
+    let kind: Vec<_> = ([DRIVER, MEASURE, KIND_START].iter())
+        .flat_map(|source| items(source))
+        .collect();
+    for (from, _) in CALLS.iter().chain(&CURED) {
+        let stands = |(_, text): &(String, String)| text.contains(&tokens(from));
+        assert!(kind.iter().any(stands), "no text of the kind: {from}");
+    }
     for (file, own, sealed) in files {
         assert_eq!(departures(own, sealed), Vec::<String>::new(), "{file}");
     }
     let lock = items(&format!("const OWNER_LOCK: &str = {OWNER_LOCK:?};"));
     assert!(items(MEASURE).contains(&lock[0]), "{lock:?}");
-    let rule = |source: &str| {
+    let named = |source: &str, name: &str| {
         let mut found = items(source).into_iter();
-        (found.find(|(name, _)| name == "supplied")).expect("the rule")
+        (found.find(|(held, _)| held == name)).expect("the item")
     };
-    assert_eq!(rule(START), rule(include_str!("../cell/tools.rs")));
+    let (tools, binding) = (
+        include_str!("../cell/tools.rs"),
+        include_str!("../cell/binding.rs"),
+    );
+    assert_eq!(named(START, "supplied"), named(tools, "supplied"));
+    let reserved = include_str!("reserved.rs");
+    assert_eq!(named(reserved, "DISCARD"), named(binding, "DISCARD"));
+    for (name, text) in items(SWEEP) {
+        let bind = include_str!("../../../../../bind/lock.rs");
+        assert_eq!(named(bind, &name).1, text, "{name}: `swept` states it");
+    }
     for (own, sealed, from, to, name) in [
         (
             held,

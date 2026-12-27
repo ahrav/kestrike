@@ -366,57 +366,68 @@ fn a_refused_path_is_stated_with_its_variable_its_value_and_its_rule() {
     assert_eq!(placed, Err(unresolved.to_owned()));
 }
 
-/// An input, or fio's program, at a name whose entry the owner lock's acquisition can remove or move is refused by its variable ahead of that acquisition, and the entry stands behind the refusal. An input at a name beside those is taken with the lock, and stands as well.
+/// An input, or fio's program, at a name whose entry the owner lock's acquisition can act on is refused by its variable ahead of that acquisition, and the entry stands as it was: the lock's own file, whose mode the acquisition sets, each staged record, which it removes, and the discarded record, which it moves. An input at a name beside those is taken with the lock, and stands as well. A staged record that no input names refuses nothing.
 #[test]
 fn an_input_that_the_lock_s_acquisition_can_remove_is_refused_ahead_of_it() {
-    use std::os::unix::fs::MetadataExt;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    // A child started through the spawn guard waits for this membership, so none keeps a lock's descriptor past its drop.
     let _live = crate::bind::fixture::Live::enter();
-    // The entry `name` of a fresh state directory as the manifest or as fio's program, handed to the guard and the lock: what they gave, and whether the same entry stands behind them.
-    let entered = |name: &str, manifest: bool| {
+    // The entry `name` of a fresh state directory as the manifest, as fio's program or as neither, handed to the guard and the lock: what they gave, whether the same entry stands behind them, and its path.
+    let entered = |name: &str, given: &str| {
         let (state, beside) = (Dir::new(), Dir::new());
         let (entry, apart) = (state.path().join(name), beside.path().join("apart"));
-        std::fs::write(&entry, "").unwrap();
-        let numbers = || {
-            let found = std::fs::symlink_metadata(&entry).ok();
-            found.map(|found| (found.dev(), found.ino(), found.len()))
-        };
-        let made = numbers();
-        let (given, fio) = match manifest {
-            true => (&entry, &apart),
-            false => (&apart, &entry),
-        };
+        if name == "cell-discard" {
+            // The acquisition moves this entry only where it reads as a mappings record.
+            let record = state.path().join("mappings");
+            let sample = crate::bind::mappings_tests::sample(None);
+            sample.write(&record).unwrap();
+            std::fs::rename(&record, &entry).unwrap();
+        } else {
+            std::fs::write(&entry, "").unwrap();
+            std::fs::set_permissions(&entry, PermissionsExt::from_mode(0o644)).unwrap();
+        }
+        // The open file keeps its inode's number from another.
+        let made = std::fs::File::open(&entry).unwrap();
+        let numbers = |found: std::fs::Metadata| (found.dev(), found.ino(), found.mode());
+        let stood = numbers(made.metadata().unwrap());
+        let at = |named: &str| if given == named { &entry } else { &apart };
         let mut variables = variables(beside.path(), "characterization");
-        variables.insert("KESTRIKE_CELL_WC_MANIFEST".to_owned(), given.into());
+        variables.insert(
+            "KESTRIKE_CELL_WC_MANIFEST".to_owned(),
+            at("manifest").into(),
+        );
         let var = |name: &str| variables.get(name).cloned();
         let inputs = Inputs::read(&var).unwrap();
         let owner = std::fs::metadata(state.path()).unwrap().uid();
-        let unlocked = |held: &Path| unlocked(&var, &inputs, held, fio);
+        let unlocked = |held: &Path| unlocked(&var, &inputs, held, at("fio"));
         let device = beside.path().join("device");
         let taken = guarded_lock_beside(state.path(), owner, &device, unlocked, OwnerLock::acquire);
-        let stands = made.is_some() && numbers() == made;
-        (taken.map(drop), stands, entry.display().to_string())
+        let found = std::fs::symlink_metadata(&entry).ok().map(numbers);
+        drop(made);
+        (taken.map(drop), found == Some(stood), entry)
     };
     let digest = "0123456789abcdef".repeat(4);
     for name in [
+        "bind.lock",
         "mappings.tmp",
         "authority.tmp",
         &format!("authority-refused-{digest}.tmp"),
         &format!("authority-unconfirmed-{digest}.tmp"),
         "cell-discard",
     ] {
-        let (taken, stands, _) = entered(name, true);
+        let (taken, stands, _) = entered(name, "manifest");
         assert_eq!(taken, Err("KESTRIKE_CELL_WC_MANIFEST".to_owned()), "{name}");
-        assert!(stands, "{name} is gone");
+        assert!(stands, "{name} is another entry or none");
     }
-    let (taken, stands, path) = entered("authority.tmp", false);
-    let refusal = format!(
-        "KESTRIKE_CELL_FIO: {path}: a path that the check reads to an entry apart from the owner lock's file and from each entry of the state directory that the lock's acquisition can remove or move"
-    );
+    let (taken, stands, entry) = entered("authority.tmp", "fio");
+    let rule = "a path that the check reads to an entry apart from the owner lock's file and from each entry of the state directory that the lock's acquisition can remove or move";
+    let refusal = refused("FIO", &entry.display().to_string(), rule);
     assert_eq!((taken, stands), (Err(refusal), true));
     for name in ["authority-refused-0.tmp", "authority.tmp.old"] {
-        let (taken, stands, _) = entered(name, true);
+        let (taken, stands, _) = entered(name, "manifest");
         assert_eq!((taken, stands), (Ok(()), true), "{name}");
     }
+    assert_eq!(entered("mappings.tmp", "neither").0, Ok(()));
 }
 
 /// An owner lock that another descriptor holds refuses the run by the state's variable, and the same directory gives the guard and the lock once it is free. A refusal of the check made ahead of the acquisition makes no lock file in the empty directory.
@@ -424,7 +435,7 @@ fn an_input_that_the_lock_s_acquisition_can_remove_is_refused_ahead_of_it() {
 fn a_held_owner_lock_refuses_the_run_by_the_state_s_variable() {
     use std::os::unix::fs::MetadataExt;
     const LOCKED: &str = "KESTRIKE_CELL_STATE: the owner lock: WouldBlock";
-    // No child of this process starts meanwhile and keeps a lock's descriptor past its drop.
+    // A child started through the spawn guard waits for this membership, so none keeps a lock's descriptor past its drop.
     let _live = crate::bind::fixture::Live::enter();
     let (state, beside) = (Dir::new(), Dir::new());
     let owner = std::fs::metadata(state.path()).unwrap().uid();
