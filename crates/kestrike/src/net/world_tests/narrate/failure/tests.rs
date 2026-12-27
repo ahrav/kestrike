@@ -6,7 +6,7 @@
 
 use sha2::{Digest, Sha256};
 
-use crate::oracle::Obligation;
+use crate::oracle::{Obligation, RuleText};
 use crate::sim::choice::Domain;
 use crate::sim::trace::{Event, Field, Outcome, RECORD, Recorder, Tag, Terminal, Work};
 use crate::sim::turn::{End, Limit, Limits};
@@ -33,7 +33,7 @@ fn violation(violated: &Violated) -> [u8; RECORD] {
     violation_record(&violated.code())
 }
 
-fn rule(obligation: Obligation, rule: &'static str) -> Violated {
+fn rule(obligation: Obligation, rule: RuleText) -> Violated {
     Violated::Observed(Failure::Violation(obligation, rule))
 }
 
@@ -72,7 +72,10 @@ fn section(text: &str) -> Vec<&str> {
 /// The header names the failure tier and each view ends at the terminal.
 #[test]
 fn failures_name_the_record_boundary_that_raised_them() {
-    let held = rule(Obligation::Custody, "a source slot tenure was taken twice");
+    let held = rule(
+        Obligation::Custody,
+        rule!("a source slot tenure was taken twice"),
+    );
     let run = event_record(&held.identity(Site::Run));
     let settled = event_record(&held.identity(Site::Settled));
     let mut later = turn(700, 2);
@@ -181,7 +184,10 @@ fn recovery_failures_name_no_turn() {
         assert_eq!(narrated.code, 0, "{}", narrated.err);
         narrated.text.unwrap()
     };
-    let held = rule(Obligation::Restart, "a lookup read bytes no write produced");
+    let held = rule(
+        Obligation::Restart,
+        RuleText::unlisted("a lookup read bytes no write produced"),
+    );
     let raised = "raised: at settlement: a recovery check during the run raised it; the bundle names no turn";
     let records = [
         clock(600),
@@ -191,7 +197,7 @@ fn recovery_failures_name_no_turn() {
     ];
     let text = recovery(&records, VIOLATION);
     assert_eq!(section(&text)[2], raised, "{text}");
-    let leaked = rule(Obligation::Restart, crate::net::observe::FREE_RUNS);
+    let leaked = rule(Obligation::Restart, rule!(crate::net::observe::FREE_RUNS));
     let records = [
         clock(600),
         turn(600, 4),
@@ -214,7 +220,10 @@ fn recovery_failures_name_no_turn() {
 /// before the terminal record renders no terminal line.
 #[test]
 fn an_infrastructure_failure_view_keeps_its_violation() {
-    let held = rule(Obligation::Custody, "a source slot tenure was taken twice");
+    let held = rule(
+        Obligation::Custody,
+        rule!("a source slot tenure was taken twice"),
+    );
     let records = [
         clock(600),
         turn(600, 4),
@@ -259,8 +268,9 @@ fn an_infrastructure_failure_view_keeps_its_violation() {
 /// site unknown.
 #[test]
 fn rules_render_known_unknown_or_inconsistent() {
-    let known = "unrelated work stalled or read bytes outside the visible versions";
-    let shared = "unrelated work stalled or read bytes outside the cache";
+    let known = rule!("unrelated work stalled or read bytes outside the visible versions");
+    let absent = "unrelated work stalled or read bytes outside the cache";
+    let shared = RuleText::unlisted(absent);
     let progress = |text| rule(Obligation::Progress, text);
     let identity = |violated: &Violated| event_record(&violated.identity(Site::Run));
     let line = |records: Vec<[u8; RECORD]>| {
@@ -294,21 +304,21 @@ fn rules_render_known_unknown_or_inconsistent() {
         violation(&progress(shared)),
         identity(&progress(shared)),
     ]);
-    let hash = super::super::super::branch::hex(&Sha256::digest(shared.as_bytes()));
+    let hash = super::super::super::branch::hex(&Sha256::digest(absent.as_bytes()));
     assert_eq!(
         unknown,
         format!(
             "rule: unknown: no cataloged rule hashes to {hash}; the bundle holds 41 of its {} \
             bytes",
-            shared.len()
+            absent.len()
         )
     );
     assert!(unknown_line.contains("(rule unknown: no cataloged rule hashes to"));
     let (inconsistent, _, _) = line(vec![
-        violation(&progress("an unexpected binding")),
+        violation(&progress(rule!("an unexpected binding"))),
         identity(&progress(known)),
     ]);
-    let known_hash = super::super::super::branch::hex(&Sha256::digest(known.as_bytes()));
+    let known_hash = super::super::super::branch::hex(&Sha256::digest(known.text().as_bytes()));
     assert_eq!(
         inconsistent,
         format!(
@@ -411,7 +421,7 @@ fn audit_violations_render_their_audit_code() {
         actor: 5,
         toward: 3,
     });
-    let other = rule(Obligation::Bytes, "an unexpected binding");
+    let other = rule(Obligation::Bytes, rule!("an unexpected binding"));
     let unknown = "audit: actor and link end unknown: no audit identity follows";
     assert_eq!(render(&near, Some(other.identity(Site::Run))), unknown);
     assert_eq!(render(&near, None), unknown);
@@ -430,7 +440,7 @@ fn audit_violations_render_their_audit_code() {
 /// whole.
 #[test]
 fn the_failure_view_keeps_the_first_failure() {
-    let first = rule(Obligation::Bytes, "an unexpected binding");
+    let first = rule(Obligation::Bytes, rule!("an unexpected binding"));
     let later = failure_event(&Failure::Unsuccessful("a required witness never fired"));
     let records = [
         clock(600),

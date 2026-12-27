@@ -5808,7 +5808,7 @@ fn an_owner_s_error_leaves_the_history_with_the_route_of_the_get_s_end() {
     let Err(Verdict::Violation(violation)) = check_clients(&history) else {
         panic!("the history passed the client judgment");
     };
-    assert_eq!((violation.rule, violation.op), (below, receipt.op));
+    assert_eq!((violation.rule.text(), violation.op), (below, receipt.op));
 }
 
 #[test]

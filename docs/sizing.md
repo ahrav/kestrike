@@ -4,10 +4,12 @@ This page is for the person who has to say how many owners, volumes and hosts
 a workload needs. It states what one owner holds, what each owner and each
 standby takes, what a client reaches and what a zone cannot do. Each figure
 is the start plan's (`crates/kestrike/src/host/plan.rs`) or a constant that
-the text names. The case
+the text names, but for the three shares of
+[Invalidated keys](#invalidated-keys), which are counts of evenly spread
+keys, and its two projections, whose rates are assumed. The case
 `host::plan::sizing::tests::the_sizing_page_states_the_plan_s_figures` of the
 test target `failover_unit` reads this page. It fails for a figure of three
-digits or more that the case did not compute, and for a sentence that the
+digits or more that the case does not state, and for a sentence that the
 case builds from the code and the page does not hold.
 
 **What exists today: no program of this tree starts an owner that a client
@@ -24,10 +26,10 @@ write and no mutating provider call
 ([the reconciler guide](agents/reconciler.md)).
 [What production use still needs](agents/hosted-client.md#what-production-use-still-needs)
 lists the gates. So this page sizes a zone that no program starts.
-No run on a device stands behind a figure here: each is what the plan
-computes. The page states no throughput and no latency of a request. The one
-time it gives for an outage, a lost host's, is a sum of the zone loop's
-constants ([When a host or a volume is lost](#when-a-host-or-a-volume-is-lost)).
+No run on a device stands behind a figure here. The page states no
+throughput and no latency of a request. The one time it gives for an outage,
+a lost host's, is a sum of the zone loop's constants
+([When a host or a volume is lost](#when-a-host-or-a-volume-is-lost)).
 
 ## What one owner holds
 
@@ -124,7 +126,8 @@ each takes:
   `registrant_max` of 8. The engine budget and the two budgets of that size
   bound a role's charges at 2,415,919,104 bytes together, and the hugepages
   stand beside that sum. An owner's coverage stands beside both: at most
-  208 bytes for each entry of its shard's pages, which no budget holds
+  208 bytes for each entry of its shard's pages (56 more while its table
+  grows), which no budget holds
   ([Invalidated keys](#invalidated-keys)).
 
 The 19 pages are the arena's alone. The native environment takes hugepages
@@ -312,6 +315,50 @@ life, and the lowest one binds:
   the entries of a full page, `(C_page - 19) / 48` rounded down, stays at
   or under it, so 2,400 pages hold at most 1,529 entries each.
 
+**The room, and what uses it.** A shard's room is the entries that its
+pages take, `B` times the entries of a full page. Under the production
+class a page takes at most 8,531, the most that the store's item holds, so
+the largest room that the three bounds leave is 3,670,014 entries. Each
+acknowledged invalidation of a key that its page does not hold takes one
+entry of that room for the shard's whole life. A key takes one entry, and
+up to 4 where its intervals lie apart (`INTERVALS` in
+`crates/kestrike/src/host/plan.rs`). A page's store key names the shard and
+the page number alone, so a restart, a takeover by another owner, a
+replacement volume and a new generation each read the pages as the store
+holds them, and none of them gives an entry back
+([a shard's coverage room](runbooks/failover/RB-route-store.md#a-shards-coverage-room)).
+
+**A full page.** A page that one more entry would take past `C_page` is
+written saturated. From then on the owner takes no PUT of a key on that
+page, the keys that no invalidation named among them, and from the owner's
+next restart or a standby's takeover on each of those keys reads missing: a
+warm load restores no object of a saturated page. The invalidation that
+fills the page is acknowledged as every other is. No step of this tree
+brings a saturated page back.
+
+**The fullest page.** A key's page is the remainder of its first eight
+bytes, read as a little-endian number, by `B` (`page_of` in
+`crates/kestrike/src/storage/cache/coverage.rs`), and a page is full at its
+own count whatever room the others have. In about one count in 1,000 of
+evenly spread keys of one entry each, the first page is full ahead of 0.95
+of the room on 430 pages of 8,531 entries, ahead of 0.88 on 2,400 pages of
+1,529 and ahead of 0.56 on 2,400 pages of 85. The share that a creator holds
+is the one of
+[RB-activation step 8](runbooks/failover/RB-activation.md#step-8-a-retirement-proves-that-its-volume-is-its-shards):
+three quarters of the room, on pages of 426 entries or more for each entry
+that a key takes.
+
+**How long a room lasts.** At `D` new entries a second on one shard, one for
+each invalidation of a new key and one for each interval that lies apart
+from the key's others, three quarters of a room of `R` entries are used in
+`3 x R / (4 x D)` seconds. Two projections, of no measured service and no
+measured owner: a service of 5,000 changes a second over 28 owners, half of
+them deletes of distinct keys, sends each owner 89 such deletes a second,
+and three quarters of the largest room, 2,752,510 entries, are used in
+about 8.6 hours; at one delete in a hundred of the same changes they are
+used in about 18 days. No document names the rate at which a service
+invalidates distinct keys: whoever creates a shard needs that figure first.
+
 A warm start charges its budget nothing for the coverage: it reads the
 table through its fencing's own pointer (`WarmSource::new` in
 `crates/kestrike/src/storage/volume/warm.rs`), so a restart and a takeover
@@ -322,14 +369,14 @@ keeps each entry of its pages in the page's value, in the coverage's table
 and as a mark, and a page that the tenure wrote adds an index of its keys:
 at most 208 bytes an entry by the sizes of those types, 763,363,120 bytes
 at the ceiling, beside the budgets above. A table that grows holds its old
-form beside the new one until the copy ends. The 208 bytes hold while an
-owner serves. Inside a start the coverage stood above them at three of six
-entry counts of one measure on a simulated store, by up to 6 percent: 221
-bytes an entry at 458,964 entries. At the ceiling every start of that
-measure stood under the ceiling's bytes.
-
-No document names the rate at which a service invalidates distinct keys:
-whoever creates a shard needs that figure first.
+form beside the new one, up to 56 bytes an entry more. The copy runs with
+the coverage's later changes, at most 64 entries for each entry a change
+adds, and the old form's slots are released as they are copied. Where the
+changes stop, both forms stay until the tenure ends. The figure at the
+ceiling holds both. Inside a start the coverage stood above the 208 bytes at
+three of six entry counts of one measure on a simulated store, by up to 6
+percent: 221 bytes an entry at 458,964 entries. At the ceiling every start of
+that measure stood under the ceiling's bytes.
 
 ## When a host or a volume is lost
 

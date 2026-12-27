@@ -126,7 +126,7 @@ fn invented(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
 fn judge_stayed(world: &mut Mixed<'_, '_, '_>, outcome: Option<UploadOutcome>) -> u64 {
     let received = result_received(world);
     if !received && outcome == Some(UploadOutcome::Published) {
-        return fail(world, Obligation::History, INVENTED);
+        return fail(world, Obligation::History, rule!(INVENTED));
     }
     let dropped = captured(world, Kind::PutResult, true) > 0;
     if premised(world, dropped, DROPPED_ONE) == 0 {
