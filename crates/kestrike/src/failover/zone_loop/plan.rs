@@ -707,6 +707,7 @@ enum Work<'a> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Parked {
     Listed,
+    Capped,
     Stated,
 }
 
@@ -1441,10 +1442,10 @@ impl<'a> Zone<'a> {
     ) -> Option<Parked> {
         let taken = |filled: &VolumeRecord| {
             let unmarked =
-                !attaches_alone(records, filled) && self.tight(filled, records, row, listing);
-            let taken =
-                bound(filled, row.instance) || !sheds(filled, row.host, listing) || unmarked;
-            taken.then_some(Parked::Listed)
+                || !attaches_alone(records, filled) && self.tight(filled, records, row, listing);
+            let taken = bound(filled, row.instance) || !sheds(filled, row.host, listing);
+            let capped = || unmarked().then_some(Parked::Capped);
+            taken.then_some(Parked::Listed).or_else(capped)
         };
         let stated = || {
             let misstated = self.stated.misstates(row.host, row.instance);
@@ -2287,6 +2288,7 @@ impl<'a> Zone<'a> {
                 host,
                 target,
             };
+            let closed = (parked == Some(Parked::Capped)).then_some(Closed::EntryCap);
             let work = match (step, parked) {
                 (Some(step), _) => Work::InFlight(need, step),
                 (None, Some(cause)) => Work::Parked(record, cause),
@@ -2296,7 +2298,7 @@ impl<'a> Zone<'a> {
                 ShardState::Enrolling { need, phase, host },
                 blocker,
                 work,
-                None,
+                closed,
             );
         }
         match self.choose(records, need, incumbent, &Tally::default()) {
@@ -3066,7 +3068,11 @@ impl<'a> Zone<'a> {
                 None => {}
             }
         }
-        self.refused.extend(held);
+        let target = self.withheld.get(&shard).copied();
+        let waited = |host: Host| reconcile::fence_waits(volume, record.owner, host);
+        let kept_back = |host: Host| target.is_some_and(|to| to != host) && !waited(host);
+        let due = |step: &Step| !matches!(*step, Step::Detach { host, .. } if kept_back(host));
+        self.refused.extend(held.into_iter().filter(due));
         self.mismatched.extend(doubted);
         steps
     }
@@ -4202,7 +4208,10 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
                         || (ends.contains(&host) && waits(host))
                 };
                 let claim = zone.holds_slot(records);
-                let claim = claim.filter(|(slot, _)| !barred(slot.host));
+                let claim = claim.filter(|(slot, _)| {
+                    !barred(slot.host)
+                        && !(held_back(slot.host) && records.active.live(slot.host).is_none())
+                });
                 let running: Vec<Host> = (ends.iter().copied())
                     .filter(|&host| !waits(host))
                     .collect();
@@ -4322,6 +4331,7 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
         match work {
             Work::InFlight(_, Step::Designate { .. }) | Work::Start(_) if hold.is_some() => {}
             Work::InFlight(_, Step::RecordAttach { host, .. })
+            | Work::Parked(Step::RecordAttach { host, .. }, _)
                 if hold.is_some_and(|target| target != host) => {}
             // UNITS: a slot that asked and found no unit free takes no attach record and no attach request.
             Work::InFlight(
@@ -4340,7 +4350,7 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
             }
             Work::InFlight(need, step) => flight.push((need, step)),
             Work::Start(start) => queue.push((at, start)),
-            Work::Parked(step, Parked::Listed) => parked.push(step),
+            Work::Parked(step, Parked::Listed | Parked::Capped) => parked.push(step),
             Work::Parked(step, Parked::Stated) => zone.mismatched.push(step),
             Work::Idle => {}
         }
@@ -4457,6 +4467,12 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
         .extend(stood.filter(|step| !paged(step.shard())));
     steps.extend(replaces);
     steps.extend(zone.release_outside(context.tick));
+    let kept_back = |step: &Step| {
+        matches!(*step, Step::End { shard, host, fenced: false }
+            if context.withheld.get(&shard).is_some_and(|&target| target != host))
+    };
+    zone.refused.retain(|step| !kept_back(step));
+    zone.mismatched.retain(|step| !kept_back(step));
     Plan {
         steps,
         refused: {
@@ -4783,7 +4799,16 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         };
         let mut plan = plan(&observation, &context);
         super::deploy::withhold(self.deploy.as_ref(), &observation, &mut plan);
-        for row in plan.shards.iter().filter(|row| row.unit == Unit::Waiting) {
+        let held_back = |row: &ShardPlan| match row.state {
+            ShardState::Enrolling {
+                phase: EnrollPhase::Reserved,
+                host,
+                ..
+            } => (withheld.get(&row.shard)).is_some_and(|&target| target != host),
+            _ => false,
+        };
+        let waiting = |row: &&ShardPlan| row.unit == Unit::Waiting || held_back(row);
+        for row in plan.shards.iter().filter(waiting) {
             memory.slots.unit_waits(row.shard);
         }
         let census = (observation.zone.as_ref().ok()).and_then(|zone| zone.census.as_ref().ok());

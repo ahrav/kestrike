@@ -1588,7 +1588,7 @@ pub(crate) const BOOT_INVALIDATE: u8 = 1;
 
 /// The format tag [`Config::identity`] hashes first.
 pub(crate) const IDENTITY_TAG: &[u8] =
-    b"fleet-v118-each-look-that-ends-a-bring-up-names-the-store-version-of-its-volume-s-record";
+    b"fleet-v121-a-duty-exit-names-the-withdrawal-cause-its-tenure-s-authority-held";
 
 /// One tenure that started, loaded from the source it carried and opened its client session: warm from the
 /// checkpoint its shard record named, or cold where the record named none, as on a replacement volume.
@@ -1801,7 +1801,8 @@ pub(crate) struct ExitRecords {
     /// once set): a capture start found no free checkpoint slot, a stage was refused for placement, or the suffix
     /// reached its handoff bound.
     pub(crate) roll_due: bool,
-    pub(crate) fenced: bool,
+    pub(crate) fenced: Option<u64>,
+    pub(crate) withdrawal: Option<crate::failover::serving::Cause>,
 }
 
 /// What the tenures' serving duties did: the closed tenures whose duties' open ended `Opened` (a tenure whose record
@@ -3470,15 +3471,7 @@ impl Cell {
     }
 
     pub(super) fn fenced_tenure(&self, tenure: Tenure, record: &ShardRecord) -> bool {
-        let own = (record.generation.get(), u64::from(record.attempts) * 2) == (tenure.g, tenure.a);
-        let store = self.world.records.0.borrow();
-        let item = store.current(&Key::Volume(record.active));
-        let volume = item.and_then(|item| VolumeRecord::decode(&item.value).ok());
-        let ended = volume
-            .as_ref()
-            .and_then(|volume| volume.latest_entry(record.owner));
-        own && ended
-            .is_some_and(|(_, entry)| entry.kind == crate::failover::records::EventKind::Ended)
+        super::fenced_at(&self.world.records, tenure, record).is_some()
     }
 
     pub(super) fn marked_tenure(&self, tenure: Tenure, record: &ShardRecord) -> bool {
@@ -3522,11 +3515,12 @@ impl Cell {
             let record = self.record_read();
             let records = ExitRecords {
                 named: serving.exit_seen.map(|(named, ..)| named),
-                held_by_other: serving.exit_seen.is_some_and(|(_, other, _)| other),
-                version: serving.exit_seen.map(|(.., version)| version),
+                held_by_other: serving.exit_seen.is_some_and(|(_, other, ..)| other),
+                version: serving.exit_seen.map(|(_, _, version, ..)| version),
                 closed: (record.generation.get(), u64::from(record.attempts) * 2),
                 roll_due: (serving.duties.as_ref()).is_some_and(|duties| duties.roll_due()),
-                fenced: self.fenced_tenure(serving.tenure, &record),
+                fenced: serving.exit_seen.and_then(|(_, _, _, fenced, _)| fenced),
+                withdrawal: serving.exit_seen.and_then(|(.., withdrawal)| withdrawal),
             };
             self.duty_exits
                 .push((serving.tenure, exit.clone(), records));

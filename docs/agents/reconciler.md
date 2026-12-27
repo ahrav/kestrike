@@ -1772,7 +1772,9 @@ outside warm-up on which the shard row shows no other blocker the outcomes
 name it on a `RecordAttach` of the slot's
 host: `Alarm(Binding)` where the listing refuses the record or an entry
 binds the host's instance (`Plan::parked`), and `Alarm(RowMismatch)` where
-a statement refuses it (`Plan::mismatched`). A record step that meets the state over a record that
+a statement refuses it (`Plan::mismatched`). While a planned transfer of the
+shard to another host is in flight, the plan keeps that record back and
+names it in neither list, so those ticks read no alarm on it. A record step that meets the state over a record that
 moved behind its survey waits `RowMismatch` and returns its write. A host
 whose own row a statement contradicts takes no new reservation
 (`Zone::opens`): the plan passes over it for another host, a slot already
@@ -1785,7 +1787,10 @@ report's era is below `MIN_ERA`, reads `NoEligibleHost` with no line
 (`Zone::vacant`), and a record that the listing refuses as well reads
 `Alarm(Binding)` with no blocker (`Plan::parked`), since one function
 names the cause in the order in which the record's writer asks
-(`Zone::unlisted`). A slot host that displaces a live named standby keeps
+(`Zone::unlisted`). Where the record that the first record would leave
+holds no row for the ended owner's mark, and no earlier cause parks it, the
+shard's row carries `closed` `EntryCap` beside that line (`Parked::Capped`).
+A slot host that displaces a live named standby keeps
 the held record and its line. A recorded
 slot host whose report comes to contradict its row takes no attach
 request, its `Attach` step reading `Alarm(RowMismatch)`
@@ -1925,7 +1930,11 @@ accounts for its listed instance from the same row.
 Where the function refuses an end, the plan holds no `End` step for the
 entry and names its host instead: on every tick outside warm-up the outcomes
 read `Alarm(Binding)` on an `End` of that host, with no store write and no
-detach, and the entry stays live and unbound. While the plan refuses the end
+detach, and the entry stays live and unbound. While a planned transfer of
+the shard to another host is in flight, the plan keeps that `End` back and
+names it in neither `Plan::refused` nor `Plan::mismatched`, and it keeps a
+`Detach` that a statement holds out of `Plan::refused` in the same way, so
+those ticks read no alarm on either. While the plan refuses the end
 of a slot's host, the slot holds no in-flight unit and takes no `Attach`
 step. It keeps its census place and asks for a unit again on the first
 survey whose plan refuses the end no longer. A slot whose planned end waits
@@ -2682,7 +2691,13 @@ The files:
   (`exchanges` in `plan`, `crates/kestrike/src/failover/zone_loop/plan.rs`),
   so `unit_holders` lists that shard under its next host and the rows
   that wait keep `EnrollInflightMax`. In both states the admission
-  takes the starts in the plan's order, a fresh need first.
+  takes the starts in the plan's order, a fresh need first. A third
+  state gives a unit back: while a planned transfer of a shard to another
+  host is in flight, a census slot of that shard whose host holds no live
+  attach waits for its attach record and holds no unit, so `inflight` and
+  `unit_holders` leave it out and another shard's start can take the
+  unit. Behind the transfer the slot asks again, and its row reads
+  `EnrollInflightMax` while no unit is free.
 - `status.sealed`: the tick's reconciler status, sealed under the key the
   status key file derives and named for the configured `writer`, in the
   layout `crates/kestrike/src/failover/report/status_contract.json`

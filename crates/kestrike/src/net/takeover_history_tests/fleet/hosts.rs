@@ -2308,6 +2308,7 @@ pub(crate) const COLD_PUBLISHED: &str = "witness cold-published missing";
 /// or a Publish whose store error a later Confirm settled as not committed. Any other exit of a shard's last
 /// tenure fails, whatever the tenure's authority reads.
 pub(crate) fn unscripted_exit(report: &super::Report) -> Option<super::Verdict> {
+    use crate::failover::serving::{Cause, Deposing};
     let regressed = matches!(
         report.config.scenario,
         Scenario::PageRegressed | Scenario::RecordRegressed | Scenario::RecordNamespace
@@ -2354,7 +2355,21 @@ pub(crate) fn unscripted_exit(report: &super::Report) -> Option<super::Verdict> 
                             && handed.exit == Some(crate::host::Exit::Stopped)
                     });
                 let holder = crate::host::Exit::Rerun(crate::host::Rerun::RecordedHolder);
-                let fenced = records.fenced && *exit == holder;
+                let brought = matches!(
+                    records.withdrawal,
+                    Some(Cause::Unverified | Cause::Status(Deposing::Conflict))
+                );
+                let fenced = (*exit == holder || (*exit == withdrawn && brought))
+                    && records.named == Some((tenure.g, tenure.a))
+                    && (records.version.zip(records.fenced)).is_some_and(|(met, look)| {
+                        let (versions, stored) = paired(report, *at).unwrap_or_default();
+                        let read = stored.iter().position(|&version| version == met);
+                        let read = read.and_then(|read| versions.get(read));
+                        read.is_some_and(|read| {
+                            let read = std::slice::from_ref(read);
+                            super::oracles::ended_at(&report.evidence, read, *tenure, look)
+                        })
+                    });
                 let scripted = regression || foreign || planned || handed || rolled || fenced;
                 // A write after the exit's turn, such as a later takeover of the shard or the same host's rerun,
                 // excuses nothing: the successor stands in the records the duties met.
