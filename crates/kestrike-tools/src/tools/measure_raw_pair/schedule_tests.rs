@@ -538,7 +538,10 @@ fn a_reservation_of_more_bytes_than_isize_max_is_refused_with_nothing_asked_of_t
 /// allocator that refuses a request of the open rows' bytes, and under one that takes them and refuses the
 /// text's, the schedule is refused with what found no memory and the tape's writer is not called, where a
 /// reservation that cannot fail would end the process. Under an allocator that takes the text's bytes the
-/// schedule is the one built under no limit: the text asks for no room beyond its bound.
+/// schedule is the one built under no limit: the text asks for no room beyond its bound. The load and the
+/// saturation sections take the room of the population: a workload of 50,000 objects is refused for its load
+/// section's bytes under an allocator that takes the open rows', and its built schedule holds room for
+/// 3,000, 50,000 and 50,000 rows and no more, where a section given no room would have grown to 65,536.
 #[test]
 fn a_schedule_whose_room_the_allocator_refuses_is_unbuilt_ahead_of_its_tape() {
     let workload = workload();
@@ -562,6 +565,25 @@ fn a_schedule_whose_room_the_allocator_refuses_is_unbuilt_ahead_of_its_tape() {
     let whole = Schedule::of(&workload, 3).expect("the schedule is built");
     let built = limited(105_800, || Schedule::of(&workload, 3));
     assert_eq!(built.ok(), Some(whole));
+    // Each list takes the room of its own count: with 50,000 objects, where the 48,000 bytes of the open
+    // rows are taken, the load section's 50,000 are the first request refused, and a schedule that is
+    // built holds exactly the room of its counts, which a list that grew a row at a time would not.
+    let peopled = shaped(50_000, 500, (6, 2));
+    let unloaded = limited(49_999, || {
+        Schedule::built(&peopled, 3, COUNT_MAX, unprinted)
+    });
+    assert_eq!(
+        unloaded.unwrap_err().to_string(),
+        "the schedule's load section finds no memory for its 50000 bytes"
+    );
+    let built = Schedule::of(&peopled, 3).expect("the schedule is built");
+    let rooms = (
+        built.open.capacity(),
+        built.load.capacity(),
+        built.saturation.capacity(),
+    );
+    assert_eq!(rooms, (3000, 50_000, 50_000));
+    assert_eq!((built.load.len(), built.saturation.len()), (50_000, 50_000));
 }
 
 /// The text of a tape takes no byte beyond its bound. A writer that prints the fixture's bound of 105,800

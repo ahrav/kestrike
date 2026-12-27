@@ -694,13 +694,14 @@ pub fn judged(
     observed.extend(derive::occupancy(workload, &transport));
     let record =
         record.then(|| record::text(workload, &device, &transport, given, (commit, patches)));
+    let record = record
+        .transpose()
+        .map_err(|roomless| roomless.to_string())?;
     Ok(Output {
         lines: verdict.text(),
         notes,
         observed,
-        record: record
-            .transpose()
-            .map_err(|roomless| roomless.to_string())?,
+        record,
     })
 }
 

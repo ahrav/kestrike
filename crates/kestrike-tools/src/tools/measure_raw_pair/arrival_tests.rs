@@ -178,11 +178,13 @@ fn the_first_sentence_names_a_page_command_that_may_stand_beside_the_part_s_rows
     }
 }
 
-/// A size's lists of spans and of lags take their room as they grow, by a reservation that can fail. The
+/// A size's list of lags takes its room as it grows, by a reservation that can fail. The
 /// fixture's volume holds 577 and 690 reads of two of its body sizes, whose lags ask at the 513th for the
 /// room of 1,024: under an allocator that refuses a request of those 8,192 bytes the form ends at a list of
 /// 512 members, where a growth that cannot fail would end the process, and under one that takes them the
-/// form is the one given under no limit.
+/// form is the one given under no limit. A size's lists of spans grow through the same function and hold no
+/// more members than its lags, which are kept first, so no limit refuses a span's room ahead of a lag's:
+/// the function's own case in the derivation's cases holds what they stand on.
 #[test]
 fn a_list_of_the_reads_figures_that_finds_no_memory_ends_the_arrival_s_form() {
     let bodies = workload().object_bytes().to_vec();
