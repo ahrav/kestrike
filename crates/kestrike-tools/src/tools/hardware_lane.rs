@@ -1,8 +1,8 @@
 //! `hardware-lane` runs declared hardware cases by exact ID, once each, and judges their credit:
 //! `run` runs one role of a profile, `sweep` runs the roles a host is provisioned for, and `judge`
 //! credits a profile from its roles' receipts. `platform` exits 0 where the committed manifest holds
-//! the row `KESTRIKE_HARDWARE_PLATFORM` names, and writes the refusal to standard error and exits 1
-//! otherwise.
+//! the row `KESTRIKE_HARDWARE_PLATFORM` names, and writes the refusal to standard error as one line
+//! and exits 1 otherwise.
 
 pub const NAME: &str = "hardware-lane";
 
@@ -92,7 +92,12 @@ pub fn run(top: &std::path::Path, args: &[std::ffi::OsString]) -> u8 {
                 });
                 match named {
                     Ok(()) => Ok(0),
-                    Err(refusal) => err.write_all(format!("{refusal}\n").as_bytes()).map(|()| 1),
+                    // The manifest's check names a profile, a role or a case as the manifest does,
+                    // and `say` escapes each control character of the refusal, so it is one line.
+                    Err(refusal) => {
+                        let line = crate::text::Text::from(refusal.to_string());
+                        crate::python::say(&mut err, &line).map(|()| 1)
+                    }
                 }
             }
             _ => {
