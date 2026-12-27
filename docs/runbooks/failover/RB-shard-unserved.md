@@ -3,13 +3,13 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 5 |
+| Revision | 7 |
 | Status | DRAFT |
 | Outcome | Each shard past the unserved bound has the runbook of its cause open, or is escalated with its records retained. This procedure changes nothing. |
 | Applies to / excludes | A shard whose record stands and whose owner has served nothing for longer than the bound, whatever its class. Excludes a shard whose clock stands still. Six inputs stop it: a warm-up (`warm-up-unended`), a directory that the loop did not admit (`sources-unread`), a zone with no fresh host report (`host-silent`), an unread record (`store-unread`), which is the zone's census for every shard of the zone and for one shard its own record, its active volume's, its spare's, its replacement receipt or that receipt's volume, a failed read of its owner's report, and a refused report of its owner (`report-forged` for its tag, `report-schema` for its schema). No other row names two of them: a failed read of the owner's report while the last report is still fresh, and a report refused for another reason than those two. |
 | Entry conditions | Alarm `shard-unserved`, or a shard row of `status.json` whose `unserved_past` reads true. |
 | Global abort | A step would act: every act is a step of the runbook that step 2 names. |
-| Required access | `{state_dir}`; `{store_read_role}`; `{report_viewer}`. |
+| Required access | `{state_dir}`; `{store_read_role}`; `{report_viewer}`. The decoder `kestrike-record`, for each store record that this runbook decodes: built from `main`'s head and put on `PATH` as [reading a store record](README.md#reading-a-store-record) states, on a host that holds the native SPDK install the crate links. On a host with no such install the read stops, as that section states. |
 | Decision authority | `{oncall}` |
 | Highest effect and overlays | READ-ONLY |
 | Execution ownership | `{oncall}` executes. |
@@ -110,7 +110,10 @@ shard, and hears nothing of it while its clock stands still.
   ([reading a store record](README.md#reading-a-store-record)). Where its `shard:` line names another shard, go to
   [step 3](#step-3-read-a-volume-record-that-names-another-shard) and take no line of the table: twelve blockers stand
   ahead of `ForeignVolume` on such a row (`ShardPlan::name_foreign` in `failover/zone_loop/plan.rs`), and nine of them
-  have a line below. A record that cannot be read or decoded shows no name: record it and go on.
+  have a line below. Where it names no shard, each start of the owner refuses the volume for the missing name. A row
+  whose blocker or state fits a line of the table keeps that line, and in place of a line for the row's class open
+  [the section on a fresh acquisition that refused](RB-blocker.md#a-fresh-acquisition-that-refused-with-no-retirement-request),
+  which states the way out. A record that cannot be read or decoded shows no name: record it and go on.
   Then take the first line of the table below that fits the row: the blocker first, then the state, then the
   alarm `owner-lost-unfenced`, then the class. The attempts are the `attempts:` line of the shard record. A blocker that the table leaves out says why the
   shard has no standby: take the class for what holds the owner, and
@@ -161,15 +164,17 @@ shard, and hears nothing of it while its clock stands still.
   volume id. The owner parks on this pair with no entry in its report, the loop plans no enrollment, no fence and no
   takeover over the volume, and no flip takes it as a spare.
 - **Expected invariant:** the pair stands. No create and no flip of this tree makes it: a create names the
-  shard of its own receipt, a flip names its own shard on the volume it displaces, and a volume record keeps the name
+  shard of its own receipt or, for a shard's first volume, the shard whose record the same flow then creates, a flip
+  names its own shard on the volume it displaces, and a volume record keeps the name
   it was given (SHARD-FROM-RECORDS in `failover/reconcile.rs`). The generation change of a single-reach shard can leave
   it: `Reconciler::supersede` names the successor volume in the shard record ahead of that volume's create, and where
   another shard's create stored the volume's record first, the change ends `Conflict` behind its own write. No shipped
   binary calls it. So the state is no move under way, and waiting ends nothing.
   - The named shard's record names the volume active or spare: two shards claim one volume.
-  - It names the volume in neither place: the shard record was created over a volume that the named shard had left
-    (`Reconciler::create_shard` takes the pair on its caller's word), a generation change of this shard met the named
-    shard's create as above, or one of the two records is damaged.
+  - It names the volume in neither place: a writer outside this tree's steps created the shard record over a
+    volume that the named shard had left (`Reconciler::create_shard` creates a shard record only under the
+    witness of `Reconciler::provision_first`, whose create stored that volume's record naming the same shard),
+    a generation change of this shard met the named shard's create as above, or one of the two records is damaged.
 - **Timeout:** none.
 - **Deviation:** the `shard:` line names this shard or none: the pair is gone, and the row changes with the next
   survey. A record cannot be read or decoded: take nothing from it.
