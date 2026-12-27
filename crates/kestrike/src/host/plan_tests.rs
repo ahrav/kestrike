@@ -2695,8 +2695,9 @@ fn a_successor_that_steps_at_the_period_alone_refuses_the_burst_past_its_sixty_f
 }
 
 #[test]
-fn a_successor_at_its_capacity_publishes_a_put_within_a_few_turns_of_its_own_publication() {
-    const FEW: u64 = 16;
+fn a_successor_at_its_capacity_publishes_each_put_two_lane_jobs_behind_its_own_publication() {
+    const STORE_US: u64 = 10_000;
+    const FEW: u64 = 2 * (2 * STORE_US / ROUND_US) + 50;
     const PERIOD_ROUNDS: u64 = 10_000;
     let (config, plan) = lab();
     let region = delta_blocks(&plan.layout());
@@ -2774,6 +2775,7 @@ fn a_successor_at_its_capacity_publishes_a_put_within_a_few_turns_of_its_own_pub
     };
     let stepping = Stepping {
         view_us: PERIOD_ROUNDS * ROUND_US,
+        store_us: STORE_US,
         ..LAB
     };
     let restart = (Role::Restart, &cut);
