@@ -964,6 +964,158 @@ fn a_reference_provisioned_in_the_evidence_directory_stands_behind_the_lane() {
     assert_eq!(private_copies(&fx), [] as [&str; 0]);
 }
 
+const EARLIER: [&str; 13] = [
+    "exit.txt",
+    "failure.txt",
+    "pins.txt",
+    "list.txt",
+    "ignored.txt",
+    "selection.json",
+    "qualified.json",
+    "replay.txt",
+    "run.txt",
+    "report.json",
+    "guest.json",
+    "native-archive-rows.txt",
+    "envelope.txt",
+];
+
+fn provisioned_at(fx: &Fixture, name: &str) -> (std::path::PathBuf, String) {
+    let reference = fx.lane.read("artifact.json");
+    fx.write(name, &reference);
+    let first = fx.lane.path("artifact.json").display().to_string();
+    let provisioned = fx.lane.path(name);
+    let inputs = fx.lane.read(INPUTS);
+    contains(&inputs, &first);
+    let named = inputs.replacen(&first, &provisioned.display().to_string(), 1);
+    replaced(&fx.lane.path(INPUTS), named.as_bytes());
+    std::fs::remove_file(fx.lane.path("artifact.json")).expect("the first reference is removed");
+    (provisioned, reference)
+}
+
+/// Each `name` is both the reference path and a path the lane removes at its start, by itself or
+/// with the directory `evidence/guest`. Removing it before the reference check makes the lane
+/// report the reference as missing.
+#[test]
+fn a_reference_at_a_file_the_lane_removes_is_refused_and_stays_in_place() {
+    for (name, removed) in [
+        ("evidence/pins.txt", "evidence/pins.txt"),
+        ("evidence/guest.txt", "evidence/guest.txt"),
+        ("evidence/guest/artifact-reference.json", "evidence/guest"),
+    ] {
+        let fx = Fixture::new();
+        let (env, _, _) = setup(&fx, Case::Pass);
+        let (provisioned, reference) = provisioned_at(&fx, name);
+        let (lane, _) = attempt(&fx, &env, 1);
+        assert_eq!(lane.code, Some(1), "{name}: {lane:?}");
+        assert_eq!(
+            fx.lane.read("evidence/failure.txt"),
+            format!(
+                "the artifact reference {} is at or below {}, which the lane removes at its start; provision it elsewhere\n",
+                provisioned.display(),
+                fx.lane.path(removed).display()
+            )
+        );
+        assert_eq!(fx.lane.read(name), reference, "{name}");
+        assert_eq!(private_copies(&fx), [] as [&str; 0], "{name}");
+    }
+}
+
+/// `evidence/pins.txt` is both the inputs file and a file the lane removes at its start. If the
+/// lane reads the inputs before cleanup, its envelope binds the digest of the regenerated
+/// `pins.txt` as the inputs.
+#[test]
+fn an_inputs_file_at_a_file_the_lane_removes_is_refused_and_stays_in_place() {
+    let fx = Fixture::new();
+    let (mut env, _, _) = setup(&fx, Case::Pass);
+    let inputs = fx.lane.read(INPUTS);
+    fx.write("evidence/pins.txt", &inputs);
+    let provisioned = fx.lane.path("evidence/pins.txt");
+    let named = env
+        .iter_mut()
+        .find(|(name, _)| *name == "KESTRIKE_GUEST_INPUTS")
+        .expect("the fixture names the inputs file");
+    named.1 = provisioned.clone().into();
+    let (lane, _) = attempt(&fx, &env, 1);
+    assert_eq!(lane.code, Some(1), "{lane:?}");
+    assert_eq!(
+        fx.lane.read("evidence/failure.txt"),
+        format!(
+            "the guest inputs file {0} is at or below {0}, which the lane removes at its start; provision it elsewhere\n",
+            provisioned.display()
+        )
+    );
+    assert_eq!(fx.lane.read("evidence/pins.txt"), inputs);
+    assert!(
+        !fx.lane.path("evidence/list.txt").try_exists().unwrap(),
+        "the refusal came before any build"
+    );
+}
+
+/// Each file in `EARLIER` exists when the lane starts on an inputs file that `guest_inputs`
+/// refuses. The lane removes every file in `EARLIER` before it fails with the refusal of
+/// `guest_inputs`.
+#[test]
+fn refused_inputs_leave_no_file_of_an_earlier_attempt() {
+    let fx = Fixture::new();
+    let (env, _, _) = setup(&fx, Case::Unknown);
+    for name in EARLIER {
+        fx.write(&format!("evidence/{name}"), "an earlier attempt\n");
+    }
+    let (lane, _) = attempt(&fx, &env, 1);
+    assert_eq!(lane.code, Some(1), "{lane:?}");
+    assert_eq!(
+        fx.lane.read("evidence/failure.txt"),
+        "the guest inputs file names an unknown input BOGUS\n"
+    );
+    for name in EARLIER.into_iter().filter(|name| *name != "failure.txt") {
+        let path = fx.lane.path(&format!("evidence/{name}"));
+        assert!(
+            !path.try_exists().unwrap(),
+            "{name} of an earlier attempt stands"
+        );
+    }
+}
+
+/// The fixture's launcher exits with status 126 or 127 for `lane-read artifact-rows`. A lane that
+/// treats every nonzero status of `artifact-rows` as a refusal reports a refused
+/// `archives_sha256` with an empty reason.
+#[test]
+fn a_launcher_that_fails_for_a_word_of_lane_read_is_reported_by_its_status() {
+    let fx = Fixture::new();
+    let (env, _, _) = setup(&fx, Case::Pass);
+    let launcher = fx.root.join("scripts/tool.sh");
+    let passing = file(&launcher);
+    for (word, judged) in [
+        ("artifact-rows", "archives_sha256 of the artifact reference"),
+        ("provisioned-apart", "name of the lane's inputs"),
+    ] {
+        for code in [126, 127] {
+            let refusal = format!(
+                "[ \"$1 ${{2-}}\" != 'lane-read {word}' ] || {{ echo 'tool.sh: refused' >&2; exit {code}; }}\nexec "
+            );
+            replaced(&launcher, passing.replacen("exec ", &refusal, 1).as_bytes());
+            fx.write("evidence/run.txt", "an earlier attempt\n");
+            let (lane, _) = attempt(&fx, &env, 1);
+            assert_eq!(lane.code, Some(1), "{word} {code}: {lane:?}");
+            assert_eq!(
+                fx.lane.read("evidence/failure.txt"),
+                format!("lane-read {word} ended with status {code} and judged no {judged}\n"),
+                "{word} {code}"
+            );
+            assert!(
+                !fx.lane.path("evidence/run.txt").try_exists().unwrap(),
+                "{word} {code}: run.txt of an earlier attempt stands"
+            );
+            assert!(
+                !fx.lane.path("evidence/list.txt").try_exists().unwrap(),
+                "{word} {code}: the failure came before any build"
+            );
+            assert_eq!(private_copies(&fx), [] as [&str; 0], "{word} {code}");
+        }
+    }
+}
+
 #[test]
 fn a_refused_guest_binder_start_leaves_no_record_of_an_earlier_attempt() {
     let fx = Fixture::new();

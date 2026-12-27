@@ -885,6 +885,10 @@ const SOURCES: &[(&str, &str)] = &[
     ),
     ("recovery::root_tests", include_str!("root_tests.rs")),
     (
+        "recovery::slot_counts_tests",
+        include_str!("slot_counts_tests.rs"),
+    ),
+    (
         "recovery::stored_generation_tests",
         include_str!("stored_generation_tests.rs"),
     ),

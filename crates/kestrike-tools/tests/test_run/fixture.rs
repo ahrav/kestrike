@@ -255,7 +255,7 @@ fn repository(tree: &Path, kind: &str) -> String {
 
 fn git(tree: &Path, args: &[&str]) -> Vec<u8> {
     let mut command = Command::new("git");
-    command
+    crate::git_support::unmaintained(&mut command)
         .args([
             "-c",
             "user.name=t",

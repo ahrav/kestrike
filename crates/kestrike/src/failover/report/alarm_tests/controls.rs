@@ -315,7 +315,19 @@ pub(crate) fn coverage_saturated() -> Twin<Gauge> {
     }
 }
 
-/// Held INVALIDATEs at the owner's hold bound of 64, and none.
+pub(crate) const NEAR_CAP_ENTRIES: usize = 36;
+pub(crate) const NEAR_CAP_BYTES: u32 = 1_941;
+
+pub(crate) fn coverage_page_near_cap() -> Twin<Gauge> {
+    let used = crate::storage::page_coverage::page_len(NEAR_CAP_ENTRIES) as u64;
+    let capacity = u64::from(NEAR_CAP_BYTES);
+    Twin {
+        fault: Gauge::known(used, capacity),
+        clean: Gauge::known(used - 1, capacity),
+    }
+}
+
+/// The gauge of invalidations at its bound of 64, and at none.
 pub(crate) fn mutation_backlog_full() -> Twin<Gauge> {
     let bound = 64;
     Twin {
@@ -410,6 +422,10 @@ pub(crate) fn replacement_held() -> Twin<u32> {
     Twin { fault: 1, clean: 0 }
 }
 
+pub(crate) fn replacement_issued() -> Twin<u32> {
+    Twin { fault: 1, clean: 0 }
+}
+
 /// One shard lost at its last generation, and none.
 pub(crate) fn replacement_exhausted() -> Twin<u32> {
     Twin { fault: 1, clean: 0 }
@@ -422,6 +438,11 @@ pub(crate) fn quorum_unreachable() -> Twin<u32> {
 
 /// One shard whose named standby no accepted report shows waiting, and none.
 pub(crate) fn standby_silent() -> Twin<u32> {
+    Twin { fault: 1, clean: 0 }
+}
+
+/// The fault twin counts one shard whose owner reads as lost at an unfenced generation; the clean twin counts zero.
+pub(crate) fn owner_lost_unfenced() -> Twin<u32> {
     Twin { fault: 1, clean: 0 }
 }
 
@@ -522,6 +543,13 @@ pub(crate) fn fence_foreign() -> Twin<[u32; 2]> {
 
 /// Between successive statuses, `fault` records one new `Fence` step alarm and `clean` records zero.
 pub(crate) fn fence_overdue() -> Twin<[u32; 2]> {
+    Twin {
+        fault: [0, 1],
+        clean: [0, 0],
+    }
+}
+
+pub(crate) fn shard_unserved() -> Twin<[u32; 2]> {
     Twin {
         fault: [0, 1],
         clean: [0, 0],
@@ -700,6 +728,14 @@ pub(crate) fn metadata_unsupported() -> Twin<Option<Metadata>> {
     }
 }
 
+/// The first report uses the absent-pair count at index 0; each later report uses the count at index 1.
+pub(crate) fn absent_pair() -> Twin<[u64; 2]> {
+    Twin {
+        fault: [0, 1],
+        clean: [0, 0],
+    }
+}
+
 /// The recovery part of a restart that refused its shard record's named checkpoint, which the volume's layout
 /// cannot hold: it stops with no flip and no recovery hint, and the host parks that refusal and publishes its
 /// entry, whose part carries no age. The clean twin's is that of the restart the next incarnation completes
@@ -825,7 +861,7 @@ type Build = fn(&Value, bool) -> Vec<Step>;
 /// The history builder of each row's control, keyed by the name the row's `control` field holds; its clean twin is
 /// the same builder under the name the row's `clean` field holds.
 pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
-    let rows: [(&'static str, Build); 79] = [
+    let rows: [(&'static str, Build); 84] = [
         ("store_regression", |row, f| {
             entries(span(row), |_, e| e.watermark = store_regression().pick(f))
         }),
@@ -918,6 +954,11 @@ pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
                 e.exit = Some(Exit { operation, status })
             })
         }),
+        ("coverage_page_near_cap", |row, f| {
+            entries(span(row), |_, e| {
+                e.coverage.largest = coverage_page_near_cap().pick(f)
+            })
+        }),
         ("coverage_saturated", |row, f| {
             entries(span(row), |_, e| {
                 e.coverage.saturated = coverage_saturated().pick(f)
@@ -1004,6 +1045,12 @@ pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
             let held = replacement_held().pick(f);
             zones(span(row), |_, z| {
                 z.receipts[slot(RECEIPTS, ReceiptCount::Held)] = held
+            })
+        }),
+        ("replacement_issued", |row, f| {
+            let issued = replacement_issued().pick(f);
+            zones(span(row), |_, z| {
+                z.receipts[slot(RECEIPTS, ReceiptCount::Issued)] = issued
             })
         }),
         ("replacement_exhausted", |row, f| {
@@ -1112,13 +1159,19 @@ pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
         ("fence_foreign", |row, f| {
             let counts = fence_foreign().pick(f);
             zones(span(row), |at, z| {
-                z.events.alarms[slot(ALARMS, Alarmed::Foreign)] = counts[(at as usize).min(1)]
+                z.events.begun[slot(ALARMS, Alarmed::Foreign)] = counts[(at as usize).min(1)]
             })
         }),
         ("fence_overdue", |row, f| {
             let counts = fence_overdue().pick(f);
             zones(span(row), |at, z| {
-                z.events.alarms[slot(ALARMS, Alarmed::Fence)] = counts[(at as usize).min(1)]
+                z.events.begun[slot(ALARMS, Alarmed::Fence)] = counts[(at as usize).min(1)]
+            })
+        }),
+        ("shard_unserved", |row, f| {
+            let counts = shard_unserved().pick(f);
+            zones(span(row), |at, z| {
+                z.events.begun[slot(ALARMS, Alarmed::Unserved)] = counts[(at as usize).min(1)]
             })
         }),
         ("attach_failed", |row, f| {
@@ -1299,6 +1352,19 @@ pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
             entries(span(row), |_, e| {
                 e.metadata = metadata_unsupported().pick(f);
                 (e.serving, e.phase) = (Some(State::Recovering), Some(Phase::Recovering));
+            })
+        }),
+        ("owner_lost_unfenced", |row, f| {
+            let unfenced = owner_lost_unfenced().pick(f);
+            zones(span(row), |_, z| {
+                z.flags.instances = true;
+                z.owners_lost_unfenced = unfenced
+            })
+        }),
+        ("absent_pair", |row, f| {
+            let counts = absent_pair().pick(f);
+            entries(span(row), |at, e| {
+                e.absent_pairs = Some(counts[(at as usize).min(1)])
             })
         }),
         ("record_uncompletable", |row, f| {

@@ -1286,6 +1286,7 @@ fn the_report_counts_slots_and_admission() {
             free_slots: 3,
             pending: 0,
             abandoned: 0,
+            reservations: 0,
             retired: 0,
             stale: 0,
             admission: Admission::Open,

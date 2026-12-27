@@ -14,8 +14,8 @@ use super::dataplane::{StopFailure, stop_port_watched};
 use super::dma::DmaPolicy;
 use super::ena::{
     CAUSE_TURNS, Cadence, EnaConfig, EnaPort, Llq, Lookup, MTU, PortClaim, PortError, PortReading,
-    RESET_CAUSES, Written, all_found, counted, each_found, errno_of, holds_frame, llq, on_reset,
-    qualify, received, reset_due, resolved, rx_ring_for, uncertain,
+    RESET_CAUSES, Unclosed, Written, all_found, counted, each_found, errno_of, holds_frame, llq,
+    on_reset, qualify, received, reset_due, resolved, rx_ring_for, uncertain,
 };
 use super::env::Environment;
 use super::mempool::{PacketMempool, Role};
@@ -88,10 +88,96 @@ fn close_requires_the_leasing_registrations_undo_proof() {
         std::sync::Arc::new(Quiet),
     );
     let other_undone = other.unregister(&watchdog()).unwrap();
-    let (port, error) = *port.close(&other_undone).unwrap_err();
-    assert_eq!(error, PortError::State);
+    let refused = port.close(&other_undone).unwrap_err();
+    assert_eq!(refused.error(), PortError::State);
+    let Unclosed::Refused(port) = refused else {
+        panic!("a refused close hands the port back");
+    };
     let own_undone = own.unregister(&watchdog()).unwrap();
     assert!(port.close(&own_undone).is_ok());
+}
+
+/// Close requires a successful stop and the port's own registration undo proof. A failed precondition returns the port in [`Unclosed::Refused`] with `PortError::State` before driver dispatch. An admitted close calls the driver once: zero yields `Ok`; any nonzero `status` yields [`Unclosed::Failed`] with `PortError::Native("close", status)`.
+#[test]
+fn close_returns_its_driver_s_failure() {
+    let (env, arena) = (Environment::detached(), new_arena());
+    let registration = ready(&env, &arena);
+    let id = registration.id();
+    let dir = Dir::new(0x0402, None);
+    let calls = Rc::new(Cell::new(0_u32));
+    let port = |stopped, status: c_int| {
+        let function = Function::file_backed(&dir.0).unwrap();
+        let calls = Rc::clone(&calls);
+        EnaPort::detached(function, None, id, stopped, Arc::new(Quiet)).driver_close(move || {
+            calls.set(calls.get() + 1);
+            status
+        })
+    };
+    let undone = registration.unregister(&watchdog()).unwrap();
+    let failing = [-libc::ENXIO, 1, -1, c_int::MIN, c_int::MAX];
+    for (asked, status) in (1..).zip(failing) {
+        let failed = port(true, status).close(&undone).unwrap_err();
+        assert!(matches!(failed, Unclosed::Failed(_)), "the close failed");
+        assert_eq!(failed.error(), PortError::Native("close", status));
+        assert_eq!(calls.get(), asked, "an admitted close asks once");
+    }
+    assert!(port(true, 0).close(&undone).is_ok());
+    assert_eq!(calls.get(), 6, "an admitted close asks once");
+    let other = ready(&env, &arena).unregister(&watchdog()).unwrap();
+    let mut lost = port(false, 1).driver_stop(|_| -libc::EIO);
+    Port::stop(&mut lost).expect_err("a failed driver stop proves no stop");
+    for (refused, proof) in [
+        (port(false, -libc::ENXIO), &undone),
+        (lost, &undone),
+        (port(true, 1), &other),
+    ] {
+        let refused = refused.close(proof).unwrap_err();
+        assert!(matches!(refused, Unclosed::Refused(_)), "the port is back");
+        assert_eq!(refused.error(), PortError::State);
+        assert_eq!(calls.get(), 6, "a refused close asks no driver");
+    }
+}
+
+/// A strong count of 1 for `calls` while `failed` is alive shows that `port.close` released the driver's `Rc`.
+#[test]
+fn a_failed_driver_close_releases_the_port_s_driver() {
+    let (env, arena) = (Environment::detached(), new_arena());
+    let registration = ready(&env, &arena);
+    let dir = Dir::new(0x0402, None);
+    let function = Function::file_backed(&dir.0).unwrap();
+    let calls = Rc::new(Cell::new(0_u32));
+    let asked = Rc::clone(&calls);
+    let port = EnaPort::detached(function, None, registration.id(), true, Arc::new(Quiet))
+        .driver_close(move || {
+            asked.set(asked.get() + 1);
+            -libc::ENXIO
+        });
+    assert_eq!(Rc::strong_count(&calls), 2, "the port owns its driver");
+    let undone = registration.unregister(&watchdog()).unwrap();
+    let failed = port.close(&undone).expect_err("the driver's close failed");
+    let (asks, owners) = (calls.get(), Rc::strong_count(&calls));
+    assert_eq!((asks, owners), (1, 1), "one ask, and the driver released");
+    drop(failed);
+}
+
+/// The native driver's close returns the native close's own status. A detached port's ID names no port of the native layer, and the pinned ethdev library's source states both returns for such an ID: `rte_eth_dev_callback_unregister` returns `-EINVAL` and `rte_eth_dev_close` returns `-ENODEV`. The case reads the unregistration's return itself, so it fails where the two stop differing. The close then returns a native error that names the step `close` and `-ENODEV`: the close's status, and neither the unregistration's nor zero. No environment starts and no device is reached.
+#[test]
+fn a_native_close_returns_the_close_s_own_status_and_not_the_unregistration_s() {
+    let (env, arena) = (Environment::detached(), new_arena());
+    let registration = ready(&env, &arena);
+    let dir = Dir::new(0x0402, None);
+    let function = Function::file_backed(&dir.0).unwrap();
+    let port = EnaPort::detached(function, None, registration.id(), true, Arc::new(Quiet));
+    let undone = registration.unregister(&watchdog()).unwrap();
+    let reset = sys::rte_eth_event_type_RTE_ETH_EVENT_INTR_RESET;
+    // SAFETY: the call checks the port ID ahead of the callback's list and returns for `u16::MAX`, which names no port.
+    let unregistered = unsafe {
+        sys::rte_eth_dev_callback_unregister(u16::MAX, reset, Some(on_reset), ptr::null_mut())
+    };
+    assert_eq!(unregistered, -libc::EINVAL, "the unregistration's refusal");
+    let refused = port.native_driver().close(&undone);
+    let failed = refused.expect_err("the native close refuses the ID");
+    assert_eq!(failed.error(), PortError::Native("close", -libc::ENODEV));
 }
 
 fn leased_port(

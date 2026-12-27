@@ -420,6 +420,7 @@ fn seed_receipt(cell: &Cell, phase: Phase) -> crate::failover::loss::Receipt {
         held: false,
         released: false,
         fence: None,
+        judged: None,
     };
     let mut client = super::actuate::reconciler_client(cell.store());
     client
@@ -693,6 +694,7 @@ fn a_replacement_attach_planned_before_the_record_reads_single_reach_waits_moved
 
 #[test]
 fn a_standby_attach_planned_before_the_record_turns_wide_sends_no_request() {
+    let _narrow = crate::storage::store_tests::narrow_writer();
     for end in [NARROW_END, NARROW_END + 1] {
         let mut cell = Cell::new(HOSTS, 1);
         let survey = cell.planned(attaching);
@@ -717,6 +719,7 @@ fn a_standby_attach_planned_before_the_record_turns_wide_sends_no_request() {
 
 #[test]
 fn a_replacement_attach_planned_before_the_record_turns_wide_waits_moved() {
+    let _narrow = crate::storage::store_tests::narrow_writer();
     let recorded: Wanted = |replaced| *replaced == Replaced::Recorded;
     let requested: Wanted = |replaced| matches!(replaced, Replaced::Requested(_));
     for (stage, wanted) in [("record", recorded), ("request", requested)] {
@@ -936,18 +939,37 @@ fn issued_beside_a_lost_shared_shard(reach: Reach) -> (Cell, crate::failover::lo
 
 #[test]
 fn an_issued_receipt_beside_a_single_reach_shard_leaves_a_lost_shared_neighbor_its_replacement() {
-    for reach in [Reach::Instance, Reach::Attached] {
-        let (mut cell, seeded) = issued_beside_a_lost_shared_shard(reach);
+    use crate::failover::loss::{JudgedTenure, WriterHeld};
+    let key = Key::Replacement(id(1));
+    for (reach, judged) in [
+        (Reach::Instance, false),
+        (Reach::Instance, true),
+        (Reach::Attached, false),
+        (Reach::Attached, true),
+    ] {
+        let context = format!("{reach:?} judged {judged}");
+        let (mut cell, issued) = issued_beside_a_lost_shared_shard(reach);
+        let record = cell.shard(1);
+        let tenure = JudgedTenure {
+            owner: record.owner,
+            attempts: record.attempts,
+            committed: true,
+        };
+        let seeded = Receipt {
+            judged: judged.then_some(tenure),
+            ..issued
+        };
+        rewrite::<Receipt>(cell.store(), key, |_| seeded.clone());
+        let writer_held = WriterHeld::judged();
         let (surveys, _) = run(&mut cell);
-        assert!(replaces(&surveys, 2), "{reach:?}");
+        drop(writer_held);
+        assert!(replaces(&surveys, 2), "{context}");
         for (tick, survey) in surveys.iter().enumerate() {
-            assert_no_plan(survey, &format!("{reach:?} tick {tick}"));
+            assert_no_plan(survey, &format!("{context} tick {tick}"));
         }
-        let held = (cell.store().0.borrow())
-            .current(&Key::Replacement(id(1)))
-            .cloned();
-        let stored = crate::failover::loss::Receipt::decode(&held.unwrap().value).unwrap();
-        assert_eq!(stored, seeded, "{reach:?}");
+        let held = cell.store().0.borrow().current(&key).cloned();
+        let stored = Receipt::decode(&held.unwrap().value).unwrap();
+        assert_eq!(stored, seeded, "{context}");
     }
 }
 
@@ -1122,7 +1144,7 @@ fn a_census_entry_at_the_target_of_a_single_reach_shard_holds_no_in_flight_unit(
 fn the_same_census_entry_beside_a_shared_shard_holds_the_in_flight_unit() {
     let mut cell = slot_at_target(Reach::Shared);
     let (surveys, _) = run(&mut cell);
-    assert_eq!(surveys[0].plan().inflight, 1);
+    assert_eq!(surveys[1].plan().inflight, 1);
     let first = surveys.iter().position(|survey| reserves(survey, 2));
     assert!(first.is_some_and(|tick| tick > 3), "{first:?}");
 }

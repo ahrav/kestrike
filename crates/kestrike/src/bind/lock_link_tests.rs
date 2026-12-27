@@ -4,8 +4,9 @@
 //! path (`bind.lock`) is refused with `ELOOP`, whether it names a missing
 //! path or a regular file: the link stays, a missing target is not created
 //! and an existing target is not locked. A regular file at the same paths is
-//! locked in place, and a FIFO there is refused by its type, without waiting
-//! and with no open for data.
+//! locked in place, and a FIFO there, or at the route-step lock's path
+//! (`route-step.lock`), is refused by its type, without waiting and with no
+//! open for data.
 //!
 //! Each test reads what `acquire` did into a value, lets the fixture go, and
 //! asserts afterwards.
@@ -22,10 +23,10 @@ use std::time::{Duration, Instant};
 
 use crate::exact_child::{self, ExactChild};
 
-use super::fixture::{BDF, Fixture, data_opened, make_fifo, release};
+use super::fixture::{BDF, Fixture, NO_WATCH, data_opened, make_fifo, release, watch_tells_a_pin};
 use super::fixture_tests::readable_within;
-use super::held_directory::{CALLS, HeldDirectory, opened_path};
-use super::lock::{DeviceLock, OwnerLock, overflow_uid};
+use super::held_directory::{CALLS, HeldDirectory};
+use super::lock::{DeviceLock, OwnerLock, ROUTE_STEP_LOCK, RouteStepLock, overflow_uid};
 use super::replay_control::{address, ahead_of};
 
 /// What one `acquire` did at a lock path that holds a link to `target`.
@@ -64,21 +65,6 @@ fn writer_came(fifo: &Path) -> bool {
         .open(fifo)
         .is_ok()
 }
-
-/// Whether a watch tells a pin from an open for data on this kernel: a pin of `fifo` that the case takes
-/// under a watch reads no open. A kernel older than the change that stopped a watch's events for `O_PATH`
-/// descriptors queues the event at a pin as well, and a case then fails with [`NO_WATCH`]
-/// behind its other assertions.
-fn watch_tells_a_pin(fifo: &Path) -> bool {
-    let pin = || opened_path(fifo, libc::O_PATH | libc::O_NOFOLLOW, 0).is_ok();
-    let (pinned, read) = watched(fifo, pin);
-    assert!(pinned, "premise: the case pins its own FIFO");
-    !read
-}
-
-/// The premise a case names where [`watch_tells_a_pin`] does not hold.
-const NO_WATCH: &str = "the kernel queues a watch's open event at an O_PATH pin, so a watch of a FIFO does \
-                        not tell a lock's pin from an open for data";
 
 /// The bound of a FIFO case's run in a child of its own. An acquisition that waited in an open of a FIFO, as
 /// a pin that became an open for reading would, ends with its child at this bound and fails its case; on the
@@ -218,14 +204,20 @@ fn a_regular_file_at_a_lock_path_is_locked_in_place() {
     );
 }
 
-/// A FIFO at either lock path is refused without waiting as an entry that is no regular file, with
-/// `PermissionDenied`, while it has no reader and once it has one, and it stays a FIFO.
+/// A FIFO at the device lock's path, the owner lock's or the route-step lock's is refused without waiting as an
+/// entry that is no regular file, with `PermissionDenied`, while it has no reader and once it has one, and it
+/// stays a FIFO. The route-step lock waits for a holder, and makes no lock request on an entry that is no
+/// regular file.
 #[test]
 fn a_fifo_at_a_lock_path_is_refused_with_permission_denied_with_and_without_a_reader() {
     let fixture = Fixture::new(4096);
     let locks = device_locks(&fixture);
     let state = state_dir(&fixture);
-    let fifos = [locks.join(format!("{BDF}.lock")), state.join("bind.lock")];
+    let fifos = [
+        locks.join(format!("{BDF}.lock")),
+        state.join("bind.lock"),
+        locks.join(ROUTE_STEP_LOCK),
+    ];
     for fifo in &fifos {
         make_fifo(fifo);
     }
@@ -233,6 +225,7 @@ fn a_fifo_at_a_lock_path_is_refused_with_permission_denied_with_and_without_a_re
         [
             DeviceLock::acquire(&locks, BDF).map(drop),
             OwnerLock::acquire(&state).map(drop),
+            RouteStepLock::acquire(&locks).map(drop),
         ]
     };
     let without_reader = acquire().map(|result| result.map_err(|error| error.kind()));
@@ -251,9 +244,9 @@ fn a_fifo_at_a_lock_path_is_refused_with_permission_denied_with_and_without_a_re
     assert_eq!(
         (without_reader, with_reader, still_fifos),
         (
-            [Err(io::ErrorKind::PermissionDenied); 2],
-            [Err(io::ErrorKind::PermissionDenied); 2],
-            [true, true]
+            [Err(io::ErrorKind::PermissionDenied); 3],
+            [Err(io::ErrorKind::PermissionDenied); 3],
+            [true, true, true]
         )
     );
 }
@@ -356,13 +349,6 @@ fn a_lock_file_whose_mode_withholds_reading_is_taken_at_either_lock_path() {
     );
 }
 
-/// The device lock pins a lock entry that stands by the bind module's own bounded open. Beside the opens of
-/// the overflow user ID's read, which the case counts by a read of its own, an acquisition of a standing lock
-/// file makes two of those opens on the calling thread, worked by hand from the two lookups of the entry: its
-/// pin, and the open of the regular file through the pin. A pin made through the standard library's open
-/// leaves one. No FIFO at the name shows that wrong form on a GNU target, where such a pin keeps `O_PATH`
-/// either way: the standard library clears from its custom flags what the C library's access mask holds, and
-/// under a mask that holds `O_PATH` the pin would be an open for reading.
 #[test]
 fn the_device_lock_pins_a_standing_lock_file_by_the_module_s_bounded_open() {
     let fixture = Fixture::new(4096);
@@ -378,8 +364,14 @@ fn the_device_lock_pins_a_standing_lock_file_by_the_module_s_bounded_open() {
     drop(fixture);
     assert_eq!(
         (overflow, taken, acquired.checked_sub(read)),
-        (Ok(()), Ok(()), Some(2)),
-        "(the overflow user ID's read, the device lock taken, the acquisition's opens beyond that read)"
+        (Ok(()), Ok(()), Some(3)),
+        "(the overflow user ID's read, the device lock taken, the acquisition's opens beyond that read). The \
+         opens are those of the bind module's bounded open, three by hand: the lock directory's open, the \
+         entry's pin and the open of the regular file through the pin. The counter holds that module's opens \
+         alone, so a directory open or a pin made through the standard library's open leaves two. On a GNU \
+         target a FIFO at the name shows neither wrong form, since such a pin keeps `O_PATH` there: the \
+         standard library clears from its custom flags what the C library's access mask holds, and under a \
+         mask that holds `O_PATH` the pin is an open for reading"
     );
 }
 

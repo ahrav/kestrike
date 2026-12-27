@@ -23,13 +23,13 @@ use crate::native::{
 };
 use crate::net::serving::Serving;
 use crate::storage::device::connect::{
-    Inspected, Within, attach_or_hold, file_size_signal_blocked, parking_reserved,
-    teardown_reserved, teardown_watchdog, unregistered,
+    Inspected, TEARDOWN, TEARDOWN_EXPIRED, Within, attach_or_hold, file_size_signal_blocked,
+    parking_reserved, teardown_watchdog, unregistered,
 };
 use crate::storage::device::{DeviceClaim, Spdk};
 use crate::storage::{
-    DeviceAcceptance, EngineBudget, LinuxPlatform, Named, Native, OpenReport, Provenance,
-    ReservationLimits, SpdkAttachError, SpdkDisk, Unreported,
+    DeviceAcceptance, LinuxPlatform, Named, Native, OpenReport, Provenance, ReservationLimits,
+    SpdkAttachError, SpdkDisk, Unreported,
 };
 
 /// `Accepted` means the driver attached and every supply verdict of its record is accepted. `Refused` covers both an
@@ -106,7 +106,11 @@ pub(super) const CHANGED: &str =
 
 pub(super) const UNREAD: &str = "mappings: the connect read no mappings record";
 
-pub(super) const STOPPED: &str = "SIGTERM: the acceptance mode stopped before it printed a record";
+pub(super) const STOPPED: &str = "the acceptance mode stopped before it printed a record";
+
+fn stopped() -> Unjudged {
+    format!("{}: {STOPPED}", Serving::asked()).into()
+}
 
 pub(super) const UNBLOCKED: &str =
     "SIGXFSZ: the acceptance mode could not block the signal on its owner thread";
@@ -210,7 +214,8 @@ pub(super) fn ordered<L: std::borrow::Borrow<OwnerLock>>(
         instance: &instance,
         boot: &boot,
     };
-    let _serving = Serving::try_installed().map_err(|error| format!("SIGTERM: {error}"))?;
+    let _serving =
+        Serving::try_installed().map_err(|error| format!("the stop signals: {error}"))?;
     let taken = InForce::acceptance(allow_no_iommu);
     startup_notice(format_args!("kestrike-soak: {taken}"));
     open(lock, provenance, device, &mut out)
@@ -267,7 +272,7 @@ pub(super) fn opened(
     let allowed = [pci_address(&device.entry().bdf).ok_or("the volume's PCI address")?];
     let core = current_cpu().ok_or("the current CPU")?;
     let limits = limits()?;
-    let arena = inspection_arena(LinuxPlatform, &mut EngineBudget::new(usize::MAX), limits)?;
+    let arena = inspection_arena(LinuxPlatform, limits)?;
     let env = match Environment::initialize(&EnvConfig {
         core,
         hugepage_dir: Path::new("/dev/hugepages"),
@@ -311,13 +316,21 @@ pub(super) enum Deadline {
     Teardown,
 }
 
-pub(super) fn reserved(deadline: Deadline) -> Result<Reserved, String> {
-    match deadline {
-        Deadline::Attach | Deadline::Stop => {
-            parking_reserved(PHASE, "the acceptance step outlived its deadline")
+impl Deadline {
+    pub(super) fn bound(self) -> Duration {
+        match self {
+            Self::Attach | Self::Stop => PHASE,
+            Self::Teardown => TEARDOWN,
         }
-        Deadline::Teardown => teardown_reserved(),
     }
+}
+
+pub(super) fn reserved(deadline: Deadline) -> Result<Reserved, String> {
+    let expired = match deadline {
+        Deadline::Attach | Deadline::Stop => "the acceptance step outlived its deadline",
+        Deadline::Teardown => TEARDOWN_EXPIRED,
+    };
+    parking_reserved(deadline.bound(), expired)
 }
 
 /// The final checkpoint of a phase's deadline: `Ok` when the phase returned inside it. A deadline that passed, by
@@ -448,7 +461,7 @@ pub(super) fn step<N: Native>(
     let teardown = reserve(Deadline::Teardown)?;
     let teardown = move || Ok(teardown.begin());
     if Serving::requested() {
-        return refused(registration, Err(STOPPED.into()), teardown);
+        return refused(registration, Err(stopped()), teardown);
     }
     let phases =
         reserve(Deadline::Attach).and_then(|attaching| Ok((attaching, reserve(Deadline::Stop)?)));
@@ -476,7 +489,7 @@ pub(super) fn step<N: Native>(
         share = None;
     }
     let (judged, printed) = if Serving::requested() {
-        (Judged::Refused, Err(STOPPED.into()))
+        (Judged::Refused, Err(stopped()))
     } else {
         let attached = attached.as_ref().map(|disk| disk.acceptance());
         reported(out, provenance, device, attached)

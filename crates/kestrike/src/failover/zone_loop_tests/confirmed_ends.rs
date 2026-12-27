@@ -23,7 +23,11 @@ fn tenure() -> Key {
 
 fn end(host: Host) -> Step {
     let shard = shard(1);
-    Step::End { shard, host }
+    Step::End {
+        shard,
+        host,
+        fenced: false,
+    }
 }
 
 fn detach(host: Host) -> Step {
@@ -238,6 +242,11 @@ fn an_owners_end_whose_write_back_gets_no_reply_is_written_back_ahead_of_its_det
         cell.lose(owner.get());
         let standby = cell.shard(1).standby.unwrap();
         let from = cell.fixture.world.events().len();
+        let end = Step::End {
+            shard: shard(1),
+            host: owner,
+            fenced: true,
+        };
         let mut armed = false;
         let mut unknown = false;
         for _ in 0..200 {
@@ -246,15 +255,15 @@ fn an_owners_end_whose_write_back_gets_no_reply_is_written_back_ahead_of_its_det
                 true => vec![entry],
                 false => Vec::new(),
             });
-            if !armed && survey.plan().steps.contains(&end(owner)) {
+            if !armed && survey.plan().steps.contains(&end) {
                 armed = true;
                 let effects = cell.faults.borrow().effects();
                 cell.faults.borrow_mut().at = Some((effects + 1, Arm::Timeout { commit }));
             }
             let outcomes = cell.actuate(&survey);
-            unknown |= outcomes.iter().any(|held| {
-                held.step == end(owner) && held.verdict == Verdict::Wait(Reason::Unknown)
-            });
+            unknown |= outcomes
+                .iter()
+                .any(|held| held.step == end && held.verdict == Verdict::Wait(Reason::Unknown));
             cell.after_actuate();
             if marked(&cell.volume(1), owner) {
                 break;

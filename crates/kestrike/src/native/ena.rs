@@ -61,6 +61,10 @@
 //!   address with a live claim. The claim lasts for the port's lifetime, so
 //!   the port that holds the claim alone starts, stops and reconfigures the
 //!   driver's queues at that address.
+//! - [`EnaPort::close`] drops the port after the driver's close, whatever
+//!   the status, so each port gets at most one driver close. The close
+//!   admits a stopped port whose registration was undone, and a nonzero
+//!   status returns [`Unclosed::Failed`].
 
 use std::cell::Cell;
 use std::collections::BTreeSet;
@@ -167,7 +171,7 @@ pub struct PortReport {
     pub flr: bool,
 }
 
-/// Why the port was refused or failed to set up.
+/// Why the port was refused, or why its set-up, its restart or its close failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PortError {
     /// No port has the address, or its driver or MAC is not the recorded ENA's.
@@ -186,6 +190,22 @@ pub enum PortError {
     Native(&'static str, i32),
     /// The call does not fit the port's state.
     State,
+}
+
+/// How [`EnaPort::close`] fails: a refusal hands the port back, and a failed driver close has consumed it.
+#[derive(Debug)]
+pub enum Unclosed<'e> {
+    Refused(Box<EnaPort<'e>>),
+    Failed(PortError),
+}
+
+impl Unclosed<'_> {
+    pub fn error(&self) -> PortError {
+        match self {
+            Self::Refused(_) => PortError::State,
+            Self::Failed(error) => *error,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -281,10 +301,12 @@ impl Drop for PortClaim {
 }
 
 /// The driver's queue stop, which [`Port::stop`] calls after bus mastering
-/// is off and read back clear, and its re-initialization, which a restart
-/// runs over the reset function.
+/// is off and read back clear, its re-initialization, which a restart
+/// runs over the reset function, and its close, which
+/// [`EnaPort::close`] runs over the stopped port.
 enum Driver {
-    /// `rte_eth_dev_stop` and `rte_eth_dev_reset` on the port.
+    /// `rte_eth_dev_stop`, `rte_eth_dev_reset` and `rte_eth_dev_close` on
+    /// the port, the close behind the unregistration of the reset callback.
     Native,
     /// A test's scripts.
     #[cfg(test)]
@@ -295,6 +317,8 @@ enum Driver {
         /// Returns the re-initialization's result and the log its probe
         /// wrote.
         reset: Box<dyn FnMut() -> (c_int, String)>,
+        /// Returns the close's result.
+        close: Box<dyn Fn() -> c_int>,
     },
 }
 
@@ -883,22 +907,40 @@ impl<'e> EnaPort<'e> {
     ///
     /// # Errors
     ///
-    /// `State`, with the port back, unless its stop was proven and `undone` undid its registration.
-    pub fn close(self, undone: &Unregistered<'_>) -> Result<(), Box<(Self, PortError)>> {
+    /// If either check fails (proof of stop or matching registration), `close` returns [`Unclosed::Refused`] with ownership of the port.
+    /// A nonzero native close status yields [`Unclosed::Failed`] with a `Native` error recording the `close` step and status. Native release is uncertain, so a later device may take the port ID. Both native outcomes consume the port handle.
+    /// A failed driver close drops the port inside `close`: that drop makes no native call and gives up the port's claim of its PCI address while the native state is unknown.
+    pub fn close(self, undone: &Unregistered<'_>) -> Result<(), Unclosed<'e>> {
         if self.state != State::Stopped || !undone.undid(self.registration) {
-            return Err(Box::new((self, PortError::State)));
+            return Err(Unclosed::Refused(Box::new(self)));
         }
-        // SAFETY: the port is stopped; the flag stays allocated whatever the unregister returns.
-        unsafe {
-            sys::rte_eth_dev_callback_unregister(
-                self.id,
-                sys::rte_eth_event_type_RTE_ETH_EVENT_INTR_RESET,
-                Some(on_reset),
-                std::ptr::from_ref(self.reset).cast_mut().cast(),
-            );
-            sys::rte_eth_dev_close(self.id);
-        }
-        Ok(())
+        let status = match &self.driver {
+            // The unregistration's status is dropped. The pinned ethdev
+            // library fails it for an ID that names no port, which the close
+            // then reports as its own failure, and for a callback that is
+            // executing at that moment, which it leaves in the ID's list.
+            // The reset callback of a stopped port is not executing: the
+            // driver raises the reset event from its watchdog timer alone,
+            // which its start arms and its stop ends, waiting out a run in
+            // progress. A callback left in the list would hold no freed
+            // context either, since the flag is leaked. A close that returns
+            // zero has ended the device's events: the driver closed, and the
+            // library released the port. A non-zero status does not tell
+            // what was released.
+            // SAFETY: `State::Stopped` proves bus mastering is off when the driver frees the queues. Each native close consumes its port, so this call is the first native close through this handle. The leaked reset flag remains allocated for every unregister status.
+            Driver::Native => unsafe {
+                sys::rte_eth_dev_callback_unregister(
+                    self.id,
+                    sys::rte_eth_event_type_RTE_ETH_EVENT_INTR_RESET,
+                    Some(on_reset),
+                    std::ptr::from_ref(self.reset).cast_mut().cast(),
+                );
+                sys::rte_eth_dev_close(self.id)
+            },
+            #[cfg(test)]
+            Driver::Scripted { close, .. } => close(),
+        };
+        native("close", status).map_err(Unclosed::Failed)
     }
 }
 
@@ -1244,6 +1286,7 @@ impl EnaPort<'_> {
             driver: Driver::Scripted {
                 stop: Box::new(|_| 0),
                 reset: Box::new(|| (-libc::ENODEV, String::new())),
+                close: Box::new(|| 0),
             },
             _env: PhantomData,
         }
@@ -1267,6 +1310,29 @@ impl EnaPort<'_> {
             unreachable!("a detached port's driver is scripted");
         };
         *scripted = Box::new(stop);
+        self
+    }
+
+    /// Makes the port's driver close run `close` and return its result. A
+    /// detached port's driver close otherwise returns zero.
+    pub(crate) fn driver_close(mut self, close: impl Fn() -> c_int + 'static) -> Self {
+        let Driver::Scripted {
+            close: scripted, ..
+        } = &mut self.driver
+        else {
+            unreachable!("a detached port's driver is scripted");
+        };
+        *scripted = Box::new(close);
+        self
+    }
+
+    /// Gives the port the native driver in the scripted one's place, behind
+    /// every builder of the scripted driver. The port's ID names no port of
+    /// the native layer, which checks the ID at the head of each call the
+    /// driver makes and refuses it there, so those calls reach no device.
+    pub(crate) fn native_driver(mut self) -> Self {
+        assert_eq!(self.id, u16::MAX, "a detached port's ID names no port");
+        self.driver = Driver::Native;
         self
     }
 

@@ -449,7 +449,9 @@ impl Fleet<'_> {
     /// [`Fleet::rerun_refused`] runs the next incarnation through this restart again. An incarnation that ends with a
     /// rerun exit or a failed role read queues the next one under either record. A held process's next incarnation is
     /// queued once the device of the cell's volume completes commands again ([`Fleet::rerun_held`]), and its return
-    /// stays open across the hold ([`Fleet::held_returns`]); the restart a stall's end queues for the record's owner
+    /// stays open across the hold ([`Fleet::held_returns`]); under the fleet's rerun arm it is queued where the hold
+    /// is recorded ([`Fleet::held_as_marked`]), and this restart reads that entry as it reads a rerun exit's; the
+    /// restart a stall's end queues for the record's owner
     /// ([`Fleet::restart_named`]) runs such a return through this restart too. Under a record that names another
     /// owner each incarnation appends its own entry to [`ZoneLog::deposed`]: the refusal's blocker or the read's
     /// error for the incarnation that ended, and behind it the check of the next incarnation when the record still
@@ -475,8 +477,9 @@ impl Fleet<'_> {
                 if self.refused.contains_key(&(at, member)) {
                     self.returning.insert((at, member));
                 } else if (self.cells[at].held.iter()).any(|(of, _)| *of == member) {
-                    // A held process's next incarnation is queued when its hold ends (`Fleet::rerun_held`), and the
-                    // return stays open from then.
+                    // A held process with no next incarnation queued keeps its return open across the hold. The
+                    // script's rerun of the hold (`Fleet::rerun_held`) queues that incarnation and moves the marker
+                    // to `Fleet::returning`; the hold stands until the incarnation starts.
                     self.held_returns.insert((at, member));
                 }
             }
@@ -665,6 +668,7 @@ impl Fleet<'_> {
         let record = self.record_now(at);
         let member = (self.topology.members.iter()).find(|of| of.host == record.owner)?;
         let witness = crate::failover::reconcile::Detachable::forged(
+            zone,
             record.active,
             record.owner,
             0,

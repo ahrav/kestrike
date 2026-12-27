@@ -173,7 +173,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -488,14 +488,14 @@ impl Totals {
             let skipped_us = summary.skipped_us.unwrap_or(0);
             let active = summary.virtual_us.unwrap_or(0).saturating_sub(skipped_us);
             add(&mut self.active_us, Some(active));
-            let past = self.skipped_us + skipped_us % 1_000_000;
+            let past = self.skipped_us.saturating_add(skipped_us % 1_000_000);
             add(
                 &mut self.skipped_s,
                 Some(skipped_us / 1_000_000 + past / 1_000_000),
             );
             self.skipped_us = past % 1_000_000;
         }
-        self.busy_us += busy_us;
+        self.busy_us = self.busy_us.saturating_add(busy_us);
         match ending {
             Ending::Pass => {
                 self.pass += 1;
@@ -511,7 +511,7 @@ impl Totals {
                 }
             }
             Ending::Caught => self.caught += 1,
-            ending if ending.missed() => self.missed += 1,
+            ending if ending.missed() => self.missed = self.missed.saturating_add(1),
             Ending::Uncredited(rule) => self.uncredit(rule, run),
             Ending::Suspect(_) => {}
         }
@@ -565,7 +565,16 @@ impl Totals {
 
     fn outcomes_fit(&self) -> bool {
         let credited = self.pass.checked_add(self.caught);
+        let mut rules = self.caught_rules.values();
+        let rules = rules.try_fold(0u64, |sum, count| sum.checked_add(*count));
         credited.is_some_and(|credited| credited <= self.runs)
+            && rules.is_some_and(|rules| rules <= self.caught)
+    }
+
+    fn numbered(&mut self) -> Option<u64> {
+        let run = self.next;
+        self.next = run.checked_add(1)?;
+        Some(run)
     }
 
     fn never_reached(&self, name: &str) -> bool {
@@ -620,7 +629,8 @@ impl Totals {
         } else {
             OTHER
         };
-        *self.uncredited.entry(rule.to_owned()).or_default() += 1;
+        let count = self.uncredited.entry(rule.to_owned()).or_default();
+        *count = count.saturating_add(1);
         let runs = self.uncredited_runs.entry(rule.to_owned()).or_default();
         if runs.len() < EXAMPLES {
             runs.push(run);
@@ -689,10 +699,11 @@ impl Progress {
         let taken = (0..listed.len())
             .min_by_key(|&index| begun(&listed[index]))
             .expect("a control or history batch has a profile to run");
-        self.profiles
+        let totals = self
+            .profiles
             .entry(listed[taken].as_str().to_owned())
-            .or_default()
-            .begun += 1;
+            .or_default();
+        totals.begun = totals.begun.saturating_add(1);
         taken
     }
 
@@ -896,7 +907,7 @@ fn passing(
     program: &Program,
     environment: &[(std::ffi::OsString, Option<std::ffi::OsString>)],
 ) -> crate::sys::Passed {
-    let mut command = crate::sys::Passed::from(Command::new(start));
+    let mut command = crate::sys::Passed::new(start);
     program.carry(&mut command);
     command.env_clear();
     for (key, value) in environment {
@@ -1482,8 +1493,9 @@ impl Frozen<'_> {
                     ))
                 })?;
         }
-        totals.suspects += 1;
-        *totals.suspect_keys.entry(key).or_default() += 1;
+        totals.suspects = totals.suspects.saturating_add(1);
+        let keyed = totals.suspect_keys.entry(key).or_default();
+        *keyed = keyed.saturating_add(1);
         Ok(())
     }
 
@@ -1715,13 +1727,16 @@ impl Frozen<'_> {
                 "a replay's gate failed before it started the worker: {line}"
             )));
         }
-        self.progress
+        let mut progress = self
+            .progress
             .lock()
-            .expect("no thread panics holding totals")
+            .expect("no thread panics holding totals");
+        let totals = progress
             .profiles
             .entry(profile.as_str().to_owned())
-            .or_default()
-            .replays += 1;
+            .or_default();
+        totals.replays = totals.replays.saturating_add(1);
+        drop(progress);
         // A kill by the sweep at a limit, or by the kernel at the memory
         // limit, ended the replay whatever its worker exited with: a
         // process the worker left can hold the output open until the
@@ -1748,13 +1763,15 @@ impl Frozen<'_> {
                 .as_ref()
                 .is_some_and(|replayed| ended(&self.listing, profile, replayed).missed())
         {
-            self.progress
+            let mut progress = self
+                .progress
                 .lock()
-                .expect("no thread panics holding totals")
+                .expect("no thread panics holding totals");
+            let totals = progress
                 .profiles
                 .entry(profile.as_str().to_owned())
-                .or_default()
-                .missed += 1;
+                .or_default();
+            totals.missed = totals.missed.saturating_add(1);
         }
         let first = replayed.is_some().then_some(&first);
         self.list(profile, run, seed, class, replayed.as_ref(), first)
@@ -1897,8 +1914,12 @@ impl Frozen<'_> {
                         .profiles
                         .entry(profile.as_str().to_owned())
                         .or_default();
-                    totals.next += 1;
-                    totals.next - 1
+                    totals.numbered().ok_or_else(|| {
+                        Error::Held(format!(
+                            "sweep.json holds the last run number of {}",
+                            profile.as_str()
+                        ))
+                    })?
                 };
                 let seed = self.seed(profile, run)?;
                 let began = Instant::now();
@@ -1922,7 +1943,8 @@ impl Frozen<'_> {
                             .entry(profile.as_str().to_owned())
                             .or_default();
                         totals.runs += 1;
-                        totals.busy_us += began.elapsed().as_micros() as u64;
+                        let busy_us = began.elapsed().as_micros() as u64;
+                        totals.busy_us = totals.busy_us.saturating_add(busy_us);
                     }
                     self.suspect(profile, run, seed, class, None)?;
                     alive = false;
@@ -2033,7 +2055,8 @@ impl Frozen<'_> {
             .progress
             .lock()
             .expect("no thread panics holding totals");
-        progress.elapsed_ms = self.before_ms + self.began.elapsed().as_millis() as u64;
+        let elapsed = self.began.elapsed().as_millis() as u64;
+        progress.elapsed_ms = self.before_ms.saturating_add(elapsed);
         progress.batches = self.batches.load(Ordering::Relaxed);
         let bytes = serde_json::to_vec(&*progress).expect("progress encodes");
         if bytes.len() as u64 > CHECKPOINT_BOUND {
@@ -2319,7 +2342,10 @@ fn read(root: &Path) -> Result<Option<Progress>, Error> {
                 profile.len()
             )));
         }
-        if !totals.counts_agree() || !totals.outcomes_fit() {
+        let live =
+            totals.history == Some(false) && !totals.control && controls::named(profile).is_none();
+        let unearned = live && (totals.caught > 0 || totals.missed > 0);
+        if !totals.counts_agree() || !totals.outcomes_fit() || unearned {
             return Err(Error::Held(format!(
                 "sweep.json: inconsistent counts for {profile:?}"
             )));
@@ -2351,6 +2377,13 @@ fn stored(plan: &Plan, build: &Text) -> Result<Option<Progress>, Error> {
     let Some(progress) = read(&plan.root)? else {
         return Ok(None);
     };
+    let unnumbered = |(_, totals): &(&String, &Totals)| totals.runs > totals.next;
+    if let Some((profile, totals)) = progress.profiles.iter().find(unnumbered) {
+        return Err(Error::Held(format!(
+            "sweep.json: {profile:?} counts {} runs and has taken {} run numbers",
+            totals.runs, totals.next
+        )));
+    }
     if progress.build != *build {
         return Err(Error::Rejected(format!(
             "this root holds the sweeps of an archive of build {}; this archive is build {}, \
@@ -2418,6 +2451,15 @@ fn bound(
         // agree. A history is counted as a history.
         let control = class == Some(&Class::Control);
         let declared = controls::named(profile.as_str()).is_some();
+        let kept = stored.as_ref();
+        let kept = kept.and_then(|progress| progress.profiles.get(profile.as_str()));
+        let earned = |totals: &Totals| totals.caught > 0 || totals.missed > 0;
+        if !declared && !failing_history && kept.is_some_and(earned) {
+            return Err(Error::Held(format!(
+                "sweep.json: inconsistent counts for {:?}",
+                profile.as_str()
+            )));
+        }
         if control && !declared {
             return Err(Error::Rejected(format!(
                 "the control {} declares no failure",
@@ -3122,7 +3164,7 @@ pub(super) fn suspects(root: &Path, from: usize) -> Result<(Vec<Suspect>, usize)
         };
     };
     let end = file
-        .settled(crate::store::LIST_WAIT, &path, LINE_BOUND)
+        .settled(&held_root, crate::store::LIST_WAIT, &path, LINE_BOUND)
         .map_err(|error| Error::Held(format!("suspects.jsonl: {error}")))?;
     let mut file = BufReader::new(Read::take(file, end));
     let mut suspects = Vec::new();

@@ -515,6 +515,8 @@ fn the_status_counts_attempts_and_keeps_the_last_outcome() {
         last: None,
         fell_back: None,
         dropped: None,
+        refusals: 0,
+        barrier: None,
     };
     full.start(RecoveryKind::Takeover, 0);
     let saturated = full.recovery(0);
@@ -677,6 +679,7 @@ fn restart_checks(
         (restart::Check::Deposed, None),
         (restart::Check::RecordedHolder, None),
         (restart::Check::Unheld, None),
+        (restart::Check::Unfenced, None),
         (restart::Check::Fresh, None),
         (restart::Check::Volume(Trigger::Activation), None),
         (
