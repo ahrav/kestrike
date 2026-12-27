@@ -6,7 +6,7 @@ use crate::failover::detect::tests::{bounds as watch_bounds, clock};
 use crate::failover::report::alarm_tests::{Deltas, catalog, controls, evaluate};
 use crate::failover::report::{Ended, HostState, Phase, Reader};
 use crate::host::HostGate;
-use crate::host::agent::tests::{boot_of, keys, reader_key, reporting};
+use crate::host::agent::tests::{boot_of, directory, keys, reader_key, reporting};
 use crate::host::agent::{Agent, Inputs as Turn, Synced};
 use crate::host::duties::transfer_tests::{Answer, published, transfer_request};
 use crate::host::link::Status;
@@ -31,7 +31,6 @@ struct Seat {
 impl Seat {
     fn new(own: u64, period_us: u64, lost: Option<usize>) -> Self {
         let own = host(own);
-        let peers: Vec<Host> = (1..=4).map(host).filter(|peer| *peer != own).collect();
         let agent = Agent::new(
             (
                 &HostGate::qualified(),
@@ -39,7 +38,7 @@ impl Seat {
             ),
             (own, boot_of(own), 1_000),
             watch_bounds(),
-            keys(own, &peers),
+            keys(own),
             reporting(own, period_us),
         )
         .unwrap();
@@ -70,7 +69,7 @@ impl Seat {
             statuses,
             sync: Some(Synced {
                 records: &records,
-                placement: &self.placement,
+                directory: &directory(1, &self.placement),
             }),
             clock: clock(now),
             ..Turn::NONE

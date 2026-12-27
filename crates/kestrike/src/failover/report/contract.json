@@ -982,7 +982,8 @@
       "unresolved-page",
       "release",
       "retention",
-      "unfenced"
+      "unfenced",
+      "window"
     ],
     "recovery.next": [
       "flip",

@@ -121,13 +121,15 @@ impl Judge {
         // names another incarnation than the running child's is no end of that child.
         let (mut owed, mut tryable) = (false, false);
         match event {
-            Event::Status { incarnation, phase }
-                if self.running && Some(incarnation) == self.last =>
-            {
-                if phase == Phase::Serving {
+            Event::Status {
+                incarnation,
+                served,
+                stood,
+            } if self.running && Some(incarnation) == self.last => {
+                if served {
                     (self.served, self.sent, self.unknown) = (true, false, false);
                 }
-                self.stood |= phase == Phase::Standby;
+                self.stood |= stood;
             }
             Event::End {
                 incarnation,

@@ -658,6 +658,10 @@ pub(crate) fn owner_attach_ended() -> Twin<u32> {
     Twin { fault: 1, clean: 0 }
 }
 
+pub(crate) fn moved_unserved() -> Twin<u32> {
+    Twin { fault: 1, clean: 0 }
+}
+
 /// A tick whose instance listing failed while its other sources read, and one that read all four.
 pub(crate) fn instances_unread() -> Twin<bool> {
     Twin {
@@ -858,7 +862,7 @@ type Build = fn(&Value, bool) -> Vec<Step>;
 /// The history builder of each row's control, keyed by the name the row's `control` field holds; its clean twin is
 /// the same builder under the name the row's `clean` field holds.
 pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
-    let rows: [(&'static str, Build); 85] = [
+    let rows: [(&'static str, Build); 86] = [
         ("store_regression", |row, f| {
             entries(span(row), |_, e| e.watermark = store_regression().pick(f))
         }),
@@ -1284,6 +1288,10 @@ pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
         ("owner_attach_ended", |row, f| {
             let ended = owner_attach_ended().pick(f);
             zones(span(row), |_, z| z.owners_ended = ended)
+        }),
+        ("moved_unserved", |row, f| {
+            let moved = moved_unserved().pick(f);
+            zones(span(row), |_, z| z.moved_unserved = moved)
         }),
         ("instances_unread", |row, f| {
             let read = instances_unread().pick(f);

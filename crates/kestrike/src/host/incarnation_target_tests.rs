@@ -372,7 +372,14 @@ fn a_takeover_run_that_ends_with_no_label_leaves_no_role_changed_in_either_order
         let before = shard_now(&world.store);
         let mut supervisor = Supervisor::new();
         let settling = supervisor.start();
-        let served = Status::idle(shard(), c_holder().volume, settling.run, Phase::Serving);
+        let tenure = (
+            crate::net::ownership::ShardGeneration::new(1).unwrap(),
+            crate::net::ownership::ActivatedEpoch::new(2).unwrap(),
+        );
+        let served = Status {
+            tenure: Some(tenure),
+            ..Status::idle(shard(), c_holder().volume, settling.run, Phase::Serving)
+        };
         supervisor.saw(&[served]);
         supervisor.ended(settling.run, Some(Label::Stopped));
         let first = supervisor.start();

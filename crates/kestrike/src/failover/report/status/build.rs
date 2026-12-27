@@ -489,6 +489,9 @@ impl<'a> Builder<'a> {
             let at = (self.part.tick, self.clock.now_us);
             (self.memory).alarmed((Alarmed::Unserved, status.shard), at, unserved.judged);
         }
+        if status.moved.is_some() {
+            count_one(&mut self.part.moved_unserved);
+        }
         let unread = matches!(status.state, ShardState::Unobserved(_));
         let exposed = standby == Standby::Enrolling && status.exposure_us.is_some();
         self.enrollment(status.shard, exposed, unread);

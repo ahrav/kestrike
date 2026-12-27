@@ -6493,7 +6493,7 @@ pub(crate) fn tables_digest(contract: &Value) -> String {
 
 const TABLES: (u16, &str) = (
     10,
-    "007750d4f5e49c29eeb45a28a77a58f363791cd90184f4bd4e7ca4fb5f555d6d",
+    "692faaab3b9202e96e7e08b87d985bfb1fc5019c1ae4b701e6ca7225d74e890c",
 );
 
 #[test]
