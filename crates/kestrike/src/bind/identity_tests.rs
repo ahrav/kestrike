@@ -3915,18 +3915,30 @@ fn an_nvme_target_export_under_a_configfs_mount_at_an_escaped_directory_is_in_us
 }
 
 /// A configfs mount whose directory the mount table spells with a malformed
-/// escape names no directory the tool can read, so the configfs listings
-/// under it are unverifiable rather than empty, and the first that
-/// `check_unused` reads refuses.
+/// escape names no directory the tool can read. The table's check refuses
+/// the record ahead of every reading, so `check_unused` answers
+/// `Unverifiable("mounts")`. The same table with the directory spelled
+/// by a whole escape leaves the namespace unused, so the escape alone
+/// refuses.
 #[test]
 fn a_configfs_mount_at_a_malformed_escape_leaves_the_listings_unverifiable() {
-    let fixture = Fixture::new(4096);
-    fixture
-        .mounts("/dev/nvme0n1p1 / xfs rw 0 0\nconfigfs /my\\04config configfs rw,relatime 0 0\n");
-    let checked = fixture.host.check_unused("nvme1n1").map(drop);
-    assert!(
-        matches!(checked, Err(IdentityError::Unverifiable(_))),
-        "{checked:?}"
+    let checked = |directory: &str| {
+        let fixture = Fixture::new(4096);
+        fixture.mounts(&format!(
+            "/dev/nvme0n1p1 / xfs rw 0 0\nsysfs /sys sysfs rw 0 0\nproc /proc proc rw 0 0\n\
+             configfs {directory} configfs rw,relatime 0 0\n"
+        ));
+        fixture.host.check_unused("nvme1n1").map(drop)
+    };
+    assert_eq!(
+        checked("/my\\040config"),
+        Ok(()),
+        "control: the directory spelled by a whole escape"
+    );
+    assert_eq!(
+        checked("/my\\04config"),
+        Err(IdentityError::Unverifiable("mounts")),
+        "the directory spelled by a malformed escape"
     );
 }
 

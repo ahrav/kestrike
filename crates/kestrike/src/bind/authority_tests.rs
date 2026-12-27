@@ -556,16 +556,20 @@ fn a_restart_authority_pairs_a_record_with_the_entry_of_its_own_volume_alone() {
     }
 }
 
-/// A setup host's mount table with one identifier's file covered: the fixture's two lines, the root and `sysfs` at
-/// `/sys`, and a third, a `tmpfs` at the file. The first table covers the board asset tag's file and the second the
-/// boot ID's.
+/// A setup host's mount table with one identifier's file covered: the fixture's three lines, the root, `sysfs` at
+/// `/sys` and `proc` at `/proc`, and a fourth, a `tmpfs` at the file. The first table covers the board asset tag's
+/// file and the second the boot ID's. Each table without its fourth line reads both identifiers, so the `tmpfs`
+/// alone refuses the one it covers.
 pub(crate) fn covering_tables() -> [String; 2] {
     [
         "/sys/devices/virtual/dmi/id/board_asset_tag",
         "/proc/sys/kernel/random/boot_id",
     ]
     .map(|file| {
-        format!("/dev/nvme0n1p1 / xfs rw 0 0\nsysfs /sys sysfs rw 0 0\ntmpfs {file} tmpfs rw 0 0\n")
+        format!(
+            "/dev/nvme0n1p1 / xfs rw 0 0\nsysfs /sys sysfs rw 0 0\n\
+             tmpfs {file} tmpfs rw 0 0\n"
+        )
     })
 }
 
@@ -593,8 +597,21 @@ fn assert_covered(setup: &Setup, table: &str) {
 
 impl Setup {
     /// Shows the setup's host `table` as its mount table, through the binder's fixture, and asserts the premise of
-    /// a case under that table, as [`assert_covered`] states it.
+    /// a case under that table, as [`assert_covered`] states it. Ahead of that it shows the host `table` without
+    /// its last line, the cover, and asserts that the binder's read gives the recorded pair there: the cover alone
+    /// refuses under `table`.
     pub(crate) fn cover(&self, table: &str) {
+        let lines: Vec<&str> = table.lines().collect();
+        let uncovered: String = (lines[..lines.len() - 1].iter())
+            .map(|line| format!("{line}\n"))
+            .collect();
+        self.host.mounts(&uncovered);
+        let recorded = self.lock.mappings().unwrap();
+        assert_eq!(
+            self.host().shown_instance_and_boot(),
+            Some((recorded.instance, recorded.boot)),
+            "premise: the binder's read gives the recorded pair under {table:?} without its last line"
+        );
         self.host.mounts(table);
         assert_covered(self, table);
     }
