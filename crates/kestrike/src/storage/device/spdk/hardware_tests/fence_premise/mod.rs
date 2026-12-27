@@ -152,7 +152,7 @@
 //! is 550,302,656 bytes. In each the last planned slot stands 50 milliseconds ahead of the window's end.
 //! Unmeasured, and in no sum: what the allocator adds to each block, a trial's Reports and notes while its
 //! line is written, the arena and the driver's memory, and, in the restart's form, the earlier incarnation's
-//! writes, which the writer's budget bounds.
+//! writes, and in the own key's form its trial's writes, which the writer's budget bounds.
 //!
 //! The region's first byte and its length are whole counts of 16,384 bytes, the length of one stamped write,
 //! and every trial's region lies whole on the volume. A variable that is set to other than a whole number is
@@ -216,9 +216,10 @@
 //! 8,388,608 writes a trial is spent. A side writes its record's header ahead of its attach, and a reader
 //! reads a record's end beside the state of the side's process and its standard error: the record's shape
 //! alone names no cause. A header and an end line of zero counts, with a `RESULT` that counts nothing and a
-//! status other than 0, is a holder's or an issuer's bring-up that failed behind a proven stop or with nothing
-//! attached, where the record's file and the output took those lines: the case's panic names the step that
-//! failed. A header alone under a process that has not ended is a side in its bring-up or in its first trial,
+//! status other than 0, is a holder's, an issuer's or an own key's bring-up that failed behind a proven stop or
+//! with nothing attached, where the record's file and the output took those lines: the case's panic names the
+//! step that failed. A header alone under a process that has not ended is a side in its bring-up or in its
+//! first trial,
 //! whose line is written at the trial's end, or a park with custody held: the hold's line on standard error
 //! tells the park where standard error took it. A record with no end line under a process that has ended is a
 //! side that ended with no proven stop, by the guard's abort, a signal or an unwind, or a side whose record's
