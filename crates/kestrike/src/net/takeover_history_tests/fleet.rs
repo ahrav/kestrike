@@ -2317,6 +2317,9 @@ impl Report {
         if self.config.scenario == Scenario::Cycles {
             lines.push(format!("fleet: {id} {}", self.cycles.line()));
         }
+        if matches!(self.config.scenario, Scenario::SingleLoss(_)) {
+            lines.push(format!("fleet: {id} {}", lost::line(self)));
+        }
         for shard in &self.shards {
             lines.push(format!(
                 "fleet: {id} shard {} zone {} owner {} standby {} attempts {} neighbour {}/{} objects {:?} reports {} blockers {:?} activated {:?} recoveries {:?} waits {:?} wait-exits {:?} unmodeled-waits {:?}",
@@ -3031,6 +3034,7 @@ struct Cell {
     hold: owners::Hold,
     displaced: Option<crate::storage::device::sim::Media>,
     recorded: Option<crate::storage::device::sim::Media>,
+    refilled: u32,
 }
 
 /// How a scenario seeds one shard: with or without its named standby, and with a third attached host.
@@ -3273,6 +3277,7 @@ impl Cell {
             hold: owners::Hold::default(),
             displaced: None,
             recorded: None,
+            refilled: 0,
         }
     }
 
@@ -5857,6 +5862,7 @@ impl<'c> Fleet<'c> {
         let of = self.topology.members[member];
         let run = self.run_or_start(member, at);
         self.note_exit(member, at, &exit);
+        let ended = exit.clone();
         let short = Short {
             exit,
             holder: holder_on(self.cells[at].placement.volume, of.host, of.instance),
@@ -5882,6 +5888,7 @@ impl<'c> Fleet<'c> {
         };
         self.cells[at].mark(of.host, recovery);
         let sent = first..=self.store.0.borrow().received();
+        self.park_on_device((at, member), run, &ended);
         if !matches!(fallback, Fallback::Dropped(_) | Fallback::Refused(_)) {
             return;
         }
@@ -6539,6 +6546,7 @@ impl<'c> Fleet<'c> {
     /// A passing verdict does not show it: a refusal row excuses the members that a drop releases, so with no later
     /// activation of the shard the history can pass with a drop row that is missing or one too many.
     fn report(&self, live: &Live<'_>, decisions: u64, tape: Vec<u8>) -> Report {
+        self.assert_foreign_roots_stand();
         for cell in &self.cells {
             let (world, shard) = (&cell.world, cell.placement.shard);
             assert!(

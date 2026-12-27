@@ -183,6 +183,7 @@ pub(crate) enum Action {
     EndInstance,
     ListDisk(usize),
     SwapDisk(usize),
+    BindDisk(usize),
     /// The next read of the shard record of the cell at this index by reconciler 0's loop returns the record under
     /// another namespace when `namespace`, and its version before the last otherwise.
     ReconcilerRead {
@@ -303,6 +304,7 @@ impl Kind {
             | Action::Impair(_)
             | Action::Rerun(_)
             | Action::SwapDisk(_)
+            | Action::BindDisk(_)
             | Action::DeviceError(_)
             | Action::KeepCommand(_) => Self::Volume,
             Action::Release(_) | Action::Retire(_) => Self::OperatorRelease,
@@ -463,7 +465,8 @@ pub(crate) enum Effect {
     AttachForeign(usize),
     EndInstance(usize, bool),
     ListDisk(usize),
-    SwapDisk(usize, bool),
+    SwapDisk(usize),
+    BindDisk(usize),
     ReconcilerRead(usize, bool),
 }
 
@@ -944,7 +947,9 @@ impl Faults {
             Action::AttachForeign(_) => Vec::new(),
             Action::ListDisk(disk) if on => vec![Effect::ListDisk(*disk)],
             Action::ListDisk(_) => Vec::new(),
-            Action::SwapDisk(at) => vec![Effect::SwapDisk(*at, on)],
+            Action::SwapDisk(at) if on => vec![Effect::SwapDisk(*at)],
+            Action::BindDisk(at) if on => vec![Effect::BindDisk(*at)],
+            Action::SwapDisk(_) | Action::BindDisk(_) => Vec::new(),
             Action::EndInstance => scope
                 .map(|member| Effect::EndInstance(member, on))
                 .collect(),

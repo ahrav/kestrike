@@ -1363,6 +1363,13 @@ pub(super) fn zone_double(fleet: &Fleet<'_>, zone: Zone) -> ZoneDouble {
             double.attach(cell.placement.volume, instance);
         }
     }
+    let disks = fleet
+        .disks
+        .iter()
+        .map(|disk| (disk, &fleet.topology.members[disk.member]));
+    for (disk, of) in disks.filter(|(_, of)| of.zone == zone) {
+        super::lost::list_volume(&mut double, disk, of.instance);
+    }
     double
 }
 
@@ -1612,13 +1619,13 @@ impl Fleet<'_> {
             zone_hold = began && !ended;
         }
         let listing = Listing {
-            version: 1 + u64::from(!self.recon.retired.is_empty()) + edges,
+            version: 1 + u64::from(!self.recon.retired.is_empty()) + edges + self.disk_edits(),
             zone,
             zone_hold,
             host_roles_max: self.config.shape.roles_max,
             hosts,
             shards,
-            disks: Vec::new(),
+            disks: self.listed_disks(zone),
         };
         Directory::new(listing, keys).expect("the fleet's directory")
     }
@@ -2274,6 +2281,9 @@ impl Fleet<'_> {
         let aim = match self.config.scenario {
             Scenario::Crash(cell) => self.enroll_aim(cell).map(|aim| (aim, cell.ending)),
             Scenario::Replace(cell) => self.replace_aim(cell).map(|aim| (aim, cell.ending)),
+            Scenario::SingleLoss(super::lost::Case::Stops(written, ending)) => {
+                self.stop_aim(written).map(|aim| (aim, ending))
+            }
             _ => None,
         };
         let Some((aim, ending)) = aim else {

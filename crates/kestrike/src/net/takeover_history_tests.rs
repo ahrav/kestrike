@@ -4029,7 +4029,11 @@ fn activate(world: &mut World, serving: &mut Serving<'_>, source: Source) -> Met
             "an attach with no warm source opened before it wrote its roots"
         ),
     }
-    let cut = (serving.restores.filter(|_| warm)).map(|named| world.cut_of(named));
+    let other = matches!(
+        outcome,
+        MetadataOutcome::OtherDevice | MetadataOutcome::BlankDevice
+    );
+    let cut = (serving.restores.filter(|_| warm && !other)).map(|named| world.cut_of(named));
     // No slot the load installed is retired ahead of the look at the resident slots below. An INVALIDATE reaches
     // the owner through a client's session, which the tenure's client asks for only behind this call, or by a
     // history's own call of the owner, and between a tenure's open and this call a history gives it turns alone.
@@ -4038,14 +4042,18 @@ fn activate(world: &mut World, serving: &mut Serving<'_>, source: Source) -> Met
     // A repair lands A's writes again, so it counts for a load of the checkpoint A wrote and for no other.
     let seeded = serving.restores == Some(world.a.named);
     let note = report_match::Load::noted(serving, cut, rows, retired, seeded);
-    world.events.push(Event::Activate { tenure, cut });
+    if !other {
+        world.events.push(Event::Activate { tenure, cut });
+    }
     (world.events).extend(lied.into_iter().map(|unit| Event::Damaged { unit }));
     if let Some(cut) = cut {
         let refused = note.refused_on(&world.events, outcome).into_iter();
         (world.events).extend(refused.map(|unit| Event::LoadRefused { tenure, cut, unit }));
     }
     world.loads.push(note);
-    (world.steps.borrow_mut().list).push(Step::Recovered { tenure, cut });
+    if !other {
+        (world.steps.borrow_mut().list).push(Step::Recovered { tenure, cut });
+    }
     if outcome == MetadataOutcome::Open {
         let mut entries = BTreeSet::new();
         if let Some(cut) = cut {

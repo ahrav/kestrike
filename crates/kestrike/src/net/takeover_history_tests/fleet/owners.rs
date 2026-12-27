@@ -34,7 +34,7 @@ use crate::failover::single_reach::{HoldRecords, HoldSource};
 use crate::host::fencer::{Admitted, Connect};
 use crate::host::incarnation::{Begun, Single};
 use crate::host::link::Run;
-use crate::host::recover_reach_tests::{admission_of, compared, mapped_at};
+use crate::host::recover_reach_tests::{admission_on, compared, mapped_at};
 use crate::host::{self, Exit, HostGate, Role};
 use crate::oracle::Tenure;
 use crate::storage::SpdkAttachError;
@@ -303,7 +303,9 @@ where
     K: ControlPlane,
 {
     let (disk, control) = device(cell, pair);
-    let gone = super::ended::absent(cell.placement.volume, of.host) || unattached(cell, of.host);
+    let lost = cell.reach != Reach::Shared && cell.device != super::volumes::Device::Up;
+    let gone =
+        lost || super::ended::absent(cell.placement.volume, of.host) || unattached(cell, of.host);
     let connect = move || match gone {
         true => Err(ConnectError::Attach(SpdkAttachError::Connect)),
         false => Ok((disk, pair)),
@@ -318,9 +320,10 @@ where
     };
     let _supplied = crate::storage::device::assume_supplies(mapped.kind);
     let entry = mapped.clone();
+    let record = cell.local.0.clone().expect("the owner's local record");
     let single = Single {
         mapped,
-        admit: Box::new(move |_| Ok(admission_of(entry.clone()))),
+        admit: Box::new(move |_| Ok(admission_on(record.clone(), entry.clone()))),
     };
     let connect = Admitted(move |_| connect().map(|(disk, pair)| (disk, pair, compared())));
     let device = (connect, Some(single), control);
@@ -1199,6 +1202,9 @@ impl Fleet<'_> {
             Then::Fresh { lost_at } => {
                 self.unhold(at);
                 self.recovered(live, at, tenure, active - lost_at, (true, true))?;
+                if self.cells[at].reach != Reach::Shared {
+                    self.refill(live, at)?;
+                }
                 None
             }
         };

@@ -2675,6 +2675,8 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
         let unnamed = versions.windows(2).find(|pair| {
             let named = if pair[0].generation == pair[1].generation {
                 pair[0].standby
+            } else if pair[1].reach != Reach::Shared {
+                super::lost::attached_first(report, pair[1].active)
             } else {
                 pair[0].spare.map(|(_, host)| host)
             };
@@ -5295,8 +5297,9 @@ impl<'c> Fleet<'c> {
                     lost.extend(self.end_instance(live, member)?);
                 }
                 Effect::EndInstance(member, false) => self.unlist_instance(member),
-                Effect::ListDisk(disk) => self.disks[disk].listed = true,
-                Effect::SwapDisk(at, on) => self.swap_disk(live, at, on)?,
+                Effect::ListDisk(disk) => self.list_disk(disk),
+                Effect::SwapDisk(at) => self.swap_disk(live, at)?,
+                Effect::BindDisk(at) => self.bind_disk(at),
                 Effect::Return(member) => {
                     returned = true;
                     self.boot_host(member);

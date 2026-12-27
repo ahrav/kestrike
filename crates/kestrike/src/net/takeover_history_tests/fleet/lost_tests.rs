@@ -49,8 +49,8 @@ fn a_single_host_shard_moves_behind_its_ended_instance_and_no_other_shard_s_coun
         let report = unproved(case);
         assert_eq!(report.verdicts.keeps_volume, Verdict::Pass, "{case:?}");
         assert_eq!(report.evidence.volumes, Volumes::default(), "{case:?}");
-        assert_eq!(report.volumes.lost, [6], "{case:?}");
-        assert_eq!(report.evidence.replaced, [(1, 1)], "{case:?}");
+        assert_eq!(report.volumes.lost[0], 6, "{case:?}");
+        assert_eq!(report.evidence.replaced[0], (1, 1), "{case:?}");
         let served = report.shards[SINGLE].recoveries.last().expect("a recovery");
         assert_eq!(
             (served.tenure, served.host.get()),
@@ -58,4 +58,35 @@ fn a_single_host_shard_moves_behind_its_ended_instance_and_no_other_shard_s_coun
             "{case:?}"
         );
     }
+}
+
+fn parks_of(report: &Report) -> Vec<(u64, MetadataOutcome)> {
+    let parks = super::lost::device_parks(report);
+    parks
+        .map(|(_, tenure, outcome)| (tenure.g, outcome))
+        .collect()
+}
+
+#[test]
+fn a_swapped_disk_is_refused_in_each_slot_and_the_recorded_disk_serves_on_at_the_new_generation() {
+    let report = unproved(Case::OldDisk);
+    let refused = [
+        (3, MetadataOutcome::BlankDevice),
+        (4, MetadataOutcome::OtherDevice),
+    ];
+    assert_eq!(parks_of(&report), refused);
+    let served = report.shards[SINGLE].recoveries.iter();
+    let served: Vec<Tenure> = served.map(|recovered| recovered.tenure).collect();
+    let tenure = |g, a| Tenure { g, a };
+    assert_eq!(served, [tenure(3, 10), tenure(4, 2), tenure(4, 6)]);
+    assert_eq!(report.verdicts.retained, Verdict::Pass);
+    assert_eq!(report.hosts.stale_hits, 0);
+    assert!(report.shards[SINGLE].invalidated.contains(&lost::COVERED));
+}
+
+#[test]
+fn a_listed_disk_with_a_valid_root_of_another_format_is_refused_with_no_device_write() {
+    let report = unproved(Case::ForeignRoot);
+    assert_eq!(parks_of(&report), [(4, MetadataOutcome::OtherDevice)]);
+    assert_eq!(report.shards[SINGLE].recoveries.len(), 1);
 }

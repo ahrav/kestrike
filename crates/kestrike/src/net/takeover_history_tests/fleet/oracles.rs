@@ -285,7 +285,10 @@ pub(crate) fn retained_set(report: &super::Report) -> Verdict {
         let shard = row.placement.shard;
         let entries = report.evidence.activations.iter();
         let owed = entries.filter(|(of, tenure, _, ended)| {
-            *of == shard && ended.owes_a_sweep() && !recorded_drop(report, shard, *tenure)
+            *of == shard
+                && ended.owes_a_sweep()
+                && !recorded_drop(report, shard, *tenure)
+                && !super::lost::parked_over(report, (shard, *tenure))
         });
         Retention {
             shard,

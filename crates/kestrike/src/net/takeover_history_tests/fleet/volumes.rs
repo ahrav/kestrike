@@ -1470,6 +1470,7 @@ impl Fleet<'_> {
         // A park's view periods wait on the cell's volume (`Fleet::park_periods`), which a first activation moves to
         // the replacement, and no step of the activation ends a park. A park that stood here would wait on a volume
         // its process never parked for, and the owner's would stand beside the tenure the activation raises.
+        self.leave_displaced(at);
         let parked = self.parked_on(at);
         assert!(
             parked.is_empty(),
@@ -1495,7 +1496,14 @@ impl Fleet<'_> {
         let local = match retry {
             true => (self.cells[at].local.0.clone()).expect("the replacement's local record"),
             false => {
+                let root = self.medium_of(record.active);
+                let shard = record.shard.get();
+                let swapped = record.reach != crate::failover::records::Reach::Shared
+                    && self.volumes.lost.contains(&shard);
                 let cell = &mut self.cells[at];
+                if swapped && cell.device != Device::Lost {
+                    cell.world.events.push(Event::VolumeLost);
+                }
                 cell.placement.volume = record.active;
                 (cell.owner, cell.holder, cell.device) = (of.host, member, Device::Up);
                 (cell.seeded_standby, cell.third) = (false, None);
@@ -1516,14 +1524,15 @@ impl Fleet<'_> {
                 // The displaced volume's supervisors end with it: the replacement's first start reads no end.
                 self.retire_supervisors(at);
                 let cell = &mut self.cells[at];
-                let fresh = match SEEDED.get() {
-                    Some(seed) => crate::storage::volume_fixture::seeded_media(seed),
-                    None => {
+                let fresh = match (root, SEEDED.get()) {
+                    (Some(root), _) => root,
+                    (None, Some(seed)) => crate::storage::volume_fixture::seeded_media(seed),
+                    (None, None) => {
                         crate::storage::device::sim::media(crate::storage::volume_fixture::MEDIA)
                     }
                 };
-                let displaced = cell.world.a.media.clone();
-                cell.displaced = Some(displaced);
+                let slotted = cell.world.a.media.clone();
+                cell.displaced = cell.recorded.take().or(Some(slotted));
                 cell.world.replace_media(fresh);
                 cell.world.reservation =
                     std::rc::Rc::new(std::cell::RefCell::new(Reservation::default()));
