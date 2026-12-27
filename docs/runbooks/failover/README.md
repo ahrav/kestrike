@@ -1395,15 +1395,16 @@ a host gives parts 4 and 5 `--retire <host>`. A start applies one check more tha
 `population_cap` in `{config}` it refuses a file that lists no shard.
 
 `install` of part 5 keeps a copy of the former file, puts the judged bytes in place by a rename and syncs both. Its
-`installed` line names the copy with its SHA-256: record that path as `$kept`, and the digest. A second run of part 5
-over the same candidate finds the first run's file at the name: its line, and its line of an exit 10, reads `the
-former file held the same bytes, and a copy of it stands as` and names a copy of the new file with no digest. That copy
-is none for `$kept`, which stays the copy that the first run's line names, and it goes with `$new`. Exit 2, 6, 7 or 9 of
-part 4 or 5 is a stop: `{directory_file}` holds what it held, and the copy that the line of an exit 9 names goes with
-`$new`. Part 5 prints its clock and its reading behind exit 0 or 10 of its `install` alone, so behind a stop its last
-two lines are the exit status and the counts. Behind exit 10 the new file stands and its rename is not shown durable:
-record as `$kept` the copy that its
-line names, with the digest, take the edit to its end, keep both files, and escalate the open durability. Where part 5
+`installed` line names the copy with its SHA-256: record that path as `$kept`, and the digest. A run of part 5 that
+finds the candidate's bytes at the name, as a second run over one candidate does, names a copy of the new file: its
+line, and its line of an exit 10, reads `the former file held the same bytes` and states no digest. Such a copy is
+none for `$kept` and goes with `$new`. `$kept` is the copy that a line of this edit names behind
+`the former file stands as`, and an edit that read no such line, as behind a lost session, has none. Exit 2, 6, 7 or 9
+of part 4 or 5 is a stop: `{directory_file}` holds what it held, and the copy that the line of an exit 9 names goes
+with `$new`. Part 5 prints its clock and its reading behind exit 0 or 10 of its `install` alone, so behind a stop its
+last two lines are the exit status and the counts. Behind exit 10 the new file stands and its rename is not shown
+durable: record as `$kept` the copy that its line names behind `the former file stands as`, with the digest, take the
+edit to its end, keep both files, and escalate the open durability. Where part 5
 ends with no line, as behind a lost session, take the lock again and hold `sha256sum` of `{directory_file}`, read as
 `{reconciler_user}`, against the digest of part 4, recorded outside the shell, ahead of any removal or second run.
 

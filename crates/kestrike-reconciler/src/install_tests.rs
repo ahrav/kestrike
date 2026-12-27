@@ -603,6 +603,36 @@ fn a_sync_that_fails_behind_the_placing_reports_the_new_file_in_place_and_a_seco
     assert_eq!(again.checked.change, Change::Repeats(2));
     assert_eq!(placing.calls, ORDER);
     assert_eq!(sha256sum(&site.configured), digest);
+    // A run over the bytes that stand at the name keeps a copy of those bytes. Its line, at exit 0 and at exit 10,
+    // names the copy by what it holds and states no digest: `stands as` with a digest is the line of a copy of an
+    // earlier content, which a repair hands to `--prior`.
+    let held = "the former file held the same bytes, and a copy of it stands as";
+    assert_eq!(
+        again.to_string(),
+        format!(
+            "installed as directory file {}, SHA-256 of its bytes {digest}; {held} {}",
+            site.configured.display(),
+            site.kept(&site.configured, 0).display()
+        )
+    );
+    let stopped = site
+        .install(
+            &candidate,
+            &digest,
+            &words,
+            &mut Recorded::failing("sync Placed"),
+        )
+        .unwrap_err();
+    assert_eq!(stopped.code(), 10, "{stopped}");
+    assert_eq!(
+        stopped.to_string(),
+        format!(
+            "a file of its bytes was put at {} and the sync of its directory failed: planted; a crash can still \
+             leave what stood there; {held} {}",
+            site.configured.display(),
+            site.kept(&site.configured, 1).display()
+        )
+    );
 }
 
 #[test]
