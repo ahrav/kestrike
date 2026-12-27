@@ -9917,7 +9917,8 @@ fn a_lookup_through_a_descriptor_link_is_refused_on_the_kernel_s_word() {
 ///
 /// An entry that the cover rules refuse is not opened. The boot ID under a mount over it, and a descriptor link
 /// under the admitted bind, are each refused with the cover rules' text behind no call of `openat2`, with every
-/// call left to the kernel: a probe made ahead of the cover rules would be counted.
+/// call left to the kernel: a probe made ahead of the cover rules would be counted. And the probe keeps no
+/// descriptor: behind a verdict that passes the boot ID, no descriptor of the process is open on it.
 #[test]
 fn an_entry_under_proc_whose_lookup_the_kernel_does_not_vouch_for_counts_as_covered() {
     exact_child::run(
@@ -10101,6 +10102,19 @@ fn an_entry_under_proc_whose_lookup_the_kernel_does_not_vouch_for_counts_as_cove
                      the first answered error number {errno} and a second left to the kernel"
                 );
             }
+            let seen = File::open(&boot).map(|_held| held_open(&boot));
+            assert_eq!(
+                seen.ok(),
+                Some(true),
+                "premise: a descriptor that is open on the boot ID is seen"
+            );
+            host.kernel(&boot)
+                .expect("premise: the rule passes the boot ID, its call left to the kernel");
+            assert!(
+                !held_open(&boot),
+                "a descriptor is open on the boot ID behind the rule's verdict, where the probe closes \
+                 the one it opened"
+            );
             let held_boot = File::open(&boot).unwrap();
             fs::create_dir(host.proc.join("held")).unwrap();
             let link = host.proc.join("held/descriptor");
