@@ -172,22 +172,8 @@ pub(crate) fn ended(
     judge: impl FnOnce() -> Result<Vec<String>, Unjudged>,
     provenance: Provenance,
 ) -> Ended {
-    let sets = super::binding::patch_sets();
-    ended_on(sets, (inputs, kind), ran, released, judge, provenance)
-}
-
-/// Tests supply the native library's patch sets as `sets = (install_patches, commit_patches)`.
-#[cfg(test)]
-pub(crate) fn ended_on(
-    sets: (Option<&str>, &str),
-    (inputs, kind): (&Inputs, &str),
-    ran: Result<&Ran, String>,
-    released: Released,
-    judge: impl FnOnce() -> Result<Vec<String>, Unjudged>,
-    provenance: Provenance,
-) -> Ended {
     let rows = |ran: &Ran| ran.opens.iter().map(|open| open.json()).collect();
-    ended_with((inputs, kind), ran, released, judge, provenance, rows, sets)
+    ended_with((inputs, kind), ran, released, judge, provenance, rows)
 }
 
 pub(crate) fn cell_ended(
@@ -197,19 +183,9 @@ pub(crate) fn cell_ended(
     judge: impl FnOnce() -> Result<Vec<String>, Unjudged>,
     provenance: Provenance,
 ) -> Ended {
-    let sets = super::binding::patch_sets();
-    ended_with(
-        (inputs, kind),
-        ran,
-        released,
-        judge,
-        provenance,
-        Ran::rows,
-        sets,
-    )
+    ended_with((inputs, kind), ran, released, judge, provenance, Ran::rows)
 }
 
-/// The record's `install_patches` is JSON `null` for an install patch set of `None`.
 fn ended_with(
     (inputs, kind): (&Inputs, &str),
     ran: Result<&Ran, String>,
@@ -217,7 +193,6 @@ fn ended_with(
     judge: impl FnOnce() -> Result<Vec<String>, Unjudged>,
     provenance: Provenance,
     rows: impl Fn(&Ran) -> Vec<Value>,
-    (install_patches, commit_patches): (Option<&str>, &str),
 ) -> Ended {
     let ungenerated = |ran: &Ran| ran.samples.whole() && !probe_form(&provenance.generator);
     let cut = match &ran {
@@ -273,8 +248,6 @@ fn ended_with(
         "executable_sha256": provenance.executable_sha256,
         "tools_sha256": provenance.tools_sha256,
         "rustc": env!("KESTRIKE_RUSTC_VERSION"),
-        "install_patches": install_patches,
-        "commit_patches": commit_patches,
         "load_source": LOAD_SOURCE,
         "load_start": provenance.load_start,
         "load_end": provenance.load_end,
