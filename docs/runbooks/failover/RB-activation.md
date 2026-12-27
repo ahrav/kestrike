@@ -1303,8 +1303,8 @@ blocked for a host that lacks one of the three conditions of its Pass.
   build, which pins that contract. The status reader entry below is the one statement of the check: what it reads, when it
   is waived, what a zone with no running line takes and what a missing reader does. A take of this step for an activation
   change and a per-release entry make the check by that entry's rule, for each reconciler executable that the change or
-  the release would 
-install at the path a unit starts, and record it in the deployment evidence. An equal schema waives no check for an executable whose service opens a deploy phase: `operator-hold` and `own-build` were appended to `labels.gate.reason` at an unchanged schema, a reader built from a contract without a reason that such a gate seals refuses that status whole, and neither `--version` nor the `status_schema=` line names the contract, so confirm that reader by the SHA-256 of the status contract that the executable's build pins in its alarm catalog. The schema is read from
+  the release would
+  install at the path a unit starts, and record it in the deployment evidence. An equal schema waives no check for an executable whose service opens a deploy phase: `operator-hold` and `own-build` were appended to `labels.gate.reason` at an unchanged schema, a reader built from a contract without a reason that such a gate seals refuses that status whole, and neither `--version` nor the `status_schema=` line names the contract, so confirm that reader by the SHA-256 of the status contract that the executable's build pins in its alarm catalog. The schema is read from
   the executable: `--version` reads no file and sends no request
   ([the reconciler guide](../../agents/reconciler.md#commands)), and among the lines it prints
   `family=status.sealed writes=N-N` names the schema, N, at both ends. At exit 0 that line is the schema. At exit 1 it is
