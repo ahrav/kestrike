@@ -5448,11 +5448,15 @@ fn listed(volumes: Option<&[ListedVolume]>, names: &BTreeSet<(Shard, VolumeId)>)
 
 /// For each family, the first flag requires the running build to read every version the target writes, and the
 /// second requires the target to read every version the running build writes.
-const OWN: [(Family, bool, bool); 4] = [
+pub(super) const OWN: [(Family, bool, bool); 8] = [
     (Family::ShardRecord, true, true),
     (Family::VolumeRecord, true, true),
+    (Family::CoveragePage, true, false),
     (Family::Report, true, false),
     (Family::Request, false, true),
+    (Family::AttachmentEra, true, false),
+    (Family::TakeoverFence, false, true),
+    (Family::WaveGrade, false, true),
 ];
 
 /// Starting a wave requires the build that runs the gate ([`FormatSet::current`]) and the release's target to pass
@@ -5467,6 +5471,10 @@ fn own_build(release: &Release) -> Result<(), (Reason, Option<Detail>)> {
     let own = FormatSet::current();
     let unread = |detail: Detail| Err((Reason::Incompatible, Some(detail)));
     for (family, reads, writes) in OWN {
+        #[cfg(test)]
+        if super::tests::planted(super::tests::Plant::OwnRowOut(family)) {
+            continue;
+        }
         if reads && !own.reads(target, family) {
             return unread(Detail::OwnReads { family });
         }

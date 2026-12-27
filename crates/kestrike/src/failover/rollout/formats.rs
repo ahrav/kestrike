@@ -10,8 +10,18 @@
 //! reads from another build: a record in the store, a structure on a cache volume or on the host, or a message
 //! between two builds. The reconciler seals one status record per pass for operators and an external alarm
 //! evaluator. The status record is operator telemetry (`report::status`).
+//!
+//! LOOP-RULES: a [`Family`] numbers a stored form or a rule between two processes. [`Family::TakeoverFence`] and
+//! [`Family::WaveGrade`] number rules between the zone's loop and a host. A build writes the version its loop
+//! keeps and reads that version and each later one. [`compatible`] compares two host builds and skips both
+//! families; the deploy gate requires the target to read the version its own build writes. The fence version rises
+//! when a takeover requires an additional mark on the volume record. The grade version rises when a healthy grade
+//! requires the report entry to satisfy a stricter condition or a halt reads an additional field.
 
-use crate::failover::{assignment, detect, loss, planned, record, records, report, standbys};
+use crate::failover::rollout::grade;
+use crate::failover::{
+    assignment, detect, loss, planned, record, records, report, standbys, takeover,
+};
 
 /// One persisted or exchanged format that a build of the fleet reads from another build (FLEET-READ).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -59,6 +69,10 @@ pub enum Family {
     /// The binary era of the attachment events a volume record holds. A build writes its own era and reads every era
     /// from its floor up, so a later era is compatible and a raised floor is a format change.
     AttachmentEra,
+    /// The marks a takeover requires on the volume record; the zone loop's fence steps write them (LOOP-RULES).
+    TakeoverFence,
+    /// The demands of the deploy gate's grade on a restarted host's report entry (LOOP-RULES).
+    WaveGrade,
 }
 
 const CHECKPOINT_READS: (u32, u32) = (
@@ -80,7 +94,7 @@ const _: () = assert!(
 );
 
 impl Family {
-    pub const COUNT: usize = 21;
+    pub const COUNT: usize = 23;
 
     /// Every family, in declaration order.
     pub const ALL: [Self; Self::COUNT] = [
@@ -105,7 +119,14 @@ impl Family {
         Self::Heartbeat,
         Self::Probe,
         Self::AttachmentEra,
+        Self::TakeoverFence,
+        Self::WaveGrade,
     ];
+
+    /// Whether the family numbers a rule between the zone's loop and a host (LOOP-RULES).
+    pub const fn loop_rule(self) -> bool {
+        matches!(self, Self::TakeoverFence | Self::WaveGrade)
+    }
 }
 
 impl Family {
@@ -134,6 +155,8 @@ impl Family {
             heartbeat,
             probe,
             attachment_era,
+            takeover_fence,
+            wave_grade,
         ] = report::status::positions::<{ Self::COUNT }>();
         match self {
             Self::ShardRecord => shard_record,
@@ -157,6 +180,8 @@ impl Family {
             Self::Heartbeat => heartbeat,
             Self::Probe => probe,
             Self::AttachmentEra => attachment_era,
+            Self::TakeoverFence => takeover_fence,
+            Self::WaveGrade => wave_grade,
         }
     }
 }
@@ -312,6 +337,14 @@ impl FormatSet {
                 reads: (records::MIN_ERA, u32::MAX),
                 writes: (records::ERA, records::ERA),
             },
+            Family::TakeoverFence => Versions {
+                reads: (takeover::FENCE, u32::MAX),
+                writes: (takeover::FENCE, takeover::FENCE),
+            },
+            Family::WaveGrade => Versions {
+                reads: (grade::VERSION, u32::MAX),
+                writes: (grade::VERSION, grade::VERSION),
+            },
         }))
     }
 
@@ -335,7 +368,7 @@ impl FormatSet {
 /// order on each host: the agent restarts before the first owner process during rollout and after the last owner
 /// process during rollback.
 pub fn compatible(present: &FormatSet, target: &FormatSet) -> Result<(), FormatRefusal> {
-    for family in Family::ALL {
+    for family in Family::ALL.into_iter().filter(|family| !family.loop_rule()) {
         let (old, new) = (present.versions(family), target.versions(family));
         let (reads, read) = (old.reads_all(&new), new.reads_all(&old));
         let newest = family == Family::Link && (reads || read);
