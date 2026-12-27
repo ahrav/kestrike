@@ -870,14 +870,21 @@ fn one_unit_members_behind_a_wide_member_the_allowance_refuses_are_taken_and_a_f
             );
             calls.push((report.evicted, claim_big(storage)));
         }
+        // A call evicts while the free units and those in flight lie under the spare mark: the watermark of 4,
+        // one charge of 2 units and the allowance. One unit is free at the start and each call returns the
+        // unit the call before it took, so the call numbered `n` reads `n` free units and none in flight.
+        let evicting = (4 + 2 + allowance as usize - 1).min(10);
         let mut expected = vec![(1, Err(ReserveError::CleanReserve))];
-        expected.extend([(1, Ok(())); 3]);
-        expected.extend([(0, Ok(())); 6]);
+        expected.extend(vec![(1, Ok(())); evicting - 1]);
+        expected.extend(vec![(0, Ok(())); 10 - evicting]);
         assert_eq!(
             calls, expected,
-            "allowance {allowance}: each of the first four calls takes the oldest one-unit member, whose unit \
-             the next call returns, and the fifth reads four free units in one run against the watermark of 4"
+            "allowance {allowance}: each of the first {evicting} calls takes the oldest one-unit member, whose \
+             unit the next call returns, and a later call reads its free units at the spare mark"
         );
+        // The tenth call's victim, where the tenth call took one, is still in flight.
+        let returned = evicting.min(9);
+        let in_flight = evicting - returned;
         let domain = storage.domain_report().unwrap();
         assert_eq!(
             (
@@ -886,7 +893,12 @@ fn one_unit_members_behind_a_wide_member_the_allowance_refuses_are_taken_and_a_f
                 domain.in_flight,
                 domain.members
             ),
-            (5, leased as u64, 0, 1 + scene.members.len() - 4),
+            (
+                1 + returned as u64,
+                (leased + in_flight) as u64,
+                in_flight,
+                1 + scene.members.len() - evicting
+            ),
             "allowance {allowance}: {domain:?}"
         );
         let mut reader = storage.register().unwrap();

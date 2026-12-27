@@ -292,8 +292,11 @@
 //!   while the domain has members and the volume's placeable units (each
 //!   free run's whole charges of the largest object's first extent) less
 //!   the escrow, clamped at zero, plus in-flight units, fall short of
-//!   `low_units`, or its free plus in-flight slots fall short of
-//!   `min_free_slots`; a domain whose remaining members are all held stops
+//!   `low_units`, or its free units less the escrow, plus in-flight units,
+//!   fall short of `low_units`, one such charge and the retired allowance
+//!   together where that charge is above one unit, or its free plus
+//!   in-flight slots fall short of `min_free_slots`; a domain whose
+//!   remaining members are all held stops
 //!   without a victim. After close it delegates to the close service
 //!   without taking its root gate. Watermarks are validated configuration
 //!   with no defaults; a storage without them refuses maintenance while
@@ -1057,6 +1060,8 @@ mod slot_publication_tests;
 mod slot_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod snapshot;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod spare_units_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod stale_return_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]

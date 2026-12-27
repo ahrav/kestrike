@@ -71,8 +71,10 @@
 //!
 //! Headroom, in units: evict one victim in the domain when the domain has a
 //! member and `placeable_units.saturating_sub(escrow_units) +
-//! in_flight_units < low_units` or `free_slots + in_flight <
-//! min_free_slots`. Placeable units count each maximal free run's whole
+//! in_flight_units < low_units`, or `free_units.saturating_sub(escrow_units)
+//! + in_flight_units < low_units + c + T` where `c` is above one unit, or
+//! `free_slots + in_flight < min_free_slots`. Placeable units count each
+//! maximal free run's whole
 //! charges of `c` units, `c` the units of the largest admitted object's
 //! first extent (63 when that object spans several extents), so a run
 //! shorter than `c` counts zero. Since `placeable_units <= free_units`, the
@@ -83,11 +85,42 @@
 //! any allocation state, `payload_units - (payload_units mod c)`, the
 //! [`placeable_ceiling`](super::ValidatedConfig::placeable_ceiling) that
 //! `LowUnitsOutOfRange` enforces as the upper bound of `low_units`.
+//!
+//! The second clause keeps a spare of free units, in any form, above
+//! `low_units`: one charge of `c` units and the retired allowance `T`. A
+//! claim of one unit takes the shortest free run, so it takes a unit that
+//! no whole charge counts while a run shorter than `c` stands. Where none
+//! stands and the shortest run holds whole charges exactly, the claim
+//! breaks a charge, and the placeable units fall by `c`. A volume held at
+//! the first clause's mark alone then reads short, and the victims SIEVE
+//! names restore that mark only once their returns complete a run of `c`
+//! units: victims of one unit, wherever they lie, return runs of one unit,
+//! so eviction goes on until a large share of the volume is free. Under the
+//! spare, eviction answers a short claim with a victim of any place, whose
+//! units count in any form, and the victim's return is a short run for a
+//! later short claim. A charge that a claim breaks meanwhile is one of the
+//! spare's where the free units stand in one run: evictions hold at most
+//! `T - 1` units in flight where a claim passes the retired-pressure check,
+//! so the returned free units stand above `low_units + c`. The spare is no
+//! invariant of the placeable units. Free units that are the remainders of
+//! several runs longer than `c` count toward it, and no claim of one unit
+//! takes them first; a claim of several units breaks a charge where no
+//! shorter run holds it. In those states the first clause reads short as it
+//! does without the spare.
+//! A charge of one unit has one form only, and the first clause alone
+//! decides. An allowance `T` so large that `low_units + c + T` passes `u64`
+//! bounds no units in flight; no spare covers them, the second clause never
+//! holds, and the first clause alone decides there as well. The same holds
+//! on a volume whose payload, beside one object of the largest size, holds
+//! fewer free units than `low_units + c + T`: it cannot keep the spare with
+//! that object at rest, and it keeps none.
+//!
 //! Held capacity never counts as headroom, promised units count as held,
 //! and in-flight evictions count as headroom, so while grace is blocked
 //! eviction stops once `placeable_units.saturating_sub(escrow_units) +
-//! in_flight_units` reaches `low_units` and `free_slots + in_flight`
-//! reaches `min_free_slots`.
+//! in_flight_units` reaches `low_units`, `free_units.saturating_sub(escrow_units)
+//! + in_flight_units` reaches the spare's mark where the volume keeps a
+//! spare, and `free_slots + in_flight` reaches `min_free_slots`.
 //!
 //! The escrow and in-flight terms count raw units. The placements of a live
 //! builder's escrow lower the placeable units by at most `c - 1` more than
@@ -309,6 +342,12 @@ pub struct DomainReport {
     /// multiple of that charge, so this is at most `free_units`, and a run
     /// shorter than the charge counts zero.
     pub placeable_units: u64,
+    /// The charge `c` that `placeable_units` counts whole multiples of: the
+    /// units of the largest admitted object's first extent.
+    pub charge_units: u64,
+    /// The free units of a volume that holds one object of the largest
+    /// size and nothing else: the payload units less that object's units.
+    pub beside_units: u64,
     /// The clean reserve `R`, which every claim leaves free.
     pub reserve_units: u64,
     /// Units above the clean reserve and the escrow of units promised to
@@ -365,13 +404,43 @@ impl DomainReport {
             < self.low_units
     }
 
+    /// The volume is short of its spare: its free units in any form,
+    /// counting in-flight evictions and discounting the escrow, lie below
+    /// [`spare_mark`](Self::spare_mark). A charge of one unit has no second
+    /// form, and a volume without a mark keeps no spare: there
+    /// [`units_short`](Self::units_short) alone decides. The module
+    /// documentation states what the spare is for and what it leaves to
+    /// `units_short`.
+    fn spare_short(&self) -> bool {
+        self.charge_units > 1
+            && self.spare_mark().is_some_and(|mark| {
+                self.free_units.saturating_sub(self.escrow_units) + self.in_flight_units < mark
+            })
+    }
+
+    /// The mark of the spare: `low_units`, one charge of `c` units and the
+    /// retired allowance `T`. Evictions hold at most `T - 1` units in flight
+    /// where a claim passes the retired-pressure check, so at the mark the
+    /// free units that have returned stand a charge and a unit above
+    /// `low_units` or higher. `None`, no spare, in two cases. The sum passes
+    /// `u64`: an allowance that large bounds no units in flight, and no
+    /// spare covers them. Or the sum is above `beside_units`: the volume
+    /// cannot hold the spare beside one object of the largest size, and it
+    /// keeps what it kept under [`units_short`](Self::units_short) alone.
+    fn spare_mark(&self) -> Option<u64> {
+        self.low_units
+            .checked_add(self.charge_units)?
+            .checked_add(self.retired_limit)
+            .filter(|&mark| mark <= self.beside_units)
+    }
+
     /// The volume is short of free slots, counting in-flight evictions.
     fn slots_short(&self) -> bool {
         self.free_slots + self.in_flight < self.min_free_slots
     }
 
     pub(super) fn short(&self) -> bool {
-        self.members > 0 && (self.units_short() || self.slots_short())
+        self.members > 0 && (self.units_short() || self.spare_short() || self.slots_short())
     }
 }
 
@@ -1195,6 +1264,13 @@ impl<P: Platform> Storage<P> {
         let domain = *tables.domain;
         let free_units = tables.free_units();
         let placeable_units = tables.placeable_units();
+        // The charge the extent allocator was initialized with, and the payload's units: every term of the
+        // raw-byte ledger but the metadata, which sum to the payload's bytes after every call.
+        let charge_units = self.pool.image.largest.units(0);
+        let ledger = tables.extents().ledger();
+        let held = ledger.reserved + ledger.resident + ledger.retired + ledger.waste;
+        let payload_units = ((ledger.free + held) / super::IO_UNIT) as u64;
+        let beside_units = payload_units.saturating_sub(self.pool.image.largest_units);
         let reserve_units = self.pool.image.reserve_units;
         // One escrow sample prices both fields, so a gate-free refund
         // between two reads cannot leave them disagreeing.
@@ -1202,6 +1278,8 @@ impl<P: Platform> Storage<P> {
         DomainReport {
             free_units,
             placeable_units,
+            charge_units,
+            beside_units,
             reserve_units,
             claimable_units: super::reserve::claimable(free_units, reserve_units, escrow_units),
             escrow_units,
