@@ -624,7 +624,7 @@ where
         reported: sealed(&turns),
         fired: fired(&turns),
         took: turns.take().into_iter().map(|turn| turn.took).collect(),
-        last: link.status.take(),
+        last: std::iter::from_fn(|| link.status.take()).last(),
         recovery: status,
     }
 }
