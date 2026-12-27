@@ -242,7 +242,12 @@ of Ubuntu 24.04 and of Debian 12 is iproute2 6.1.0, which a bind and a
 release refuse: a host of either release binds an ENI only with an `ip`
 of 6.2.0 or newer, and a record of this boot that holds an ENI, written
 under 6.1.0 on such a host, is
-released only once the host holds one. A bind and a
+released only once the host holds one. The tool starts the first `ip`
+it finds in `/usr/sbin`, `/usr/bin`, `/sbin` and `/bin`, in that order,
+and reads no `PATH` of its caller: that `ip` is the one held to the
+floor, an older `ip` in an earlier of the four directories hides a
+newer one in a later, and an `ip` in another directory, as
+`/usr/local/sbin`, is never run. A bind and a
 release that name no ENI start no `ip`, and a release that clears the
 record of an earlier boot starts none either: it meets no floor and
 stands under its own checks.
