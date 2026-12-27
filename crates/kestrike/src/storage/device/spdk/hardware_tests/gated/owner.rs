@@ -899,17 +899,33 @@ fn seed<S: Store, L: WatermarkLog>(
     }
 }
 
+/// Binds the attach this tenure seeded to the holder's instance. `seeded` is the volume record the seed wrote,
+/// as [`records`] states it. The read that the write is conditioned on is held to its shard and its events: a
+/// record that names another shard or holds other events was replaced behind the seed, and its first event is
+/// no attach of this tenure's. The tenure then ends refused `store` with no write, as it does for a record that
+/// holds no event.
 fn bind<S: Store, L: WatermarkLog>(
     client: &mut Client<S, L>,
     holder: &Holder,
+    seeded: &VolumeRecord,
 ) -> Result<(), Ending> {
     let refused = |error: StoreError| Ending::clean(store_code(&error));
     let read = client.read::<VolumeRecord>(Key::Volume(holder.volume));
     let read = read.map_err(refused)?;
-    let mut record = read.value().clone();
-    if let Some(attach) = record.events.first_mut() {
-        attach.instance = Some(holder.instance);
-    }
+    let held = read.value();
+    let mut record = held.clone();
+    let attach = match record.events.first_mut() {
+        Some(attach) if held.shard == seeded.shard && held.events == seeded.events => attach,
+        _ => {
+            let why = format!(
+                "the volume record names the shard {:?} with the events {:?}, and this tenure seeded the shard \
+                 {:?} with the events {:?}",
+                held.shard, held.events, seeded.shard, seeded.events
+            );
+            return Err(Ending::named("store")(why));
+        }
+    };
+    attach.instance = Some(holder.instance);
     client.replace(&read, record).map(drop).map_err(refused)
 }
 
@@ -1240,11 +1256,11 @@ fn prepared(
             started(&[], false)?;
             let storage = carried(&sized.layout)?;
             pooled(arena, &storage)?;
-            let (record, _) = records((shard, &holder, namespace), sized);
+            let (record, provisioned) = records((shard, &holder, namespace), sized);
             let seeded = seed(client, ShardRecord { reach, ..record }, sized.layout)?;
             started(&seeded, false)?;
             client = (crate::soak::gated_client(lock).map_err(Ending::named("store"))?).0;
-            bind(&mut client, &holder)?;
+            bind(&mut client, &holder, &provisioned)?;
             (false, seeded, Some(storage))
         }
         Err(error) => return Err(Ending::clean(store_code(&error))),

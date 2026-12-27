@@ -2,8 +2,9 @@ use super::super::owner_tests::{
     Doubled, PATTERN, Run, local_file, rig, shape, shard_record, tenured_by, widened,
 };
 use super::{
-    AtomicBool, BOUNDS, Ending, HANDED, LANE_UNWOUND, Opened, Pattern, Put, Stopped, TestPlatform,
-    VolumeRecord, commands, ended_of, refused, sizing,
+    AtomicBool, AttachmentEvent, BOUNDS, Client, ERA, Ending, EventKind, HANDED, LANE_UNWOUND,
+    Opened, Pattern, Put, Stopped, Store, TestPlatform, VolumeId, VolumeRecord, WatermarkLog,
+    commands, ended_of, refused, sizing,
 };
 use crate::bind::authority_tests::owner_setup;
 use crate::failover::report::Phase;
@@ -16,6 +17,7 @@ use crate::host::incarnation::Fell;
 use crate::host::link::Status;
 use crate::host::time_namespace::Refused;
 use crate::host::{Exit, Rerun};
+use crate::storage::store::Read;
 use crate::storage::store_tests::shard;
 use crate::storage::{AttachError, LoadCause, LoadRefusal, OpenReason};
 
@@ -176,6 +178,32 @@ fn an_accepted_tenure_whose_store_lane_s_end_unwound_is_no_clean_tenure() {
     );
 }
 
+/// What the publisher of a replaced-record case does ahead of the default publish. The start record's publish
+/// that names the seeded records stands behind the seed's write and ahead of the preparation's next read of the
+/// volume record. On that publish `client`, a second client of the store, replaces the record of `volume` once
+/// with what `next` makes of the record it reads, by `replace_without_successor_rule`, which holds the
+/// replacement to no successor rule. `replaced` keeps what that write returned.
+fn replace_behind_the_seed<S: Store, L: WatermarkLog>(
+    (name, bytes): (&str, &[u8]),
+    (client, volume): (&std::sync::Mutex<Client<S, L>>, VolumeId),
+    replaced: &std::sync::OnceLock<Result<Read<VolumeRecord>, String>>,
+    next: impl FnOnce(&VolumeRecord) -> VolumeRecord,
+) {
+    let seeded = |start: serde_json::Value| {
+        (start["seeded"].as_array()).is_some_and(|seeded| !seeded.is_empty())
+    };
+    if name.starts_with("cell-gated.") && serde_json::from_slice(bytes).is_ok_and(seeded) {
+        replaced.get_or_init(|| {
+            let mut client = client.lock().unwrap();
+            let written = client.read_volume(volume).and_then(|read| {
+                let next = next(read.value());
+                client.replace_without_successor_rule(&read, next)
+            });
+            written.map_err(|error| format!("{error:?}"))
+        });
+    }
+}
+
 /// The preparation holds the volume record it surveys to the layout its seeded arm built the storage for. On an
 /// empty store the tenure builds its storage for the sized layout, checks the pool on it and seeds the records;
 /// the start record's publish that names the seeded records stands between the seed's write and the survey's read.
@@ -215,23 +243,12 @@ fn a_volume_record_replaced_between_the_seed_and_the_survey_is_refused_ahead_of_
     let client = std::sync::Mutex::new(client);
     let replaced = std::sync::OnceLock::new();
     let publish = |dir: &std::path::Path, name: &str, bytes: &[u8], form: Put| {
-        let seeded = |start: serde_json::Value| {
-            (start["seeded"].as_array()).is_some_and(|seeded| !seeded.is_empty())
-        };
-        if name.starts_with("cell-gated.") && serde_json::from_slice(bytes).is_ok_and(seeded) {
-            replaced.get_or_init(|| {
-                let mut client = client.lock().unwrap();
-                let written = client.read_volume(volume).and_then(|read| {
-                    let next = VolumeRecord {
-                        layout: relaid,
-                        ..read.value().clone()
-                    };
-                    client.replace_without_successor_rule(&read, next)
-                });
-                let written = written.map(|read| read.value().layout);
-                written.map_err(|error| format!("{error:?}"))
-            });
-        }
+        replace_behind_the_seed((name, bytes), (&client, volume), &replaced, |seeded| {
+            VolumeRecord {
+                layout: relaid,
+                ..seeded.clone()
+            }
+        });
         commands::put(dir, name, bytes, form)
     };
     let local = local_file(&setup);
@@ -244,8 +261,9 @@ fn a_volume_record_replaced_between_the_seed_and_the_survey_is_refused_ahead_of_
         ..Run::of(1)
     };
     let tenured = tenured_by(&mut rig, &mut Doubled::new(), &setup, run);
+    let written = replaced.into_inner();
     assert_eq!(
-        replaced.into_inner(),
+        written.map(|written| written.map(|read| read.value().layout)),
         Some(Ok(relaid)),
         "premise: the volume record was replaced behind the seed's write: {tenured:?}"
     );
@@ -282,6 +300,81 @@ fn a_volume_record_replaced_between_the_seed_and_the_survey_is_refused_ahead_of_
         (next.open, next.code.as_str(), &next.stopped),
         (Opened::Cold, "opened fresh", &Stopped::Clean),
         "the next start builds its storage from the record and opens fresh: {next:?}"
+    );
+}
+
+/// The rig binds this host's instance to the attach its tenure seeded and to no other. Inside the start record's
+/// publish that names the seeded records, a second client replaces the volume record with one whose one event is
+/// another host's live attach with no instance, under the layout that stood. The rig's read for its binding
+/// write returns that record, and a write of this host's instance into its first event would bind the instance
+/// to the other host's attach. The tenure ends refused `store` with no write: the volume record reads as the
+/// second client wrote it, at that write's version, and the fresh sequence wrote nothing.
+///
+/// The tenure runs under a stop request that stands from its start, the bound of a tenure that went on over the
+/// replaced record. The assertions read the preparation's own refusal, which such a tenure does not give.
+#[test]
+fn a_volume_record_replaced_behind_the_seed_with_another_host_s_attach_is_refused_with_no_write() {
+    let setup = owner_setup();
+    let volume = volume_id();
+    let (client, (_, host, _)) = crate::soak::gated_client(&setup.lock).unwrap();
+    let unbound = AttachmentEvent {
+        seq: 0,
+        kind: EventKind::Attach,
+        host: crate::failover::records::Host::new(host.get() + 1).unwrap(),
+        era: ERA,
+        instance: None,
+    };
+    let client = std::sync::Mutex::new(client);
+    let replaced = std::sync::OnceLock::new();
+    let publish = |dir: &std::path::Path, name: &str, bytes: &[u8], form: Put| {
+        replace_behind_the_seed((name, bytes), (&client, volume), &replaced, |seeded| {
+            VolumeRecord {
+                events: vec![unbound],
+                ..seeded.clone()
+            }
+        });
+        commands::put(dir, name, bytes, form)
+    };
+    let local = local_file(&setup);
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, drivers) = rig(&arena);
+    let requested = AtomicBool::new(true);
+    let run = Run {
+        publish: &publish,
+        requested: Some(&requested),
+        ..Run::of(1)
+    };
+    let tenured = tenured_by(&mut rig, &mut Doubled::new(), &setup, run);
+    let Some(Ok(written)) = replaced.into_inner() else {
+        panic!("premise: the volume record was replaced behind the seed's write: {tenured:?}");
+    };
+    assert_eq!(
+        written.value().live(unbound.host),
+        Some(unbound.seq),
+        "premise: the replacing record's one event is the other host's live attach"
+    );
+    let mut client = client.into_inner().unwrap();
+    let recorded = client.read_volume(volume).unwrap();
+    assert_eq!(
+        recorded, written,
+        "the volume record stands as the second client wrote it, at that write's version: {tenured:?}"
+    );
+    let wrote = (
+        shard_record(&setup).attempts,
+        (drivers.get(), rig.stops, rig.contained),
+        local_file(&setup) != local,
+    );
+    assert_eq!(
+        (tenured.open, tenured.code.as_str(), wrote),
+        (Opened::Refused, "store", (0, (0, 0, 0), false)),
+        "the open and its code, then the fresh sequence's writes: the shard record's attempts, the driver's \
+         starts, stops and containments, and the host-local record's file installed anew: {tenured:?}"
+    );
+    assert_eq!(tenured.stopped, Stopped::Clean, "{tenured:?}");
+    let reason = tenured.reason.as_deref().unwrap_or_default();
+    assert!(
+        reason.contains("seeded") && reason.contains(&format!("{unbound:?}")),
+        "the refusal's own reason names the event the record holds: {tenured:?}"
     );
 }
 
