@@ -77,8 +77,9 @@
 //! descriptor table and binds the lookup to the checked directory when
 //! procfs is mounted at `/proc`. An entry that stands there is pinned and
 //! opened as the owner lock's is, for writing alone behind the pin's read
-//! of its type, and an absent one is made by a create that fails where an
-//! entry stands by then.
+//! of its type, with no change of its mode ahead of the open: the owner
+//! lock alone gives its file's owner the write bit there. An absent one is
+//! made by a create that fails where an entry stands by then.
 //! The kernel reports both user IDs in the caller's user namespace, and
 //! every user that namespace leaves unmapped reads as the kernel's overflow
 //! user ID, so `acquire` refuses an expected owner equal to that ID. The
