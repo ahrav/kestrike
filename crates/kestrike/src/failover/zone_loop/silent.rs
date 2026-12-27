@@ -30,8 +30,8 @@ use crate::failover::retire::Target;
 use crate::failover::zone_loop::ZoneLoop;
 use crate::failover::zone_loop::config::OWNER_REPORT_US;
 use crate::failover::zone_loop::evidence::HostEvidence;
-use crate::failover::zone_loop::observe::{Observation, ShardRecords};
-use crate::failover::zone_loop::plan::{refuses, takes_over};
+use crate::failover::zone_loop::observe::{HostView, Observation, ShardRecords};
+use crate::failover::zone_loop::plan::{gone, refuses, suspects_itself, takes_over};
 use crate::net::ownership::Shard;
 use crate::storage::store::{Store, WatermarkLog};
 
@@ -50,6 +50,15 @@ pub(crate) const UNHEALTHY_REPORTS: u32 = 3;
 /// NOMINATION-WAIT: each shard maps to the standby and the record's target whose takeover the unhealthy count
 /// waits for, with the loop time of the first survey that waited.
 pub(crate) type Taking = BTreeMap<Shard, (Host, Target, u64)>;
+
+pub(crate) type Owed = BTreeMap<Shard, Wait>;
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Wait {
+    standing: (Target, Host, VolumeId),
+    counted_us: u64,
+    stood_us: u64,
+}
 
 /// A shard starts a new run when its standby, active volume, standby's live attach sequence number, or enrolled
 /// `Pair` changes. When a survey leaves the shard's records unread, `silent` judges `owner` and `standby` by that
@@ -83,12 +92,13 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         &mut self,
         observation: &Observation,
         now_us: u64,
-    ) -> (BTreeSet<Shard>, BTreeSet<Shard>) {
-        let (mut silent, mut stalled) = (BTreeSet::new(), BTreeSet::new());
+    ) -> (BTreeSet<Shard>, BTreeSet<Shard>, BTreeSet<Shard>) {
+        let (mut silent, mut stalled, mut due) =
+            (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
         let bound_us = self.bounds.standby_silent_us();
         self.reports.expire_waits(bound_us);
         let Ok(view) = &observation.zone else {
-            return (silent, stalled);
+            return (silent, stalled, due);
         };
         #[cfg(test)]
         let owner_unread = OWNER_UNREAD.get();
@@ -105,6 +115,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let takeover_us = (self.bounds.fence_us()).saturating_add(self.bounds.silent_us());
         let fresh_us = self.bounds.fresh_us();
         let unlisted = !observation.complete.instances;
+        let (due_us, last_us) = (self.bounds.nomination_due_us(), self.survey.last_us);
+        let owed = &mut self.survey.owed;
         let runs = &mut self.survey.named;
         let returns = &mut self.survey.returned;
         let listed = |shard: &Shard| {
@@ -113,6 +125,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 .is_ok()
         };
         runs.retain(|shard, _| listed(shard));
+        owed.retain(|shard, _| listed(shard));
         self.survey.taking.retain(|shard, _| listed(shard));
         returns.retain(|shard, _| listed(shard));
         let seen = |host: Host| {
@@ -158,6 +171,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             let run = runs.get(&held.shard).copied();
             let Some((records, standby, enrolled)) = named else {
                 runs.remove(&held.shard);
+                owed.remove(&held.shard);
                 returns.remove(&held.shard);
                 self.survey.taking.remove(&held.shard);
                 continue;
@@ -177,6 +191,33 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 (run.owner, run.standby, run.volume, run.enrolled) == named && !rebooted(run)
             });
             let live = |host: Host| verdict(host) == Some(HostEvidence::Live);
+            let standing = (Target::of(&records.record), standby, volume);
+            let wait = owed.get(&held.shard).copied();
+            let wait = wait.filter(|wait| wait.standing == standing);
+            let taken = |view: &HostView| {
+                suspects_itself(view) || takes_over(&self.bounds, view, records, true)
+            };
+            let ends = live(holder) || lost(standby) || seen(standby).is_none_or(taken);
+            let read = seen(standby).is_some_and(|view| view.answered);
+            if !ends && read && live(standby) && seen(holder).is_some_and(gone) {
+                let since = |wait: Wait| now_us.saturating_sub(wait.stood_us);
+                let adjacent =
+                    |wait: &Wait| Some(wait.stood_us) == last_us && since(*wait) <= fresh_us;
+                let added_us = wait.filter(adjacent).map_or(0, since);
+                let counted_us = wait.map_or(0, |wait| wait.counted_us);
+                let counted_us = counted_us.saturating_add(added_us);
+                let stood = Wait {
+                    standing,
+                    counted_us,
+                    stood_us: now_us,
+                };
+                owed.insert(held.shard, stood);
+                if counted_us > due_us {
+                    due.insert(held.shard);
+                }
+            } else if ends || wait.is_none() {
+                owed.remove(&held.shard);
+            }
             let stated = seen(standby).and_then(|seen| seen.report.as_deref());
             let counts = counted && self.reports.unhealthy(standby) >= UNHEALTHY_REPORTS;
             let target = Target::of(&records.record);
@@ -259,7 +300,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             })
         };
         self.reports.retain_waits(named);
-        (silent, stalled)
+        (silent, stalled, due)
     }
 
     pub(super) fn forget_runs(&mut self, host: Host) {

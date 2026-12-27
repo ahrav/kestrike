@@ -55,7 +55,7 @@
   {"case": "a_committed_unserved_procedure_reads_each_stop_of_the_clock_and_proves_service_by_the_directory_it_counted_under",
    "document": "docs/runbooks/failover/RB-shard-unserved.md",
    "region": [{"row": "Revision"}],
-   "equals": "19"},
+   "equals": "20"},
   {"case": "a_committed_unserved_procedure_reads_each_stop_of_the_clock_and_proves_service_by_the_directory_it_counted_under",
    "document": "docs/runbooks/failover/RB-shard-unserved.md",
    "region": [{"row": "Applies to / excludes"}],

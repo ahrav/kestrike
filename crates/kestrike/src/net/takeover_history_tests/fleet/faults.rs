@@ -114,6 +114,7 @@ pub(crate) enum Action {
     Delay(Vec<usize>, u64),
     /// `Partition` cuts the links between the scope and every host outside it; a scope of one host is an isolation.
     Partition,
+    Mute,
     Store(Arm),
     /// `StoreWrite` queues the arm for each scoped actor's next write; its reads pass it by, so the arm reaches the
     /// first write of a recovery, such as a takeover's compare-and-swap, past the waits' and the agent's reads. Its
@@ -272,7 +273,7 @@ impl Kind {
         match &episode.action {
             Action::Crash | Action::Kill(_) => Self::Crash,
             Action::Pause => Self::Pause,
-            Action::Drop(_) => Self::LinkDrop,
+            Action::Drop(_) | Action::Mute => Self::LinkDrop,
             Action::Delay(..) => Self::Delay,
             Action::Partition if episode.scope.len() == 1 => Self::Isolation,
             Action::Partition => Self::Partition,
@@ -365,17 +366,21 @@ impl HostLinks {
 
     /// A link resumes carrying traffic when all cuts affecting that pair have healed.
     fn cut(&mut self, pairs: &[(usize, usize)], on: bool) {
-        for &(a, b) in pairs {
-            for pair in [(a, b), (b, a)] {
-                let count = self.cut.entry(pair).or_default();
-                *count = if on {
-                    *count + 1
-                } else {
-                    count.saturating_sub(1)
-                };
-                if *count == 0 {
-                    self.cut.remove(&pair);
-                }
+        let back: Vec<_> = pairs.iter().map(|&(a, b)| (b, a)).collect();
+        self.mute(pairs, on);
+        self.mute(&back, on);
+    }
+
+    fn mute(&mut self, pairs: &[(usize, usize)], on: bool) {
+        for &pair in pairs {
+            let count = self.cut.entry(pair).or_default();
+            *count = if on {
+                *count + 1
+            } else {
+                count.saturating_sub(1)
+            };
+            if *count == 0 {
+                self.cut.remove(&pair);
             }
         }
     }
@@ -866,6 +871,11 @@ impl Faults {
                         .map(Effect::Resume)
                         .collect(),
                 }
+            }
+            Action::Mute => {
+                let pairs = self.pairs(episode);
+                self.links.mute(&pairs, on);
+                Vec::new()
             }
             Action::Delay(_, rounds) => {
                 let pairs = self.pairs(episode);
