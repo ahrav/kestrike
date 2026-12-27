@@ -8,6 +8,7 @@ use super::super::owner_fixture::{Device, narrow};
 use super::super::publish_tests::{TRIES, budget, key};
 use super::super::volume_fixture::{SESSION, extent};
 use super::super::writable_tests::reserve;
+use super::crc32c_tests::mechanisms;
 use super::{
     Crc32c, ExpectedHeader, ExtentPosition, HeaderMismatch, RecordConfig, RecordIdentity,
     encode_header, verify_header,
@@ -150,10 +151,15 @@ fn units(vector: &Vector) -> u32 {
 
 #[test]
 fn each_fixture_holds_its_literal_header_and_decodes_to_its_fields() {
-    let crc = Crc32c::detect();
+    for (mechanism, crc) in mechanisms() {
+        fixtures_hold_their_headers_and_decode(mechanism, crc);
+    }
+}
+
+fn fixtures_hold_their_headers_and_decode(mechanism: &str, crc: Crc32c) {
     let config = RecordConfig { chunk_len: CHUNK }.validate().expect("valid");
     for vector in &VECTORS {
-        let name = vector.name;
+        let name = format!("{mechanism}: {}", vector.name);
         let header = &vector.bytes[..vector.header_bytes];
         assert_eq!(header, &hex(vector.header)[..], "{name}");
         assert_eq!(
@@ -278,10 +284,15 @@ fn a_pinned_record_refuses_the_identity_with_allocation_and_session_exchanged() 
 
 #[test]
 fn production_encoding_equals_each_pinned_header_and_keeps_caller_padding() {
-    let crc = Crc32c::detect();
+    for (mechanism, crc) in mechanisms() {
+        production_encoding_equals_each_pinned_header(mechanism, crc);
+    }
+}
+
+fn production_encoding_equals_each_pinned_header(mechanism: &str, crc: Crc32c) {
     let config = RecordConfig { chunk_len: CHUNK }.validate().expect("valid");
     for vector in &VECTORS {
-        let name = vector.name;
+        let name = format!("{mechanism}: {}", vector.name);
         let layout = config.layout(vector.metadata_len, vector.body_len);
         let mut record = vec![0xAB; units(vector) as usize * UNIT + UNIT];
         record[vector.header_bytes..vector.bytes.len()]

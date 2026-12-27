@@ -1302,6 +1302,10 @@ impl FileLog {
                 .write_all_at(&slot(index, entry, held), offset as u64)?;
         }
         table.file.sync_data()?;
+        #[cfg(test)]
+        if let Some(change) = WRITTEN.take() {
+            change();
+        }
         if !self.dir.links_placed(&self.name, &table.file)? {
             return Err(io::ErrorKind::NotFound.into());
         }
@@ -1761,6 +1765,8 @@ thread_local! {
     pub(crate) static DECODED: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
     /// A change a case makes behind the reload's look at its file's metadata and ahead of its read.
     pub(crate) static SIZED: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
+    /// An in-place raise runs the `WRITTEN` test hook once after `sync_data` succeeds and before `dir.links_placed` rechecks the path.
+    pub(super) static WRITTEN: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
     pub(super) static SYNCED: std::cell::RefCell<Vec<(u64, u64)>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 

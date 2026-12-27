@@ -4636,6 +4636,17 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         tries: usize,
         budget: &mut WorkBudget,
     ) -> Result<Invalidation, InvalidateError> {
+        self.remove(key, None, tries, budget)
+    }
+
+    /// When both `coverage` and `interval` are present, `remove` preserves any resident or fill whose cache version [`Fencing::spares`] accepts for `(key, interval)`.
+    fn remove(
+        &mut self,
+        key: &[u8; 32],
+        interval: Option<Interval>,
+        tries: usize,
+        budget: &mut WorkBudget,
+    ) -> Result<Invalidation, InvalidateError> {
         if self.admission == Admission::Closed || self.draining() == Some(DrainStage::Mutations) {
             return Err(InvalidateError::Closed);
         }
@@ -4652,7 +4663,12 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             }
             return Err(InvalidateError::History);
         }
-        let invalidation = self.volume.storage().invalidate(key, tries, budget)?;
+        let fencing = self.coverage.as_ref().zip(interval);
+        let spares = |version| {
+            fencing.is_some_and(|(fencing, interval)| fencing.spares((*key, interval), version))
+        };
+        let invalidation =
+            (self.volume.storage()).invalidate_sparing(key, spares, tries, budget)?;
         self.maintain_rest_until_us = None;
         Ok(invalidation)
     }
@@ -4719,6 +4735,13 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         }
         let coverage = (self.coverage.as_ref()).and_then(Fencing::successor_bytes);
         (self.volume).admit_restart(next, record, coverage)
+    }
+
+    pub(crate) fn count_members(
+        &self,
+        count: &mut crate::storage::MemberCount,
+    ) -> crate::storage::Counted {
+        self.volume.count_members(count)
     }
 
     pub(crate) fn warm_read(
@@ -4823,7 +4846,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.volume.warm_layout()
     }
 
-    /// INVALIDATE(`key`, `interval`) removes `key`'s object and revokes its current attempt, as [`Storage::invalidate`](crate::storage::Storage::invalidate), then holds the entry in the tenure's coverage to block FILL admission for versions in `interval`. Removal and coverage installation form one exclusive operation. Removal ends every version of `key`, treating versions outside `interval` as hidden evictions. [`Owner::cover_end`], directly or through [`Owner::cover_pending`], acknowledges the held entry.
+    /// INVALIDATE(`key`, `interval`) removes `key`'s object and revokes its current attempt, each unless [`Fencing::spares`] accepts its version, then holds the entry in the tenure's coverage to block FILL admission for versions in `interval`. Removal and coverage installation form one exclusive operation. [`Owner::cover_end`], directly or through [`Owner::cover_pending`], acknowledges the held entry.
     ///
     /// # Errors
     ///
@@ -4910,7 +4933,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         let removal = if pending {
             None
         } else {
-            let removed = self.invalidate(&entry.0, tries, budget);
+            let removed = self.remove(&entry.0, Some(entry.1), tries, budget);
             if removed == Err(InvalidateError::History) {
                 self.report.invalidations_unrecorded += 1;
             }
@@ -4929,7 +4952,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         Ok(removal)
     }
 
-    /// The owner interprets the allocation and offset fields as the interval endpoints and declines inverted intervals. For an unmatched INVALIDATE that [`Fencing::acknowledged_blocks`] recognizes as a repeat, the owner removes the key and queues INVALIDATED in the same call, retaining `(asker, entry)` in `kept` if the asker's reply ring is full. Otherwise, the owner tracks the interval as in [`Owner::invalidate_interval`]. When [`Owner::cover_end`] acknowledges the interval, directly or through [`Owner::cover_pending`], the owner queues INVALIDATED for the active session or retains the reply if the ring is full.
+    /// The owner interprets the allocation and offset fields as the interval endpoints and declines inverted intervals. For an unmatched INVALIDATE that [`Fencing::acknowledged_blocks`] recognizes as a repeat, the owner runs the removal of [`Owner::invalidate_interval`] and queues INVALIDATED in the same call, retaining `(asker, entry)` in `kept` if the asker's reply ring is full. Otherwise, the owner tracks the interval as in [`Owner::invalidate_interval`]. When [`Owner::cover_end`] acknowledges the interval, directly or through [`Owner::cover_pending`], the owner queues INVALIDATED for the active session or retains the reply if the ring is full.
     fn take_invalidate(&mut self, session: Admitted, header: &Header) -> bool {
         let (low, high) = (CacheVersion(header.allocation), CacheVersion(header.offset));
         let Some(interval) = Interval::new(low, high) else {
@@ -5030,6 +5053,20 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         after: Option<u16>,
         now_us: u64,
     ) -> Result<Option<PageRequest>, Withdraw> {
+        self.cover_begin_past(after, &[], now_us)
+    }
+
+    /// `cover_begin_past` follows [`Owner::cover_begin`]'s selection rules and treats pages in `waiting` as having writes in flight for page selection.
+    ///
+    /// # Errors
+    ///
+    /// `cover_begin_past` returns the same errors as [`Owner::cover_begin`].
+    pub fn cover_begin_past(
+        &mut self,
+        after: Option<u16>,
+        waiting: &[u16],
+        now_us: u64,
+    ) -> Result<Option<PageRequest>, Withdraw> {
         if !self.cover_open() {
             return Ok(None);
         }
@@ -5043,7 +5080,9 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         let flights = &self.flights;
         let next = (self.invalidations.iter()).position(|held| {
             let on = page(held);
-            after.is_none_or(|after| on > after) && !flights.iter().any(|&(flying, _)| flying == on)
+            after.is_none_or(|after| on > after)
+                && !flights.iter().any(|&(flying, _)| flying == on)
+                && !waiting.contains(&on)
         });
         let Some(from) = next else {
             return Ok(None);
@@ -5065,7 +5104,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         }
     }
 
-    /// Applies `reply`, the store's reply to the last request of the write [`Owner::cover_begin`] started, and returns the fencing's decision. `Cover::Next` continues the same write with its next request, returned only while the write is in flight and [`Owner::cover_open`] holds; otherwise the write ends as `Cover::Unresolved` and the continuation is dropped, so no store request leaves the owner after its authority ended. A caller that defers a returned request issues it only while [`Owner::cover_continues`] holds. `Cover::Unresolved` and `Cover::Rebased` end the write with its entries still held for a later write, discarded instead when [`Owner::cover_open`] is then `false` under a terminal state. `Cover::Done` reports the write's acknowledged commit, which the fencing adopts: if [`Owner::cover_open`] is then `true`, every held entry the write carried leaves the held list, appended to `acknowledged` once per call however many sessions held it, with INVALIDATED queued for each wire asker, a later asker of a carried entry included; otherwise nothing is acknowledged. So `Done` alone does not mean an entry was acknowledged: the entries appended to `acknowledged` are the acknowledgment. An INVALIDATED its asker's full reply ring refuses is kept while the asker's session is its peer's active one, in the order offered, and each poll offers it again behind its send until a ring takes it or its peer is retired; a refused INVALIDATED of a session that ended while its pair was held is not kept.
+    /// Applies `reply`, the store's reply to the last request of the write [`Owner::cover_begin`] started, and returns the fencing's decision. `Cover::Next` continues the same write with its next request, returned only while the write is in flight and [`Owner::cover_open`] holds; otherwise the write ends as `Cover::Unresolved` and the continuation is dropped, so no store request leaves the owner after its authority ended. A caller that defers a returned request issues it only while [`Owner::cover_continues`] holds. `Cover::Unresolved`, `Cover::Throttled` and `Cover::Rebased` end the write with its entries still held for a later write, discarded instead when [`Owner::cover_open`] is then `false` under a terminal state. `Cover::Done` reports the write's acknowledged commit, which the fencing adopts: if [`Owner::cover_open`] is then `true`, every held entry the write carried leaves the held list, appended to `acknowledged` once per call however many sessions held it, with INVALIDATED queued for each wire asker, a later asker of a carried entry included; otherwise nothing is acknowledged. So `Done` alone does not mean an entry was acknowledged: the entries appended to `acknowledged` are the acknowledgment. An INVALIDATED its asker's full reply ring refuses is kept while the asker's session is its peer's active one, in the order offered, and each poll offers it again behind its send until a ring takes it or its peer is retired; a refused INVALIDATED of a session that ended while its pair was held is not kept.
     ///
     /// # Errors
     ///
@@ -5169,7 +5208,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     fn withdrawal_event(&mut self, withdraw: Withdraw, now_us: u64) {
         use crate::failover::serving::{Cause, Event};
         let cause = match withdraw {
-            Withdraw::NewerFence { page, fence } => Some(Cause::NewerFence { page, fence }),
+            Withdraw::NewerFence { page, fence } => reported!(Cause::NewerFence { page, fence }),
             Withdraw::Store(StoreError::Regression(_)) => Some(Cause::Regression),
             _ => None,
         };
@@ -6640,3 +6679,28 @@ fn transmit<'a, T: Datagrams<'a>>(
         Err(_) => Sent::Failed,
     }
 }
+
+#[cfg(test)]
+thread_local! {
+    /// When `FENCE_UNREPORTED` is true, `Owner::withdrawal_event` resets the flag on the next `Withdraw::NewerFence` and suppresses its event for the serving authority.
+    pub(super) static FENCE_UNREPORTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(not(test))]
+macro_rules! reported {
+    ($cause:expr) => {
+        Some($cause)
+    };
+}
+
+#[cfg(test)]
+macro_rules! reported {
+    ($cause:expr) => {
+        match FENCE_UNREPORTED.take() {
+            true => None,
+            false => Some($cause),
+        }
+    };
+}
+
+use reported;

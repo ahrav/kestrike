@@ -72,6 +72,11 @@
 //! neighbour, or to none when the slot was the head, so the hand always
 //! names a member or none.
 //!
+//! Cover repair: unlinking the slot `covered` names moves `covered` to its
+//! tail-side neighbour, or to none when the slot was the tail. While
+//! `covered` names a member, every member from the tail through `covered`
+//! was already linked when `covered` was set.
+//!
 //! SIEVE's visited bit lives in each slot's lifetime word (see the `word`
 //! module), beside the incarnation it describes: the registered retain sets
 //! it in the exchange that takes its right, the hand clears it under the
@@ -166,6 +171,8 @@ pub(crate) struct Domain {
     /// The member the next selection examines, or [`POLICY_NONE`] to start
     /// from the tail.
     pub hand: u32,
+    /// `covered` names a linked member or equals [`POLICY_NONE`].
+    pub covered: u32,
     /// Linked members.
     pub members: u32,
     /// Slots with [`DETACHED`] set: retired members whose extent has not
@@ -193,6 +200,7 @@ impl Domain {
         head: POLICY_NONE,
         tail: POLICY_NONE,
         hand: POLICY_NONE,
+        covered: POLICY_NONE,
         members: 0,
         detached: 0,
         in_flight: 0,
@@ -390,6 +398,9 @@ impl<'a, S: PolicySlot> Queue<'a, S> {
         if self.domain.hand == slot as u32 {
             self.domain.hand = prev;
         }
+        if self.domain.covered == slot as u32 {
+            self.domain.covered = next;
+        }
         if prev == POLICY_NONE {
             self.domain.head = next;
         } else {
@@ -559,11 +570,13 @@ pub(crate) fn check_domain(nodes: &[Node], domain: &Domain, in_domain: impl Fn(u
     let mut prev = POLICY_NONE;
     let mut at = domain.head;
     let mut hand_found = domain.hand == POLICY_NONE;
+    let mut covered_found = domain.covered == POLICY_NONE;
     while at != POLICY_NONE {
         let node = nodes[at as usize];
         assert_eq!(node.prev, prev, "back link of {at}");
         assert_eq!(node.state, LINKED, "member {at} state");
         hand_found |= domain.hand == at;
+        covered_found |= domain.covered == at;
         seen += 1;
         assert!(seen <= domain.members, "list longer than its count");
         prev = at;
@@ -572,6 +585,7 @@ pub(crate) fn check_domain(nodes: &[Node], domain: &Domain, in_domain: impl Fn(u
     assert_eq!(domain.tail, prev, "tail");
     assert_eq!(seen, domain.members, "count");
     assert!(hand_found, "hand {} names no member", domain.hand);
+    assert!(covered_found, "covered {} names no member", domain.covered);
     let detached = nodes
         .iter()
         .enumerate()
@@ -684,6 +698,41 @@ mod tests {
             assert_eq!(queue.domain.hand, 2);
             exit(&mut queue, 2);
             assert_eq!(queue.domain.hand, POLICY_NONE);
+            check_domain(&queue.nodes(), &domain, |_| true);
+        }
+    }
+
+    /// Unlinking the slot `covered` names moves `covered` one step toward the
+    /// tail, or to none from the tail, at both exits: detach and clear. The
+    /// exit of another member leaves `covered` in place.
+    #[test]
+    fn unlinking_the_covered_slot_moves_covered_tail_side() {
+        for exit_by_clear in [false, true] {
+            let (records, mut next, mut domain) = fresh(4);
+            let mut queue = Queue::new(&records, &mut next, &mut domain);
+            for slot in 0..3 {
+                queue.link(slot);
+            }
+            let exit = |queue: &mut Queue<'_>, slot: usize| {
+                if exit_by_clear {
+                    let previous = records[slot].ident.fetch_and(0, Ordering::Relaxed);
+                    queue.clear(slot, 1, previous);
+                } else {
+                    assert!(queue.detach(slot));
+                }
+            };
+            queue.domain.covered = 2;
+            queue.link(3);
+            // Head to tail: 3, 2, 1, 0.
+            exit(&mut queue, 1);
+            assert_eq!(queue.domain.covered, 2, "an older member's exit");
+            exit(&mut queue, 3);
+            assert_eq!(queue.domain.covered, 2, "a newer member's exit");
+            exit(&mut queue, 2);
+            assert_eq!(queue.domain.covered, 0);
+            check_domain(&queue.nodes(), queue.domain, |_| true);
+            exit(&mut queue, 0);
+            assert_eq!(queue.domain.covered, POLICY_NONE);
             check_domain(&queue.nodes(), &domain, |_| true);
         }
     }
