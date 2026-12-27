@@ -2612,7 +2612,7 @@ impl<W> Recording<W> {
     }
 }
 
-fn recapped<D: Disk>(disk: D, bytes: u64) -> Capped<D> {
+pub(super) fn recapped<D: Disk>(disk: D, bytes: u64) -> Capped<D> {
     Capped::new(disk, bytes).unwrap_or_else(|_| panic!("the cap of a capped disk"))
 }
 

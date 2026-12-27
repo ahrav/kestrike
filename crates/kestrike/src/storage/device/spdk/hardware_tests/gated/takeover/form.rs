@@ -101,12 +101,31 @@ pub(crate) fn same(base: &Base, ordinal: u64, given: Option<Form>) -> Result<(),
         return Ok(());
     };
     let armed = recorded::<Given>(&base.state, KIND, before, base)?.map(|given| given.takeover);
+    held("a start behind it", (before, armed), given)
+}
+
+/// `matched` holds the word of a command to the form of the cycle's last start.
+///
+/// # Errors
+///
+/// As [`same`].
+pub(crate) fn matched(base: &Base, given: Option<Form>) -> Result<(), String> {
+    let last = last(base)?;
+    let armed = recorded::<Given>(&base.state, KIND, last, base)?.map(|given| given.takeover);
+    held("a command of it", (last, armed), given)
+}
+
+fn last(base: &Base) -> Result<u64, String> {
+    last_start(&base.state).map_err(|error| format!("the start history: {:?}", error.kind()))
+}
+
+fn held(by: &str, (start, armed): (u64, Option<Form>), given: Option<Form>) -> Result<(), String> {
     if armed == given {
         return Ok(());
     }
     let worded = |form: Option<Form>| form.map_or("no form", Form::word);
     Err(format!(
-        "{}: start {before} of the cycle was given {}, and a start behind it takes the same: it is given {}",
+        "{}: start {start} of the cycle was given {}, and {by} takes the same: it is given {}",
         Reader::name(TAKEOVER),
         worded(armed),
         worded(given)
@@ -115,9 +134,7 @@ pub(crate) fn same(base: &Base, ordinal: u64, given: Option<Form>) -> Result<(),
 
 /// `next` is [`same`] for the start that `base`'s directory numbers next.
 pub(crate) fn next(base: &Base, given: Option<Form>) -> Result<(), String> {
-    let last = last_start(&base.state);
-    let last = last.map_err(|error| format!("the start history: {:?}", error.kind()))?;
-    same(base, last.saturating_add(1), given)
+    same(base, last(base)?.saturating_add(1), given)
 }
 
 /// The count of the named extents, the units directly below the owner's byte bound. Each is one [`UNIT`] long.

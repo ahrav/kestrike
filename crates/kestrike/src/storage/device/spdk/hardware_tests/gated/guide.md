@@ -348,7 +348,7 @@ disk reads at most once in 10 ms, on the owner's thread.
 persisted to its head, with every acknowledged act owed and no act in flight. Then it asks the disk to keep one
 write submitted for each named extent, and prints `PENDING <record>` once each extent had one. It exits 1 with
 no line where the journal or the record does not come inside `KESTRIKE_CELL_LIMIT_S`, and 2 where the
-variable is unset.
+variable is unset or names another form than the cycle's last start was given.
 
 `cell-pending.<start>` is one JSON line:
 
@@ -358,7 +358,7 @@ variable is unset.
 | `session`, `ask` | the tenure's session and the number of the ask it answers |
 | `extents` | the four named extents as `[start, end)`, in bytes of the device |
 | `first` | the sequence number of the stream's first write |
-| `ended` | `null` while the disk may still submit. Behind the end: `submitted`, the count of the writes; `terminals`, how many ended with each raw status; `outstanding`, the writes whose terminal the disk did not take. The driver's stop ended those, and each may have landed. |
+| `ended` | `null` while the disk may still submit, and for good where the owner was killed. Behind an end that the disk saw: `submitted`, the count of the writes; `terminals`, how many ended with each raw status; `outstanding`, the writes whose terminal the disk did not take. The driver's stop ended those, and each may have landed. |
 
 A block repeats one word of 32 bytes: `pending` and a zero byte, then the session, the extent's index and the
 write's sequence number, each a little-endian number of eight bytes. The stream ends at a status that deposes
@@ -450,8 +450,8 @@ by its name: its admission of an owner, whose list the check of a return and the
 open read as well; its search for the tenure ahead of a start, which `fill`, `check` and `reuse` read; and its
 refusal of a record above the last start. That refusal is read by `start` for its history; by each command
 that reads the last start's open through `last_open` of `cell/commands.rs`, which are `fill`, `check` and
-`reuse`, the gated steps `mark`, `refused` and `probe`, the gated check of a covered fill (`covered_as` of
-`gated/covered.rs`) and the gated check of a crash (`judged` of `gated/crash.rs`); by each command that ends
+`reuse`, the gated steps `mark`, `refused` and `probe`, the takeover's command `pending`, the gated check of a
+covered fill (`covered_as` of `gated/covered.rs`) and the gated check of a crash (`judged` of `gated/crash.rs`); by each command that ends
 the cycle's units through `stop_exit` of `cell/units.rs`, which are `stop` and the gated `kill`; and by the
 gated `replace` step. The
 admission counts an entry of any type at the name and follows no link. The search and the refusal list each

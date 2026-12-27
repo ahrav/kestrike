@@ -1395,7 +1395,7 @@ fn pooled(
 /// `fills_held` is the gated owner's one comparison of a tenure's receive-write buffers with its storage's fills,
 /// the bound the volume's attach holds behind it. [`pooled`] hands it the buffers of the arena as placed, less the
 /// retired ones, and the commands' preflight ([`super::commands::carried`]) those of the pool plan that the tenure
-/// places. Where the placed arena holds every buffer of its plan, a width the tenure's check refuses is refused
+/// places, less the ones that a takeover's disk borrows. Where the placed arena holds every buffer of its plan, a width the tenure's check refuses is refused
 /// ahead of the launch with the same figures; where it has retired a buffer, the tenure's check alone refuses a
 /// width that the plan still holds.
 ///

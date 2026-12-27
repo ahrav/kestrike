@@ -1,8 +1,9 @@
 //! The takeover's commands. Each asks the recording disk of the last start's tenure for one act, waits for the
 //! record that answers it and prints that record as its one line.
 //!
-//! A command exits 2 for a word it cannot take, a state directory it cannot hold and a last start whose records it
-//! refuses, and 1 with no line where the state it waits for does not come inside its limit.
+//! A command exits 2 for a word it cannot take, a word that is not the form of the cycle's last start, a state
+//! directory it cannot hold and a last start whose records it refuses, and 1 with no line where the state it waits
+//! for does not come inside its limit.
 
 use std::io::Write;
 
@@ -17,7 +18,7 @@ use super::super::super::cell::tools::Printed;
 use super::super::commands::usage;
 use super::super::crash::{ASK_AGAIN, Timing, WATCH, answer, window};
 use super::super::instants::{Journal, line, recorded};
-use super::form::{Form, TAKEOVER};
+use super::form::{Form, TAKEOVER, matched};
 use super::records::{ASK, Act, Ask, Of, Pending};
 
 /// The state-directory entries that one command's ask adds: the two asks, the two records that answer them and a
@@ -41,11 +42,13 @@ struct Asked {
 }
 
 impl Asked {
-    fn of(exercise: &Exercise, owner: u32) -> Result<Self, Cut> {
+    /// `of` holds the state directory of `owner` and reads its last start, which was given the command's `form`.
+    fn of(exercise: &Exercise, (owner, form): (u32, Form)) -> Result<Self, Cut> {
         let refused = |why: String| (2, why);
         let held = commands::state_held(&exercise.base.state, owner).map_err(refused)?;
         let mut exercise = exercise.clone();
         exercise.base.state = commands::pinned(&held);
+        matched(&exercise.base, Some(form)).map_err(refused)?;
         let workload = exercise.snapshot().map_err(refused)?;
         let (ordinal, open) = last_open(&exercise, &workload).map_err(refused)?;
         reserved(&exercise.base.state, "the takeover's command", RESERVE).map_err(refused)?;
@@ -128,11 +131,11 @@ fn cut((exit, why): Cut) -> i32 {
 
 pub(super) fn pending(
     exercise: &Exercise,
-    owner: u32,
+    by: (u32, Form),
     (clock, pause): Timing<'_>,
     out: &mut impl Write,
 ) -> i32 {
-    let asked = Asked::of(exercise, owner).and_then(|asked| {
+    let asked = Asked::of(exercise, by).and_then(|asked| {
         asked.quiet((&mut *clock, &mut *pause))?;
         asked.ask((clock, pause))
     });
@@ -143,19 +146,19 @@ pub(super) fn pending(
     printed.map_or_else(cut, |()| 0)
 }
 
-/// `stated` reads the exercise of a takeover's command, which takes the form of its cycle.
-fn stated(var: Var<'_>) -> Result<Exercise, String> {
+/// `stated` reads the exercise of a takeover's command and the form that its word names.
+fn stated(var: Var<'_>) -> Result<(Exercise, Form), String> {
     let exercise = stated_as(var, (0, (own_euid(), &Host::system())))?;
     let name = Reader::name(TAKEOVER);
     let unset = || format!("{name} is not set: a takeover's command takes the form of its cycle");
-    Form::read(var)?.map(|_| exercise).ok_or_else(unset)
+    Ok((exercise, Form::read(var)?.ok_or_else(unset)?))
 }
 
 pub(crate) fn pending_command(var: Var<'_>) -> i32 {
     match stated(var) {
-        Ok(exercise) => {
+        Ok((exercise, form)) => {
             let timing: Timing<'_> = (&mut clock_us, &mut |pause| std::thread::sleep(pause));
-            pending(&exercise, 0, timing, &mut Printed)
+            pending(&exercise, (0, form), timing, &mut Printed)
         }
         Err(why) => usage(&why),
     }
