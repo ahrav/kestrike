@@ -17,7 +17,7 @@
 //! quotes, or `null` in the first one's place. The tool holds the pair to that form and to no
 //! digest's value. Every other ending exits 1 with one line behind the command's
 //! own, which names each fault, or 120 where that line cannot be written; words the tool cannot
-//! read exit 2 with the usage. Where the command's standard error ends inside a line, the tool
+//! read exit 2 with the usage. Where its copy of the command's standard error ends inside a line, it
 //! writes one line feed ahead of its own line, so that line holds no byte of the command's; a run
 //! that passes writes no byte of the tool's. The tool sets no limit: the caller runs it under one,
 //! and the tool reads the command's standard error to its end, so a process that holds that stream
