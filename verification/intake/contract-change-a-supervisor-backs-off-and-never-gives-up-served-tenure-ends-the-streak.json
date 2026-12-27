@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-a-supervisor-backs-off-and-never-gives-up-served-tenure-ends-the-streak",
+  "kind": "contract-change",
+  "changed": "Two clauses of the invariant of a-supervisor-backs-off-and-never-gives-up. They stated the streak's reset by an incarnation that published Serving. They now state it by an incarnation that published a status of a served tenure, the phase Serving with a tenure. No production code and no case changes.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "a-supervisor-backs-off-and-never-gives-up",
+    "reason": "The core reads Status::served through Event::status, so a Serving status that names no tenure sets no streak back."
+  }
+}

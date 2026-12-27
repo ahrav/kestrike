@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 51 |
+| Revision | 54 |
 | Status | DRAFT |
 | Outcome | After diagnosis of the zone, either the held replacement is released once and goes on to start the shard cold on a new volume, or the hold stays and no later create, spare naming or flip advances it. Behind a shard row that reads `RetirementRequested` a release ends otherwise: the row stays as it reads and the release shows in the receipt alone, no replacement advances while the request stands (`assess` and `replacements` in `failover/zone_loop/plan.rs`), and step 3 of [RB-retirement](RB-retirement.md) decides by the receipt's phase, so that behind its exit B the flip raises the shard record to the receipt's generation, the released replacement creates no volume and the shard goes on with the spare as its active volume, and behind neither exit the receipt stays released, counts as one of the zone's `replacements_inflight_max` replacements in flight while the request stands, so that another shard's released replacement at `Open` waits behind it, and goes on only once the request ends. A receipt held at `Created` records its volume, which is no orphan. A receipt held at `Issued` records the attempt's token and no volume: a volume its create made carries that token in the tag `kestrike:create-token`, and a repeat under the token returns that volume while EC2 retains the token, for a time EC2 does not state; once EC2 drops the token a repeat makes another volume under it, and once the receipt records one of the token's volumes, each other volume under the token is a candidate of the orphan cleanup ([RB-orphan-cleanup](RB-orphan-cleanup.md)). For a volume lost alone, the operator watches the replacement the loop provisions and acts on nothing; a replacement that has not completed within `{replacement_wait}` is escalated. For a shard of single reach the loss is retained and no replacement comes: its row reads `Protected`, or `Initial` at `E = 0`, while its owner's host answers, and `LossUnconfirmed` while it does not, the escalation is recorded, and the page stays with the table of the device guide's step G1. For an exhausted generation, the operator confirms the record's generation and escalates; nothing is provisioned. |
 | Applies to / excludes | A replacement receipt held by CORRELATED-HOLD: a volume lost beside another impaired or lost volume of the zone. Its last two sections cover a loss observed alone, which provisions without an operator, and an exhausted generation. |
@@ -384,7 +384,7 @@ pending receipt step 2 admits, does not wait for it.
   `create_attempts_max` (default 3), where the plan gives the receipt its step with no in-flight unit
   (`fn replacements` in `failover/zone_loop/plan.rs`) and the step sends no create; or earlier steps of the
   tick spent its write and
-  call budget, and the step waits ahead of the provider call and repeats that on each tick of a busy zone. The sixth is the receipt's own layout, where this build refuses it ahead of the issue (`unissuable` in `failover/zone_loop/plan.rs`), as it refuses a delta region of fewer than six blocks, which a receipt that a build older than that floor started can hold: the step sends no create and spends no budget, each replace step that reaches its layout check ends in the `Layout` step error, and the receipt holds no in-flight unit. The receipt keeps its layout through every attempt, and a changed `replacement` layout in the zone configuration reaches a receipt started behind the change alone (`Reconciler::replacement` in `failover/reconcile.rs` refuses `Conflict` for a layout other than a pending receipt's). Read the `layout` line of the decoded receipt: where its `units`, less 9 and less `slots` times `slot_units`, is below 6, the escalation to `{escalation_owner}` below names that count beside the receipt. At
+  call budget, and the step waits ahead of the provider call and repeats that on each tick of a busy zone. The sixth is the receipt's own layout, where this build refuses it ahead of the issue (`unissuable` in `failover/zone_loop/plan.rs`), as it refuses a delta region of fewer than six blocks, which a receipt that a build older than that floor started can hold: the step sends no create and spends no budget, each replace step that reaches its layout check ends in the `Layout` step error, and the receipt holds no in-flight unit. The receipt keeps its layout through every attempt, and a changed `layout` of the shard in the directory reaches no receipt (`Reconciler::replacement` in `failover/reconcile.rs` refuses `Conflict` for a layout other than a pending receipt's): a replacement takes the layout that the lost volume's record holds (LOST-VOLUME-LAYOUT in `failover/zone_loop/replace.rs`), so of the two the operator restates the directory's, to the record's. Read the `layout` line of the decoded receipt: where its `units`, less 9 and less `slots` times `slot_units`, is below 6, the escalation to `{escalation_owner}` below names that count beside the receipt. At
   `Issued` the receipt records no outcome of the create, and the step repeats the token once the settle time
   `create_settle_us` (default 300 s) has passed since the loop's previous call for that attempt and the tick's
   budget reaches it; so a repeat comes about once per settle time and not on each tick, and a restarted loop,
@@ -471,7 +471,7 @@ provisions none for such a record: the row reads `ReplacementExhausted`, the ala
 The owner of the lost volume holds, and its host reports itself unhealthy where the lost shard's record names a
 standby on another host. The standbys of that host's other shards keep each one whose tenure the host's
 unhealthy heartbeat lists on an active volume, so the loss moves the lost shard and leaves each neighbour the
-host serves. A neighbour that still loads names no tenure and moves with the lost shard. One heartbeat holds 128
+host serves. A neighbour whose process starts again stays listed for one restart grace (60 s) behind its tenure's last Report, and one that has served no tenure on the host, or whose restart takes longer, moves with the lost shard. One heartbeat holds 128
 entries: on a host that serves more tenures, the tenures the heartbeat leaves out are open to a takeover beside
 the lost shard, and every shard of the host is once its heartbeats stop.
 
@@ -572,6 +572,22 @@ the lost shard, and every shard of the host is once its heartbeats stop.
   tick's budget was spent before its create; the receipt read of step 2 shows the raised `attempt` and the
   bound, and a raised `attempt` names one more lost volume for the provider case where that volume lists in state
   `error`, as step 5's Deviation says.
+  `Replacing` at `Open` with no receipt, where `kestrike-record 'replacement#<shard>'` prints no receipt of the
+  next generation, and `zones.events.errors.layout` rises from one document to the next: the loop starts no
+  replacement, and no blocker names the cause. The count is the zone's and names no shard, so read the shard's
+  row and the directory beside it. It says one of three things, each with its own act. Compare the shard's
+  `layout` in the directory file with the `layout:` line of `kestrike-record 'volume#<volume id>'` for the lost
+  volume. Where they differ, the directory differs from the record: the edit that ends it is the directory's,
+  a file of a higher `version` whose `layout` of the shard is the record's
+  ([the guide's section on the directory file](../../agents/reconciler.md#directory-file)). Where they agree
+  and the record's delta region, `units` less 9 and less `slots` times `slot_units`, holds 6 blocks or more,
+  the adapter's volume spec refuses the record's layout, which no file of the service states: the act is a
+  larger bound of the adapter, so escalate to `{escalation_owner}` with both layouts. Where that region holds
+  fewer than 6 blocks, the record's own layout can be created for no volume and the replacement takes the
+  directory's: restate the shard's `layout` in the directory together with the owner's plan, as the same
+  section of the guide states. Beside another impaired volume the step writes the receipt held under the
+  record's layout ahead of the first two stops, so the shard reads `ReplacementHeld` and this page's hold
+  applies, with no create ahead of its release.
   `Replacing` at `Open` or `Issued` past the timeout, under a hold or under none, with the active loss
   confirmed: the replacement has not completed and the active volume still reads lost.
   With no retirement request or pending receipt, `assess` returns `Replacing` at `Open` for a confirmed lone

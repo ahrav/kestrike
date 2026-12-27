@@ -329,9 +329,9 @@ pub(crate) fn coverage_page_near_cap() -> Twin<Gauge> {
     }
 }
 
-/// The gauge of invalidations at its bound of 64, and at none.
+/// `fault` represents a full backlog of 4,096 invalidations; `clean` represents an empty backlog.
 pub(crate) fn mutation_backlog_full() -> Twin<Gauge> {
-    let bound = 64;
+    let bound = 4096;
     Twin {
         fault: Gauge::known(bound, bound),
         clean: Gauge::known(0, bound),
@@ -869,7 +869,7 @@ type Build = fn(&Value, bool) -> Vec<Step>;
 /// The history builder of each row's control, keyed by the name the row's `control` field holds; its clean twin is
 /// the same builder under the name the row's `clean` field holds.
 pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
-    let rows: [(&'static str, Build); 87] = [
+    let rows: [(&'static str, Build); 89] = [
         ("store_regression", |row, f| {
             entries(span(row), |_, e| e.watermark = store_regression().pick(f))
         }),
@@ -998,6 +998,18 @@ pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
             let rise = number(row, "at_least") - u64::from(!f);
             entries(span(row), |at, e| {
                 e.store.unknown = Some(if at == 0 { 0 } else { rise });
+            })
+        }),
+        ("store_refused_rate", |row, f| {
+            let rise = number(row, "at_least") - u64::from(!f);
+            entries(span(row), |at, e| {
+                e.store.refused = Some(if at == 0 { 0 } else { rise });
+            })
+        }),
+        ("store_unavailable_rate", |row, f| {
+            let rise = number(row, "at_least") - u64::from(!f);
+            entries(span(row), |at, e| {
+                e.store.unavailable = Some(if at == 0 { 0 } else { rise });
             })
         }),
         ("mutation_backlog_full", |row, f| {
@@ -1389,7 +1401,8 @@ pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
         ("owner_lost_unfenced", |row, f| {
             let unfenced = owner_lost_unfenced().pick(f);
             zones(span(row), |_, z| {
-                z.flags.instances = true;
+                (z.flags.instances, z.flags.volumes) = (true, true);
+                z.classes[slot(CLASSES, Class::Fresh)] = 1;
                 z.owners_lost_unfenced = unfenced
             })
         }),

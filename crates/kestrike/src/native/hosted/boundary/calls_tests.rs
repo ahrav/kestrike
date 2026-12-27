@@ -997,7 +997,9 @@ fn a_start_refused_at_its_registration_returns_203_only_behind_a_clear_that_read
 /// The case below by its whole name: it runs in a process of its own.
 const IN_REACH_ON_A_CLOSED_PIPE: &str = "native::hosted::boundary::calls_tests::a_start_in_reach_outlives_its_notice_on_a_pipe_nobody_reads";
 
-/// A start that does not return is alive behind its notice's one attempt, also under a C host's signals. Such a host keeps the default action of `SIGPIPE`, which ends the process, where a program Rust starts ignores the signal; so the case runs in a process of its own, sets the signal back to its default action, unblocks it on the thread that launches the start's thread, whose mask that thread and the polling thread it spawns take, and makes its standard error a pipe whose read end is closed. A notice written there raises the signal on the thread that writes. The start is refused at its port's attach over a network function whose clear is not shown, and the parking function's hook answers on the polling thread behind the attempt, with the notice, the result untouched and the signal pending on that thread: the write was made and refused, and the process lives. A park that leaves the signal unblocked dies of it ahead of the hook, which ends the child and fails the case, whatever mask the case's process was started under; a park that skips its write leaves no signal pending.
+/// A start that does not return is alive behind its notice's one attempt, also under a C host's signals. Such a host keeps the default action of `SIGPIPE`, which ends the process, where a program Rust starts ignores the signal; so the case runs in a process of its own, sets the signal back to its default action, unblocks it on the thread that launches the start's thread, whose mask that thread takes and the polling thread it spawns starts with, and makes its standard error a pipe whose read end is closed. A notice written there raises the signal on the thread that writes. The start is refused at its port's attach over a network function whose clear is not shown, and the parking function's hook answers on the polling thread behind the attempt, with the notice, the result untouched and the signal pending on that thread: the write was made and refused, and the process lives. A start whose polling thread writes the notice with the signal open dies of it ahead of the hook, which ends the child and fails the case, whatever mask the case's process was started under; a park that skips its write leaves no signal pending.
+///
+/// The case does not tell a park that leaves the signal unblocked. The polling thread blocks `SIGXFSZ`, `SIGPIPE` and `SIGTTOU` on itself as the first act of its body and for its life (`spawn` of `hosted/runtime.rs`), ahead of any park, so the signal is blocked at the notice whatever the park's own mask call does. Two other cases hold the park's own mask. In `storage::device::spdk::connect_tests::a_parked_thread_holds_the_three_write_signals_blocked` a thread that opened the three on itself parks, and its mask reads all three blocked behind the notice's attempt. In the park's row of `native::hosted_tests::a_line_to_a_terminal_that_stops_background_writers_goes_out_and_stops_no_writer` a park that starts with `SIGTTOU` open and at its default action writes its notice from the background of a pseudo-terminal that has `TOSTOP` set, and is not stopped.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -1439,7 +1441,7 @@ fn the_clock_and_the_counters_answer_while_a_stop_waits_on_its_thread() {
 /// A number above every 32-bit one, so a counter that lost its high half on the way reads another value.
 const WIDE: u64 = 1 << 32;
 
-/// The counters' record holds each counter in the member of its name: every counter of the handle, of the engine's fetch report and of the driver's counts of refused gets holds a number no other holds, each above the 32-bit ones, and the record holds that number under the same name. An absent report reads absent by its own presence member, whatever the other report is, and its members read zero. The client port's seven members and the four behind them, the driver's failed polls with its last failure and the port's two counts of recoveries, hold numbers of their own, which no member of the record holds: the record maps none of them.
+/// The counters' record holds each counter in the member of its name: every counter of the handle, of the engine's fetch report and of the driver's counts of refused gets holds a number no other holds, each above the 32-bit ones, and the record holds that number under the same name. An absent report reads absent by its own presence member, whatever the other report is, and its members read zero. The client port's seven members and the four behind them, the driver's failed polls with its last failure and the port's two counts of recoveries, hold numbers of their own, which no member of the record holds: the record maps none of them. The count of turns holds a number of its own, and the record does not map it.
 #[test]
 fn a_snapshot_holds_each_counter_in_the_member_of_its_name() {
     let counters = Counters {
@@ -1486,6 +1488,7 @@ fn a_snapshot_holds_each_counter_in_the_member_of_its_name() {
         last_failure: Some(Some(32)),
         port_resets: Some(WIDE + 33),
         port_recoveries: Some(WIDE + 34),
+        poll_turns: WIDE + 36,
     };
     // SAFETY: the record is integers alone, and zero is a value of each.
     let nothing: CountersRecord = unsafe { std::mem::zeroed() };

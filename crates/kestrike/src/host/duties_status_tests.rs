@@ -1855,8 +1855,9 @@ fn the_entry_reads_a_publication_the_capture_owes_or_the_last_step_sampled() {
 /// window. `chain-at-cap` fires once and is the one row that reports the tenure: every other row of the shipped
 /// catalog that reads an entry signal stays silent over these statuses. The rows are judged for a monitor whose
 /// first report of the writer boot carries the tenure's first status, so each tenure count's first reading is its
-/// baseline. `store-unknown-rate`, the one such row whose window is a time and not a count of reports, reads the
-/// gain of `entries.store.unknown`, and every status reads that count the same, so that monitor reads no gain. A
+/// baseline. `store-unknown-rate`, `store-refused-rate` and `store-unavailable-rate` measure gains in
+/// `entries.store.unknown`, `entries.store.refused` and `entries.store.unavailable` over time windows. All three
+/// counters stay constant across status entries, so each rate is zero. A
 /// monitor that holds the writer's report one sequence below with no entry of the tenure counts that first reading
 /// from zero, and this case does not judge it.
 #[test]
@@ -1888,10 +1889,20 @@ fn an_owner_with_no_capture_policy_at_a_chain_at_its_cap_fires_chain_at_cap_alon
     let timed: Vec<(&str, &str)> = (timed.iter())
         .map(|(id, signal)| (id.as_str(), signal.as_str()))
         .collect();
-    assert_eq!(timed, [("store-unknown-rate", "entries.store.unknown")]);
-    let unknown = entries[0].store.unknown;
+    assert_eq!(
+        timed,
+        [
+            ("store-unknown-rate", "entries.store.unknown"),
+            ("store-refused-rate", "entries.store.refused"),
+            ("store-unavailable-rate", "entries.store.unavailable"),
+        ]
+    );
+    let counts = |entry: &VolumeEntry| {
+        let store = entry.store;
+        (store.unknown, store.refused, store.unavailable)
+    };
     for entry in entries {
-        assert_eq!(entry.store.unknown, unknown, "{entry:?}");
+        assert_eq!(counts(entry), counts(&entries[0]), "{entry:?}");
     }
 }
 
@@ -2068,3 +2079,6 @@ fn a_restart_at_the_bound_with_no_capture_policy_reads_roll_due_unavailable_and_
         "the capturing tenure rolls at its own bound"
     );
 }
+
+#[path = "duties_store_window_tests.rs"]
+mod store_window_tests;

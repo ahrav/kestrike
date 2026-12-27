@@ -6106,6 +6106,83 @@ fn a_load_that_can_only_hold_splits_no_further_read_and_reads_no_further_unit_al
     let slot = counts.load();
     assert!(!slot.installable() && slot.lost.is_empty());
     assert_eq!(slot.damage.expect("the unread units").unread, all);
+
+    let mut other = reader();
+    let (first, second) = (other.next_read().unwrap(), other.next_read().unwrap());
+    assert!(
+        matches!(other.unreadable(second), Taken::Split),
+        "the second window splits"
+    );
+    let unit = other.next_read().expect("a unit of the split window");
+    assert_eq!(unit.byte_len() as usize, IO_UNIT, "a read of one unit");
+    other.fail_read(unit);
+    assert_eq!(
+        unit_reads_that_fail(&mut other),
+        0,
+        "behind a unit read that ended another way neither that unit nor a later one is read alone"
+    );
+    let job = other.unreadable(first).job();
+    assert!(
+        job.is_some(),
+        "behind a unit read that ended another way a slot read that ends in an unrecovered read error is not split"
+    );
+    settle(other.decode(), job);
+    while let Some(job) = other.resume() {
+        settle(other.decode(), Some(job));
+    }
+    let slot = other.load();
+    assert!(!slot.installable() && slot.lost.is_empty());
+    assert_eq!(slot.damage.expect("the unread units").unread, all);
+}
+
+const A_SECOND_READ_THAT_ENDS_IN_AN_UNRECOVERED_READ_ERROR_SPLITS: bool = false;
+
+#[test]
+fn a_second_read_and_every_later_read_that_end_in_an_unrecovered_read_error_end_the_load_held() {
+    let (entries, layout, ck, mut encoded) = two_windows();
+    encoded[5][IO_UNIT - 1] ^= 1;
+    let bytes = prefix(&layout, 0, &encoded);
+    let mut reader = two_window_reader(&layout, ck, entries.len()).reading_units(4);
+    let (first, second) = (reader.next_read().unwrap(), reader.next_read().unwrap());
+    let at = first.start() as usize;
+    reader.complete(first, &bytes[at..at + first.byte_len() as usize]);
+    assert_eq!(
+        reader.next_read(),
+        Some(first),
+        "premise: the read that held the unit that failed its check is issued once more"
+    );
+    let at = second.start() as usize;
+    reader.complete(second, &bytes[at..at + second.byte_len() as usize]);
+    let job = reader.unreadable(first).job();
+    settle(reader.decode(), job);
+    let mut alone = Vec::new();
+    while let Some(range) = reader.next_read() {
+        alone.push(range);
+        let job = reader.unreadable(range).job();
+        settle(reader.decode(), job);
+    }
+    assert!(
+        reader.done(),
+        "the load ends behind a second read that ended in an unrecovered read error"
+    );
+    let first_unit = DeviceRange::new(first.start(), IO_UNIT as u32).expect("one unit");
+    let expected = match A_SECOND_READ_THAT_ENDS_IN_AN_UNRECOVERED_READ_ERROR_SPLITS {
+        true => vec![first_unit],
+        false => Vec::new(),
+    };
+    assert_eq!(
+        alone, expected,
+        "the reads of a unit alone behind the second read: none where it is not split, and where it is split the \
+         window's first unit once, whose failed read holds the load"
+    );
+    let slot = reader.load();
+    assert!(!slot.installable() && slot.lost.is_empty());
+    let decoded = first.byte_len() / IO_UNIT as u32;
+    assert_eq!(
+        slot.damage.expect("the unread units").unread,
+        (0..decoded).collect::<Vec<_>>(),
+        "each unit of the read is unread"
+    );
 }
 
 struct Windowed {
@@ -8606,4 +8683,71 @@ fn a_certification_raises_the_tenure_s_own_suffix_and_never_a_predecessor_s_past
     assert_eq!(chain(&current), [closed, suffix(session, 3, 3, 7)]);
     let raised = certify(&mut host, &mut possible, (&current, own), 5).unwrap();
     assert_eq!(chain(&raised), [closed, suffix(session, 3, 5, 7)]);
+}
+
+/// A cold attach reads no predecessor's suffix. An opening on its value is refused with no request and no placement
+/// over a record that names a suffix or a checkpoint of another session, and goes on over a record that holds none.
+/// The value of a warm load that raised no end opens over each of the three records.
+#[test]
+fn an_opening_on_a_cold_attach_s_ends_is_refused_over_inherited_history_and_one_on_a_warm_load_s_opens()
+ {
+    let session = SESSION + 2;
+    let own_name = NamedCheckpoint { session, ..prior() };
+    let rows: [(&str, NamedCheckpoint, &[Suffix], bool); 3] = [
+        (
+            "another session's suffix",
+            own_name,
+            &[suffix(SESSION, 0, 0, 3)],
+            true,
+        ),
+        ("another session's checkpoint", prior(), &[], true),
+        ("its own checkpoint alone", own_name, &[], false),
+    ];
+    for (row, named, chain, inherits) in rows {
+        for warm in [false, true] {
+            let s = suffix_storage();
+            s.set_attached_pair((shard(), session)).unwrap();
+            s.set_block_write(crate::storage::device::BlockWrite::Atomic)
+                .unwrap();
+            let store = Shared::new();
+            let record = ShardRecord {
+                attempts: 2,
+                checkpoint: Some(named),
+                ancestry: Ancestry::new(chain).unwrap(),
+                ..record()
+            };
+            crate::storage::store_tests::seed_shard(&store, record);
+            let mut host = client(&store);
+            let own = Target {
+                attempts: 2,
+                ..own()
+            };
+            let layout = *suffix_set(2).layout();
+            let mut possible = PossiblyNamed::new((shard(), session), layout, Some(named));
+            let current = read(&mut host);
+            let state = || (stored(&store), store.0.borrow().asked());
+            let before = state();
+            let ends = match warm {
+                true => LoadedEnds::assumed((shard(), session), record.active, &[]),
+                false => LoadedEnds::cold((shard(), session), record.active),
+            };
+            let (opened, spent) = open_loaded_under_refused_bounds(
+                &mut host,
+                &mut possible,
+                (current, own),
+                (&s, &ends),
+                open_bounds(),
+            );
+            let is_open = s.with_suffix(|log| log.is_open()).unwrap();
+            let row = format!("{row}, warm {warm}");
+            if inherits && !warm {
+                assert_eq!(opened.map(drop), Err(WriteRefused::Tenure), "{row}");
+                assert_eq!((spent, state()), (false, before), "{row}: no request");
+                assert!(!is_open, "{row}: the log stays closed");
+            } else {
+                assert_eq!(opened.map(|(_, opened)| opened), Ok(true), "{row}");
+                assert!(is_open, "{row}");
+            }
+        }
+    }
 }

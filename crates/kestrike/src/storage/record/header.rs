@@ -355,10 +355,7 @@ impl RecordLayout {
     }
 }
 
-/// The key, session, `metadata_len` and `body_len` the fixed fields at the
-/// start of `bytes` name, or `None` when `bytes` ends before them; a test
-/// lens reads them before it verifies the header against them.
-#[cfg(test)]
+/// `framing` returns `None` when `bytes.len() < CHUNK_LEN`; otherwise it returns `(key, session, metadata_len, body_len)` from the header prefix.
 pub(crate) fn framing(bytes: &[u8]) -> Option<([u8; 32], u64, u32, u32)> {
     let fixed = bytes.get(..CHUNK_LEN)?;
     Some((
