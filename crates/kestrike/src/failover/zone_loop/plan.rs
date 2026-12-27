@@ -3794,7 +3794,8 @@ impl<'a> Zone<'a> {
 
     fn relists(&self, records: &ShardRecords, host: Host) -> bool {
         let gone = relist_ready(&records.active, host, &self.peers, self.stated.rows(), &[]);
-        let listed = |instance| self.view.late || self.shows(records, instance) != Some(false);
+        let listed =
+            |instance| self.view.late_volumes || self.shows(records, instance) != Some(false);
         reclaimable(&records.record, host) && gone.is_some_and(|(_, instance)| listed(instance))
     }
 
