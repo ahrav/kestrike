@@ -1205,7 +1205,7 @@ pub(super) fn overflow_uid_at(path: &Path) -> io::Result<u32> {
 ///
 /// `overflow_uid_held` reports both failures through [`OverflowUserRefusal`]. A filesystem type mismatch sets
 /// the cause to `OverflowUserCause::Unread(io::ErrorKind::InvalidData)`; an `fstatfs` error sets it to
-/// `OverflowUserCause::Unread(error.kind())`.
+/// `OverflowUserCause::Unread(error.kind())`, where [`Opened::read`] returns `error`.
 pub(super) fn overflow_uid_held(path: &Path) -> io::Result<u32> {
     overflow_uid_read(path, Some(libc::PROC_SUPER_MAGIC))
 }
@@ -1229,7 +1229,8 @@ fn overflow_uid_read(path: &Path, kind: Option<super::local_fs::Magic>) -> io::R
     let bytes = HeldDirectory::regular_at(path, false)
         .and_then(|file| {
             if let Some(kind) = kind {
-                let found = super::local_fs::type_of(file.as_fd())?;
+                let type_of = || super::local_fs::type_of(file.as_fd());
+                let found = Opened::Named(path.as_os_str()).read("fstatfs", type_of)?;
                 if found != kind {
                     let other = format!(
                         "its file system's type reads {found:#x}, and the kernel's file stands on type {kind:#x}"
