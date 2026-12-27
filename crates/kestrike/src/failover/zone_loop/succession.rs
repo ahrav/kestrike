@@ -97,7 +97,7 @@ impl Crossing {
     pub(super) fn blocker(self) -> Option<Blocker> {
         match self {
             Self::Wait(blocker) => Some(blocker),
-            Self::Unfit(none) => Some(none.blocker()),
+            Self::Unfit(none) => none.blocker(),
             Self::Attach(..) | Self::Supersede(_) | Self::Abandon => None,
         }
     }
@@ -139,8 +139,10 @@ pub(crate) fn crossing(
         return Crossing::Wait(Blocker::LossUnconfirmed);
     };
     let instance = host.entry.instance;
-    let other = event.is_some() && bound != Some(instance);
-    if other || misstated(&stated(&view.hosts), disk.host, instance) || moving.holds(disk.host) {
+    if event.is_some() && bound != Some(instance) {
+        return Crossing::Unfit(NoDisk::Rebound(disk.host));
+    }
+    if misstated(&stated(&view.hosts), disk.host, instance) || moving.holds(disk.host) {
         return Crossing::Wait(Blocker::OwnerNotReady);
     }
     match event {
@@ -201,13 +203,13 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                     None => (Verdict::Wait(Reason::Unconfirmed), None),
                 }
             }
-            (Some(Drive::Runs(Phase::Created(volume))), Some(receipt)) => {
-                self.cross(gate, tick, (records, receipt, volume), budget)
-            }
-            (Some(Drive::Runs(_)), Some(receipt)) => match tick.picks.get(&shard) {
-                Some(Ok(disk)) => self.take(gate, receipt, disk.volume, budget),
-                Some(Err(none)) => (Verdict::Wait(Reason::NoDisk(*none)), None),
-                None => (Verdict::Wait(Reason::Moved), None),
+            (Some(Drive::Runs(phase)), Some(receipt)) => match (phase, tick.picks.get(&shard)) {
+                (_, Some(Err(none))) => (Verdict::Wait(Reason::NoDisk(*none)), None),
+                (Phase::Created(volume), _) => {
+                    self.cross(gate, tick, (records, receipt, volume), budget)
+                }
+                (_, Some(Ok(disk))) => self.take(gate, receipt, disk.volume, budget),
+                (_, None) => (Verdict::Wait(Reason::Moved), None),
             },
             (Some(Drive::Held), _) => (Verdict::Wait(Reason::Held), None),
             _ => (Verdict::Wait(Reason::Unconfirmed), None),

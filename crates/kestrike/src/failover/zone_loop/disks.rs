@@ -34,6 +34,10 @@ pub enum NoDisk {
         /// The units of the largest disk with no record, on any host.
         largest: Option<u64>,
     },
+    /// The host of the volume's attach event lives at another instance than the event binds.
+    Rebound(Host),
+    /// Other replacements hold every unit of `replacements_inflight_max`.
+    Unit,
 }
 
 impl NoDisk {
@@ -42,10 +46,12 @@ impl NoDisk {
         Self::Unfit { needed, largest }
     }
 
-    pub(super) fn blocker(self) -> Blocker {
+    pub(super) fn blocker(self) -> Option<Blocker> {
         match self {
-            Self::Unread(_) => Blocker::StoreUnavailable,
-            Self::Unfit { .. } => Blocker::NoEligibleHost,
+            Self::Unread(_) => Some(Blocker::StoreUnavailable),
+            Self::Unfit { .. } => Some(Blocker::NoEligibleHost),
+            Self::Rebound(_) => Some(Blocker::OwnerNotReady),
+            Self::Unit => None,
         }
     }
 }

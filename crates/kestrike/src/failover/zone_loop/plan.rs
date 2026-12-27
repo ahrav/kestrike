@@ -565,6 +565,8 @@ pub struct Plan {
     pub taken: Vec<(Shard, Host)>,
     pub starts: Vec<(Shard, Host, VolumeId)>,
     pub(crate) picks: Picks,
+    /// Membership records which shards received a replacement unit on this plan.
+    pub(crate) replacing: BTreeSet<Shard>,
 }
 
 impl Plan {
@@ -610,6 +612,7 @@ pub struct Context<'a> {
     /// ONE-FENCE: the shards whose loss fence is overdue and still awaits its first detach (`ZoneLoop::lapsed`).
     pub lapsed: &'a BTreeSet<Shard>,
     pub kept: &'a BTreeSet<Shard>,
+    pub replacing: &'a BTreeSet<Shard>,
     pub stalled: &'a BTreeSet<Shard>,
     pub fenced: &'a BTreeSet<Shard>,
 }
@@ -1168,6 +1171,8 @@ pub(super) struct Zone<'a> {
     stood: Vec<Step>,
     awaited: Vec<Step>,
     picks: Picks,
+    replacing: &'a BTreeSet<Shard>,
+    granted: BTreeSet<Shard>,
 }
 
 impl<'a> Zone<'a> {
@@ -1248,6 +1253,8 @@ impl<'a> Zone<'a> {
             stood: Vec::new(),
             awaited: Vec::new(),
             picks: Picks::new(),
+            replacing: context.replacing,
+            granted: BTreeSet::new(),
         }
     }
 
@@ -3073,7 +3080,7 @@ impl<'a> Zone<'a> {
     /// those hold steps run. `steps`, the plan's earlier steps, seeds the replacement hosts' tally with each
     /// reservation's host.
     fn replacements(
-        &self,
+        &mut self,
         ordered: &[&ShardView],
         shards: &[ShardPlan],
         (holds, steps): (Holds, &[Step]),
@@ -3086,25 +3093,23 @@ impl<'a> Zone<'a> {
                 .iter()
                 .filter_map(|shard| shard.records.as_ref().ok()?.as_ref())
         };
-        let stopped = |receipt: &Receipt| matches!(listed_layout(receipt, self.view), Some(Err(_)));
+        let (view, bounds) = (self.view, self.bounds);
+        let stopped = |receipt: &Receipt| matches!(listed_layout(receipt, view), Some(Err(_)));
         let unit =
             |receipt: &Receipt| !receipt.held && receipt.phase != Phase::Open && !stopped(receipt);
         let mut inflight = read()
             .filter(|records| flips(records).is_some_and(unit))
             .count();
-        let unpicked = |shard: Shard| self.picks.get(&shard).is_some_and(Result::is_err);
-        inflight += (self.driven(ordered))
-            .filter(|(_, receipt)| receipt.phase != Phase::Open)
-            .filter(|(records, _)| !unpicked(records.record.shard))
-            .count();
         let parked = |records: &&ShardRecords| {
             let judged = &records.judgement;
             pending(records).is_some_and(|receipt| {
                 let exit = receipt.cause != Cause::Loss && !complete_loss(judged, needed);
-                unit(receipt) && exit && !exit_admits(self.bounds, self.view, records)
+                unit(receipt) && exit && !exit_admits(bounds, view, records)
             })
         };
         inflight -= read().filter(parked).count();
+        self.grant_replacements(ordered, max.saturating_sub(inflight));
+        inflight += self.granted.len();
         let held = holds.operator || holds.zone_host;
         let mut picked = self.taken(ordered, steps);
         for disk in self.picks.values().flatten() {
@@ -3231,7 +3236,8 @@ impl<'a> Zone<'a> {
                 if receipt.phase == turn {
                     let taken = (&mut hosts, &mut disks);
                     let pick = self.disk((record, receipt), &self.view.disks, taken);
-                    waits.extend(pick.err().map(|none| (record.shard, none.blocker())));
+                    let blocker = pick.err().and_then(NoDisk::blocker);
+                    waits.extend(blocker.map(|blocker| (record.shard, blocker)));
                     picks.insert(record.shard, pick);
                 }
             }
@@ -3248,8 +3254,41 @@ impl<'a> Zone<'a> {
         self.picks = picks;
     }
 
+    fn grant_replacements(&mut self, ordered: &[&ShardView], free: usize) {
+        let recorded =
+            |disk: &DiskEntry| matches!(self.view.disks.get(&disk.volume), Some(Ok(Some(_))));
+        let asks = |(records, receipt): (&ShardRecords, &Receipt)| {
+            let shard = records.record.shard;
+            let holds = match receipt.phase {
+                Phase::Open => return None,
+                Phase::Issued => match self.picks.get(&shard)? {
+                    Ok(disk) => recorded(disk),
+                    Err(NoDisk::Unread(_)) => true,
+                    Err(_) => return None,
+                },
+                Phase::Created(volume) => {
+                    match crossing(self.view, (records, volume), self.moving) {
+                        Crossing::Unfit(_) => return None,
+                        _ => true,
+                    }
+                }
+            };
+            Some((!self.replacing.contains(&shard), !holds, shard))
+        };
+        let mut asking: Vec<(bool, bool, Shard)> = self.driven(ordered).filter_map(asks).collect();
+        asking.sort_unstable();
+        let shards = asking.into_iter().map(|(.., shard)| shard);
+        for (at, shard) in shards.enumerate() {
+            if at < free {
+                self.granted.insert(shard);
+            } else if !matches!(self.picks.get(&shard), Some(Err(_))) {
+                self.picks.insert(shard, Err(NoDisk::Unit));
+            }
+        }
+    }
+
     fn succession(
-        &self,
+        &mut self,
         records: &ShardRecords,
         held: bool,
         (inflight, max): (&mut usize, usize),
@@ -3259,17 +3298,20 @@ impl<'a> Zone<'a> {
             Drive::Held | Drive::Exhausted => return None,
             Drive::Claim { .. } => None,
             Drive::Runs(_) if held => return None,
-            Drive::Runs(Phase::Created(volume)) => {
-                crossing(self.view, (records, volume), self.moving).host()
-            }
-            Drive::Runs(phase) => match self.picks.get(&shard) {
-                Some(Ok(disk)) if phase == Phase::Issued => Some(disk.host),
-                Some(Ok(disk)) if *inflight < max => {
-                    *inflight += 1;
-                    Some(disk.host)
+            Drive::Runs(phase) => match (phase, self.picks.get(&shard)) {
+                (_, Some(Err(_))) => None,
+                (Phase::Created(volume), _) => {
+                    crossing(self.view, (records, volume), self.moving).host()
                 }
-                Some(Ok(_)) => return None,
-                Some(Err(_)) | None => None,
+                (Phase::Issued, Some(Ok(disk))) => Some(disk.host),
+                (Phase::Open, Some(Ok(disk))) if *inflight < max => {
+                    let host = disk.host;
+                    *inflight += 1;
+                    self.granted.insert(shard);
+                    Some(host)
+                }
+                (Phase::Open, Some(Ok(_))) => return None,
+                (_, None) => None,
             },
         };
         Some(Step::Replace {
@@ -4277,6 +4319,7 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
         taken: Vec::new(),
         starts: Vec::new(),
         picks: Picks::new(),
+        replacing: BTreeSet::new(),
     };
     let Ok(view) = &observation.zone else {
         return idle(holds, Vec::new(), 0);
@@ -4655,6 +4698,7 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
         taken,
         starts: admitted,
         picks: std::mem::take(&mut zone.picks),
+        replacing: std::mem::take(&mut zone.granted),
     }
 }
 
@@ -4678,6 +4722,7 @@ pub(crate) struct Memory {
     /// counted, and those `ZoneLoop::actuate` reserved since (UNITS). A survey with no zone or no census leaves
     /// the list as it stands, and a new loop starts with none.
     pub(super) units: Vec<(Shard, Host, Target)>,
+    replacing: BTreeSet<Shard>,
     /// ATTACH-DEBT: written by each survey and by `ZoneLoop::replace` at an attach record it writes, and read as
     /// [`Context::debts`].
     pub(super) debts: Debts,
@@ -4959,6 +5004,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             moving: &moving,
             lapsed: &lapsed,
             kept: &kept,
+            replacing: &memory.replacing,
             stalled: &stalled,
             fenced: &fenced,
         };
@@ -4977,6 +5023,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             if plan.inflight > 0 {
                 memory.units.extend(plan.units(census));
             }
+        }
+        if census.is_some() {
+            memory.replacing.clone_from(&plan.replacing);
         }
         for &start in &plan.starts {
             memory.starts.entry(start).or_insert(now_us);

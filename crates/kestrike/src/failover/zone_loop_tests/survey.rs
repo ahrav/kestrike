@@ -374,6 +374,7 @@ fn plan_holding(
         moving: &Moves::NONE,
         lapsed: &BTreeSet::new(),
         kept: &BTreeSet::new(),
+        replacing: &BTreeSet::new(),
         stalled: &BTreeSet::new(),
         fenced: &BTreeSet::new(),
     };
@@ -422,6 +423,7 @@ fn plan_at(
         moving: &Moves::NONE,
         lapsed: &BTreeSet::new(),
         kept: &BTreeSet::new(),
+        replacing: &BTreeSet::new(),
         stalled: &BTreeSet::new(),
         fenced: &BTreeSet::new(),
     };
@@ -464,6 +466,7 @@ fn plan_withheld(scene: &Scene, bounds: &ZoneBounds, withheld: &[(u32, u64)]) ->
         moving: &Moves::NONE,
         lapsed: &BTreeSet::new(),
         kept: &BTreeSet::new(),
+        replacing: &BTreeSet::new(),
         stalled: &BTreeSet::new(),
         fenced: &BTreeSet::new(),
     };
@@ -498,6 +501,7 @@ fn plan_under_moves(scene: &Scene, bounds: &ZoneBounds, moving: &Moves) -> Plan 
         moving,
         lapsed: &BTreeSet::new(),
         kept: &BTreeSet::new(),
+        replacing: &BTreeSet::new(),
         stalled: &BTreeSet::new(),
         fenced: &BTreeSet::new(),
     };
@@ -796,6 +800,7 @@ fn plan_owing(scene: &Scene, bounds: &ZoneBounds, debts: &Debts) -> Plan {
         moving: &Moves::NONE,
         lapsed: &BTreeSet::new(),
         kept: &BTreeSet::new(),
+        replacing: &BTreeSet::new(),
         stalled: &BTreeSet::new(),
         fenced: &BTreeSet::new(),
     };
@@ -1394,6 +1399,7 @@ fn at_most_sixteen_new_attach_starts_are_admitted_in_any_window() {
             moving: &Moves::NONE,
             lapsed: &BTreeSet::new(),
             kept: &BTreeSet::new(),
+            replacing: &BTreeSet::new(),
             stalled: &BTreeSet::new(),
             fenced: &BTreeSet::new(),
         };
@@ -2516,6 +2522,7 @@ fn new_reservations_order_by_need_then_exposure_then_owner_then_shard() {
         moving: &Moves::NONE,
         lapsed: &BTreeSet::new(),
         kept: &BTreeSet::new(),
+        replacing: &BTreeSet::new(),
         stalled: &BTreeSet::new(),
         fenced: &BTreeSet::new(),
     };
@@ -3300,6 +3307,7 @@ fn a_stuck_or_overdue_named_standby_slot_leaves_its_inflight_unit_to_another_sta
             moving: &Moves::NONE,
             lapsed: &BTreeSet::new(),
             kept: &BTreeSet::new(),
+            replacing: &BTreeSet::new(),
             stalled: &BTreeSet::new(),
             fenced: &BTreeSet::new(),
         };
@@ -4835,6 +4843,7 @@ fn plan_seen(
         moving,
         lapsed: &BTreeSet::new(),
         kept: &BTreeSet::new(),
+        replacing: &BTreeSet::new(),
         stalled: &BTreeSet::new(),
         fenced: &BTreeSet::new(),
     };
@@ -5517,6 +5526,7 @@ fn plan_exposed(scene: &Scene, bounds: &ZoneBounds, exposure: &Exposure) -> Plan
         moving: &Moves::NONE,
         lapsed: &BTreeSet::new(),
         kept: &BTreeSet::new(),
+        replacing: &BTreeSet::new(),
         stalled: &BTreeSet::new(),
         fenced: &BTreeSet::new(),
     };
@@ -8079,6 +8089,7 @@ fn plan_on_tick(scene: &Scene, tick: u64) -> Plan {
         moving: &Moves::NONE,
         lapsed: &BTreeSet::new(),
         kept: &BTreeSet::new(),
+        replacing: &BTreeSet::new(),
         stalled: &BTreeSet::new(),
         fenced: &BTreeSet::new(),
     };
@@ -8307,6 +8318,7 @@ fn a_stuck_entry_is_ended_only_while_it_holds_no_enrolled_pair() {
             moving: &Moves::NONE,
             lapsed: &BTreeSet::new(),
             kept: &BTreeSet::new(),
+            replacing: &BTreeSet::new(),
             stalled: &BTreeSet::new(),
             fenced: &BTreeSet::new(),
         };
@@ -11033,6 +11045,7 @@ fn an_unenrolled_named_standby_without_a_census_entry_is_the_only_host_its_shard
         moving: &Moves::NONE,
         lapsed: &BTreeSet::new(),
         kept: &BTreeSet::new(),
+        replacing: &BTreeSet::new(),
         stalled: &BTreeSet::new(),
         fenced: &BTreeSet::new(),
     };
@@ -11501,6 +11514,7 @@ fn plan_stuck_of(
         moving: &Moves::NONE,
         lapsed: &BTreeSet::new(),
         kept: &BTreeSet::new(),
+        replacing: &BTreeSet::new(),
         stalled: &BTreeSet::new(),
         fenced: &BTreeSet::new(),
     };
