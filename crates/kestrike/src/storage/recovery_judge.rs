@@ -42,13 +42,14 @@
 use std::sync::LazyLock;
 
 use crate::failover::records::{FIRST_SLOT_UNIT, Layout, Suffix};
-use crate::index::KeyHasher;
+use crate::index::{KeyHasher, KeyPair};
 use crate::net::ownership::Shard;
 
 use super::device::BlockWrite;
 use super::record::Crc32c;
 use super::recovery::checkpoint::{
-    Checkpoint, Counted, Loaded, SlotDecode, SlotLoad, UNIT_LEN, Units, encode_counted, run,
+    Checkpoint, Counted, EncodeRefusal, Loaded, Member, Members, SlotDecode, SlotLoad, UNIT_LEN,
+    Units, encode_counted, run,
 };
 use super::recovery::delta::{self, Block, BlockHole, Change, Part, Record};
 use super::recovery::delta_replay::patch;
@@ -87,6 +88,22 @@ const LENGTH: &str = "a buffer of another length than a unit's is not refused as
 const BLOCK: &str = "an accepted journal block sealed again differs from its bytes";
 const SLOT: &str = "an accepted slot of the written form encoded again differs from its bytes";
 const COMPACT: &str = "an accepted slot of the compact form loads other entries than its encoding";
+
+/// `Stated` preserves `load.pair` when the encoder re-encodes an accepted slot's entries.
+struct Stated<'e>(&'e [CaptureEntry], Option<KeyPair>);
+
+impl Members for Stated<'_> {
+    fn members(
+        &self,
+        each: impl FnMut(Member<'_>) -> Result<(), EncodeRefusal>,
+    ) -> Result<(), EncodeRefusal> {
+        self.0.members(each)
+    }
+
+    fn pair(&self) -> Option<KeyPair> {
+        self.1
+    }
+}
 
 /// What the judge finds of one image.
 #[must_use = "a verdict judges nothing until its caller checks it"]
@@ -413,12 +430,12 @@ impl Generation {
         )
         .expect("the units fill the layout's slot and one destination takes every key");
         let read = || bytes.to_vec();
-        let mut next = Some(decode.window(0, units, read()));
+        let mut next = decode.window(0, units, read());
         while let Some(work) = next {
             decode.landed(run(work));
             next = decode.work().or_else(|| {
                 decode.take_reread(|_, _| true)?;
-                Some(decode.window(0, units, read()))
+                decode.window(0, units, read())
             });
         }
         decode
@@ -459,10 +476,12 @@ impl Generation {
         let held = |holds: bool, fails| if holds { Ok(()) } else { Err(fails) };
         match self.format {
             Format::Slot(checkpoint) => {
-                let Some(entries) = accepted(&self.loaded(checkpoint, bytes)) else {
+                let load = self.loaded(checkpoint, bytes);
+                let Some(entries) = accepted(&load) else {
                     return Ok(());
                 };
-                let members = (&entries[..], Counted::of(&entries));
+                let stated = Stated(&entries, load.pair);
+                let members = (&stated, Counted::of(&entries));
                 let (write, units) = ((crc, self.write), self.units() as u32);
                 // The encode fills buffers that hold other bytes, so a byte it leaves unwritten differs.
                 let mut kept = vec![Box::new([!0; UNIT_LEN]); units as usize];

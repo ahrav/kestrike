@@ -1,6 +1,6 @@
 //! The gate keeps the takeover baseline of a shard its view omits until a tick compares the shard's owner with it.
 
-use super::complete::kept_shards;
+use super::complete::{crowd, kept_shards};
 use super::gate::{admitted_pairs, solo, tick};
 use super::rules::{gate_with, handoff, logged, logged_transfer, pairs};
 use super::*;
@@ -1640,6 +1640,8 @@ fn a_rollback_that_is_no_copy_of_the_replaced_gate_s_installs_on_the_gate_of_a_r
         let carried = tick(&mut reopened, &mut world, Vec::new());
         assert_eq!(read(&carried), TAKEOVER, "{name}");
         world.later(1);
+        let canary = first.admitted[0];
+        resumed_in_place(&mut world, &canary, cancel_identity(canary.id));
         let installed = tick(&mut reopened, &mut world, vec![rollback(id, until_us)]);
         assert_eq!(installed.decisions, [Decision::Accepted], "{name}");
         assert_eq!(reopened.halt(), None, "{name}: {installed:?}");
@@ -1690,6 +1692,88 @@ fn a_rollback_of_an_earlier_color_of_the_replaced_gate_s_release_leaves_the_carr
     let resumed = tick(&mut reopened, &mut world, vec![Command::Resume]);
     assert_eq!(resumed.decisions, [Decision::Accepted]);
     assert_eq!(reopened.halt(), None, "{resumed:?}");
+}
+
+#[test]
+fn a_rollback_of_an_earlier_color_that_read_accepted_installs_nothing_behind_the_install_of_another_release()
+ {
+    let rollback = |id: u64, color: Color, until_us: u64| Command::Rollback {
+        authorization: Authorization {
+            wave: Wave { zone: ZONE, color },
+            target: NEW,
+            until_us,
+        },
+        release: release(id, NEW),
+    };
+    let standing = (State::Halted, Some(Reason::StoreRegression));
+    for refused in [false, true] {
+        let (mut gate, mut world) = unfinished();
+        world.inputs.operator = true;
+        let extra = crowd(&mut world);
+        world.later(1);
+        let second = tick(&mut gate, &mut world, vec![rollback(1, B, 2_000_000_000)]);
+        assert_eq!(second.decisions, [Decision::Accepted], "refused {refused}");
+        world.later(1);
+        if refused {
+            world.omitted.extend(&extra);
+        }
+        let earlier = rollback(1, A, 3_000_000_000);
+        let started = Command::Start {
+            authorization: Authorization {
+                wave: Wave {
+                    zone: ZONE,
+                    color: A,
+                },
+                target: NEW,
+                until_us: 3_500_000_000,
+            },
+            release: release(1, NEW),
+        };
+        let acknowledged = tick(&mut gate, &mut world, vec![started, earlier.clone()]);
+        assert_eq!(
+            acknowledged.decisions,
+            [Decision::Accepted; 2],
+            "refused {refused}"
+        );
+        let bound = read(&acknowledged) == (State::Held, Some(Reason::Inventory));
+        assert_eq!(
+            bound, refused,
+            "the tick refused at the bound of the kept baselines"
+        );
+        world.omitted.clear();
+        world.later(1);
+        let other = tick(&mut gate, &mut world, vec![rollback(2, A, 4_000_000_000)]);
+        assert_eq!(other.decisions, [Decision::Accepted], "refused {refused}");
+        world.later(1);
+        world.inputs.store_alarm = true;
+        let alarmed = tick(&mut gate, &mut world, Vec::new());
+        assert_eq!(read(&alarmed), standing, "refused {refused}");
+        world.inputs.store_alarm = false;
+        let handed = super::handover::successor(&gate, &world);
+        for (name, mut gate) in [("the gate", gate), ("its successor", handed)] {
+            let mut world = world.clone();
+            world.later(1);
+            let replayed = tick(&mut gate, &mut world, vec![earlier.clone()]);
+            let installed = gate.installed().map(|(release, _)| release.id);
+            assert_eq!(
+                (replayed.decisions, gate.halt(), installed),
+                (
+                    vec![Decision::Refused(Reason::Authorization)],
+                    Some(Reason::StoreRegression),
+                    Some(2)
+                ),
+                "{name}, refused {refused}"
+            );
+            world.later(1);
+            let above = tick(&mut gate, &mut world, vec![rollback(1, A, 3_000_000_001)]);
+            let installed = gate.installed().map(|(release, _)| release.id);
+            assert_eq!(
+                (above.decisions, gate.halt(), installed),
+                (vec![Decision::Accepted], None, Some(1)),
+                "{name}, refused {refused}: the earlier color's Start raised no mark"
+            );
+        }
+    }
 }
 
 pub(super) fn rollback_of(release: Release) -> Command {
@@ -2544,6 +2628,67 @@ fn a_change_noted_ahead_of_a_reopen_halts_once_as_a_takeover_behind_the_resume()
 }
 
 #[test]
+fn a_start_that_renews_the_held_wave_behind_a_resume_leaves_the_noted_owner_change_to_latch() {
+    let mut world = solo();
+    let mut writer = gate();
+    let held = start(A, release(1, NEW));
+    let installed = tick(&mut writer, &mut world, vec![held.clone()]);
+    assert_eq!(installed.decisions, [Decision::Accepted]);
+    world.later(1);
+    world.inputs.store_alarm = true;
+    tick(&mut writer, &mut world, Vec::new());
+    assert_eq!(writer.halt(), Some(Reason::StoreRegression));
+    world.inputs.store_alarm = false;
+    world.later(1);
+    take(&mut world, 2);
+    tick(&mut writer, &mut world, Vec::new());
+    assert_eq!(writer.halt(), Some(Reason::StoreRegression));
+    world.later(1);
+    let mut successor = Gate::new(bounds());
+    let taken = successor.rebuild(writer.logged(), [], writer.handover(), world.now_us);
+    assert_eq!(taken, Ok(()));
+    let later = renewal(A, release(1, NEW), 1);
+    let mut renewing = writer.clone();
+    let canary = installed.admitted[0].id;
+    let gates = [
+        (
+            "the gate that noted the change",
+            &mut writer,
+            &held,
+            1_000_000_000,
+        ),
+        (
+            "that gate under a renewal with a later end",
+            &mut renewing,
+            &later,
+            1_000_000_001,
+        ),
+        (
+            "its successor, on which the wave lapsed",
+            &mut successor,
+            &held,
+            1_000_000_000,
+        ),
+    ];
+    for (name, gate, renewal, end) in gates {
+        let mut world = world.clone();
+        let decided = tick(gate, &mut world, vec![Command::Resume, renewal.clone()]);
+        assert_eq!(
+            (read(&decided), decided.decisions, decided.admitted.len()),
+            (TAKEOVER, vec![Decision::Accepted; 2], 0),
+            "{name}"
+        );
+        let installed = gate.installed().map(|(_, granted)| granted.until_us);
+        assert_eq!(installed, Some(end), "{name}");
+        world.later(1);
+        let resumed = tick(gate, &mut world, vec![Command::Resume]);
+        assert_eq!(resumed.decisions, [Decision::Accepted], "{name}");
+        let delivery = gate.deliverable(canary, &world.observation());
+        assert_eq!(delivery, Ok(()), "{name}: the wave is current");
+    }
+}
+
+#[test]
 fn a_refused_rollback_leaves_the_noted_change_for_the_resume() {
     let (mut gate, mut world, _) = changed_under_a_store_halt(Where::Live, &[2]);
     let later_color = Command::Rollback {
@@ -2866,6 +3011,7 @@ fn a_verifying_handoff_leaves_a_recorded_owner_that_names_its_source_host_at_ano
         generation: record.generation,
         attempts: record.attempts - 1,
         marked: false,
+        taken: None,
     };
     let mut gate = Gate::new(bounds());
     let taken = gate.rebuild([], [], Handover::owning([earlier]), world.now_us);
@@ -2936,14 +3082,16 @@ fn a_handoff_that_a_rebuild_ended_and_that_completes_on_the_next_tick_settles_it
     assert_eq!(gate.rebuild([], [], None, world.now_us), Ok(()));
     world.later(20);
     world.complete(&moved[0]);
+    world.records.get_mut(&shard(1)).unwrap().standby = Some(host(1));
     let abandon = Command::Abandon { id: moved[0].id };
     tick(&mut standing, &mut world.clone(), vec![abandon]);
     tick(&mut gate, &mut world.clone(), Vec::new());
     assert_eq!(
         (kept_shards(&standing), kept_shards(&gate)),
         (vec![], vec![]),
-        "tick 4: the handoff completes, with its exit, its target's lineage recovery and the window passed, \
-         on the tick of the replaced gate's abandon and of the reopened gate's first tick behind its rebuild"
+        "tick 4: the handoff completes, with its exit, its target's lineage recovery, host 1 as the \
+         standby and the window passed, on the tick of the replaced gate's abandon and of the reopened \
+         gate's first tick behind its rebuild"
     );
     world.later(1);
     let on_replaced = tick(&mut standing, &mut world.clone(), vec![Command::Resume]);

@@ -88,6 +88,7 @@ use kestrike::failover::records::VolumeId;
 use kestrike::host::config::Config;
 use kestrike::host::lab::{LabStop, lab_provision};
 use kestrike::host::link::StatusCell;
+use kestrike::host::time_namespace::Source;
 use kestrike::native::Handoff;
 
 use crate::run::{Words, exited};
@@ -242,6 +243,7 @@ impl Supervise<'_> {
             };
             words.written_for(status)
         };
+        let time = Source::host();
         let cell = StatusCell::default();
         let ended = supervise(Supervision {
             state: &config.state,
@@ -252,6 +254,7 @@ impl Supervise<'_> {
                 exited: &exited,
             },
             policy: POLICY,
+            time: &time,
             cell: &cell,
             stop,
             err: &mut *err,

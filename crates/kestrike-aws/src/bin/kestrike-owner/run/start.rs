@@ -17,6 +17,13 @@
 //!   configuration's own clients and PUT grant (`PrincipalKeys::of`). The dataplane's values come from the
 //!   judged plan alone, by one call (`Plan::dataplane`), and the endpoint's caps by no other road than
 //!   `Plan::owner`.
+//! - BUDGETS-HELD: the start checks the host's available memory after planning and before initializing the
+//!   storage, its first budgeted allocation. A failed reading, or a reading below `plan::budgets`, ends the
+//!   run with `End::Failed` before storage initialization. For a low reading, the diagnostic reports the
+//!   available and required byte counts. The check covers this owner alone.
+//! - NAMESPACE-BEFORE-STORAGE: After accepting the plan, the run checks the host time namespace before calling
+//!   `plan.storage`. On refusal, the run ends with `End::Failed` and the line
+//!   `the time namespace is refused: {refused}`.
 //! - ONE-CPU: the owner's CPU is sampled once, beside the recovery CPUs that leave it out
 //!   (`plan::recovery_cpus`), and the start binds its thread to it behind the two handoffs and ahead of
 //!   every step below. The dataplane's start pins the owner's thread to the CPU it reads the thread on, so it
@@ -61,7 +68,7 @@
 //!   own (`lines::written`).
 
 use std::ffi::OsString;
-use std::fmt::Display;
+use std::fmt::{self, Display};
 use std::fs::File;
 use std::io::{self, Write};
 use std::os::fd::RawFd;
@@ -83,6 +90,7 @@ use kestrike::host::keys::PrincipalKeys;
 use kestrike::host::lab::{LabStop, lab_client, lab_provision};
 use kestrike::host::link::Incarnation;
 use kestrike::host::plan::{self, Plan};
+use kestrike::host::time_namespace::{self, Source};
 use kestrike::host::{HostGate, Inputs, LabQualification};
 use kestrike::native::{Ended, bring_up};
 use kestrike::net::OwnerConfig;
@@ -175,6 +183,8 @@ pub(crate) struct Start<'a> {
     pub(crate) metadata: &'a dyn Metadata,
     /// The recovery CPUs and the owner's CPU they leave out (ONE-CPU), or the words of a sample that failed.
     pub(crate) cpus: &'a dyn Fn() -> Result<(CpuSet, u32), String>,
+    /// `memory` returns the host's available memory in bytes or an error message (BUDGETS-HELD).
+    pub(crate) memory: &'a dyn Fn() -> Result<u64, String>,
     pub(crate) err: &'a mut dyn Write,
     pub(crate) lines: &'a dyn Fn() -> io::Result<Lines>,
 }
@@ -241,10 +251,45 @@ pub(crate) fn on(
         identity: &|| host.shown_instance_and_boot(),
         metadata: &crate::lab::Service,
         cpus: &plan::recovery_cpus,
+        memory: &|| host.available_memory().map_err(|error| error.to_string()),
         err,
         lines,
     };
     start.run(words)
+}
+
+/// `Unheld` identifies why an owner fails the startup memory check (BUDGETS-HELD).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Unheld {
+    /// The reading failed; the field holds the error message.
+    Unread(String),
+    /// The host reports `available` bytes, fewer than the `budgets` bytes one owner needs.
+    Short { available: u64, budgets: u64 },
+}
+
+impl Display for Unheld {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unread(failed) => {
+                write!(f, "the host's available memory does not read: {failed}")
+            }
+            Self::Short { available, budgets } => write!(
+                f,
+                "the host reports {available} bytes of memory available, fewer than the {budgets} bytes the \
+                 plan's budgets admit to one owner"
+            ),
+        }
+    }
+}
+
+/// `held` checks the host's available memory against the budgets of a single owner (BUDGETS-HELD).
+pub(crate) fn held(reading: Result<u64, String>) -> Result<(), Unheld> {
+    let budgets = plan::budgets();
+    match reading {
+        Err(failed) => Err(Unheld::Unread(failed)),
+        Ok(available) if available < budgets => Err(Unheld::Short { available, budgets }),
+        Ok(_) => Ok(()),
+    }
 }
 
 /// What the dataplane's bring-up and its release left: `Released` with the end's value where no device is
@@ -404,13 +449,21 @@ impl Start<'_> {
             Ok(sampled) => sampled,
             Err(failed) => return self.ended(End::Failed, failed),
         };
-        let plan = match Plan::of(&config, cpus.0) {
+        let plan = match Plan::of(&config, cpus.0, None) {
             Ok(plan) => plan,
             Err(refused) => {
                 let line = format!("the configuration is refused: {refused}");
                 return self.ended(End::Refused, line);
             }
         };
+        if let Err(refused) = time_namespace::check(&Source::host()) {
+            let line = format!("the time namespace is refused: {refused}");
+            return self.ended(End::Failed, line);
+        }
+        // BUDGETS-HELD: storage initialization makes the first budgeted allocation.
+        if let Err(unheld) = held((self.memory)()) {
+            return self.ended(End::Failed, unheld);
+        }
         let storage = match plan.storage(LinuxPlatform) {
             Ok(storage) => storage,
             Err(failed) => return self.ended(End::Failed, failed),
@@ -430,7 +483,9 @@ impl Start<'_> {
         // The guard stands ahead of the first custody of a device and until the run's last line is drained.
         let stop = match LabStop::install() {
             Ok(stop) => stop,
-            Err(error) => return finished(End::Failed, format!("SIGTERM: {error}"), lines),
+            Err(error) => {
+                return finished(End::Failed, format!("the stop signals: {error}"), lines);
+            }
         };
         let planned = Planned {
             words: &words,
@@ -558,7 +613,7 @@ impl Start<'_> {
                 binding,
                 key: Key::attachment(assignment.fields().incarnation),
             };
-            let mut stage = Stage::new(host, lock, &mappings, limits);
+            let mut stage = Stage::new(host, lock, &mappings, plan.spdk(), limits);
             let mut budget = EngineBudget::new(plan::BUDGET);
             let custody = left(|| {
                 keys.with_view(|keys| {
@@ -587,6 +642,7 @@ impl Start<'_> {
                         &mappings,
                         lock,
                         Arc::new(Parked),
+                        &lines.err,
                         LinuxPlatform,
                         &mut budget,
                         &mut stage,
