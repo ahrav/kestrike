@@ -105,8 +105,13 @@ fn a_run_whose_text_breaks_an_outcome_line_is_credited_on_its_record() {
         report,
         json::parse(expected).expect("the expected report is JSON")
     );
-    let reasoned = "ok a\nok b\nok c\nignored: needs a device d\n";
-    assert!(judged(&record(reasoned), true, false).is_ok());
+    for ignored in ["ignored: needs a device d", "ignored:  d"] {
+        let reasoned = format!("ok a\nok b\nok c\n{ignored}\n");
+        assert!(
+            judged(&record(&reasoned), true, false).is_ok(),
+            "{ignored:?}"
+        );
+    }
 }
 
 /// Each row is a directory that the judge refuses with code 4 and the row's reason.
@@ -189,9 +194,9 @@ fn each_fault_of_the_records_refuses_the_run_with_the_file_and_the_program() {
     }
 }
 
-/// A second program of one target cannot take the place of the first program's record. The run's text
-/// holds two headers of the target and one summary, and one of the two records holds a `failed` line.
-/// The judge refuses the run whichever program holds it, and whichever header comes first.
+/// The run's text holds two headers of one target and one summary, and each of the two programs left a
+/// record. The judge refuses the run with both programs named, in the order of their headers, whichever
+/// record holds a `failed` line and where neither does.
 #[test]
 fn two_programs_of_one_target_refuse_the_run_whatever_their_records_hold() {
     const SECOND: &str =
@@ -202,7 +207,7 @@ fn two_programs_of_one_target_refuse_the_run_whatever_their_records_hold() {
         (format!("{SECOND}{RUN}"), [second, first]),
         (format!("{RUN}{SECOND}"), [first, second]),
     ] {
-        for held in [[failed, WHOLE], [WHOLE, failed]] {
+        for held in [[failed, WHOLE], [WHOLE, failed], [WHOLE, WHOLE]] {
             let files = [
                 ("noisy-0123456789abcdef.7.outcomes", held[0]),
                 ("noisy-fedcba9876543210.8.outcomes", held[1]),
