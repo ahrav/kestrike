@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 42 |
+| Revision | 43 |
 | Status | DRAFT |
 | Outcome | Outage: the store answers again and the held work drains with no operator write. Restore: the reconciler stays stopped and the case is escalated with one of two statements. Either the fleet is closed on the restored table: no process that opened `{store_table}` before the restore runs on it, by step R2's evidence or because the name was never rebound. Or the fleet is not shown closed. This runbook has no reopen step. A host owner's failed watermark log: the withdrawal is read and the repair is escalated, and the log is neither deleted nor reset. |
 | Applies to / excludes | A store that fails or times out requests (an outage), and a store table that was restored, recreated or went back (a restore), and a host owner's store client that withdrew because its own watermark log failed. Excludes one shard whose records do not decode (the store guide's entry for `store-unread`), a restart hold on one store error other than `unknown` ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)) and a recovery write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). |
@@ -375,7 +375,16 @@
   (`judge` in `storage/store/client.rs`), and it may still commit. The owner writes a throttled coverage page
   again a thirty-second of the view period later, and its other pages' writes go on; while every reply of a
   page job is throttled it holds every page write, for that span at first and for twice as long behind each
-  further such job, up to the view period (`Done::Page` in `host/duties.rs`).
+  further such job, up to the view period (`Done::Page` in `host/duties.rs`). Where the store throttled at
+  least half of a page job's writes, the owner's next page job carries as many pages as that job had answered,
+  and a job with no throttled write doubles the count, up to sixteen. A start's fence of the shard's coverage
+  pages waits 100 ms behind a pass with a throttled write, writes as many pages in the next pass as the store
+  admitted in that one, and ends the start with `check` `coverage`, or `unresolved-page` at a fresh
+  activation, once 30 s have passed since its first pass
+  began (`Fencing::fenced` in `storage/cache/coverage.rs`). Each start fences every page again, so a shard
+  whose pages take more write units than the table admits in 30 s ends no start until the table's write
+  capacity is raised; [the reconciler guide](../../agents/reconciler.md#store-reads) states the capacity a
+  shard's page count and page size ask.
   Escalate to `{escalation_store}` with the host and return to step 2. A wire caller holds no acknowledgment
   for an INVALIDATE at `{store_wait}`: its coverage write is neither confirmed nor refuted. The read that shows
   it is the caller's own, its request fields against `take_invalidated` or its invalidates' completions. No
