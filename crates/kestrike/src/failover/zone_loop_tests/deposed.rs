@@ -18,7 +18,7 @@ use super::directory::instance;
 use super::observe::{ZONE, entry};
 use super::world::Event;
 
-fn serving(record: &ShardRecord) -> VolumeEntry {
+pub(super) fn serving(record: &ShardRecord) -> VolumeEntry {
     let (number, generation) = (record.shard.get(), record.generation.get());
     VolumeEntry {
         serving: Some(State::Serving),
@@ -36,7 +36,7 @@ fn waiting(cell: &Cell, host: Host) -> VolumeEntry {
     };
     let run = crate::host::link::tests::run(7);
     let status =
-        crate::host::recover::standing((&holder, record.shard, run), (&held, &record), None);
+        crate::host::recover::standing((&holder, record.shard, run), (&held, &record), None, false);
     let entry = status
         .entry
         .expect("a standby wait's status holds an entry");
@@ -266,10 +266,16 @@ fn a_deposed_owner_is_named_standby_again_only_once_its_report_shows_its_tenure_
     let others: Vec<(Host, VolumeEntry)> = bystanders
         .flat_map(|host| elsewhere.map(|entry| (host, entry)))
         .collect();
+    let sealed = |cell: &Cell| -> Vec<(Host, VolumeEntry)> {
+        let waits = |host: Host| cell.volume(1).enrolled(host).is_some();
+        let kept = |(host, entry): &(Host, VolumeEntry)| entry.shard == shard(1) || !waits(*host);
+        others.iter().copied().filter(kept).collect()
+    };
     let mut enrolling = Vec::new();
     let mut named = None;
     for tick in 1..=6 {
-        let survey = round(&mut cell, &others);
+        let now = sealed(&cell);
+        let survey = round(&mut cell, &now);
         if tick == 1 {
             assert_eq!(verdict(&survey, deposed), HostEvidence::Live);
         }
@@ -290,7 +296,8 @@ fn a_deposed_owner_is_named_standby_again_only_once_its_report_shows_its_tenure_
     let named = named.expect("a standby within six ticks of the takeover");
     assert!(enrolling.is_empty(), "{enrolling:?}");
     assert!(!cell.silent.contains(&named.get()));
-    let survey = round(&mut cell, &others);
+    let now = sealed(&cell);
+    let survey = round(&mut cell, &now);
     assert_eq!(verdict(&survey, named), HostEvidence::Live);
     assert_eq!(survey.plan().shards[0].state, ShardState::Protected);
     assert_eq!(cell.shard(1).standby, Some(named));
@@ -449,7 +456,7 @@ fn a_reserved_deposed_owner_takes_no_step_on_a_report_older_than_the_takeover() 
         target,
         &report,
         |_| None,
-        |_| false,
+        |_, _, _| false,
     );
     assert_eq!(slot.unwrap().host(), deposed);
     for _ in 0..2 {

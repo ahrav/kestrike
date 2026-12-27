@@ -1,3 +1,4 @@
+use super::cause::Cause;
 use super::fencer::{Fencer, Release};
 use super::fencer_tests::{commands, connected, fencer_of, shared_table, stop};
 use super::inputs::peers;
@@ -6,6 +7,7 @@ use super::recover::{
     Reached, Recovery, Role, Sources, Tenure, fresh_exit, fresh_rerun_status, held_status, recover,
     restart_exit, role,
 };
+use super::time_namespace::{PROC_TIME_INIT_INO, Refused, Source};
 use super::{Exit, HostGate, Inputs, Refusal, Rerun};
 use crate::failover::admission::AdmissionError;
 use crate::failover::attachments::Peer;
@@ -230,7 +232,10 @@ fn a_failed_read_returns_the_store_error_and_no_role() {
 }
 
 pub(super) fn inputs() -> Inputs {
-    inputs_of(owner_host())
+    let fixed = inputs_of(owner_host());
+    let window = crate::failover::single_reach::WINDOW_MAX_US;
+    let bounds = crate::storage::gate_fixture::bounds_with(limits(), window, 0);
+    Inputs::new(fixed.shard(), *fixed.holder(), bounds, limits(), 4).unwrap()
 }
 
 /// The fresh path's own pair, [`fresh_tests::own`]: its local record holds the key of the owner's attach, entry 0
@@ -342,7 +347,7 @@ where
     let mut local = fresh_tests::holding(&log, (identity.local)());
     let fencer = fencer_of(disk, identity.pair, arena, clock);
     recover(
-        &HostGate::qualified(),
+        (&HostGate::qualified(), &Source::INITIAL),
         (Role::Restart, reached),
         (&inputs_of(identity.host), &[]),
         Sources {
@@ -409,7 +414,7 @@ fn recovered_through<'a, S: crate::storage::store::Store>(
     };
     let fencer = fencer_of(disk, pair, arena, clock);
     recover(
-        &HostGate::qualified(),
+        (&HostGate::qualified(), &Source::INITIAL),
         (role, reached_over(store)),
         (&inputs(), &[]),
         Sources {
@@ -1039,7 +1044,7 @@ where
 {
     let (mut client, recorder) = traced_client(store);
     let recovery = recover(
-        &HostGate::qualified(),
+        (&HostGate::qualified(), &Source::INITIAL),
         (role, reached_over(store)),
         (&inputs(), peers),
         Sources {
@@ -2063,7 +2068,7 @@ fn an_owned_single_reach_record_runs_its_single_reach_sequence_which_refuses_a_r
                 let disk = super::fencer_tests::host(&registry, pair, 1).0;
                 let fencer = fencer_of(disk, pair, &arena, &clock);
                 let recovery = recover(
-                    &HostGate::qualified(),
+                    (&HostGate::qualified(), &Source::INITIAL),
                     (read, reached_over(&store)),
                     (&inputs(), &[]),
                     Sources {
@@ -2776,7 +2781,7 @@ impl crate::storage::store::Store for Unconfirmed {
 #[test]
 fn a_fresh_confirm_the_store_refuses_reruns_toward_the_restart_under_no_report_row_and_a_restart_held_on_that_refusal_hands_over_a_status_for_an_unsent_bump_alone()
  {
-    use crate::failover::report::alarm_tests::{entry_rows, fired_on_entries, report_rows_firing};
+    use crate::failover::report::alarm_tests::{fired_on_entries, report_rows_firing};
     use crate::failover::report::{RecoveryOutcome, StoreClass};
     use crate::storage::store::Refusal as Refused;
     let fixed = inputs();
@@ -2786,8 +2791,6 @@ fn a_fresh_confirm_the_store_refuses_reruns_toward_the_restart_under_no_report_r
         crate::host::link::tests::run(2),
     );
     let read_us = STARTED_US + AGE_US;
-    let (counted, _) = entry_rows();
-    assert!(counted.iter().any(|id| id == "fresh-refused"));
     let rows = [
         (Some(Refused::Denied), StoreClass::Refused),
         (Some(Refused::Rejected), StoreClass::Refused),
@@ -2801,7 +2804,7 @@ fn a_fresh_confirm_the_store_refuses_reruns_toward_the_restart_under_no_report_r
         };
         let store = fresh_tests::store(created, fresh_tests::volume_record());
         let registry = shared_table(Vec::new());
-        let incarnation = |role: Role, at: usize| {
+        let incarnation = |role: Role, at: usize, refusal: Option<Refused>| {
             let log = MemLog::default();
             let wire = Unconfirmed {
                 inner: store.clone(),
@@ -2818,11 +2821,15 @@ fn a_fresh_confirm_the_store_refuses_reruns_toward_the_restart_under_no_report_r
             let (ending, _) = marked_through(role, stores, (disk, control), &driving, &mut status);
             (ending, status)
         };
-        let (ending, status) = incarnation(Role::Fresh, 2);
+        let (ending, status) = incarnation(Role::Fresh, 2, refusal);
         let rerun = Exit::Rerun(Rerun::Unactivated);
         assert_eq!(ending, Ending::Exit(rerun.clone()), "{refusal:?}");
+        assert_eq!(shard_now(&store).attempts, 1, "{refusal:?}");
+        let handed = fresh_rerun_status(key, &rerun, &status, read_us);
+        let entry = handed.and_then(|status| status.entry);
+        let entry = entry.unwrap_or_else(|| panic!("{refusal:?}: the rerun's final status"));
         assert_eq!(
-            recovery_labels(&status.recovery(read_us)),
+            recovery_labels(&entry.recovery),
             (
                 Some(RecoveryKind::Fresh),
                 Some(RecoveryOutcome::Refused),
@@ -2830,50 +2837,54 @@ fn a_fresh_confirm_the_store_refuses_reruns_toward_the_restart_under_no_report_r
                 Some(RecoveryNext::Restart),
                 Some(class),
             ),
-            "{refusal:?}"
+            "{refusal:?}: the labels of the final status's entry"
         );
-        assert_eq!(shard_now(&store).attempts, 1, "{refusal:?}");
-        let handed = fresh_rerun_status(key, &rerun, &status, read_us);
-        let entry = handed.and_then(|status| status.entry);
-        let entry = entry.unwrap_or_else(|| panic!("{refusal:?}: the rerun's final status"));
         let (firing, _) = report_rows_firing(entry);
-        let fired: Vec<_> = (firing.iter())
-            .filter(|(id, _)| counted.contains(id))
-            .collect();
-        assert!(
-            fired.is_empty(),
-            "{refusal:?}: the rows that fire on the final status's entry: {fired:?}"
+        assert_eq!(
+            firing,
+            [],
+            "{refusal:?}: the report rows that fire on the final status's entry"
         );
         let Some(refusal) = refusal else {
             continue;
         };
-        let (ending, status) = incarnation(Role::Restart, 1);
-        let held = Exit::Held {
-            recovery: Target::of(&fresh_tests::shard_record(1)),
-        };
-        assert_eq!(ending, Ending::Exit(held.clone()), "{refusal:?}");
-        assert_eq!(
-            recovery_labels(&status.recovery(read_us)),
-            (
+        for bump in [refusal, Refused::Condition] {
+            let (ending, status) = incarnation(Role::Restart, 1, Some(bump));
+            let held = Exit::Held {
+                recovery: Target::of(&fresh_tests::shard_record(1)),
+            };
+            assert_eq!(ending, Ending::Exit(held.clone()), "{refusal:?}, {bump:?}");
+            let held_labels = (
                 Some(RecoveryKind::Restart),
                 Some(RecoveryOutcome::Refused),
                 Some(RecoveryCheck::Bump),
                 Some(RecoveryNext::Hold),
                 Some(StoreClass::Refused),
-            ),
-            "{refusal:?}"
-        );
-        let handed = held_status(key, &held, &status, read_us);
-        let entry = handed.and_then(|status| status.entry);
-        match refusal {
-            Refused::Unsent => {
-                let entry = entry.expect("the final status of a restart held on an unsent bump");
-                assert_eq!(fired_on_entries("hold-store", &[entry]), 1);
+            );
+            assert_eq!(
+                recovery_labels(&status.recovery(read_us)),
+                held_labels,
+                "{refusal:?}, {bump:?}"
+            );
+            let handed = held_status(key, &held, &status, read_us);
+            match bump {
+                Refused::Unsent => {
+                    let entry = handed.and_then(|status| status.entry);
+                    let entry =
+                        entry.expect("the final status of a restart held on an unsent bump");
+                    assert_eq!(
+                        recovery_labels(&entry.recovery),
+                        held_labels,
+                        "the labels of the final status's entry"
+                    );
+                    assert_eq!(fired_on_entries("hold-store", &[entry]), 1);
+                }
+                _ => assert_eq!(
+                    handed, None,
+                    "{refusal:?}, {bump:?}: a restart held on a bump the store denied, rejected or \
+                     refused on its version condition hands over no final status"
+                ),
             }
-            _ => assert_eq!(
-                entry, None,
-                "{refusal:?}: a restart held on a denied or rejected bump hands over no final status"
-            ),
         }
     }
 }
@@ -3347,5 +3358,113 @@ fn a_waiting_role_connects_nothing_and_ends_unwound_beside_a_connector_whose_dro
             Some((Exit::Rerun(Rerun::Unwound), None, None)),
             "{unwinds:?}"
         );
+    }
+}
+
+struct Recovered {
+    ended: Option<(Exit, Option<Cause>, Option<RecoveryRefusal>, bool)>,
+    calls: Vec<(bool, Key)>,
+    commands: Vec<&'static str>,
+    connected: bool,
+    attempts: RecoveryStatus,
+}
+
+fn recovered_under(time: &Source<'_>, role: Role, mut attempts: RecoveryStatus) -> Recovered {
+    let (store, mut local) = owned(role == Role::Fresh);
+    let (registry, pair) = match role {
+        Role::Fresh => (shared_table(Vec::new()), fresh_tests::own()),
+        _ => (own_holds(), own()),
+    };
+    let (disk, control) = super::fencer_tests::host(&registry, pair, 1);
+    let arena = arena_with(16, 9);
+    let (driving, ticking) = (
+        super::fencer_tests::Driving::new(&control, []),
+        Ticking::default(),
+    );
+    let clock: &dyn crate::storage::ServingClock = match role {
+        Role::Fresh => &driving,
+        _ => &ticking,
+    };
+    let connected = std::cell::Cell::new(false);
+    let connect = || {
+        connected.set(true);
+        Ok((disk, pair))
+    };
+    let fencer = Fencer::new(&HostGate::qualified(), connect, limits(), &arena, clock);
+    let (mut client, recorder) = traced_client(&store);
+    let recovery = recover(
+        (&HostGate::qualified(), time),
+        (role, reached_over(&store)),
+        (&inputs(), &[]),
+        Sources {
+            client: &mut client,
+            local: &mut local,
+            plane: &mut fresh_tests::plane(),
+            refusals: &mut Refusals::default(),
+        },
+        fencer,
+        Box::new(ZeroClock),
+        (&mut attempts, 7),
+    );
+    let ended = match recovery {
+        Recovery::Tenure(_) => None,
+        Recovery::Ended(ended) => {
+            let unconnected = matches!(ended.device, Release::Unconnected);
+            Some((ended.exit, ended.cause, ended.refusal, unconnected))
+        }
+        Recovery::Waits => panic!("the role waits"),
+    };
+    Recovered {
+        ended,
+        calls: super::wait_tests::keyed(&recorder),
+        commands: commands(&registry),
+        connected: connected.get(),
+        attempts,
+    }
+}
+
+#[test]
+fn a_recovery_in_the_initial_time_namespace_starts_its_attempt_and_acquires_its_tenure() {
+    for role in [Role::Fresh, Role::Restart] {
+        for time in [Source::INITIAL, Source::SINGLE] {
+            let recovered = recovered_under(&time, role, RecoveryStatus::NO_ATTEMPT);
+            assert_eq!(recovered.ended, None, "{role:?}");
+            assert!(recovered.connected && !recovered.calls.is_empty());
+            assert!(!recovered.commands.is_empty(), "{role:?}");
+            assert_ne!(recovered.attempts, RecoveryStatus::NO_ATTEMPT);
+        }
+    }
+}
+
+#[test]
+fn a_recovery_outside_the_initial_time_namespace_ends_ahead_of_its_attempt_its_store_and_its_device()
+ {
+    let other = Refused::Other {
+        inode: PROC_TIME_INIT_INO + 1,
+    };
+    let unread = Refused::Unverified {
+        kind: std::io::ErrorKind::PermissionDenied,
+    };
+    let sources = [
+        (Source::reading(PROC_TIME_INIT_INO + 1), other),
+        (
+            Source::unreadable(std::io::ErrorKind::PermissionDenied),
+            unread,
+        ),
+    ];
+    let mut earlier = RecoveryStatus::NO_ATTEMPT;
+    earlier.start(RecoveryKind::Restart, 3);
+    assert_ne!(earlier, RecoveryStatus::NO_ATTEMPT, "premise");
+    for role in [Role::Fresh, Role::Restart] {
+        for (time, refused) in sources {
+            let recovered = recovered_under(&time, role, earlier);
+            let exit = Exit::Rerun(Rerun::TimeNamespace);
+            let cause = Some(Cause::TimeNamespace(refused));
+            assert_eq!(recovered.ended, Some((exit, cause, None, true)), "{role:?}");
+            assert!(!recovered.connected, "{role:?}: no connect");
+            assert_eq!(recovered.calls, Vec::new(), "{role:?}: no store request");
+            assert!(recovered.commands.is_empty(), "{role:?}: no command");
+            assert_eq!(recovered.attempts, earlier, "{role:?}: the earlier attempt");
+        }
     }
 }
