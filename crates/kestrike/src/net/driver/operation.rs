@@ -71,7 +71,6 @@ pub enum Request {
 }
 
 /// One submit: the request, its instants as the caller read them, its deadline, and the buffer the operation owns until its terminal returns it. The driver carries both instants to the terminal unread and orders its own two, `admitted_us` at or before `decided_us`. A caller whose turns run at or after `attempted_us` reads `attempted_us`, `admitted_us` and `decided_us` in order; `intended_us` is the caller's alone and stands in no order the driver keeps. Its `Debug` prints the buffer's length and no byte of it.
-#[cfg_attr(test, derive(Clone))]
 pub struct Submit {
     pub key: [u8; 32],
     pub request: Request,
@@ -112,8 +111,24 @@ impl Limits {
     /// A submit is invalid for a deadline not after `now_us`; a put with a length above its cap or a zero time to live; an invalidate whose `low` exceeds its `high`; and a buffer shorter than the bytes the request names, both caps for a get and both lengths for a put.
     #[must_use = "an unread check refuses nothing"]
     pub fn admits(&self, submit: &Submit, now_us: u64) -> bool {
-        let room = submit.buffer.len() as u64;
-        let shaped = match submit.request {
+        self.takes(
+            submit.request,
+            submit.buffer.len(),
+            submit.deadline_us,
+            now_us,
+        )
+    }
+
+    /// [`admits`](Self::admits) for a request whose buffer of `room` bytes stands apart from it, as a lent buffer that went back to its entry does.
+    pub(super) fn takes(
+        &self,
+        request: Request,
+        room: usize,
+        deadline_us: u64,
+        now_us: u64,
+    ) -> bool {
+        let room = room as u64;
+        let shaped = match request {
             Request::Get => room >= u64::from(self.metadata_cap) + u64::from(self.body_cap),
             Request::Put {
                 metadata_len,
@@ -128,7 +143,7 @@ impl Limits {
             }
             Request::Invalidate { low, high } => low <= high,
         };
-        shaped && submit.deadline_us > now_us
+        shaped && deadline_us > now_us
     }
 }
 
@@ -170,7 +185,6 @@ pub struct Object {
 
 /// An operation's one terminal. Its `Debug` prints the buffer's length and no byte of it.
 #[derive(PartialEq, Eq)]
-#[cfg_attr(test, derive(Clone))]
 pub struct Terminal {
     pub outcome: Outcome,
     /// The status the engine's outcome carries: of a `Pressure` or `Failed` get as the engine decided it, and of a `Failed` put as the owner gave it. `None` says the driver observed no status, never that the owner gave none: a `Missing` get carries none whichever status the owner's reply gave, and an `Unknown` put none also where the owner's own PUT ERROR said it could not tell.
