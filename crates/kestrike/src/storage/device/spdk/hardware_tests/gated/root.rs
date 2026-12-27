@@ -10,24 +10,24 @@ use serde_json::{Value, json};
 
 use super::super::cell::binding::Host as CellHost;
 use super::super::cell::commands::{Var, pinned, ruled, told};
-use super::super::cell::exercise::{
-    ending, identity_serial, last_start, opening, ordinals, record_name,
-};
+use super::super::cell::exercise::{accepted_opens, held, identity_serial, ordinals, record_name};
 use super::super::cell::inputs::{Base, Reader, placed};
 use super::super::cell::measure::{node_serial, shown_attribute, shown_identity, tagged};
-use super::super::cell::owner::{FORM, Opened};
+use super::super::cell::owner::FORM;
 use super::super::cell::replace::{unchanged, unstaged};
 use super::super::cell::returned::change_of;
+use super::super::cell::rules::Opening;
 use super::super::cell::state;
 use super::super::cell::tools::{hex, sha256_of};
 use super::super::cell::units::Units;
-use super::authority::{held_by, reason, relaid, standing_key, stated_by, zoned};
+use super::authority::{held_by, relaid, rewritten, standing_key, stated_by, zoned};
 use super::commands::usage;
 use super::instants::{line, recorded};
-use super::replace::{ROOT_BYTES, at_rest, blank, node_within};
+use super::replace::{ROOT_BYTES, at_rest, blank, bound, gated_stop, node_within};
 use super::returned::unhex;
-use super::zone::{Disks, with_lock};
+use super::zone::{Disks, LOOP, with_lock};
 use crate::bind::{ASSIGNMENT_NAME, AUTHORITY_NAME};
+use crate::failover::record::LocalRecord;
 use crate::failover::records::Reach;
 
 pub(crate) const ROOT: &str = "root";
@@ -188,26 +188,81 @@ struct Rest<'r> {
     dir: &'r Path,
     base: &'r Base,
     last: u64,
+    open: Opening,
 }
 
 fn rested<'r>(
     lock: &crate::bind::OwnerLock,
     (dir, base): (&'r Path, &'r Base),
+    local: &LocalRecord,
     node: &Node<'_>,
 ) -> Result<Rest<'r>, String> {
-    let (_, boot) = (node.identity.as_ref())
+    let (instance, boot) = (node.identity.as_ref())
         .ok_or_else(|| "the host's instance and boot ids are unreadable".to_owned())?;
+    if bound(local, instance).is_none() {
+        let name = Reader::name(super::authority::INSTANCE);
+        return Err(format!("{name}: this host is {instance}"));
+    }
     at_rest(lock, boot)?;
-    let last = last_start(dir).map_err(|error| format!("the start history: {:?}", error.kind()))?;
-    let open = opening(dir, last, base)?.map(|(open, _)| open.open);
-    if open.is_none_or(|open| open == Opened::Refused)
-        || ending(dir, last, base)? != Some((0, true))
-    {
+    let (last, open) = gated_stop(dir, base)?;
+    Ok(Rest {
+        dir,
+        base,
+        last,
+        open,
+    })
+}
+
+fn moved_from(dir: &Path, base: &Base, change: u64) -> Result<(String, String), String> {
+    let row = change
+        .checked_sub(1)
+        .ok_or("a change ahead of each start")?;
+    let name = record_name(LOOP, row);
+    let row = held(dir, LOOP, row, base)?.ok_or_else(|| format!("{name} is missing"))?;
+    let former = row["former"]
+        .as_str()
+        .zip(row["tenure"]["before"]["volume"].as_str());
+    former
+        .filter(|_| row["ok"] == true && row["moved"] == true)
+        .map(|(serial, volume)| (serial.to_owned(), volume.to_owned()))
+        .ok_or_else(|| format!("{name} states no passing move of a former disk"))
+}
+
+fn returns(rest: &Rest<'_>, (serial, volume): (&str, &str)) -> Result<Option<Kept>, String> {
+    let (dir, base) = (rest.dir, rest.base);
+    let changed = change_of(dir, base)?.filter(|changed| changed.change.former.serial == serial);
+    let changed =
+        changed.ok_or("no generation record of the cycle names the stated disk its former")?;
+    let successor = &changed.change.successor;
+    let own = rest.last >= changed.ordinal && rest.open.generation == Some(successor.generation);
+    if !own || identity_serial(dir, base)? != successor.serial {
         return Err(format!(
-            "start {last} states no accepted open and clean stop"
+            "start {} is no clean stop of the successor at generation {}",
+            rest.last, successor.generation
         ));
     }
-    Ok(Rest { dir, base, last })
+    if moved_from(dir, base, changed.ordinal)? != (serial.to_owned(), volume.to_owned()) {
+        return Err(format!(
+            "the loop moved the shard from another disk than {serial} as {volume}"
+        ));
+    }
+    let opens = accepted_opens(dir, base, changed.ordinal.saturating_sub(1))?;
+    let kept = standing(dir, base)?.map(|(kept, _)| kept);
+    let own = |kept: &Kept| {
+        kept.serial == serial
+            && opens
+                .last()
+                .is_some_and(|(ordinal, _)| *ordinal == kept.ordinal)
+    };
+    match kept {
+        Some(kept) if !own(&kept) => {
+            let name = record_name(ROOT, kept.ordinal);
+            Err(format!(
+                "{name} is not of the former disk's last accepted start"
+            ))
+        }
+        kept => Ok(kept),
+    }
 }
 
 fn presented(base: &Base, disks: &Disks<'_>, volume: &str) -> Result<(), String> {
@@ -308,44 +363,40 @@ fn zeroed(
 fn brought_back(
     lock: &mut crate::bind::OwnerLock,
     rest: &Rest<'_>,
-    laid: (
-        &crate::failover::record::LocalRecord,
-        &super::authority::Assigned,
-    ),
+    laid: (&LocalRecord, &super::authority::Assigned),
     disks: &Disks<'_>,
     node: &Node<'_>,
 ) -> Result<Value, (i32, String)> {
     let refused = |why: String| (2, why);
     let failed = |why: String| (1, why);
     let (dir, base) = (rest.dir, rest.base);
-    let change = change_of(dir, base).map_err(refused)?;
-    if change.is_none_or(|changed| changed.change.former.serial != disks.serial) {
-        let why = "no generation record of the cycle names the stated disk its former";
-        return Err(refused(why.to_owned()));
-    }
     let volume = laid.0.binding().volume.as_str();
+    let kept = returns(rest, (&disks.serial, volume)).map_err(refused)?;
     presented(base, disks, volume).map_err(refused)?;
-    let kept = standing(dir, base).map_err(refused)?;
     if kept.is_none() && disks.reach == Reach::Attached {
         return Err(refused("no root record of the volume stands".to_owned()));
     }
     let name = record_name(RESTORED, rest.last);
     unstaged(dir, &[ASSIGNMENT_NAME, AUTHORITY_NAME, &name]).map_err(refused)?;
-    let key = standing_key(lock).map_err(|unlaid| refused(reason(&unlaid)))?;
+    let key = standing_key(lock).map_err(refused)?;
     let sha256 = match kept {
-        Some((kept, _)) if kept.serial != disks.serial => {
-            return Err(refused("the root record is of another disk".to_owned()));
-        }
-        Some((kept, bytes)) => {
+        Some(kept) => {
+            let (_, bytes) = standing(dir, base)
+                .and_then(|stood| {
+                    stood
+                        .filter(|(stood, _)| *stood == kept)
+                        .ok_or("gone".to_owned())
+                })
+                .map_err(|why| refused(format!("the root record: {why}")))?;
             let disk = (base.device.as_path(), disks.serial.as_str());
             let (area, read) = (node.nodes.area(disk, true, base.limit_s)).map_err(refused)?;
-            blank(Ok(read)).map_err(refused)?;
+            blank("the former disk", Ok(read)).map_err(refused)?;
             area.overwritten(&bytes).map_err(failed)?;
             Some(kept.sha256)
         }
         None => None,
     };
-    relaid(lock, laid.0, (laid.1, &key)).map_err(|unlaid| failed(reason(&unlaid)))?;
+    relaid(lock, laid.0, (laid.1, &key)).map_err(|unlaid| failed(rewritten(&unlaid)))?;
     let value = json!({
         "form": FORM,
         "run": base.run,
@@ -399,7 +450,7 @@ pub(crate) fn stepped_by<U: Units>(
     };
     with_lock(&base, command, units, |lock| {
         let anchored = lock.0.directory().anchored();
-        let rest = match rested(&lock.0, (&anchored, &base), node) {
+        let rest = match rested(&lock.0, (&anchored, &base), &local, node) {
             Ok(rest) => rest,
             Err(why) => return usage(&why),
         };

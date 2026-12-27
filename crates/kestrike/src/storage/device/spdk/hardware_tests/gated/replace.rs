@@ -14,7 +14,7 @@ use super::super::cell::inputs::{Base, Reader, placed};
 use super::super::cell::measure::{Device, device, fits, marked, tagged};
 use super::super::cell::owner::{FORM, MARKED, Opened, condemned_at_draw};
 use super::super::cell::record::{IDENTITY, identity};
-use super::super::cell::rules::{Composition, Event};
+use super::super::cell::rules::{Composition, Event, Opening};
 use super::super::cell::said::Deferred;
 use super::super::cell::state;
 use super::super::cell::tools::{Printed, window};
@@ -339,28 +339,32 @@ where
     })
 }
 
-fn stopped(dir: &Path, base: &Base) -> Result<u64, String> {
-    let unread = |what: &str, error: std::io::Error| format!("{what}: {:?}", error.kind());
-    let last = last_start(dir).map_err(|error| unread("the start history", error))?;
+pub(super) fn gated_stop(dir: &Path, base: &Base) -> Result<(u64, Opening), String> {
+    let last = last_start(dir).map_err(|error| format!("the start history: {:?}", error.kind()))?;
     if last == 0 {
         return Err("no start of the cycle stands".to_owned());
     }
     none_above(dir, last)?;
     started(dir, last, base)?;
     let open = opening(dir, last, base)?.map(|(open, _)| open);
-    let gated = open.is_some_and(|open| {
+    let open = open.filter(|open| {
         open.open != Opened::Refused && matches!(open.composition, Composition::Cache { .. })
     });
-    if !gated {
+    let Some(open) = open else {
         let name = record_name("open", last);
         return Err(format!("{name} states no accepted open of the gated owner"));
-    }
+    };
     if ending(dir, last, base)? != Some((0, true)) {
         let name = record_name("end", last);
         return Err(format!("{name} states no clean stop"));
     }
-    let changes =
-        ordinals(dir, GENERATION).map_err(|error| unread("the generation records", error))?;
+    Ok((last, open))
+}
+
+fn stopped(dir: &Path, base: &Base) -> Result<u64, String> {
+    let (last, _) = gated_stop(dir, base)?;
+    let changes = ordinals(dir, GENERATION)
+        .map_err(|error| format!("the generation records: {:?}", error.kind()))?;
     match changes.first() {
         None => Ok(last),
         Some(&ordinal) => Err(format!(
@@ -382,7 +386,7 @@ pub(super) fn at_rest(lock: &crate::bind::OwnerLock, boot: &str) -> Result<(), S
     }
 }
 
-fn bound(record: &LocalRecord, instance: &str) -> Option<VolumeId> {
+pub(super) fn bound(record: &LocalRecord, instance: &str) -> Option<VolumeId> {
     let binding = record.binding();
     VolumeId::new(&binding.volume).filter(|_| binding.instance == instance)
 }
@@ -421,18 +425,18 @@ fn presented(
     Ok(held)
 }
 
-pub(super) fn blank(root: Result<Vec<u8>, String>) -> Result<(), String> {
-    let root = root.map_err(|why| format!("the spare's root area: {why}"))?;
+pub(super) fn blank(disk: &str, root: Result<Vec<u8>, String>) -> Result<(), String> {
+    let root = root.map_err(|why| format!("{disk}'s root area: {why}"))?;
     if root.len() != ROOT_BYTES {
         return Err(format!(
-            "the spare's root area read {} of {ROOT_BYTES} bytes",
+            "{disk}'s root area read {} of {ROOT_BYTES} bytes",
             root.len()
         ));
     }
     match root.iter().position(|byte| *byte != 0) {
         None => Ok(()),
         Some(at) => Err(format!(
-            "the spare's root area holds a byte other than zero at {at}: the cell presents the spare blank"
+            "{disk}'s root area holds a byte other than zero at {at}, and this step takes it blank"
         )),
     }
 }
@@ -473,7 +477,7 @@ pub(super) fn stored(dir: &Path) -> Result<(), String> {
     }
 }
 
-pub(super) const CUT: &str =
+const CUT: &str =
     "the store names the spare active, so the cycle is cut and begins again at a wipe";
 
 struct Stated<'s> {
@@ -617,7 +621,7 @@ where
     let node = (given.node)(&former).map_err(|why| {
         format!("the volume ahead, serial {former}, stands at no block node: {why}")
     })?;
-    blank((given.root)())?;
+    blank("the spare", (given.root)())?;
     let name = record_name(GENERATION, ordinal);
     unstaged(dir, [AUTHORITY_NAME, IDENTITY, &name])?;
     unrefused(dir)?;

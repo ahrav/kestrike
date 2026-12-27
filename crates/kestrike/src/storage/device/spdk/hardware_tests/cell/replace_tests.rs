@@ -19,8 +19,8 @@ use super::owner_tests::Scratch;
 use super::pattern::{Fate, Pattern};
 use super::record::{Binding, IDENTITY, identity};
 use super::replace::{
-    Change, GENERATION, Held, INTENT, Intent, Report, Side, change_record, changed, intended,
-    recorded, ruled, slotted, unfinished, witnessed,
+    Change, GENERATION, Held, Intent, Report, Side, change_record, changed, intended, recorded,
+    ruled, slotted, unfinished, witnessed,
 };
 use super::rules::{Arm, Composition, Event, Opening};
 use super::rules_tests::{KEYS, SEED, pattern};
@@ -238,6 +238,8 @@ fn a_generation_record_reads_back_by_its_nine_members_and_lets_further_members_s
         opened.replace("\"elapsed_us\":7000000", "\"elapsed_us\":\"7\""),
         opened.replace("\"code\":\"BlankDevice\",", ""),
         opened.replace("\"ordinal\":2},", "\"ordinal\":2,\"other\":7},"),
+        opened.replace("\"ordinal\":2},", "\"ordinal\":2,\"other\":\"\"},"),
+        opened.replace("\"ordinal\":2},", "\"ordinal\":2,\"other\":\"vol-0C\"},"),
         line.replace("\"owner\":1,", ""),
         line.replace("\"owner\":1,", "\"owner\":1,\"reach\":\"shared\","),
         line.replace("\"attempts\":0", "\"attempts\":4294967296"),
@@ -941,7 +943,8 @@ fn a_replace_start_on_another_disk_records_the_former_and_puts_the_disk_in_the_i
         Ok(None),
         "no change is made"
     );
-    let cut = "cell-intent.2 stands with no generation record of its change: the cycle is cut";
+    let cut = "cell-intent.2 stands with no generation record of its change: a start on its disk under replace or \
+               the zone loop's case goes on, and any other step begins again at a wipe";
     assert_eq!(unfinished(&stood.base), Err(cut.to_owned()));
     let recorded = Intent {
         ordinal: 2,

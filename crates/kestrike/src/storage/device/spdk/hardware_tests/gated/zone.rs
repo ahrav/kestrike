@@ -21,12 +21,12 @@ use super::super::cell::state;
 use super::super::cell::tools::window;
 use super::super::cell::units::{Units, named, none_above, prefix};
 use super::authority::{
-    Assigned, held_by, reason, relaid, standing_key, stated_by, unlocked, zoned,
+    Assigned, held_by, relaid, rewritten, standing_key, stated_by, unlocked, zoned,
 };
 use super::commands::{carried, usage};
 use super::instants::{Armed, Given};
 use super::owner::{BOUNDS, REPORT_PERIOD_US, WINDOW_US, limits};
-use super::replace::{CUT, Root, at_rest, blank, stored};
+use super::replace::{Root, at_rest, blank, bound, stored};
 use super::sizing;
 use super::status;
 use crate::bind::{ASSIGNMENT_NAME, AUTHORITY_NAME};
@@ -510,6 +510,8 @@ pub(crate) const LOOP: &str = "loop";
 pub(crate) const SIBLING: &str = "SIBLING";
 pub(crate) const OTHER: &str = "OTHER_VOLUME";
 const RESERVE: usize = 8;
+const CUT: &str =
+    "the loop may have changed the store, so the cycle is cut and begins again at a wipe";
 
 const STAND_INS: [&str; 10] = [
     "the instance listing",
@@ -643,7 +645,7 @@ fn laid(
     (serial, namespace): (&str, &str),
 ) -> Result<(), String> {
     let (dir, base) = (behind.dir, behind.base);
-    relaid(lock, &stated.local, (&stated.signed, key)).map_err(|unlaid| reason(&unlaid))?;
+    relaid(lock, &stated.local, (&stated.signed, key)).map_err(|unlaid| rewritten(&unlaid))?;
     let ordinal = (behind.last.checked_add(1)).ok_or("the cycle's starts are past u64")?;
     let change = Change {
         former: side(&behind.former, &before.record),
@@ -758,24 +760,23 @@ fn admitted(
     if replacing && disks.reach == Reach::Attached && root.is_none() {
         return Err("no root record of the former volume stands".to_owned());
     }
-    let binding = stated.local.binding();
-    let second = VolumeId::new(&binding.volume).filter(|_| binding.instance == *instance);
-    let second = second.ok_or_else(|| {
+    let second = bound(&stated.local, instance).ok_or_else(|| {
         let name = Reader::name(super::authority::INSTANCE);
         format!("{name}: this host is {instance}")
     })?;
-    let found = (disks.located)(&binding.volume, &disks.serial)?;
+    let found = (disks.located)(second.as_str(), &disks.serial)?;
     let node = base.device.file_name().and_then(|node| node.to_str());
     if node != Some(found.namespace()) || !fits(base.bytes, found.capacity()) {
         let rule = "the second disk's block node, of KESTRIKE_CELL_BYTES and one block or more";
         return Err(format!("{}: {rule}", Reader::name("DEVICE")));
     }
-    blank((seams.root)(&base.device, &disks.serial, base.limit_s))?;
+    let area = (seams.root)(&base.device, &disks.serial, base.limit_s);
+    blank("the second disk", area)?;
     if replacing {
         at_rest(lock, boot)?;
     }
     stored(dir)?;
-    let key = standing_key(lock).map_err(|unlaid| reason(&unlaid))?;
+    let key = standing_key(lock)?;
     let log = log_of(&stated.exercise, dir, last)?;
     let bounds = bounds(stated.signed.zone(), dir)?;
     let (mut client, (shard, host, _)) = crate::soak::gated_client(lock)?;
@@ -914,6 +915,7 @@ fn looped(
         "versions": {"before": before.versions, "after": after.versions},
         "reports": {"mode": stated.reports.word(), "sealed": sources.sealed},
         "surveys": {"made": ran.surveys, "whole": ran.whole, "discarded": ran.discarded},
+        "boot_id": seams.identity.as_ref().map(|(_, boot)| boot),
         "boottime_us": [ran.boot_us.0, ran.boot_us.1],
         "dwell": {
             "limit_us": pace.1,

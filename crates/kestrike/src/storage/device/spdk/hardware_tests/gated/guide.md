@@ -1979,6 +1979,14 @@ and then the assignment and the host-local record of that disk. It prints one li
 same object as `cell-restored.<ordinal>` and exits 0. The `start` that follows runs under
 `KESTRIKE_CELL_EVENT=return` and replaces the identity record.
 
+Both cases exit 2, ahead of any write, behind a last start that is not a clean stop of the gated owner, beside a
+device that is not handed back, for a stated instance that is not this host, and where the block node is not the
+stated disk's. `gated_blank` exits 2 as well for another disk than the identity record's, for a standing root or
+generation record and for an area that reads blank already. `gated_return` exits 2 where the last start is not
+the successor's at the generation record's generation, where the passing `cell-loop` record of the change names
+another former disk or another cache name for it, where the root record is not of the former disk's last accepted
+start, and for an area that is not blank.
+
 `KESTRIKE_CELL_LIMIT_S` bounds the read of a root area in each of the three cases. The write has no bound: the
 case holds the owner lock until the kernel answers it.
 
@@ -2004,6 +2012,9 @@ record out of the state directory first.
   run under `KESTRIKE_CELL_EVENT=replace`; the `start` and the `check` of the former disk run under `return`;
   every other step runs with no event. A `check` with no event publishes its report, and a later `check` of
   the same start under `replace` then exits 2.
+- **The second `fill`.** Behind its connect and ahead of its first act it lodges `cell-second-fill.<ordinal>`. A
+  `fill` beside that record exits 2, since the owner may hold an act that the ledger lacks, and so does one whose
+  ledger holds no act of the first pattern.
 - **The disk.** The `start` on the blank disk keeps the former disk's `KESTRIKE_CELL_VOLUME`. `loop`, the
   `start` behind it, the second `fill` and that `check` name the second disk, on `nvme` by another cache name
   than the former's. `return` and each step behind it name the former disk again.

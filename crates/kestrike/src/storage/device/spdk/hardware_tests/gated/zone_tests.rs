@@ -7,12 +7,13 @@ use serde_json::Value;
 use super::super::cell::binding::{Check, Host, Record, controller_of};
 use super::super::cell::commands::{own_euid, put};
 use super::super::cell::exercise::{
-    Ended, end_record, identity_serial, record_name, start_record, tenure_record,
+    Ended, Exercise, end_record, identity_serial, opening, record_name, start_record, tenure_record,
 };
 use super::super::cell::inputs::{Base, Reader};
 use super::super::cell::owner::Opened;
 use super::super::cell::record::{IDENTITY, identity};
-use super::super::cell::replace::{INTENT, Intent, Report, Side, changed, intent_record};
+use super::super::cell::replace::{INTENT, Intent, Report, Side, changed, intent_record, recorded};
+use super::super::cell::rules::{Arm, Event};
 use super::super::cell::sim::{CYCLE, RUN, Sim};
 use super::super::cell::state;
 use super::super::cell::units::{Live, Stopped, Units};
@@ -28,7 +29,7 @@ use super::zone::{
     directory, holds, looped_by, run, sealed_entry, stood,
 };
 use crate::bind::authority_tests::Setup;
-use crate::bind::{DeviceKind, NvmeBinding};
+use crate::bind::{DeviceKind, FreshRecords, NvmeBinding};
 use crate::failover::attachments::{ControlPlane, InstanceId};
 use crate::failover::loss::Provider;
 use crate::failover::records::{Reach, ShardRecord, VolumeId};
@@ -144,7 +145,9 @@ impl Cycle {
             mapped.serial = "AWS1F2E3D4C5B6A7980".to_owned();
         }
         let setup = bound(&mapped);
-        let host = setup.host().shown_instance_and_boot().unwrap();
+        let (_, boot) = setup.host().shown_instance_and_boot().unwrap();
+        let local = LocalSource::local(&setup.lock).unwrap();
+        let host = (local.binding().instance.clone(), boot);
         let workload = setup.state.with_extension("workload");
         std::fs::write(&workload, include_bytes!("../cell/fixtures/workload.json")).unwrap();
         let base = Base {
@@ -198,6 +201,10 @@ impl Cycle {
         rebound(&self.setup, &self.mapped);
         let run = Run {
             publish,
+            local: Some(FreshRecords {
+                binding: super::commands::local_binding(&self.setup.lock),
+                ..crate::bind::authority_tests::owner_records(&self.setup)
+            }),
             ..Run::of(ordinal)
         };
         let tenured = tenured_by(rig, &mut alone(&self.mapped), &self.setup, run);
@@ -211,6 +218,13 @@ impl Cycle {
         );
         std::fs::remove_file(self.setup.state.join("mappings")).unwrap();
         tenured
+    }
+
+    fn under_the_rig_s_pair(&mut self) {
+        let laid = LocalSource::local(&self.setup.lock).unwrap();
+        let pair = crate::failover::fresh::tests::local_record().pair();
+        let record = super::authority::record(laid.binding().clone(), pair);
+        super::authority::written(&mut self.setup.lock, &record).unwrap();
     }
 
     fn commanded<T>(
@@ -667,7 +681,12 @@ fn a_loop_is_refused_ahead_of_its_run_where_its_directory_or_its_disk_does_not_a
         assert_ne!(periodic, line, "premise: the parked owner's last status");
         cycle.publish("cell-status.2", &periodic);
     };
-    let shared: [(&str, Spoils<'_>); 7] = [
+    let shared: [(&str, Spoils<'_>); 8] = [
+        ("a host key that another user can read", &|cycle| {
+            use std::os::unix::fs::PermissionsExt;
+            let key = cycle.setup.state.join(crate::bind::HOST_KEY_NAME);
+            std::fs::set_permissions(key, std::fs::Permissions::from_mode(0o644)).unwrap();
+        }),
         ("a byte on the second disk", &|cycle| {
             cycle.root[ROOT_BYTES - 1] = 1
         }),
@@ -966,81 +985,191 @@ fn a_loop_beside_a_live_owner_is_refused_ahead_of_the_store_s_open() {
     }
 }
 
-#[test]
-fn a_volume_s_kept_root_area_is_zeroed_whole_and_comes_back_whole_with_its_records() {
+fn whole_cycle(kind: DeviceKind) {
     if !hosted() {
         return;
     }
     let _live = crate::bind::fixture::Live::enter();
-    let kind = DeviceKind::Hdd;
     let _supplied = crate::storage::device::assume_supplies(kind);
     let mut cycle = Cycle::new(kind);
-    let arena = shape().arena(TestPlatform::heap(4096));
-    let (mut disk, _) = rig(&arena);
-    cycle.started(1, &mut disk, &put);
-    let node = cycle.node.clone();
+    let arenas = [(); 3].map(|()| shape().arena(TestPlatform::heap(4096)));
+    let [(mut disk, drivers), (mut blank, _), (mut second, _)] =
+        [0, 1, 2].map(|at| rig(&arenas[at]));
+    assert_eq!(cycle.started(1, &mut disk, &put).open, Opened::Cold);
+    let (node, own) = (cycle.node.clone(), cycle.mapped.clone());
     let mut whole = disk.media.borrow()[..2 * ROOT_BYTES].to_vec();
     (whole[ROOT_BYTES - 1], whole[ROOT_BYTES]) = (0x5a, 0xa5);
     std::fs::write(&node, &whole).unwrap();
-    let own = cycle.mapped.clone();
+    let bytes = || std::fs::read(&node).unwrap();
     assert_eq!(
         cycle.stepped(Step::Return, &[]),
         (2, None),
         "no change stands"
     );
-    let (exit, row) = cycle.stepped(Step::Blank, &[]);
-    assert_eq!((exit, &row.unwrap()["zeroed"]), (0, &true.into()));
-    let blank = std::fs::read(&node).unwrap();
-    assert!(blank[..ROOT_BYTES].iter().all(|byte| *byte == 0));
-    assert!(
-        blank[ROOT_BYTES..] == whole[ROOT_BYTES..],
-        "bytes behind the root area"
-    );
-    std::fs::write(&node, &whole).unwrap();
-    assert_eq!(
-        cycle.stepped(Step::Blank, &[]),
-        (2, None),
-        "an area is kept once"
-    );
-    assert!(
-        std::fs::read(&node).unwrap() == whole,
-        "a refused blank writes nothing"
-    );
-    std::fs::write(&node, &blank).unwrap();
-
-    disk.media.borrow_mut()[..ROOT_BYTES].copy_from_slice(&blank[..ROOT_BYTES]);
-    let parked = cycle.started(2, &mut disk, &put);
+    if kind == DeviceKind::Hdd {
+        let other = [("SERIAL", "vol0c")];
+        assert_eq!(
+            cycle.stepped(Step::Blank, &other),
+            (2, None),
+            "another disk"
+        );
+        assert!(bytes() == whole, "a refused blank writes nothing");
+        let (exit, row) = cycle.stepped(Step::Blank, &[]);
+        assert_eq!((exit, &row.unwrap()["zeroed"]), (0, &true.into()));
+        let zeroed = bytes();
+        assert!(zeroed[..ROOT_BYTES].iter().all(|byte| *byte == 0));
+        assert!(
+            zeroed[ROOT_BYTES..] == whole[ROOT_BYTES..],
+            "bytes behind the root area"
+        );
+        std::fs::write(&node, &whole).unwrap();
+        assert_eq!(
+            cycle.stepped(Step::Blank, &[]),
+            (2, None),
+            "an area is kept once"
+        );
+        assert!(bytes() == whole, "a refused blank writes nothing");
+        std::fs::write(&node, &zeroed).unwrap();
+        blank.media.borrow_mut()[ROOT_BYTES..2 * ROOT_BYTES].copy_from_slice(&zeroed[ROOT_BYTES..]);
+    } else {
+        assert_eq!(cycle.stepped(Step::Blank, &[]), (2, None), "a local disk");
+        cycle.lost(&disk);
+    }
+    let parked = cycle.started(2, &mut blank, &put);
     assert_eq!(parked.code, "MetadataOutcome::BlankDevice", "{parked:?}");
     let (exit, row) = cycle.looped(&[("EVENT", "replace")]);
-    assert_eq!(exit, 0, "{row:?}");
-    let root = &row.unwrap()["root"];
-    assert_eq!(
-        (&root["serial"], root.get("zeroed")),
-        (&own.serial.as_str().into(), None)
-    );
+    let row = row.expect("the loop's line");
+    assert_eq!(exit, 0, "{row}");
+    let root = &row["root"];
+    assert_eq!(root.is_null(), kind == DeviceKind::Nvme, "{row}");
+    assert_eq!(root.get("zeroed"), None, "{row}");
     assert_eq!(
         cycle.stepped(Step::Return, &[]),
         (2, None),
-        "the successor's start is the last"
+        "a parked start is the last"
     );
-    let open = state::read(&cycle.setup.state, "cell-open.1")
-        .unwrap()
-        .unwrap();
-    let cold = open.replace("\"ordinal\":1", "\"ordinal\":3");
-    for (kind, line) in [
+
+    let (dir, base) = (cycle.setup.state.clone(), cycle.base.clone());
+    let read = |ordinal| {
+        opening(&dir, ordinal, &base)
+            .unwrap()
+            .expect("the open record")
+            .0
+    };
+    cycle.mapped = NvmeBinding {
+        serial: cycle.second.clone(),
+        volume: SECOND.to_owned(),
+        ..own.clone()
+    };
+    cycle.under_the_rig_s_pair();
+    let served = cycle.started(3, &mut second, &put);
+    assert_eq!(served.open, Opened::Cold, "{served:?}");
+    cycle.mapped = own.clone();
+    let opened = read(3);
+    let tenure = (Some(2), Some((2 << 32) | 2));
+    assert_eq!((opened.generation, opened.session), tenure);
+    let exercise = Exercise {
+        base: base.clone(),
+        workload: cycle.workload.clone(),
+        seed: SEED.parse().unwrap(),
+        keys: KEYS.parse().unwrap(),
+        event: Event::Replace,
+        arm: Arm::Event,
+        peer: None,
+        boundary: None,
+    };
+    assert_eq!(recorded(&exercise, 3, &opened), Ok(Some(true)));
+
+    let stands = |cycle: &Cycle| {
+        let assigned = cycle.setup.lock.verified_assignment().unwrap();
+        let local = LocalSource::local(&cycle.setup.lock).unwrap();
         (
-            "start",
-            start_record(&cycle.base, 3, &cycle.host.1, (1, None, None), true),
-        ),
-        ("open", cold),
-        ("end", end_record(&cycle.base, 3, Ended::Clean)),
-    ] {
-        cycle.publish(&record_name(kind, 3), &line);
+            assigned.fields().volume.clone(),
+            local.binding().volume.clone(),
+        )
+    };
+    let back = bytes();
+    let refused = |cycle: &mut Cycle, given: &[(&str, &str)], what: &str| {
+        let seen = std::fs::read(&cycle.node).unwrap();
+        assert_eq!(cycle.stepped(Step::Return, given), (2, None), "{what}");
+        assert!(
+            std::fs::read(&cycle.node).unwrap() == seen,
+            "{what}: the disk's bytes"
+        );
+        let named = (SECOND.to_owned(), SECOND.to_owned());
+        assert_eq!(stands(cycle), named, "{what}: the second disk's records");
+    };
+    let swapped = |cycle: &mut Cycle, name: &str, from: &str, to: &str| {
+        let line = state::read(&dir, name).unwrap().expect(name);
+        let other = line.replace(from, to);
+        assert_ne!(other, line, "premise: {name} holds {from}");
+        cycle.publish(name, &other);
+        refused(cycle, &[], &format!("{name} with {to}"));
+        cycle.publish(name, &line);
+    };
+    swapped(
+        &mut cycle,
+        "cell-open.3",
+        "\"generation\":2",
+        "\"generation\":1",
+    );
+    swapped(&mut cycle, "cell-loop.2", "\"ok\":true", "\"ok\":false");
+    if kind == DeviceKind::Nvme {
+        refused(&mut cycle, &[(VOLUME, "vol-0c")], "another cache name");
+    } else {
+        let mut used = back.clone();
+        used[ROOT_BYTES - 1] = 1;
+        std::fs::write(&node, &used).unwrap();
+        refused(&mut cycle, &[], "a root area that is not blank");
+        std::fs::write(&node, &back).unwrap();
+        let line = state::read(&dir, "cell-root.1").unwrap().unwrap();
+        std::fs::remove_file(dir.join("cell-root.1")).unwrap();
+        cycle.publish(
+            "cell-root.2",
+            &line.replace("\"ordinal\":1", "\"ordinal\":2"),
+        );
+        refused(&mut cycle, &[], "a root record of another start");
+        std::fs::remove_file(dir.join("cell-root.2")).unwrap();
+        refused(&mut cycle, &[], "no root record");
+        cycle.publish("cell-root.1", &line);
     }
+
     assert_eq!(cycle.stepped(Step::Return, &[]).0, 0);
-    assert!(std::fs::read(&node).unwrap() == whole, "the volume's bytes");
-    let local = LocalSource::local(&cycle.setup.lock).unwrap();
-    assert_eq!(local.binding().volume, own.volume);
-    let assigned = cycle.setup.lock.verified_assignment().unwrap();
-    assert_eq!(assigned.fields().volume, own.volume);
+    let named = (own.volume.clone(), own.volume.clone());
+    assert_eq!(stands(&cycle), named, "the former disk's records");
+    let expected = if kind == DeviceKind::Hdd {
+        &whole
+    } else {
+        &back
+    };
+    assert!(bytes() == *expected, "{kind:?}: the former disk's bytes");
+    let (before, media) = (shard_record(&cycle.setup), disk.media.borrow().clone());
+    cycle.under_the_rig_s_pair();
+    let returned = cycle.started(4, &mut disk, &put);
+    assert_eq!(
+        (returned.open, returned.code.as_str()),
+        (Opened::Refused, "Exit::Retired")
+    );
+    let returned = read(4);
+    assert_eq!((returned.generation, returned.session), tenure);
+    assert_eq!(
+        drivers.get(),
+        1,
+        "{kind:?}: the returned disk takes no driver"
+    );
+    assert!(
+        *disk.media.borrow() == media,
+        "{kind:?}: the returned disk's bytes"
+    );
+    assert_eq!(shard_record(&cycle.setup), before, "{kind:?}");
+}
+
+#[test]
+fn a_local_disk_s_whole_cycle_ends_at_the_former_disk_s_refusal() {
+    whole_cycle(DeviceKind::Nvme);
+}
+
+#[test]
+fn a_volume_s_whole_cycle_zeroes_its_root_area_and_brings_it_back() {
+    whole_cycle(DeviceKind::Hdd);
 }

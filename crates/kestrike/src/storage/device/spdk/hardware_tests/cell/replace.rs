@@ -104,7 +104,11 @@ fn report(value: &Value) -> Option<Report> {
             },
             other: match open.get("other") {
                 None => None,
-                Some(other) => Some(other.as_str()?.to_owned()),
+                Some(other) => {
+                    let name = other.as_str()?;
+                    crate::failover::records::VolumeId::new(name)?;
+                    Some(name.to_owned())
+                }
             },
         }),
         _ => None,
@@ -209,7 +213,10 @@ pub(crate) fn pending(base: &Base) -> Result<Option<Intent>, String> {
 
 fn cut(intent: &Intent) -> String {
     let name = record_name(INTENT, intent.ordinal);
-    format!("{name} stands with no generation record of its change: the cycle is cut")
+    format!(
+        "{name} stands with no generation record of its change: a start on its disk under replace or the zone \
+         loop's case goes on, and any other step begins again at a wipe"
+    )
 }
 
 pub(crate) fn unfinished(base: &Base) -> Result<(), String> {
@@ -535,10 +542,17 @@ pub(crate) fn slotted(
 ) -> Result<super::measure::Device, String> {
     let device = probed?;
     if let Some(intent) = pending(base)? {
-        return match event == Event::Replace && device.serial == intent.successor {
-            true => Ok(device),
-            false => Err(self::cut(&intent)),
+        if event != Event::Replace || device.serial != intent.successor {
+            return Err(self::cut(&intent));
+        }
+        let why = match (parks, stated) {
+            (false, _) => UNPARKED.to_owned(),
+            (true, Some(volume)) if volume == intent.active => return Ok(device),
+            (true, _) => format!("the parked disk stands under {}", intent.active),
         };
+        let why = format!("{}: replace: {why}", super::inputs::Reader::name("EVENT"));
+        cut.set(Some((2, why.clone())));
+        return Err(why);
     }
     if !super::measure::fits(base.bytes, device.size) {
         return Ok(device);

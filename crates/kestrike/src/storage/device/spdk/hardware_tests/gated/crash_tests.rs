@@ -5530,20 +5530,19 @@ fn a_fill_behind_a_standing_pattern_reaches_the_owner_of_the_next_generation_alo
         fill(exercise, &given)
     });
     assert_eq!(sent, (0, String::new()), "premise: the first pattern");
-    let next = (2 << 32) | 2;
-    opening_from(exercise, 1, (2, next), false);
+    opening_from(exercise, 1, (2, (2 << 32) | 2), false);
     let name = record_name("open", 2);
     let open = state::read(dir, &name).unwrap().expect("the open record");
     let mut open: Value = serde_json::from_str(open.trim_end()).unwrap();
     open["generation"] = 2.into();
     state::publish(dir, &name, format!("{open}\n").as_bytes()).unwrap();
-    let filled = |event: Event| {
+    let filled = |event: Event, answers: bool| {
         let reached = Cell::new(false);
         let connect = |_: &Exercise, _: &Acts, _: &Opening| {
             reached.set(true);
-            Err::<super::super::cell::channel::Remote<fn() -> Option<u64>>, _>(
-                "the case holds no owner".to_owned(),
-            )
+            answers
+                .then_some(Unanswered)
+                .ok_or_else(|| "no owner listens".to_owned())
         };
         let timing: Timing<'_> = (&mut clock_us, &mut |pace| std::thread::sleep(pace));
         let exercise = Exercise {
@@ -5554,7 +5553,13 @@ fn a_fill_behind_a_standing_pattern_reaches_the_owner_of_the_next_generation_alo
         let exit = filling(&exercise, own_euid(), &given, connect, timing, &mut out);
         (exit, reached.get())
     };
-    assert_eq!(filled(Event::Replace), (2, false), "no generation record");
+    let next = [Event::Replace, Event::Return];
+    let refused = |what: &str| {
+        for event in next {
+            assert_eq!(filled(event, true), (2, false), "{event:?}: {what}");
+        }
+    };
+    refused("no generation record");
     let side = |serial: &str, generation, attempts| Side {
         serial: serial.to_owned(),
         generation,
@@ -5568,18 +5573,57 @@ fn a_fill_behind_a_standing_pattern_reaches_the_owner_of_the_next_generation_alo
     };
     let line = change_record(base, 2, &change);
     state::publish(dir, &record_name(GENERATION, 2), line.as_bytes()).unwrap();
-    assert_eq!(filled(Event::Plain), (2, false), "another event");
+    assert_eq!(filled(Event::Plain, true), (2, false), "another event");
+    let claim = dir.join("cell-second-fill.2");
+    for _ in 0..2 {
+        assert_eq!(
+            filled(Event::Replace, false),
+            (1, true),
+            "an owner that listens no more"
+        );
+        assert!(
+            !claim.exists(),
+            "a fill that connected to nobody can run again"
+        );
+    }
+    let ledger = std::fs::read(dir.join(LEDGER)).unwrap();
     assert_eq!(
-        filled(Event::Replace),
+        filled(Event::Replace, true),
         (1, true),
-        "the owner at the next generation"
+        "a first act with no reply"
     );
+    assert!(
+        std::fs::read(dir.join(LEDGER)).unwrap() == ledger,
+        "premise: no row"
+    );
+    refused("a second fill connected ahead");
+    std::fs::remove_file(claim).unwrap();
+    let header = ledger
+        .split_inclusive(|byte| *byte == b'\n')
+        .next()
+        .unwrap();
+    std::fs::write(dir.join(LEDGER), header).unwrap();
+    refused("a ledger with no act");
     std::fs::remove_file(dir.join(LEDGER)).unwrap();
+    refused("no ledger");
     assert_eq!(
-        filled(Event::Plain),
+        filled(Event::Plain, true),
         (2, false),
-        "a pattern record that stands beside no ledger, under another event"
+        "no ledger under another event"
     );
+    std::fs::remove_file(dir.join(record_name(GENERATION, 2))).unwrap();
+    refused("no ledger and no generation record");
+}
+
+struct Unanswered;
+
+impl super::super::cell::channel::Call for Unanswered {
+    fn call(
+        &mut self,
+        _: super::super::cell::ops::Request,
+    ) -> Result<super::super::cell::channel::Reply, String> {
+        Err("no reply".to_owned())
+    }
 }
 
 /// What [`returned`] returns: the exit and the lines of its two checks, and the reader's read of the planted

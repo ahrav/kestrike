@@ -15,7 +15,7 @@ use crate::bind::authority_tests::Setup;
 
 const NAME: &str = "KESTRIKE_CELL_VOLUME";
 const NODE: &str = "nvme1n1";
-const CUT: &str = "stands with no generation record of its change: the cycle is cut";
+const CUT: &str = "and any other step begins again at a wipe";
 
 /// `Stood` pairs the owner's soak store with a test host that presents the successor's disk on its kernel
 /// driver. `binds` counts bind calls.
@@ -142,7 +142,7 @@ fn former_served(reached: &Reached) -> (Setup, Base) {
     let mut setup = Setup::new();
     mapped(&mut setup, reached, reached.a);
     let a = served(&mut setup, reached.reach);
-    let base = cycle_of(&setup, reached.a.0, &a.open);
+    let base = cycle_of(&setup, reached.a.0, &a);
     handed_back(&setup);
     (setup, base)
 }
@@ -185,11 +185,23 @@ fn a_bind_refused_on_another_disk_leaves_the_intent_and_the_next_start_reaches_i
         let cut = unfinished(&base).expect_err("the intent stands");
         assert!(cut.ends_with(CUT), "{cut}");
     }
-    let stood = stood.borrow();
+    let read = stood.borrow();
     let under = Some(reached.a.1.to_owned());
-    assert_eq!(*stood.volumes.borrow(), [under.clone(), under], "each start ran under the cache's name");
-    let intent = intended(stood.dir(), 2, &base).unwrap().expect("the intent record");
+    assert_eq!(*read.volumes.borrow(), [under.clone(), under], "each start ran under the cache's name");
+    let intent = intended(read.dir(), 2, &base).unwrap().expect("the intent record");
     assert_eq!(intent.successor.as_str(), reached.b.0);
+    drop(read);
+    for (parks, name) in [(false, reached.a.1), (true, reached.b.1)] {
+        let words = stood.borrow().words.clone();
+        let var = |word: &str| {
+            let own = words.iter().find(|(own, _)| own == word);
+            own.map(|(own, value)| OsString::from(if own == NAME { name } else { value.as_str() }))
+        };
+        let standing = stood.borrow().listed();
+        assert_eq!(start(&stood, &var, parks), 2, "parks {parks} under {name}");
+        assert_eq!(stood.borrow().listed(), standing, "parks {parks} under {name}");
+        assert_eq!(stood.borrow().binds.get(), 2, "parks {parks} under {name}");
+    }
 }
 
 #[test]

@@ -206,14 +206,22 @@ fn signed_over(
     written(lock, record)
 }
 
-pub(crate) fn standing_key(lock: &crate::bind::OwnerLock) -> Result<[u8; 32], Unlaid> {
-    let unread = |why: String| Unlaid::Unassigned(format!("{HOST_KEY_NAME}: {why}"));
-    (lock.verified_assignment())
-        .map_err(|error| Unlaid::Unassigned(format!("the standing assignment: {error:?}")))?;
+pub(crate) fn standing_key(lock: &crate::bind::OwnerLock) -> Result<[u8; 32], String> {
+    let unread = |why: String| format!("{HOST_KEY_NAME}: {why}");
+    (lock.verified_assignment()).map_err(|error| format!("the standing assignment: {error:?}"))?;
     let read = state::read_bounded(&lock.directory().anchored(), HOST_KEY_NAME, 32)
         .map_err(|error| unread(format!("{:?}", error.kind())))?;
     read.and_then(|key| key.try_into().ok())
         .ok_or_else(|| unread("no key of 32 bytes stands".to_owned()))
+}
+
+pub(crate) fn rewritten(unlaid: &Unlaid) -> String {
+    match unlaid {
+        Unlaid::Unassigned(why) => format!("the assignment's write: {why}"),
+        Unlaid::Unwritten(why) => format!("the host-local record's write: {why}"),
+        Unlaid::Unread(why) => format!("a record that does not read back as written: {why}"),
+        Unlaid::Directory(_) | Unlaid::Standing(_) => reason(unlaid),
+    }
 }
 
 pub(crate) fn relaid(

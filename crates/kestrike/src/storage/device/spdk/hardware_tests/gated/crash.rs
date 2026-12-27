@@ -123,6 +123,7 @@ use super::instant::Instant as State;
 use super::instants::{self, Armed, Given, Instant, Record};
 
 /// The period at which a command reads the state directory for the owner's record.
+const SECOND: &str = "second-fill";
 const WATCH: Duration = Duration::from_millis(10);
 /// The least time between two asks of a `fill` that waits for every acknowledged act to be owed.
 const ASK_AGAIN: Duration = Duration::from_millis(100);
@@ -694,6 +695,25 @@ pub(super) fn filling_with<C: Call>(
         Ok(successor) => successor.flatten().is_some(),
         Err(why) => return usage(&why),
     };
+    let claim = record_name(SECOND, last);
+    if second {
+        let ahead = Book::open(dir, &exercise.header()).and_then(|book| {
+            let written = book.is_some_and(|(ledger, _)| !ledger.lines.is_empty());
+            let claims = ordinals(dir, SECOND)
+                .map_err(|error| format!("the second fill's records: {:?}", error.kind()))?;
+            match (written, claims.first()) {
+                (true, None) => Ok(()),
+                (false, _) => Err("the ledger holds no act of the first pattern".to_owned()),
+                (true, Some(&claimed)) => Err(format!(
+                    "{} stands: a second fill connected, and its owner may hold an act that the ledger lacks",
+                    record_name(SECOND, claimed)
+                )),
+            }
+        });
+        if let Err(why) = ahead {
+            return usage(&why);
+        }
+    }
     let begun = exercise
         .snapshot()
         .and_then(|workload| commands::patterned(exercise, &workload));
@@ -720,6 +740,11 @@ pub(super) fn filling_with<C: Call>(
         let call = connect(exercise, pattern, opening)?;
         if stands()? != last {
             return Err(another());
+        }
+        if second {
+            let line = json!({"form": FORM, "run": exercise.base.run, "cycle": exercise.base.cycle, "ordinal": last});
+            state::lodged_first(dir, &claim, format!("{line}\n").as_bytes())
+                .map_err(|error| format!("{claim}: {:?}", error.kind()))?;
         }
         *noted.call.borrow_mut() = Some(call);
         *noted.under.borrow_mut() = Some((pattern.clone(), opening.session));

@@ -1,19 +1,15 @@
 super::super::binding::head_form! {
-use std::collections::VecDeque;
 use std::rc::Rc;
 
 use super::*;
-use super::super::owner::{CellRig, Refused, Storages, open};
+use super::super::owner::{Storages, open};
 use super::super::owner_tests::{INSTANT, Tight, all, clean_stop, drive, opened, shape, zero};
 use super::super::ops::Outcome;
 use super::super::sim::{Sim, SingleReach};
 use crate::bind::DeviceKind;
 use crate::bind::authority_tests::Setup;
-use crate::failover::records::{
-    EventKind, Label, LabelState, Layout, Reach, ShardRecord, VolumeId, VolumeRecord, VolumeState,
-};
-use crate::storage::device::sim::Media;
-use crate::storage::store::{Key, StoreError};
+use crate::failover::records::{Layout, Reach, ShardRecord, VolumeId};
+use crate::storage::store::Key;
 use crate::storage::test_platform::TestPlatform;
 
 pub(in super::super) struct Reached {
@@ -73,13 +69,6 @@ pub(in super::super) fn mapped(setup: &mut Setup, reached: &Reached, (serial, vo
     mappings.write(&path).unwrap();
 }
 
-pub(in super::super) struct Served {
-    pub(in super::super) open: OpenRecord,
-    pub(in super::super) media: Media,
-    label: Option<Label>,
-    first_reads: Vec<Outcome>,
-}
-
 fn reaching<'a>(setup: &'a mut Setup, reach: Reach) -> SingleReach<'a> {
     let pair = crate::storage::gate_fixture::own();
     let lock = &mut setup.lock;
@@ -105,33 +94,7 @@ fn reaching<'a>(setup: &'a mut Setup, reach: Reach) -> SingleReach<'a> {
     }
 }
 
-pub(in super::super) enum Medium {
-    Blank,
-    Filled(u8),
-    Of(Media),
-}
-
-pub(in super::super) fn unopened_or(setup: &mut Setup, reach: Reach, medium: Medium) -> (OpenRecord, bool) {
-    let scratch = Scratch::new();
-    let arena = shape().arena(TestPlatform::heap(4096));
-    let mut rig = Sim::new(&arena, shape().bytes);
-    zero(&mut rig, scratch.path(), &shape()).unwrap();
-    match medium {
-        Medium::Blank => {}
-        Medium::Filled(byte) => rig.media.borrow_mut().fill(byte),
-        Medium::Of(media) => rig.media = media,
-    }
-    rig.reach = Some(reaching(setup, reach));
-    let storages = Storages::default();
-    let (record, tenure) = open(&mut rig, scratch.path(), &shape(), &storages, &mut || Ok(()));
-    let opened = tenure.is_some();
-    if let Some(tenure) = tenure {
-        clean_stop(&mut rig, tenure).unwrap();
-    }
-    (record, opened)
-}
-
-pub(in super::super) fn served(setup: &mut Setup, reach: Reach) -> Served {
+pub(in super::super) fn served(setup: &mut Setup, reach: Reach) -> OpenRecord {
     let scratch = Scratch::new();
     let arena = shape().arena(TestPlatform::heap(4096));
     let mut rig = Sim::new(&arena, shape().bytes);
@@ -139,18 +102,10 @@ pub(in super::super) fn served(setup: &mut Setup, reach: Reach) -> Served {
     rig.reach = Some(reaching(setup, reach));
     let storages = Storages::default();
     let (open, mut tenure) = opened(&mut rig, scratch.path(), &storages);
-    let enrolled = rig.records().and_then(|records| records.enrolled());
-    let label = enrolled.and_then(|read| read.value().label);
-    let first_reads = drive(&mut rig, scratch.path(), &mut tenure, &all(Op::Get));
     let filled = drive(&mut rig, scratch.path(), &mut tenure, &all(Op::Fill));
     assert!(filled.iter().all(|&outcome| outcome == Outcome::Acked), "{filled:?}");
     clean_stop(&mut rig, tenure).unwrap();
-    Served {
-        open,
-        media: Rc::clone(&rig.media),
-        label,
-        first_reads,
-    }
+    open
 }
 
 pub(in super::super) fn cycle_of(setup: &Setup, serial: &str, first: &OpenRecord) -> Base {
