@@ -2746,7 +2746,8 @@ impl Gate {
         for admitted in &mut self.actions {
             let pending = omitted.contains(&admitted.action.id.bytes());
             let taken = Grade::Unhealthy(Reason::Takeover);
-            if pending && grade(&admitted.action, observation, bounds) == taken {
+            if pending && admitted.clean() && grade(&admitted.action, observation, bounds) == taken
+            {
                 admitted.latched = Latched::Taken;
                 self.ended_taken = true;
             }

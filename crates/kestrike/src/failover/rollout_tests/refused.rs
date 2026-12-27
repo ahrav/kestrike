@@ -530,6 +530,44 @@ fn a_refused_tick_under_another_halt_notes_a_takeover_that_a_restart_s_report_al
 }
 
 #[test]
+fn a_takeover_that_a_fitting_tick_latched_halts_once_behind_a_rebuild_and_a_refused_tick() {
+    let (mut gate, mut world, extra) = crowded();
+    let canary = gate.unreleased().next().copied().unwrap();
+    world.later(20);
+    world.complete(&canary);
+    world.entry(1).recovery.kind = Some(RecoveryKind::Takeover);
+    let shown = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(
+        read(&shown),
+        TAKEOVER,
+        "a fitting tick latches the takeover"
+    );
+    let mut reopened = Gate::succeeding(bounds(), &gate);
+    assert_eq!(reopened.rebuild([], [], None, world.now_us), Ok(()));
+    assert_eq!(
+        (reopened.unreleased().count(), reopened.halt()),
+        (0, Some(Reason::Takeover)),
+        "the rebuild ends the restart and keeps the halt"
+    );
+    gate = reopened;
+    world.later(1);
+    world.omitted.clone_from(&extra);
+    let over = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(read(&over), TAKEOVER, "a tick refused at the bound");
+    world.entry(1).recovery.kind = None;
+    world.omitted.clear();
+    world.later(1);
+    let resumed = tick(&mut gate, &mut world, vec![resumption()]);
+    assert_eq!(
+        (resumed.decisions, gate.halt()),
+        (vec![Decision::Accepted], None),
+        "one resume ends the halt of the one takeover"
+    );
+    let (reads, _) = run(&mut gate, &mut world, Vec::new(), 2);
+    assert!(!reads.contains(&TAKEOVER), "{reads:?}");
+}
+
+#[test]
 fn a_refused_tick_answers_a_copy_of_the_carried_rollback_as_any_tick_does() {
     let rollback = |until_us: u64| Command::Rollback {
         order: mint(),
