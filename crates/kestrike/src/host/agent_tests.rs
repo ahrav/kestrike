@@ -9044,6 +9044,34 @@ fn a_refused_transfer_tickets_once_behind_its_successor_s_status_and_again_behin
     }
 }
 
+#[test]
+fn a_failed_transfer_whose_record_passes_its_next_tenure_ahead_of_a_report_tickets_at_the_first_report()
+ {
+    use crate::failover::report::alarm_tests::fired_on_entries;
+    use crate::failover::report::{ExitStatus, Restart};
+    let records = [record(1, OWN, Some(11))];
+    let later = [ShardRecord {
+        attempts: records[0].attempts + 2,
+        ..record(1, OWN, Some(11))
+    }];
+    for failed in [Restart::TransferRefused, Restart::TransferUnknown] {
+        let (leaving, left) = leaving(1, ExitStatus::Restarting(failed));
+        let mut agent = synced(&records, &[leaving]);
+        let out = sync_at(&mut agent, REPORT_US / 2, &later, &[]);
+        assert_eq!(out.report, None, "{failed:?}: the sync seals no report");
+        let next = successor(1, 1);
+        let (mut history, mut carried) = (Vec::new(), Vec::new());
+        for round in 1..4 {
+            let sealed = sealed_entries(&mut agent, round * REPORT_US, &[next], Some(&later));
+            carried.extend(sealed.iter().map(|entry| entry.ended_exit));
+            history.extend(sealed);
+            let fired = fired_on_entries("exit-restarting", &history);
+            assert_eq!(fired, 1, "{failed:?}: report {round}");
+        }
+        assert_eq!(carried, [Some(left), None, None], "{failed:?}");
+    }
+}
+
 fn declared_owner_s_listing_and_nominations(
     records: &[ShardRecord],
     owned: &[Status],
