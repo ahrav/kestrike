@@ -573,7 +573,7 @@ fn each_cited_control_entry_is_its_control_text() {
     }
 }
 
-const CITED: [(&str, &str, &str); 12] = [
+const CITED: [(&str, &str, &str); 13] = [
     (
         "a-final-status-never-replaces-a-successors",
         "starting-mutant-hand-over-after-start",
@@ -633,6 +633,11 @@ const CITED: [(&str, &str, &str); 12] = [
         "tenure-ended-attach-slot-reuse-model",
         "tenure-reclaim-afterDecidedPreempt-mutant-no-wait-on-decided-preempt",
         "violation EndedPreemptSparesLiveAttach",
+    ),
+    (
+        "b-shell-protocol-ends-every-request",
+        "shell-mutant-stop-skips-the-waiters",
+        "violation noWaiterAfterStop",
     ),
 ];
 

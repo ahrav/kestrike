@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-b-shell-protocol-ends-every-request",
+  "kind": "contract-change",
+  "changed": "One new model, quint/shell.qnt, with the family shell of the Quint runner (crates/kestrike-tools/src/quint_check/shell.rs), nineteen rows of verification/quint/expected.json and a section of quint/README.md, and one new obligation record. The record b-shell-protocol-ends-every-request, of the quint job, states three properties of a finite model of the hosted client's shell around its completion table: two callers of two requests each, one table entry, one polling side, and one stop, which a containment may end, or one containment, with every schedule followed to its end within BOUND = 24 steps. Its tests are the typecheck, the safety case and sixteen witnesses; its control is one one-line mutant of the model's copy, shell-mutant-stop-skips-the-waiters, which ends violation noWaiterAfterStop. This row names the new model and its record alone: it changes no other model and no rule text.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "b-shell-protocol-ends-every-request",
+    "reason": "Before this change no model held the order of a stop's and a containment's section against the callers that wait: ONE TERMINAL of the completion table, THE DEADLINE IS THE CALLER'S of the handle's lock and WAKE FIRST, THEN HOLD of the hosted containment each stood in its module's text and that module's cases. The record adds a finite model check of the callers, the entry, the polling side, the stop and the containment together that can fail: quint verify --backend tlc completes the safety case with 44,852 distinct states at a depth of 24 states, one step short of the bound, a section that ends the entry's request only where no caller waits on it ends violation noWaiterAfterStop, and the witness of a request that a containment ends Contained while its caller waits is reached. The check holds for the model alone: no replay maps the model's actions to the code."
+  }
+}

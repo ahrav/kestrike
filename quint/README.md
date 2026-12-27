@@ -7,7 +7,7 @@ active session and a re-key of every endpoint.
 The network loses, duplicates, reorders and delays frames until the
 environment sets `stable`. The tool `quint-check` runs every case and refuses
 any outcome other than the one the case declares. The scheduled and manual
-`quint` lane runs all 46 families through the Rust runner. The `judge-quint`
+`quint` lane runs all 47 families through the Rust runner. The `judge-quint`
 tool evaluates the evidence against those same declarations.
 
 ## Handlers and the client rule
@@ -252,7 +252,7 @@ there where it is absent. `quint-check cases` starts neither program and
 makes none of these checks.
 
 The tool `quint-check` runs on Linux. `scripts/tool.sh` builds it with the
-pinned Rust toolchain. `quint-check cases` lists the 2,815 cases from all 46
+pinned Rust toolchain. `quint-check cases` lists the 2,834 cases from all 47
 families in declaration order, each with its input texts; `cases --fields`
 lists them without the texts, and `cases --case NAME` lists the named cases
 alone. The `--fields` form alone adds the member `stepped` to each case: for
@@ -10937,3 +10937,94 @@ the SHA-256 of `starting.qnt` fail at that place.
 The replay covers these traces with stand-in incarnations on one thread; it
 is evidence for them and for no other schedule, and it runs no process and
 no device.
+
+## Shell protocol model
+
+[shell.qnt](shell.qnt) models the protocol of the hosted client's shell
+around its completion table: ONE TERMINAL, `Table::stop` and
+`Table::contain` of `crates/kestrike/src/net/driver/table.rs`, THE DEADLINE
+IS THE CALLER'S of `crates/kestrike/src/native/hosted/lock.rs`, WAKE FIRST,
+THEN HOLD of `crates/kestrike/src/native/hosted/contained.rs` and
+`Runtime::stop` of `crates/kestrike/src/native/hosted/runtime.rs`. It
+restates that a stop's section and a containment's each end every request
+that has no terminal, so that a caller waits behind either on its own take
+alone, and that a caller's deadline reads nothing of the polling side. It
+claims nothing of the wire, the driver or the device.
+
+The finite instance has two callers of two requests each, a table of one
+entry, one polling side, and one stop, which a containment may end, or one
+containment. `submit` is a caller's submit of its next request: a contained
+shell refuses it `Contained` and a closed admission `Stopped`, each ahead of
+`Busy`, the answer of an entry that holds a request or is owed a result. A
+taken submit leaves the caller waiting on its ticket, and a refusal ends
+that request with no ticket. `expire` is the waiting caller's deadline,
+which writes `Expired` for a request that has no terminal, and `take` is
+the return of the caller's wait with the request's terminal, which leaves
+the entry.
+`start` is the polling side's start of the queued request while admission
+is open, and `publish` its publication of the result of the request it
+drives: the request's terminal `Complete` where it has none, and dropped
+behind one. `stall` leaves the polling side in a call that does not return,
+as a recovery of the port in place or a step of the release can, and
+`leave` ends it behind the close of admission. `close` is the first half of
+a stop, the close of admission, and `settle` its second half behind the
+polling side's end: a proven stop of the port ends the request that has no
+terminal `Stopped`, and an unproven one contains the shell. `contain` is a
+containment's section, from whichever thread contains, at any time ahead of
+the polling side's end: it sets the flag, closes admission and ends the
+request that has no terminal `Contained`. `hold` is the supervisor's hold
+of the polling side for good, which the model admits behind a containment's
+section alone.
+
+Abstractions:
+
+- A request stands for a get, an invalidate or a put, and a submit for the
+  call that queues it. The model holds no loan, no cancel and no take that
+  does not wait, and the stop's `NotStarted` for a put that no turn started
+  reads `Stopped`.
+- A caller waits from its taken submit to its take, so with one entry at
+  most one caller waits, and the request that has no terminal is the one
+  the entry holds. A refused submit is not tried again.
+- A wake is no step: a terminal's write enables its waiter's `take`. The
+  deadline is the caller's `expire` alone; the polling side's own expiry of
+  a queued request and every instant are outside the model.
+- The polling side is `Running`, `Parked` or `Ended`. `Parked` covers a
+  stall ahead of a containment and the supervisor's hold behind one: in
+  both the polling side takes no further step. A stall that ends is a
+  polling side that took no step for a while, which the free scheduler
+  covers.
+- The model checks no liveness. That a stalled polling side is contained is
+  the watchdog's deadline, which the model leaves out.
+- `writes`, `answered` and `ended` are history the invariants read, and `ev`
+  records the last action with its outcome; production keeps none of them.
+
+| Property | Guarantee |
+|---|---|
+| `oneTerminal` | No request gets a second terminal, so a written terminal stands as written, and each request whose caller's wait returned has its terminal. |
+| `noWaiterAfterStop` | Once the stop's section or a containment's has run, no caller waits on a request that has no terminal. |
+| `deadlineEnabled` | The deadline step of a caller that waits on a request with no terminal is enabled, and stays enabled under each state of the polling side: running, parked or ended. |
+
+The shell cases, which
+[the shell family](../crates/kestrike-tools/src/quint_check/shell.rs)
+declares, check `safety`, the conjunction of the three, with the free
+scheduler at `BOUND = 24` steps: 44,852 distinct states. The longest
+schedule takes 23 steps, five for each of the four requests (`submit`,
+`start`, `expire`, `take`, `publish`) and a stop's three (`close`, `leave`,
+`settle`), so the search covers every schedule of the instance to its end.
+The family declares the depth of that search, 24 states, and the judge
+refuses a completed log of another depth: a depth of 25 would hold a
+schedule that reaches the bound. Sixteen witnesses, each checked as the
+inverted invariant `not(witness)`, reach each answer of a submit, the take
+of a published terminal, a dropped result, a deadline under a parked and
+under an ended polling side, each of the three sections with a caller
+waiting on the request it ends, the supervisor's hold, and four further
+states: a containment over a stalled polling side
+(`witnessContainedStalled`), a wait that returns `Contained` while the
+polling side takes no step (`witnessAnsweredContained`), a published
+terminal read behind a containment (`witnessReadBehindContainment`) and all
+four requests answered `Complete` (`witnessAllComplete`). One mutation
+breaks `noWaiterAfterStop`: sections that end the entry's request only
+where no caller waits on it (`shell-mutant-stop-skips-the-waiters`), on the
+recipe of a proven stop with one caller waiting. `oneTerminal` and
+`deadlineEnabled` have no mutant among the cases. These are finite checks
+at the stated bound.

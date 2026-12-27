@@ -42,6 +42,7 @@ pub const RUN_TABLE: &[&str] = &[
     "saturation",
     "session",
     "settle",
+    "shell",
     "standbys",
     "starting",
     "suffix",
