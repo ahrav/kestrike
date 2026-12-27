@@ -693,9 +693,9 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   of shard formats 2 to 3. The target and each reconciler of the zone read the format of every stored replacement
   receipt: the gate reads no stored receipt. While a stored shard record states single reach, the target, the artifact
   of a planned rollback and each build that a host of the zone runs or can start is shown to carry the single-reach
-  window rule and prints the row `family=GenerationWait`: the gate compares that row of the target's listed set with
-  the row of each build that a fresh report names, and it reads no build of a host with a stale report or none, no
-  pair of two reported builds and no artifact of a planned rollback.
+  window rule and prints the row `family=GenerationWait`: at a `Start` and at a `Rollback` the gate compares that
+  row of the target's listed set with the row of each build that a fresh report names, and it reads there no build
+  of a host with a stale report or none, no pair of two reported builds and no artifact of a planned rollback.
 - **Timeout:** none.
 - **Deviation:** any of these fails: do not start. Where the failed item is a stop of the Action, on the record, the plan, a list, a listed set, a build, a stored shard record, a stored receipt or the record of an active volume, and a wave of the release is installed or a `Start` or a `Rollback` of the release sent earlier has no decision read, take step 2's end, as the Action's first stop states. A failed zone input alone, as a hold or an incomplete source, withholds the `Start` and is read again (Retry or reconcile). The gate itself stops only some of them. It holds on
   `holds.warm_up`, `holds.zone_host` and an incomplete `complete.store`, `complete.instances` or
