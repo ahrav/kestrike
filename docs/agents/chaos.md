@@ -87,6 +87,15 @@ It prints one finding a line as `<row>: <code>: <detail>` and exits 1, or prints
 nothing and exits 0. Exit 2 means an input was unreadable, a flag lacks its
 companion, or the check itself failed.
 
+Each option adds its checks, and an option whose value is empty counts as left
+out. Cut ahead of its `\`, the command's first line reads neither the project
+file nor a receipt, so where the ledger passes it exits 0 with nothing printed
+whatever those hold. With `--root ''`, as an unset shell variable gives it, the
+command compares no receipt with the tree: over a ledger with no row `held` or
+`fixed`, receipts that it reports as `stale-receipt` under `--root .` leave it
+at exit 0 with nothing printed. A pass is the pass of the words that ran:
+compare them with the command above before you report it.
+
 A fence probe runs with the tool `probe-fence`, as
 the identity the campaign runs as, and writes the fence's receipt. The tool starts
 the row's `probe.identity` and `probe.command` as written, with the campaign's
