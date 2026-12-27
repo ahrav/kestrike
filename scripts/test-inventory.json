@@ -1675,6 +1675,7 @@
             "failover::rollout::tests::rules::a_wave_restart_s_takeover_is_read_from_its_host_s_entry_at_the_record_s_tenure_above_the_admitted_one_alone",
             "failover::rollout::tests::rules::above_the_tenure_a_transfer_wrote_only_a_takeover_recovery_of_its_target_halts",
             "failover::rollout::tests::rules::admission_requires_an_enrolled_reporting_standby_and_owner_entries_at_the_recorded_tenure",
+            "failover::rollout::tests::rules::a_handoff_is_refused_over_a_named_standby_whose_entry_reads_the_phase_parked",
             "failover::rollout::tests::rules::an_abandon_of_a_replaced_action_abandons_its_retry",
             "failover::rollout::tests::rules::an_abandon_of_a_verified_action_keeps_its_verification",
             "failover::rollout::tests::rules::an_abandoned_action_is_not_graded_when_its_evidence_arrives",
