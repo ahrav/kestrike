@@ -6443,7 +6443,7 @@ impl<'c> Fleet<'c> {
             };
             *read += reads;
             views.drops += dropped;
-            views.moved += moves.get(&key).map_or(0, |moved| moved.1);
+            views.moved += moves.count(&key);
             views.writes += writes - dropped;
         }
         views
@@ -7349,12 +7349,30 @@ fn duties_acknowledged_each(
 pub(crate) type DutyCounts =
     std::rc::Rc<std::cell::RefCell<std::collections::BTreeMap<Key, (u64, u64)>>>;
 
+#[derive(Debug, Default)]
+pub(crate) struct Moves {
+    held: std::collections::BTreeMap<Key, (crate::storage::store::Version, u64)>,
+    batch: bool,
+    pending: Option<Key>,
+}
+
+impl Moves {
+    pub(crate) fn count(&self, key: &Key) -> u64 {
+        self.held.get(key).map_or(0, |held| held.1)
+    }
+
+    fn raise(&mut self, key: &Key, version: crate::storage::store::Version) -> bool {
+        let above = (self.held.get(key)).is_none_or(|held| version > held.0);
+        let held = self.held.entry(*key).or_insert((version, 0));
+        held.0 = held.0.max(version);
+        above
+    }
+}
+
+pub(crate) type DutyMoves = std::rc::Rc<std::cell::RefCell<Moves>>;
+
 /// The serving duties' volume-record writes that are drops of ended pairs ([`drops_ended_pairs`]), by key: their
 /// count, and each recorded pair the committed ones removed, in commit order.
-pub(crate) type DutyMoves = std::rc::Rc<
-    std::cell::RefCell<std::collections::BTreeMap<Key, (crate::storage::store::Version, u64)>>,
->;
-
 pub(crate) type DutyDrops =
     std::rc::Rc<std::cell::RefCell<std::collections::BTreeMap<Key, (u64, Vec<RecordedPair>)>>>;
 
@@ -7467,9 +7485,9 @@ impl Store for DutyCounted {
         let read = Ok(self.inner.read(key)?);
         if let (Key::Volume(_), Ok(Some(item))) = (key, &read) {
             let mut moves = self.moves.borrow_mut();
-            let (last, moved) = moves.entry(*key).or_insert((item.version, 0));
-            *moved += u64::from(*last != item.version);
-            *last = item.version;
+            if moves.raise(key, item.version) && moves.batch {
+                moves.pending = Some(*key);
+            }
         }
         let aimed = match (key, self.stale.aimed.get()) {
             (Key::Page(shard, _), Some((of, Stale::Page))) => (*shard == of).then_some(Stale::Page),
@@ -7498,6 +7516,7 @@ impl Store for DutyCounted {
             current.value = other.encode();
             self.stale.aimed.set(None);
             self.stale.served.set(true);
+            self.moves.borrow_mut().pending = None;
             return Ok(Some(current));
         }
         let at = match aimed {
@@ -7510,7 +7529,19 @@ impl Store for DutyCounted {
         };
         self.stale.aimed.set(None);
         self.stale.served.set(true);
+        self.moves.borrow_mut().pending = None;
         Ok(Some(earlier))
+    }
+
+    fn read_all(
+        &mut self,
+        keys: &[Key],
+    ) -> Vec<Result<Option<Item>, crate::storage::store::Unavailable>> {
+        use crate::storage::store::sim::Armed;
+        self.batch(true);
+        let reads = keys.iter().map(|key| self.read(key)).collect();
+        self.batch(false);
+        reads
     }
 
     fn write(&mut self, key: &Key, write: &Write) -> Outcome {
@@ -7547,6 +7578,9 @@ impl Store for DutyCounted {
             handoff_faults::Act::Answer(outcome) => outcome,
         };
         handoff_faults::answered(&self.fault, before, &self.inner, key, outcome);
+        if let (Key::Volume(_), Outcome::Committed(version)) = (key, outcome) {
+            self.moves.borrow_mut().raise(key, version);
+        }
         if let Some(read) = drop {
             // The store committed this drop inside this call when the key's versions grew and the last holds the
             // drop's bytes. The reply does not say: a commit can come with an unknown reply and a `Committed` reply
@@ -7580,6 +7614,16 @@ impl crate::storage::store::sim::Armed for DutyCounted {
     fn disarm(&mut self, before: usize) {
         self.inner.disarm(before);
     }
+
+    fn batch(&mut self, open: bool) {
+        let mut moves = self.moves.borrow_mut();
+        moves.batch = open;
+        if let Some(key) = moves.pending.take().filter(|_| !open)
+            && let Some(held) = moves.held.get_mut(&key)
+        {
+            held.1 += 1;
+        }
+    }
 }
 
 /// The store of a tenure's serving duties inside its holder host's store outages: inside an outage window of
@@ -7602,6 +7646,18 @@ impl<S: Store> Store for HostOut<S> {
         match self.out() {
             true => Err(crate::storage::store::Unavailable),
             false => self.inner.read(key),
+        }
+    }
+
+    fn read_all(
+        &mut self,
+        keys: &[Key],
+    ) -> Vec<Result<Option<Item>, crate::storage::store::Unavailable>> {
+        match self.out() {
+            true => (keys.iter())
+                .map(|_| Err(crate::storage::store::Unavailable))
+                .collect(),
+            false => self.inner.read_all(keys),
         }
     }
 

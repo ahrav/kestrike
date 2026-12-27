@@ -2731,6 +2731,15 @@ fn each_oracle_fails_each_rule_by_name_and_reads_a_missing_event_unrun() {
         Verdict::Pass,
         "one shard-record read more behind one new version of the volume record"
     );
+    let kept_pair = read_with(oracles::Views {
+        moved: 1,
+        ..watch.views
+    });
+    assert_eq!(
+        kept_pair.rule(),
+        Some(reads),
+        "a view that kept its pair's shard read behind a new version of the volume record"
+    );
     let twice_behind = read_with(oracles::Views {
         shard: 5,
         moved: 1,
