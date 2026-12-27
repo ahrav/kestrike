@@ -339,7 +339,7 @@
              "report": "report",
              "report ids": ["coverage-page-near-cap", "coverage-saturated", "hold-store", "mutation-backlog-full",
                             "store-instance-change", "store-refused-rate", "store-regression", "store-unavailable-rate",
-                            "store-unknown-rate"],
+                            "store-unknown-rate", "withdrawn-regression"],
              "sources": ["report", "status"],
              "prefix": "entries.",
              "status": "status",

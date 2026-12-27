@@ -806,6 +806,14 @@ pub(crate) fn first_format_held() -> Twin<Option<Metadata>> {
     }
 }
 
+/// The two causes for which a coverage page withdraws the owner's authority: a store regression and a newer fence.
+pub(crate) fn withdrawn_regression() -> Twin<Option<Withdrawal>> {
+    Twin {
+        fault: Some(Withdrawal::Regression),
+        clean: Some(Withdrawal::NewerFence),
+    }
+}
+
 /// One record of a history.
 #[derive(Debug, Clone)]
 pub(crate) enum Step {
@@ -910,7 +918,7 @@ type Build = fn(&Value, bool) -> Vec<Step>;
 /// The history builder of each row's control, keyed by the name the row's `control` field holds; its clean twin is
 /// the same builder under the name the row's `clean` field holds.
 pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
-    let rows: [(&'static str, Build); 93] = [
+    let rows: [(&'static str, Build); 94] = [
         ("store_regression", |row, f| {
             entries(span(row), |_, e| e.watermark = store_regression().pick(f))
         }),
@@ -1481,6 +1489,12 @@ pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
             entries(span(row), |_, e| {
                 e.metadata = first_format_held().pick(f);
                 (e.serving, e.phase) = (Some(State::Recovering), Some(Phase::Recovering));
+            })
+        }),
+        ("withdrawn_regression", |row, f| {
+            entries(span(row), |_, e| {
+                e.serving = Some(State::Withdrawn);
+                e.withdrawal = withdrawn_regression().pick(f);
             })
         }),
     ];

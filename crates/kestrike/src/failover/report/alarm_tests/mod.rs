@@ -1981,7 +1981,7 @@ fn the_part_count_refuses_an_empty_slice() {
 fn the_shipped_catalog_validates() {
     let catalog = catalog();
     assert_eq!(validate(&catalog, &controls::names()), []);
-    assert_eq!(catalog["rows"].as_array().unwrap().len(), 93);
+    assert_eq!(catalog["rows"].as_array().unwrap().len(), 94);
     let routes = catalog["routes"].as_array().unwrap();
     assert_eq!(routes.len(), 9, "nine route classes");
 }
@@ -2036,6 +2036,7 @@ const PAGING: &[&str] = &[
     "fence-overdue",
     "shard-unserved",
     "moved-unserved",
+    "withdrawn-regression",
 ];
 
 /// The rows of the shipped catalog that page are exactly the listed ones, so a row demoted to `ticket` or promoted
@@ -2086,7 +2087,7 @@ fn the_paging_rows_are_the_listed_ones_and_none_pages_on_missing_data() {
 /// For each label field that a row's `in` condition or `where` filter names, the labels no row names. A label a
 /// contract adds to one of these tables joins a row or this list.
 const QUIET_LABELS: &[(&str, &str, &[&str])] = &[
-    ("report", "entries.watermark", &["unavailable", "clear"]),
+    ("report", "entries.watermark", &[]),
     (
         "report",
         "entries.serving",
@@ -2370,6 +2371,11 @@ fn filter_twins() -> Vec<(&'static str, &'static str, Value)> {
         ("owner-ended-fault", "entries.role", "standby".into()),
         ("metadata-unsupported", "entries.phase", "held".into()),
         ("first-format-held", "entries.phase", "held".into()),
+        (
+            "withdrawn-regression",
+            "entries.watermark",
+            "regression".into(),
+        ),
     ]
 }
 
@@ -2446,6 +2452,29 @@ fn the_withdrawal_filters_name_their_causes() {
         .cloned()
         .collect();
     assert_eq!(named("retirement-requested"), unplanned);
+}
+
+/// An entry withdrawn for a store regression pages once whatever its watermark reads: the row of the client's alarm
+/// pages it where the client raised one, and `withdrawn-regression` where it raised none or none was read.
+#[test]
+fn a_regression_withdrawal_pages_once_under_each_watermark() {
+    use crate::failover::report::{VolumeEntry, Watermark, Withdrawal};
+    for (watermark, row) in [
+        (Watermark::Unavailable, "withdrawn-regression"),
+        (Watermark::Clear, "withdrawn-regression"),
+        (Watermark::Regression, "store-regression"),
+        (Watermark::Log, "store-regression"),
+        (Watermark::Checkpoint, "store-regression"),
+        (Watermark::Namespace, "store-instance-change"),
+    ] {
+        let (firing, _) = report_rows_firing(VolumeEntry {
+            serving: Some(crate::failover::serving::State::Withdrawn),
+            withdrawal: Some(Withdrawal::Regression),
+            watermark,
+            ..controls::owner()
+        });
+        assert_eq!(firing, [(row.to_owned(), 1)], "{watermark:?}");
+    }
 }
 
 /// Every row fires exactly once on its control history and never on its clean twin, each built with the thresholds
