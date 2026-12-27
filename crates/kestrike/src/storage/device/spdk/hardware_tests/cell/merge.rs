@@ -2095,6 +2095,7 @@ pub(crate) fn command(
     if let Err(why) = prepared(&given, user, placed, &digest) {
         return usage(&why);
     }
+    let _said = super::said::Deferred::begin();
     let lock = match lock(&given.state) {
         Ok(lock) => lock,
         Err(error) => {

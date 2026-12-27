@@ -337,4 +337,35 @@ fn a_gated_probe_of_an_owner_of_another_session_frees_the_lifecycle_lock_ahead_o
     assert_eq!(exit.as_deref().ok(), Some("1"), "the child's end: {ended}");
     assert!(ended.success(), "{ended}");
 }
+
+#[test]
+fn a_gated_probe_frees_the_lifecycle_lock_ahead_of_the_stalled_line_of_a_leftover_it_cleared() {
+    use std::os::unix::ffi::OsStringExt;
+    const ROOT: &str = "KESTRIKE_CELL_CASE_STALLED_LEFTOVER";
+    if let Some(root) = stalled_child_root(ROOT) {
+        super::super::super::gated::boundary_tests::probed_over_an_empty_leftover(&root);
+        return;
+    }
+    let case = concat!(
+        "storage::device::spdk::hardware_tests::cell::commands_tests::replaced::",
+        "a_gated_probe_frees_the_lifecycle_lock_ahead_of_the_stalled_line_of_a_leftover_it_cleared",
+    );
+    let scratch = Scratch::new();
+    let root = scratch.path();
+    let state = || {
+        let path = std::fs::read(root.join("state"))?;
+        Ok::<_, std::io::Error>(std::path::PathBuf::from(OsString::from_vec(path)))
+    };
+    let (text, ended) = stalled(case, (ROOT, root), || lifecycle(&state()?));
+    let opening = "removed the staging entry \"cell-boundary.1.tmp\" in ";
+    let closing = format!(": a file of user {} with one name, empty\n", euid());
+    let one_line = text.matches('\n').count() == 1;
+    assert!(
+        text.starts_with(opening) && text.ends_with(&closing) && one_line,
+        "the probe's error stream: {text:?}"
+    );
+    let exit = std::fs::read_to_string(root.join("ended"));
+    assert_eq!(exit.as_deref().ok(), Some("0"), "the child's end: {ended}");
+    assert!(ended.success(), "{ended}");
+}
 }
