@@ -5291,6 +5291,73 @@ fn a_get_whose_first_chunk_differs_reads_mismatched_though_every_later_chunk_mat
     stop(&mut rig, tenure).unwrap();
 }
 
+/// The record is 48 bytes of metadata and 241,011 of body, 241,059 together, so its last word holds three bytes. A complete get of it reads `Hit` under the class of its own length, and `Mismatched` under a class one byte shorter and under one a byte longer. A record with one wrong byte in a full word, or in one of the three places of its tail, reads `Mismatched` under the class of its own length.
+#[test]
+fn a_get_of_241_011_bytes_hits_under_its_own_length_and_its_own_bytes_alone() {
+    const METADATA: usize = 48;
+    const BODY: usize = 241_011;
+    const RECORD: usize = METADATA + BODY;
+    const TAIL: usize = RECORD - RECORD % 8;
+    assert_eq!(RECORD - TAIL, 3, "the bytes of the record's tail");
+    let class = |body| Class {
+        metadata: METADATA,
+        body,
+    };
+    let large = Shape {
+        classes: vec![class(BODY)],
+        ..shape()
+    };
+    let scratch = Scratch::new();
+    let arena = large.arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, large.bytes);
+    let storages = Storages::default();
+    let (record, tenure) = open(&mut rig, scratch.path(), &large, &storages, &mut || Ok(()));
+    let mut tenure = tenure.unwrap_or_else(|| panic!("{record:?}"));
+    let read = [class(BODY), class(BODY - 1), class(BODY + 1)];
+    let mut ops = Local::new(&mut rig, &mut tenure, SEED, &large.classes).unwrap();
+    let of = |op: Op, key: u64, class: usize| Request {
+        op,
+        key,
+        version: 1,
+        class,
+    };
+    let wrong = [
+        None,
+        Some(METADATA + 1000),
+        Some(TAIL),
+        Some(TAIL + 1),
+        Some(TAIL + 2),
+    ];
+    for (key, wrong) in (0u64..).zip(wrong) {
+        let mut bytes = content(SEED, key, 1, RECORD);
+        if let Some(at) = wrong {
+            bytes[at] ^= 0x01;
+        }
+        let fill = of(Op::Fill, key, 0);
+        ops.write_prepared(fill, Some(bytes));
+        assert_eq!(ops.start(key, fill), None);
+        assert_eq!(drained(&mut ops, || {}), [(key, Outcome::Acked)]);
+    }
+    ops.classes = &read;
+    let rows = [
+        (0, 0, Outcome::Hit),
+        (0, 1, Outcome::Mismatched),
+        (0, 2, Outcome::Mismatched),
+        (1, 0, Outcome::Mismatched),
+        (2, 0, Outcome::Mismatched),
+        (3, 0, Outcome::Mismatched),
+        (4, 0, Outcome::Mismatched),
+        (0, 0, Outcome::Hit),
+    ];
+    for (id, (key, class, outcome)) in (10u64..).zip(rows) {
+        assert_eq!(ops.start(id, of(Op::Get, key, class)), None);
+        let ended = drained(&mut ops, || {});
+        assert_eq!(ended, [(id, outcome)], "key {key} class {class}");
+    }
+    drop(ops);
+    stop(&mut rig, tenure).unwrap();
+}
+
 #[test]
 fn a_failed_get_reads_mismatched_behind_other_bytes_or_bytes_past_its_class_and_error_behind_the_pattern_s_bytes_within_it()
  {
