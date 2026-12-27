@@ -17,6 +17,7 @@ use super::ena_hardware_tests::hex;
 use super::fetch::{Decider, FetchConfig, Outcome, OutcomeCounts, Releases, Terminal};
 use super::frame::{Direction, Header, Kind, Status, encode, parse, seal};
 use super::frame_tests::put_frame;
+use super::geometry::FRAGMENT_LEN;
 use super::link::{Faults, LinkEnd, Net, network, rx_drawn_stands};
 use super::packet::{PacketLease, PacketPool};
 use super::requests::{RequestId, RequestTable};
@@ -3113,6 +3114,31 @@ fn sealed_over(
     [&encoded[..], body].concat()
 }
 
+/// Starting at turn `start`, `held_reply` intercepts owner-to-client datagrams for up to 100 turns and returns all datagrams collected through the first turn that brings the total to `count` or more, or through the final turn.
+fn held_reply<'m, D: Datagrams<'m>>(
+    client: &mut Client<'m, D>,
+    owner: &mut Owner,
+    owner_end: &mut LinkEnd<'_>,
+    net: &Rc<RefCell<Net<'_>>>,
+    start: u64,
+    count: usize,
+) -> Vec<Vec<u8>> {
+    let mut queued = Vec::new();
+    for turn in start..start + 100 {
+        net.borrow_mut().advance(turn);
+        let _ = client.poll(turn * 100);
+        owner.turn(owner_end, turn * 100);
+        net.borrow_mut().retain(0, |frame| {
+            queued.push(frame.to_vec());
+            false
+        });
+        if queued.len() >= count {
+            break;
+        }
+    }
+    queued
+}
+
 /// The session admits the validly sealed DATA frame, but the client drops it on a body crc mismatch. `poll` counts one dropped datagram; `client.admitted(id)` and `client.fetch_report().dropped` remain unchanged.
 #[test]
 fn a_data_frame_sealed_over_a_wrong_body_crc_is_no_admitted_frame_of_its_get() {
@@ -3129,19 +3155,7 @@ fn a_data_frame_sealed_over_a_wrong_body_crc_is_no_admitted_frame_of_its_get() {
         .get([1; 32], 0, 1 << 20, start * 100, 1_000_000)
         .unwrap();
     let crc = Crc32c::detect();
-    let mut queued = Vec::new();
-    for turn in start..start + 100 {
-        net.borrow_mut().advance(turn);
-        let _ = client.poll(turn * 100);
-        owner.turn(&mut owner_end, turn * 100);
-        net.borrow_mut().retain(0, |frame| {
-            queued.push(frame.to_vec());
-            false
-        });
-        if queued.len() >= 3 {
-            break;
-        }
-    }
+    let queued = held_reply(&mut client, &mut owner, &mut owner_end, &net, start, 3);
     let kinds = |frame: &Vec<u8>| parse(crc, frame, false).unwrap().header().kind;
     let sent: Vec<Kind> = queued.iter().map(kinds).collect();
     assert_eq!(
@@ -3197,19 +3211,7 @@ fn a_fragment_the_window_refuses_is_dropped_without_a_body_crc_failure() {
         .get([1; 32], 0, 1 << 20, start * 100, 1_000_000)
         .unwrap();
     let crc = Crc32c::detect();
-    let mut queued = Vec::new();
-    for turn in start..start + 100 {
-        net.borrow_mut().advance(turn);
-        let _ = client.poll(turn * 100);
-        owner.turn(&mut owner_end, turn * 100);
-        net.borrow_mut().retain(0, |frame| {
-            queued.push(frame.to_vec());
-            false
-        });
-        if queued.len() >= 3 {
-            break;
-        }
-    }
+    let queued = held_reply(&mut client, &mut owner, &mut owner_end, &net, start, 3);
     let kinds = |frame: &Vec<u8>| parse(crc, frame, false).unwrap().header().kind;
     let sent: Vec<Kind> = queued.iter().map(kinds).collect();
     assert_eq!(
@@ -3258,6 +3260,153 @@ fn a_fragment_the_window_refuses_is_dropped_without_a_body_crc_failure() {
         duplicates + 1,
         "premise: the session admitted the sealed frame's sequence"
     );
+}
+
+/// With the data key retained, each poll drops the wanted DATA frame sealed over a wrong body CRC and accepts its partner for the GET, whether the bad frame arrives first or second.
+#[test]
+fn a_data_frame_sealed_over_a_wrong_body_crc_is_dropped_in_each_position_of_a_pair() {
+    let source = object(5 * FRAGMENT_LEN as usize, 89);
+    let pool = receive_pool();
+    let releases = releases();
+    let (client_end, mut owner_end, net) = network(64, 8384, 89, [Faults::default(); 2]);
+    let mut owner = Owner::new(vec![([1; 32], source.clone())]);
+    let mut client = client(&pool, &releases, client_end);
+    client.session(0);
+    let (link, end) = (&net, &mut owner_end);
+    let start = drive(&mut client, &mut owner, end, link, 0, 1_000, active);
+    let id = client
+        .get([1; 32], 0, 1 << 20, start * 100, 1_000_000)
+        .unwrap();
+    let crc = Crc32c::detect();
+    let queued = held_reply(&mut client, &mut owner, &mut owner_end, &net, start, 6);
+    let kinds = |frame: &Vec<u8>| parse(crc, frame, false).unwrap().header().kind;
+    let sent: Vec<Kind> = queued.iter().map(kinds).collect();
+    assert_eq!(
+        sent,
+        [
+            Kind::Start,
+            Kind::Data,
+            Kind::Data,
+            Kind::Data,
+            Kind::Data,
+            Kind::Data
+        ],
+        "premise: the reply"
+    );
+    let now = (start + 100) * 100;
+    net.borrow_mut().inject(0, &queued[0]);
+    net.borrow_mut().inject(0, &queued[1]);
+    let report = client.poll(now);
+    assert_eq!(
+        (report.accepted, client.admitted(id)),
+        (2, 2),
+        "premise: the first DATA frame verified, so the client keeps its data key"
+    );
+    let wrong = |honest: &Vec<u8>| {
+        let honest = parse(crc, honest, false).unwrap();
+        let wrong = honest.body_crc() ^ 1;
+        let sealed = sealed_over(crc, &owner.ring, &honest.header(), honest.raw_body(), wrong);
+        let refused = parse(crc, &sealed, false).unwrap().check_body(crc);
+        assert!(refused.is_err(), "premise: the body fails its crc");
+        sealed
+    };
+    let pairs = [
+        [wrong(&queued[2]), queued[3].clone()],
+        [queued[4].clone(), wrong(&queued[5])],
+    ];
+    let (fragments, duplicates) = (
+        client.fetch_report().dropped,
+        client.session_report().duplicate,
+    );
+    for (at, pair) in pairs.iter().enumerate() {
+        for frame in pair {
+            net.borrow_mut().inject(0, frame);
+        }
+        let report = client.poll(now + 100 * (at as u64 + 1));
+        assert_eq!(
+            (report.received, report.accepted, report.dropped),
+            (2, 1, 1),
+            "pair {at}"
+        );
+        assert_eq!(
+            client.admitted(id),
+            3 + at as u32,
+            "the count takes one frame of pair {at}"
+        );
+    }
+    assert_eq!(
+        client.fetch_report().dropped,
+        fragments,
+        "no sealed frame reached the fetch core"
+    );
+    for honest in &queued[2..] {
+        net.borrow_mut().inject(0, honest);
+    }
+    let _ = client.poll(now + 300);
+    assert_eq!(
+        client.session_report().duplicate,
+        duplicates + 4,
+        "premise: the session admitted the sequence of each frame of both pairs"
+    );
+}
+
+#[test]
+fn a_wanted_fragment_under_the_kept_key_takes_no_second_crc_pass() {
+    use crate::isa_witness::{Kernel, detected, runs};
+    let source = object(4 * FRAGMENT_LEN as usize, 89);
+    let pool = receive_pool();
+    let releases = releases();
+    let (client_end, mut owner_end, net) = network(64, 8384, 89, [Faults::default(); 2]);
+    let mut owner = Owner::new(vec![([1; 32], source.clone())]);
+    let mut client = client(&pool, &releases, client_end);
+    client.session(0);
+    let (link, end) = (&net, &mut owner_end);
+    let start = drive(&mut client, &mut owner, end, link, 0, 1_000, active);
+    let id = client
+        .get([1; 32], 0, 1 << 20, start * 100, 1_000_000)
+        .unwrap();
+    let crc = Crc32c::detect();
+    let queued = held_reply(&mut client, &mut owner, &mut owner_end, &net, start, 5);
+    let kinds = |frame: &Vec<u8>| parse(crc, frame, false).unwrap().header().kind;
+    let sent: Vec<Kind> = queued.iter().map(kinds).collect();
+    assert_eq!(
+        sent,
+        [Kind::Start, Kind::Data, Kind::Data, Kind::Data, Kind::Data],
+        "premise: the reply"
+    );
+    let now = (start + 100) * 100;
+    let mut polled = |frames: &[Vec<u8>], at: u64| {
+        for frame in frames {
+            net.borrow_mut().inject(0, frame);
+        }
+        let folds = runs(Kernel::CrcPmull);
+        let report = client.poll(now + at);
+        (
+            (report.accepted, report.dropped),
+            runs(Kernel::CrcPmull) - folds,
+        )
+    };
+    let first = polled(&queued[..1], 0);
+    let derived = polled(&queued[1..2], 100);
+    let alone = polled(&queued[2..3], 200);
+    let paired = polled(&queued[3..], 300);
+    assert_eq!(
+        [first.0, derived.0, alone.0, paired.0],
+        [(1, 0), (1, 0), (1, 0), (2, 0)],
+        "premise: the client accepts each frame"
+    );
+    assert_eq!(client.admitted(id), 5, "premise: the GET admits each frame");
+    if detected!(aarch64: "neon", "aes", "sha3", "crc").present {
+        assert!(
+            derived.1 > 0,
+            "premise: the check of the body whose digest derives the key runs the fold"
+        );
+        assert_eq!(
+            (alone.1, paired.1),
+            (0, 0),
+            "the fold runs over no body whose checksum the digest's pass returned"
+        );
+    }
 }
 
 /// A logical request's account in the campaign's ledger: the client's terminal observation, a refusal at
