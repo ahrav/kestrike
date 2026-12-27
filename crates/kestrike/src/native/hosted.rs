@@ -394,6 +394,9 @@ const STEPS: &str = "the first word is serve, stop, start-fail, check, fill, put
 const HUGEPAGES: &str = "/sys/kernel/mm/hugepages";
 /// The kernel's source of a fresh identity at each read.
 const RUN: &str = "/proc/sys/kernel/random/uuid";
+/// One read of [`RUN`] gives 37 bytes: 32 hexadecimal digits, four hyphens
+/// and one line feed.
+const RUN_BYTES: u64 = 37;
 /// The record a `serve` publishes when it reports ready.
 const READY: &str = "ready";
 /// The record a start publishes behind its release.
@@ -2642,16 +2645,21 @@ pub(crate) fn admitted_on(
     Ok(((lock, own), mappings, run))
 }
 
-/// `identity` returns the original text of `source`, including any
-/// surrounding whitespace.
+/// `identity` accepts at most [`RUN_BYTES`] bytes from `source`.
 ///
 /// # Errors
 ///
+/// `identity` returns an error if `source` exceeds [`RUN_BYTES`] bytes.
 /// `identity` returns an error if reading `source` as UTF-8 fails, if its
 /// trimmed text is empty, or if `kernel_run` rejects the trimmed text.
 pub(crate) fn identity(source: &Path) -> Result<String, String> {
-    let run = std::fs::read_to_string(source);
+    let run = File::open(source).and_then(|source| Host::fitting(source, RUN_BYTES));
     let run = run.map_err(|error| format!("the start's identity: {error}"))?;
+    let Some(run) = run else {
+        return Err(format!(
+            "the start's identity: its source holds more than {RUN_BYTES} bytes"
+        ));
+    };
     if run.trim().is_empty() {
         return Err("the start's identity: the kernel gave none".to_owned());
     }
