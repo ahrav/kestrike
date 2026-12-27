@@ -11474,7 +11474,8 @@ enum Sees {
 /// instant's record and for the answer to a streaming fill's ask alike. The fill's first reading starts its wait
 /// and its second one is the wait's first look at the limit. In one of the two the clock comes to where `Sees`
 /// says, the watcher gets its first turn, and the reading returns behind that watcher's end. A watcher that waits
-/// for the limit to be set does not end there, and the reading returns after a pause.
+/// for the limit to be set does not end there, and the reading returns after a pause. Behind a watcher that did not
+/// end the clock stands at the limit, so the fill's wait ends and the case reads what the fill did.
 #[test]
 fn a_fill_relays_a_record_that_its_watcher_first_sees_inside_the_limit_of_its_wait_and_none_first_seen_behind_it()
  {
@@ -11561,6 +11562,9 @@ fn seen_in_the_wait(instant: Instant, sees: Sees) {
                     time.store(at + limit - inside, Ordering::Release);
                     gate.store(true, Ordering::Release);
                     let ends = until(&|| ended.load(Ordering::Acquire), bound);
+                    if !ends {
+                        time.store(at + limit, Ordering::Release);
+                    }
                     within.store(ends, Ordering::Release);
                 }
                 (sees != Sees::BehindAnUnreadStart || reading > 1).then_some(at)
