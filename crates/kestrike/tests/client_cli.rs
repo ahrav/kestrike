@@ -633,6 +633,47 @@ fn every_refused_command_line_exits_two_with_the_usage_before_any_effect() {
         assert_eq!(entries(&dir), ["end", "ready"], "{line:?}");
         assert_eq!(files(&dir), stood, "{line:?}");
     }
+    // A word whose value is missing is refused by its own name, whatever follows it: no value opens with `--`.
+    let mut valueless = good.clone();
+    let shard = good.iter().position(|word| *word == "--shard").unwrap();
+    valueless.remove(shard + 1);
+    let missing: [(Vec<&OsStr>, &str); 4] = [
+        (
+            valueless,
+            "--shard takes a value, and --principal stands in its place",
+        ),
+        (
+            vec!["check".as_ref(), "--state".as_ref(), "--".as_ref(), state],
+            "--state takes a value, and -- stands in its place",
+        ),
+        (
+            vec![
+                "fill".as_ref(),
+                "--state".as_ref(),
+                state,
+                "--seed".as_ref(),
+                "--limit-ms".as_ref(),
+                "1000".as_ref(),
+            ],
+            "--seed takes a value, and --limit-ms stands in its place",
+        ),
+        (
+            vec!["check".as_ref(), "--state".as_ref()],
+            "--state takes a value",
+        ),
+    ];
+    for (line, reason) in missing {
+        let output = client(&line);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{line:?}: {stderr}");
+        let opened = format!("kestrike-client: {reason}\nusage: kestrike-client serve|start-fail");
+        assert!(stderr.starts_with(&opened), "{line:?}: {stderr}");
+        let closed = format!("command\nkestrike-client: refused with 2: {reason}\n");
+        assert!(stderr.ends_with(&closed), "{line:?}: {stderr}");
+        assert!(output.stdout.is_empty(), "{line:?}");
+        assert_eq!(entries(&dir), ["end", "ready"], "{line:?}");
+        assert_eq!(files(&dir), stood, "{line:?}");
+    }
     // `--recovery-ms` and `--teardown-ms` accept 1000 through 86400000 milliseconds inclusive. A leading `+`
     // or a leading zero makes `--port` invalid; a leading `+` also makes the port in `--peer` invalid.
     let outside = [

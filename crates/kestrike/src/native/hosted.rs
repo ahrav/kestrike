@@ -837,7 +837,8 @@ struct Words {
 }
 
 impl Words {
-    /// Reads `args` as options of `known` names, each with one value, up to an optional `--`.
+    /// Reads `args` as options of `known` names, each with one value, up to an optional `--`. A value opens
+    /// with no `--`.
     fn read(mut args: impl Iterator<Item = OsString>, known: &[&str]) -> Result<Self, String> {
         let mut options = Vec::new();
         while let Some(name) = args.next() {
@@ -850,6 +851,13 @@ impl Words {
                 return Err(format!("{name} is no word of this step"));
             }
             let value = args.next().ok_or_else(|| format!("{name} takes a value"))?;
+            // A VALUE IS NO WORD: no word of the program takes a value that opens with `--`, so such a value is the next word of a line whose `name` lost its value. The refusal names `name`, where a read of that word as the value would name whatever follows it.
+            if value.as_encoded_bytes().starts_with(b"--") {
+                let next = value.to_string_lossy();
+                return Err(format!(
+                    "{name} takes a value, and {next} stands in its place"
+                ));
+            }
             options.push((name, value));
         }
         let rest = None;

@@ -485,7 +485,8 @@
 //! effect. The refusal's first line is its reason, and its last line,
 //! behind the usage, holds that reason again as
 //! `kestrike-client: refused with 2: <reason>`, so the last lines of a
-//! unit's journal hold it. The lines are a best effort: the step waits at most two
+//! unit's journal hold it. No value opens with `--`: a word that such a
+//! word follows lost its value and is refused by its own name. The lines are a best effort: the step waits at most two
 //! seconds on an error stream that does not take them, and exits 2
 //! whether or not they went out. A start, a stop and a check exit 1 where the step could not run
 //! or ended otherwise than its rule for 0 asks, with the reason on the
