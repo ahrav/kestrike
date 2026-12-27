@@ -194,9 +194,10 @@ const MUTANTS: &[(&str, &str, &str, Pairs)] = &[
     ("release-before-durable", "tombLost", "RecoveredIntact", RELEASE_EARLY),
     ("fallback-keeps-base", "coldFallbackRemovedKey", "NoResurrection",
      &[(DROP, "base' = base, cut' = reserved, chain' = [],"), UNNAME]),
-    // The next open refuses a kept chain whose damaged block it still reads, so a kept chain alone returns nothing
-    // under whole-load refusal, and this control also admits the damaged load.
-    ("fallback-keeps-chain", "coldFallback", "DroppedNeverReturns", &[(DROP, KEEPS_CHAIN), UNNAME, INSTALLS_DAMAGED]),
+    // The drop keeps the predecessor's chain and leaves out the lost tenure's own suffix, the damaged one, so the next
+    // open meets no damage from the cut to a certified end and replays X's INSERT from the kept chain.
+    ("fallback-keeps-chain", "coldFallback", "DroppedNeverReturns",
+     &[(DROP, "base' = Set(), cut' = cut, chain' = chain,"), UNNAME]),
     ("fallback-leaves-suffix", "fallBackUnnames", "UnnamedHoldsNothing", &[(DROP, KEEPS_CHAIN)]),
     ("cold-open-reloads-durable", "coldAgain", "ColdOpenIsEmpty",
      &[(RECOVERED_DAMAGE, "recovered' = if (cold) durableLive else loaded.map(p => p._2), damage' = damaged,"),
@@ -222,6 +223,8 @@ const MUTANT_RECIPES: &[(&str, Recipe)] = &[
     ("release-beside-damage", &[&[FILL_X, "seal", COMPLETE, "certify", "publish", EVICT_X, "seal", "fill(1, 1, false)",
                                   "corrupt(0)", "lose", "recover"]]),
     ("installs-the-other-set", &[SAME_LEVEL, &["recover"]]),
+    ("fallback-keeps-chain", &[&[FILL_X, "seal", COMPLETE, "lose", "recover", FILL_Y, "seal", COMPLETE, "certify",
+                                 "corrupt(3)", "lose", "fallBack", "recover"]]),
 ];
 
 #[rustfmt::skip]
