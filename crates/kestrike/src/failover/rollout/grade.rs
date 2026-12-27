@@ -11,6 +11,9 @@ use crate::failover::zone_loop::status::ShardState;
 use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration, session_of};
 use crate::storage::Readiness;
 
+/// `VERSION` identifies the rules [`graded`] uses to grade an admitted action.
+pub(crate) const VERSION: u32 = 1;
+
 /// The grade of one admitted action on one tick.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Grade {
