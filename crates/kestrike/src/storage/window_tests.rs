@@ -452,7 +452,6 @@ fn an_object_stays_new_behind_sixty_five_later_binds_until_the_run_stands() {
 }
 
 #[test]
-#[test]
 fn a_window_s_victim_that_the_journal_refuses_leaves_the_call_with_no_more_work() {
     let storage = filled(&[11, 12, 21, 26]);
     refuse_four(&storage);
