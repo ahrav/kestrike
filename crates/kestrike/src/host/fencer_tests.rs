@@ -148,6 +148,25 @@ pub(super) fn connected<D>(disk: D, pair: Pair) -> impl FnOnce() -> Connected<D>
     move || Ok((disk, pair))
 }
 
+const HELD_SIGNATURE: crate::storage::Unwritten =
+    crate::storage::Unwritten::Guard(crate::storage::HeldBack::Signature);
+const HELD_UNREAD: crate::storage::Unwritten =
+    crate::storage::Unwritten::Guard(crate::storage::HeldBack::Unread);
+pub(crate) const SLOT_READS: usize = 2;
+pub(crate) const ZFS_LIST_READS: usize = 1;
+pub(crate) const BTRFS_READS: usize = 1;
+pub(crate) const UBERBLOCK_READS: usize = 32;
+pub(crate) const LOOK_READS: usize = SLOT_READS + ZFS_LIST_READS + BTRFS_READS + UBERBLOCK_READS;
+
+/// Fault scripts reserve the first [`LOOK_READS`] entries for the look, so `faults` apply to the commands behind
+/// it.
+pub(crate) fn behind_the_look(
+    faults: impl IntoIterator<Item = Option<Fault>>,
+) -> Vec<Option<Fault>> {
+    let look = std::iter::repeat_n(None, LOOK_READS);
+    look.chain(faults).collect()
+}
+
 pub(crate) fn fencer_of<'a, D: Disk>(
     disk: D,
     pair: Pair,
@@ -2224,6 +2243,9 @@ fn the_fresh_rows_agree_between_the_card_and_the_fencer() {
         "read silent",
         "read corrupt",
         "register wrong key",
+        "look signature",
+        "look slot failed",
+        "look place failed",
     ];
     for row in rows {
         let scripted =
@@ -2243,11 +2265,14 @@ fn the_fresh_rows_agree_between_the_card_and_the_fencer() {
             }
             "write deposed" => card.write_status = Some(conflict()),
             "write failed" => card.write_status = Some(failing),
-            "write silent" => card.stop_at = Some(5),
+            "write silent" => card.stop_at = Some(6),
             "read once" => card.read_status = Some(failing),
             "read deposed" => card.read_status = Some(conflict()),
-            "read silent" => card.stop_at = Some(6),
+            "read silent" => card.stop_at = Some(7),
             "read corrupt" => card.torn = 2,
+            "look signature" => card.held = Some(HELD_SIGNATURE),
+            "look slot failed" => card.look_status = Some(failing),
+            "look place failed" => card.held = Some(HELD_UNREAD),
             "register wrong key" => card.fail = Some("register"),
             _ => {}
         }
@@ -2277,21 +2302,27 @@ fn the_fresh_rows_agree_between_the_card_and_the_fencer() {
             _ => {}
         }
         let (disk, control) = host(&registry, own(), 1);
+        if row == "look signature" {
+            control.shared_media().borrow_mut()[65_600..65_608].copy_from_slice(b"_BHRfS_M");
+        }
+        let before = control.shared_media().borrow().clone();
         let arena = reserving_arena();
         let clock = Driving::new(
             &control,
             match row {
-                "write deposed" => vec![Some(Fault::Status(conflict()))],
-                "write failed" => vec![Some(Fault::Status(failing))],
-                "write silent" => vec![Some(Fault::DropCompletion)],
-                "read once" => vec![None, Some(Fault::Status(failing))],
-                "read deposed" => vec![None, Some(Fault::Status(conflict()))],
-                "read silent" => vec![None, Some(Fault::DropCompletion)],
-                "read corrupt" => vec![
+                "look slot failed" => vec![Some(Fault::Status(failing))],
+                "look place failed" => vec![None, None, Some(Fault::Status(failing))],
+                "write deposed" => behind_the_look([Some(Fault::Status(conflict()))]),
+                "write failed" => behind_the_look([Some(Fault::Status(failing))]),
+                "write silent" => behind_the_look([Some(Fault::DropCompletion)]),
+                "read once" => behind_the_look([None, Some(Fault::Status(failing))]),
+                "read deposed" => behind_the_look([None, Some(Fault::Status(conflict()))]),
+                "read silent" => behind_the_look([None, Some(Fault::DropCompletion)]),
+                "read corrupt" => behind_the_look([
                     None,
                     Some(Fault::CorruptSuccess),
                     Some(Fault::CorruptSuccess),
-                ],
+                ]),
                 _ => Vec::new(),
             },
         );
@@ -2350,14 +2381,14 @@ fn the_fresh_rows_agree_between_the_card_and_the_fencer() {
                     admissions,
                     [(3, false)]
                         .into_iter()
-                        .chain(std::iter::repeat_n((3, true), reads))
+                        .chain(std::iter::repeat_n((3, true), LOOK_READS + reads))
                         .collect::<Vec<_>>(),
                     "{row}"
                 );
                 assert_eq!(
                     medium,
-                    1 + reads,
-                    "{row}: one activation-unit write and its read-backs"
+                    LOOK_READS + 1 + reads,
+                    "{row}: the look, one activation-unit write and its read-backs"
                 );
                 assert!(matches!(fencer.release(), Release::Driver(_)), "{row}");
             }
@@ -2399,7 +2430,7 @@ fn the_fresh_rows_agree_between_the_card_and_the_fencer() {
                     "{row}"
                 );
                 assert_eq!(refused.flip.is_none(), row == "write deposed", "{row}");
-                assert_eq!(medium, 1, "{row}");
+                assert_eq!(medium, LOOK_READS + 1, "{row}");
                 assert!(matches!(fencer.release(), Release::Driver(_)), "{row}");
             }
             "report silent" | "write silent" => {
@@ -2430,7 +2461,11 @@ fn the_fresh_rows_agree_between_the_card_and_the_fencer() {
                 let refused = by_fencer.unwrap_err();
                 assert_eq!(refused.check, FreshCheck::Read(Failed(Some(conflict()))));
                 assert!(refused.flip.is_none(), "{row}");
-                assert_eq!(medium, 2, "{row}: one write and one read, no retry");
+                assert_eq!(
+                    medium,
+                    LOOK_READS + 2,
+                    "{row}: one write and one read, no retry"
+                );
                 assert!(matches!(fencer.release(), Release::Driver(_)), "{row}");
             }
             "read silent" | "read corrupt" => {
@@ -2441,16 +2476,52 @@ fn the_fresh_rows_agree_between_the_card_and_the_fencer() {
                 );
                 assert!(refused.flip.is_none(), "{row}");
                 if row == "read silent" {
-                    assert_eq!(medium, 2, "{row}: the retry finds the table closed");
+                    assert_eq!(
+                        medium,
+                        LOOK_READS + 2,
+                        "{row}: the retry finds the table closed"
+                    );
                     let Release::Outstanding(table) = fencer.release() else {
                         panic!("{row}: the silent read keeps its table");
                     };
                     assert_eq!(custody(&table), (1, 0, Admission::Closed), "{row}");
                     stop(table, &control);
                 } else {
-                    assert_eq!(medium, 3, "{row}: one write and two read-backs");
+                    assert_eq!(
+                        medium,
+                        LOOK_READS + 3,
+                        "{row}: one write and two read-backs"
+                    );
                     assert!(matches!(fencer.release(), Release::Driver(_)), "{row}");
                 }
+            }
+            "look signature" | "look slot failed" | "look place failed" => {
+                let refused = by_fencer.unwrap_err();
+                let (check, reads) = match row {
+                    "look signature" => (
+                        FreshCheck::Activation(crate::storage::activation::Fault::Held(
+                            HELD_SIGNATURE,
+                        )),
+                        SLOT_READS + ZFS_LIST_READS + BTRFS_READS,
+                    ),
+                    "look slot failed" => (FreshCheck::Read(Failed(Some(failing))), 1),
+                    _ => (
+                        FreshCheck::Activation(crate::storage::activation::Fault::Held(
+                            HELD_UNREAD,
+                        )),
+                        SLOT_READS + ZFS_LIST_READS,
+                    ),
+                };
+                assert_eq!((refused.check, refused.flip), (check, None), "{row}");
+                assert_eq!(
+                    medium, reads,
+                    "{row}: the look ends at the read that decides it"
+                );
+                assert!(
+                    *control.shared_media().borrow() == before,
+                    "{row}: a byte of the medium changed"
+                );
+                assert!(matches!(fencer.release(), Release::Driver(_)), "{row}");
             }
             other => panic!("no expectation for the row {other}"),
         }
