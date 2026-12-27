@@ -126,7 +126,8 @@ each takes:
   `registrant_max` of 8. The engine budget and the two budgets of that size
   bound a role's charges at 2,415,919,104 bytes together, and the hugepages
   stand beside that sum. An owner's coverage stands beside both: at most
-  208 bytes for each entry of its shard's pages, which no budget holds
+  208 bytes for each entry of its shard's pages (56 more while its table
+  grows), which no budget holds
   ([Invalidated keys](#invalidated-keys)).
 
 The 19 pages are the arena's alone. The native environment takes hugepages
@@ -308,7 +309,11 @@ keeps each entry of its pages in the page's value, in the coverage's table
 and as a mark, and a page that the tenure wrote adds an index of its keys:
 at most 208 bytes an entry by the sizes of those types, 763,363,120 bytes
 at the ceiling, beside the budgets above. A table that grows holds its old
-form beside the new one until the copy ends.
+form beside the new one, up to 56 bytes an entry more. The copy runs with
+the coverage's later changes, at most 64 entries for each entry a change
+adds, and the old form's slots are released as they are copied. Where the
+changes stop, both forms stay until the tenure ends. The figure at the
+ceiling holds both.
 
 ## When a host or a volume is lost
 
