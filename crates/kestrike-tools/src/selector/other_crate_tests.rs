@@ -624,6 +624,8 @@ const LISTED_BY_ANOTHER_CRATE: &[&str] = &[
     "tools::measure_drive::cases::read_back_tests::a_miss_of_a_loaded_key_is_filled_and_read_back_for_each_fill_and_a_failed_fill_is_not",
     "unit::the_unit_file_holds_the_supervisor_s_settings_and_no_limit_on_its_starts",
     "unit::control_a_unit_with_a_start_limit_fails_the_supervisor_s_settings",
+    "dynamo::tests::a_shard_whose_page_cap_passes_the_table_s_budget_for_a_page_key_is_refused_with_no_request",
+    "sources::tests::the_store_class_over_a_noting_exchange_states_the_limit_its_exchange_states_for_the_key",
 ];
 
 /// The tests of [`LISTED_BY_ANOTHER_CRATE`] that a holder of another job behind the `workspace`

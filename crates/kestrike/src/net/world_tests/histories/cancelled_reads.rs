@@ -88,7 +88,7 @@ fn judge_uncancelled(world: &mut Mixed<'_, '_, '_>, live: u64) -> u64 {
         mark(world, premise);
     }
     if live < world.history.kept || withheld(world) < world.history.refs {
-        return fail(world, Obligation::Custody, RELEASED_EARLY);
+        return fail(world, Obligation::Custody, rule!(RELEASED_EARLY));
     }
     mark(world, KEPT)
 }
@@ -172,7 +172,7 @@ fn old_end_silent(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
         return premised(world, false, OLD_END_SILENT);
     }
     if !silent {
-        return fail(world, Obligation::History, OLD_END_REACHED);
+        return fail(world, Obligation::History, rule!(OLD_END_REACHED));
     }
     mark(world, OLD_END_SILENT)
 }
