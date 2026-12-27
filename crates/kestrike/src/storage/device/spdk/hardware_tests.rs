@@ -750,7 +750,7 @@ fn locked() -> (OwnerLock, Mappings) {
 
 /// The half of [`bound_to`] ahead of the environment: the owner lock over the volume `KESTRIKE_MAPPINGS` names, and
 /// the mappings read through that lock and held there to the running instance and boot ([`locked_at`]). It
-/// reads the host's instance and boot, takes the lock and reads the mappings file through it: it
+/// reads the host's instance and boot as the attach does, takes the lock and reads the mappings file through it: it
 /// starts no environment and opens nothing of the mapped function, so a case that checks its records under the
 /// lock ahead of [`started`] ends a refused check with the function untouched. Where `expected` is given, the
 /// volume the case was handed, the record read through the lock is held to it under that lock
@@ -760,7 +760,7 @@ fn locked() -> (OwnerLock, Mappings) {
 fn locked_to(expected: Option<&OsStr>) -> (OwnerLock, Mappings) {
     let path =
         std::env::var("KESTRIKE_MAPPINGS").expect("set KESTRIKE_MAPPINGS; see the module docs");
-    let (instance, boot) = Host::system().instance_and_boot().unwrap();
+    let (instance, boot) = Host::system().shown_instance_and_boot().unwrap();
     let (lock, mappings) = locked_at(Path::new(&path), (&instance, &boot), || {}).unwrap();
     if expected.is_some() {
         locked_as_read(&lock, &mappings, expected).unwrap_or_else(|why| panic!("{why}"));
