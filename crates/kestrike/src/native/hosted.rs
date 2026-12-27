@@ -94,8 +94,9 @@
 //!   record reads a release that ran to its end behind a start that met
 //!   its own rule with the host's count as its third. `check` tries the
 //!   lock once and answers at once, so its `check:running` names any
-//!   holder: a start that has not exited, or another `check` that runs at
-//!   that moment. A monitor runs one `check` at a time for one state
+//!   holder: a start that has not exited, another `check` that runs at
+//!   that moment, or, where the state directory is the one `kestrike-bind`
+//!   wrote, that tool's bind or release. A monitor runs one `check` at a time for one state
 //!   directory. `check` renders its line under the lock and gives the
 //!   lock back ahead of the line's write, so a monitor that takes none of
 //!   the line holds no lock and no start beside it. The line goes out
@@ -436,8 +437,10 @@ const TURN: Duration = Duration::from_millis(50);
 /// accept, to send its frame whole.
 const TOLD: Duration = Duration::from_secs(2);
 /// How long a start waits, behind its end record's publication, on the
-/// streams that take its last lines, and how long a step whose words are
-/// refused waits on the error stream that takes its usage.
+/// streams that take its last lines, how long a step whose words are
+/// refused waits on the error stream that takes its usage, and how long a
+/// `check` and a start refused ahead of its guard wait on the error stream
+/// that takes their lines.
 const SAID: Duration = Duration::from_secs(2);
 /// The program's name, which opens each of its lines on the error stream.
 const PROGRAM: &str = "kestrike-client";
@@ -1907,17 +1910,9 @@ pub(crate) fn printed(
     written
 }
 
-/// [`refused`] returns status 1 for a pre-guard refusal regardless of the diagnostic write's outcome. In production, [`SAID`] bounds the wait on `err`; test builds route `reason` through [`complain`].
-fn refused(err: Stream, reason: impl Display) -> u8 {
-    #[cfg(test)]
-    {
-        drop(err);
-        complain(reason);
-    }
-    #[cfg(not(test))]
-    {
-        let _ = printed(&mut Some(err), format!("{PROGRAM}: {reason}\n"), SAID);
-    }
+/// A start refused ahead of its guard: its reason on the error stream through [`complained`], so the start waits at most [`SAID`] on a stream that takes none of the line, and status 1 whether or not the line went out.
+fn refused(reason: impl Display) -> u8 {
+    complained(vec![reason.to_string()]);
     1
 }
 
@@ -2367,7 +2362,7 @@ pub(crate) fn guarded<P: Platform, S: Stages<P>>(
         Err(error) => {
             // The refused start's locks are given back ahead of its line.
             drop((lock, own));
-            return refused(streams.err, format_args!("the start's locks: {error}"));
+            return refused(format_args!("the start's locks: {error}"));
         }
     };
     let _serving = match Serving::try_installed() {
@@ -2375,7 +2370,7 @@ pub(crate) fn guarded<P: Platform, S: Stages<P>>(
         Err(error) => {
             // The refused start's locks are given back ahead of its line.
             drop((lock, own, share));
-            return refused(streams.err, format_args!("the stop signals: {error}"));
+            return refused(format_args!("the stop signals: {error}"));
         }
     };
     let _kept = std::mem::ManuallyDrop::new((share, own));
@@ -2699,11 +2694,11 @@ pub(crate) fn native_on<P: Platform, S: Stages<P>>(
     // WORDS: the credential is read first, so a key file the loader refuses costs no lock, no record and no count.
     let credential = match credential(words) {
         Ok(credential) => credential,
-        Err(reason) => return refused(streams.err, reason),
+        Err(reason) => return refused(reason),
     };
     let (locks, mappings, run) = match admitted_on(host, words, wait) {
         Ok(admitted) => admitted,
-        Err(reason) => return refused(streams.err, reason),
+        Err(reason) => return refused(reason),
     };
     let locked = Locked {
         kind,
@@ -3018,16 +3013,16 @@ pub fn run_client(args: impl IntoIterator<Item = OsString>, notify: Option<OsStr
         Step::Start(kind, words) => {
             // SIGNAL: a write at the process's file size limit comes back to the start as that write's error, so the start ends by its record and status. Set ahead of the streams and of every lock.
             if let Err(error) = crate::soak::limits_as_errors() {
-                return failed(format_args!("the file size limit's signal: {error}"));
+                return refused(format_args!("the file size limit's signal: {error}"));
             }
             // SIGNAL: a stop ahead of the guard ends the process by the signal, whatever disposition and mask of SIGTERM the start was started with. Set ahead of the first lock.
             if let Err(error) = stoppable() {
-                return failed(format_args!("SIGTERM: {error}"));
+                return refused(format_args!("SIGTERM: {error}"));
             }
             // SIGNAL: the start writes through duplicates of its own, taken here, ahead of every lock and stage.
             let streams = match Streams::standard() {
                 Ok(streams) => streams,
-                Err(error) => return failed(format_args!("the output streams: {error}")),
+                Err(error) => return refused(format_args!("the output streams: {error}")),
             };
             let notify = notify.as_deref();
             let counts: Counts = Arc::new(Mutex::new(|| free_hugepages(Path::new(HUGEPAGES))));
