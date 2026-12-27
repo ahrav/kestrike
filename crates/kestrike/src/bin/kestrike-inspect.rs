@@ -62,8 +62,11 @@
 //! digest takes a reading ahead of each read of its megabyte and the scan
 //! where its reads have advanced a stride, so a pass whose last line is
 //! older than the period has read less than that since: its read has not
-//! returned, or a write of its report has not. A line that standard error
-//! refuses changes nothing of the scan.
+//! returned, or a write of its report has not. The scan writes the lines
+//! it holds ahead of each progress line, so a record's line stands in the
+//! report once a progress line names an offset past it, and where the two
+//! streams are one file no progress line parts a line of the report. A
+//! line that standard error refuses changes nothing of the scan.
 
 use std::cell::{Cell, RefCell};
 use std::ffi::OsString;
@@ -1393,15 +1396,21 @@ impl<E: Write> Progress<E> {
         }
     }
 
-    /// Takes the clock's reading `now` ahead of the read at `offset`, and writes the pass's line where it is
-    /// due. The line goes out in one write, and a line that `err` refuses leaves the pass as it is.
-    fn reading(&self, offset: u64, now: Duration) {
+    /// Takes the clock's reading `now` ahead of the read at `offset`: the farthest offset a reading stood at,
+    /// where a line is due.
+    fn due(&self, offset: u64, now: Duration) -> Option<u64> {
         let farthest = self.farthest.get().max(offset);
         self.farthest.set(farthest);
-        if now.saturating_sub(self.written.get()) < PROGRESS_EVERY {
-            return;
-        }
-        self.written.set(now);
+        let due = now.saturating_sub(self.written.get()) >= PROGRESS_EVERY;
+        due.then(|| {
+            self.written.set(now);
+            farthest
+        })
+    }
+
+    /// Writes the line of the reading `now` that names `farthest`. The line goes out in one write, and a line
+    /// that `err` refuses leaves the pass as it is.
+    fn line(&self, farthest: u64, now: Duration) {
         let (pass, (start, end)) = (self.pass, self.window);
         let line = format!(
             "kestrike-inspect: progress: {pass} at byte {farthest} of [{start}, {end}) after {} s\n",
@@ -1409,10 +1418,17 @@ impl<E: Write> Progress<E> {
         );
         let _ = self.err.borrow_mut().write_all(line.as_bytes());
     }
+
+    /// Takes the clock's reading `now` ahead of the read at `offset` and writes the pass's line where it is due.
+    fn reading(&self, offset: u64, now: Duration) {
+        if let Some(farthest) = self.due(offset, now) {
+            self.line(farthest, now);
+        }
+    }
 }
 
-/// The image as the scan reads it. Ahead of each read the held lines go out where [`Hold`] says so and a
-/// progress line where [`Progress`] says so, and a read that fails is kept for its line.
+/// The image as the scan reads it. Ahead of each read the held lines go out where [`Hold`] says so, and where
+/// [`Progress`] says so they go out with a progress line behind them. A read that fails is kept for its line.
 struct Watched<'a, I: ?Sized, F, C, E> {
     image: &'a I,
     /// Writes the held lines out.
@@ -1432,8 +1448,8 @@ where
     C: Fn() -> Duration,
     E: Write,
 {
-    /// Takes the clock's reading at the read at `offset`, writes the held lines out where they are due and
-    /// hands the reading to the scan's progress.
+    /// Takes the clock's reading at the read at `offset` and writes the held lines out where they are due or
+    /// a progress line is, and that line behind them.
     /// The clock's call, the rule's arithmetic and the write stand out of line here, apart from `read_into`,
     /// which is marked to be inlined at each of the scan's reads: with them inline there a scan of records that
     /// verify is slower.
@@ -1441,10 +1457,13 @@ where
     #[inline(never)]
     fn reading(&self, offset: u64) -> io::Result<()> {
         let now = (self.elapsed)();
-        if self.hold.due(offset, now) {
+        let progress = self.progress.due(offset, now);
+        if self.hold.due(offset, now) || progress.is_some() {
             (self.write)()?;
         }
-        self.progress.reading(offset, now);
+        if let Some(farthest) = progress {
+            self.progress.line(farthest, now);
+        }
         Ok(())
     }
 }
@@ -2851,10 +2870,11 @@ mod scan_tests {
     /// at, the pass's window and the whole seconds of the reading. Each row is a reading: the offset of its
     /// read, the clock at it and the line it writes, if any. A rule that wrote at every reading fails the
     /// rows a nanosecond short of the period. One that counted its periods from the pass's start fails the
-    /// row at 34 seconds and a half, where the second period from the start has passed and the last line
+    /// row at 34 seconds and a half, where the third period from the start has passed and the last line
     /// stands nine seconds and a half behind. One that named the offset of the reading's own read fails the
-    /// last row, a read at offset 0 behind a reading at 266,240. A stream that refuses each line leaves the
-    /// rule as it is: the readings return, and a rule that passed the stream's error on has no place to.
+    /// last row, a read at offset 0 behind a reading at 266,240. Two due readings ask a stream two writes,
+    /// one that takes each line and one that refuses each: a rule that wrote a line in pieces asks the first
+    /// stream more, and one that wrote no further line behind a refused one asks the second fewer.
     #[test]
     fn a_progress_line_is_due_one_period_behind_the_last_and_names_the_farthest_reading() {
         assert_eq!(PROGRESS_EVERY, Duration::from_secs(10), "the working value");
@@ -2884,19 +2904,22 @@ mod scan_tests {
             );
         }
 
-        let unwritten = RefCell::new(Vec::new());
-        let refused = Progress::of(
-            "digest",
-            (0, 1),
-            Sink {
-                written: &unwritten,
+        for refuses in [0..0, 0..usize::MAX] {
+            let written = RefCell::new(Vec::new());
+            let stream = Sink {
+                written: &written,
                 asked: 0,
-                refuses: 0..usize::MAX,
-            },
-        );
-        refused.reading(0, seconds(10));
-        refused.reading(0, seconds(20));
-        assert_eq!(refused.err.borrow().asked, 2, "one write for each line");
+                refuses: refuses.clone(),
+            };
+            let progress = Progress::of("digest", (0, 1), stream);
+            progress.reading(0, seconds(10));
+            progress.reading(0, seconds(20));
+            assert_eq!(
+                progress.err.borrow().asked,
+                2,
+                "a stream that refuses the writes in {refuses:?}"
+            );
+        }
     }
 
     /// The scan hands each reading of its clock to its progress. The image is one record and zeros to four
@@ -2944,6 +2967,75 @@ mod scan_tests {
         assert_eq!(
             (still.progress.as_str(), &still.written),
             ("", &moving.written)
+        );
+    }
+
+    /// The scan writes the lines it holds ahead of a progress line, so where the two streams are one file a
+    /// record's line stands ahead of the progress line that names an offset past it. The image is zeros to
+    /// fourteen strides with one record a unit past the twelfth, the two streams write to the same bytes, and
+    /// each read moves the clock fifty milliseconds, a stride's sixteen reads eight tenths of a second. The
+    /// hold's writes are so due at each second stride, the last of them at the twelfth, at 9.6 seconds. The
+    /// reading at the thirteenth stride stands at 10.4 seconds and the time of the record's further reads,
+    /// at most three: the first progress line is due there, the hold's write is not, and the record's line is
+    /// held. A scan that wrote the progress line ahead of the lines it held puts it ahead of the record's.
+    #[test]
+    fn a_progress_line_goes_out_behind_the_lines_the_scan_holds() {
+        let stride = CLOCK_STRIDE as usize;
+        let mut bytes = vec![0; 14 * stride];
+        let record = 12 * stride + UNIT;
+        bytes[record..record + BODY.len()].copy_from_slice(BODY);
+        let len = bytes.len() as u64;
+        let (written, clock) = (RefCell::new(Vec::new()), Cell::new(Duration::ZERO));
+        let image = Noting {
+            bytes: &bytes,
+            written: &written,
+            clock: &clock,
+            step: Duration::from_millis(50),
+            refuse: None,
+            reads: RefCell::new(Vec::new()),
+        };
+        let stream = || Sink {
+            written: &written,
+            asked: 0,
+            refuses: 0..0,
+        };
+        let out = held(stream());
+        let progress = Progress::of("scan", (0, len), stream());
+        let window = Window::new(0, len, len).unwrap();
+        let ended = scanned(
+            &image,
+            window,
+            &"image",
+            &out,
+            &progress,
+            || clock.get(),
+            || Ok(()),
+        );
+        assert!(ended.is_ok(), "{ended:?}");
+        drop(out);
+        let of_record = image
+            .reads
+            .borrow()
+            .iter()
+            .filter(|(offset, ..)| (record..record + UNIT).contains(&(*offset as usize)))
+            .count();
+        assert!(
+            of_record <= 4,
+            "premise: the record takes four reads at most, so the hold's write is not due at the \
+             thirteenth stride: {of_record}"
+        );
+        let written = String::from_utf8(written.into_inner()).unwrap();
+        let lines: Vec<&str> = written.lines().collect();
+        assert!(
+            lines.len() > 3
+                && lines[0] == "image"
+                && lines[1].starts_with(&format!("record at {record} "))
+                && lines[2]
+                    == format!(
+                        "kestrike-inspect: progress: scan at byte {} of [0, {len}) after 10 s",
+                        13 * stride
+                    ),
+            "{written}"
         );
     }
 
