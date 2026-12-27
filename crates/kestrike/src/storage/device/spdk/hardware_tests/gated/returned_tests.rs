@@ -2122,10 +2122,11 @@ fn opened_cold(cycle: &super::commands_tests::custody::Cycle, ordinal: u64) {
 }
 
 const OWNER_AHEAD: &str = "storage::device::spdk::hardware_tests::gated::returned_tests::\
-                           an_owner_with_no_earlier_open_exits_2_and_one_that_ends_ahead_of_its_driver_sends_no_write";
+                           an_owner_with_no_earlier_open_exits_2_and_a_start_behind_one_that_ends_ahead_of_its_driver_exits_3";
 
 #[test]
-fn an_owner_with_no_earlier_open_exits_2_and_one_that_ends_ahead_of_its_driver_sends_no_write() {
+fn an_owner_with_no_earlier_open_exits_2_and_a_start_behind_one_that_ends_ahead_of_its_driver_exits_3()
+ {
     use super::commands_tests::custody;
     use super::returned::{behind, owner_with};
     let host = super::super::cell::binding::Host::system();
@@ -2170,13 +2171,13 @@ fn an_owner_with_no_earlier_open_exits_2_and_one_that_ends_ahead_of_its_driver_s
         assert_eq!(steps, ["admitted", "bound", "release"]);
         let mut out = Vec::new();
         let read = behind(1, &cycle.base(), 1, &mut out);
-        match std::fs::read_to_string(cycle.state.join("cell-returned.2")) {
-            Ok(text) => {
-                let record = stated(&text).unwrap();
-                assert_eq!((&record["write"], read), (&Value::Null, 1), "{record}");
-            }
-            Err(_) => assert_eq!(read, 3, "an entered tenure that left no record"),
-        }
+        let record = cycle.state.join("cell-returned.2");
+        assert!(!record.exists(), "the owner left no record");
+        assert_eq!(
+            (read, out.len()),
+            (3, 0),
+            "an entered tenure that left no record"
+        );
     });
 }
 
