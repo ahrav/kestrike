@@ -403,15 +403,16 @@ pub(super) fn held_by(
 
 impl OwnerLock {
     /// A restart pairs `record` with the matching device entry from the locked mappings file. The outer error is the
-    /// file's: its read error, or `Instance` or `Boot` for a file that another instance or another boot wrote
-    /// (`Mappings::check_current`).
+    /// file's: its read error, or `MappingsError::Instance` or `MappingsError::Boot` for a file that another
+    /// instance or another boot wrote (`Mappings::check_current`).
     ///
     /// # Errors
     ///
-    /// `Instance`, ahead of the file's read, when the host shows no instance and boot as the binder stamps them
-    /// (`Host::shown_instance_and_boot`): an ID's file cannot be read, a mount covers its lookup, or the thread's
-    /// mount table cannot be read or fails its check. `Binding`, behind the file's own refusals, when `record`
-    /// names another instance than the host's, and when the file holds no device entry of `record`'s volume.
+    /// `AdmissionError::Instance`, ahead of the file's read, when the host shows no instance and boot as the
+    /// binder stamps them (`Host::shown_instance_and_boot`): an ID's file cannot be read, a mount covers its
+    /// lookup, or the thread's mount table cannot be read or fails its check. `AdmissionError::Binding`, behind
+    /// the file's own refusals, when `record` names another instance than the host's, and when the file holds no
+    /// device entry of `record`'s volume.
     pub(crate) fn restart_authority(
         &self,
         host: &Host,

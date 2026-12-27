@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use super::attach_tests::{CONFIG, Live, recorded_attach, stop};
 use super::connect::{ConnectError, Unready};
-use super::connect_tests::{bound, isolated, reservation_calls};
+use super::connect_tests::{bound, isolated, reservation_calls, restart_records};
 use super::device_request_tests::attach_under_one_controller;
 use super::disk::{
     BoundClaim, HostIdFailure, PICKS_PER_REMOVAL_READ, SpdkAttachError, SpdkDisk, attached,
@@ -1491,49 +1491,6 @@ fn an_install_under_an_authority_formed_before_the_mappings_file_changed_refuses
         released(Handed::Driver(disk), registration);
         assert!(!attached().contains(bdf));
     }
-}
-
-/// The records and the inputs of a restart over `local`, the state directory's record: a shard record that names
-/// the volume active and a volume record that enrolls the record's pair for this host.
-fn restart_records(
-    local: &LocalRecord,
-) -> (
-    crate::storage::store::sim::Shared,
-    crate::host::inputs::Inputs,
-) {
-    use crate::failover::attachments::InstanceId;
-    use crate::failover::poll::Holder;
-    use crate::failover::records::{ShardRecord, VolumeId, VolumeRecord};
-    use crate::failover::restart::tests as restart_tests;
-    let volume = VolumeId::new(&local.binding().volume).unwrap();
-    let holder = Holder {
-        volume,
-        host: restart_tests::host(),
-        instance: InstanceId::new(&local.binding().instance).unwrap(),
-    };
-    let bounds = crate::storage::gate_fixture::bounds_of(limits());
-    let enrolled = VolumeRecord {
-        volume,
-        pairs: Vec::new(),
-        ..restart_tests::volume_record()
-    }
-    .enroll(holder.host, local.pair(), &bounds)
-    .unwrap()
-    .expect("the own pair enrolls for this host's attach");
-    let shard = ShardRecord {
-        active: volume,
-        ..restart_tests::shard_record(1)
-    };
-    let records = restart_tests::store(shard, enrolled);
-    let inputs = crate::host::inputs::Inputs::new(
-        crate::storage::store_tests::shard(),
-        holder,
-        bounds,
-        limits(),
-        4,
-    )
-    .unwrap();
-    (records, inputs)
 }
 
 /// The restart: its sequence checks the store's records, the binding and the enrollment, and its first device

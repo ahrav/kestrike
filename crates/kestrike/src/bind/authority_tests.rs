@@ -488,7 +488,7 @@ fn a_restart_authority_pairs_a_record_with_the_entry_of_its_own_volume_alone() {
         "a record of another instance"
     );
     type Rewrite = (&'static str, fn(&mut Mappings), &'static str);
-    let rewrites: [Rewrite; 3] = [
+    let rewrites: [Rewrite; 4] = [
         (
             "another volume",
             |mappings| {
@@ -510,6 +510,14 @@ fn a_restart_authority_pairs_a_record_with_the_entry_of_its_own_volume_alone() {
             },
             "Err(Boot)",
         ),
+        (
+            "another boot and another volume",
+            |mappings| {
+                mappings.boot = "6f2a9a1c-0000-4000-8000-000000000002".into();
+                mappings.nvme.as_mut().unwrap().volume = "vol-0fedcba9876543210".into();
+            },
+            "Err(Boot)",
+        ),
     ];
     for (name, rewrite, expected) in rewrites {
         let setup = Setup::new();
@@ -527,7 +535,7 @@ fn a_restart_authority_pairs_a_record_with_the_entry_of_its_own_volume_alone() {
                 format!("{:?}", refused.map(|admitted| admitted.map(drop))),
                 expected,
                 "{name}, under {held}: a file of another instance or boot is the outer error, ahead of \
-                 the refusal of a record of another instance"
+                 the refusals of a record of another instance and of a file with no entry of the volume"
             );
         }
     }

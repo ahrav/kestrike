@@ -475,7 +475,7 @@ fn restart_connect() {
         }
         let host = setup.host().clone();
         let local = setup.lock.local().unwrap();
-        let (records, inputs) = restart_world(&local);
+        let (records, inputs) = restart_records(&local);
         let (env, arena) = (
             Environment::detached(),
             crate::storage::gate_fixture::arena(),
@@ -549,10 +549,9 @@ fn restart_connect() {
     }
 }
 
-/// What a restart by the host that holds `local` runs over: a store whose shard record names the record's volume
-/// as active at one attempt and whose volume record enrolls the record's pair for that host, and the restart's
-/// inputs for that holder.
-fn restart_world(
+/// The records and the inputs of a restart over `local`, the state directory's record: a shard record that names
+/// the volume active and a volume record that enrolls the record's pair for this host.
+pub(super) fn restart_records(
     local: &crate::failover::record::LocalRecord,
 ) -> (
     crate::storage::store::sim::Shared,
@@ -624,7 +623,7 @@ fn restart_behind_another_boot() {
     aged.write(&setup.state.join("mappings")).unwrap();
     let host = setup.host().clone();
     let local = setup.lock.local().unwrap();
-    let (records, inputs) = restart_world(&local);
+    let (records, inputs) = restart_records(&local);
     let record = shard_now(&records);
     let (env, arena) = (
         Environment::detached(),
