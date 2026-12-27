@@ -3496,6 +3496,7 @@ pub(super) fn private_scratch(name: &str) -> PathBuf {
         .join(".tmp/kestrike-hosted-tests");
     let user = std::fs::metadata("/proc/self").unwrap().uid();
     crate::bind::prepare_state_dir(&base, user).unwrap();
+    let base = std::fs::canonicalize(&base).unwrap();
     crate::scratch::own_dir(&base, &format!("hosted-{name}"), 0o700)
 }
 

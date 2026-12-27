@@ -1531,6 +1531,8 @@ pub(super) fn also_under_a_refused_temporary_directory(id: &str, body: impl FnOn
     let home = PathBuf::from(std::env::var_os("HOME").expect("premise: HOME is set"));
     let private = home.join(HOME_BASE);
     crate::bind::prepare_state_dir(&private, user).expect("premise: a private home fallback");
+    // `root` uses the fallback's canonical path, so `open` equals the level the check names on refusal.
+    let private = checked(&private, user).expect("premise: the home fallback passes the check");
     let root = own_dir(&private, "refused-temp", 0o700);
     let [open, stand_in] = ["open", "home"].map(|name| {
         let dir = root.join(name);
