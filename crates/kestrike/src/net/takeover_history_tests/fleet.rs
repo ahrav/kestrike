@@ -198,6 +198,8 @@ mod queue_tests;
 #[cfg(test)]
 mod reaches_tests;
 #[cfg(test)]
+mod read_fault_tests;
+#[cfg(test)]
 mod repair_tests;
 #[cfg(test)]
 mod rerun_tests;
@@ -1642,13 +1644,17 @@ pub(crate) enum BringUp {
     Deposed,
     Fenced,
     Refused,
+    Unread,
     Opened,
     Served,
 }
 
 impl BringUp {
     fn owes_a_sweep(self) -> bool {
-        !matches!(self, Self::Crashed | Self::Deposed | Self::Fenced)
+        !matches!(
+            self,
+            Self::Crashed | Self::Deposed | Self::Fenced | Self::Unread
+        )
     }
 }
 
@@ -3031,7 +3037,8 @@ struct Cell {
     /// ([`Fleet::held`]).
     device_holds: BTreeSet<usize>,
     /// The windows of device errors in force on the cell's volume ([`Fleet::device_errors`]).
-    erroring: u32,
+    erroring: Vec<u64>,
+    errored: u32,
     /// Whether the cell's volume keeps one command of the next recovery fencer whose table is built there
     /// (`faults::Action::KeepCommand`); that recovery takes the flag.
     keeps: std::cell::Cell<bool>,
@@ -3298,7 +3305,8 @@ impl Cell {
             blocker: None,
             device: volumes::Device::Up,
             device_holds: BTreeSet::new(),
-            erroring: 0,
+            erroring: Vec::new(),
+            errored: 0,
             keeps: std::cell::Cell::new(false),
             published: std::cell::RefCell::default(),
             period_published: std::cell::Cell::new(false),
@@ -4259,6 +4267,7 @@ struct Fleet<'c> {
     drops: Vec<Dropped>,
     attempts: Vec<Attempt>,
     refuse_sweep: Option<u8>,
+    opens_short: bool,
     sweep_waits: Vec<(u8, u64)>,
     /// For this cell and object, the fleet ends the owner's entry ([`Fleet::end_owner_entry`]) and refuses the sweep
     /// GET.
@@ -4608,6 +4617,7 @@ impl<'c> Fleet<'c> {
             drops: Vec::new(),
             attempts: Vec::new(),
             refuse_sweep: None,
+            opens_short: false,
             sweep_waits: Vec::new(),
             fence_sweep: None,
             clock_clear: None,
@@ -5333,6 +5343,10 @@ impl<'c> Fleet<'c> {
         self.settle(at, (purpose, loss), got);
     }
 
+    fn erroring(&self, at: usize) -> bool {
+        (self.cells[at].erroring.iter()).any(|&until| self.round < until)
+    }
+
     /// Fails, with an I/O error, every command the device of a cell under a window of device errors holds and has not
     /// executed, before the cell's tenure steps, and counts each. A command fails only in a round in which its
     /// tenure steps unfenced, since a tenure's device executes in that tenure's own turn: a tenure whose host is
@@ -5345,7 +5359,7 @@ impl<'c> Fleet<'c> {
         use crate::storage::device::sim::{Fault, Stage};
         const EIO: i32 = 5;
         for (slot, serving) in live.iter().take(self.cells.len()).enumerate() {
-            if self.cells[slot].erroring == 0 || !self.stepping(slot) {
+            if !self.erroring(slot) || !self.stepping(slot) {
                 continue;
             }
             let Some(serving) = serving else {
@@ -5363,6 +5377,7 @@ impl<'c> Fleet<'c> {
                 let failed = Fault::Status(DeviceStatus::Kernel(-EIO));
                 if serving.control.try_fault(token, failed).is_ok() {
                     self.volumes.errored += 1;
+                    self.cells[slot].errored += 1;
                 }
             }
         }
@@ -5894,7 +5909,17 @@ impl<'c> Fleet<'c> {
             cell.blockers.push(blocker);
             cell.blocked = true;
             cell.charges.push(charge);
-            self.brought_up(at, tenure, BringUp::Refused);
+            let unread = matches!(cell.world.events.last(), Some(super::Event::Unread { .. }));
+            if unread && self.opens_short {
+                use crate::storage::checkpoint::{PLANT, Plant};
+                PLANT.set(Some(Plant::OneShort));
+            }
+            let ended = if unread {
+                BringUp::Unread
+            } else {
+                BringUp::Refused
+            };
+            self.brought_up(at, tenure, ended);
             // The bring-up that ended short of `Live` goes to its one cold fallback and its release with the
             // owner its last turn left; a load that did not open under a bring-up that reads `Live` drops.
             if let Some(exit) = short {

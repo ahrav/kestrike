@@ -18962,9 +18962,9 @@ fn window_step(tenure: Windowed, fails: bool) -> bool {
                 table.entries.retain(|entry| entry.pair != own);
             }
         }
-        fleet.cells[at].erroring = 1;
+        fleet.cells[at].erroring = vec![u64::MAX];
         fleet.device_errors(live);
-        fleet.cells[at].erroring = 0;
+        fleet.cells[at].erroring.clear();
         let failed = if fails { commands } else { 0 };
         assert_eq!(
             fleet.volumes.errored as usize, failed,

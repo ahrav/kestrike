@@ -5202,9 +5202,13 @@ impl<'c> Fleet<'c> {
                 }
                 Effect::Unstall(at) => self.unstall(at),
                 Effect::Impair(at, on) => self.impair(at, on),
-                Effect::DeviceError(at, true) => self.cells[at].erroring += 1,
-                Effect::DeviceError(at, false) => {
-                    self.cells[at].erroring = self.cells[at].erroring.saturating_sub(1)
+                Effect::DeviceError(at, Some(until)) => {
+                    let until = until.saturating_add(self.host_start);
+                    self.cells[at].erroring.push(until);
+                }
+                Effect::DeviceError(at, None) => {
+                    let round = self.round;
+                    self.cells[at].erroring.retain(|&until| round < until);
                 }
                 Effect::Release(at) => self.release_hold(at),
                 Effect::Retire(at) => self.serve_retirement(at),
@@ -6847,7 +6851,14 @@ impl<'c> Fleet<'c> {
                 (live[at].as_ref())
                     .is_some_and(|serving| serving.withdrawn && super::awaits_teardown(serving))
             };
-            for n in objects {
+            let mut sends: std::collections::VecDeque<(u8, bool)> =
+                objects.into_iter().map(|n| (n, false)).collect();
+            while let Some((n, again)) = sends.pop_front() {
+                if again {
+                    self.turns_while(live, (Some(at), "a window of errors"), |fleet, live| {
+                        fleet.erroring(at) && !ended(live)
+                    })?;
+                }
                 let cell = &self.cells[at];
                 if cell.fenced_tenure(tenure, &cell.record_read()) || ended(live) {
                     cut = true;
@@ -6857,7 +6868,8 @@ impl<'c> Fleet<'c> {
                 let captured = cell.dropped && cell.activated_capture(tenure, n);
                 let counted = (n <= retained || (filled && n == fill) || captured)
                     && !cell.excludes(tenure, n);
-                eligible += u32::from(counted);
+                eligible += u32::from(counted && !again);
+                let errored = self.cells[at].errored;
                 let (before, missing) = (self.swept, self.swept_missing);
                 let whole = self.swept_whole;
                 self.send(live, at, n, Purpose::Sweep);
@@ -6886,7 +6898,11 @@ impl<'c> Fleet<'c> {
                         self.swept = before;
                     }
                 } else if self.swept == before {
-                    self.cells[at].unserved.push((tenure, n));
+                    let answered = self.swept_missing > missing || self.swept_whole > whole;
+                    match !answered && !again && self.cells[at].errored > errored {
+                        true => sends.push_back((n, true)),
+                        false => self.cells[at].unserved.push((tenure, n)),
+                    }
                 }
             }
             let (short, cell) = (self.swept < eligible, &mut self.cells[at]);

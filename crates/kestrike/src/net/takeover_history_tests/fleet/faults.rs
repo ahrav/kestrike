@@ -449,7 +449,7 @@ pub(crate) enum Effect {
     Plane(u16, bool),
     ReconcilerCrash(usize),
     /// The cell's volume completes its commands with an I/O error when `true`, and as the device does when `false`.
-    DeviceError(usize, bool),
+    DeviceError(usize, Option<u64>),
     /// The planned handoff of the cell at the index; `true` ends the target's attach inside the transfer.
     Handoff(usize, bool),
     /// The next report of the host at the index reaches its zone loop with its tag altered.
@@ -921,7 +921,12 @@ impl Faults {
             Action::Stall(at) => vec![Effect::Unstall(*at)],
             Action::LoseVolume(at) if on => vec![Effect::LoseVolume(*at)],
             Action::Impair(at) => vec![Effect::Impair(*at, on)],
-            Action::DeviceError(at) => vec![Effect::DeviceError(*at, on)],
+            Action::DeviceError(at) => {
+                let until = episode
+                    .heal
+                    .map_or(u64::MAX, |heal| round.saturating_add(heal));
+                vec![Effect::DeviceError(*at, on.then_some(until))]
+            }
             Action::Release(at) if on => vec![Effect::Release(*at)],
             Action::Retire(at) if on => vec![Effect::Retire(*at)],
             Action::Rerun(at) if on => vec![Effect::Rerun(*at)],

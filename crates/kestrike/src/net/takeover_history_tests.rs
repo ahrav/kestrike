@@ -330,6 +330,11 @@ enum Event {
         cut: CutId,
         unit: u32,
     },
+    Unread {
+        tenure: Tenure,
+        cut: CutId,
+        units: Vec<u32>,
+    },
     /// An object's label the successor's index holds from cut `cut`.
     Restore {
         n: u8,
@@ -567,6 +572,7 @@ impl Event {
             | Self::Activate { .. }
             | Self::Dropped { .. }
             | Self::LoadRefused { .. }
+            | Self::Unread { .. }
             | Self::Surfaced => None,
         }
     }
@@ -608,6 +614,7 @@ impl Event {
             Self::LoadRefused { tenure, cut, unit } => {
                 script.load_refused(EVIDENCE, (*tenure, *cut), *unit);
             }
+            Self::Unread { .. } => {}
             Self::Restore {
                 n,
                 label,
@@ -1849,6 +1856,7 @@ impl World {
                 | Event::Activate { .. }
                 | Event::Dropped { .. }
                 | Event::LoadRefused { .. }
+                | Event::Unread { .. }
                 | Event::Surfaced => continue,
             };
             if listed(n) {
@@ -4058,6 +4066,18 @@ fn activate(world: &mut World, serving: &mut Serving<'_>, source: Source) -> Met
     // A repair lands A's writes again, so it counts for a load of the checkpoint A wrote and for no other.
     let seeded = serving.restores == Some(world.a.named);
     let note = report_match::Load::noted(serving, cut, rows, retired, seeded);
+    if let Some(cut) = cut
+        && lied.is_empty()
+        && let Some(units) = note.unread_on(outcome)
+    {
+        world.events.push(Event::Unread { tenure, cut, units });
+        let recovered = Step::Recovered {
+            tenure,
+            cut: Some(cut),
+        };
+        world.steps.borrow_mut().list.push(recovered);
+        return outcome;
+    }
     world.events.push(Event::Activate { tenure, cut });
     (world.events).extend(lied.into_iter().map(|unit| Event::Damaged { unit }));
     if let Some(cut) = cut {
