@@ -1653,6 +1653,77 @@ fn grants_grow_only_on_release_and_leases_outlive_their_request() {
     assert_eq!(pool.report().free, 8);
 }
 
+/// After four receipts, the advertised grant of 7 leaves three fragments of credit, above the one-fragment burst threshold. The fourth release raises the grant to the manifest count of 8, triggering a grant-only ACK that authorizes the owner to send fragment 7.
+#[test]
+fn a_grant_that_reaches_the_last_fragment_is_sent_without_a_receipt() {
+    let crc = Crc32c::detect();
+    let mut budget = EngineBudget::new(1 << 24);
+    let pool = pool8();
+    let releases = Releases::new(4, &mut budget).unwrap();
+    let config = FetchConfig { window: 4, ..FETCH };
+    let mut client =
+        Fetcher::new(config, RequestTable::new(4, 1, 4), &releases, &mut budget).unwrap();
+    let session = Admitted {
+        caps: Caps {
+            slots: 8,
+            window: 4,
+        },
+        ..SESSION
+    };
+    let id = client
+        .fetch(session, [7; 32], 0, 1 << 20, 0, 1_000_000)
+        .unwrap();
+    let mut get = None;
+    client.poll(0, 4, |ask| {
+        get = Some(ask.header);
+        true
+    });
+    let get = get.unwrap();
+    let start = Header {
+        kind: Kind::Start,
+        allocation: 9,
+        total: 8 * 8192,
+        body_len: 8 * 8192,
+        metadata_len: 0,
+        count: 8,
+        grant: 0,
+        remaining_ms: 0,
+        ..get
+    };
+    client.start(session, &start, 0);
+    let grants = |client: &mut Fetcher<'_>| {
+        let mut grants = Vec::new();
+        client.poll(0, 4, |ask| {
+            grants.push((ask.header.index, ask.header.grant));
+            true
+        });
+        grants
+    };
+    assert_eq!(
+        grants(&mut client),
+        [(0, 4)],
+        "the manifest ACK carries the initial grant"
+    );
+    let mut receipts = Vec::new();
+    let mut alone = Vec::new();
+    for index in 0..4 {
+        deliver(&mut client, &pool, crc, session, &start, index);
+        receipts.extend(grants(&mut client));
+        drop(client.take(id).unwrap());
+        alone.push(grants(&mut client));
+    }
+    assert_eq!(
+        receipts,
+        [(1, 4), (2, 5), (3, 6), (4, 7)],
+        "each receipt ACK carries the releases before its fragment"
+    );
+    assert_eq!(
+        alone,
+        [vec![], vec![], vec![], vec![(4, 8)]],
+        "the release that raises the grant to the last fragment sends it"
+    );
+}
+
 /// Every client path allocates nothing: fetch, pre-START hold, START, receipt, duplicate, out-of-window and other-manifest drops, take, release, poll, ACK and GET retries, retry exhaustion, the deadline, ERROR, cancel, an oversize START and close.
 #[test]
 fn every_client_path_allocates_nothing() {
