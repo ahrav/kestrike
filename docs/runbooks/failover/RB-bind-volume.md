@@ -1357,6 +1357,10 @@ What the read does not see:
     with no record removed, no count read and no stage called, and a service that hosts the client through
     the library reads the same refusal from its start. That line is a reason to keep custody and lifts
     nothing: do not remove the file, which a start in the next boot removes itself.
+    A start whose own state directory holds an `end` record that names a held stage, as the same unit's next
+    start does where the held release published its record, ends first with that record's line,
+    `kestrike-client: the state directory: its end record names run=<run>, whose release held at <stage>: that stop is unresolved, and a start begins here only once that record is gone`,
+    which names no reboot; once that record is gone the mark still refuses the start, until the reboot.
     The mark refuses the starts that name this directory alone, so a host with clients under two such
     directories stays under the operator's rule: the host is rebooted before a further start.
     Where the lock is held
