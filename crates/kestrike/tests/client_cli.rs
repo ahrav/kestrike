@@ -442,8 +442,7 @@ fn key_file() -> &'static Path {
     })
 }
 
-/// The free hugepages of each page size as an end record holds them, read
-/// as the program reads them; `None` where this host shows no readable count.
+/// `host_count` formats free hugepage counts for an end record. Any read or parse error makes the entire result `None`.
 fn host_count() -> Option<String> {
     let mut sizes = Vec::new();
     for entry in fs::read_dir("/sys/kernel/mm/hugepages").ok()? {
