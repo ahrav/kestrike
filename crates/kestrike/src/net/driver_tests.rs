@@ -958,11 +958,17 @@ impl<'m> Scene<'_, 'm> {
 
     /// Drops every datagram toward the driver but the handshake's CHALLENGE and READY, so a request stays in flight while a session can still open.
     fn cut_replies(&mut self) {
-        let rules = vec![
+        self.cut_replies_but(None);
+    }
+
+    /// A matching `kept` rule can override the drop or delivery decision from [`Scene::cut_replies`].
+    fn cut_replies_but(&mut self, kept: Option<Rule>) {
+        let mut rules = vec![
             Rule::new(Selector::Toward(0), Effect::Drop),
             Rule::new(Selector::Kind(Kind::Challenge), Effect::Deliver),
             Rule::new(Selector::Kind(Kind::Ready), Effect::Deliver),
         ];
+        rules.extend(kept);
         let chain = Chain::new(rules, &[], &MANIFEST).expect("a chain within the manifest");
         self.net.borrow_mut().set_rules(chain);
     }

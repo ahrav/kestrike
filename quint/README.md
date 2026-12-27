@@ -256,7 +256,7 @@ there where it is absent. `quint-check cases` starts neither program and
 makes none of these checks.
 
 The tool `quint-check` runs on Linux. `scripts/tool.sh` builds it with the
-pinned Rust toolchain. `quint-check cases` lists the 2,980 cases from all 47
+pinned Rust toolchain. `quint-check cases` lists the 2,985 cases from all 47
 families in declaration order, each with its input texts; `cases --fields`
 lists them without the texts, and `cases --case NAME` lists the named cases
 alone. The `--fields` form alone adds the member `stepped` to each case: for
@@ -337,21 +337,16 @@ files the judge parses, and a JSON root other than an object are a tool
 failure. `pins` prints the entries in name order, one line each. The
 cases of `crates/kestrike-tools/src/judge_quint/registry_tests.rs` hold the
 checks of the runner's names, of the `tests` list, of the `cases` map and of
-the `blocked` map, over parsed values, to rows recorded from the judge, and
-require the committed entry of each control an obligation record of the Quint
-job cites to equal the text that `control_text` of the receipt verifier gave
-for that control when the rows were recorded. A control of a family that
-`crates/kestrike-tools/tests/quint_starts/born_in_rust.json` lists is left
-out of that comparison: no row was recorded for such a family, and its own
-`tests/quint_<family>_cli.rs` of the tools crate holds its registry entries
-to the tool's listing. The rows that the member
-`written` of `crates/kestrike-tools/src/judge_quint/registry_recorded.json`
-lists were written by hand: for each of them the cases require the row's
-`control_text` to equal the committed entry and what `outcome` of
-`crates/kestrike-tools/src/judge_quint/registry.rs` gives for the row's case,
-and the row's `shard` to be the shard in which `shard_cases` of that file
-selects the case. `verify-receipts admit` requires the control's violation
-text to equal its `control_text` at the time it runs.
+the `blocked` map to a small registry and its edits, with each refusal
+written by hand. They require the violation of each control that an
+obligation record of the Quint job cites to be the outcome that the runner
+and the committed entry give for its case. A control of an added case, or of
+a family that `crates/kestrike-tools/tests/quint_starts/born_in_rust.json`
+lists, is cited once by its own record. The table `CITED` of that file holds
+one row for each such control, its record, its case and its violation, so a
+change that adds such a control to a record or takes one out changes the
+table. `verify-receipts admit` requires the
+control's violation text to equal its `control_text` at the time it runs.
 
 A count is exact and belongs to the tool pins: a tool bump or a model edit
 updates the counts in the same change. The judge compares the count the
@@ -481,7 +476,8 @@ second the name states: the lane's 360-minute runner deadline and 5 minutes of
 clock slack. A shard started only after the other has ended can start past
 that minute while the first ran inside its own deadline, and the join then
 refuses it. The tools come first because two shards that both find the tool
-cache empty would both install into one staging directory.
+cache empty, or an entry that differs from its declaration, would both
+install into one staging directory.
 
 A shard whose environment names no run, or a run of each kind, ends with the
 judge's line before it fetches a tool. Each shard prints the directory its
@@ -2871,10 +2867,20 @@ The instance has three keys of one version each, so an entry is a point
 version; a page holds at most `CPAGE = 1` entry, and a second entry saturates
 it. Each tenure keeps at most one request per page awaiting its reply, and the
 model issues at most `REQUESTS = 6` requests in a run; the fenced-first start
-uses two of them, and raising `BOUND` leaves the budget unchanged. The
-model always submits the coverage write, including on a saturated page or one
-that already blocks the entry, as the implementation does; per-key interval
-hulls lie outside the model and are covered by the implementation's tests.
+uses two of them, and raising `BOUND` leaves the budget unchanged. An
+`invalidate` always submits the coverage write, including on a saturated page
+or one that already blocks the entry. A `repeat` answers INVALIDATE(k, v) with
+no request: it is enabled where the page value the tenure holds is the value
+of its own coverage write whose success it learned from the reply and that
+value blocks the entry, and its acknowledgment names that write, which
+`NoAckBeforeAuthoritative` judges as it judges a reply's. An answer with no
+such write would name request 0, which no reply names; the guard keeps the
+unmutated model from that step. The guard reads the
+held value alone, so the model also answers behind a re-read that shows that
+value again; the implementation answers only until a re-read or a fence write
+replaces the value, so each of its answers is one of the model's. Per-key
+interval hulls lie outside the model and are covered by the implementation's
+tests.
 
 | Property | Guarantee |
 |---|---|
@@ -2891,14 +2897,29 @@ with tenure 1's pages fenced, and `coverage-safety-unfenced` repeats the
 safety check unfenced, as the `fence-unconditional` and
 `invalidate-before-fenced` mutations do. The cases are each property and their conjunction,
 eight reachability witnesses checked as the inverted invariant
-`not(witness)`, fifteen directed runs checked with `BOUND` set to the recipe's
+`not(witness)`, seventeen directed runs checked with `BOUND` set to the recipe's
 length (`successorRefusesAckedFill`, `successorRefusesAckedFillsOnBothPages`,
 `coverLosesToSuccessorFence`, `confirmAfterFenceTimeout`, `newerFenceWithdraws`,
 `saturationCoveredInFlight`, `ackBeforeSuccessorFence`,
 `successorFenceBeforeCover`, `rereadAfterCondition`, `saturateAfterReject`,
-`carryAfterConfirm`, `fenceLosesRace`, `successorRefusesFillOfAckedResident`, `successorAdmitsUncoveredKey` and `fencedBeforeFirstFill`), and twelve
-mutations that must each break one property; the module docstring states each
-run. These are finite checks at the stated bounds.
+`carryAfterConfirm`, `fenceLosesRace`, `successorRefusesFillOfAckedResident`, `successorAdmitsUncoveredKey`,
+`fencedBeforeFirstFill`, `repeatRestsOnAcknowledgedWrite` and
+`repeatBesideSuccessorsFences`), and fifteen
+mutations that must each break one property. In
+`repeatRestsOnAcknowledgedWrite` the tenure answers two repeats of an
+acknowledged INVALIDATE with no request: the first rests on the write whose
+page value holds the entry, and the second on a later write that saturated
+the page. In `repeatBesideSuccessorsFences` tenure 1's saturated write of
+page 0 is acknowledged, tenure 2 fences both pages, tenure 1 then answers a
+repeat of key 1 on that write, and tenure 2 refuses the FILL of key 1. Three
+of the mutations plant a repeat that `NoAckBeforeAuthoritative` refuses:
+`repeat-from-coverage` answers where the tenure's in-memory coverage covers
+the entry and the tenure holds the value of an acknowledged write of the
+page, `repeat-on-committed-timeout` answers on the value of a write that
+committed and whose reply timed out, and `repeat-without-acknowledged-write`
+answers on a held value that blocks the entry with no acknowledged write of
+the tenure behind it, a fence write's value or a re-read's. These are finite
+checks at the stated bounds.
 
 ## Capture model
 

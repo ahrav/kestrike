@@ -13,6 +13,7 @@ use super::recover::{Role, Sources, recover, role};
 use super::recover_tests::{inputs, reached_over};
 use super::serve::loop_tests::{ROUND_START, Short, Stage, TRUSTED, staged_reading_by};
 use super::serve::tests::{content, host_over};
+use super::time_namespace::Source;
 use super::{Exit, HostGate};
 use crate::bind::authority_tests::{Setup, marker_path, owner_records, owner_setup};
 use crate::failover::evidence::Pair;
@@ -35,6 +36,9 @@ use crate::storage::warm_sim::storage;
 use crate::storage::{
     DeviceStatus, Fenced, FillPublishError, IO_UNIT, MetadataOutcome, WorkBudget,
 };
+
+#[path = "first_end_resume_tests.rs"]
+mod resume;
 
 /// The unwind payload of a process exit.
 struct Exited;
@@ -274,7 +278,7 @@ fn second_start<R>(
         move |disk, arena, fencing_clock, serving| {
             let mut attempts = RecoveryStatus::NO_ATTEMPT;
             let recovery = recover(
-                &HostGate::qualified(),
+                (&HostGate::qualified(), &Source::INITIAL),
                 (Role::Restart, reached_over(&store)),
                 (&inputs(), &[]),
                 Sources {
