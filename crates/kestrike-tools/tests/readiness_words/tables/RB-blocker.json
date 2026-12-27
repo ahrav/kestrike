@@ -1809,7 +1809,7 @@
   {"case": "a_committed_hold_on_a_collided_or_metadata_failed_load_hands_over_its_account",
    "document": "docs/runbooks/failover/RB-hold-device.md",
    "region": [{"row": "Revision"}],
-   "equals": "67"},
+   "equals": "68"},
   {"case": "a_committed_hold_on_a_collided_or_metadata_failed_load_hands_over_its_account",
    "document": "docs/runbooks/failover/RB-hold-device.md",
    "region": [{"step": "D1", "field": "Target proof"}],
