@@ -947,8 +947,8 @@ owner's parked entry on another or a blank device counts as evidence that the
 tenure is lost (`ZoneLoop::evidence` in
 `crates/kestrike/src/failover/zone_loop/plan.rs`). That time is the loop's own
 clock since the first survey that read the tenure, a raised attempt and a new
-loop start it again, and it reads no listing. It is the time a person has to
-undo a wrong bind.
+loop start it again, and it reads no listing. A person who undoes a wrong bind
+has what is left of it when the entry first shows, which can be nothing.
 
 The loop seals one status a tick, so ticks that run over stretch every
 alarm window that counts statuses: a window of six reports

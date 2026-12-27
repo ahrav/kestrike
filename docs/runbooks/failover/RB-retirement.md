@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 71 |
+| Revision | 72 |
 | Status | DRAFT |
 | Outcome | The request is served by one of two operator exits, or it stands with the volume, its generation and its records retained. Nothing is provisioned by this procedure. |
 | Applies to / excludes | A serving owner's flip request (`entries.flip`), a restart or fresh acquisition that parked with a flip request (`Exit::Retire`), and a bring-up that parked on a volume of another format (`entries.metadata` `foreign-format`, [RB-unsupported-volume](RB-blocker.md#a-volume-whose-stored-format-this-build-refuses)). A request whose active volume also reads lost is served here, and step 3 names its exit by the zone's list of impaired and lost volumes, except a `foreign-format` request that [RB-blocker step M1](RB-blocker.md#step-m1-recognise-the-refusal) holds, which step 3 holds at no exit with the volume retained. Only the recorded owner's entry for the active volume with `entries.tenure` matching the shard record's `(g, 2E)` at `E > 0` can put the shard in `RetirementRequested` (`assess` in `failover/zone_loop/plan.rs`). The plan reads `entries.flip` true or, on shared reach, `entries.metadata` `foreign-format` with `entries.serving` present and neither `withdrawn` nor `closed` ahead of the receipt and the volume's health. Without a requesting entry, the plan follows a pending replacement receipt, except an unheld one beside an active volume that reads available while the shard record names no spare that awaits its flip (`resumes`, same file): that shard takes the state its own records give it, and its receipt keeps its replace step. If there is also no pending receipt, the usual loss checks can start replacement. Excludes a loss the reconciler judged from EC2 evidence with no retirement request beside it ([RB-correlated-hold](RB-correlated-hold.md)), a planned withdrawal, which keeps the volume, and a single-reach open that ended `other-device` or `blank-device`, which parks with no request ([RB-blocker](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one)). |
@@ -47,13 +47,15 @@ exit B has no volume to activate. Its generation changes by one rule and one wri
 `failover/loss.rs` provisions generation `g + 1` on two forms of loss evidence, each built from the rows of the zone
 loop's last survey (`ZoneLoop::evidence` in `failover/zone_loop/plan.rs`):
 
-- the parked entry of the owner that the shard record names, at the record's `(g, 2E)`, with `entries.metadata`
-  `other-device` or `blank-device`, from a host that reads `Live`, on `Instance` and `Attached` reach. Under a
-  committed label the loop has also known that owner at that attempt for `stopped_dwell_us`, 300 s by default: that
-  time is a person's to undo a wrong bind. A raised attempt and a new loop start it again. Under a pending label or
-  none the entry counts at once. On `Attached` reach the tick's listing of volumes is also whole, and it does not show
-  the active volume in `error`, or it has shown it so for the whole run below: a listing that failed and a run that is
-  short give no evidence, since the hold beside another impaired volume cannot be judged on either;
+- the parked entry of the owner that the shard record names, at the record's `(g, 2E)`, with no `entries.serving` and no
+  `entries.readiness` and with `entries.metadata` `other-device` or, under a committed label alone, `blank-device`, from a
+  host that reads `Live` on a listing of instances that came in time, on `Instance` and `Attached` reach. Under a
+  committed label the loop has also known that owner at that attempt for `stopped_dwell_us`, 300 s by default. It counts
+  from its first survey that reads the record at that attempt, so the wait can be over when the entry first shows. A
+  raised attempt and a new loop start it again. Under a pending label or none the entry counts at once. On `Attached`
+  reach the tick's listing of volumes is also whole and in time, and it shows the active volume, in another state than
+  `error` or in `error` for the whole run below. A listing that failed, came late or leaves the volume out, and a run
+  that is short, give no evidence, since the hold beside another impaired volume cannot be judged on them;
 - a `terminated` row, on this tick's whole and timely listing, of the instance that the record's binding names or,
   at attempt 0, that the volume's one attach event names. On `Instance` reach it counts by itself. On `Attached`
   reach it counts only beside the active volume in state `error` on a run of complete listings and complete views as
@@ -63,9 +65,10 @@ Every other evidence retains the tenure, for however long it lasts: an instance 
 `shutting-down`, impaired checks, silence, absence from a listing, a listing that failed or came late, a retired
 directory row, a terminated row of another instance, an entry of another attempt or of a host that no longer reads
 `Live`, `slot-unreadable`, a record with no binding above attempt 0, and a volume in `error` by itself, since a guest
-beside it can still answer from memory. On `Instance` reach the act that moves the shard is the end of the
-instance, which reads `TBD - BLOCKS EXECUTION` until a loop acts on the evidence:
-[RB-blocker](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one) states its checks and its approvals.
+beside it can still answer from memory. On `Instance` reach, where the recorded disk is gone, a
+person can end the instance. That act reads `TBD - BLOCKS EXECUTION`:
+[RB-blocker](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one) states each proof that
+it lacks and its approvals. A silent or a stopped host is no reason for it.
 
 The evidence names the tenure it was built from: shard, generation, active volume, owner, attempt and whether the
 label reads committed. The rule retains a shard record that differs in any of them. At the last generation a session
@@ -102,10 +105,12 @@ since a shard of single reach takes no spare.
 The volume counts as an unnamed volume of the zone on each tick that reads its record short of retired and
 judges its listing impaired or lost, and the count lasts while the volume lists impaired or lost with its
 record short of retired. On such a tick the count holds the loss of an `Attached` shard whose own volume stands in
-`error`: `Reconciler::claim` opens its receipt held, or latches it, and the replacement waits for the release. The
+`error`: `Reconciler::claim` opens its receipt held, or latches it, and the replacement waits. No procedure releases that
+receipt, since the one below is for a shard of shared reach: leave it held and escalate to `{escalation_owner}` with the
+receipt and the shard record. The
 rule reads the count for no other evidence, since the parked entry and the ended instance speak of one device. A
 loss of a `Shared` shard on such a tick holds beside it.
-[RB-correlated-hold step 4](RB-correlated-hold.md#step-4-release-the-hold) releases that hold where its
+[RB-correlated-hold step 4](RB-correlated-hold.md#step-4-release-the-hold) releases the hold of that `Shared` shard where its
 receipt reads `held: true`, behind that procedure's diagnosis. A row with no receipt or with an unheld receipt
 takes [that guide's step 2](RB-correlated-hold.md#step-2-read-the-held-receipt), and a row that reads
 `ReplacementExhausted` at the last generation takes its section
