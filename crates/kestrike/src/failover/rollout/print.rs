@@ -30,7 +30,8 @@
 //! executable at the link `/proc/self/exe`. That file is the program's own where the program is started by
 //! its path: a start through another program that loads it, the ELF loader by its name among them, states
 //! that program's digest. On a host whose `/proc` does not show the kernel's process files, the set states the
-//! digest of whatever file stands at that path, or the word prints no set.
+//! digest of whatever file stands at that path, the word prints no set, or, where no regular file stands
+//! there, the read may not end.
 
 use std::fmt;
 use std::fs::File;
