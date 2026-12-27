@@ -2240,13 +2240,7 @@ fn main() -> ExitCode {
     let (result, kept) = match &arguments.action {
         Action::Release => {
             outlast_signals();
-            match &arguments.volume {
-                Some(volume) => {
-                    let (released, kept) = binder.release_expecting(&arguments.others, volume);
-                    (released.map(verdict), kept)
-                }
-                None => released_line(&binder, &arguments),
-            }
+            released_line(&binder, &arguments)
         }
         Action::Bind(manifest_path) => {
             let manifest = match WcManifest::read(manifest_path) {
@@ -2399,10 +2393,18 @@ fn reported(
     status
 }
 
+/// Every release of the tool passes through `released_line`. A release that names a volume is
+/// [`Binder::release_expecting`]: it compares the volume with the record's or refuses, and a state directory
+/// that holds no record is the refusal of its read. A release that names none is [`Binder::release_found`],
+/// which answers `None` for such a directory, and that answer is the line `nothing to release`.
 fn released_line(
     binder: &Binder<SysfsKernel>,
     arguments: &Arguments,
 ) -> (Result<String, BindError>, Vec<KeptStaging>) {
+    if let Some(volume) = &arguments.volume {
+        let (released, kept) = binder.release_expecting(&arguments.others, volume);
+        return (released.map(verdict), kept);
+    }
     let (found, kept) = binder.release_found(&arguments.others);
     let line = found.map(|found| match found {
         Some(released) => verdict(released),
@@ -7587,6 +7589,72 @@ mod tests {
         assert!(
             first.is_some_and(|line| line.starts_with("kestrike-bind: Mappings(Io(")),
             "the refusal's first line names the record's read"
+        );
+    }
+
+    /// A release that names a volume, over a state directory that holds no record, compared no volume. The
+    /// tool's release refuses it at exit status 1 with the line of the record's read, its cause and its
+    /// remedy, prints no `nothing to release` line and leaves the lock file as the directory's one entry.
+    /// The case above is its control: the release of such a directory with no `--volume` ends at 0 with
+    /// that line. A tool whose named release took the path of a release that names none would end this
+    /// case at 0 with the control's line.
+    #[test]
+    fn a_named_release_of_a_directory_that_holds_no_record_is_refused_at_1_and_says_nothing_to_release_nowhere()
+     {
+        if let Some(dir) = std::env::var_os(REPORT_CHILD) {
+            let state_dir = dir.to_str().unwrap();
+            let arguments = request(&["--release", "--volume", VOLUME, "--state-dir", state_dir]);
+            let binder = Binder {
+                host: Host::system(),
+                kernel: SysfsKernel,
+                state_dir: arguments.state_dir.clone(),
+            };
+            let (result, kept) = released_line(&binder, &arguments);
+            let report = located(&kept, &arguments.state_dir);
+            let classes = EniClasses::default();
+            std::process::exit(i32::from(reported(
+                result,
+                report,
+                vec![],
+                &arguments,
+                None,
+                &classes,
+            )))
+        }
+        let id = "tests::a_named_release_of_a_directory_that_holds_no_record_is_refused_at_1_and_says_nothing_to_release_nowhere";
+        let dir = state_scratch("named-nothing");
+        let state = dir.join("kb");
+        std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700)
+            .create(&state)
+            .expect("premise: a fresh state directory");
+        let (reader, writer) = pipe();
+        let (status, stdout) = child(id, state.to_str().unwrap(), writer);
+        let mut errors = String::new();
+        std::io::Read::read_to_string(&mut std::fs::File::from(reader), &mut errors).unwrap();
+        let left = entries(&state);
+        std::fs::remove_dir_all(&dir).unwrap();
+        let lines: Vec<&str> = errors.lines().collect();
+        assert_eq!(
+            (status.code(), stdout.contains("nothing to release"), left),
+            (Some(1), false, vec!["bind.lock".to_owned()]),
+            "(status, standard output holds the line of a directory with no record, the directory's \
+             entries) of a release that names a volume: {stdout:?}, {lines:#?}"
+        );
+        assert_eq!(lines.len(), 3, "{lines:#?}");
+        assert!(
+            lines[0].starts_with("kestrike-bind: Mappings(Io(") && lines[0].contains("NotFound"),
+            "the refusal's first line names the record's read: {lines:#?}"
+        );
+        assert_eq!(
+            lines[1..],
+            [
+                format!(
+                    "kestrike-bind: cause: the state directory {} holds no record named mappings",
+                    state.display()
+                ),
+                "kestrike-bind: remedy: give --state-dir the directory the bind was made with"
+                    .to_owned(),
+            ]
         );
     }
 
