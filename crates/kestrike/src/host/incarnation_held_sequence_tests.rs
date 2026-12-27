@@ -268,7 +268,9 @@ impl Sequence {
         watcher.pass(run_us);
         watcher.turn(&last);
         let served = matches!(ending.exit, Exit::Stopped);
-        self.refused = match served {
+        // The supervisor core forgives an end behind a run of its cap's length, with no status of the child.
+        let forgiven = served || run_us >= self.policy.terms().cap_us;
+        self.refused = match forgiven {
             true => 0,
             false => self.refused + 1,
         };
@@ -336,6 +338,9 @@ fn a_standing_refusal_fires_its_page_once_at_every_run_time_and_report_period() 
                         let exit = sequence.run(&world, Some(&fault), run_us);
                         assert!(matches!(exit, Exit::Held { .. }), "{tag}: {exit:?}");
                     }
+                    // One report period behind the last end's backoff, so a report is sealed behind that
+                    // end's count whichever backoff follows it.
+                    sequence.watcher.borrow_mut().pass(period_us);
                     let watcher = sequence.done();
                     let fired = fired(&watcher.reports);
                     let expected = [

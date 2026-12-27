@@ -441,7 +441,8 @@ fn early_rows() -> Vec<Row> {
     }));
     // The streak before the end, the start in microseconds of the incarnation that ends at 100 s, whether it
     // served, the streak behind the end and its backoff in seconds. A start at 92 s is a run of the 8 s cap,
-    // which is forgiven, and a start one microsecond later is a run short of it, which is counted.
+    // which is forgiven, and a start one microsecond later is a run short of it, which is counted. A start at
+    // 7 us is a run of nearly 100 s, which is forgiven at a streak that stood at its type's last value.
     let waits = [
         (0, 93 * S, false, 1, 1),
         (1, 93 * S, false, 2, 2),

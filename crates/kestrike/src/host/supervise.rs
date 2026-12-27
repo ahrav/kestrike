@@ -54,11 +54,12 @@
 //!   [`Terms::cap_us`] from the tick that started it to the reading its end carries; a forgiven end sets the count
 //!   of unforgiven ends back to zero, so the first backoff follows it, and every other end adds one. The core
 //!   needs no status for the second ground: both readings are its caller's, so a caller that passes no status
-//!   still has a long run forgiven. A run of the cap's length is itself the spacing the cap asks between two
-//!   starts: the start behind an end forgiven for its run stands more than the cap behind the start of that
-//!   run. An end that reads earlier than the tick that started its incarnation is a run of no length, and an
-//!   incarnation that ran short of the cap with no `Serving` status is counted, so such ends in a row still
-//!   double the backoff up to the cap.
+//!   has a long run forgiven all the same. An end forgiven for its run reads at least the cap behind the tick
+//!   that started its incarnation, so the start behind it stands more than the cap behind that tick: forgiving
+//!   a run brings no two starts inside the cap of each other. An end that reads earlier than the tick that
+//!   started its incarnation is a run of no length, and an incarnation that ran short of the cap with no
+//!   `Serving` status is counted: the first backoff follows the first such end of a row, and each further one
+//!   doubles the backoff up to the cap.
 //! - HAND-OVER-FIRST: the unpublished final status of an ended incarnation is tried at most [`Terms::tries`]
 //!   times, and the tries end, published or abandoned, before the next start.
 //! - STOP-IS-FINAL: after a stop request the core starts nothing. It forwards the request to a running child and

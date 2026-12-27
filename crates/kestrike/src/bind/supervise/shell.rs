@@ -10,9 +10,11 @@
 //!   the policy. It gives the core no status event: a child publishes its statuses to the host agent and
 //!   none to its parent, so the core reads no incarnation as having served. It forgives an end by the run
 //!   alone (RUN-FORGIVES of the core), from the tick's reading that started the child to the reading the
-//!   shell takes behind the wait that returned its status: the backoff is the policy's first value behind a
-//!   supervision's first end and behind every incarnation that ran at least the cap, and doubles up to the
-//!   cap behind each end in a row of an incarnation that ran short of it.
+//!   shell takes behind the wait that returned its status, or behind a launch that made no child. Those
+//!   readings count the time the host stood suspended (`reading`), so a suspension inside a run adds to it,
+//!   as the time of a launch that fails does. The backoff is the policy's first value behind an incarnation
+//!   that ran at least the cap and behind the first end of a row of incarnations that ran short of it, a
+//!   supervision's first end among them, and doubles up to the cap behind each further end of that row.
 //! - ONE-END-A-START: each start the core asks for is answered with one end, built by the keeper's
 //!   constructor in one function (`Shell::end`) with the incarnation that start carried. The end of a child
 //!   comes from the wait through that child's own descriptor. A start that made no child is answered at
@@ -77,8 +79,8 @@ pub const START_US: u64 = 10_000_000;
 /// three times of one restart, the run behind the last status, the backoff's cap and the start, sum to the
 /// restart grace: 42 s, 8 s and 10 s. The compiler evaluates it, so terms the core refuses fail the build.
 /// The shell gives the core no status event (CORE-DECIDES), so under this policy a supervision's backoff
-/// doubles to the cap behind ends in a row of incarnations that ran under 8 s and returns to 1 s behind an
-/// incarnation that ran 8 s or longer.
+/// is 1 s behind an incarnation that ran 8 s or longer and behind the first end of a row of shorter ones,
+/// and doubles to the cap behind each further end of that row.
 pub const POLICY: Policy = {
     let terms = Terms {
         backoff_us: BACKOFF_US,
