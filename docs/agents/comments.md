@@ -145,6 +145,11 @@ comment; a function whose correctness depends on an unstated precondition does.
 Delete a comment that restates the code.
 A test comment states the property the test asserts and why.
 
+Before pushing a change to an example in a library's doc comment, or to an
+item that such an example uses, run `cargo test --doc -p <crate>`:
+`cargo check` and `cargo clippy --all-targets` compile no doc test, and the
+unit test targets run none.
+
 Before pushing a change that adds or changes a `compile_fail` block of a doc
 comment, in any crate, run `cargo +"$NIGHTLY" test --doc -p <crate>` on a
 64-bit Linux host, with `NIGHTLY` set to the `NIGHTLY` of
