@@ -546,8 +546,8 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   each whose `shard:` line reads `none`. A volume record names its shard in format 4 alone, and formats 2 and 3
   lie inside the volume read range a build of this revision declares, formats 2 to 4: the gate's comparison and
   the stops on a format pass a store whose every active volume reads so. A build of this revision refuses such
-  a volume at the fresh acquisition, the owner's poll, the restart and the takeover (`judged_volume` in
-  `failover/poll.rs`), so an owner the wave restarts over it ends `Deposed` at each start and its shard stays
+  a volume at the fresh acquisition, the owner's poll, the restart and the takeover, by the judgment the four
+  share (`judged_volume`), so an owner the wave restarts over it ends `Deposed` at each start and its shard stays
   unserved under the target. Where the count is above 0, the wave ends here the same way: record each such
   volume with its shard and escalate to `{escalation_owner}`.
   [RB-activation step 8](RB-activation.md#step-8-a-retirement-proves-that-its-volume-is-its-shards) states the
