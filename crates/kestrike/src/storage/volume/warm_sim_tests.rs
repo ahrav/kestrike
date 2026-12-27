@@ -1092,7 +1092,7 @@ pub(crate) fn append_suffix_to(
         log.written(lsn);
     }
     if let Some(blocks) = certified {
-        let end = (session, log.durable().min(start.saturating_add(blocks)));
+        let end = log.durable().min(start.saturating_add(blocks));
         certify_suffix(&mut client, &mut possible, (&reserved, own), end).unwrap();
     }
     appended

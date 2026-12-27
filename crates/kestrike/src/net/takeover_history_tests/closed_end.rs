@@ -152,7 +152,7 @@ fn rewrites_suffix(world: &World, c: &Serving<'_>, end: Option<u64>) {
     let mut possible = PossiblyNamed::new((c.shard, session), layout(), read.value().checkpoint);
     let own = crate::failover::retire::Target::of(read.value());
     let written = match end {
-        None => certify(&mut client, &mut possible, (&read, own), (session, END)),
+        None => certify(&mut client, &mut possible, (&read, own), END),
         Some(end) => {
             let suffix = *(read.value().ancestry.as_slice().last()).expect("premise: C's suffix");
             let longer = crate::failover::records::Suffix { end, ..suffix };

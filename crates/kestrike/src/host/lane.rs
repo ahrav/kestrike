@@ -377,7 +377,7 @@ fn ran<S: Store, L: WatermarkLog, P: Platform>(
             // A tenure whose log never opened records no suffix of its own: its own exact-version write over the
             // record settles the set and proves the record still holds the tenure.
             let certified = match own_suffix {
-                true => checkpoint::certify(client, &mut possible, (&read, own), (session, end)),
+                true => checkpoint::certify(client, &mut possible, (&read, own), end),
                 false => checkpoint::confirm(client, &mut possible, &read, own),
             };
             Done::Certify {
