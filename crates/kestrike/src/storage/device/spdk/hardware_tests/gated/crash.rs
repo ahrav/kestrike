@@ -3461,7 +3461,7 @@ pub(crate) fn released_into(
 /// # Errors
 ///
 /// `identified` returns the read's error for an identity record that stands and does not read as the cycle's:
-/// one that cannot be read, is malformed or is of another run, cycle, size or device.
+/// one that cannot be read, is malformed or is of another run, cycle or size.
 fn identified(state: &Path, base: &Base) -> Result<Option<String>, String> {
     match super::super::cell::exercise::identity_serial(state, base) {
         Ok(serial) => Ok(Some(serial)),

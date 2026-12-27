@@ -878,7 +878,7 @@ pub(crate) fn identity_serial(dir: &Path, base: &Base) -> Result<String, String>
     let serial = value["serial"].as_str().ok_or("the identity record")?;
     let recorded = value["namespace"].as_str().ok_or("the identity record")?;
     if super::record::identity(base, serial, recorded) != text {
-        return Err("the state directory is of another run, cycle, size or device".to_owned());
+        return Err("the state directory is of another run, cycle or size".to_owned());
     }
     Ok(serial.to_owned())
 }

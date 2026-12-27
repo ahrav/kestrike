@@ -825,7 +825,7 @@ fn the_change_is_refused_with_nothing_written_short_of_a_clean_stop_and_a_handed
                 let line = identity(&later, &serial(&cell.ahead_volume()), NODES.0);
                 state::publish(&cell.base.state, IDENTITY, line.as_bytes()).unwrap();
             },
-            "of another run, cycle, size or device",
+            "of another run, cycle or size",
         ),
         (
             |cell| {
