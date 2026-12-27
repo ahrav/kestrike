@@ -39,6 +39,7 @@ use crate::bind::{Mappings, OwnerLock};
 use crate::net::driver::table::Table;
 use crate::net::driver::{DriverError, INVALIDATED_INBOX, Limits, Outcome, Request};
 use crate::net::driver_tests::{Linked, heap_arena, linked, linked_client, scenario};
+use crate::net::link::rx_drawn_stands;
 use crate::net::ownership::Shard;
 use crate::net::rules::Message;
 use crate::net::{
@@ -267,6 +268,11 @@ impl<'a, D: Datagrams<'a>> Datagrams<'a> for Cutting<'_, D> {
 
     fn rx_ring(&self) -> u32 {
         self.end.rx_ring()
+    }
+
+    /// The end's draws, the frames the gate cut among them.
+    fn rx_drawn(&self) -> u64 {
+        self.end.rx_drawn()
     }
 
     /// The whole reclaim, as the burst's: the service, then the cleanup. The loan calls the two halves apart and never this.
@@ -804,6 +810,18 @@ fn link_start(
                 let refused = StartError::stage(stage, cause, release, Vec::new());
                 tell.send(Err(refused));
             }
+            // Behind the body's run the body's own cutting transport gives its end's draws, the frames its gate cut among them. A second one over the end, under a gate of its own so that no counter of the case's gate moves, and a loan over it hold that count through calls that draw none.
+            assert_eq!(cutting.rx_drawn(), cutting.end.rx_drawn());
+            let (drawn, quiet) = (end.rx_drawn(), Gate::default());
+            let mut cutting = Cutting {
+                end: &mut end,
+                gate: &quiet,
+                poisoned: false,
+                due: None,
+                spent: false,
+            };
+            rx_drawn_stands(&mut cutting, view, drawn);
+            rx_drawn_stands(&mut &OnLoan::plain(&mut cutting), view, drawn);
             // THE TRANSPORT IS ON LOAN: the end is this frame's still, behind every build and the body's whole run.
             drop(end);
         });
@@ -3415,6 +3433,42 @@ fn a_polling_thread_that_holds_a_request_asks_to_wake_within_its_outstanding_per
     }
 }
 
+/// An invalidate whose INVALIDATE no send takes leaves the polling thread its period between turns. The driver's transport fails each receive and each send, so the engine leaves a submitted INVALIDATE unsent in every turn, and the driver names the next turn one interval of its client on, three milliseconds, far behind the thread's own 100 microseconds. Each turn then asks the thread to wait a whole period: the case reads the runtime's clock ahead of each of 64 steps, while the thread waits at the gate, so the stepped turn's own time stands at or behind that reading, and the time the turn returns lies at least the period behind it. No delay of the host fails a driver that holds this, since the turn's own time only moves later. A driver that names its own time behind each unsent INVALIDATE returns the turn's time, which lies less than a period behind the reading in each turn the thread starts within 100 microseconds of its step; the thread then turns without sleeping until the INVALIDATE leaves or its deadline ends it.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn behind_sends_that_fail_an_unsent_invalidate_leaves_the_polling_thread_its_period() {
+    let gate: Arc<Gate> = Arc::default();
+    let runtime = settled(link_config().idle_sleep_us, &gate);
+    let handle = runtime.handle();
+    let _shut = gate.stall();
+    gate.failing.store(true, Ordering::SeqCst);
+    let sends = || gate.failed_sends.load(Ordering::SeqCst);
+    let submitted = handle.invalidate(KEY, 0, 9, 0, handle.now_us() + FAR_US);
+    let unsent = submitted.expect("the table takes the invalidate").ticket;
+    for turn in 0..64 {
+        let (floor_us, before) = (handle.now_us(), sends());
+        gate.step();
+        assert!(
+            sends() > before,
+            "the premise: turn {turn} offered the INVALIDATE to a send that failed"
+        );
+        let (_, until_us) = gate.asked();
+        assert!(
+            until_us >= floor_us + HELD_PERIOD_US,
+            "turn {turn} behind an unsent INVALIDATE asks to wait to {until_us}, less than the thread's period behind {floor_us}"
+        );
+    }
+    assert!(
+        matches!(handle.take(unsent), Taken::Pending),
+        "the premise: the invalidate waited through every turn"
+    );
+    gate.open();
+    assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
+}
+
 /// The wait of a quiet miss's deadline, in microseconds: far above the time its polls take.
 const MISS_WAIT_US: u64 = 500_000;
 
@@ -4139,6 +4193,10 @@ impl<'a> Datagrams<'a> for Counting<'_> {
         0
     }
 
+    fn rx_drawn(&self) -> u64 {
+        0
+    }
+
     fn reclaim(&mut self) {
         self.0.set(self.0.get() + 1);
     }
@@ -4306,9 +4364,9 @@ fn mappings_line(started: Result<Runtime, StartError>) -> String {
     }
 }
 
-/// A mappings path the linked start refuses reads as a sentence that names the path, in three rows: a directory that does not stand, a directory with no `mappings` file, and a file that holds no line of this build's format, empty or of other text. Each is refused as `Config` naming `mappings`, and its text is what a service's log holds of it.
+/// A mappings path the linked start refuses reads as a sentence that names the path, in four rows: a directory that does not stand, a directory with no `mappings` file, a file that holds no line of this build's format, empty or of other text, and a file whose one `format=` line names another format, the record of an earlier build. Each is refused as `Config` naming `mappings`, and its text is what a service's log holds of it. The first three files' lines end with the sentence that `kestrike-bind` writes the file; the line of a record of another format names both formats, says that no release and no bind of this host follows on this boot, and has no word of the binder behind it.
 ///
-/// The case rejects a start that prints the mappings' own error by its `Debug` form behind the path, one whose line of a directory that does not stand says anything but that it names no entry, and one that names the path of none of the three.
+/// The case rejects a start that prints the mappings' own error by its `Debug` form behind the path, one whose line of a directory that does not stand says anything but that it names no entry, one that names the path of none of the rows, and one that tells the reader of a record of another format that `kestrike-bind` writes the file.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -4334,7 +4392,11 @@ fn a_refused_mappings_path_reads_as_a_sentence_that_names_the_path() {
     // The system's own words for a file that is not there, read by the case's own open of it.
     let no_file = std::fs::File::open(&file).expect_err("the directory holds no file");
     let mut read = vec![said(&absent.join("mappings")), said(&file)];
-    for text in ["", "no inventory\n"] {
+    for text in [
+        "",
+        "no inventory\n",
+        "format=3\nan earlier build's record\n",
+    ] {
         std::fs::write(&file, text).expect("the case's own file");
         let closed = std::fs::set_permissions(&file, Permissions::from_mode(0o600));
         closed.expect("the case's own file");
@@ -4348,10 +4410,13 @@ fn a_refused_mappings_path_reads_as_a_sentence_that_names_the_path() {
         format!("mappings: {file:?}: the file cannot be read: {no_file}; {BIND_WRITES}"),
         other_format.clone(),
         other_format,
+        format!(
+            "mappings: {file:?}: the file holds mappings format 3 in its format= line, and this build reads and writes format 4 alone; this start counts as a hosted client's start on this boot, so no release and no bind of this host follows on this boot: run no reset, take no other state directory, withhold the host and escalate with this output to the owner of the host's bindings; step 9 of RB-wave states the crossing, in which the build that wrote the record releases it"
+        ),
     ];
     assert_eq!(
         read, rows,
-        "a directory that does not stand, a directory with no file, an empty file, a file of other text"
+        "a directory that does not stand, a directory with no file, an empty file, a file of other text, a record of another format"
     );
     assert_eq!(
         scene.reached.load(Ordering::SeqCst),

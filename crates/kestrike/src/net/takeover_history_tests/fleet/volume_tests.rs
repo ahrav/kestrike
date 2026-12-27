@@ -135,9 +135,24 @@ fn an_impaired_volume_is_retained_through_one_takeover_that_holds_and_the_succes
     provisions_nothing(&report);
     assert_eq!(report.volumes.stalled, [S3]);
     assert_eq!(report.volumes.retained, 1);
-    assert_eq!(report.recon.designations, []);
+    let (first, held) = held_by_both(&report);
+    let stood = stood_for_by_h3(&report);
+    let named: Vec<(u32, u64, u64)> = (report.recon.designations.iter())
+        .map(|designation| (designation.shard, designation.host, designation.round))
+        .collect();
+    assert!(
+        !stood.is_empty()
+            && named
+                .iter()
+                .map(|&(shard, ..)| shard)
+                .eq(stood.iter().copied())
+            && named
+                .iter()
+                .all(|&(_, host, round)| host != H3 && round > first),
+        "H3 holds s3 from round {first} and reads unhealthy, so the loop names another host standby of each \
+         shard whose record named H3, {stood:?}, and names none for s3: {named:?}"
+    );
     assert_eq!(carried(&report, S3), Some(Blocker::VolumeImpaired));
-    let (_, held) = held_by_both(&report);
     // The scenario's second episode is the impairment.
     let impaired = report.hosts.fired[1].expect("the impairment fired");
     let runs = runs(&report, S3);
@@ -494,8 +509,14 @@ fn each_witness_of_the_two_branches_behind_a_hold_reads_missing_without_its_even
         Config::impaired_reread(1),
     ];
     for config in configs {
-        let neighbour = altered(&passing(&config), |r| {
+        let report = passing(&config);
+        let stood = stood_for_by_h3(&report);
+        let neighbour = altered(&report, |r| {
             for blocker in &mut r.recon.blockers {
+                if blocker.2 == Blocker::StandbySilent {
+                    assert!(stood.contains(&blocker.1), "{blocker:?} of {stood:?}");
+                    continue;
+                }
                 assert_eq!(blocker.1, S3);
                 blocker.1 = S3 + 1;
             }
@@ -781,6 +802,16 @@ fn held_by_both(report: &Report) -> (u64, u64) {
     let (first, successor) = (began(H3), began(H0));
     assert!(first <= successor, "{held:?}");
     (first, successor)
+}
+
+fn stood_for_by_h3(report: &Report) -> Vec<u32> {
+    let stood = |versions: &[ShardRecord]| {
+        (versions.first()).is_some_and(|record| record.standby.map(|host| host.get()) == Some(H3))
+    };
+    (report.evidence.histories.iter())
+        .filter(|(_, versions)| stood(versions))
+        .map(|(shard, _)| shard.get())
+        .collect()
 }
 
 #[test]
@@ -1075,7 +1106,7 @@ fn a_seeded_replacement_reports_as_a_zeroed_one() {
 #[test]
 fn a_replacement_volume_of_seeded_bytes_attaches_cold_and_formats_as_a_zeroed_one_does() {
     let media = crate::storage::volume_fixture::seeded_media(UNWRITTEN);
-    let prefix = crate::storage::warm_sim::PREFIX as usize * crate::storage::IO_UNIT;
+    let prefix = crate::storage::warm_sim::prefix() as usize * crate::storage::IO_UNIT;
     for block in media.borrow()[..prefix].chunks(crate::storage::IO_UNIT) {
         assert!(
             block.iter().any(|&byte| byte != 0),
@@ -2246,6 +2277,7 @@ fn the_volume_scenarios_pass_on_their_scheduled_roots_and_every_crash_cell() {
 
 #[test]
 fn a_standby_whose_wait_publishes_no_status_takes_no_held_shard_over() {
+    use crate::failover::zone_loop::actuate::Verdict as StepVerdict;
     let unpublished = run(&Config::impaired(1).hostile(Plant::WaitUnpublished, FAULTED as u32));
     let unpublished = unpublished.expect("a run inside the limits");
     assert!(unpublished.planted);
@@ -2255,6 +2287,14 @@ fn a_standby_whose_wait_publishes_no_status_takes_no_held_shard_over() {
     assert_eq!(moves(&unpublished, S3), 0);
     assert!(unpublished.hosts.takeovers.is_empty());
     assert_eq!(unpublished.hosts.exempt, BTreeSet::from([S3]));
+    let advanced = |stepped: &&super::reconcile::Stepped| {
+        matches!(stepped.step, Step::Reserve { .. }) && stepped.verdict == StepVerdict::Advance
+    };
+    let reserved: Vec<u32> = (unpublished.recon.outcomes.iter())
+        .filter(advanced)
+        .map(|stepped| stepped.step.shard().get())
+        .collect();
+    assert_eq!(reserved, [1, 2], "the shards H3 stands by for");
     let missing = "witness takeovers-of-stalled-shard missing";
     assert_eq!(missing, hosts::STALLED_TAKEOVER);
     assert_eq!(

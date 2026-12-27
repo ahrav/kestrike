@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-a-replay-reads-a-followed-suffix-only-below-its-certified-end-premises-held-by-a-check",
+  "kind": "contract-change",
+  "changed": "Two clauses of the invariant of a-replay-reads-a-followed-suffix-only-below-its-certified-end. The clause on the premise said that checkpoint::open_suffix takes the certified ends as a slice it cannot check against the load, and named the takeover stage's one-argument open as a caller that reserves with no certification. The opening takes a LoadedEnds and refuses the value of another attach, and every open of the takeover stage passes its owner's own value. The clause on the page said that the successor rule compares no blocked set, so that the page rests on the one coverage writer. The rule now compares the blocked sets and refuses a page that admits a version its prior page blocked. The rule of the replay is unchanged.",
+  "property_action": {
+    "action": "none",
+    "reason": "The two checks are properties of the records metadata-writes-refuse-a-tenure-other-than-the-attached-one and recovery-records-v2-codec-and-successors, whose own rows add them and name their cases. This record states them as the premises it rests on."
+  }
+}

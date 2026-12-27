@@ -585,7 +585,7 @@ fn room_refuses_a_flight_already_over_a_cap_or_holding_a_pair_together() {
 #[test]
 fn admission_requires_an_enrolled_reporting_standby_and_owner_entries_at_the_recorded_tenure() {
     type Spoil = fn(&mut World);
-    let cases: [(&str, Spoil, Reason); 13] = [
+    let cases: [(&str, Spoil, Reason); 14] = [
         (
             "the listing's row of the active volume reads in use with no attachment",
             |world| {
@@ -632,6 +632,11 @@ fn admission_requires_an_enrolled_reporting_standby_and_owner_entries_at_the_rec
         (
             "standby entry with no reading of the record's standby",
             |world| world.unnamed.push((shard(1), None)),
+            Reason::Enrolling,
+        ),
+        (
+            "standby entry that reads its volume detached",
+            |world| world.detached.push(shard(1)),
             Reason::Enrolling,
         ),
         (
@@ -1818,7 +1823,7 @@ fn an_abandoned_canary_admits_no_other_shard_of_its_release_and_another_release_
 
 /// The standby of shard 1 takes it over at the tenure one above the handoff's: owner 3, attempts raised by one, no
 /// standby, serving there with a takeover recovery.
-fn taken_over_by_target(world: &mut World) {
+pub(super) fn taken_over_by_target(world: &mut World) {
     let record = world.records.get_mut(&shard(1)).unwrap();
     record.owner = host(3);
     record.attempts += 1;
@@ -3435,7 +3440,78 @@ fn a_rebuild_adds_no_handoff_receipt_past_the_bound() {
     assert_eq!(
         (added, gate.rebuilt(), gate.unreleased().count()),
         (Err(RebuildError::Length), false, 0),
-        "one below the bound, a log with two handoffs under ids the gate lacks is refused, and neither is kept"
+        "one below the bound, a log with two handoffs under ids the gate lacks is refused, and neither \
+         is left unreleased"
+    );
+    let copies = [MAX_HOSTS, MAX_HOSTS + 1].map(|n| receipt_command(&world, n));
+    let asked = tick(&mut gate, &mut world, copies.to_vec());
+    assert_eq!(
+        asked.decisions,
+        [Decision::Refused(Reason::Rebuilding); 2],
+        "a handoff command under each of the two ids: the gate holds a receipt of neither, so each is \
+         a new handoff, which the rebuild wait refuses"
+    );
+}
+
+#[test]
+fn a_gate_that_holds_one_unreleased_action_a_zone_host_admits_no_further_action() {
+    use crate::failover::zone_loop::directory::MAX_HOSTS;
+    let mut world = World::new();
+    world.records.remove(&shard(5));
+    let restart = |n: usize| Action {
+        id: receipt_id(n),
+        kind: ActionKind::Restart {
+            release: n as u64 + 1,
+            digest: NEW,
+        },
+        ..logged(&world, 1, 1)
+    };
+    let mut gate = Gate::new(Bounds::new(2, 2, 10, 10_000, 5_000, 100, 0, u64::MAX).unwrap());
+    let restored = gate.rebuild((0..MAX_HOSTS).map(restart), [], None, world.now_us);
+    assert_eq!(
+        (restored, gate.unreleased().count()),
+        (Ok(()), MAX_HOSTS),
+        "a rebuild restores one restart of shard 1 on host 1 for each of {MAX_HOSTS} releases, the most \
+         unreleased actions a rebuild takes"
+    );
+    world.later(1);
+    let command = handoff(&world, 2, 8);
+    let asked = gate.tick(&world.observation(), vec![command]);
+    let mut successor = Gate::new(bounds());
+    let log: Vec<Action> = gate.unreleased().copied().collect();
+    let handed = successor.rebuild(log, [], None, world.now_us);
+    assert_eq!(
+        (asked.decisions, gate.unreleased().count(), handed),
+        (vec![Decision::Refused(Reason::HostCap)], MAX_HOSTS, Ok(())),
+        "a handoff of shard 2 from host 2, with the flight at one host under a host cap of two: the gate \
+         admits no action beside {MAX_HOSTS} unreleased ones, so a successor's rebuild takes its log"
+    );
+
+    let mut world = World::new();
+    world.records.remove(&shard(5));
+    let row = logged(&world, 1, 1);
+    let restart = |n: usize| Action {
+        id: receipt_id(n),
+        kind: ActionKind::Restart {
+            release: n as u64 + 1,
+            digest: NEW,
+        },
+        ..row
+    };
+    let mut gate = Gate::new(Bounds::new(2, 2, 10, 10_000, 5_000, 100, 0, u64::MAX).unwrap());
+    let below = gate.rebuild((1..MAX_HOSTS).map(restart), [], None, world.now_us);
+    assert_eq!((below, gate.unreleased().count()), (Ok(()), MAX_HOSTS - 1));
+    world.later(1);
+    let command = handoff(&world, 2, 8);
+    let asked = gate.tick(&world.observation(), vec![command]);
+    let mut successor = Gate::new(bounds());
+    let log: Vec<Action> = gate.unreleased().copied().collect();
+    let handed = successor.rebuild(log, [], None, world.now_us);
+    assert_eq!(
+        (pairs(&asked.admitted), gate.unreleased().count(), handed),
+        (vec![(2, 2)], MAX_HOSTS, Ok(())),
+        "one below the bound the same handoff is admitted as the gate's last unreleased action, and a \
+         successor's rebuild takes the log of {MAX_HOSTS} rows"
     );
 }
 
@@ -5840,6 +5916,143 @@ fn a_renewed_tenure_whose_warm_load_ended_refused_halts_the_load() {
     );
     assert!(world.now_us < action.admitted_us + bounds().progress_us());
     assert!(gate.unreleased().any(|held| held.id == action.id));
+}
+
+/// A renewed tenure whose warm load ended collided or metadata-failed holds and serves nothing, and its host's
+/// report carries the hold's final entry at the record's tenure, with the load's account and no refusal. The grade
+/// reads that entry as it reads a report with no entry of the shard: inconclusive, whatever the account names. A
+/// first damage, a damaged suffix and omitted entries each grade load damage on the serving entry of the same
+/// tenure. An entry of either label beside a recovery that reads `refused` or `running` is no final entry of such a
+/// hold: the first grades a refused restart, and the second, beside an account that names a first damage, grades
+/// load damage. The gate's next tick halts nothing and keeps the action.
+#[test]
+fn a_renewed_tenure_whose_warm_load_ended_collided_or_metadata_failed_grades_inconclusive() {
+    use crate::failover::report::tests::{held_beside, held_unrefused};
+    use crate::failover::report::{Metadata, VolumeEntry};
+    let mut world = solo();
+    let mut gate = gate();
+    let first = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
+    let action = first.admitted[0];
+    world.later(20);
+    world.complete(&action);
+    let serving = *world.entry(1);
+    let intact = Retention {
+        first_damage: None,
+        ..damaged().unwrap()
+    };
+    let accounts = [
+        ("a first damage", damaged().unwrap()),
+        (
+            "a damaged suffix",
+            Retention {
+                suffix_damage: 1,
+                ..intact
+            },
+        ),
+        (
+            "omitted entries",
+            Retention {
+                omitted: 3,
+                ..intact
+            },
+        ),
+    ];
+    for ending in [Metadata::Collided, Metadata::MetadataFailed] {
+        *world.entry(1) = held_beside(&serving, ending, RecoveryOutcome::Refused);
+        assert_eq!(
+            grade(&action, &world.observation(), &bounds()),
+            Grade::Unhealthy(Reason::RestartRefused),
+            "{ending:?}: a refused recovery beside the label"
+        );
+        *world.entry(1) = VolumeEntry {
+            retention: damaged(),
+            ..held_beside(&serving, ending, RecoveryOutcome::Running)
+        };
+        assert_eq!(
+            grade(&action, &world.observation(), &bounds()),
+            Grade::Unhealthy(Reason::LoadDamage),
+            "{ending:?}: a running recovery beside the label and a first damage"
+        );
+        for (name, account) in accounts {
+            *world.entry(1) = VolumeEntry {
+                retention: Some(account),
+                ..serving
+            };
+            assert_eq!(
+                grade(&action, &world.observation(), &bounds()),
+                Grade::Unhealthy(Reason::LoadDamage),
+                "{name} on the serving entry"
+            );
+            let held = VolumeEntry {
+                retention: Some(account),
+                ..held_unrefused(&serving, ending)
+            };
+            assert!(held.held_unrefused_load(), "{ending:?}: {name}");
+            *world.entry(1) = held;
+            assert_eq!(
+                grade(&action, &world.observation(), &bounds()),
+                Grade::Inconclusive,
+                "{ending:?}: {name}"
+            );
+        }
+    }
+    let read = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(read.state, State::Verifying, "{:?}", read.reason);
+    assert!(gate.unreleased().any(|held| held.id == action.id));
+}
+
+/// The final entry of a hold on a collided or metadata-failed load shows the gate neither a takeover nor a lineage
+/// recovery of a transfer's target. Both cases start as the cases above the tenure a transfer wrote do, with the
+/// owner's exit held and its host's report stale, and put the hold's final entry in the place of the target's
+/// serving one, with the recovery part of the sequence that acquired the tenure.
+///
+/// - A takeover recovery three attempts up, with a standby enrolled again and the window passed, halts nothing and
+///   keeps the slot, where the serving entry of that recovery halts `Takeover`.
+/// - A completed lineage recovery at the target's own bump, read on one tick, is no reading of the target's
+///   recovery: the tick that then reads the target serving one attempt higher after a restart releases nothing,
+///   where the same two ticks over a serving entry release the transfer.
+#[test]
+fn a_target_s_held_load_entry_with_no_refusal_shows_neither_a_takeover_nor_a_lineage_recovery() {
+    use crate::failover::report::Metadata;
+    use crate::failover::report::RecoveryKind::{Lineage, Restart, Takeover};
+    use crate::failover::report::tests::held_unrefused;
+    let waiting = (State::Verifying, None, 1);
+    for ending in [Metadata::Collided, Metadata::MetadataFailed] {
+        let (mut world, mut gate, action) = withdrawn_for_its_handoff();
+        let (_, _, admitted) = action.shard;
+        world.later(20);
+        world.hosts.get_mut(&host(1)).unwrap().fresh = false;
+        world.records.get_mut(&shard(1)).unwrap().attempts = admitted + 2;
+        taken_over_by_target(&mut world);
+        assert_eq!(world.entry(1).recovery.kind, Some(Takeover));
+        let held = held_unrefused(world.entry(1), ending);
+        *world.entry(1) = held;
+        enrolled_again(&mut world);
+        let read = tick(&mut gate, &mut world, Vec::new());
+        assert_eq!(
+            (read.state, read.reason, gate.unreleased().count()),
+            waiting,
+            "{ending:?}: a takeover recovery three attempts up"
+        );
+
+        let (mut world, mut gate, action) = withdrawn_for_its_handoff();
+        let (_, _, admitted) = action.shard;
+        world.hosts.get_mut(&host(1)).unwrap().fresh = false;
+        world.later(1);
+        served_by_target(&mut world, admitted, 2, Some(Lineage));
+        let held = held_unrefused(world.entry(1), ending);
+        *world.entry(1) = held;
+        let first = tick(&mut gate, &mut world, Vec::new());
+        world.later(20);
+        served_by_target(&mut world, admitted, 3, Some(Restart));
+        let second = tick(&mut gate, &mut world, Vec::new());
+        assert_eq!(
+            [first, second].map(|read| (read.state, read.reason)),
+            [(State::Verifying, None); 2],
+            "{ending:?}: a lineage recovery at the own bump, then a restart one above"
+        );
+        assert_eq!(gate.unreleased().count(), 1, "{ending:?}");
+    }
 }
 
 #[test]

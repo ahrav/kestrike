@@ -151,6 +151,8 @@ mod composed_tests;
 #[cfg(test)]
 mod confirm_repeat_tests;
 #[cfg(test)]
+mod coverage_room_tests;
+#[cfg(test)]
 mod coverage_tests;
 #[cfg(test)]
 mod covered_body_length_tests;
@@ -224,6 +226,8 @@ mod host_loss_recovery_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod hot_cold_tests;
 #[cfg(test)]
+mod left_tests;
+#[cfg(test)]
 mod lifecycle_tests;
 pub(crate) mod linear_probe;
 #[cfg(test)]
@@ -255,6 +259,8 @@ mod orphan_lease_tests;
 #[cfg(test)]
 mod owner_put_begin_unavailable_tests;
 #[cfg(test)]
+mod owner_repeat_tests;
+#[cfg(test)]
 mod owner_turn_write_commands_tests;
 pub mod ownership;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
@@ -273,6 +279,8 @@ mod owner;
 #[cfg(test)]
 pub(crate) use owner::tests as owner_tenure_tests;
 #[cfg(test)]
+mod overload_allowance_tests;
+#[cfg(test)]
 mod owner_deep_read_tests;
 #[cfg(test)]
 mod owner_device_return_tests;
@@ -286,6 +294,8 @@ mod owner_grant_bound_tests;
 mod owner_maintain_rest_tests;
 #[cfg(test)]
 mod owner_peer_queue_pressure_tests;
+#[cfg(test)]
+mod owner_start_maintenance_tests;
 #[cfg(test)]
 mod owner_start_refusal_budget_tests;
 #[cfg(test)]
@@ -361,6 +371,8 @@ mod put_retained_success_tests;
 #[cfg(test)]
 mod put_run_wait_end_tests;
 #[cfg(test)]
+mod put_saturated_page_tests;
+#[cfg(test)]
 mod put_terminal_window_tests;
 #[cfg(test)]
 pub(crate) mod put_tests;
@@ -416,6 +428,8 @@ mod served;
 pub(crate) mod serving;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod serving_sigterm_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod serving_terminal_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod serving_tests;
 mod session;
@@ -518,8 +532,8 @@ pub use auth::{
 };
 pub use client::{
     ActiveSession, AdmissionRefusals, Client, ClientConfig, ClientConfigField, ClientError,
-    ClientMemory, ClientRefusal, GetRefused, Invalidated, PollReport, PutRefused, SessionObserved,
-    SessionState, route::ShardRoutes,
+    ClientMemory, ClientRefusal, GetRefused, InvalidateSent, Invalidated, PollReport, PutRefused,
+    SessionObserved, SessionState, route::ShardRoutes,
 };
 pub use client_namespace::{
     ClientNamespace, ClientRecord, ClientRequest, ClientRequests, IdentityPressure,
