@@ -84,9 +84,11 @@ pub(super) const UP: [Stage; 16] = [
 /// The release order, each stage beside the acquisition it ends: a release
 /// runs, in this order, the stages whose acquisition completed. The port's
 /// stop stands beside the environment's stage: where no port attached, it
-/// stops the functions that stand on `vfio-pci` or on no driver. That is
-/// the release of a start that claimed no function, which each start of
-/// this file's own process is unless its case claims one.
+/// stops the functions that stand on `vfio-pci` or on no driver for a
+/// start that claimed no function, which each start of this file's own
+/// process is unless its case claims one. For a start whose case claimed
+/// its network function the stage asks the claim's own stop in that
+/// stop's place, and speaks of that function alone.
 const DOWN: [(ReleaseStage, Stage); 12] = [
     (ReleaseStage::PortBack, Stage::Burst),
     (ReleaseStage::CallerStop, Stage::CallerAttach),
@@ -107,6 +109,8 @@ const DOWN: [(ReleaseStage, Stage); 12] = [
 enum Step {
     Up(Stage),
     Down(ReleaseStage),
+    /// The ask for the stop of the network function the start's caller claimed ([`Stages::stop_function`]): no release step of the script's, whoever asks, the release at its port's stop stage or the start's caller behind the bring-up's return.
+    Ask,
 }
 
 /// The one fault a script plants in a start's release, or ahead of its first stage.
@@ -227,13 +231,15 @@ const KEPT: OsCode = OsCode(libc::EBUSY);
 /// The status the port's driver gives its close under [`Plant::FailedClose`].
 const CLOSE_STATUS: i32 = -libc::EIO;
 
-/// What a script has recorded, for a case on another thread than the script's own: a hosted start's stages run on its polling thread. It counts the acquisition and the release steps and how often a hosted start asked the stages to show its network function's bus mastering off, and holds that function's command register as the stages left it.
+/// What a script has recorded, for a case on another thread than the script's own: a hosted start's stages run on its polling thread. It counts the acquisition and the release steps and how often a hosted start asked the stages to show its network function's bus mastering off, with the release steps recorded at the first such ask, and holds that function's command register as the stages left it.
 #[derive(Default)]
 pub(super) struct Steps {
     ups: AtomicUsize,
     downs: AtomicUsize,
     /// How often a start asked the stages to show the scripted function's bus mastering off, which it owes where it ends with no stop of a port proven.
     clears: AtomicUsize,
+    /// One more than the release steps recorded where a start first asked that; zero until then.
+    asked: AtomicUsize,
     /// The scripted function's command register where the stages dropped, beside [`LEFT`]; zero until then.
     left: AtomicU32,
 }
@@ -251,6 +257,11 @@ impl Steps {
     /// How often a start asked the stages to show the scripted function's bus mastering off.
     pub(super) fn clears(&self) -> usize {
         self.clears.load(Ordering::SeqCst)
+    }
+
+    /// The release steps recorded where a start first asked the stages to show the scripted function's bus mastering off: zero for an ask ahead of everything the release gives back. `None` where no start asked.
+    pub(super) fn asked_at(&self) -> Option<usize> {
+        self.asked.load(Ordering::SeqCst).checked_sub(1)
     }
 
     /// The scripted function's command register as the stages left it where they dropped; `None` while they stand.
@@ -332,6 +343,16 @@ impl Script {
         self.log.borrow_mut().push(Step::Down(stage));
         self.counted.downs.fetch_add(1, Ordering::SeqCst);
         self.plants(Plant::Refuse(stage)) || self.plants(Plant::Late(stage))
+    }
+
+    /// Records an ask for the stop of the claimed function, which is no release step and counts as none: its place in the log, the count of the asks and, at the first, the release steps recorded so far.
+    fn ask(&self) {
+        self.log.borrow_mut().push(Step::Ask);
+        let counted = &self.counted;
+        counted.clears.fetch_add(1, Ordering::SeqCst);
+        let first = counted.downs.load(Ordering::SeqCst) + 1;
+        let order = Ordering::SeqCst;
+        let _ = counted.asked.compare_exchange(0, first, order, order);
     }
 
     /// When the script plants `Plant::Late(stage)`, `late_in` sets the scripted clock to the teardown watchdog's deadline.
@@ -1111,7 +1132,7 @@ impl Stages<TestPlatform> for Scripted {
     }
 
     fn stop_function(&mut self) -> std::io::Result<()> {
-        self.script.counted.clears.fetch_add(1, Ordering::SeqCst);
+        self.script.ask();
         self.custody.stop()
     }
 }
@@ -1658,7 +1679,7 @@ pub(super) fn hosted_public_start(
 fn ups(log: &[Step]) -> Vec<Stage> {
     let up = |step: &Step| match step {
         Step::Up(stage) => Some(*stage),
-        Step::Down(_) => None,
+        Step::Down(_) | Step::Ask => None,
     };
     log.iter().filter_map(up).collect()
 }
@@ -1666,7 +1687,7 @@ fn ups(log: &[Step]) -> Vec<Stage> {
 fn downs(log: &[Step]) -> Vec<ReleaseStage> {
     let down = |step: &Step| match step {
         Step::Down(stage) => Some(*stage),
-        Step::Up(_) => None,
+        Step::Up(_) | Step::Ask => None,
     };
     log.iter().filter_map(down).collect()
 }
@@ -1834,7 +1855,8 @@ struct Left {
 
 /// A start of `process`, which has made none, under [`admitting`], whose
 /// `fail` stage refuses, under `plant`:
-/// what it left, the release stages its script was called for, in order,
+/// what it left, the calls its script got for the release, in order, each
+/// release stage and each ask for a claimed function's stop,
 /// and its process. The scripted function stands for one the environment's
 /// probe enabled: its command register reads bus mastering enabled ahead of
 /// the start.
@@ -1842,7 +1864,7 @@ fn left_behind_the_probe(
     mut process: Process,
     fail: Option<Stage>,
     plant: Option<Plant>,
-) -> (Left, Vec<ReleaseStage>, Process) {
+) -> (Left, Vec<Step>, Process) {
     // The configuration admits a host with no IOMMU, and the scripted host stands in that posture.
     process.script.physical.set(true);
     let enabled = process.stages.pci.command() & BUS_MASTER;
@@ -1855,7 +1877,8 @@ fn left_behind_the_probe(
         mastering: process.stages.pci.command() & BUS_MASTER != 0,
         release: ended.release,
     };
-    (left, downs(&log), process)
+    let called = log.into_iter().filter(|step| !matches!(step, Step::Up(_)));
+    (left, called.collect(), process)
 }
 
 /// A start refused at `stage`, under `plant`, behind the environment's
@@ -1881,6 +1904,7 @@ fn stops_the_function_it_leaves_probed(
         }),
     };
     assert_eq!(left, stopped, "{stage:?}");
+    let stages: Vec<_> = stages.iter().copied().map(Step::Down).collect();
     assert_eq!(called, stages, "{stage:?}: the stages the script ran");
     assert_eq!(process.unmaps(), 1, "{stage:?}: the arena unmaps once");
     assert_eq!(process.supervisor.requests(), 0, "{stage:?}");
@@ -1904,37 +1928,85 @@ fn a_refused_registration_stops_the_function_the_probe_enabled() {
 }
 
 /// A start that claimed its network function ahead of its bring-up, as a
-/// hosted start does, and that its registration refuses: the release makes
-/// no stop of the functions the environment was allowed. It names no
-/// port's stop, the script's stop is not called, and the function's
-/// command register reads as the probe left it. Such a start shows its
-/// claimed function stopped where it ends, which is no stage of this
-/// release. A release that stops the allowed functions under a claim
-/// fails here on each value: it names the port's stop, the script is
-/// called for it, and the register reads cleared.
+/// hosted start does, and that its registration, its caller's attach or
+/// its port's attach refuses: the release asks the claim's own stop of
+/// that function, once, ahead of everything it gives back, and behind the
+/// caller's stop where the caller attached. The script's log holds the ask
+/// at that place, the release names the port's stop there and runs to its
+/// end with the arena's one unmap, and the function's bus mastering reads
+/// off. The script's stop of the allowed functions is not called, so it is
+/// handed no hold: under a claim the stage speaks of the network function
+/// alone.
+///
+/// The case rejects a release that makes no stop under a claim, which
+/// names no port's stop and leaves the register as the probe left it; one
+/// that asks behind the undo, the environment's finish or the arena's
+/// release, or on one arm alone; one that names the stage with no ask;
+/// and one that runs its stop of the allowed functions under a claim.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
 )]
 #[test]
-fn a_refused_registration_of_a_start_that_claimed_its_function_runs_no_stop_of_the_allowed() {
-    let mut process = Process::new();
-    Stages::<TestPlatform>::claim(&mut process.stages, &process.inventory)
-        .expect("the scripted function is claimed");
-    let (left, called, process) = left_behind_the_probe(process, Some(Stage::Registration), None);
-    let stages = [ReleaseStage::EnvironmentFinish, ReleaseStage::ArenaRelease];
-    let unstopped = Left {
-        mastering: true,
-        release: Ok(ReleaseReport {
-            stages: stages.to_vec(),
-        }),
-    };
-    assert_eq!(left, unstopped);
-    assert_eq!(called, stages, "the script's stop is not called");
-    let register = process.stages.pci.command();
-    assert_eq!(register, PROBED, "the register is as the probe left it");
-    assert_eq!(process.unmaps(), 1);
-    assert_eq!(process.supervisor.requests(), 0);
+fn a_refused_start_that_claimed_its_function_stops_it_ahead_of_what_its_release_gives_back() {
+    use ReleaseStage::{ArenaRelease, CallerDetach, CallerStop, EnvironmentFinish, Undo};
+    // Each arm's release, in order, written out by hand: `None` is the ask, where the release names the port's stop.
+    let arms: [(Stage, &[Option<ReleaseStage>]); 3] = [
+        (
+            Stage::Registration,
+            &[None, Some(EnvironmentFinish), Some(ArenaRelease)],
+        ),
+        (
+            Stage::CallerAttach,
+            &[
+                None,
+                Some(Undo),
+                Some(EnvironmentFinish),
+                Some(ArenaRelease),
+            ],
+        ),
+        (
+            Stage::PortAttach,
+            &[
+                Some(CallerStop),
+                None,
+                Some(Undo),
+                Some(CallerDetach),
+                Some(EnvironmentFinish),
+                Some(ArenaRelease),
+            ],
+        ),
+    ];
+    for (stage, release) in arms {
+        let mut process = Process::new();
+        Stages::<TestPlatform>::claim(&mut process.stages, &process.inventory)
+            .expect("the scripted function is claimed");
+        let (left, called, process) = left_behind_the_probe(process, Some(stage), None);
+        let calls: Vec<_> = release
+            .iter()
+            .map(|down| down.map_or(Step::Ask, Step::Down))
+            .collect();
+        assert_eq!(
+            called, calls,
+            "{stage:?}: the ask stands ahead of everything the release gives back"
+        );
+        let stages = release
+            .iter()
+            .map(|down| down.unwrap_or(ReleaseStage::PortStop));
+        let stopped = Left {
+            mastering: false,
+            release: Ok(ReleaseReport {
+                stages: stages.collect(),
+            }),
+        };
+        assert_eq!(left, stopped, "{stage:?}");
+        let asks = process.script.counted.clears();
+        assert_eq!(asks, 1, "{stage:?}: the function is asked once");
+        let handed = process.script.handed.get();
+        assert_eq!(handed, None, "{stage:?}: no stop of the allowed functions");
+        assert_eq!(process.unmaps(), 1, "{stage:?}: the arena unmaps once");
+        assert_eq!(process.supervisor.requests(), 0, "{stage:?}");
+    }
 }
 
 /// A caller's attach refused behind the registration: the start stops the
@@ -1994,7 +2066,8 @@ fn an_admitted_start_under_that_configuration_releases_through_its_port_s_one_st
     };
     assert_eq!(left, stopped);
     assert_eq!(
-        called, down,
+        called,
+        down.map(Step::Down),
         "each stage is called once, the port's stop too"
     );
     assert_eq!(process.unmaps(), 1);
@@ -2004,35 +2077,37 @@ fn an_admitted_start_under_that_configuration_releases_through_its_port_s_one_st
 /// The three arms, each over a process that `prepare` set up ahead of its
 /// start and under `plant`: the release is
 /// held at the port's stop as unproven, behind the caller's stop alone on
-/// the arm whose caller attached. The script is called for no stage behind
-/// the port's stop, so nothing is undone or finished: the arena makes no
+/// the arm whose caller attached. `stop` is the call the script records for
+/// that stop: its stop of the allowed functions for a start that claimed no
+/// function, and the ask for one whose case claimed its network function.
+/// The script is called for nothing behind that call, so nothing is undone
+/// or finished: the arena makes no
 /// unmap call and stays mapped, the teardown watchdog stays unarmed, and
 /// nothing asks for containment. The function's bus mastering reads
 /// enabled, which is what the hold answers.
-fn held_at_the_port_s_stop(prepare: impl Fn(&Process), plant: Option<Plant>) {
-    let stop = ReleaseStage::PortStop;
+fn held_at_the_port_s_stop(prepare: impl Fn(&mut Process), plant: Option<Plant>, stop: Step) {
     let arms = [
         (Stage::Registration, &[][..]),
         (Stage::CallerAttach, &[]),
         (Stage::PortAttach, &[ReleaseStage::CallerStop]),
     ];
     for (stage, ran) in arms {
-        let process = Process::new();
-        prepare(&process);
+        let mut process = Process::new();
+        prepare(&mut process);
         let (left, called, process) = left_behind_the_probe(process, Some(stage), plant);
         let held = Left {
             mastering: true,
             release: Err(Held {
-                stage: stop,
+                stage: ReleaseStage::PortStop,
                 cause: Cause::Unproven,
                 ran: ran.to_vec(),
             }),
         };
         assert_eq!(left, held, "{stage:?}");
-        let through: Vec<_> = ran.iter().copied().chain([stop]).collect();
+        let through: Vec<_> = ran.iter().copied().map(Step::Down).chain([stop]).collect();
         assert_eq!(
             called, through,
-            "{stage:?}: no stage behind the port's stop is called"
+            "{stage:?}: nothing behind the port's stop is called"
         );
         assert_eq!(process.unmaps(), 0, "{stage:?}: no unmap call");
         assert_eq!(process.mapped(), 1, "{stage:?}: the arena stays mapped");
@@ -2052,7 +2127,8 @@ fn held_at_the_port_s_stop(prepare: impl Fn(&Process), plant: Option<Plant>) {
 #[test]
 fn a_clear_that_does_not_read_back_holds_the_release_at_the_port_s_stop() {
     let unread = Plant::Refuse(ReleaseStage::PortStop);
-    held_at_the_port_s_stop(|_| {}, Some(unread));
+    let allowed = Step::Down(ReleaseStage::PortStop);
+    held_at_the_port_s_stop(|_| {}, Some(unread), allowed);
 }
 
 /// The three arms of a start that is not shown to control its network
@@ -2069,9 +2145,47 @@ fn a_clear_that_does_not_read_back_holds_the_release_at_the_port_s_stop() {
 )]
 #[test]
 fn a_refused_start_with_no_port_of_its_own_writes_no_function_and_holds_the_release() {
-    held_at_the_port_s_stop(|process| process.script.unheld.set(true), None);
-    let unread = |process: &Process| process.script.seen.set(Some([Seen::Failed; 3]));
-    held_at_the_port_s_stop(unread, None);
+    let allowed = Step::Down(ReleaseStage::PortStop);
+    let unheld = |process: &mut Process| process.script.unheld.set(true);
+    held_at_the_port_s_stop(unheld, None, allowed);
+    let unread = |process: &mut Process| process.script.seen.set(Some([Seen::Failed; 3]));
+    held_at_the_port_s_stop(unread, None, allowed);
+}
+
+/// The three arms of a start that claimed its network function, as a
+/// hosted start does, whose claim's stop is not shown: over an access to
+/// the function's command register that takes no write, so the clear fails
+/// at its write, and over an environment that shows no port at the recorded
+/// address, so the start is shown to control no function, writes nothing
+/// and reads bus mastering on. The release is held at the port's stop as
+/// unproven behind its one ask, as [`held_at_the_port_s_stop`] reads it on
+/// each arm: the script is called for nothing behind the ask, the arena
+/// makes no unmap call and stays mapped, and no teardown watchdog is armed.
+///
+/// The case rejects a release that makes no stop under a claim, and one
+/// that asks the claim's stop and drops a stop that failed: each undoes,
+/// finishes and unmaps behind a function whose bus mastering reads on.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_claimed_function_whose_stop_is_not_shown_holds_the_release_at_the_port_s_stop() {
+    let claimed = |process: &mut Process| {
+        Stages::<TestPlatform>::claim(&mut process.stages, &process.inventory)
+            .expect("the scripted function is claimed");
+    };
+    // The scripted claim opens the access it keeps, so the access that takes no write is scripted ahead of the claim.
+    let unwritable = |process: &mut Process| {
+        process.script.unwritable.set(true);
+        claimed(process);
+    };
+    held_at_the_port_s_stop(unwritable, None, Step::Ask);
+    let unheld = |process: &mut Process| {
+        process.script.unheld.set(true);
+        claimed(process);
+    };
+    held_at_the_port_s_stop(unheld, None, Step::Ask);
 }
 
 /// The release hands the stop of the allowed functions the word of the
@@ -2082,7 +2196,13 @@ fn a_refused_start_with_no_port_of_its_own_writes_no_function_and_holds_the_rele
 /// device claim ahead of the environment, as an owner's stage does, holds
 /// it at the stop, and the stop is handed that hold. A release that takes
 /// every recorded controller for the start's own hands a hold for the
-/// stage that claimed nothing and fails here.
+/// stage that claimed nothing and fails here. A third start, refused at
+/// its registration over the same inventory, runs with a stage that
+/// brings its device and does not say what it holds: the trait's own
+/// answer holds nothing, so the stop is handed no hold. A trait whose own
+/// answer is a hold hands that start one and fails here. The client's `()`
+/// stage brings no device, so its start over this inventory ends ahead of
+/// every stage and reaches no stop.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -2112,6 +2232,54 @@ fn the_release_hands_the_stop_the_caller_s_hold_of_the_recorded_controller() {
         let handed = process.script.handed.get();
         assert_eq!(handed, Some(claims), "the stage claimed: {claims}");
     }
+
+    // A stage that brings its device and does not say what it holds: the trait's own answer holds nothing.
+    struct Unsaid;
+    impl CallerStage<TestPlatform> for Unsaid {
+        type Error = std::convert::Infallible;
+
+        fn brings_device(&self) -> bool {
+            true
+        }
+
+        fn attach(&mut self, _: &mut ArenaRegistration<'_>) -> Result<(), Self::Error> {
+            Ok(())
+        }
+
+        fn check(
+            &mut self,
+            _: &ArenaRegistration<'_>,
+            _: &BufferArena<TestPlatform>,
+        ) -> Result<(), Self::Error> {
+            Ok(())
+        }
+
+        fn stop(&mut self) -> Result<Option<DeviceStopped>, Self::Error> {
+            Ok(None)
+        }
+
+        fn detach(&mut self, _: &Unregistered<'_>) -> Result<(), Self::Error> {
+            Ok(())
+        }
+    }
+    let mut process = Process::new();
+    process.script.volume.set(true);
+    process.script.fail.set(Some(Stage::Registration));
+    let ended = run(
+        &mut process.stages,
+        &config(),
+        &mappings(true),
+        None,
+        process.supervisor.clone(),
+        None,
+        TestPlatform::heap(4096),
+        &mut EngineBudget::unlimited(),
+        &mut Unsaid,
+        |dataplane, _| (Returned::Transport(dataplane.transport), ()),
+    );
+    assert!(matches!(ended.body, Err(StartError::Registration(_))));
+    let handed = process.script.handed.get();
+    assert_eq!(handed, Some(false), "a stage that does not say");
 }
 
 /// The control of record `b-refused-start-stops-its-probed-functions`: over
@@ -3644,7 +3812,12 @@ fn a_caller_s_stop_that_returns_the_port_s_proof_holds_the_release_for_its_own_l
 /// the undo: the cause counts the one lease, no stage behind the port's
 /// stop is called, the teardown watchdog stays unarmed and the arena stays
 /// mapped. The port's stop stage ran ahead of the hold: no port attached,
-/// so it ran in a port's stop's place.
+/// so it ran in a port's stop's place. Where the stop of the functions is
+/// unproven as well, over an environment that shows no port at the recorded
+/// address, the hold is the stop's: the release is held at the port's stop
+/// as unproven with nothing run, and the kept lease does not stand in its
+/// place. A release that reads the kept lease ahead of that stop holds at
+/// the undo there, over a function it never stopped, and fails here.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -3670,6 +3843,19 @@ fn a_caller_s_attach_that_fails_with_its_lease_kept_holds_the_release_ahead_of_t
     assert_eq!(process.unmaps(), 0);
     assert_eq!(process.mapped(), 1, "the arena stays mapped");
     assert_eq!(process.supervisor.requests(), 0);
+
+    // With the stop of the functions unproven as well, the hold is the stop's: the kept lease does not stand in its place.
+    let mut process = Process::new();
+    process.script.unheld.set(true);
+    let (ended, log) = process.served(Some(fail), Some(Plant::KeptAttach));
+    assert_eq!(ended.body.err(), Some(planted(fail)));
+    let unproven = Held {
+        stage: ReleaseStage::PortStop,
+        cause: Cause::Unproven,
+        ran: Vec::new(),
+    };
+    assert_eq!(ended.release, Err(unproven), "an unproven stop");
+    assert_eq!(downs(&log), [ReleaseStage::PortStop]);
 }
 
 /// A caller's stage that keeps its lease holds the release at `CallerStop`

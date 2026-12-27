@@ -575,7 +575,10 @@
 //! still reach memory the process
 //! hands back at its exit. That holds for a `serve`'s stop and for a
 //! refused start, a `start-fail` among them, which parks until it is
-//! killed. The start
+//! killed. A start refused at its registration or its port's attach is
+//! asked for that stop inside its release, ahead of everything the
+//! release gives back: where its stop is not shown the release is held
+//! there, and `held` reads `PortStop`. The start
 //! prints no `END` line and none of the lines behind the record. As it
 //! parks it makes at most one attempt at two lines on the error stream, its
 //! reason below and the line on what ends the custody,
