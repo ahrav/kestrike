@@ -1899,13 +1899,15 @@ impl<'a> Zone<'a> {
     /// records the mark's `Detach`.
     fn device_guard(&self, records: &ShardRecords, owner: Option<&VolumeEntry>) -> bool {
         let record = &records.record;
-        let unresolved = owner.is_none_or(|entry| {
-            let early = matches!(
-                entry.phase,
-                None | Some(OwnerPhase::Starting | OwnerPhase::Recovering)
-            );
-            holds_at_device(entry) || entry.held_unrefused_load() || (early && !serving(entry))
-        });
+        let matched = records.held || records.unsent;
+        let unresolved = !matched
+            && owner.is_none_or(|entry| {
+                let early = matches!(
+                    entry.phase,
+                    None | Some(OwnerPhase::Starting | OwnerPhase::Recovering)
+                );
+                holds_at_device(entry) || entry.held_unrefused_load() || (early && !serving(entry))
+            });
         let active = &records.active;
         let attached = (active.hosts_with_attach_event())
             .filter(|&host| active.live(host).is_some() || active.deposed(host).is_some());

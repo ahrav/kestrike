@@ -183,7 +183,8 @@ the device acceptance record, so no hold stands on that record's refusal.
 - **Deviation:** the blocker's hold is on a host other than the owner. The owner's entry can raise a device hold
   only in phase held; whether it reads held, withdrawn or parked, follow the Action's route for that phase.
   The blocker stops the shard's standby enrollment
-  while another attached or fence-marked deposed host holds and the owner's entry is absent, is a device hold
+  while another attached or fence-marked deposed host holds and the owner's entry is absent with no matched
+  hold on a bump (`restart-held`), is a device hold
   itself, reads `entries.phase`
   held with `entries.metadata` `collided` or `metadata-failed` and no `entries.load_refusal` and otherwise matches
   the final held-load form in the Target proof, or does not serve with

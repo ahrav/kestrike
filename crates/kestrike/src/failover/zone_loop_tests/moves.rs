@@ -680,6 +680,40 @@ fn behind_a_takeover_a_successor_s_sealed_store_refusal_withholds_no_standby() {
 }
 
 #[test]
+fn an_owner_s_matched_bump_hold_beside_a_predecessor_s_device_hold_withholds_no_standby() {
+    use crate::host::agent::tests::{held_final, held_unsent_final};
+    use crate::host::link::{Run, Status};
+    type Built = fn(&ShardRecord, Run) -> Status;
+    let shown_by = |own: Option<Built>| {
+        let (mut cell, first) = zone(1);
+        let second = hand_over(&mut cell);
+        let record = cell.shard(1);
+        let mut former = holding(&record);
+        former.tenure = serving(&ShardRecord {
+            attempts: record.attempts - 1,
+            ..record
+        })
+        .tenure;
+        let run = crate::host::link::tests::run(7);
+        let own = own.map(|build| build(&record, run).entry.expect("the hold's entry"));
+        let survey = cell.survey_of(|number| match number {
+            of if of == second.get() => own.into_iter().collect(),
+            of if of == first.get() => vec![former],
+            _ => Vec::new(),
+        });
+        (row(&survey).0, enrolls(&survey))
+    };
+    let guarded = (ShardState::NoCandidate, Some(Blocker::DeviceFailureHold));
+    assert_eq!(shown_by(None), (guarded, false), "an owner with no entry");
+    let holds: [(&str, Built); 2] = [("unknown", held_final), ("unsent", held_unsent_final)];
+    for (bump, build) in holds {
+        let ((state, blocker), enrolls) = shown_by(Some(build));
+        assert!(enrolls, "{bump}: {state:?}");
+        assert_eq!(blocker, Some(Blocker::RestartHeld), "{bump}");
+    }
+}
+
+#[test]
 fn a_successor_in_its_first_load_gets_its_standby_and_a_later_hold_reads_move_bound_beside_it() {
     let (mut cell, _) = zone(1);
     let second = hand_over(&mut cell);

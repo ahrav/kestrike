@@ -4948,6 +4948,7 @@
             "host::incarnation::tests::held_sequence::a_refused_run_longer_than_the_restart_grace_fires_its_page_once_more_at_its_end",
             "failover::zone_loop::tests::survey::a_predecessor_s_sealed_store_refusal_gates_no_standby_reservation",
             "failover::zone_loop::tests::survey::an_owner_s_sealed_store_refusal_beside_a_predecessor_s_device_hold_reserves_the_standby",
+            "failover::zone_loop::tests::moves::an_owner_s_matched_bump_hold_beside_a_predecessor_s_device_hold_withholds_no_standby",
             "failover::rollout::tests::landed::a_build_at_link_version_6_is_refused_beside_this_build_in_both_orders",
             "host::agent::tests::an_armed_agent_mutant_fires_only_on_a_decision_it_changes",
             "host::agent::tests::the_host_is_unhealthy_only_for_a_held_or_silent_process_whose_shard_has_a_standby_elsewhere",

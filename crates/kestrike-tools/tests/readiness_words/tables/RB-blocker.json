@@ -1789,7 +1789,7 @@
   {"case": "a_committed_hold_on_a_collided_or_metadata_failed_load_hands_over_its_account",
    "document": "docs/runbooks/failover/RB-hold-device.md",
    "region": [{"step": "D1", "field": "Deviation"}],
-   "in": ["The blocker stops the shard's standby enrollment while another attached or fence-marked deposed host holds and the owner's entry is absent, is a device hold itself, reads `entries.phase` held with `entries.metadata` `collided` or `metadata-failed` and no `entries.load_refusal` and otherwise matches the final held-load form in the Target proof, or does not serve with `entries.phase` null, starting or recovering (DEVICE-HOLD-GUARD), withholds the steps of a slot host that holds (DEVICE-HOLD), or reads that every remaining candidate holds (`choose`), each in `failover/zone_loop/plan.rs`."]},
+   "in": ["The blocker stops the shard's standby enrollment while another attached or fence-marked deposed host holds and the owner's entry is absent with no matched hold on a bump (`restart-held`), is a device hold itself, reads `entries.phase` held with `entries.metadata` `collided` or `metadata-failed` and no `entries.load_refusal` and otherwise matches the final held-load form in the Target proof, or does not serve with `entries.phase` null, starting or recovering (DEVICE-HOLD-GUARD), withholds the steps of a slot host that holds (DEVICE-HOLD), or reads that every remaining candidate holds (`choose`), each in `failover/zone_loop/plan.rs`."]},
   {"case": "a_committed_hold_on_a_collided_or_metadata_failed_load_hands_over_its_account",
    "document": "crates/kestrike/src/failover/report.rs",
    "region": [{"after": "pub fn held_load(&self) -> bool {"}, {"before": "\n    }\n"}],
