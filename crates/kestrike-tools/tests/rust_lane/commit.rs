@@ -3,7 +3,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::pre_push_checks::push::Run;
+use crate::pre_push_checks::push::{Run, which};
 use crate::restart::executable;
 use crate::rust_lane_deadline::{cut as functions_of, lane_script};
 
@@ -139,23 +139,34 @@ fn a_head_that_moves_or_a_tracked_file_that_changes_during_the_lane_fails_its_ch
     }
 }
 
-/// `deadline` starts each of the lane's Git reads of its commit, so the function `git`, which a bare call
-/// finds first, is never called. A read that passes its deadline leaves no record at the start and fails
-/// the check.
+/// `deadline` starts each of the lane's Git reads of its commit and gives it 60 seconds. The stand-in
+/// marks each program that it starts, and the `git` ahead of the system's own on the path notes a call
+/// without the mark. A read that passes its deadline leaves no record at the start and fails the check.
 #[test]
 fn each_git_read_of_the_lane_s_commit_runs_under_a_deadline() {
     let lane = Lane::new();
     let functions = cut(&["commit_changes", "commit_record", "commit_check"]);
-    let bare = "git() { echo bare >> \"$EVIDENCE/bare\"; return 1; }\ndeadline() { shift; command \"$@\"; }\n";
+    let system = which("git");
+    let system = system.display();
+    let noted = format!(
+        "#!/bin/sh\necho \"${{HELD:-none}}\" >> \"$EVIDENCE/held\"\nexec {system} \"$@\"\n"
+    );
+    made(&lane.path("noted"));
+    executable(&lane.path("noted/git"), &noted);
+    let held_reads =
+        "PATH=$NOTED:$PATH\ndeadline() { local limit=$1; shift; HELD=$limit \"$@\"; }\n";
     let late = "deadline() { return 124; }\n";
 
     let held = checkout(&lane, "held");
     let head = git(&lane, &held, &["rev-parse", "HEAD"]);
-    let program = format!("{functions}{bare}commit_record\ncommit_check\n");
-    let step = started(&lane, &held, &program, &[]);
+    let program = format!("{functions}{held_reads}commit_record\ncommit_check\n");
+    let noted = lane.path("noted");
+    let noted = noted.to_str().expect("the path is text");
+    let step = started(&lane, &held, &program, &[("NOTED", noted)]);
     assert_eq!((step.code, step.stderr.as_str()), (Some(0), ""), "{step:?}");
     assert_eq!(record(&held), Some(format!("{head}\n")));
-    assert!(!held.join("evidence/bare").exists());
+    let limits = fs::read_to_string(held.join("evidence/held")).expect("the reads are noted");
+    assert_eq!(limits, "60s\n".repeat(7));
 
     let stalled = checkout(&lane, "stalled-start");
     let step = started(
