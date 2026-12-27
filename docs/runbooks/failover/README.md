@@ -505,9 +505,9 @@ These reads change nothing on the host. Take them in this order.
 1. **The control plane.** The unit's state and its journal come ahead of any read
    of `status.json`, as
    [RB-control-plane step 1](RB-control-plane.md#step-1-tell-an-outage-from-a-stopped-service)
-   reads them. Where the run that is read has published nothing, by the match
-   that [reading the reconciler status](#reading-the-reconciler-status) states,
-   or where the journal gives no answer, make no read of `status.json` or of any
+   reads them. Where the match that
+   [reading the reconciler status](#reading-the-reconciler-status) states prints
+   no line for the run that is read, or where the journal gives no answer, make no read of `status.json` or of any
    other name in `{state_dir}`, and go by that runbook. Elsewhere take that
    section's first read of the document twice, over one
    `tick_us` apart, 10 s by default: a second document that differs from the first
@@ -601,20 +601,27 @@ journalctl -o cat _SYSTEMD_INVOCATION_ID="$(systemctl show -p InvocationID --val
 The match takes a status line by its opening words: `tick=`, the tick's
 number, a space and `zone=`. A run prints a status line behind each publish
 and nowhere else
-([the reconciler guide](../../agents/reconciler.md#status-output)), and a
+([the reconciler guide](../../agents/reconciler.md#status-output)), it
+drops a status line that its standard output refuses, and a
 publish replaces the name `status.json` by the rename of a file the run
 created. A build ahead of this one prints an unknown member's name of a
 refused configuration file as the file spells it, line feeds included, so
 its run that exits 2 can leave a line with those opening words: where the
 invocation that is read ended by exit 2, the match is no proof and no
-document is read. Where the match prints no line, that run has published nothing, and
-the name holds what stood there before the run: an earlier run's document,
+document is read. Where the match prints no line, the journal holds no proof that the run has published, and
+the name can hold what stood there before the run: an earlier run's document,
 or a file that no run published. Make no read of `status.json` or of any
 other name in `{state_dir}` then, whatever the program's line in the journal
 reads. The one condition covers a run that ended ahead of its first publish
 by exit 1, 2, 4 or 126 or by a signal, a unit whose reply prints no
-`InvocationID`, and a running unit ahead of its first status line, whose
-first document the reading step waits for inside its own timeout. For a run
+`InvocationID`, a running unit ahead of its first status line, whose
+first document the reading step waits for inside its own timeout, and a
+running unit whose stream took no status line, which reads the same in the
+journal. A run whose stream ended behind its first status line passes the
+match, and
+[RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service)'s
+branch for a running unit that prints no line reads its rising `tick`
+beside the journal's silence. For a run
 that ended, go by
 [RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service),
 whose reads of `{state_dir}` for the exit print no content of a file.
@@ -1395,32 +1402,40 @@ shell-quoted word:
 unset -n kept new && unset -v kept new && [ -z "${kept+set}${new+set}" ] && echo reset
 exec 9>>{directory_lock} && flock --nonblock 9 && echo locked
 # 2. The file's zone and version, then the reading: the reply, the match on a status line, the document, the reply. Go on only where the target proof holds.
+{
 sudo -u {reconciler_user} jq '(.zone, .version) | if type == "number" and . < 9007199254740992 then . else "no number this edit takes" end' -- {directory_file}
 systemctl show -p ActiveState -p InvocationID kestrike-reconciler &&
   journalctl -o cat _SYSTEMD_INVOCATION_ID="$(systemctl show -p InvocationID --value kestrike-reconciler)" | grep -m 1 '^tick=[0-9][0-9]* zone=' &&
-  sudo -u {reconciler_user} /usr/bin/dd if={state_dir}/status.json iflag=nofollow status=none | jq -r '.format, .zone, .tick, (.run | tojson), (.directory_read | tojson), (.observed_at_us / 1000000 | floor, todate)' &&
+  sudo -u {reconciler_user} /usr/bin/dd if={state_dir}/status.json iflag=nofollow status=none | jq -r '.format, .zone, .tick, (.run | tojson), .directory_version, (.directory_read | tojson), .holds.operator, (.observed_at_us / 1000000 | floor, todate)' &&
   systemctl show -p ActiveState -p InvocationID kestrike-reconciler
+} 9>&-
 # 3. The executable's usage, then the candidate, a new name of mode 0600. Go on only where this prints 1 and then "prepared".
+{
 /usr/local/bin/kestrike-reconciler --help | grep -c '^ *kestrike-reconciler install ' &&
   new=$(sudo -u {reconciler_user} mktemp -- {directory_file}.new.XXXXXXXX) &&
   sudo -u {reconciler_user} sh -c 'jq -f "$2" -- "$1" > "$3" 2> /dev/null' sh {directory_file} {directory_edit} "$new" &&
   echo "prepared $new"
+} 9>&-
 # 4. The check. Go on only behind exit 0 and a first line that names {directory_file} as the file last admitted and holds this step's edit alone.
+{
 refusal=$(mktemp) &&
   checked=$(sudo -u {reconciler_user} /usr/local/bin/kestrike-reconciler check --config {config} --candidate "$new" 2> "$refusal")
 echo "exit $? candidate lines $(grep -c '^kestrike-reconciler: candidate ' -- "$refusal")"
 echo "unknown command lines $(grep -c '^kestrike-reconciler: unknown command ' -- "$refusal") expected lines $(grep -c '^kestrike-reconciler: expected ' -- "$refusal")"
 printf '%s\n' "$checked"
+} 9>&-
 # 5. The install, the clock and the reading. Behind the "installed" line and exit 0, take the reading again until the edit ends.
-refusal=$(mktemp) &&
-  sudo -u {reconciler_user} /usr/local/bin/kestrike-reconciler install --config {config} --candidate "$new" --sha256 "${checked##* }" --lock {directory_lock} --directory {directory_file} <&9 2> "$refusal"
+refusal=$(mktemp 9>&-) &&
+  sudo -u {reconciler_user} /usr/local/bin/kestrike-reconciler install --config {config} --candidate "$new" --sha256 "${checked##* }" --lock {directory_lock} --directory {directory_file} <&9 9>&- 2> "$refusal"
+{
 echo "exit $? candidate lines $(grep -c '^kestrike-reconciler: candidate ' -- "$refusal")"
 echo "unknown command lines $(grep -c '^kestrike-reconciler: unknown command ' -- "$refusal") expected lines $(grep -c '^kestrike-reconciler: expected ' -- "$refusal")"
 date -u +%s
 systemctl show -p ActiveState -p InvocationID kestrike-reconciler &&
   journalctl -o cat _SYSTEMD_INVOCATION_ID="$(systemctl show -p InvocationID --value kestrike-reconciler)" | grep -m 1 '^tick=[0-9][0-9]* zone=' &&
-  sudo -u {reconciler_user} /usr/bin/dd if={state_dir}/status.json iflag=nofollow status=none | jq -r '.format, .zone, .tick, (.run | tojson), (.directory_read | tojson), (.observed_at_us / 1000000 | floor, todate)' &&
+  sudo -u {reconciler_user} /usr/bin/dd if={state_dir}/status.json iflag=nofollow status=none | jq -r '.format, .zone, .tick, (.run | tojson), .directory_version, (.directory_read | tojson), .holds.operator, (.observed_at_us / 1000000 | floor, todate)' &&
   systemctl show -p ActiveState -p InvocationID kestrike-reconciler
+} 9>&-
 # 6. The release, behind the edit's end or a stop.
 exec 9>&-
 ```
@@ -1443,6 +1458,9 @@ of the edit in a directory in which only root and the operators can make or repl
 `reset` shows that `kept` and `new` name no file of an earlier edit in this shell, whose repair can have kept its
 `$kept`. Without it, as over a read-only `kept`, remove no file, release the lock where it was taken, and stop. A
 caller that already holds the lock on descriptor 9 of this shell runs the reset line alone and goes on at part 2.
+Parts 2 to 5 close descriptor 9 for each command that they start (`9>&-`), and `install` holds the lock as its standard
+input alone: a process that such a command leaves running would otherwise keep the lock past part 6. The shell itself
+keeps the lock through those braces. A command of the operator's own between two parts takes `9>&-` as well.
 Part 5 hands descriptor 9 to `install`, which takes the lock through it: exit 6 says that another holds the lock, or
 that a `sudo` policy put a pipe of its own in the place of standard input. Stop there, and release no lock to let a
 second run pass: the stop's own release ends this edit, and a new one begins at part 1 once the other holder is gone or
@@ -1454,9 +1472,11 @@ The last command of parts 2 and 5 is one reading: the unit's reply, the match on
 document and the reply again. The match is the one that
 [reading the reconciler status](#reading-the-reconciler-status) gives. It lets `dd` read the document only behind the
 proof that the invocation of the reply has published: where it prints no line, the command ends ahead of `dd`. Take
-every value from one reading, since a second can meet a later tick's document. A document **counts** where its `format`
-reads 8 or above, both replies read `ActiveState=active` and print one `InvocationID`, its `run.invocation` equals
-that ID ([RB-control-plane step 1](RB-control-plane.md#step-1-tell-an-outage-from-a-stopped-service)), and its
+every value from one reading, since a second can meet a later tick's document. Behind `run` it prints
+`directory_version`, the version that the loop works by, or `null` where it holds none, then `directory_read`, and then
+`holds.operator`, the `zone_hold` of that version, so a restore of the hold is counted by the first and the last. A
+document **counts** where its `format` reads 8 or above, both replies read `ActiveState=active` and print one
+`InvocationID`, its `run.invocation` equals that ID ([RB-control-plane step 1](RB-control-plane.md#step-1-tell-an-outage-from-a-stopped-service)), and its
 `run.directory` reads `{directory_file}`, character for character. Each tick rereads the path that
 `run.directory` prints
 ([Parameters](#parameters) states where the file stands so that the unit sees it). Where the running unit's own

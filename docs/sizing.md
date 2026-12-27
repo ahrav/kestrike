@@ -25,7 +25,9 @@ write and no mutating provider call
 [What production use still needs](agents/hosted-client.md#what-production-use-still-needs)
 lists the gates. So this page sizes a zone that no program starts.
 No run on a device stands behind a figure here: each is what the plan
-computes. The page states no throughput and no latency.
+computes. The page states no throughput and no latency of a request. The one
+time it gives for an outage, a lost host's, is a sum of the zone loop's
+constants ([When a host or a volume is lost](#when-a-host-or-a-volume-is-lost)).
 
 ## What one owner holds
 
@@ -66,10 +68,10 @@ filled for this page.
 
 Set `object_bytes` to the largest body that arrives and no higher. The owner
 keeps one free run, of the longest object that stood at its load or that a
-PUT was refused a run for, and makes it by evicting its policy's victims
-wherever they lie. On a simulated device, on a volume whose units bind,
-objects of one unit under an `object_bytes` of 253,888 held 95 percent of the
-units or more at every publication behind the fill.
+PUT was refused a run for, and makes it by evicting the residents of one
+window around its longest free run. On a simulated device, on a volume whose
+units bind, objects of one unit under an `object_bytes` of 253,888 held 95
+percent of the units or more at every publication behind the fill.
 
 | Volume | Most `keys_max` | 4,096 | 20,000 | 65,536 | 253,888 |
 | --- | --- | --- | --- | --- | --- |
@@ -157,7 +159,8 @@ states a figure for the network traffic of a role.
 
 ## What a client reaches
 
-A client process reaches one owner
+A client process reaches the hosts its one slot lists, an owner and where
+listed its standby, of one shard
 ([One owner a process](agents/hosted-client.md#one-owner-a-process-and-what-one-owner-holds)),
 and an owner's plan admits 2 clients, so at most 2 client processes read one
 owner. Two is a value of this plan and no limit of the product: the plan
@@ -174,7 +177,7 @@ So a service whose hosts each read every key does not fit. The service
 routes each key to a process of that key's owner: which owner holds a key is
 the service's to decide, and the shard number a client declares places no
 key. A zone of N owners is read by at most 2 client processes for each
-owner, each on one owner's share of the keys. A host that reads N owners
+owner, each on one owner's share of the keys. A host that reads N shards
 runs N client processes, each with a network interface, an arena and a
 polling CPU of its own, and no more than 2 hosts read a whole zone that way.
 
@@ -225,14 +228,24 @@ on it. Both values are fixed when the shard is created
 (`crates/kestrike/src/failover/records.rs`), so they are chosen once, for the
 shard's life.
 
-Two bounds hold the distinct keys that a shard invalidates over its whole
-life, and the lower one binds:
+Three bounds hold the distinct keys that a shard invalidates over its whole
+life, and the lowest one binds:
 
 - **The pages.** They hold at most `B x C_page / 48` such keys before they
   saturate, fewer where a key holds several intervals. The creation of a
   shard record refuses a `B` above 2,400, the most pages whose fence pass
   the rule holds inside 30 s (`fence_fits` in
   `crates/kestrike/src/storage/cache/coverage.rs`).
+- **The store's limit on a page.** The creation of a shard record refuses
+  a `C_page` above the largest value that its store class commits under
+  one of the shard's page keys, and names both sizes
+  (`CodecError::PageCap`; `Store::limit` in
+  `crates/kestrike/src/storage/store/contract.rs`). The production class
+  commits a page of at most 409,600 bytes less 38 and the length of its
+  key `page#<shard>#<page>`, 409,554 bytes at the most, so a page holds at
+  most 8,531 entries whatever `C_page` a creator asks for: `B` pages take at
+  most `B x 8,531` entries, and the next bound is the lower one only from
+  431 pages on.
 - **The create's ceiling.** The creation of a shard record refuses pages
   that take more than 3,670,015 entries, whatever `B` and `C_page` give
   them (`coverage_ceiling` in `crates/kestrike/src/host/plan.rs`): `B` times
@@ -266,10 +279,46 @@ whoever creates a shard needs that figure first.
   ([RB-route-standby-capacity](runbooks/failover/RB-route-standby-capacity.md),
   last paragraph).
 
+  Until the standby serves, the shard has no serving process, for a sum of
+  four times. The standby's detector reads the host silent behind its onset
+  count of empty windows and the votes of one probe round. The caller of the
+  host agent sets the window and the count (`DetectBounds` in
+  `crates/kestrike/src/failover/detect.rs`), and test code alone builds an
+  agent, so this page has no figure for that span. The standby's refused
+  takeover reaches the zone loop in its host's next report, the loop ends the
+  owner's attach on the tick that reads it and calls the detach on the next
+  tick: from the detector's reading to the detach, one tick at the least and
+  at the most one report period and two ticks. The loop marks the owner's
+  entry two settle times and two ticks behind the detach, 620 s at a
+  `detach_settle_us` of 300 s and a `tick_us` of 10 s
+  (`crates/kestrike/src/failover/zone_loop/config.rs`). So at those values
+  and a report period of 10 s the mark stands 630 to 650 s behind the
+  detector's reading. That holds while the loop runs, for the first 8
+  detaches of a tick (`calls_per_tick`), and where the volume's listing omits
+  the owner's instance from one settle time and one tick behind the detach
+  on. While the listing keeps the instance, no mark comes, and a person
+  forces the detach
+  ([RB-retirement](runbooks/failover/RB-retirement.md#step-f2-force-the-detach-of-a-fenced-instance)).
+  The standby's agent sends its nomination once in each detector window, and
+  the takeover that the first one behind the mark starts writes the shard
+  record. The successor's start follows, and no document gives its time.
+  A host that stays silent through the detector's
+  span and the seal of the standby's next report loses its shards the same
+  way, whatever is heard of it behind that seal: the loop ends the owner's
+  attach on that report
+  ([the reconciler guide](agents/reconciler.md#a-tick-that-runs-over)), an
+  owner that reads its attach ended withdraws
+  (`crates/kestrike/src/failover/poll.rs`), and no takeover writes ahead of
+  the mark. The page `shard-unserved` counts a shard that nobody serves to
+  1,083 s at that configuration, so it stays quiet through a takeover whose
+  successor serves inside that bound
+  ([RB-shard-unserved](runbooks/failover/RB-shard-unserved.md#what-the-code-does)).
+
   From the takeover on the shard answers at its standby's address, and so it
   does behind a planned handoff and a drain of its owner's host. A client
-  process names one owner's address, so each client process of the shard
-  reads nothing until the shard returns, the process is started again
+  process whose slot lists the standby reads on there, with what step C1 of
+  RB-handoff states it needs. A client process whose slot lists the owner
+  alone reads nothing until the shard returns, the process is started again
   toward the successor, or a second client process stood ready toward the
   standby; no record prints the successor's address
   ([RB-handoff](runbooks/failover/RB-handoff.md), step C1).
@@ -285,8 +334,8 @@ steps for both.
 
 ## What a zone cannot do
 
-- Serve a service as one cache: a client process reaches one owner, and the
-  service places each key.
+- Serve a service as one cache: a client process reaches the hosts of one
+  shard, and the service places each key.
 - Serve more than 2 client processes from one owner under this plan, so no
   more than 2 hosts read a whole zone.
 - Hold an object above 253,952 bytes with its metadata, whatever the count
@@ -329,8 +378,12 @@ each shard, on 23 hosts or more at a `host_roles_max` of 10. 4 volumes of
 - **Filling.** Filled by one client behind the log's opening, an owner of
   1,817,612 objects takes at least 1,770 tenures, and 1,827 where each rolls
   32 blocks ahead of the last. On a full owner each PUT also brings an
-  eviction, and the two records share a block, so 1,027 PUTs fill a
-  tenure's blocks.
+  eviction. In runs on a simulated device the two records shared a block
+  where no read fell between the PUTs, so a tenure took one PUT for each
+  block it wrote. Where reads fell between PUTs sent as fast as the owner
+  took them, evictions took blocks of their own, and a tenure took down to
+  about two thirds as many PUTs as its blocks; with objects of two
+  lifetimes, down to about half.
 - **The store table.** [Store reads](agents/reconciler.md#store-reads)
   gives the reads that each shard adds to a tick of the reconciler. No
   document states a figure for the table's writes.

@@ -1,4 +1,4 @@
-//! The completion table's cases: each refusal and what it leaves, one request from its submit to its entry's next generation, the terminals a take, a stop and an unstarted deadline write, a cancel in each state, and a buffer that moves and is never copied. One case holds the refusals to their order, one the dropped results to the count of the late ones, and one the calls to the allocation count read after `Table::new`.
+//! The completion table's cases: each refusal and what it leaves, one request from its submit to its entry's next generation, the terminals a take, a stop and an unstarted deadline write, a cancel in each state, a discharge behind the stop, and a buffer that moves and is never copied. One case holds the refusals to their order, one the dropped results to the count of the late ones, and one the calls to the allocation count read after `Table::new`.
 
 use super::operation::{Limits, Object, Outcome, Refusal, Request, Submit, Terminal};
 use super::table::{Counters, Done, Started, Table, Taken, Ticket, Work};
@@ -2036,4 +2036,107 @@ fn behind_a_close_with_no_stop_a_put_ends_at_its_deadline_by_its_phase() {
     assert_eq!(stamps(&waited), (Outcome::NotStarted, 100, 100, None));
     let expired = done(table.take(driven, 101));
     assert_eq!(stamps(&expired), (Outcome::Expired, 101, 101, None));
+}
+
+/// A discharge behind the stop ends what the polling side owes, on the word that this side is gone, and an entry leaves the count of entries in use behind what its request left and no sooner. Five entries stand at the stop: a get the polling side holds, which the stop ends `Stopped`; a get it holds that its caller cancelled; a get whose terminal it published and nobody read; one whose published terminal a take holds; and a loan. The stopped get's terminal is taken ahead of the discharge and held across it. The discharge takes the cancelled get's entry out of the count at once, and behind it the table refuses every report under a start's key. Each other entry leaves as its caller returns what it holds: the stopped get's with the terminal held across the discharge, though its buffer went with the polling side, the two published ones with theirs, and the lent one with its unlend. No call settles a second time the entry whose buffer went with the polling side: behind a second discharge, a cancel and a take of its ticket and a retirement under its start's key the count stays at zero, where a second settle would take it below.
+#[test]
+fn a_discharge_behind_the_stop_counts_an_entry_only_while_something_of_its_request_stands() {
+    let mut table = Table::new(5, LIMITS);
+    let [stopped, cancelled, unread, taken] =
+        [1, 2, 3, 4].map(|mark| get(&mut table, mark, 10, 90).unwrap());
+    let loan = table.lend(11).unwrap();
+    let (held, held_submit) = begin(&mut table, 20);
+    let (dropped, dropped_submit) = begin(&mut table, 20);
+    let (first, answer) = start(&mut table, 20, Outcome::Complete);
+    let (second, other) = start(&mut table, 20, Outcome::Complete);
+    assert!(table.cancel(cancelled));
+    assert_eq!(table.publish(first, answer, 30), Ok(true));
+    assert_eq!(table.publish(second, other, 30), Ok(true));
+    let read = done(table.take(taken, 31));
+    assert_eq!(table.counters(), counters(5, 0, 0));
+
+    table.stop(50);
+    assert_eq!(
+        table.counters(),
+        counters(5, 0, 0),
+        "the stop frees no entry the polling side owes for"
+    );
+    let ended = done(table.take(stopped, 51));
+    assert_eq!(stamps(&ended), (Outcome::Stopped, 50, 50, None));
+    table.discharge();
+    assert_eq!(
+        table.counters(),
+        counters(4, 0, 0),
+        "the cancelled get left nothing but the polling side's debt"
+    );
+    assert!(!table.admitted(held, 60));
+    let late = Terminal::of(held_submit, Outcome::Complete, 60);
+    assert!(table.publish(held, late, 61).is_err());
+    assert!(table.unstarted(dropped, dropped_submit).is_err());
+    assert!(!table.retired(first));
+    assert!(!table.retired(second));
+    assert_eq!(
+        table.counters(),
+        counters(4, 0, 0),
+        "a report behind the discharge changes nothing, is not counted late, and the terminal held across it holds its entry"
+    );
+    table.release(ended).unwrap();
+    assert_eq!(
+        table.counters().entries_in_use,
+        3,
+        "the entry whose buffer went with the polling side leaves with its terminal"
+    );
+    let complete = done(table.take(unread, 63));
+    assert_eq!(complete.terminal().outcome, Outcome::Complete);
+    table.release(complete).unwrap();
+    assert_eq!(table.counters().entries_in_use, 2);
+    table.release(read).unwrap();
+    assert_eq!(table.counters().entries_in_use, 1);
+    table.unlend(loan).unwrap();
+    assert_eq!(table.counters(), counters(0, 0, 0));
+    table.discharge();
+    assert!(!table.cancel(stopped) && !table.retired(held));
+    assert!(matches!(table.take(stopped, 64), Taken::Gone));
+    assert_eq!(
+        table.counters(),
+        counters(0, 0, 0),
+        "no call settles the bufferless entry a second time"
+    );
+    assert_eq!(table.lend(65).unwrap_err(), Refusal::Stopped);
+}
+
+/// A discharge drops each cancel that no turn took, with the request it named, and only an entry whose buffer is home is free behind it. On an open table of two entries the polling side holds two gets that their callers cancelled: it answered the first, whose retirement is still owed, and it holds the second's buffer, with its terminal owed. Behind the discharge the table counts neither entry, holds no work for a turn and hands out no cancel. The first entry, whose buffer is home, takes the next request at the next generation. The second, whose buffer went with the polling side, takes none, so a further get is refused `Busy` with one of the two entries in use.
+#[test]
+fn a_discharge_drops_each_cancel_no_turn_took_and_frees_only_an_entry_whose_buffer_is_home() {
+    let mut table = Table::new(2, LIMITS);
+    let [answered, held] = [1, 2].map(|mark| get(&mut table, mark, 10, 90).unwrap());
+    let (started, answer) = start(&mut table, 20, Outcome::Complete);
+    let _gone = begin(&mut table, 20);
+    assert!(table.cancel(answered) && table.cancel(held));
+    assert_eq!(
+        table.publish(started, answer, 30),
+        Ok(false),
+        "the cancel came ahead of the answer"
+    );
+    assert!(table.waiting(), "two cancels wait for a turn");
+    assert_eq!(table.counters(), counters(2, 0, 1));
+    table.discharge();
+    assert_eq!(table.counters(), counters(0, 0, 1));
+    assert!(!table.waiting(), "the cancels went with the polling side");
+    assert!(table.next(40).is_none());
+    let next = get(&mut table, 3, 41, 90).unwrap();
+    let after = Ticket {
+        entry: answered.entry,
+        generation: answered.generation + 1,
+    };
+    assert_eq!(
+        next, after,
+        "the entry whose buffer is home takes the next request"
+    );
+    assert_eq!(
+        get(&mut table, 4, 42, 90),
+        Err(Refusal::Busy),
+        "the entry whose buffer went with the polling side takes none"
+    );
+    assert_eq!(table.counters(), counters(1, 1, 1));
 }

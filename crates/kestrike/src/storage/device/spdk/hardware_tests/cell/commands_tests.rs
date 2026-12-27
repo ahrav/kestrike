@@ -15739,9 +15739,9 @@ fn start_makes_its_binder_ahead_of_any_write_and_hands_its_admitted_record_to_th
     for (span, binding) in bound {
         assert_eq!(span.matches(binding).count(), 1, "{binding}: {span}");
     }
-    let worded = body("\nfn worded(");
+    let worded = body("\npub(crate) fn worded(");
     let once = concat!(
-        "fnworded(exercise:&Exercise)->Result<(String,String),String>{",
+        "pub(crate)fnworded(exercise:&Exercise)->Result<(String,String),String>{",
         "letworkload=admitted_workload(exercise)?;",
         "let(word,_,_)=exercise.kinded(&workload,None)?;",
         "Ok((word,sha256_of(&workload)))",
@@ -21530,8 +21530,11 @@ fn an_unwinding_scope_s_write_to_a_terminal_takes_no_wait_for_room_another_write
     use std::os::unix::fs::OpenOptionsExt;
     use std::time::{Duration, Instant};
     const WAIT: Duration = Duration::from_millis(300);
+    // Without `O_CLOEXEC` a child that a case on another thread starts inherits the terminal. A recipe's shell that
+    // got it as descriptor 7 read `/dev/fd/7` from the terminal and waited without end.
+    let flags = libc::O_RDWR | libc::O_NOCTTY | libc::O_CLOEXEC;
     // SAFETY: `posix_openpt` takes flags alone and returns a new descriptor or -1.
-    let opened = unsafe { libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY) };
+    let opened = unsafe { libc::posix_openpt(flags) };
     if opened < 0 {
         println!("not run: this host gives no pseudoterminal");
         return;
