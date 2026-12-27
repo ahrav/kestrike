@@ -86,6 +86,7 @@ mod verification {
                 incarnation: incarnation(),
                 now_us: kani::any(),
                 label: any_of(&LABELS),
+                planned: kani::any(),
                 unpublished: kani::any::<bool>().then(incarnation),
             },
             3 => Event::Published {

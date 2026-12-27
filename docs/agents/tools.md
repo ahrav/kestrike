@@ -796,8 +796,9 @@ document that holds its text. In `quint_check/traces_recorded.json`,
 `quint_check/standbys/native_recorded.json`, `quint_check/standbys/tables_recorded.json`,
 `quint_check/standbys/writer_recorded.json` and `tests/quint_check_command_recorded.json` the header's
 `again` is a list of such objects, one for each set of rows the recording took over a later tree, and each
-member named here reads for each object of the list. The tenure model whose takeover fences every host
-other than the successor and its 21 replay traces were laid this way under the tenure rows of
+member named here reads for each object of the list. The tenure model, whose restart takes the resume of a
+first acquisition and whose takeover fences every host other than the successor, and its 21 replay traces
+were laid this way under the tenure rows of
 `traces_recorded.json` and every row of `tests/quint_tenure_replay_recorded.json`. The rows
 `the-workers-option` and `the-tenure-family-runs-a-case` of
 `tests/quint_check_command_recorded.json` took the model alone.
@@ -810,7 +811,10 @@ of its copy of the model from the tool's `quint-check cases` at that commit, the
 copy's byte length as well, and each keeps every other part of its first record.
 Each of these recordings states in `again.command` how the tool gave the rows. The tool
 `tenure-fixtures` wrote the 21 traces at the commit that `traces_recorded.json` names, and its own
-recording is `quint_check/tenure/writer_recorded.json`.
+recording is `quint_check/tenure/writer_recorded.json`. The eighteen cases of the resume stand in
+`added_cases.json` and take no row of these recordings;
+`crates/kestrike-tools/src/quint_check/tenure/resume_tests.rs` holds each of them to its argv and to
+the SHA-256 of its `case.qnt`.
 
 A header that holds a `note` on the loss family beside `over` was taken with that family's files
 laid over the same tree, as the note states them: `quint/loss.qnt` and the traces of

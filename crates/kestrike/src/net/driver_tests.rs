@@ -41,6 +41,7 @@ use super::requests::RequestId;
 use super::rules::{Chain, Effect, MANIFEST, Message, Rule, Selector};
 use crate::failover::route::HighWater;
 
+mod ended;
 mod full_volume;
 mod invalidates;
 mod occupied;
@@ -276,6 +277,8 @@ struct Sizes {
     retired: (u64, u64),
     /// The client's fetch and upload retry intervals, in that order and in microseconds, where a scene names its own. The lesser of the two is the interval the driver reads from the client.
     retries: Option<(u64, u64)>,
+    /// The client's fetch boxes, each a data buffer of the driver's receive pool.
+    boxes: u32,
 }
 
 /// The sizes of every scene that names none: a batch of eight, no request slots of the scene's own, so the client takes the owner's session slot cap, four under [`OWNER`], [`ENTRIES`] entries, the four bootstrap resends [`OPEN_US`] counts on, no uploader, [`LIMITS`] for the driver and for the store's body, [`POLICY`] for the driver's session policy, an owner under [`OWNER`], the fixtures' one PUT a peer, and the fixtures' retry intervals, 3,000 microseconds for the fetch and for the upload.
@@ -292,9 +295,10 @@ const SIZES: Sizes = Sizes {
     shape: None,
     retired: (2, 1),
     retries: None,
+    boxes: 16,
 };
 
-/// [`scene_with`] for a scene of `sizes`: the driver's receive pool reserves one batch beside the 24 buffers every scene keeps for data, each direction of the link carries 64 datagrams or two batches, whichever is more, and the owner runs under `sizes.owner` as it stands. Its widths size both ends: the storage keeps a fill record and an object slot for each PUT of the owner's cap, a read operation record for each request slot past that cap and two read-response buffers for each of those records, the owner's receive pool holds each PUT's window, and the driver's client takes the owner's session caps, its slot cap as its request slots where `sizes` names none, and a source slot for each PUT its principal runs at once. Under [`OWNER`] each of those is the fixtures' own value.
+/// [`scene_with`] for a scene of `sizes`: the driver's receive pool reserves one batch beside the 24 buffers every scene keeps for data, or the fetch boxes of `sizes` where they are more, each direction of the link carries 64 datagrams or two batches, whichever is more, and the owner runs under `sizes.owner` as it stands. Its widths size both ends: the storage keeps a fill record and an object slot for each PUT of the owner's cap, a read operation record for each request slot past that cap and two read-response buffers for each of those records, the owner's receive pool holds each PUT's window, and the driver's client takes the owner's session caps, its slot cap as its request slots where `sizes` names none, and a source slot for each PUT its principal runs at once. Under [`OWNER`] each of those is the fixtures' own value.
 fn scene_sized(
     seed: u64,
     key_function: KeyFunction,
@@ -370,7 +374,10 @@ fn scene_of(
         ..SHAPE
     };
     let sourced = 4.max(asked.put.peer_puts);
-    let (packets, sourcing) = (test_arena(sizes.batch + 24, 16384), arena(sourced));
+    let (packets, sourcing) = (
+        test_arena(sizes.batch + sizes.boxes.max(24), 16384),
+        arena(sourced),
+    );
     let mut budget = EngineBudget::new(1 << 24);
     let endpoint = shape.validate(packets.config()).unwrap();
     let receive = PacketPool::new(
@@ -423,6 +430,10 @@ fn scene_of(
         caps: asked.caps,
         batch: sizes.batch,
         bootstrap_attempts: sizes.bootstrap_attempts,
+        fetch: super::fetch::FetchConfig {
+            boxes: sizes.boxes,
+            ..client_config(0).fetch
+        },
         ..client_config(0)
     };
     if let Some((fetch, upload)) = sizes.retries {
