@@ -97,7 +97,7 @@ of hugepages takes, returns or reserves a page between the start's first
 count and its `check`.
 
 A second hosted client on the host is such a user. A host runs one client
-for each owner its service reaches (`docs/agents/hosted-client.md`, under
+for each shard its service reaches (`docs/agents/hosted-client.md`, under
 "One owner a process, and what one owner holds"), and each takes its
 arena's pages and its environment's share from the same pools. Where
 another client takes or returns its pages between a start's first count and

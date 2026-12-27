@@ -617,6 +617,13 @@ impl Trusted {
     }
 }
 
+/// Whether `entry` is an entry that an owner the caller trusts owns and
+/// that no other user can write: `trusted` admits its owner, and neither
+/// its group nor others hold a write bit of it.
+pub(crate) fn owned(entry: &fs::Metadata, trusted: Trusted) -> bool {
+    trusted.admits(entry.uid()) && entry.mode() & 0o022 == 0
+}
+
 /// `PathFault` names the check an entry on the way to a state directory
 /// failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1609,7 +1616,7 @@ impl<K: Kernel> Binder<K> {
         let owner = lock.directory().metadata().map_err(unread)?.uid();
         let record = checkpoint::step("readRecord", "", || {
             let trusted = Trusted::read(owner).map_err(MappingsError::Io)?;
-            lock.mappings_where(|entry| trusted.admits(entry.uid()) && entry.mode() & 0o022 == 0)
+            lock.mappings_where(|entry| owned(entry, trusted))
         })
         .map_err(BindError::Mappings)?;
         let (instance, boot) = self.host.shown_instance_and_boot().ok_or(BindError::Host)?;

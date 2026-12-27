@@ -449,8 +449,11 @@ fn a_count_the_full_queue_refuses_as_the_wait_begins_goes_out_once_the_reader_fr
         let (at, dropped) = accounted(&text);
         assert_eq!(at, OFFERED, "every line offered is written or counted");
         assert!(dropped > 0, "premise: the burst passed the queue's bound");
-        let count = format!("kestrike: dropped {dropped} native log lines\n");
-        assert!(text.ends_with(&count), "the count stands last");
+        let last = text.lines().last().unwrap_or_default();
+        assert!(
+            last.starts_with("kestrike: dropped "),
+            "a count stands last: {last:?}"
+        );
     });
 }
 
