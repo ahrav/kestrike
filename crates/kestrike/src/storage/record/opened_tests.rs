@@ -6,7 +6,7 @@ use sha2::{Digest, Sha256};
 
 use super::inspect_ahead_tests::Noted;
 use super::opened::digest;
-use super::{Differs, Identity, Opened, Sha256Value, Stated};
+use super::{Differs, Identity, Image, Opened, Sha256Value, Stated};
 use crate::bind::{Host, Part};
 
 const VOLUME_SERIAL: &str = "vol0123456789abcdef0";
@@ -263,13 +263,13 @@ fn a_digest_over_several_reads_is_the_digest_of_the_whole_file() {
     let _ = fs::remove_dir_all(path.parent().expect("the scratch directory"));
 }
 
-/// The digest's statements over an image that notes them (STATED-AHEAD of `inspect`): a file of 5 MiB and
-/// three bytes takes 41 statements from byte 0, each of 131,072 bytes and each where the one before it
-/// ended, the last of three bytes, and each of its six reads lies below the statements made ahead of it and
-/// less than a statement and the lead behind their end. A digest that states nothing, one that states the
-/// whole file at its start and one that states past the file's end each fail a comparison here.
+/// The digest's hints over an image that notes them (HINTED-AHEAD of `inspect`): a file of 5 MiB and three
+/// bytes takes 41 hints from byte 0, each of 131,072 bytes and each where the one before it ended, the last
+/// of three bytes, and each of its six reads lies below the hints given ahead of it and less than a hint
+/// and the lead behind their end. A digest that hints nothing, one that hints the whole file at its start
+/// and one that hints past the file's end each fail a comparison here.
 #[test]
-fn a_digest_states_each_byte_of_the_file_once_and_ahead_of_its_read() {
+fn a_digest_hints_each_byte_of_the_file_once_and_ahead_of_its_read() {
     let bytes: Vec<u8> = (0..(5 << 20) + 3).map(|at| (at % 251) as u8).collect();
     let len = bytes.len() as u64;
     let noted = Noted::new(&bytes);
@@ -280,12 +280,73 @@ fn a_digest_states_each_byte_of_the_file_once_and_ahead_of_its_read() {
     let expected: Vec<(u64, u64)> = (0..41)
         .map(|at| (at * 131_072, if at < 40 { 131_072 } else { 3 }))
         .collect();
-    assert_eq!(noted.statements(), expected);
+    assert_eq!(noted.hints(), expected);
     assert_eq!(
-        noted.held(0, len),
+        noted.held(len),
         6,
         "five reads of 1 MiB and one of three bytes"
     );
+}
+
+/// How many of the pages `pages` of `file` the page cache holds, by `mincore` over a mapping that no access
+/// passes through.
+fn resident(file: &File, pages: std::ops::Range<usize>) -> usize {
+    use std::os::fd::AsRawFd;
+    const PAGE: usize = 4096;
+    let len = file.metadata().expect("the image's length").len() as usize;
+    let mut held = vec![0u8; len.div_ceil(PAGE)];
+    // SAFETY: the mapping is new, covers the file's `len` bytes and is never read or written through; `held`
+    // has a byte for each of its pages, which is what `mincore` writes; the mapping ends before the return.
+    unsafe {
+        let map = libc::mmap(
+            std::ptr::null_mut(),
+            len,
+            libc::PROT_NONE,
+            libc::MAP_SHARED,
+            file.as_raw_fd(),
+            0,
+        );
+        assert_ne!(map, libc::MAP_FAILED, "the image maps");
+        assert_eq!(libc::mincore(map, len, held.as_mut_ptr()), 0, "mincore");
+        assert_eq!(libc::munmap(map, len), 0, "the mapping ends");
+    }
+    held[pages].iter().filter(|&&page| page & 1 == 1).count()
+}
+
+/// A file takes a hint as the kernel's read of the hinted bytes into the page cache. The image is 4 MiB
+/// whose pages the case has the kernel drop; a hint of 131,072 bytes at 1 MiB brings those 32 pages in with
+/// no read by the case, and leaves out the 256 pages ahead of them. A hint that gave its offset for its
+/// length reads at 131,072, and one under another advice reads nothing, so each leaves the 32 pages out.
+/// Where the file system keeps the pages against the drop, as one that holds its files in memory does, the
+/// kernel has nothing to read and the case holds nothing.
+#[test]
+fn a_file_takes_a_hint_as_a_read_of_the_hinted_bytes_into_the_page_cache() {
+    use std::os::fd::AsRawFd;
+    use std::time::{Duration, Instant};
+    const PAGE: usize = 4096;
+    const MIB: usize = 1_048_576;
+    let path = scratch("hint").join("image");
+    fs::write(&path, vec![0x5A; 4 * MIB]).expect("the image");
+    let file = File::open(&path).expect("the image opens");
+    file.sync_all().expect("the image's pages are written");
+    // SAFETY: the call takes the open descriptor and integers alone.
+    let dropped = unsafe { libc::posix_fadvise(file.as_raw_fd(), 0, 0, libc::POSIX_FADV_DONTNEED) };
+    assert_eq!(dropped, 0, "the drop of the image's pages");
+    if resident(&file, 0..1024) == 0 {
+        let hinted = MIB / PAGE..MIB / PAGE + 32;
+        file.ahead(MIB as u64, 131_072);
+        let waited = Instant::now();
+        while resident(&file, hinted.clone()) < 32 && waited.elapsed() < Duration::from_secs(30) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(resident(&file, hinted), 32, "the hinted pages are read");
+        assert_eq!(
+            resident(&file, 0..256),
+            0,
+            "no page ahead of the hint is read"
+        );
+    }
+    let _ = fs::remove_dir_all(path.parent().expect("the scratch directory"));
 }
 
 #[test]

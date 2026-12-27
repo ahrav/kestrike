@@ -8,16 +8,16 @@
 //!   truncated and its bytes past the window are never read.
 //! - The scan reads through [`Image`], whose only operation on the image's
 //!   bytes is a read, so it leaves them unchanged.
-//! - STATED-AHEAD: the scan tells the image which bytes it reads next
-//!   ([`Image::ahead`]), [`STATED`] bytes a statement, until its statements
-//!   end [`AHEAD`] bytes or more past the unit it stands on or at the
-//!   window's end. Each statement lies inside the window and begins where the
-//!   one before it ended, so the scan states each byte once, ahead of its
-//!   read of it. A statement moves no finding and no count of the report: the
-//!   scan makes the same reads whatever the image does with a statement, and
-//!   where a device read that a statement started fails, the scan's own read
-//!   of those bytes is made all the same and returns the error. The digest of
-//!   a file image states its reads by the same rule ([`state`]).
+//! - HINTED-AHEAD: the scan hints to the image which bytes it reads next
+//!   ([`Image::ahead`]), [`HINT`] bytes a hint, until its hints end [`LEAD`]
+//!   bytes or more past the unit it stands on or at the window's end. Each
+//!   hint lies inside the window and begins where the one before it ended, so
+//!   the scan hints each byte once, ahead of its read of it. A hint moves no
+//!   finding and no count of the report: the scan makes the same reads
+//!   whatever the image does with a hint, and where a device read that a hint
+//!   started fails, the scan's own read of those bytes is made all the same
+//!   and its result stands. The digest of a file image hints its reads by the
+//!   same rule ([`hint_ahead`]).
 //! - A candidate is a unit-aligned offset whose bytes start with the record
 //!   magic. The scan verifies its header against the header's own lengths,
 //!   recorded identity and extent index, compares the stored payload offset
@@ -55,18 +55,17 @@ use crate::bind::RELEASE_SCOPE;
 
 const UNIT: u64 = IO_UNIT as u64;
 
-/// The bytes of one statement to the image, 128 KiB. For one statement the
-/// kernel starts reads of no more than the larger of the file's readahead
-/// window and its device's largest request, and leaves the rest of a longer
-/// statement unread; 128 KiB is the readahead window of a block device whose
-/// host set none.
-const STATED: u64 = 128 << 10;
+/// The bytes of one hint to the image, 128 KiB. For one hint the kernel
+/// starts reads of no more than the larger of the file's readahead window
+/// and its device's largest request, and leaves the rest of a longer hint
+/// unread; 128 KiB is the least readahead window the kernel gives a block
+/// device whose host set none.
+const HINT: u64 = 128 << 10;
 
-/// How far past the place it stands on a reader's statements end at the
-/// least, 4 MiB. On a device that answers slower than the reader takes the
-/// bytes, the statements hold `AHEAD / STATED` of the device's reads in
-/// flight, 32.
-const AHEAD: u64 = 4 << 20;
+/// How far past the place it stands on a reader's hints end at the least,
+/// 4 MiB. On a device that answers slower than the reader takes the bytes,
+/// the hints hold `LEAD / HINT` of the device's reads in flight, 32.
+const LEAD: u64 = 4 << 20;
 
 /// Bytes the scan reads by offset.
 pub trait Image {
@@ -78,8 +77,8 @@ pub trait Image {
     /// The I/O error that stopped the read.
     fn read_into(&self, buf: &mut [u8], offset: u64) -> io::Result<()>;
 
-    /// Takes the scan's statement that it reads `len` bytes at `offset`
-    /// soon, inside the image. An image may start reading them; it reports
+    /// Takes a reader's hint that it reads `len` bytes at `offset` soon,
+    /// inside the image. An image may start reading them; it reports
     /// nothing, and what it does changes no later read's bytes or error. The
     /// provided body does nothing.
     fn ahead(&self, _offset: u64, _len: u64) {}
@@ -103,8 +102,9 @@ impl Image for std::fs::File {
 
     /// Asks the kernel to start reading the bytes into the page cache
     /// (`POSIX_FADV_WILLNEED`), which returns once the device reads are
-    /// queued. A refused request, as on a file with no page cache, is
-    /// dropped: the scan's own read of the bytes follows either way.
+    /// queued. The call's status is dropped: a request the kernel refuses or
+    /// ignores starts no read, and the reader's own read of the bytes follows
+    /// either way.
     fn ahead(&self, offset: u64, len: u64) {
         let (Ok(offset), Ok(len)) = (libc::off_t::try_from(offset), libc::off_t::try_from(len))
         else {
@@ -253,9 +253,9 @@ pub fn inspect<I: Image + ?Sized>(
     let Some(mut offset) = window.start.checked_next_multiple_of(UNIT) else {
         return Ok(report);
     };
-    let mut stated = offset;
+    let mut hinted = offset;
     while offset < window.end {
-        stated = state(image, window.end, offset, stated);
+        hinted = hint_ahead(image, window.end, offset, hinted);
         report.units += 1;
         let room = window.end - offset;
         let mut fixed = vec![0; CHUNK_TABLE.min(room as usize)];
@@ -288,19 +288,19 @@ pub fn inspect<I: Image + ?Sized>(
     Ok(report)
 }
 
-/// States to `image` what a reader at `offset` reads next of the bytes below
-/// `end` (STATED-AHEAD): statements of [`STATED`] bytes from `stated`, where
-/// the reader's statements ended, until they end [`AHEAD`] bytes or more past
-/// `offset` or at `end`, the last one cut there. Returns where they end now.
-/// A reader that stands past `stated` states from `offset` on.
-pub(super) fn state<I: Image + ?Sized>(image: &I, end: u64, offset: u64, stated: u64) -> u64 {
-    let mut stated = stated.max(offset);
-    while stated < end && stated - offset < AHEAD {
-        let len = STATED.min(end - stated);
-        image.ahead(stated, len);
-        stated += len;
+/// Hints to `image` what a reader at `offset` reads next of the bytes below
+/// `end` (HINTED-AHEAD): hints of [`HINT`] bytes from `hinted`, where the
+/// reader's hints ended, until they end [`LEAD`] bytes or more past `offset`
+/// or at `end`, the last one cut there. Returns where they end now. A reader
+/// that stands past `hinted` hints from `offset` on.
+pub(super) fn hint_ahead<I: Image + ?Sized>(image: &I, end: u64, offset: u64, hinted: u64) -> u64 {
+    let mut hinted = hinted.max(offset);
+    while hinted < end && hinted - offset < LEAD {
+        let len = HINT.min(end - hinted);
+        image.ahead(hinted, len);
+        hinted += len;
     }
-    stated
+    hinted
 }
 
 /// The chunk length the fixed fields at the start of `fixed` state, or `None`
