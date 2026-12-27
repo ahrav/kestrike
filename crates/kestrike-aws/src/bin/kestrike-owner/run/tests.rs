@@ -60,10 +60,12 @@ use crate::lab_tests::{identity_host, lab_host, locking, snapshot, spawning, ver
 
 /// The usage text, whole.
 const USAGE: &str = concat!(
-    "usage: kestrike-owner run --config FILE --incarnation N --ended LABEL\n",
+    "usage: kestrike-owner run --config FILE --incarnation N --ended LABEL --takeover STATE\n",
     "  N      the incarnation the starter assigns this run, a whole number above zero\n",
     "  LABEL  the label of the volume's last end: none, stopped, rerun, held, deposed, retire, refused, ",
-    "retired, fault\n",
+    "retired, fault, role-changed, takeover\n",
+    "  STATE  the starter's reading of the takeovers of the volume's earlier runs: settled, or unsettled ",
+    "where it keeps one or does not know one's outcome\n",
     "exit status:\n",
     "  0  the incarnation ended stopped, as a stop request ends a tenure or a park; a stop request inside ",
     "a bring-up ends it held, with status 4\n",
@@ -94,7 +96,7 @@ const USAGE: &str = concat!(
 
 /// The words of `--ended`, each with the label it names, written out: `none` and the eight labels of the
 /// closed set.
-const PAIRS: [(&str, Option<Label>); 9] = [
+const PAIRS: [(&str, Option<Label>); 11] = [
     ("none", None),
     ("stopped", Some(Label::Stopped)),
     ("rerun", Some(Label::Rerun)),
@@ -104,6 +106,8 @@ const PAIRS: [(&str, Option<Label>); 9] = [
     ("refused", Some(Label::Refused)),
     ("retired", Some(Label::Retired)),
     ("fault", Some(Label::Fault)),
+    ("role-changed", Some(Label::RoleChanged)),
+    ("takeover", Some(Label::Takeover)),
 ];
 
 #[test]
@@ -144,26 +148,24 @@ pub(crate) fn words(words: &[&str]) -> Vec<OsString> {
     words.iter().map(OsString::from).collect()
 }
 
-/// The one form reads into its three values, for each label's word, with the label the written pairs give
-/// it, and the incarnation reads through its whole type: the widest, 2^64 - 1, reads as itself. Every other
-/// command line reads as none: a word missing or added, the words in another order, an
-/// incarnation of zero, beyond its type or no number, a label outside the closed set, and the one form with
-/// one of its three flag words in another spelling and every other word as it reads.
+/// The one form reads into its four values, for each label's word with the label the written pairs give it
+/// and for each word of `--takeover`, and the incarnation reads through its whole type: the widest, 2^64 - 1,
+/// reads as itself. Every other command line reads as none: a word missing or added, the six words ahead of
+/// `--takeover` alone, the words in another order, an incarnation of zero, beyond its type or no number, a
+/// label or a takeover word outside its closed set, and the one form with one of its four flag words in
+/// another spelling and every other word as it reads.
 #[test]
 fn the_one_command_line_reads_into_its_words_and_every_other_reads_as_none() {
+    const HEAD: [&str; 4] = ["--config", "/etc/owner.conf", "--incarnation", "7"];
+    let with = |tail: &[&str]| words(&[&HEAD[..], tail].concat());
     for (named, label) in PAIRS {
-        let line = words(&[
-            "--config",
-            "/etc/owner.conf",
-            "--incarnation",
-            "7",
-            "--ended",
-            named,
-        ]);
-        let read = Words::read(&line).expect("the one form");
-        assert_eq!(read.config, PathBuf::from("/etc/owner.conf"));
-        assert_eq!(Some(read.incarnation), Incarnation::new(7));
-        assert_eq!(read.ended, label);
+        for (state, unsettled) in [("settled", false), ("unsettled", true)] {
+            let line = with(&["--ended", named, "--takeover", state]);
+            let read = Words::read(&line).expect("the one form");
+            assert_eq!(read.config, PathBuf::from("/etc/owner.conf"));
+            assert_eq!(Some(read.incarnation), Incarnation::new(7));
+            assert_eq!((read.ended, read.unsettled), (label, unsettled));
+        }
     }
     let widest = [
         "--config",
@@ -172,84 +174,48 @@ fn the_one_command_line_reads_into_its_words_and_every_other_reads_as_none() {
         "18446744073709551615",
         "--ended",
         "none",
+        "--takeover",
+        "unsettled",
     ];
     let read = Words::read(&words(&widest)).expect("the widest incarnation");
     assert_eq!(Some(read.incarnation), Incarnation::new(u64::MAX));
-    let refused: [&[&str]; 9] = [
-        &[],
-        &["--config", "/etc/owner.conf", "--incarnation", "7"],
-        &[
-            "--config",
-            "/etc/owner.conf",
-            "--incarnation",
-            "7",
-            "--ended",
-            "none",
-            "more",
-        ],
-        &[
-            "--incarnation",
-            "7",
-            "--config",
-            "/etc/owner.conf",
-            "--ended",
-            "none",
-        ],
-        &[
-            "--config",
-            "/etc/owner.conf",
-            "--incarnation",
-            "0",
-            "--ended",
-            "none",
-        ],
-        &[
-            "--config",
-            "/etc/owner.conf",
-            "--incarnation",
-            "18446744073709551616",
-            "--ended",
-            "none",
-        ],
-        &[
-            "--config",
-            "/etc/owner.conf",
-            "--incarnation",
-            "seven",
-            "--ended",
-            "none",
-        ],
-        &[
-            "--config",
-            "/etc/owner.conf",
-            "--incarnation",
-            "7",
-            "--ended",
-            "Stopped",
-        ],
-        &[
-            "--config",
-            "/etc/owner.conf",
-            "--incarnation",
-            "7",
-            "--ended",
-            "parked",
-        ],
+    let tail = ["--ended", "none", "--takeover", "settled"];
+    let numbered = |number: &'static str| {
+        let head = ["--config", "/etc/owner.conf", "--incarnation", number];
+        words(&[&head[..], &tail[..]].concat())
+    };
+    let refused: [Vec<OsString>; 13] = [
+        words(&[]),
+        words(&HEAD),
+        with(&["--ended", "none"]),
+        with(&["--ended", "none", "--takeover"]),
+        with(&["--ended", "none", "--takeover", "settled", "more"]),
+        with(&["--takeover", "settled", "--ended", "none"]),
+        words(&[&HEAD[2..], &HEAD[..2], &tail[..]].concat()),
+        numbered("0"),
+        numbered("18446744073709551616"),
+        numbered("seven"),
+        with(&["--ended", "Stopped", "--takeover", "settled"]),
+        with(&["--ended", "parked", "--takeover", "settled"]),
+        with(&["--ended", "none", "--takeover", "Settled"]),
     ];
-    for line in refused {
-        assert_eq!(Words::read(&words(line)), None, "{line:?}");
+    for line in &refused {
+        assert_eq!(Words::read(line), None, "{line:?}");
     }
-    let form = [
-        "--config",
-        "/etc/owner.conf",
-        "--incarnation",
-        "7",
-        "--ended",
-        "none",
-    ];
+    for state in ["", "true", "false", "kept", "unknown"] {
+        let line = with(&["--ended", "none", "--takeover", state]);
+        assert_eq!(Words::read(&line), None, "{line:?}");
+    }
+    let form = [&HEAD[..], &tail[..]].concat();
     assert!(Words::read(&words(&form)).is_some(), "the one form");
-    for (at, other) in [(0, "--conf"), (2, "--incarnations"), (4, "--end")] {
-        let mut line = form;
+    let others = [
+        (0, "--conf"),
+        (2, "--incarnations"),
+        (4, "--end"),
+        (6, "--takeovers"),
+    ];
+    for (at, other) in others {
+        let mut line = form.clone();
         line[at] = other;
         assert_eq!(Words::read(&words(&line)), None, "{line:?}");
     }
@@ -375,7 +341,7 @@ fn kept(dirs: [&Path; 2], line: &[&str]) -> (u8, String) {
 
 /// The command line that runs the configuration at `config` as incarnation `incarnation` behind the last end
 /// `ended`.
-fn line<'l>(config: &'l Path, incarnation: &'l str, ended: &'l str) -> [&'l str; 6] {
+fn line<'l>(config: &'l Path, incarnation: &'l str, ended: &'l str) -> [&'l str; 8] {
     let config = config.to_str().expect("the configuration's path is text");
     [
         "--config",
@@ -384,6 +350,8 @@ fn line<'l>(config: &'l Path, incarnation: &'l str, ended: &'l str) -> [&'l str;
         incarnation,
         "--ended",
         ended,
+        "--takeover",
+        "unsettled",
     ]
 }
 
@@ -1280,8 +1248,8 @@ fn a_start_takes_an_assignment_that_permits_a_format_and_refuses_one_that_expect
 /// The lab configuration, which a lab host's owner starts from, names a largest object that rests in one
 /// extent, as the plan lays it out: the plan builds no sequence arena, and the storage refuses each fill of
 /// two extents or more. The size is an extent's payload, 62 units of 4,096 bytes, less the 64 bytes an
-/// object's metadata may take: 253,888 bytes. The plan's layout holds an entry for each extent a key may
-/// have and one more a key, so the lab configuration's 1,024 keys lay out 2,048 entries. A lab
+/// object's metadata may take: 253,888 bytes. The plan's layout holds an entry for each key and 64 spare
+/// entries, so the lab configuration's 1,024 keys lay out 1,088 entries. A lab
 /// configuration whose largest object spans two extents fails it.
 #[test]
 fn the_lab_configuration_s_largest_object_rests_in_one_extent() {
@@ -1293,7 +1261,7 @@ fn the_lab_configuration_s_largest_object_rests_in_one_extent() {
         let plan = Plan::of(config, recovery, None).map_err(|refused| refused.to_string());
         plan.map(|plan| plan.layout().entries)
     };
-    assert_eq!(entries(&loaded), Ok(2_048));
+    assert_eq!(entries(&loaded), Ok(1_088));
     let wider = Config {
         object_bytes: 253_889,
         ..loaded
@@ -1301,7 +1269,7 @@ fn the_lab_configuration_s_largest_object_rests_in_one_extent() {
     let refused = "the values of object_bytes are refused: the largest object of 253889 bytes passes its limit of \
                    253888 bytes: an owner caches objects of one extent, whose payload of 253952 bytes holds an \
                    object with the 64 bytes of its metadata; set object_bytes to the limit, and over a volume \
-                   that a larger value laid out set keys_max to half of the volume record's entries";
+                   that a larger value laid out set keys_max to the volume record's entries less 64";
     assert_eq!(entries(&wider), Err(refused.to_owned()));
     removed([files, state]);
 }

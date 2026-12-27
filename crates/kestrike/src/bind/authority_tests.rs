@@ -162,7 +162,9 @@ fn fresh_records_activate_without_assignment_admission() {
         assert_eq!(local.local().unwrap(), tests::local_record());
         assert_eq!(
             log.borrow().as_slice(),
-            ["host", "register", "acquire", "report", "write", "read"]
+            [
+                "host", "register", "acquire", "report", "look", "write", "read"
+            ]
         );
     }
 }
@@ -1346,7 +1348,7 @@ fn a_refusal_marker_that_cannot_be_written_reports_the_retention_and_removes_the
         );
         assert_eq!(
             log.borrow().as_slice(),
-            ["host", "register", "acquire", "report", "write"]
+            ["host", "register", "acquire", "report", "look", "write"]
         );
         assert!(!authority.exists());
         let before = log.borrow().clone();
@@ -4723,13 +4725,21 @@ fn a_failed_hold_write_or_release_leaves_the_local_record_and_the_hold_as_its_st
             assert_eq!(local.held(&own), Ok(false), "{at}");
         }
     }
-    for through_the_lock in [false, true] {
-        let at = format!("an entry gone ahead of the unlink, through the lock: {through_the_lock}");
+    let gone = [false, true]
+        .map(|through_the_lock| (through_the_lock, None))
+        .into_iter()
+        .chain([(true, Some(libc::EIO))]);
+    for (through_the_lock, errno) in gone {
+        let at = format!(
+            "an entry gone ahead of the unlink, through the lock: {through_the_lock}, unlink errno: {errno:?}"
+        );
         local.hold(&own).unwrap();
         fs::write(&path, planted).unwrap();
         let mut gone = Some(path.clone());
         SCRIPT.set(Some(Script {
-            outcomes: vec![],
+            outcomes: (errno.into_iter())
+                .map(|errno| (RecordStep::Unlink, Scripted::Errno(errno)))
+                .collect(),
             reached: vec![],
             observe: Box::new(move |step| {
                 if step == RecordStep::Unlink
@@ -4744,6 +4754,11 @@ fn a_failed_hold_write_or_release_leaves_the_local_record_and_the_hold_as_its_st
             false => local.release_hold(&own),
         };
         let script = SCRIPT.take().unwrap();
+        assert!(
+            script.outcomes.is_empty(),
+            "{at}: the scripted fault was consumed: {:?}",
+            script.outcomes
+        );
         let steps: Vec<_> = script
             .reached
             .into_iter()
@@ -4766,7 +4781,7 @@ fn a_failed_hold_write_or_release_leaves_the_local_record_and_the_hold_as_its_st
         assert_eq!(
             steps,
             [&unlinked[..], &WRITE[..]].concat(),
-            "{at}: the kernel's unlink finds no entry, the probe reads the name absent, and the write-back runs"
+            "{at}: the unlink fails over a name that holds no entry, the probe reads the name absent, and the write-back runs"
         );
         assert_eq!(local.held(&own), Ok(true), "{at}");
         assert_eq!(fs::read(setup.state.join("authority")).unwrap(), authority);
@@ -5814,7 +5829,9 @@ fn a_reservation_fresh_start_and_restart_write_no_hold_file_and_keep_their_reque
                 fence.to_vec()
             ]
             .concat(),
-            vec!["host", "register", "acquire", "report", "write", "read"]
+            vec![
+                "host", "register", "acquire", "report", "look", "write", "read"
+            ]
         ),
         "the fresh start's store requests and device commands"
     );
@@ -6332,7 +6349,9 @@ fn a_second_stand_in_type_reader_on_one_thread_is_refused() {
 
 /// [`directory_reads`] substitutes `FUSE_SUPER_MAGIC` or `EIO` for a descriptor of one private state directory.
 /// `OwnerLock::acquire` returns `PermissionDenied` for either substitution and leaves the directory empty, and
-/// takes the lock where the descriptor reads its real type.
+/// takes the lock where the descriptor reads its real type. Where the descriptor reads `TMPFS_MAGIC` it takes the
+/// lock and makes the lock's entry: `HeldDirectory::is_local` admits `tmpfs`, which `check_authority_directory`
+/// refuses.
 #[test]
 fn the_owner_lock_refuses_a_held_directory_of_a_served_or_unread_type_ahead_of_its_lock_entry() {
     let owner = fs::metadata("/proc/self").unwrap().uid();
@@ -6352,9 +6371,12 @@ fn the_owner_lock_refuses_a_held_directory_of_a_served_or_unread_type_ahead_of_i
             .collect();
         (acquired, listed)
     };
+    // The rows share the directory: the tmpfs row stands ahead of the own-type row, so the entry it lists is
+    // the one its own acquisition made.
     let outcomes = [
         acquired(Some(Ok(libc::FUSE_SUPER_MAGIC))),
         acquired(Some(Err(libc::EIO))),
+        acquired(Some(Ok(libc::TMPFS_MAGIC))),
         acquired(None),
     ];
     fs::remove_dir_all(&state).unwrap();
@@ -6363,10 +6385,11 @@ fn the_owner_lock_refuses_a_held_directory_of_a_served_or_unread_type_ahead_of_i
         [
             (Err(std::io::ErrorKind::PermissionDenied), vec![]),
             (Err(std::io::ErrorKind::PermissionDenied), vec![]),
+            (Ok(()), vec!["bind.lock".to_owned()]),
             (Ok(()), vec!["bind.lock".to_owned()])
         ],
         "(the acquisition, the state directory's entries) with the held directory read as FUSE, as a failed read, \
-         and as its own type"
+         as tmpfs, and as its own type"
     );
 }
 

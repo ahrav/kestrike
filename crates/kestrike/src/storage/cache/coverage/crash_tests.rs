@@ -2425,3 +2425,108 @@ fn a_reread_of_a_saturated_page_below_the_known_version_withdraws_as_a_regressio
         reread_withdraws(road, &record(), &store, fencing, &[lost], regressed());
     }
 }
+
+fn stored_by_earlier(entries: &[Entry]) -> Shared {
+    let store = seeded();
+    let mut client = process(&store, &MemLog::default());
+    let writer = fenced(&mut client, &earlier());
+    let planted = CoveragePage {
+        fence: earlier().get(),
+        saturated: false,
+        entries: super::encode_entries(entries),
+    };
+    client.replace(writer.known(0).unwrap(), planted).unwrap();
+    store
+}
+
+fn covered_low(fencing: &Fencing) -> Vec<u64> {
+    let covers = |version: &u64| (fencing.partial()).covers(&key_on(0), CacheVersion(*version));
+    (0..=7).filter(covers).collect()
+}
+
+/// The fixture stores adjacent versions 1 and 2 separately, and version 4 behind a gap. A later tenure covers
+/// version 5 and the next covers version 3: each page value holds the union of the new interval with the entries
+/// it touches, and version 3 stays admitted until it is covered.
+#[test]
+fn a_tenure_over_a_page_of_separate_touching_intervals_joins_them_and_keeps_the_gap_between_two() {
+    let store = stored_by_earlier(&[entry(0, 1, 1), entry(0, 2, 2), entry(0, 4, 4)]);
+    let entries = |store: &Shared| decode_entries(&page(store, 0).entries).unwrap();
+    let mut client = process(&store, &MemLog::default());
+    let mut second = fenced(&mut client, &later());
+    assert_eq!(covered_low(&second), [1, 2, 4], "behind the second fence");
+    let fifth = second.cover_page(&mut client, &[entry(0, 5, 5)]);
+    assert_eq!(fifth, Ok(Progress::Done));
+    assert_eq!(
+        entries(&store),
+        [entry(0, 1, 1), entry(0, 2, 2), entry(0, 4, 5)],
+        "version 5 joins the entry it touches, and the entries it does not touch stay"
+    );
+    assert_eq!(covered_low(&second), [1, 2, 4, 5]);
+    let mut successor = process(&store, &MemLog::default());
+    let mut third = fenced(&mut successor, &next());
+    assert_eq!(covered_low(&third), [1, 2, 4, 5], "behind the third fence");
+    let gap = third.cover_page(&mut successor, &[entry(0, 3, 3)]);
+    assert_eq!(gap, Ok(Progress::Done));
+    assert_eq!(entries(&store), [entry(0, 1, 5)]);
+    assert_eq!(covered_low(&third), [1, 2, 3, 4, 5]);
+}
+
+/// Covering either endpoint when the page stores the other produces [u64::MAX - 1, u64::MAX].
+#[test]
+fn an_interval_that_touches_another_at_the_top_version_joins_it_and_keeps_that_version() {
+    let top = u64::MAX;
+    for (row, stored, asked) in [
+        ("the top version is asked", top - 1, top),
+        ("the top version is stored", top, top - 1),
+    ] {
+        let store = stored_by_earlier(&[entry(0, stored, stored)]);
+        let mut client = process(&store, &MemLog::default());
+        let mut second = fenced(&mut client, &later());
+        let written = second.cover_page(&mut client, &[entry(0, asked, asked)]);
+        assert_eq!(written, Ok(Progress::Done), "{row}");
+        let held = decode_entries(&page(&store, 0).entries).unwrap();
+        assert_eq!(held, [entry(0, top - 1, top)], "{row}");
+        let third = fenced(&mut process(&store, &MemLog::default()), &next());
+        for (tenure, fencing) in [("second", &second), ("third", &third)] {
+            let covers = |version| (fencing.partial()).covers(&key_on(0), CacheVersion(version));
+            assert!(covers(top) && covers(top - 1), "{row}: the {tenure} tenure");
+            assert!(!covers(top - 2), "{row}: the {tenure} tenure");
+        }
+    }
+}
+
+/// The draft counts the three stored entries separately, so adding a new key saturates coverage before the write
+/// runs.
+#[test]
+fn a_new_key_on_a_full_page_of_separate_touching_intervals_saturates_ahead_of_its_write() {
+    let capped = ShardRecord {
+        page_cap: NonZeroU32::new(page_len(3) as u32).unwrap(),
+        ..record()
+    };
+    let store = stored_by_earlier(&[entry(0, 1, 1), entry(0, 2, 2), entry(0, 3, 3)]);
+    let (mut asked, mut bystander) = (entry(0, 7, 7), entry(0, 9, 9));
+    asked.0[31] ^= 1;
+    bystander.0[31] ^= 2;
+    let mut client = process(&store, &MemLog::default());
+    let mut fencing = Fencing::new(&capped, &later(), INTERVALS).unwrap();
+    for at in 0..2 {
+        assert_eq!(fencing.fence(&mut client, at), Ok(Progress::Done));
+    }
+    let mut held_alone = fencing.clone();
+    held_alone.hold(asked);
+    assert!(
+        !covers(&held_alone, bystander),
+        "premise: the held entry alone leaves another key of the page admitted"
+    );
+    let request = fencing.cover_begin(&[asked]).unwrap().unwrap();
+    assert!(
+        covers(&fencing, bystander) && !page(&store, 0).saturated,
+        "the coverage is saturated before the request runs"
+    );
+    assert!(matches!(
+        fencing.cover_end(request.run(&mut client)),
+        Ok(Cover::Done)
+    ));
+    let stored = page(&store, 0);
+    assert!(stored.saturated && stored.entries.is_empty());
+}

@@ -49,7 +49,7 @@ use super::registration_tests::{Call, Fake, Recorder, new_arena, ready, register
 use super::watchdog::{Supervisor, Watchdog};
 use super::watchdog_tests::{self, scripted};
 use super::wire::{Station, Wire, WireError};
-use crate::bind::{Host, Mappings, NvmeBinding, VFIO};
+use crate::bind::{Host, Mappings, NvmeBinding, OwnerLock, VFIO};
 use crate::net::{Datagrams, MAX_PEERS, PacketPool, PacketPoolError};
 use crate::storage::device::DeviceClaim;
 use crate::storage::test_platform::{Fail, Log, Op, TestPlatform};
@@ -192,6 +192,10 @@ pub(super) enum Plant {
     Attach(PortError),
     /// The caller's hook behind the arena's stage unwinds.
     HookUnwinds,
+    /// The caller's place ahead of the arena's release unwinds.
+    PlaceUnwinds,
+    /// The arena's release is recorded where the view drops, ahead of the view's drop, and not again at the arena's own stage: the place between the view's drop and the arena's release then stands behind the recorded unmap.
+    EarlyArena,
 }
 
 /// The calling thread's core under the script.
@@ -272,6 +276,8 @@ pub(super) struct Script {
     pub(super) unopenable: Cell<bool>,
     /// Whether the scripted network function has no `reset` entry where a hosted start claims it, where a case sets it: its `config` stands, so its command register still opens and can be cleared and read back.
     pub(super) resetless: Cell<bool>,
+    /// Whether the scripted host shows no boot ID where a hosted start claims its function, where a case sets it: the host's identity then does not read.
+    pub(super) unbooted: Cell<bool>,
     /// The driver the scripted host shows the recorded network function bound to, where a case sets one: unset, the function stands on `vfio-pci`, as a completed bind leaves it.
     pub(super) driver: Cell<Option<&'static str>>,
     /// Whether the scripted environment holds no port at the recorded address, where a case sets it: the start is then shown to control no function.
@@ -291,6 +297,8 @@ pub(super) struct Script {
     log: RefCell<Vec<Step>>,
     /// The stages the caller's stage was told are reached, in order.
     reached: RefCell<Vec<Stage>>,
+    /// The calls the caller's stage got ahead of the arena's release, in order, each with whether it was told that the start made a view.
+    arena_next: RefCell<Vec<bool>>,
     /// The device the caller's stage leased.
     caller: Cell<Option<DeviceId>>,
     /// This host's station and the peers', as the last wire stage got them.
@@ -1021,6 +1029,9 @@ impl Stages<TestPlatform> for Scripted {
     }
 
     fn drop_view(&mut self, view: PacketPool<'_>) {
+        if self.script.plants(Plant::EarlyArena) {
+            self.script.down(ReleaseStage::ArenaRelease);
+        }
         self.script.down(ReleaseStage::ViewDrop);
         drop(view);
     }
@@ -1029,7 +1040,9 @@ impl Stages<TestPlatform> for Scripted {
         &mut self,
         arena: BufferArena<TestPlatform>,
     ) -> Result<Released, ReleaseBlocked<TestPlatform>> {
-        self.script.down(ReleaseStage::ArenaRelease);
+        if !self.script.plants(Plant::EarlyArena) {
+            self.script.down(ReleaseStage::ArenaRelease);
+        }
         if let Some(overlap) = self.inside_release.take() {
             overlap();
         }
@@ -1067,6 +1080,9 @@ impl Stages<TestPlatform> for Scripted {
         }
         if self.script.resetless.get() {
             let _ = std::fs::remove_file(self.pci.0.join("reset"));
+        }
+        if self.script.unbooted.get() {
+            let _ = std::fs::remove_file(self.host.0.proc.join("sys/kernel/random/boot_id"));
         }
         // The production claim over the scratch host. Its opener alone is the script's: the judged open refuses a scratch file, so the scripted function's file-backed register stands in its place.
         let function = self.pci.0.clone();
@@ -1191,6 +1207,27 @@ impl CallerStage<TestPlatform> for Caller {
             panic!("the hook behind the arena's stage unwinds");
         }
         self.script.reached.borrow_mut().push(stage);
+    }
+
+    fn ahead_of_arena_release(&mut self, view: bool) {
+        // The call stands between the finish and the arena's release: the arena's release is not recorded, and the last release step recorded is the view's drop for a start that made a view and the environment's finish for one that made none. Where the environment's stage refused, no finish ran and no release step is recorded.
+        let log = self.script.log.borrow();
+        let (ups, downs) = (ups(&log), downs(&log));
+        assert!(
+            !downs.contains(&ReleaseStage::ArenaRelease),
+            "the call ahead of the arena's release: {downs:?}"
+        );
+        let place = match downs.last() {
+            Some(ReleaseStage::ViewDrop) => view,
+            Some(ReleaseStage::EnvironmentFinish) => !view,
+            None => !view && ups.last() == Some(&Stage::Environment),
+            Some(_) => false,
+        };
+        assert!(place, "the call behind the finish, told {view}: {log:?}");
+        self.script.arena_next.borrow_mut().push(view);
+        if self.script.plants(Plant::PlaceUnwinds) {
+            panic!("the call ahead of the arena's release unwinds");
+        }
     }
 }
 
@@ -1452,26 +1489,29 @@ fn bench(
     }
 }
 
-/// The hosted program's [`hosted::started`] over the scripted stages of a fresh process, which the start's polling thread builds and `prepare` scripts, with what that function returns.
+/// The hosted program's [`hosted::started`] over the scripted stages of a fresh process, which the start's polling thread builds and `prepare` scripts, with `lock` as the lock of its mappings' directory and with what that function returns.
 pub(super) fn hosted_started(
     given: Given<'_>,
+    lock: OwnerLock,
     prepare: impl FnOnce(&Process) -> Hooks + Send + 'static,
     counts: &Counts,
     at_ready: impl FnOnce(&Record, &hosted::Handle) -> Result<(), hosted::Unserved>,
 ) -> Ran {
-    hosted_started_in(process_latch(), given, prepare, counts, at_ready)
+    hosted_started_in(process_latch(), given, lock, prepare, counts, at_ready)
 }
 
 /// [`hosted_started`] in the scripted process whose latch is `latch`, which a case shares between the starts of one process.
 pub(super) fn hosted_started_in(
     latch: &'static AtomicBool,
     given: Given<'_>,
+    lock: OwnerLock,
     prepare: impl FnOnce(&Process) -> Hooks + Send + 'static,
     counts: &Counts,
     at_ready: impl FnOnce(&Record, &hosted::Handle) -> Result<(), hosted::Unserved>,
 ) -> Ran {
     let reserve = move || Reservation::of(latch);
-    hosted::started(given, reserve, bench(latch, prepare), counts, at_ready)
+    let bench = bench(latch, prepare);
+    hosted::started(given, lock, reserve, bench, counts, at_ready)
 }
 
 /// The hosted program's [`hosted::guarded`] over the scripted stages of a fresh process, which the start's polling thread builds and `prepare` scripts, with the status that function returns.
@@ -1486,6 +1526,20 @@ pub(super) fn hosted_guarded(
     let reserve = move || Reservation::of(latch);
     let bench = bench(latch, prepare);
     hosted::guarded(locked, reserve, bench, counts, notify, streams)
+}
+
+/// The hosted program's [`hosted::native_on`] on `host`, the admission and the guarded start as the program composes them, over the scripted stages of a fresh process under `latch`, which the start's polling thread builds and `prepare` scripts, with the status that function returns. The start waits for no lock.
+pub(super) fn hosted_native(
+    host: &Host,
+    start: (hosted::Kind, &hosted::Start),
+    latch: &'static AtomicBool,
+    prepare: impl FnOnce(&Process) -> Hooks + Send + 'static,
+    counts: &Counts,
+    streams: Streams,
+) -> u8 {
+    let reserve = move || Reservation::of(latch);
+    let stages = (reserve, bench(latch, prepare));
+    hosted::native_on(host, start, Duration::ZERO, stages, counts, None, streams)
 }
 
 /// Runs `body` as test `id` in a fresh child, as [`crate::exact_child::run`] does, with the child's scratch base a directory of its own. The parent makes that directory under its own checked scratch base, gives it to the child as its `TMPDIR`, and removes it with everything under it once the child is reaped, whatever the child's outcome. It is for a case whose child ends with a thread parked for good: what that thread holds never drops, so the child removes none of those fixtures' directories itself.
@@ -2128,6 +2182,57 @@ fn negative_control_the_arena_s_release_ahead_of_a_pool_fails_the_stop_s_order()
 #[should_panic(expected = "the stages ran out of the stop's order")]
 fn negative_control_a_pool_recorded_behind_the_arena_fails_the_stop_s_order() {
     stop_in_order(Some(Plant::LatePayload));
+}
+
+/// The caller's stage is called once between the finish and the arena's
+/// release by every start whose release reaches that place, and told
+/// whether the start made a view: a start that came up, a start refused
+/// behind its view's stage, a start refused at that stage or ahead of it,
+/// which made none, one whose environment's stage refused, behind which no
+/// finish runs, and one whose release then holds at the arena's release
+/// itself. A start refused at its arena's stage, which maps nothing, and a
+/// start whose release holds at the environment's finish or ahead of it
+/// get no call.
+///
+/// The case rejects a start that makes no call, one that calls where its
+/// release held, and one that calls ahead of a refused arena.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn the_caller_is_called_once_between_the_finish_and_the_arena_s_release() {
+    let calls = |fail: Option<Stage>, plant: Option<Plant>| {
+        let mut process = Process::new();
+        let (ended, _) = process.served(fail, plant);
+        (process.script.arena_next.take(), ended.release.is_ok())
+    };
+    assert_eq!(
+        calls(None, None),
+        (vec![true], true),
+        "a start that came up"
+    );
+    let view = UP.iter().position(|up| *up == Stage::View).unwrap();
+    for (at, stage) in UP.into_iter().enumerate() {
+        // A start refused at its arena's stage maps nothing, and one refused at its view's stage or ahead of it made no view.
+        let expected = if stage == Stage::Arena {
+            vec![]
+        } else {
+            vec![at > view]
+        };
+        assert_eq!(calls(Some(stage), None), (expected, true), "{stage:?}");
+    }
+    let held = [
+        // The finish holds for want of its watchdog, behind a refused registration.
+        (Some(Stage::Registration), Plant::NoWatchdog, vec![]),
+        (None, Plant::Refuse(ReleaseStage::HeaderPool), vec![]),
+        (None, Plant::Refuse(ReleaseStage::CallerDetach), vec![]),
+        // The arena's own release holds, behind the call.
+        (None, Plant::KeptPool, vec![true]),
+    ];
+    for (fail, plant, expected) in held {
+        assert_eq!(calls(fail, Some(plant)), (expected, false), "{plant:?}");
+    }
 }
 
 /// A second start in a process whose environment stage ran past its
@@ -3075,6 +3180,44 @@ fn a_hook_that_unwinds_behind_the_arena_keeps_the_arena_mapped_and_the_process_l
     let log = process.script.log.take();
     assert_eq!(ups(&log), [Stage::Arena]);
     assert_eq!(downs(&log), []);
+    assert_eq!(process.unmaps(), 0);
+    assert_eq!(process.mapped(), 1, "the unwind leaves the arena mapped");
+    assert!(process.latched(), "the unwound start keeps its reservation");
+    let (ended, log) = process.served(None, None);
+    assert_eq!(ended.body.err(), Some(StartError::Second));
+    assert_eq!(ended.release.map(|report| report.stages), Ok(Vec::new()));
+    assert!(log.is_empty(), "the next start reaches no stage: {log:?}");
+}
+
+/// A caller's place ahead of the arena's release that unwinds leaves the
+/// arena mapped and keeps the start's reservation, as the hook behind the
+/// arena's stage does: every release stage but the arena's ran, the arena
+/// makes no unmap call, the process stays latched, and its next start
+/// returns `Second` and reaches no stage.
+///
+/// The case rejects a start that catches the unwind and goes on to the
+/// arena's release.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_call_ahead_of_the_arena_s_release_that_unwinds_keeps_the_arena_mapped_and_the_process_latched()
+{
+    let mut process = Process::new();
+    let unwound = catch_unwind(AssertUnwindSafe(|| {
+        process.served(None, Some(Plant::PlaceUnwinds))
+    }));
+    let Err(panic) = unwound else {
+        panic!("the call's panic leaves the start");
+    };
+    let text = panic.downcast_ref::<&str>().copied();
+    assert_eq!(text, Some("the call ahead of the arena's release unwinds"));
+    let log = process.script.log.take();
+    assert_eq!(ups(&log), UP);
+    let ahead = DOWN.map(|(stage, _)| stage);
+    let ahead = &ahead[..ahead.len() - 1];
+    assert_eq!(downs(&log), ahead, "every release stage but the arena's");
     assert_eq!(process.unmaps(), 0);
     assert_eq!(process.mapped(), 1, "the unwind leaves the arena mapped");
     assert!(process.latched(), "the unwound start keeps its reservation");

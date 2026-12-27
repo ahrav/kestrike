@@ -31,7 +31,8 @@
 //!   clears the entry.
 //! - UNFENCED-LOST: a read shard of class `Fresh` or `Blocked` counts in [`ZonePart::owners_lost_unfenced`] where
 //!   the tick's verdict reads the record's owner lost and the record stands at `E = 0`, or at the `(g, owner, E)`
-//!   that [`Builder::page_zero`] took for the shard. Such a shard counts in
+//!   of an unfenced read of the shard's coverage page 0, which the caller reports through
+//!   [`Builder::page_zero`]. Such a shard counts in
 //!   [`ZonePart::owners_lost_unfenced_replaced`] too where its active volume's record names the shard and its
 //!   receipt reads created for the record's generation and names the active volume.
 //! - The [`Memory`] keeps, per shard with an exception row, the loop time it was first observed in its class (for a
@@ -54,6 +55,7 @@ use super::part::{
 use crate::failover::assignment::hmac;
 use crate::failover::bounds::Bounds;
 use crate::failover::loss::{Health, Phase as ReceiptPhase};
+use crate::failover::reconcile;
 use crate::failover::records::{
     ATTEMPTS_MAX, EventKind, Host, Reach, ShardRecord, VolumeId, VolumeRecord,
 };
@@ -227,7 +229,8 @@ pub struct Builder<'a> {
     /// These entries replace [`Memory::lost`] at the end of the tick.
     lost: BTreeMap<Shard, VolumeId>,
     errored: BTreeSet<VolumeId>,
-    /// UNFENCED-LOST: per shard, the `(g, owner, E)` that [`Builder::page_zero`] took for it.
+    /// UNFENCED-LOST: per shard, the `(g, owner, E)` of an unfenced read of its coverage page 0, as the caller
+    /// reports it through [`Builder::page_zero`].
     page_zero: BTreeMap<Shard, Target>,
     rows: Vec<ExceptionRow>,
     /// The highest attempt counter, generation and next LSN over the shard records read, `None` before the first.
@@ -317,14 +320,7 @@ fn standby(
 /// UNFENCED-LOST counts the active volume as a replacement when its record names the shard and a created receipt
 /// for the shard record's generation names the active volume.
 fn replaced(records: &ShardRecords) -> bool {
-    let record = &records.record;
-    let active = &records.active;
-    let named = active.volume == record.active && active.shard == Some(record.shard);
-    let created = records.receipt.as_ref().is_some_and(|receipt| {
-        receipt.request.generation == record.generation
-            && receipt.phase.volume() == Some(record.active)
-    });
-    named && created
+    reconcile::replaced(&records.record, &records.active, records.receipt.as_ref())
 }
 
 impl<'a> Builder<'a> {
@@ -417,8 +413,9 @@ impl<'a> Builder<'a> {
         self.errored = volumes.into_iter().collect();
     }
 
-    /// `page_zero` supplies each shard's `(g, owner, E)` target. At `E > 0`, UNFENCED-LOST requires a matching
-    /// target to count the shard.
+    /// `page_zero` receives, per shard, the `(g, owner, E)` under which a read of the shard's coverage page 0 found
+    /// the page unfenced: a zero fence, or the fence of a session of an earlier generation. The caller asserts that
+    /// reading for each target in `readings`. At `E > 0`, UNFENCED-LOST counts a shard only at a matching target.
     pub fn page_zero(&mut self, readings: BTreeMap<Shard, Target>) {
         self.page_zero = readings;
     }
@@ -530,7 +527,9 @@ impl<'a> Builder<'a> {
         };
         let record = &records.record;
         let lost = |host| self.verdict(host) == HostEvidence::Lost;
+        let replacing = matches!(status.state, ShardState::Replacing { .. });
         let unfenced = matches!(class, Class::Fresh | Class::Blocked)
+            && !replacing
             && lost(record.owner)
             && self.unfenced(status.shard, record);
         if let Some(need) = need_of(records, lost).filter(|_| !attempt_serves(records)) {

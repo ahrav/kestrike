@@ -1097,6 +1097,39 @@ fn a_hold_behind_a_dpdk_line_stalled_outside_it_keeps_dpdk_s_lines() {
     assert_eq!(child_stderr(BEHIND_CHILD), "");
 }
 
+const SPDK_BEHIND_CHILD: &str =
+    "log_tests::an_spdk_child_logs_in_a_hold_behind_a_stalled_dpdk_line";
+
+#[test]
+fn an_spdk_child_logs_in_a_hold_behind_a_stalled_dpdk_line() {
+    if std::env::var_os(MARKER).is_none() {
+        return;
+    }
+    installed();
+    let mut stalled = Stalled::begin();
+    dpdk_said("stalled\n");
+    writing_task();
+    hold();
+    let returned = returns(|| {
+        said(ERROR, c"held");
+    });
+    release();
+    let (held, refused) = taken(HELD);
+    let text = stalled.read("stalled\n".len());
+    stalled.end();
+    assert_eq!(text, "stalled\n");
+    let expected = format!("{SAID}held\n");
+    assert_eq!(
+        (returned, held.get(STAMP..), refused),
+        (true, Some(&*expected), 0)
+    );
+}
+
+#[test]
+fn a_hold_behind_a_dpdk_line_stalled_outside_it_keeps_an_spdk_line() {
+    assert_eq!(child_stderr(SPDK_BEHIND_CHILD), "");
+}
+
 const OVERFLOW_CHILD: &str = "log_tests::an_overflow_child_fills_the_queue_behind_a_stalled_line";
 
 #[test]
@@ -1137,7 +1170,7 @@ fn an_overflow_child_fills_the_queue_behind_a_stalled_line() {
         let whole = format!("taken\n{kept}{ended}{count}behind\n");
         let returned = returns(move || texts.iter().for_each(|text| dpdk_said(text)));
         if !returned {
-            std::process::exit(4);
+            unsafe { _exit(4) };
         }
         // The extra byte confirms that output has advanced past `taken\n` before the test submits `behind\n`.
         let mut text = stalled.read("taken\n".len() + 1);

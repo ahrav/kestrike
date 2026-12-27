@@ -276,6 +276,9 @@
 //!   alone, by no process ID, and the one signal it sends is `SIGTERM`
 //!   (`supervise`, `descriptor`).
 
+mod aside;
+#[cfg(test)]
+mod aside_tests;
 #[cfg(test)]
 mod attachment_change_tests;
 mod authority;
@@ -333,6 +336,8 @@ mod entering_ring_tests;
 #[cfg(test)]
 mod entering_task_tests;
 #[cfg(test)]
+mod equated_names_tests;
+#[cfg(test)]
 mod expected_identity_tests;
 #[cfg(test)]
 mod fake_disk;
@@ -389,6 +394,8 @@ mod lock_file_tests;
 mod lock_held_tests;
 #[cfg(test)]
 mod lock_link_tests;
+#[cfg(test)]
+mod lock_name_tests;
 #[cfg(test)]
 mod lock_state_path_tests;
 mod mappings;
@@ -500,6 +507,8 @@ mod wc_tests;
 #[cfg(test)]
 mod wc_value_equals_tests;
 
+pub use aside::{ESCALATE, Unmoved, move_kept};
+pub(crate) use aside::{kept_record, kept_stage};
 pub use authority::FreshRecords;
 pub(crate) use authority::{
     ASSIGNMENT_NAME, AUTHORITY_NAME, AttachAuthority, HOST_KEY_NAME, REFUSAL_PREFIX,
@@ -515,8 +524,8 @@ pub use binder::SESSION_SPAN;
 pub(crate) use binder::private_canonical_outside_proc;
 pub use binder::{
     BindError, BindRequest, Binder, DeviceState, EarlierBoot, EarlierRecord, EniRequest, PathFault,
-    RELEASE_SCOPE, Rebound, Released, StateDirFault, StateDirRefusal, VfioPosture, mappings_path,
-    prepare_state_dir, private_state_dir, shell_word,
+    RELEASE_SCOPE, Rebound, Released, StateDirFault, StateDirRefusal, VfioPosture, admit_state_dir,
+    escaped_path, make_state_dir, mappings_path, prepare_state_dir, private_state_dir, shell_word,
 };
 #[cfg(test)]
 pub(crate) use binder::{OPENED, STAND_IN_TYPE};
@@ -550,7 +559,8 @@ pub(crate) use identity::{
 pub(crate) use kind::SERIAL_MAX;
 pub use kind::{DeviceKind, DeviceRequest, is_serial};
 pub use lock::{
-    DEVICE_LOCKS, DeviceLock, LOCK_NAME, LockOwnerRefusal, OverflowUserRefusal, OwnerLock,
+    DEVICE_LOCKS, DeviceLock, DirectoryLockRefusal, LOCK_NAME, LockNameRefusal, LockOwnerRefusal,
+    OverflowUserRefusal, OwnerLock, path_still_names,
 };
 pub(crate) use lock::{OtherDirectory, OwnerLockShare, open_directory, overflow_uid};
 pub(crate) use mappings::DISPLACED_SUFFIX;
@@ -563,16 +573,23 @@ pub use mappings::{
     CROSSING, EniBinding, KEPT_ACT, KeptStaging, Mappings, MappingsError, NvmeBinding,
 };
 pub(crate) use mappings::{
-    Family, MAPPINGS_NAME, STAGING_SUFFIX, canonical_number, check_record_name, staged_record,
-    sweep, sweep_at,
+    Family, MAPPINGS_NAME, STAGING_SUFFIX, check_record_name, staged_record, sweep, sweep_at,
 };
 pub(crate) use mappings::{Unconfirmed, Unlooked, Unsynced};
 pub use metadata::{Answered, ENDPOINT, Imds, LIMITS, Limits, Metadata};
 pub(crate) use record_create::Taken;
 pub use record_reads::{Asked, Sysfs, bounded, record_reads};
 pub use starts::{LEAST_RAN, Lost, PERIOD, Series, Span, WINDOWS, pause, series};
-pub(crate) use tool::{Word, raw};
+pub(crate) use tool::{Word, idle, raw};
 pub use wc::{
     KernelFault, MANIFEST_BYTES, ManifestStep, ModuleLine, VFIO_MODULES, WcError, WcManifest,
     WcModule,
 };
+
+/// `canonical_number` accepts `b"0"` or a sequence of ASCII digits starting with `1`–`9`, provided `T::from_str`
+/// accepts the spelling.
+pub fn canonical_number<T: std::str::FromStr + ToString>(digits: &[u8]) -> Option<T> {
+    let number: T = std::str::from_utf8(digits).ok()?.parse().ok()?;
+    let spelled = digits.first().is_some_and(u8::is_ascii_digit);
+    (spelled && number.to_string().as_bytes() == digits).then_some(number)
+}

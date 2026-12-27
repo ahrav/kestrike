@@ -644,8 +644,12 @@ impl Taking {
         let mut plane = crate::failover::fresh::tests::plane_of(&holder);
         let waited = crate::host::incarnation::standby(
             (&gate, &standby, time),
-            (&link, crate::host::link::tests::run(std::process::id())),
-            (inputs, &|_| None),
+            (
+                &link,
+                crate::host::link::tests::run(std::process::id()),
+                &mut crate::host::Settling::new(false),
+            ),
+            (inputs, &|_| None, &mut |_, _, _, _| Ok(())),
             (client, &mut plane, local),
             Device {
                 connect,
@@ -1399,6 +1403,7 @@ pub(crate) fn recorded(dir: &Path, takes: bool, before: u64) -> i32 {
 }
 
 fn start_of(var: Var<'_>, takes: bool) -> i32 {
+    let var: Var<'_> = &cell::passed_once(var);
     let read = taken(var, takes).and_then(|words| match words {
         Some(_) => Words::passed(var),
         None => Ok(Vec::new()),
@@ -1411,7 +1416,6 @@ fn start_of(var: Var<'_>, takes: bool) -> i32 {
         true => OWNER_CASE,
         false => RESTART_CASE,
     };
-    let var: Var<'_> = &super::instant::once(var, Reader::name("BYTES"));
     let micros = |clock| crate::storage::os::clock_ticks(clock).map(|ticks| ticks / 1_000);
     let clocks = (
         clock_us(),
