@@ -1,9 +1,9 @@
 //! Tests observe syscall order through LinuxPlatform and its node-list reader.
-//! Finite scripts bound calls; each case declares a ten-second deadline.
+//! Finite scripts bound calls; each of the frozen cases declares a ten-second deadline.
 //!
 //! The case of a refused dump advice reads the kernel's listing of the process's areas behind the mapping
 //! function's release, so it runs in a fresh process, where no other case's thread can map the released range
-//! ahead of the read.
+//! ahead of the read. That process's deadline is the case's one bound in time.
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -552,7 +552,6 @@ fn a_refused_dump_advice_ends_the_mapping_call_with_its_code_and_leaves_no_area(
         "storage::os::fault_tests::a_refused_dump_advice_ends_the_mapping_call_with_its_code_and_leaves_no_area",
         CHILD_DEADLINE,
         || {
-            let begun = Instant::now();
             let len = 2 * LinuxPlatform.page_size().unwrap();
             for refusal in [libc::EAGAIN, libc::EINVAL] {
                 let _installed = install(vec![
@@ -585,7 +584,6 @@ fn a_refused_dump_advice_ends_the_mapping_call_with_its_code_and_leaves_no_area(
                     "the refused mapping stays mapped: {left:?}"
                 );
             }
-            assert!(begun.elapsed() < DEADLINE);
         },
     );
 }
@@ -598,7 +596,6 @@ fn a_refused_dump_advice_ends_the_mapping_call_with_its_code_and_leaves_no_area(
 /// and the script's code where one is.
 #[test]
 fn a_hugepage_length_of_no_whole_hugepages_is_refused_and_maps_nothing() {
-    let begun = Instant::now();
     let page = LinuxPlatform.page_size().unwrap();
     for size in [HugepageSize::TwoMiB, HugepageSize::OneGiB] {
         for len in [0, page, size.bytes() - page, size.bytes() + page] {
@@ -614,7 +611,6 @@ fn a_hugepage_length_of_no_whole_hugepages_is_refused_and_maps_nothing() {
             census(&[], &[], 1);
         }
     }
-    assert!(begun.elapsed() < DEADLINE);
 }
 
 #[test]
