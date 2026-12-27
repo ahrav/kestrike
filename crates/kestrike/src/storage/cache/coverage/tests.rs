@@ -302,7 +302,7 @@ fn coverage_holds_its_hull_and_page_bounds() {
 fn slots_of(coverage: &Coverage) -> BTreeMap<Entry, usize> {
     coverage
         .full_slots()
-        .map(|at| (coverage.slots[at], at))
+        .map(|at| (super::entry_in(&coverage.slots[at]), at))
         .collect()
 }
 
@@ -612,6 +612,154 @@ fn coverage_matches_a_set_model_through_growth_removal_and_saturation() {
         }
         assert_eq!(coverage.entries(), model.entries(), "case {case}");
     }
+}
+
+#[test]
+fn an_insert_places_at_most_sixty_four_moved_entries_beside_its_own() {
+    let limits = Limits {
+        intervals: 2,
+        page_bytes: usize::MAX,
+    };
+    let mut rng = SplitMix64::new(0x1695_0001);
+    let mut coverage = Coverage::new(MANY, limits);
+    let placed = |coverage: &mut Coverage, entry: Entry| {
+        let (table, groups) = (coverage.slots.as_ptr(), coverage.control.len());
+        let before = coverage.full_slots().count();
+        coverage.insert(entry);
+        let after = coverage.full_slots().count();
+        let replaced = coverage.slots.as_ptr() != table;
+        let placed = if replaced {
+            after
+        } else {
+            after.saturating_sub(before)
+        };
+        assert!(placed <= 65, "an insert placed {placed} entries");
+        (replaced, coverage.control.len() == groups)
+    };
+    let keys: Vec<[u8; 32]> = (0..7 * 1024 - 40)
+        .map(|n| key_among(&mut rng, MANY, n % MANY.get()))
+        .collect();
+    let mut doublings = 0;
+    for key in &keys {
+        let (replaced, _) = placed(&mut coverage, (*key, interval(1, 1)));
+        doublings += usize::from(replaced);
+    }
+    assert_eq!(
+        (doublings, coverage.control.len()),
+        (10, 1024),
+        "2 groups, then nine doublings"
+    );
+    assert_eq!(
+        coverage.full_slots().count(),
+        keys.len(),
+        "the last doubling's move has ended"
+    );
+    // A third interval apart from a key's two folds them into a hull. The fold can leave a deleted slot, and
+    // deleted slots use up the table's room until it is replaced at its own size.
+    let mut same_size = 0;
+    for key in &keys {
+        for low in [5, 9] {
+            let (replaced, kept) = placed(&mut coverage, (*key, interval(low, low)));
+            assert!(
+                !replaced || kept,
+                "the entry count stays under the doubling"
+            );
+            same_size += usize::from(replaced);
+        }
+    }
+    assert!(same_size > 0, "removals forced no replacement");
+    assert_eq!(coverage.entries().len(), keys.len());
+}
+
+#[test]
+fn coverage_matches_a_set_model_while_each_growth_moves_its_entries_by_steps() {
+    let mut rng = SplitMix64::new(0x1695_0002);
+    let limits = Limits {
+        intervals: 3,
+        page_bytes: page_len(1_200),
+    };
+    let mut coverage = Coverage::new(PAGES, limits);
+    let mut model = SetModel::new(limits);
+    let mut keys: Vec<[u8; 32]> = Vec::new();
+    let mut clones: Vec<(Coverage, Vec<Entry>)> = Vec::new();
+    let mut since = usize::MAX;
+    for step in 0..6_000 {
+        let table = coverage.slots.as_ptr();
+        let low = rng.below(48);
+        let (changed, entry) = if keys.is_empty() || rng.below(4) != 0 {
+            let page = rng.below(u64::from(PAGES.get())) as u16;
+            keys.push(key(&mut rng, page));
+            (keys[keys.len() - 1], interval(low, low + rng.below(3)))
+        } else {
+            let held = keys[rng.below(keys.len() as u64) as usize];
+            (held, interval(low, low + rng.below(6)))
+        };
+        coverage.add(changed, entry);
+        model.add(changed, entry);
+        if coverage.slots.as_ptr() == table {
+            since = since.saturating_add(1);
+        } else {
+            since = 0;
+            clones.push((coverage.clone(), model.entries()));
+        }
+        assert_eq!(coverage.on_page, model.on_page, "step {step}");
+        assert_eq!(coverage.saturated, model.saturated, "step {step}");
+        let held = [0, 1].map(|_| keys[rng.below(keys.len() as u64) as usize]);
+        for probe in [changed, held[0], held[1], key(&mut rng, 0)] {
+            for version in [low, 7, 23, 47, 53] {
+                let version = CacheVersion(version);
+                assert_eq!(
+                    coverage.covers(&probe, version),
+                    model.covers(&probe, version),
+                    "step {step}: {version:?}"
+                );
+            }
+            let saturated = model.saturated[usize::from(page_of(&probe, PAGES))];
+            assert_eq!(
+                coverage.excludes(&probe, CacheVersion(0)),
+                saturated || model.keys.get(&probe).is_some_and(|held| !held.is_empty()),
+                "step {step}: version 0"
+            );
+        }
+        if since < 80 || step % 97 == 0 {
+            assert_eq!(coverage.entries(), model.entries(), "step {step}");
+        }
+    }
+    assert_eq!(coverage.entries(), model.entries());
+    assert!(
+        clones.len() >= 9 && model.saturated.contains(&true),
+        "{} replacements of the table",
+        clones.len()
+    );
+    for (clone, entries) in clones {
+        assert_eq!(clone.entries(), entries);
+    }
+}
+
+#[test]
+fn a_reservation_for_a_load_s_pages_leaves_one_table() {
+    let limits = Limits {
+        intervals: 4,
+        page_bytes: usize::MAX,
+    };
+    let mut rng = SplitMix64::new(0x1695_0003);
+    let mut coverage = Coverage::new(MANY, limits);
+    for n in 0..448 {
+        coverage.insert((key_among(&mut rng, MANY, n % MANY.get()), interval(1, 1)));
+    }
+    let loaded: Vec<Entry> = (0..2_000)
+        .map(|_| (key_among(&mut rng, MANY, 0), interval(1, 1)))
+        .collect();
+    let page = CoveragePage {
+        entries: encode_entries(&loaded),
+        ..CoveragePage::default()
+    };
+    coverage.reserve_for([&page]);
+    assert_eq!(
+        coverage.heap_bytes(),
+        coverage.successor_bytes(448 + 2_000, false)
+    );
+    assert_eq!(coverage.entries().len(), 448);
 }
 
 /// `decoded_merge` replaces the key's intervals contained in the maximal run with the run itself.
