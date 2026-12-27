@@ -205,7 +205,7 @@ const PROFILES: [Profile; 7] = [
     Profile {
         name: "fragmentation",
         row: 13,
-        weights: [4, 4, 1, 1, 2, 2, 2],
+        weights: [4, 4, 1, 1, 2, 2, 8],
         keys: 8,
         hot: 1,
         sizes: (1, 200),

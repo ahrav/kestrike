@@ -106,6 +106,9 @@
 //!   volume seals no entry, so the latched entry is the volume's one entry in each report unless the report's
 //!   entry cap leaves it out: the report's codec refuses a second
 //!   entry of one volume, and the writer would seal no report that held both.
+//!   The second slot holds the final status of a restart refused at a named check or in its lineage arm
+//!   ([`Agent::follows`]). The agent receives the restart's `Starting` status first and keeps it as the
+//!   volume's row, preserving the `Starting` status's `ended` value.
 //! - INCARNATION-ORDER: the agent keeps, for each volume, the greatest [`Incarnation`] of a status it took, for as
 //!   long as it runs, and drops every later-received status of a lower incarnation before the replay checks: it
 //!   changes no row, latch, baseline or progress total. A predecessor's final held status or `Closing` status that
@@ -332,6 +335,8 @@ struct Left {
     shard: Shard,
     incarnation: Incarnation,
     exit: EndedExit,
+    /// A sealed report carried the exit in an entry of a later incarnation.
+    sealed: bool,
 }
 
 /// The counts of the last status of a volume's incarnation that added to the progress totals, and the tenure that
@@ -819,11 +824,7 @@ impl Agent {
                     own.recovery.age_us =
                         (age.filter(|_| kept)).and_then(|(age, waited)| age.checked_add(waited));
                 }
-                let entry = VolumeEntry {
-                    phase: Some(status.phase),
-                    ended: status.ended,
-                    ..own
-                };
+                let entry = Self::stamped(status, own);
                 let left = (self.left.iter()).find(|left| {
                     (left.volume, left.shard) == (status.volume, status.shard)
                         && left.incarnation < status.incarnation
@@ -832,10 +833,9 @@ impl Agent {
                     ended_exit: Some(left.exit),
                     ..entry
                 });
-                let entry = carrying
+                carrying
                     .filter(|entry| entry.encode().is_ok())
-                    .unwrap_or(entry);
-                entry.encode().is_ok().then_some(entry)
+                    .or_else(|| entry.encode().is_ok().then_some(entry))
             };
             // The latch of a hold on a collided or metadata-failed load stands at the place of its volume's fresh row
             // where that row is no final held status and seals an entry: its status took no row, so the latch then
@@ -951,7 +951,15 @@ impl Agent {
             other_version_frames: Some(self.other_version_frames),
         };
         match self.writer.seal(&host, &entries, inputs.wall_us, now) {
-            Ok(report) => out.report = Some(report),
+            Ok(report) => {
+                for left in self.left.iter_mut().filter(|left| !left.sealed) {
+                    let carries = |entry: &VolumeEntry| {
+                        entry.volume == left.volume && entry.ended_exit == Some(left.exit)
+                    };
+                    left.sealed = entries.iter().any(carries);
+                }
+                out.report = Some(report);
+            }
             Err(refusal) => out.seal_refused = Some(refusal),
         }
     }
@@ -972,6 +980,15 @@ impl Agent {
         let again = (self.unserved.iter()).any(|kept| kept.role == role && kept.starts > 1);
         let unentered = status.tenure.is_none() && status.entry.is_none();
         owned && early && unentered && (status.ended == Some(Ended::Held) || again)
+    }
+
+    /// A report carries `own` with `status.phase` and `status.ended`.
+    fn stamped(status: &Status, own: VolumeEntry) -> VolumeEntry {
+        VolumeEntry {
+            phase: Some(status.phase),
+            ended: status.ended,
+            ..own
+        }
     }
 
     fn own_entry(status: &Status) -> Option<VolumeEntry> {
@@ -1026,6 +1043,10 @@ impl Agent {
         let shape = status.entry.and_then(|entry| entry.held_shape());
         let refusal = matches!(shape, Some(HeldShape::Lineage | HeldShape::Refusal));
         refusal && Self::final_held(status)
+    }
+
+    pub(super) fn follows(status: &Status) -> bool {
+        status.phase == Phase::Held && (Self::diagnostic(status) || Self::unrefused_hold(status))
     }
 
     /// HELD-RESTART-LATCH for one received status that passed INCARNATION-ORDER and the replay checks: a final held
@@ -1272,7 +1293,8 @@ impl Agent {
         };
         let at = (self.left.iter()).position(|kept| kept.volume == status.volume);
         let kept = at.map(|at| self.left[at]).filter(|kept| {
-            kept.incarnation == status.incarnation
+            kept.shard == status.shard
+                && kept.incarnation == status.incarnation
                 && Some(kept.exit.tenure) == entry.tenure
                 && kept.exit.exit.operation == exit.operation
         });
@@ -1290,16 +1312,20 @@ impl Agent {
                     tenure,
                     withdrawal: entry.withdrawal,
                 },
+                sealed: false,
             });
         let view = self.synced.as_deref().unwrap_or_default();
-        let left = left.filter(|left| !view.iter().any(|listed| Self::passed(left, listed)));
+        let admitted = |left: &Left| !view.iter().any(|listed| Self::passed(left, listed));
+        let left = left.filter(|left| kept.is_some() || admitted(left));
+        let reported = || Self::stamped(status, entry).encode().is_ok();
         match (left, at) {
+            (None, None) => {}
+            _ if !reported() => {}
             (Some(left), Some(at)) => self.left[at] = left,
             (Some(left), None) => self.left.push(left),
             (None, Some(at)) => {
                 self.left.swap_remove(at);
             }
-            (None, None) => {}
         }
     }
 
@@ -1450,13 +1476,16 @@ impl Agent {
         // latch for it.
         let mut view = self.synced.take().unwrap_or_default();
         view.clear();
-        let listed = |r: &ShardRecord| {
-            let owned = (r.owner == own).then_some(r.active);
-            (r.shard, r.generation, r.attempts, owned)
-        };
-        view.extend(sync.records.iter().map(listed));
+        view.reserve(sync.records.len());
+        for record in sync.records {
+            let owned = (record.owner == own).then_some(record.active);
+            let listed = (record.shard, record.generation, record.attempts, owned);
+            if owned.is_some() {
+                (self.left).retain(|left| !(left.sealed && Self::passed(left, &listed)));
+            }
+            view.push(listed);
+        }
         (self.latched).retain(|held| view.iter().any(|listed| Self::stands(held, listed)));
-        (self.left).retain(|left| !view.iter().any(|listed| Self::passed(left, listed)));
         let latched = &self.latched;
         (self.carried).retain(|&(volume, _)| latched.iter().any(|held| held.volume == volume));
         self.synced = Some(view);

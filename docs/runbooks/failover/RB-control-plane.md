@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 57 |
+| Revision | 60 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -61,15 +61,19 @@
   for 126, and none carries a cause of its own; the
   cause is the program's own line ahead of it, `kestrike-reconciler: ...`. `systemctl status` and
   `systemctl show` hold an ended run's exit status and `InvocationID` while the service manager keeps the unit
-  loaded: on a unit that ended `failed`, as exit 2, 3, 4 or 126 leaves it, and on a stopped unit that another
-  loaded unit refers to, as `multi-user.target` does to an enabled unit. A stopped unit that no loaded unit
+  loaded: on a unit that ended `failed`, as exit 2, 3, 4 or 126 leaves it and as a stop that outlasted
+  `TimeoutStopSec` does, and on a stopped unit that another
+  loaded unit refers to, as `multi-user.target` does to an enabled unit. Behind such a stop the service
+  manager kills the run, the journal reads `Main process exited, code=killed, status=9/KILL` and
+  `Failed with result 'timeout'.`, and step 3 takes its branch for a death by a signal. A stopped unit that no loaded unit
   refers to reads `inactive (dead)` with neither, and its last run's end stands in the journal alone. The
   reply of `systemctl show` tells the two apart, by an `InvocationID` that it prints or leaves empty, and the
   unit's enablement does not: a unit that is not enabled keeps its last run while another unit wants it.
 - A running service names on standard error, one line a source and tick, the first store read or zone listing
   that failed in the tick: `tick <n>: store: GetItem of <key> returned <fault>`, `tick <n>: instances: <failure>`
   or `tick <n>: volumes: <failure>` ([the reconciler guide](../../agents/reconciler.md#failed-reads)). No decision
-  of the loop reads the cause.
+  of the loop reads the cause but the second send of a lost read
+  ([Store reads](../../agents/reconciler.md#store-reads)).
 - Inside the last ten minutes of its credentials each of the service's three clients asks the metadata
   service for new ones at most once in 5 s of the host's wall clock while it holds unexpired ones. A call
   whose refresh finds that service silent waits up to 500 ms for it and then signs with the credentials it
@@ -210,7 +214,8 @@
     step 1's Action, taking a stopped unit by its exit status to step 3, and escalate without repair if its state cannot
     be established. The closing reading is one more reply of the same command. The fallback is this Deviation's first
     case with the journal's lines of the running process; the escalation goes to `{escalation_owner}` with the journal
-    and the replies; and the reading classifies: it gives no leave to restart a unit under the hold of step 3.
+    and the replies; and the reading classifies: it gives no leave to restart a unit held under
+    [RB-store-degraded step R1](RB-store-degraded.md#step-r1-stop-the-reconciler-before-the-restore).
   - The unit runs and prints a line every tick, `status.json` is fresh and `complete.instances` and `complete.volumes`
     read true, and `status-late` or `status-absent` still fires: the sealed status does not reach the evaluator, and step 2 does not
     apply. Read the journal for the tick's seal error (a tick whose seal fails names it on standard error and leaves no
@@ -2041,7 +2046,7 @@ restart delay (`RestartSec=75`) stands above the window, so each run that publis
 restarted by the unit raises the row once, a single restart among them, where the evaluator received the two
 statuses more than 60 s apart: between the ended run's last accepted status and the next run's first
 lie the time from that publish to the exit, the 75 s, the start, the first tick and the new status's collection
-delay, less the old status's collection delay. A last status that reached the evaluator more than 15 s later
+delay, less the old status's collection delay. A restart by hand leaves the 75 s out of that sum. What is left is the time from the last publish to the exit, up to one tick period where no tick runs over, the start, whose open of the store table ends inside 1.5 s ([the reconciler guide](../../agents/reconciler.md#credential-read)), the first tick and the new status's collection delay, less the old status's. Leaving the two collection delays aside, in a zone whose ticks keep their period that stays inside this window; it passes the 20 s of `status-late`, which then fires once, where the start and the first tick take longer than 20 s less the time from the last publish to the exit. A last status that reached the evaluator more than 15 s later
 than the first status of the next run does can keep the two inside the window, and the row then stays quiet. The
 row stops at the next accepted status. A run that ends before its first publish adds its time to the gap of
 the run before it. The delay counts on the service manager's `CLOCK_MONOTONIC`, which leaves out the time the

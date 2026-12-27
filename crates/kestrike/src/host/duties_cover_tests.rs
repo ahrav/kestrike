@@ -767,6 +767,12 @@ fn an_idle_turn_behind_a_throttled_page_sorts_the_held_pairs_again_only_once_a_h
                     4 => {
                         idle += 1;
                         assert!(sent.is_empty(), "an idle turn: {sent:?}");
+                        let scans = COVER_SORTS.get() - sorts;
+                        assert_eq!(
+                            duties.page_quiet,
+                            (scans == 2).then_some(1),
+                            "the scan from the lowest page records the held count"
+                        );
                         if idle == 8 {
                             assert_eq!(
                                 COVER_SORTS.get() - sorts,
@@ -800,6 +806,60 @@ fn an_idle_turn_behind_a_throttled_page_sorts_the_held_pairs_again_only_once_a_h
             },
         );
         assert_eq!((served.exit, step), (Exit::Stopped, 7));
+    });
+}
+
+/// A mutation drain and resume can leave the next turn with the same held-pair count but a different target page.
+#[test]
+fn a_pair_held_behind_a_drain_and_a_resume_inside_a_throttle_hold_is_written_on_the_next_turn() {
+    staged(|mut stage| {
+        let (mut duties, probe) = page_duties_at(&stage, None, throttle_periods());
+        let (mut step, mut throttled_at) = (0, 0);
+        let (served, _) = stage.serve_until(
+            |_, _, _| {},
+            |owner, now| {
+                if duties.open != Open::Opened {
+                    return duties.turn(owner, now);
+                }
+                let pages = pages(owner);
+                let last = pages.get() - 1;
+                match step {
+                    0 => {
+                        probe.throttle(0, 1);
+                        hold(owner, entry(key_on(0, pages, 0)));
+                        hold(owner, entry(key_on(last, pages, 0)));
+                    }
+                    2 => {
+                        owner.drain(DrainStage::Mutations, now);
+                        assert!(owner.resume(Resume::Cut), "the resume reopens admission");
+                        assert_eq!(owner.held_invalidations(), 0);
+                    }
+                    3 => hold(owner, entry(key_on(last, pages, 1))),
+                    _ => {}
+                }
+                let before = probe.requests();
+                let exit = duties.turn(owner, now);
+                let sent = probe.log.borrow()[before..].to_vec();
+                let wrote = |page: u16| sent.contains(&(true, page));
+                match step {
+                    0 => {
+                        assert!(wrote(0) && wrote(last), "one job of both pages: {sent:?}");
+                        (step, throttled_at) = (1, now);
+                    }
+                    1 if duties.page_quiet == Some(1) => step = 2,
+                    2 => step = 3,
+                    3 => {
+                        assert!(now < throttled_at + THROTTLE_WAIT_US, "inside the hold");
+                        assert_eq!(owner.held_invalidations(), 1);
+                        assert!(wrote(last), "the last page's write, this turn: {sent:?}");
+                        return Some(Exit::Stopped);
+                    }
+                    _ => {}
+                }
+                exit
+            },
+        );
+        assert_eq!((served.exit, step), (Exit::Stopped, 3));
     });
 }
 

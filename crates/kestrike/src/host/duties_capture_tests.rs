@@ -6462,3 +6462,5 @@ mod absent_pair_tests;
 
 #[path = "duties_capture_unspent_retry_tests.rs"]
 mod unspent_retry_tests;
+#[path = "duties_capture_wait_tests.rs"]
+mod wait_tests;
