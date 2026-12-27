@@ -3519,6 +3519,8 @@
             "failover::zone_loop::tests::successor::an_owner_that_reads_live_again_starts_the_bound_of_the_standby_s_silence_anew",
             "failover::zone_loop::tests::successor::an_owner_s_second_return_keeps_the_bound_of_the_standby_s_silence",
             "failover::zone_loop::tests::successor::a_return_behind_a_wait_entry_whose_stamp_expired_starts_the_bound_anew",
+            "failover::zone_loop::tests::successor::an_owner_s_second_return_keeps_the_bound_where_its_report_comes_a_tick_behind_its_instance",
+            "failover::zone_loop::tests::successor::a_wait_entry_read_while_the_record_is_unread_spends_the_first_return_s_mark",
             "failover::zone_loop::tests::successor::quiet_host::the_report_source_reads_whole_beside_one_silent_host_and_in_doubt_under_a_partial_and_a_full_outage",
             "failover::zone_loop::tests::successor::quiet_host::a_standby_on_a_silent_host_beside_a_healthy_instance_is_succeeded_at_the_bound_on_the_loop_s_clock",
             "failover::zone_loop::tests::successor::quiet_host::a_full_and_a_partial_outage_of_the_reports_move_no_standby_and_the_bound_counts_behind_them",

@@ -3913,42 +3913,66 @@ whose host sends no report while its instance lists `running` with both status c
 stopped, or its paths to the store and to its peers are cut. Such a host reads unknown and never lost, so no
 loss evidence ends the state. The loop ends it on its own clock (QUIET-HOST, which UNKNOWN-BLOCKS in
 `failover/zone_loop/plan.rs` names). Once `standby_silent_us`, 93 s at the default, has passed on the loop's clock
-behind that host's last accepted report, with the owner read live and the report source read whole on every
-survey of that time, the row carries `StandbySilent` and the plan reserves another host. The reserved host's
-attach, enrollment and designation follow as for a standby with no wait entry
+behind that host's last accepted report, with the owner read live with its live attach of the active volume and
+the report source read whole on every survey of that time, the row carries `StandbySilent` and the plan reserves
+another host. The reserved host's attach, enrollment and designation follow as for a standby with no wait entry
 ([the `standby-silent` row](RB-route-standby-capacity.md#decision-table)). The silent standby stays named until
 that designation. Its attach stays behind it as well: the rule ends no attach, so the volume then holds the
 owner's attach, the silent host's and the successor's.
 
-The report source reads whole on a survey whose every report read answered and on which every other host of the
-zone holds a fresh report or reads lost (REPORTS-WHOLE, the `Reports` of the loop). One
-unanswered read, a second silent host, instance listings that fail for longer than the fresh window, and a new
-loop each start the bound anew, so an outage of the reports moves no standby. In `status.json`, a `complete`
-that leaves out `reports` shows the first, and `verdicts.unknown` above 1 the second.
+Each later step of the reserved host rests on the same reading: its attach record, its attach and its
+designation are planned only on a survey that still reads the standby silent in this way. A doubt of the report
+source behind the reservation pauses them. The census entry stays, the row reads `StandbyUnknown` with
+`LossUnconfirmed` and no step meanwhile, a reserved host that holds no enrolled pair is charged none of that
+time, and the steps go on once the bound has passed again behind the first survey that reads the source whole.
 
-A limit: two hosts of the zone silent at once move nothing, whichever shards name them. Each of the two reads
-unknown, the report source reads in doubt beside both, and every shard that names one of them standby keeps
-`StandbyUnknown` with `LossUnconfirmed` past the bound, with no `StandbySilent` and no reservation. A person
-then reads, in `status.json`, `verdicts.unknown` at 2 or above beside a `complete` that lists `reports` and
-`instances`, the count `zones.blockers.standby-silent` unchanged, and the same rows in every later document.
+The report source reads whole on a survey that read the directory, whose every report read returned a report
+the loop accepted, the host's last accepted bytes again, or no report for a host of which the loop holds none,
+and on which every other host of the zone holds a fresh report or reads lost beside a read instance listing
+(REPORTS-WHOLE, the `Reports` of the loop). One unanswered read, one reply of any host that the loop refuses, a
+read that returns no report for a host whose report the loop holds, a second silent host, instance listings that
+fail for longer than the fresh window, and a new loop each start the bound anew, counted from the first survey
+that reads the source whole again, so an outage of the reports moves no standby. In `status.json`, a `complete`
+that leaves out `reports` shows the first, a rise of a member of `events.refused` in the part marks the start
+of the second, and `verdicts.unknown` above 1 shows the fourth.
+
+Three limits. Two hosts of the zone silent at once move nothing, whichever shards name them. Each of the two
+reads unknown, the report source reads in doubt beside both, and every shard that names one of them standby
+keeps `StandbyUnknown` with `LossUnconfirmed` past the bound, with no `StandbySilent` and no reservation. A
+person then reads, in `status.json`, `verdicts.unknown` at 2 or above beside a `complete` that lists `reports`
+and `instances`, the count `zones.blockers.standby-silent` unchanged, and the same rows in every later document.
 The act is on one of the silent hosts. Once one of them reports again or reads lost, the bound of the other
-counts from the first survey that reads the report source whole beside it.
+counts from the first survey that reads the report source whole beside it. The second limit: a host whose last
+publication the loop refuses on every read keeps the source in doubt for the whole zone until that host
+publishes a report the loop accepts or the directory lists it no more. The third: a report source that answers
+a host's old bytes while that host publishes new ones reads as a stopped publisher, and the loop cannot tell
+the two apart.
 
 From the host's last report to the successor's designation the shard is one fault from no owner: its owner
-serves, and no host waits to take it over. Four orders stay with a person, and the loop moves no role in any of
+serves, and no host waits to take it over. Five orders stay with a person, and the loop moves no role in any of
 them:
 
-- The owner is lost inside the bound, or behind the reservation and ahead of the designation. The row reads
-  `StandbyUnknown` with `LossUnconfirmed` and the class `Blocked`, the silent standby stays named, and a
-  reserved host keeps its census entry with no further step.
+- The owner is lost inside the bound. The row reads `StandbyUnknown` with `LossUnconfirmed` and the class
+  `Blocked`, and the silent standby stays named.
+- The owner is lost behind the reservation and ahead of the designation. The shard has no serving owner although
+  a successor stands reserved, attached or enrolled, and the volume can hold three of its three attaches: the
+  owner's, the silent standby's and the successor's. The row reads `StandbyUnknown` with `LossUnconfirmed` and
+  the class `Blocked`, the record still names the silent standby, the `slot:` line of
+  `kestrike-record 'standbys#<zone>'` names the successor, and the successor takes no further step, since the
+  rule asks a live owner. The order ends when the silent standby's host reports again and takes the shard over,
+  when that host reads lost, after which the plan treats the shard as one with a lost owner and a lost standby,
+  or when the owner's host returns. The directory's retirement of the silent host makes it read lost, a step of
+  [RB-host-replacement](RB-host-replacement.md).
 - The owner was lost first. The named standby takes the shard over where its takeover commits before its host
-  falls silent. Otherwise the row reads as in the order above.
-- The owner reads unknown or in conflict ahead of the reservation. The rule does not stand, the row keeps
-  `StandbyUnknown`, and the bound starts anew on the first survey that reads the owner live.
+  falls silent. Otherwise the row reads as in the first order.
+- The owner reads unknown or in conflict ahead of the reservation, or its attach of the active volume stands
+  ended by a takeover's fence. The rule does not stand, the row keeps `StandbyUnknown`, and the bound starts
+  anew on the first survey that reads the owner live with its live attach. Beside an ended attach of the owner
+  the named standby is the one host that can finish that takeover.
 - The owner is not ready behind the reservation. The reserved host's attach record waits `OwnerNotReady`, and
   where the owner reads other than live the row reads `StandbyUnknown` and the reservation stands.
 
-In each of the four the act is on the silent host or on the owner's host.
+In each of the five the act is on the silent host or on the owner's host.
 [A lost owner whose standby does not act](#a-lost-owner-whose-standby-does-not-act) gives the readings of the
 standby's host, and the Deviation of step 1 gives the escalation for a `StandbyUnknown` row of class `Blocked`.
 
