@@ -18,11 +18,13 @@ use std::process::ExitCode;
 
 use kestrike::failover::report::status::SCHEMA;
 use kestrike::failover::rollout::{Family, Versions};
+use kestrike::storage::store::{UnreadFormat, Watermark};
 use kestrike::version::{self, Access, Format};
 use kestrike_reconciler::aws;
 use kestrike_reconciler::check::{self, Refused, Words};
 use kestrike_reconciler::cli::{self, Command};
 use kestrike_reconciler::config::{self, GuardError, Service};
+use kestrike_reconciler::file;
 use kestrike_reconciler::install::{self, Order, Real, Stopped};
 use kestrike_reconciler::process;
 use kestrike_reconciler::run::{self, Exit};
@@ -97,6 +99,7 @@ fn main() -> ExitCode {
         Command::Init { config } => (config, config::load, init),
         Command::Run { config } => (config, config::load, run),
         Command::Verdict { config } => (config, config::load_unguarded, verdict),
+        Command::Marks { file } => return ExitCode::from(marks(&file)),
         Command::Help => return ExitCode::from(help()),
     };
     let service = match load(&config) {
@@ -110,20 +113,48 @@ fn main() -> ExitCode {
 }
 
 fn help() -> u8 {
-    use std::os::fd::AsFd;
     let text = format!(
         "{}guide: {} (in the source repository)\n",
         cli::USAGE,
         cli::GUIDE
     );
-    let written = kestrike::soak::limits_as_errors()
-        .and_then(|()| std::io::stdout().as_fd().try_clone_to_owned())
-        .map(std::fs::File::from)
-        .and_then(|mut out| out.write_all(text.as_bytes()));
-    match written {
+    match printed(&text) {
         Ok(()) => cli::EXIT_OK,
         Err(error) => {
             cli::report(format_args!("the help text: {error}"));
+            cli::EXIT_OPEN
+        }
+    }
+}
+
+fn printed(text: &str) -> std::io::Result<()> {
+    use std::os::fd::AsFd;
+    kestrike::soak::limits_as_errors()
+        .and_then(|()| std::io::stdout().as_fd().try_clone_to_owned())
+        .map(std::fs::File::from)
+        .and_then(|mut out| out.write_all(text.as_bytes()))
+}
+
+fn marks(file: &Path) -> u8 {
+    let shown = file.display();
+    let read = file::read(file, Watermark::FILE_MAX, file::Access::Readable);
+    let listed = read.map_err(|error| error.to_string()).and_then(|bytes| {
+        Watermark::listed(&bytes).map_err(|error| match UnreadFormat::of(&error) {
+            Some(cause) => format!("{cause}; run the binary that wrote it"),
+            None => "does not decode as a watermark".to_owned(),
+        })
+    });
+    let lines = match listed {
+        Ok(lines) => lines,
+        Err(refused) => {
+            cli::report(format_args!("file {shown}: {refused}"));
+            return cli::EXIT_CONFIG;
+        }
+    };
+    match printed(&(lines.join("\n") + "\n")) {
+        Ok(()) => cli::EXIT_OK,
+        Err(error) => {
+            cli::report(format_args!("file {shown}: the marks: {error}"));
             cli::EXIT_OPEN
         }
     }
