@@ -5,6 +5,7 @@ use crate::json;
 
 pub(crate) const PHASES: [&str; 5] = ["load", "steady", "saturation", "restart", "refill"];
 
+const LOAD: usize = 0;
 const SATURATION: usize = 2;
 
 const GETS: [&str; 5] = ["hit", "miss", "refused", "error", "mismatched"];
@@ -95,6 +96,8 @@ pub(crate) struct Samples {
     pub(crate) distinct: [BTreeSet<Kind>; 5],
     pub(crate) gets: u64,
     pub(crate) hit_us: Vec<u64>,
+    /// `fills` counts the load's fill rows that read `acked`.
+    pub(crate) fills: u64,
 }
 
 pub(crate) fn read(mut reader: impl BufRead) -> Result<Samples, String> {
@@ -126,6 +129,7 @@ pub(crate) fn read(mut reader: impl BufRead) -> Result<Samples, String> {
                 distinct: Default::default(),
                 gets: 0,
                 hit_us: Vec::new(),
+                fills: 0,
             });
             continue;
         };
@@ -154,6 +158,7 @@ pub(crate) fn read(mut reader: impl BufRead) -> Result<Samples, String> {
         if op == "get" && matches!(PHASES.get(at), Some(&("load" | "refill"))) {
             return Err(fault("a get row in a phase that holds fills alone"));
         }
+        held.fills += u64::from(at == LOAD && (op, outcome) == ("fill", "acked"));
         if at == SATURATION && op == "get" {
             held.gets += 1;
             if outcome == "hit" {

@@ -1,11 +1,12 @@
 //! The timed loop over scripted operations and a counting clock: intended times, slots, ends and cuts.
 
 use std::cell::Cell;
+use std::collections::VecDeque;
 use std::num::NonZeroUsize;
 use std::rc::Rc;
 use std::time::Duration;
 
-use super::ops::{Class, Op, Ops, Outcome, Request};
+use super::ops::{Class, Op, Ops, Outcome, Request, Work};
 use super::owner::Cut;
 use super::timed::{Bounds, Ends, Mode, Row, Sample, Turns, counted, run};
 
@@ -1959,6 +1960,7 @@ fn an_idle_turn_takes_the_loop_s_two_readings_and_adds_no_busy_time() {
         busy: 0,
         idle: 50,
         hits: 1,
+        ..Turns::default()
     };
     assert_eq!(turns, idle);
     assert!(now.get() >= 1_000 + 50 * 100, "the idle polls took time");
@@ -1983,6 +1985,7 @@ fn a_busy_turn_reads_its_poll_its_settle_and_the_start_behind_it_to_the_microsec
         busy: 5,
         idle: 10,
         hits: 5,
+        ..Turns::default()
     };
     assert_eq!(turns, whole);
     assert_eq!(elapsed, turns.busy_us + start, "all but the first start");
@@ -1997,6 +2000,175 @@ fn a_busy_turn_reads_its_poll_its_settle_and_the_start_behind_it_to_the_microsec
         "the loop's last reading stands ahead of the last settle"
     );
     assert_eq!(elapsed, turns.busy_us + start + settle + turns.idle * 100);
+}
+
+type Count = fn(&mut Work) -> &mut u64;
+
+#[derive(Clone, Copy)]
+enum Step {
+    Quiet,
+    AtPoll(Count),
+    AtSettle(Count),
+    End,
+}
+
+struct Stepping<'c> {
+    now: &'c Cell<u64>,
+    steps: VecDeque<Step>,
+    flight: Option<u64>,
+    work: Work,
+}
+
+const MAKING_US: u64 = 40;
+const POLL_US: u64 = 100;
+const SETTLE_US: u64 = 10;
+
+impl Stepping<'_> {
+    fn spend(&self, us: u64) {
+        self.now.set(self.now.get() + us);
+    }
+}
+
+impl Ops for Stepping<'_> {
+    fn prepare(&mut self, _: Request) {
+        self.spend(MAKING_US);
+    }
+
+    fn start(&mut self, id: u64, _: Request) -> Option<Outcome> {
+        self.flight = Some(id);
+        None
+    }
+
+    fn poll(&mut self) {
+        self.spend(POLL_US);
+        if let Some(Step::AtPoll(count)) = self.steps.front() {
+            *count(&mut self.work) += 1;
+        }
+    }
+
+    fn work(&self) -> Work {
+        self.work
+    }
+
+    fn settle(&mut self, ended: &mut Vec<(u64, Outcome)>) {
+        self.spend(SETTLE_US);
+        match self.steps.pop_front().expect("a step for each turn") {
+            Step::Quiet | Step::AtPoll(_) => {}
+            Step::AtSettle(count) => *count(&mut self.work) += 1,
+            Step::End => ended.extend(self.flight.take().map(|id| (id, Outcome::Acked))),
+        }
+    }
+}
+
+fn through(steps: &[Step], filling: bool) -> (Turns, u64) {
+    let (now, readings) = (Cell::new(1_000), Cell::new(0));
+    let mut ops = Stepping {
+        now: &now,
+        steps: steps.iter().copied().collect(),
+        flight: None,
+        work: Work::default(),
+    };
+    let ends = steps
+        .iter()
+        .filter(|step| matches!(step, Step::End))
+        .count();
+    let rows: Vec<Row> = (0..ends as u64)
+        .map(|key| row(None, Op::Fill, key))
+        .collect();
+    let mut samples = Vec::new();
+    let mut clock = || {
+        readings.set(readings.get() + 1);
+        Some(now.get())
+    };
+    let ended = counted(
+        &mut ops,
+        &mut clock,
+        (&rows, &CLASSES),
+        Mode::Closed,
+        Bounds {
+            filling,
+            ..bounds(1)
+        },
+        &mut kept(&mut samples),
+    );
+    let (_, turns) = ended.expect("the rows end");
+    assert!(
+        samples
+            .iter()
+            .all(|sample| sample.outcome == Outcome::Acked)
+    );
+    assert_eq!((samples.len(), turns.fills), (ends, ends as u64));
+    (turns, readings.get())
+}
+
+#[test]
+fn a_turn_that_submits_or_ends_a_command_or_takes_bytes_is_busy_in_the_load_and_idle_elsewhere() {
+    let counts: [(&str, Count); 7] = [
+        ("a write submitted", |work| &mut work.writes_submitted),
+        ("a write done", |work| &mut work.writes_done),
+        ("a write failed", |work| &mut work.writes_failed),
+        ("a metadata command submitted", |work| {
+            &mut work.metadata_submitted
+        }),
+        ("a metadata command done", |work| &mut work.metadata_done),
+        ("a metadata command failed", |work| {
+            &mut work.metadata_failed
+        }),
+        ("bytes taken", |work| &mut work.taken),
+    ];
+    let turn_us = POLL_US + SETTLE_US;
+    let quiet = through(&[Step::Quiet, Step::Quiet, Step::End], true);
+    let ending = Turns {
+        busy_us: turn_us,
+        busy: 1,
+        idle: 2,
+        fills: 1,
+        ..Turns::default()
+    };
+    assert_eq!(quiet.0, ending, "the turn that ends the fill alone is busy");
+    for (name, count) in counts {
+        for step in [Step::AtPoll(count), Step::AtSettle(count)] {
+            let (load, readings) = through(&[Step::Quiet, step, Step::End], true);
+            let both = Turns {
+                busy_us: 2 * turn_us,
+                busy: 2,
+                idle: 1,
+                ..ending
+            };
+            assert_eq!((load, readings), (both, quiet.1), "{name}");
+            let (saturation, readings) = through(&[Step::Quiet, step, Step::End], false);
+            let none = Turns {
+                busy_us: 0,
+                busy: 0,
+                idle: 3,
+                ..ending
+            };
+            assert_eq!((saturation, readings), (none, quiet.1), "{name}");
+        }
+    }
+}
+
+#[test]
+fn the_making_of_a_fill_is_summed_inside_the_busy_turn_that_starts_it() {
+    let steps = [Step::End, Step::Quiet, Step::End, Step::End];
+    let (load, readings) = through(&steps, true);
+    let turn_us = POLL_US + SETTLE_US;
+    let made = Turns {
+        busy_us: 3 * turn_us + 2 * MAKING_US,
+        busy: 3,
+        idle: 1,
+        hits: 0,
+        fills: 3,
+        made_us: 2 * MAKING_US,
+    };
+    assert_eq!(load, made, "the first fill is made ahead of the first turn");
+    let (saturation, unmade) = through(&steps, false);
+    let idle = Turns {
+        idle: 4,
+        fills: 3,
+        ..Turns::default()
+    };
+    assert_eq!((saturation, unmade), (idle, readings));
 }
 
 fn thread_cpu_us() -> Option<u64> {

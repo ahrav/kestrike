@@ -9,13 +9,16 @@ use std::time::Duration;
 
 use crate::custody::Lock;
 use crate::custody_tests::{Scratch, repository, script, stranger};
+use crate::inputs::{Kind, WORKLOAD};
 use crate::measuring::{
-    BASE, GATE, Gate, Host, Inputs, MAX_LIMIT_S, Named, Options, RECORD, ROOM, SHAPE, UNSTOPPED,
-    WORKLOAD, admitted, cell, contract, hold, judged, made, measure_command, node, pinned, placed,
+    BASE, CACHE, GATE, Gate, Host, Inputs, MAX_LIMIT_S, Named, Options, RECORD, ROOM, SHAPE,
+    UNSTOPPED, admitted, cell, contract, hold, judged, made, measure_command, node, pinned, placed,
     private_dir, recorded, room, status, verified,
 };
 use crate::samples::Saturation;
 use crate::tree::tree_id;
+
+const BENCH: &str = "campaign-perf/bench";
 
 const BOOT: &str = "0123abcd-0123-4567-89ab-0123456789ab";
 
@@ -161,7 +164,7 @@ fn an_exit_0_with_a_saturation_error_row_fails_by_an_assertion() {
 }
 
 #[test]
-fn the_cell_table_holds_the_fifteen_names_of_one_characterization_run() {
+fn the_cell_table_holds_fifteen_names_of_a_run_and_three_more_of_a_local_disk() {
     let path = |text: &str| PathBuf::from(text);
     let (state, workload, tools, top, shape) = (
         path("/s/r"),
@@ -181,8 +184,10 @@ fn the_cell_table_holds_the_fifteen_names_of_one_characterization_run() {
         tools: &tools,
         top: &top,
         shape: &shape,
+        kind: Kind::Ebs,
     };
     let options = Options {
+        inputs: BENCH.to_owned(),
         bytes: 4096,
         seed: 2,
         limit_s: 60,
@@ -207,6 +212,18 @@ fn the_cell_table_holds_the_fifteen_names_of_one_characterization_run() {
     ]
     .map(|(name, value)| (format!("KESTRIKE_CELL_{name}"), value.to_owned()));
     assert_eq!(found, wanted);
+    let disk = Inputs {
+        kind: Kind::Nvme,
+        ..inputs
+    };
+    let found = cell(&disk, &options).expect("the table is made");
+    let local = [
+        ("VOLUME", CACHE),
+        ("SERIAL", "vol0123456789abcdef0"),
+        ("KIND", "nvme"),
+    ]
+    .map(|(name, value)| (format!("KESTRIKE_CELL_{name}"), value.to_owned()));
+    assert_eq!(found, [&wanted[..], &local[..]].concat());
 }
 
 fn words(text: &str) -> Vec<String> {
@@ -214,9 +231,11 @@ fn words(text: &str) -> Vec<String> {
 }
 
 #[test]
-fn the_three_options_read_in_any_order() {
-    let options = Options::parse(&words("--seed 2 --limit-s 1800 --bytes 68719476736"));
+fn the_four_options_read_in_any_order() {
+    let text = "--seed 2 --limit-s 1800 --inputs campaign-perf/nvme/bench --bytes 68719476736";
+    let options = Options::parse(&words(text));
     let read = Options {
+        inputs: "campaign-perf/nvme/bench".to_owned(),
         bytes: 68_719_476_736,
         seed: 2,
         limit_s: 1800,
@@ -238,10 +257,21 @@ fn a_missing_repeated_unknown_or_malformed_option_is_refused() {
         "--bytes 1 --seed 1 --limit-s 604801",
         "--bytes 1 --seed 1 --limit-s 18446744073709551615",
     ] {
-        assert!(Options::parse(&words(text)).is_err(), "{text}");
+        let text = format!("--inputs a {text}");
+        assert!(Options::parse(&words(&text)).is_err(), "{text}");
     }
     let longest = format!("--bytes 1 --seed 1 --limit-s {MAX_LIMIT_S}");
-    assert!(Options::parse(&words(&longest)).is_ok());
+    assert!(Options::parse(&words(&longest)).is_err(), "no directory");
+    for refused in [
+        "--inputs",
+        "--inputs /a",
+        "--inputs ../a",
+        "--inputs a --inputs a",
+    ] {
+        let text = format!("{longest} {refused}");
+        assert!(Options::parse(&words(&text)).is_err(), "{text}");
+    }
+    assert!(Options::parse(&words(&format!("--inputs a {longest}"))).is_ok());
 }
 
 #[test]
@@ -294,6 +324,7 @@ fn the_measure_command_sets_the_cell_s_names_and_removes_every_inherited_one() {
     let inherited = ["KESTRIKE_CELL_TARGETS", "KESTRIKE_CELL_RUN", "PATH"].map(OsString::from);
     let command = measure_command(
         Path::new("/measure"),
+        Kind::Ebs,
         &cell,
         &[],
         inherited.into_iter(),
@@ -315,8 +346,16 @@ fn the_measure_command_sets_the_cell_s_names_and_removes_every_inherited_one() {
         ("KESTRIKE_CELL_TARGETS".to_owned(), None),
     ];
     assert_eq!(envs, wanted);
-    let arguments: Vec<_> = command.get_args().collect();
-    assert_eq!(arguments, ["measure"]);
+}
+
+#[test]
+fn each_kind_starts_its_own_word_of_the_measure() {
+    for (kind, word) in [(Kind::Ebs, "measure"), (Kind::Nvme, "kinds-measure")] {
+        let measure = Path::new("/measure");
+        let command = measure_command(measure, kind, &[], &[], std::iter::empty(), Stdio::null());
+        assert_eq!(command.get_program(), measure);
+        assert_eq!(command.get_args().collect::<Vec<_>>(), [word]);
+    }
 }
 
 #[test]
@@ -327,6 +366,7 @@ fn the_measure_command_passes_the_caller_s_no_iommu_allowance_and_sets_none_unas
             let inherited = inherited.iter().map(OsString::from);
             let command = measure_command(
                 Path::new("/measure"),
+                Kind::Ebs,
                 &[],
                 allowed,
                 inherited,
@@ -453,6 +493,7 @@ fn the_gate_verify_enters_holds_the_host_s_facts_and_a_wait_of_two_minutes_at_mo
         room: 7,
     };
     let limit = |limit_s| Options {
+        inputs: BENCH.to_owned(),
         bytes: 4096,
         seed: 1,
         limit_s,
@@ -500,15 +541,45 @@ fn the_host_verify_reads_is_this_machine_s_with_room_for_nine_gib() {
 fn a_link_at_an_input_s_name_is_refused() {
     let scratch = Scratch::new("linked-input");
     laid_contract(&scratch.0);
-    assert!(contract(&scratch.0, None).is_ok());
-    let kept = scratch.0.join("kept.json");
-    fs::rename(scratch.0.join(SHAPE), &kept).expect("moved");
-    std::os::unix::fs::symlink(&kept, scratch.0.join(SHAPE)).expect("linked");
-    let refusal = contract(&scratch.0, None).err().expect("refused");
-    assert!(
-        refusal.contains("shape.json is no regular file"),
-        "{refusal}"
-    );
+    let bench = scratch.0.join(BENCH);
+    assert!(contract(&scratch.0, BENCH, None).is_ok());
+    for name in [SHAPE, WORKLOAD] {
+        let kept = scratch.0.join("kept.json");
+        fs::rename(bench.join(name), &kept).expect("moved");
+        std::os::unix::fs::symlink(&kept, bench.join(name)).expect("linked");
+        let refusal = contract(&scratch.0, BENCH, None).err().expect("refused");
+        let wanted = format!("{name} is no regular file");
+        assert!(refusal.contains(&wanted), "{refusal}");
+        fs::rename(&kept, bench.join(name)).expect("moved back");
+    }
+}
+
+#[test]
+fn the_kind_of_a_run_is_the_one_its_directory_s_workload_states() {
+    let scratch = Scratch::new("kinds");
+    laid_contract(&scratch.0);
+    let disk = scratch.0.join("campaign-perf/nvme/bench");
+    fs::create_dir_all(&disk).expect("made");
+    fs::write(disk.join(SHAPE), b"{}\n").expect("written");
+    let workload = disk.join(WORKLOAD);
+    fs::write(&workload, b"{\"kind\": \"nvme\"}\n").expect("written");
+    let of = |inputs: &str| contract(&scratch.0, inputs, None).map(|found| found.kind);
+    assert_eq!(of(BENCH), Ok(Kind::Ebs));
+    assert_eq!(of("campaign-perf/nvme/bench"), Ok(Kind::Nvme));
+    for (text, part) in [
+        ("{\"kind\": \"hdd\"}", "\"hdd\""),
+        ("{}", "no kind"),
+        ("{\"kind\": \"nvme\"", "not closed"),
+        ("{\"kind\": \"nvme\", \"kind\": \"ebs\"}", "stands twice"),
+    ] {
+        fs::write(&workload, text).expect("written");
+        let refusal = of("campaign-perf/nvme/bench").expect_err("refused");
+        assert!(refusal.contains(part), "{text}: {refusal}");
+    }
+    let long = format!("{{\"kind\": \"nvme\"}}{}", " ".repeat(1 << 20));
+    fs::write(&workload, long).expect("written");
+    let refusal = of("campaign-perf/nvme/bench").expect_err("refused");
+    assert!(refusal.contains("passes 1048576 bytes"), "{refusal}");
 }
 
 #[test]
@@ -743,10 +814,10 @@ fn the_run_directory_takes_mode_0700_through_its_descriptor_and_a_swapped_name_i
 const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
 
 fn laid_contract(top: &Path) {
-    let bench = top.join("campaign-perf/bench");
+    let bench = top.join(BENCH);
     fs::create_dir_all(&bench).expect("made");
-    fs::write(top.join(WORKLOAD), b"{}\n").expect("written");
-    fs::write(top.join(SHAPE), b"{}\n").expect("written");
+    fs::write(bench.join(WORKLOAD), b"{\"kind\": \"ebs\"}\n").expect("written");
+    fs::write(bench.join(SHAPE), b"{}\n").expect("written");
 }
 
 #[test]
@@ -844,7 +915,7 @@ fn the_run_directory_records_the_commit_and_its_source() {
 #[test]
 fn the_measure_s_environment_names_the_contract_s_shape_record() {
     let top = repository();
-    let found = contract(&top, Some(OsString::from(COMMIT))).expect("the contract's inputs");
+    let found = contract(&top, BENCH, Some(OsString::from(COMMIT))).expect("the contract's inputs");
     assert_eq!(found.shape, top.join("campaign-perf/bench/shape.json"));
     assert_eq!(
         found.workload,
@@ -864,8 +935,10 @@ fn the_measure_s_environment_names_the_contract_s_shape_record() {
         tools: &tools,
         top: &top,
         shape: &found.shape,
+        kind: found.kind,
     };
     let options = Options {
+        inputs: BENCH.to_owned(),
         bytes: 4096,
         seed: 1,
         limit_s: 60,
@@ -873,6 +946,7 @@ fn the_measure_s_environment_names_the_contract_s_shape_record() {
     let table = cell(&inputs, &options).expect("the table is made");
     let command = measure_command(
         Path::new("/measure"),
+        found.kind,
         &table,
         &[],
         std::iter::empty(),
@@ -909,11 +983,14 @@ exit "$(cat "$plan/exit")"
 
 const ROOT: &str = "CAMPAIGN_PERF_STATE_ROOT";
 
-const OPTIONS: Options = Options {
-    bytes: 8192,
-    seed: 3,
-    limit_s: 60,
-};
+fn options() -> Options {
+    Options {
+        inputs: BENCH.to_owned(),
+        bytes: 8192,
+        seed: 3,
+        limit_s: 60,
+    }
+}
 
 struct Cell {
     scratch: Scratch,
@@ -987,11 +1064,11 @@ impl Cell {
     }
 
     fn run(&self) -> Result<Saturation, String> {
-        verified(&self.top, &OPTIONS, &self.host, &mut std::io::sink())
+        verified(&self.top, &options(), &self.host, &mut std::io::sink())
     }
 
     fn status(&self, out: &mut impl std::io::Write, err: &mut impl std::io::Write) -> u8 {
-        status(&self.top, &OPTIONS, &self.host, out, err)
+        status(&self.top, &options(), &self.host, out, err)
     }
 
     fn first_line(&self, state: &Path) -> String {
@@ -1181,7 +1258,7 @@ fn a_verified_run_hands_the_measure_the_caller_s_cell_and_holds_the_lock_until_t
         ("LIMIT_S", "60".to_owned()),
         ("RUN", name.to_owned()),
         ("SEED", "3".to_owned()),
-        ("SHAPE", shown(cell.top.join(SHAPE))),
+        ("SHAPE", shown(cell.top.join(BENCH).join(SHAPE))),
         ("STATE", shown(state.clone())),
         (
             "TOOLS",
@@ -1189,13 +1266,39 @@ fn a_verified_run_hands_the_measure_the_caller_s_cell_and_holds_the_lock_until_t
         ),
         ("TOP", shown(cell.top.clone())),
         ("WC_MANIFEST", "/m/wc.json".to_owned()),
-        ("WORKLOAD", shown(cell.top.join(WORKLOAD))),
+        ("WORKLOAD", shown(cell.top.join(BENCH).join(WORKLOAD))),
     ];
     let mut environment = "KESTRIKE_ALLOW_NO_IOMMU=1\n".to_owned();
     for (name, value) in wanted {
         environment.push_str(&format!("KESTRIKE_CELL_{name}={value}\n"));
     }
     assert_eq!(text(state.join("environment")), environment);
+}
+
+#[test]
+fn a_verified_run_of_a_local_disk_starts_its_word_with_the_disk_s_serial_and_the_cache_s_name() {
+    let cell = Cell::new("disk");
+    let workload = cell.top.join(BENCH).join(WORKLOAD);
+    fs::write(workload, b"{\"kind\": \"nvme\"}\n").expect("written");
+    cell.plan(0, Some(CLEAN));
+    cell.run().expect("the run is verified");
+    let runs = cell.runs();
+    let [state] = runs.as_slice() else {
+        panic!("the state root holds {runs:?}, not one run directory");
+    };
+    assert_eq!(text(state.join("arguments")), "kinds-measure\n");
+    let environment = text(state.join("environment"));
+    for line in [
+        "KESTRIKE_CELL_KIND=nvme",
+        "KESTRIKE_CELL_SERIAL=vol0123456789abcdef0",
+        "KESTRIKE_CELL_ADMITTED_SERIAL=vol0123456789abcdef0",
+        "KESTRIKE_CELL_VOLUME=vol-0",
+    ] {
+        assert!(
+            environment.lines().any(|held| held == line),
+            "{environment}"
+        );
+    }
 }
 
 #[test]

@@ -2,7 +2,7 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 
 use super::cell::binding::membership;
-use super::cell::ops::{Class, Local, Op, Ops, Outcome, Request, TRIES, budget, key_bytes};
+use super::cell::ops::{Class, Local, Op, Ops, Outcome, Request, TRIES, Work, budget, key_bytes};
 use super::cell::owner::variant;
 use crate::index::ShardIndex;
 use crate::storage::test_platform::TestPlatform;
@@ -437,6 +437,10 @@ impl<O: Reporting> Ops for Counted<'_, '_, O> {
 
     fn found(&self) -> bool {
         self.ops.found()
+    }
+
+    fn work(&self) -> Work {
+        self.ops.work()
     }
 
     fn failed(&self) -> Option<String> {

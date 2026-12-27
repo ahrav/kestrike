@@ -80,6 +80,18 @@ pub(crate) struct Written {
     pub(crate) members: u64,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Work {
+    pub(crate) writes_submitted: u64,
+    pub(crate) writes_done: u64,
+    pub(crate) writes_failed: u64,
+    pub(crate) metadata_submitted: u64,
+    pub(crate) metadata_done: u64,
+    pub(crate) metadata_failed: u64,
+    /// `taken` counts bytes accepted by fills, including bytes whose resulting write the volume refuses.
+    pub(crate) taken: u64,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Class {
     pub(crate) metadata: usize,
@@ -118,6 +130,10 @@ pub(crate) trait Ops {
     /// The timed loop calls `found` between `poll` and `settle` and counts the turn as busy where `found` returns `true`.
     fn found(&self) -> bool {
         false
+    }
+
+    fn work(&self) -> Work {
+        Work::default()
     }
 
     fn failed(&self) -> Option<String> {
@@ -297,6 +313,7 @@ pub(crate) struct Local<'t, 's, 'a, R: Rig<'a>> {
     events: Vec<ReadEvent<'a>>,
     departed: bool,
     staged: usize,
+    taken: u64,
     pub(super) staged_limit: usize,
     prepared: Option<Prepared>,
     /// With `keep_hits`, each read retains its bytes for `verified` while the bytes seen stay within the requested
@@ -349,6 +366,7 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
             events: Vec::with_capacity(16),
             departed: true,
             staged: 0,
+            taken: 0,
             staged_limit: STAGED_LIMIT,
             prepared: None,
             keep_hits: false,
@@ -528,7 +546,10 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
     fn advance(&mut self, ended: &mut Vec<(u64, Outcome)>) {
         let mut at = 0;
         while at < self.fills.len() {
+            let ahead = self.fills[at].taken;
             let stage = self.fills[at].stage(self.volume);
+            let took = self.fills[at].taken - ahead;
+            self.taken = self.taken.saturating_add(took as u64);
             if matches!(stage, Stage::Pending) {
                 at += 1;
                 continue;
@@ -748,6 +769,19 @@ impl<'a, R: Rig<'a>> Ops for Local<'_, '_, 'a, R> {
 
     fn found(&self) -> bool {
         !self.events.is_empty()
+    }
+
+    fn work(&self) -> Work {
+        let counted = self.volume.counters();
+        Work {
+            writes_submitted: counted.writes_submitted,
+            writes_done: counted.writes_done,
+            writes_failed: counted.writes_failed,
+            metadata_submitted: counted.metadata_submitted,
+            metadata_done: counted.metadata_done,
+            metadata_failed: counted.metadata_failed,
+            taken: self.taken,
+        }
     }
 
     fn failed(&self) -> Option<String> {

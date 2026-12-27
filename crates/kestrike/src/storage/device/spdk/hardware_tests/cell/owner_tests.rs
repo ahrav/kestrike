@@ -3,7 +3,7 @@
 use super::binding::{OwnerLock, Record, RecordStep, SCRIPT, Script, Scripted};
 use super::binding_tests::renew;
 use super::cap::Capped;
-use super::ops::{Class, Drained, Local, Op, Ops, Outcome, Pattern, Request, content};
+use super::ops::{Class, Drained, Local, Op, Ops, Outcome, Pattern, Request, Work, content};
 use super::owner::{
     self, BUFFER_BYTES, CellRig, Cut, OpenRecord, Opened, OwnerFile, OwnerScope, RETIRING, Refused,
     Shape, Storages, Tenure, Turn, open, remove_store_owned, remove_store_with, stop,
@@ -12603,6 +12603,146 @@ fn a_poll_finds_work_in_the_turns_that_hand_the_seam_a_read_event() {
     assert_eq!(found.last(), Some(&true), "the read's end is an event");
     ops.poll();
     assert!(!ops.found(), "the settle took the events");
+    drop(ops);
+    stop(&mut rig, tenure).unwrap();
+}
+
+struct Refusing<'c, O> {
+    ops: O,
+    control: &'c SimControl,
+    refusals: u32,
+}
+
+impl<O: Ops> Ops for Refusing<'_, O> {
+    fn prepare(&mut self, request: Request) {
+        self.ops.prepare(request);
+    }
+
+    fn start(&mut self, id: u64, request: Request) -> Option<Outcome> {
+        self.ops.start(id, request)
+    }
+
+    fn poll(&mut self) {
+        self.ops.poll();
+        if let Some(left) = self.refusals.checked_sub(1) {
+            self.refusals = left;
+            self.control.refuse_next(crate::storage::SubmitRefusal {
+                reason: crate::storage::RefusalReason::QueueFull,
+                code: None,
+            });
+        }
+    }
+
+    fn found(&self) -> bool {
+        self.ops.found()
+    }
+
+    fn work(&self) -> Work {
+        self.ops.work()
+    }
+
+    fn settle(&mut self, ended: &mut Vec<(u64, Outcome)>) {
+        self.ops.settle(ended);
+    }
+}
+
+#[test]
+fn a_turn_of_the_load_that_only_retries_a_refused_submit_is_idle() {
+    use super::timed::{Bounds, Ends, Mode, Row, Turns, counted};
+    let filled = |refusals: u32| -> (Turns, u64) {
+        let scratch = Scratch::new();
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let mut rig = Sim::new(&arena, shape().bytes);
+        let storages = Storages::default();
+        let (_, mut tenure) = opened(&mut rig, scratch.path(), &storages);
+        let control = rig.control().unwrap().clone();
+        let classes = shape().classes;
+        let mut ops = Refusing {
+            ops: Local::new(&mut rig, &mut tenure, SEED, &classes).unwrap(),
+            control: &control,
+            refusals,
+        };
+        let row = Row {
+            offset_us: None,
+            request: request(Op::Fill, 0),
+        };
+        let bounds = Bounds {
+            concurrency: std::num::NonZeroUsize::MIN,
+            cut_us: 1 << 30,
+            cut: "limit",
+            phase: "load",
+            filling: true,
+            ends: Ends::AtPoll,
+        };
+        let mut now = 0;
+        let ran = counted(
+            &mut ops,
+            &mut || {
+                now += 1;
+                Some(now)
+            },
+            (&[row], &classes),
+            Mode::Closed,
+            bounds,
+            &mut |_| Ok(()),
+        );
+        let refused = ops.ops.report().writes_refused;
+        drop(ops);
+        stop(&mut rig, tenure).unwrap();
+        (ran.expect("the fill ends").1, refused)
+    };
+    let (once, refused) = filled(1);
+    assert_eq!((refused, once.fills), (1, 1));
+    let (often, refused) = filled(5);
+    assert_eq!(refused, 5);
+    let retried = Turns {
+        idle: once.idle + 4,
+        ..once
+    };
+    assert_eq!(often, retried, "the first refusal's turn took the bytes");
+}
+
+#[test]
+fn the_seam_s_work_is_the_volume_s_six_counters_and_the_bytes_its_fills_took() {
+    let scratch = Scratch::new();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, shape().bytes);
+    let storages = Storages::default();
+    let (_, mut tenure) = opened(&mut rig, scratch.path(), &storages);
+    let classes = shape().classes;
+    let mut ops = Local::new(&mut rig, &mut tenure, SEED, &classes).unwrap();
+    let begun = ops.work();
+    assert_eq!((begun.taken, begun.writes_submitted), (0, 0));
+    assert!(
+        begun.metadata_submitted > 0 && begun.metadata_done > 0,
+        "the open's own commands"
+    );
+    for (id, key) in [(0, 0), (1, 1)] {
+        assert_eq!(ops.start(id, request(Op::Fill, key)), None);
+    }
+    let mut ended = Vec::new();
+    for _ in 0..65536 {
+        ops.step(&mut ended);
+        let (work, report) = (ops.work(), ops.report());
+        let read = Work {
+            writes_submitted: report.writes_submitted,
+            writes_done: report.writes_done,
+            writes_failed: report.writes_failed,
+            metadata_submitted: report.metadata_submitted,
+            metadata_done: report.metadata_done,
+            metadata_failed: report.metadata_failed,
+            taken: work.taken,
+        };
+        assert_eq!(work, read);
+        if ops.in_flight() == 0 {
+            break;
+        }
+    }
+    assert_eq!(ended, [(0, Outcome::Acked), (1, Outcome::Acked)]);
+    let staged: usize = classes.iter().map(Class::staged).sum();
+    let work = ops.work();
+    assert_eq!(work.taken, staged as u64);
+    assert!(work.writes_submitted > 0 && work.writes_done == work.writes_submitted);
     drop(ops);
     stop(&mut rig, tenure).unwrap();
 }

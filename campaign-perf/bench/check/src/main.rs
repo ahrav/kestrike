@@ -2,6 +2,11 @@
 
 mod building;
 mod custody;
+#[path = "../../src/inputs.rs"]
+mod inputs;
+#[path = "../../src/json.rs"]
+#[expect(dead_code, reason = "the check reads a workload's kind alone")]
+mod json;
 mod measuring;
 mod recipe;
 mod samples;
@@ -34,7 +39,7 @@ use std::process::ExitCode;
 
 const USAGE: &str = "\
 usage: check build [--survey] <recipe>
-       check verify --bytes <n> --seed <n> --limit-s <n>
+       check verify --inputs <dir> --bytes <n> --seed <n> --limit-s <n>
 Run from the root of the checkout as root on the cell.
 `build` reads the measure build line of the recipe's section \"A later build of the kind\", builds the
 binary kestrike-measure with that line's arguments and holds it to the tool measure-symbols. It builds
@@ -43,8 +48,11 @@ its owner alone writes; it keeps <link>.lock and <link>.staged beside the link, 
 target/campaign-perf.lock of the checkout while it runs. It publishes the measure executable,
 kestrike-tools, this check and the driver under target/campaign-perf/, and with --survey the first
 three alone. It publishes those three before the driver step and exits 1 for a refused build.
-`verify` makes one measure run on the volume CAMPAIGN_PERF_DEVICE names and overwrites that volume's
-metadata units and the workload's objects inside --bytes: name a disposable volume of this cell alone,
+`verify` makes one measure run of the workload.json and the shape.json of the directory --inputs names,
+a path of plain names from the root of the checkout. It starts the measure's word `measure` for a
+workload of kind ebs, and `kinds-measure` with the disk's serial and a constant cache name for one of
+kind nvme. The run stands on the volume or the disk CAMPAIGN_PERF_DEVICE names and overwrites its
+metadata units and the workload's objects inside --bytes: name a disposable one of this cell alone,
 with its serial as /sys/block/<name>/device/serial states it in CAMPAIGN_PERF_VOLUME. It reads
 CAMPAIGN_PERF_WC_MANIFEST and CAMPAIGN_PERF_STATE_ROOT too. It waits up to 120 seconds, or up to
 --limit-s (1 to 604800) where that is shorter, for <state root>/device.lock, and holds it for the run;

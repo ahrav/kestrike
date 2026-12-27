@@ -7,6 +7,7 @@ use std::process::{ChildStdout, Command, ExitStatus, Stdio};
 use std::sync::mpsc;
 use std::time::Duration;
 
+use crate::inputs::Kind;
 use crate::json::{self, Value};
 
 pub(crate) const CHECK: &str = "target/campaign-perf/check";
@@ -21,12 +22,9 @@ pub(crate) const KEPT_LIMIT: usize = 1 << 24;
 
 pub(crate) const GRACE: Duration = Duration::from_secs(30);
 
-const HIT_THROUGHPUT: &str = "ebs.hit-throughput";
-
-const FILL_THROUGHPUT: &str = "ebs.fill-throughput";
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Options {
+    pub(crate) inputs: String,
     pub(crate) bytes: u64,
     pub(crate) limit_s: u64,
 }
@@ -39,6 +37,10 @@ pub(crate) struct Said {
     pub(crate) busy_ns: u64,
     pub(crate) busy_hits: u64,
     pub(crate) cpu_ns: Option<u64>,
+    pub(crate) fills: u64,
+    /// `fill_ns` is the load's `busy_ns` less its `made_ns`.
+    pub(crate) fill_ns: u64,
+    pub(crate) made_ns: u64,
     pub(crate) hit_throughput: u64,
     pub(crate) fill_throughput: u64,
 }
@@ -55,7 +57,7 @@ pub(crate) fn reading(stdout: ChildStdout) -> io::Result<Reading> {
 
 pub(crate) fn ran(
     top: &Path,
-    options: Options,
+    options: &Options,
     seed: u64,
     vars: &[(OsString, OsString)],
     grace: Duration,
@@ -68,6 +70,7 @@ pub(crate) fn ran(
         .filter(|(name, _)| !JUDGE_NAMES.iter().any(|judge| name == judge));
     let mut child = Command::new(&check)
         .arg("verify")
+        .args(["--inputs", &options.inputs])
         .args(["--bytes", &options.bytes.to_string()])
         .args(["--seed", &seed.to_string()])
         .args(["--limit-s", &options.limit_s.to_string()])
@@ -141,7 +144,7 @@ pub(crate) fn collected(source: impl Read, mut echo: impl Write) -> Result<Vec<S
     fault.map_or(Ok(lines), Err)
 }
 
-pub(crate) fn said(lines: &[String]) -> Result<Said, String> {
+pub(crate) fn said(lines: &[String], kind: Kind) -> Result<Said, String> {
     let first = lines.first().and_then(|line| opening(line));
     let run = first.ok_or("the check's first line names no run and commit")?;
     let last = lines.last().and_then(|line| closing(line));
@@ -158,17 +161,10 @@ pub(crate) fn said(lines: &[String]) -> Result<Said, String> {
             "the check printed {own} lines of its own, and a verified run has 2"
         ));
     }
-    let busy: Vec<&str> = (lines.iter())
-        .filter_map(|line| line.strip_prefix("BUSY "))
-        .collect();
-    let [busy] = busy.as_slice() else {
-        return Err(format!(
-            "the measure printed {} BUSY lines, and a run has 1",
-            busy.len()
-        ));
-    };
     let (busy_ns, busy_hits, cpu_ns) =
-        self::busy(busy).map_err(|fault| format!("the BUSY line: {fault}"))?;
+        busy(only(lines, "BUSY")?).map_err(|fault| format!("the BUSY line: {fault}"))?;
+    let (fill_ns, made_ns, fills) = fill_busy(only(lines, "FILL-BUSY")?)
+        .map_err(|fault| format!("the FILL-BUSY line: {fault}"))?;
     let mut measures: Vec<(String, Option<u64>)> = Vec::new();
     for line in lines
         .iter()
@@ -180,8 +176,9 @@ pub(crate) fn said(lines: &[String]) -> Result<Said, String> {
         }
         measures.push((target, value));
     }
-    let whole = |target: &str| {
-        let found = measures.iter().find(|(known, _)| known == target);
+    let rate = |row: &str| {
+        let target = format!("{}.{row}", kind.word());
+        let found = measures.iter().find(|(known, _)| *known == target);
         found.and_then(|(_, value)| *value).ok_or_else(|| {
             format!(
                 "the measure printed no MEASURE line of {target} with a whole number as its value"
@@ -195,8 +192,11 @@ pub(crate) fn said(lines: &[String]) -> Result<Said, String> {
         busy_ns,
         busy_hits,
         cpu_ns,
-        hit_throughput: whole(HIT_THROUGHPUT)?,
-        fill_throughput: whole(FILL_THROUGHPUT)?,
+        fills,
+        fill_ns,
+        made_ns,
+        hit_throughput: rate("hit-throughput")?,
+        fill_throughput: rate("fill-throughput")?,
     })
 }
 
@@ -225,34 +225,83 @@ fn closing(line: &str) -> Option<(&str, u64, u64)> {
     Some((run, json::whole(gets)?, json::whole(hits)?))
 }
 
+fn only<'a>(lines: &'a [String], word: &str) -> Result<&'a str, String> {
+    let behind = |line: &'a String| line.strip_prefix(word)?.strip_prefix(' ');
+    let found: Vec<&str> = lines.iter().filter_map(behind).collect();
+    match found.as_slice() {
+        [text] => Ok(text),
+        _ => Err(format!(
+            "the measure printed {} {word} lines, and a run has 1",
+            found.len()
+        )),
+    }
+}
+
+fn whole(name: &str, value: &Value) -> Result<u64, String> {
+    (value.whole()).ok_or_else(|| format!("{name} is no whole number of 64 bits"))
+}
+
+fn micros(name: &str, value: &Value) -> Result<u64, String> {
+    match whole(name, value)? {
+        ns if ns % 1000 != 0 => Err(format!(
+            "{name} is {ns}, which is no whole count of microseconds"
+        )),
+        ns => Ok(ns),
+    }
+}
+
+/// `busy` returns `busy_ns`, `hits` and `cpu_ns` of a BUSY line.
 fn busy(text: &str) -> Result<(u64, u64, Option<u64>), String> {
     let value = json::parse(text)?;
-    let names = [
+    let [turns @ .., hits] = value.members([
         "busy_ns",
         "busy_turns",
-        "cpu_ns",
-        "hits",
         "idle_turns",
+        "span_us",
+        "cpu_ns",
         "owner_cpu_ns",
         "phase",
+        "hits",
+    ])?;
+    let (busy_ns, cpu_ns) = turned("saturation", turns)?;
+    Ok((busy_ns, whole("hits", hits)?, cpu_ns))
+}
+
+/// `fill_busy` returns `busy_ns` less `made_ns`, `made_ns` and `fills` of a FILL-BUSY line.
+fn fill_busy(text: &str) -> Result<(u64, u64, u64), String> {
+    let value = json::parse(text)?;
+    let [turns @ .., fills, made_ns] = value.members([
+        "busy_ns",
+        "busy_turns",
+        "idle_turns",
         "span_us",
-    ];
+        "cpu_ns",
+        "owner_cpu_ns",
+        "phase",
+        "fills",
+        "made_ns",
+    ])?;
+    let (busy_ns, _) = turned("load", turns)?;
+    let made_ns = micros("made_ns", made_ns)?;
+    let fill_ns = busy_ns.checked_sub(made_ns);
+    let fill_ns =
+        fill_ns.ok_or_else(|| format!("{made_ns} ns of making in {busy_ns} ns of busy turns"))?;
+    Ok((fill_ns, made_ns, whole("fills", fills)?))
+}
+
+fn turned(phase: &str, turns: [&Value; 7]) -> Result<(u64, Option<u64>), String> {
     let [
         busy_ns,
         busy_turns,
-        cpu_ns,
-        hits,
         idle_turns,
-        owner_cpu_ns,
-        phase,
         span_us,
-    ] = value.members(names)?;
-    if phase.text() != Some("saturation") {
-        return Err("a phase other than saturation".to_owned());
+        cpu_ns,
+        owner_cpu_ns,
+        stated,
+    ] = turns;
+    if stated.text() != Some(phase) {
+        return Err(format!("a phase other than {phase}"));
     }
-    let whole = |name: &str, value: &Value| {
-        (value.whole()).ok_or_else(|| format!("{name} is no whole number of 64 bits"))
-    };
     let read = |name: &str, value: &Value| match value {
         Value::Null => Ok(None),
         value => whole(name, value).map(Some),
@@ -260,12 +309,7 @@ fn busy(text: &str) -> Result<(u64, u64, Option<u64>), String> {
     let busy_turns = whole("busy_turns", busy_turns)?;
     whole("idle_turns", idle_turns)?;
     let span_us = whole("span_us", span_us)?;
-    let busy_ns = whole("busy_ns", busy_ns)?;
-    if busy_ns % 1000 != 0 {
-        return Err(format!(
-            "{busy_ns} ns of busy turns, which is no whole count of microseconds"
-        ));
-    }
+    let busy_ns = micros("busy_ns", busy_ns)?;
     if busy_ns > 0 && busy_turns == 0 {
         return Err(format!("{busy_ns} ns of busy turns in no busy turn"));
     }
@@ -276,7 +320,7 @@ fn busy(text: &str) -> Result<(u64, u64, Option<u64>), String> {
         ));
     }
     read("owner_cpu_ns", owner_cpu_ns)?;
-    Ok((busy_ns, whole("hits", hits)?, read("cpu_ns", cpu_ns)?))
+    Ok((busy_ns, read("cpu_ns", cpu_ns)?))
 }
 
 fn measure(text: &str) -> Result<(String, Option<u64>), String> {

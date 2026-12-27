@@ -4424,7 +4424,7 @@ fn a_run_of_exit_0_states_the_saturation_s_busy_turns_and_a_refused_run_states_n
         "a run that left no count"
     );
     let end = busy_relayed(end, Some(&ran));
-    let [_, relayed] = end.measures.as_slice() else {
+    let [_, relayed, filled] = end.measures.as_slice() else {
         panic!("{:?}", end.measures);
     };
     let line = relayed
@@ -4447,6 +4447,40 @@ fn a_run_of_exit_0_states_the_saturation_s_busy_turns_and_a_refused_run_states_n
         assert!(USAGE.contains(name.as_str()), "the usage names {name}");
     }
     let _ = count("idle_turns");
+    let filled = filled
+        .strip_prefix("FILL-BUSY ")
+        .expect("the load's busy line");
+    let load = lines.iter().take_while(|line| line["phase"] != "steady");
+    let edge = |name: &str| load.clone().find_map(|line| line[name].as_u64()).unwrap();
+    let span_us = edge("end_us") - edge("begin_us");
+    let acked = |row: &&serde_json::Value| row[3] == "fill" && row[6] == "acked";
+    let fills = load.clone().filter(acked).count() as u64;
+    let stated: serde_json::Value = serde_json::from_str(filled).unwrap();
+    let count = |name: &str| {
+        stated[name]
+            .as_u64()
+            .unwrap_or_else(|| panic!("{name}: {stated}"))
+    };
+    assert_eq!(stated["phase"], "load");
+    assert!(fills > 0);
+    assert_eq!((count("fills"), count("span_us")), (fills, span_us));
+    let (busy_ns, made_ns) = (count("busy_ns"), count("made_ns"));
+    assert!(made_ns > 0 && made_ns < busy_ns, "{stated}");
+    assert!(made_ns.is_multiple_of(1_000) && busy_ns.is_multiple_of(1_000));
+    assert!(busy_ns <= span_us * 1_000, "{stated}");
+    assert!(count("busy_turns") >= 1 && count("cpu_ns") > 0 && count("owner_cpu_ns") > 0);
+    let mut members: Vec<&String> = busy.as_object().unwrap().keys().collect();
+    members.retain(|name| *name != "hits");
+    let (fills, made) = ("fills".to_owned(), "made_ns".to_owned());
+    members.extend([&fills, &made]);
+    members.sort();
+    assert_eq!(
+        stated.as_object().unwrap().keys().collect::<Vec<_>>(),
+        members
+    );
+    for name in members {
+        assert!(USAGE.contains(name.as_str()), "the usage names {name}");
+    }
     assert_eq!(
         end.record["measures"], 1,
         "the record counts the MEASURE lines"
@@ -4454,7 +4488,7 @@ fn a_run_of_exit_0_states_the_saturation_s_busy_turns_and_a_refused_run_states_n
     let mut printed = Vec::new();
     let exit = finished(&inputs, end.clone(), true, &mut printed);
     let printed = String::from_utf8(printed).unwrap();
-    let lead = format!("\n{measure}\n\nBUSY {line}\n\nRECORD ");
+    let lead = format!("\n{measure}\n\nBUSY {line}\n\nFILL-BUSY {filled}\n\nRECORD ");
     assert!(exit == 0 && printed.starts_with(&lead), "{exit}: {printed}");
     state::remove(scratch.path(), "cell-record").unwrap();
     std::fs::create_dir(scratch.path().join("cell-record")).unwrap();
@@ -4485,6 +4519,7 @@ fn a_busy_time_past_the_nanosecond_count_and_a_failed_processor_reading_read_nul
         busy: 2,
         idle: 3,
         hits: 4,
+        ..Turns::default()
     };
     let busy = Busy {
         turns,
@@ -4513,4 +4548,44 @@ fn a_busy_time_past_the_nanosecond_count_and_a_failed_processor_reading_read_nul
         ..busy
     });
     assert!(text.contains("\"busy_ns\":18446744073709551000,"), "{text}");
+}
+
+#[test]
+fn the_load_s_line_states_its_fills_and_their_making_each_null_where_its_nanoseconds_overflow() {
+    use super::phases::Busy;
+    use super::timed::Turns;
+    let busy = |busy_us: u64, made_us: u64| Busy {
+        turns: Turns {
+            busy_us,
+            busy: 2,
+            idle: 3,
+            hits: 4,
+            fills: 5,
+            made_us,
+        },
+        span_us: 6,
+        cpu_ns: Some(7),
+        owner_cpu_ns: None,
+    };
+    let past = u64::MAX / 1_000 + 1;
+    for (busy_us, made_us, busy_ns, made_ns) in [
+        (900, 80, Some(900_000), Some(80_000)),
+        (past, 80, None, Some(80_000)),
+        (past, past, None, None),
+    ] {
+        let text = super::record::fill_busy_text(&busy(busy_us, made_us));
+        let text: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let stated = serde_json::json!({
+            "phase": "load",
+            "busy_ns": busy_ns,
+            "busy_turns": 2,
+            "idle_turns": 3,
+            "fills": 5,
+            "made_ns": made_ns,
+            "span_us": 6,
+            "cpu_ns": 7,
+            "owner_cpu_ns": null,
+        });
+        assert_eq!(text, stated);
+    }
 }

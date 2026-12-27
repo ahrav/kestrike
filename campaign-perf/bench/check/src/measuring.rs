@@ -12,14 +12,15 @@ use std::time::Duration;
 
 use crate::building::{MEASURE_NAME, OUT, TOOLS_NAME};
 use crate::custody::{self, Lock};
+use crate::inputs::{self, Kind, WORKLOAD};
 use crate::samples::{self, Saturation};
-use crate::{system, tree};
+use crate::{json, system, tree};
 
 /// `verify` exits `UNKNOWN` when preparation, command execution, sample processing, or a write of
 /// one of its lines to standard output returns an error.
 pub(crate) const UNKNOWN: u8 = 128;
 
-const MEASURE: &str = "measure";
+pub(crate) const CACHE: &str = "vol-0";
 
 pub(crate) const PASSED: [&str; 4] = [
     "CAMPAIGN_PERF_DEVICE",
@@ -36,9 +37,9 @@ pub(crate) const GATE: &str = "device.lock";
 
 pub(crate) const UNSTOPPED: &str = "cell-unstopped";
 
-pub(crate) const WORKLOAD: &str = "campaign-perf/bench/workload.json";
+pub(crate) const SHAPE: &str = "shape.json";
 
-pub(crate) const SHAPE: &str = "campaign-perf/bench/shape.json";
+const WORKLOAD_LIMIT: u64 = 1 << 20;
 
 pub(crate) const RECORD: &str = "check-commit";
 
@@ -75,6 +76,7 @@ const RECORD_BYTES: u64 = 65_535 * 34 + (1 << 20);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Options {
+    pub(crate) inputs: String,
     pub(crate) bytes: u64,
     pub(crate) seed: u64,
     pub(crate) limit_s: u64,
@@ -84,8 +86,17 @@ impl Options {
     pub(crate) fn parse(arguments: &[String]) -> Result<Self, String> {
         let mut found: [Option<u64>; 3] = [None; 3];
         let names = ["--bytes", "--seed", "--limit-s"];
+        let mut directory = None;
         let mut rest = arguments.iter();
         while let Some(name) = rest.next() {
+            if name == "--inputs" {
+                let value = rest.next().ok_or("--inputs takes a value")?;
+                inputs::directory(value).map_err(|refusal| format!("--inputs: {refusal}"))?;
+                if directory.replace(value.clone()).is_some() {
+                    return Err("--inputs stands twice".to_owned());
+                }
+                continue;
+            }
             let at = (names.iter().position(|known| known == name))
                 .ok_or_else(|| format!("verify takes no argument {name:?}"))?;
             let value = rest.next().ok_or_else(|| format!("{name} takes a value"))?;
@@ -96,16 +107,17 @@ impl Options {
                 return Err(format!("{name} stands twice"));
             }
         }
-        match found {
-            [Some(_), Some(_), Some(limit_s)] if !(1..=MAX_LIMIT_S).contains(&limit_s) => {
+        match (directory, found) {
+            (_, [_, _, Some(limit_s)]) if !(1..=MAX_LIMIT_S).contains(&limit_s) => {
                 Err(format!("--limit-s takes 1 to {MAX_LIMIT_S}, not {limit_s}"))
             }
-            [Some(bytes), Some(seed), Some(limit_s)] => Ok(Self {
+            (Some(inputs), [Some(bytes), Some(seed), Some(limit_s)]) => Ok(Self {
+                inputs,
                 bytes,
                 seed,
                 limit_s,
             }),
-            _ => Err("verify takes --bytes, --seed and --limit-s".to_owned()),
+            _ => Err("verify takes --inputs, --bytes, --seed and --limit-s".to_owned()),
         }
     }
 }
@@ -331,15 +343,36 @@ impl Named {
 pub(crate) struct Contract {
     pub(crate) workload: PathBuf,
     pub(crate) shape: PathBuf,
+    pub(crate) kind: Kind,
     pub(crate) named: Named,
 }
 
-pub(crate) fn contract(top: &Path, base: Option<OsString>) -> Result<Contract, String> {
+pub(crate) fn contract(
+    top: &Path,
+    inputs: &str,
+    base: Option<OsString>,
+) -> Result<Contract, String> {
+    let directory = top.join(inputs);
+    let workload = regular(directory.join(WORKLOAD))?;
     Ok(Contract {
-        workload: regular(top.join(WORKLOAD))?,
-        shape: regular(top.join(SHAPE))?,
+        kind: kind(&workload)?,
+        workload,
+        shape: regular(directory.join(SHAPE))?,
         named: Named::of(top, base)?,
     })
+}
+
+fn kind(workload: &Path) -> Result<Kind, String> {
+    let named = |fault: String| format!("{}: {fault}", workload.display());
+    let found = fs::symlink_metadata(workload).map_err(|error| named(error.to_string()))?;
+    let held = custody::read_held(workload, &found, WORKLOAD_LIMIT + 1)?;
+    if held.len() as u64 > WORKLOAD_LIMIT {
+        return Err(named(format!("it passes {WORKLOAD_LIMIT} bytes")));
+    }
+    let text = std::str::from_utf8(&held).map_err(|_| named("it is not UTF-8".to_owned()))?;
+    json::parse(text)
+        .and_then(|value| Kind::of(&value))
+        .map_err(named)
 }
 
 fn regular(path: PathBuf) -> Result<PathBuf, String> {
@@ -355,6 +388,7 @@ struct Run {
     measure: PathBuf,
     state: PathBuf,
     named: Named,
+    kind: Kind,
     cell: Vec<(String, String)>,
     allowed: Vec<(String, OsString)>,
     gate: Lock,
@@ -385,7 +419,7 @@ impl Run {
         node(&device)?;
         let measure = regular(top.join(OUT).join(MEASURE_NAME))?;
         let tools = regular(top.join(OUT).join(TOOLS_NAME))?;
-        let contract = contract(top, host.var(BASE).cloned())?;
+        let contract = contract(top, &options.inputs, host.var(BASE).cloned())?;
         let user = custody::user()?;
         let gate = admitted(&host.gate(&root, &device, &volume, options, user))?;
         let name = name()?;
@@ -401,6 +435,7 @@ impl Run {
             tools: &tools,
             top,
             shape: &contract.shape,
+            kind: contract.kind,
         };
         let cell = cell(&inputs, options)?;
         let held = made(&root, &state)?;
@@ -414,6 +449,7 @@ impl Run {
             measure,
             state,
             named: contract.named,
+            kind: contract.kind,
             cell,
             allowed,
             gate,
@@ -425,6 +461,7 @@ impl Run {
             .map_err(|error| format!("{} cannot be held: {error}", self.gate.path.display()))?;
         Ok(measure_command(
             &self.measure,
+            self.kind,
             &self.cell,
             &self.allowed,
             host.vars.iter().map(|(name, _)| name.clone()),
@@ -444,6 +481,7 @@ pub(crate) struct Inputs<'a> {
     pub(crate) tools: &'a Path,
     pub(crate) top: &'a Path,
     pub(crate) shape: &'a Path,
+    pub(crate) kind: Kind,
 }
 
 pub(crate) fn cell(
@@ -472,21 +510,36 @@ pub(crate) fn cell(
         ("SHAPE", text(inputs.shape)?),
         ("ADMITTED_SERIAL", inputs.volume.to_owned()),
     ];
+    let local = match inputs.kind {
+        Kind::Ebs => Vec::new(),
+        Kind::Nvme => vec![
+            ("VOLUME", CACHE.to_owned()),
+            ("SERIAL", inputs.volume.to_owned()),
+            ("KIND", inputs.kind.word().to_owned()),
+        ],
+    };
     Ok(cell
         .into_iter()
+        .chain(local)
         .map(|(name, value)| (format!("KESTRIKE_CELL_{name}"), value))
         .collect())
 }
 
 pub(crate) fn measure_command(
     measure: &Path,
+    kind: Kind,
     cell: &[(String, String)],
     allowed: &[(String, OsString)],
     inherited: impl Iterator<Item = OsString>,
     input: Stdio,
 ) -> Command {
     let mut command = Command::new(measure);
-    command.arg(MEASURE).stdin(input);
+    command
+        .arg(match kind {
+            Kind::Ebs => "measure",
+            Kind::Nvme => "kinds-measure",
+        })
+        .stdin(input);
     for name in inherited {
         if name
             .to_str()

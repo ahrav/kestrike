@@ -1,0 +1,125 @@
+# Policy
+
+The two units of this contract read the time one owner thread is busy on a local NVMe
+disk: `nvme-hit-path` for a verified hit, and `nvme-fill-path` for an acknowledged fill.
+One run gives both numbers. A unit's harness task reads the objectives under the heading
+that carries the unit's id.
+
+Neither unit is enrolled. No ledger, control, calibration or audit of either stands, and
+every number marked **working** waits for the enrollment's measured runs on the units'
+host.
+
+The contract stands in a directory of its own because a contract pins one host, and the
+host of `campaign-perf/project.toml` attaches an EBS volume. The units pin an
+i9g.24xlarge. `[host] sha256` of `project.toml` is the digest that the contract's
+fingerprint command gave on 27 December 2026 on an i9g.24xlarge with 96 processors of
+part `0xd84`, no frequency governor and the kernel `6.12.115-140.213.amzn2023.aarch64`.
+That host was not the cell the units will be enrolled on. The command reads those four
+facts, so the digest holds for each host of the same type and kernel, and a host of
+another kernel or size has another one.
+
+## The run both units read
+
+One run is one `target/campaign-perf/check verify --inputs campaign-perf/nvme/bench`: one
+measure run in the class `characterization` on the disk `CAMPAIGN_PERF_DEVICE` names, in
+a fresh state directory. The bench command of each unit is `target/campaign-perf/driver`
+followed by `campaign-perf/nvme/bench/run.json`.
+
+- **The driver and the check are those of `campaign-perf/bench/`.** They read the device
+  kind from the workload of the directory they are given. For the kind `nvme` the check
+  starts the measure's word `kinds-measure` with `KESTRIKE_CELL_KIND` as `nvme`, the
+  disk's serial as `KESTRIKE_CELL_SERIAL` and the constant cache name `vol-0` as
+  `KESTRIKE_CELL_VOLUME`. A change of the shared driver or check makes no record of these
+  units stale by itself, since their records list the files of this contract's own
+  directory. A reader of a record therefore compares the driver's and the check's blobs at
+  the record's commit with the ones the reader runs.
+- **The disk.** `CAMPAIGN_PERF_VOLUME` holds the disk's serial. The check reads the serial
+  under its gate lock and starts no measure on a disk of another serial. A run overwrites
+  the disk's metadata units and the workload's objects inside 64 GiB, so the variable
+  names a disposable disk of this cell alone. The admission rules of
+  `campaign-perf/policy.md` under "What must stay" hold for each run here.
+- **The workload** `campaign-perf/nvme/bench/workload.json` is
+  `verification/measurement/targets/workload-nvme.json` with three values changed:
+  `durations.steady_s` 1, `durations.restart_span_s` 1 and `durations.refill_cap_s` 300.
+  The population stays 600,000 objects, since the load is the fill's timed phase. Each
+  row of its `inputs` names the path the sealed file names, at the digest that the file
+  has in the commit that last wrote the row. A case of the check compares the two files
+  line by line and admits the three values and the rows' digests as their difference.
+- **The shape** `campaign-perf/nvme/bench/shape.json` is the record of the `nvme` cells in
+  `verification/measurement/targets/shape-records.md`, of SHA-256
+  `2e86f841a82550787dda8dd11ea89e06e4556971efe843ffdcd5338451b6f209`: 8 read operations,
+  16 read commands, a read-ahead of 1, buffers of 131,072 bytes, a command table of 24
+  and one metadata command.
+- **The clock.** The measure's timed loop reads `CLOCK_MONOTONIC` in whole microseconds.
+  A turn runs from the reading ahead of one poll to the reading ahead of the next, or to
+  the loop's last reading. Every sum is a multiple of 1,000 nanoseconds.
+- **Correctness.** The check fails a run by an assertion where the measure exits nonzero,
+  a get reads `mismatched`, a get of the saturation reads `error`, or the saturation holds
+  no hit. The measure compares each hit's bytes and version with its key's pattern in
+  every run.
+
+## nvme-hit-path
+
+The metric is `busy_ns_per_hit`, and lower is better: `busy_ns` over `hits` of the
+measure's line `BUSY`, the saturation phase's count.
+
+- A turn of the saturation is busy where its poll hands the loop a read event, a verified
+  chunk or a read's end. A turn that serves a miss's fill and finds no read event is idle.
+  This is the rule of `ebs-hit-path`.
+- The harness compares each hit's bytes with its key's pattern in the settle of a busy
+  turn. No pair of clock readings stands around that comparison, so its time is inside the
+  number. It is the harness's own work: its code stands outside the surface, so both
+  builds of a session run it on one workload and seed.
+- Surface (**working**): `storage/volume/read.rs`, `storage/volume/tick.rs` and
+  `storage/record/crc32c.rs` under `crates/kestrike/src/`.
+- Guardrails, each at most 1 percent worse (**working**): `hit_throughput`,
+  `fill_throughput`, `verified_hits` and `hit_p99_us`, as `campaign-perf/policy.md`
+  defines them, read from the rows `nvme.hit-throughput` and `nvme.fill-throughput`.
+- `min_effect`, `design_effect`, `max_block_regression` and the share of attributed cost
+  are set at the enrollment, from the noise of runs on the units' host.
+
+## nvme-fill-path
+
+The metric is `busy_ns_per_fill`, and lower is better: `busy_ns` less `made_ns`, over
+`fills`, of the measure's line `FILL-BUSY`, the load phase's count. The driver prints the
+difference as `fill_ns`.
+
+- A turn of the load is busy where its poll hands the loop a read event, or where one of
+  these happened between its poll and the end of its settle: a payload write or a metadata
+  command was submitted or ended, by the volume's own six counters; a fill took bytes of
+  its body; an operation ended. The copy and the checksum of a body run in the settle, and
+  the poll ahead of it can find nothing, so a rule that reads ends alone would leave them
+  out. A turn that only retries a submit the volume refused is idle.
+- `made_ns` is the harness's own work inside those turns: the time between the loop's two
+  readings around the preparation of each fill, in which the harness makes the fill's
+  pattern bytes. The load's first fills are prepared ahead of its first turn, so their
+  preparation is in neither `busy_ns` nor `made_ns`.
+- `fills` counts the fills of the load that ended acknowledged. The driver holds it to the
+  load's acknowledged rows in the run's samples file.
+- Surface (**working**): `storage/writable.rs`, `storage/volume/write.rs` and
+  `storage/record/crc32c.rs` under `crates/kestrike/src/`.
+- Guardrails (**working**): `fill_throughput`, `hit_throughput`, `verified_hits` and
+  `hit_p99_us`, each at most 1 percent worse.
+- `min_effect`, `design_effect`, `max_block_regression` and the share of attributed cost
+  are set at the enrollment, as for the hit.
+
+## Controls
+
+- **The slow control does not reach the owner's turn.** Under `CAMPAIGN_SLOW=f` the driver
+  spends `f` times each unit's time behind the run and adds each spend to its time. It
+  stretches both metrics and shows that the judge sees a slower number. It says nothing of
+  whether the count holds the owner's work.
+- **The plant does.** For each unit, a patch in a scratch copy spins on the monotonic clock
+  for a twentieth of that unit's own figure: for the hit, once where the volume's tick
+  hands over a read's end (`crates/kestrike/src/storage/volume/tick.rs`), and for the
+  fill, once where a fill first takes its staging buffer
+  (`crates/kestrike/src/storage/writable.rs`). No patch is committed. Five alternating
+  runs a side at one seed must raise the planted unit's number by about 5 percent and
+  leave the other's.
+- **The stop rule.** Where the hit's plant moves its number by under 2.5 percent, or a
+  plant moves the other unit's number by more than 1 percent, neither unit is enrolled.
+
+## findings
+
+A kept change is one the benchmark judge credits in two sessions and the three lenses
+pass.

@@ -130,6 +130,20 @@ pub(crate) struct Unjudged {
 
 /// The serialized `busy_ns` member equals `turns.busy_us * 1000` where the product fits `u64`, and is JSON `null` otherwise.
 pub(crate) fn busy_text(busy: &Busy) -> String {
+    let mut stated = turned("saturation", busy);
+    stated["hits"] = busy.turns.hits.into();
+    stated.to_string()
+}
+
+/// `busy_ns` represents `turns.busy_us` in nanoseconds; `made_ns` represents `turns.made_us` in nanoseconds. Each field is JSON `null` if its own conversion overflows `u64`.
+pub(crate) fn fill_busy_text(busy: &Busy) -> String {
+    let mut stated = turned("load", busy);
+    stated["fills"] = busy.turns.fills.into();
+    stated["made_ns"] = busy.turns.made_us.checked_mul(1_000).into();
+    stated.to_string()
+}
+
+fn turned(phase: &str, busy: &Busy) -> Value {
     let Busy {
         turns,
         span_us,
@@ -137,23 +151,25 @@ pub(crate) fn busy_text(busy: &Busy) -> String {
         owner_cpu_ns,
     } = busy;
     json!({
-        "phase": "saturation",
+        "phase": phase,
         "busy_ns": turns.busy_us.checked_mul(1_000),
         "busy_turns": turns.busy,
         "idle_turns": turns.idle,
-        "hits": turns.hits,
         "span_us": span_us,
         "cpu_ns": cpu_ns,
         "owner_cpu_ns": owner_cpu_ns,
     })
-    .to_string()
 }
 
 pub(crate) fn busy_relayed(mut ended: Ended, ran: Option<&Ran>) -> Ended {
-    let busy = ran.and_then(|ran| ran.busy_in("saturation"));
-    if let (0, Some(busy)) = (ended.exit, busy) {
-        ended.measures.push(format!("BUSY {}", busy_text(&busy)));
-    }
+    let Some(ran) = ran.filter(|_| ended.exit == 0) else {
+        return ended;
+    };
+    let hits = ran.busy_in("saturation");
+    let hits = hits.map(|busy| format!("BUSY {}", busy_text(&busy)));
+    let fills = ran.busy_in("load");
+    let fills = fills.map(|busy| format!("FILL-BUSY {}", fill_busy_text(&busy)));
+    ended.measures.extend(hits.into_iter().chain(fills));
     ended
 }
 

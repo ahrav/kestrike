@@ -318,7 +318,10 @@ generator is null or of any other form ends with exit 1 and the cut generator, w
 line, so a record of exit 0 holds a generator of the probe's form.
 The timed loop of each phase counts its turns. A turn runs from the loop's clock reading ahead of one poll of
 the rig to its reading ahead of the next, or to the loop's last reading. A turn is busy where its poll hands
-the loop a read event, a verified chunk or a read's end, and idle otherwise. A busy turn holds that poll, the
+the loop a read event, a verified chunk or a read's end, and idle otherwise. A turn of the load is also busy
+where, between its poll and the end of its settle, a payload write or a metadata command was submitted or
+ended, by the volume's own counters, a fill took bytes, or an operation ended; a turn that only retries a
+submit the volume refused is idle. A busy turn holds that poll, the
 settle behind it with the compare of each chunk, and the starts that follow; the last busy turn of a phase
 ends at the loop's last reading, which can stand ahead of that turn's settle. The count takes the loop's own
 readings, the one ahead of each poll and the loop's last, and makes no reading of its own. Beside exit 0 the
@@ -327,9 +330,14 @@ the MEASURE lines and ahead of RECORD, with a JSON object of the saturation's lo
 length of the busy turns, whole microseconds stated in nanoseconds), busy_turns, idle_turns, hits (the gets
 that read hit), span_us (the saturation's end_us less its begin_us), and cpu_ns and owner_cpu_ns, the
 processor time of the process (CLOCK_PROCESS_CPUTIME_ID) and of the owner's thread (CLOCK_THREAD_CPUTIME_ID)
-from the loop's entry to its return. busy_ns is null where the count in nanoseconds passes the largest 64-bit
+from the loop's entry to its return. Behind BUSY it prints one line FILL-BUSY with the same members of the
+load's loop, with fills (the fills that ended acknowledged) in the place of hits, and with made_ns: the part of
+busy_ns between the loop's two readings around the preparation of each fill, in which the harness makes the
+fill's pattern bytes. The load's first fills are prepared ahead of its first turn, and their preparation is in
+neither figure. busy_ns less made_ns, over fills, is the owner thread's busy time an acknowledged fill.
+busy_ns or made_ns is null where the count in nanoseconds passes the largest 64-bit
 count, and cpu_ns or owner_cpu_ns is null where a reading of its clock failed or fell. cell-record holds no
-member of the line.
+member of either line.
 Optional: KESTRIKE_ALLOW_NO_IOMMU=1 on a host with no guest IOMMU. There a run starts its environment only
 where every hugepage of the host stands in a reserved pool: it refuses, with a reason that starts with
 hugepages, an overcommit setting (/proc/sys/vm/nr_overcommit_hugepages), or a size's nr_overcommit_hugepages

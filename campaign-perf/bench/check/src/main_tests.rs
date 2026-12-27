@@ -32,14 +32,24 @@ fn a_build_reads_its_recipe_alone_or_behind_the_survey_flag() {
 }
 
 #[test]
-fn verify_reads_its_three_options_and_a_word_that_is_no_command_is_refused() {
-    let options = ["--bytes", "4096", "--seed", "2", "--limit-s", "60"];
+fn verify_reads_its_four_options_and_a_word_that_is_no_command_is_refused() {
+    let options = [
+        "--inputs",
+        "campaign-perf/bench",
+        "--bytes",
+        "4096",
+        "--seed",
+        "2",
+        "--limit-s",
+        "60",
+    ];
     let words = |command: &str| {
         let mut words = line(&[command]);
         words.extend(line(&options));
         words
     };
     let read = crate::measuring::Options {
+        inputs: "campaign-perf/bench".to_owned(),
         bytes: 4096,
         seed: 2,
         limit_s: 60,
@@ -53,7 +63,16 @@ fn verify_reads_its_three_options_and_a_word_that_is_no_command_is_refused() {
 #[test]
 fn a_token_outside_utf8_is_a_usage_refusal_and_a_recipe_keeps_its_bytes() {
     let foreign = OsString::from_vec(vec![0xff]);
-    let mut words = line(&["verify", "--bytes", "1", "--seed", "1", "--limit-s"]);
+    let mut words = line(&[
+        "verify",
+        "--inputs",
+        "a",
+        "--bytes",
+        "1",
+        "--seed",
+        "1",
+        "--limit-s",
+    ]);
     words.push(foreign.clone());
     assert!(parsed(words).is_err_and(|refusal| refusal.contains("UTF-8")));
     assert!(parsed(vec![foreign.clone()]).is_err());

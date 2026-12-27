@@ -3,11 +3,11 @@ use std::collections::{HashMap, VecDeque};
 use std::num::NonZeroUsize;
 use std::rc::Rc;
 
-use super::cell::ops::{Class, Local, Op, Ops, Outcome, Request};
+use super::cell::ops::{Class, Local, Op, Ops, Outcome, Request, Work};
 use super::cell::owner::{Cut, ENGINE_BUDGET, Storages, open, stop};
 use super::cell::owner_tests::{Scratch, shape};
 use super::cell::sim::Sim;
-use super::cell::timed::{Bounds, Ends, Mode, Row, Sample, counted};
+use super::cell::timed::{Bounds, Ends, Mode, Row, Sample, Turns, counted};
 use super::ops::{Counted, Ended, Reporting, Word, taken};
 use super::rig::substitute;
 use super::rig_tests::member;
@@ -28,6 +28,7 @@ struct Scripted {
     log: Rc<RefCell<Vec<String>>>,
     hits: Vec<(u64, u64)>,
     closes: Option<&'static Storage<TestPlatform>>,
+    settles: u64,
 }
 
 thread_local! {
@@ -44,6 +45,7 @@ impl Scripted {
             log: Rc::clone(log),
             hits: Vec::new(),
             closes: None,
+            settles: 0,
         }
     }
 }
@@ -81,7 +83,15 @@ impl Ops for Scripted {
         self.log.borrow_mut().push("poll".to_owned());
     }
 
+    fn work(&self) -> Work {
+        Work {
+            writes_submitted: self.settles,
+            ..Work::default()
+        }
+    }
+
     fn settle(&mut self, ended: &mut Vec<(u64, Outcome)>) {
+        self.settles += 1;
         self.log.borrow_mut().push("settle".to_owned());
         for flight in &mut self.flights {
             flight.1 -= 1;
@@ -154,6 +164,7 @@ fn bounds(filling: bool, cut_us: u64) -> Bounds {
 
 struct Looped {
     ran: Result<u64, Cut>,
+    turns: Option<Turns>,
     samples: Vec<(Word, Sample)>,
     calls: Vec<(u64, u64)>,
     /// Each pair holds the count of `INTERPOSE_BEFORE_STAGE` calls at a maintenance call's two clock readings.
@@ -255,6 +266,7 @@ fn over(
     let readings = readings.into_inner();
     let stages = stages.into_inner();
     Looped {
+        turns: ran.as_ref().ok().map(|&(_, turns)| turns),
         ran: ran.map(|(end_us, _)| end_us),
         samples,
         calls: (readings.as_chunks().0.iter())
@@ -335,6 +347,17 @@ fn a_maintenance_call_stands_outside_the_span_of_each_operation_that_ends_in_the
     );
     let first = ran.log.iter().position(|event| event == "read").unwrap();
     assert!(ran.log[..first].contains(&"settle".to_owned()));
+}
+
+#[test]
+fn the_wrapper_passes_the_wrapped_operations_work_on_to_the_loop() {
+    let third: [(u64, &[Answer]); 1] = [(1, &[Answer::Later(3, Outcome::Acked)])];
+    let turned = |filling: bool| {
+        let turns = looped(&[fill(1, 1)], &third, filling).turns;
+        turns.map(|turns| (turns.busy, turns.idle, turns.fills))
+    };
+    assert_eq!(turned(true), Some((3, 0, 1)));
+    assert_eq!(turned(false), Some((0, 3, 1)));
 }
 
 #[test]

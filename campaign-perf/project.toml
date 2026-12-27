@@ -34,7 +34,7 @@ build = [
 ]
 correctness = [
   "target/campaign-perf/check",
-  "verify", "--bytes", "68719476736", "--seed", "1", "--limit-s", "5400",
+  "verify", "--inputs", "campaign-perf/bench", "--bytes", "68719476736", "--seed", "1", "--limit-s", "5400",
 ]
 
 [[unit]]

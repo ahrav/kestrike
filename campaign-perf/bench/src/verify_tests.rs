@@ -1,5 +1,6 @@
 use std::io::Cursor;
 
+use crate::inputs::Kind;
 use crate::verify::{KEPT_LIMIT, LINE_LIMIT, LINES_LIMIT, Said, collected, said};
 
 pub(crate) const RAN: &str = "verify: run check-7-8-000000009: KESTRIKE_CELL_COMMIT 0123456789abcdef0123456789abcdef01234567 is the Git tree id of the checkout's files\n\
@@ -15,6 +16,8 @@ MEASURE {\"target\": \"ebs.fill-throughput\", \"value\": 880321041, \"low\": 872
 \n\
 BUSY {\"busy_ns\":54668971000,\"busy_turns\":228128,\"cpu_ns\":60002553724,\"hits\":918106,\"idle_turns\":31795192,\"owner_cpu_ns\":60002522492,\"phase\":\"saturation\",\"span_us\":60000650}\n\
 \n\
+FILL-BUSY {\"busy_ns\":10500000000,\"busy_turns\":410022,\"cpu_ns\":15000200000,\"fills\":60000,\"idle_turns\":77001,\"made_ns\":3100000000,\"owner_cpu_ns\":15000100000,\"phase\":\"load\",\"span_us\":15000400}\n\
+\n\
 RECORD {\"exit\":0,\"run\":\"check-7-8-000000009\"}\n\
 verify: run check-7-8-000000009: the saturation's 918106 get rows hold 918106 hits and no error row\n";
 
@@ -23,7 +26,7 @@ fn lines(text: &str) -> Vec<String> {
 }
 
 fn read(text: &str) -> Result<Said, String> {
-    said(&lines(text))
+    said(&lines(text), Kind::Ebs)
 }
 
 #[test]
@@ -36,10 +39,21 @@ fn a_verified_run_s_output_gives_the_run_the_counts_and_the_figures() {
         busy_ns: 54_668_971_000,
         busy_hits: 918_106,
         cpu_ns: Some(60_002_553_724),
+        fills: 60_000,
+        fill_ns: 7_400_000_000,
+        made_ns: 3_100_000_000,
         hit_throughput: 1_052_000_849,
         fill_throughput: 880_321_041,
     };
     assert_eq!(found, wanted);
+    let of = |text: &str, kind: Kind| said(&lines(text), kind);
+    let disk = RAN.replace("\"ebs.", "\"nvme.");
+    assert_eq!(of(&disk, Kind::Nvme), Ok(wanted));
+    let refusal = of(&disk, Kind::Ebs).expect_err("rows of another kind");
+    assert!(
+        refusal.contains("no MEASURE line of ebs.hit-throughput"),
+        "{refusal}"
+    );
     let unread = RAN.replace("\"cpu_ns\":60002553724", "\"cpu_ns\":null");
     assert_eq!(read(&unread).map(|found| found.cpu_ns), Ok(None));
     let other = RAN.replace("\"hits\":918106", "\"hits\":918105");
@@ -55,6 +69,10 @@ fn an_output_of_another_form_is_refused_with_its_fault() {
         .lines()
         .find(|line| line.starts_with("BUSY "))
         .expect("the BUSY line");
+    let load = RAN
+        .lines()
+        .find(|line| line.starts_with("FILL-BUSY "))
+        .expect("the FILL-BUSY line");
     let fill = RAN
         .lines()
         .find(|line| line.contains("fill-throughput"))
@@ -156,6 +174,47 @@ fn an_output_of_another_form_is_refused_with_its_fault() {
             ",\"span_us\":60000650".to_owned(),
             ",\"span_us\":1,\"span_us\":2".to_owned(),
             "stands twice",
+        ),
+        (format!("{load}\n"), String::new(), "0 FILL-BUSY lines"),
+        (
+            format!("{load}\n"),
+            format!("{load}\n{load}\n"),
+            "2 FILL-BUSY lines",
+        ),
+        (
+            "\"phase\":\"load\"".to_owned(),
+            "\"phase\":\"refill\"".to_owned(),
+            "the FILL-BUSY line: a phase other than load",
+        ),
+        (
+            "\"fills\":60000".to_owned(),
+            "\"hits\":60000".to_owned(),
+            "the FILL-BUSY line: an object whose members are not exactly",
+        ),
+        (
+            "\"made_ns\":3100000000,".to_owned(),
+            String::new(),
+            "the FILL-BUSY line: an object whose members are not exactly",
+        ),
+        (
+            "\"made_ns\":3100000000".to_owned(),
+            "\"made_ns\":null".to_owned(),
+            "made_ns is no whole number",
+        ),
+        (
+            "\"made_ns\":3100000000".to_owned(),
+            "\"made_ns\":3100000001".to_owned(),
+            "made_ns is 3100000001, which is no whole count of microseconds",
+        ),
+        (
+            "\"made_ns\":3100000000".to_owned(),
+            "\"made_ns\":10500001000".to_owned(),
+            "10500001000 ns of making in 10500000000 ns of busy turns",
+        ),
+        (
+            "\"busy_ns\":10500000000".to_owned(),
+            "\"busy_ns\":15000401000".to_owned(),
+            "in a span of 15000400 microseconds",
         ),
         (
             format!("{fill}\n"),

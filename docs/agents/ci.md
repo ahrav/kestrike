@@ -713,12 +713,16 @@ Pull requests and pushes to `main` run, in dependency order:
    and `cargo test --locked --manifest-path <manifest>`: four commands in
    one shell under the step's one deadline, started as the step `measure`
    starts its two. The two packages are the driver and the check of the
-   performance contract `campaign-perf/`. Each is a Cargo workspace of its
+   performance contracts `campaign-perf/` and `campaign-perf/nvme/`. Each is a Cargo workspace of its
    own, so `clippy --workspace` and `test --workspace` build neither. A
    case of the check holds `campaign-perf/bench/workload.json` to the
    sealed `verification/measurement/targets/workload-ebs.json` but for
    five values, so a change to that file's `inputs` fails the step until
-   the copy follows. The step's `env` unsets
+   the copy follows. A second case holds
+   `campaign-perf/nvme/bench/workload.json` to the sealed
+   `verification/measurement/targets/workload-nvme.json` but for three
+   values and the digests of its `inputs`, so a path that enters or leaves
+   that list fails the step and a changed digest passes. The step's `env` unsets
    `CARGO_PROFILE_DEV_BUILD_OVERRIDE_DEBUG`,
    `CARGO_PROFILE_DEV_CODEGEN_UNITS` and `CARGO_INCREMENTAL`, which the
    lane exports: the check's build refuses an environment that sets
@@ -735,7 +739,7 @@ Pull requests and pushes to `main` run, in dependency order:
    The census tool's check ahead of `clippy` gave the step both minutes,
    so the step adds nothing to the sum of the lane's deadlines. No
    pre-push row starts the four commands: run them before pushing a
-   change under `campaign-perf/` or to that sealed file.
+   change under `campaign-perf/` or to either sealed file.
 
    The protocol contract case's target directory holds nothing the
    build steps built, so where that directory is empty the `contract`

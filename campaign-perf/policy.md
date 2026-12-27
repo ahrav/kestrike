@@ -32,6 +32,15 @@ the cell's start recipe by blob, and files of both differ from those blobs in th
 tree. The freeze stage refuses the unit until it is enrolled anew. An enrollment needs a
 measured run on the unit's cell.
 
+**The driver and the check are shared.** The contract `campaign-perf/nvme/` of the units
+`nvme-hit-path` and `nvme-fill-path` runs them on its own inputs. A unit's run file names
+its directory of inputs as `inputs`, a path of plain names from the root of the checkout,
+and the correctness command names it as `--inputs`; both read the device kind from the
+workload there. For the kind `ebs` the check starts the measure's word `measure`. The
+driver prints both metrics of a run, `busy_ns_per_hit` and `busy_ns_per_fill`, on either
+kind, and this unit's row reads the first. A change of the shared driver or check makes
+this unit's records stale, since they bind those files.
+
 One run is one measure run of the cell's committed measure command on the bound ebs
 volume of c-ebs-6: the workload `campaign-perf/bench/workload.json` with the seed the
 driver takes for the run, under the shape record `campaign-perf/bench/shape.json`, class
@@ -73,9 +82,10 @@ and it prints `busy_ns`, `cpu_ns` and the hits of the saturation with it.
 
 - The measure counts the turns and prints the count. Beside exit 0 it prints one line
   of its standard output, `BUSY` followed by a JSON object, behind its `MEASURE` lines
-  and ahead of `RECORD`. The object holds `busy_ns`, `busy_turns`, `idle_turns`, `hits`,
-  `span_us`, `cpu_ns` and `owner_cpu_ns` of the saturation phase. The driver reads
-  `busy_ns` and `hits` from that line and divides.
+  and ahead of `RECORD`, and behind it one line `FILL-BUSY` with the load's count, which
+  this unit's row does not read. The `BUSY` object holds `busy_ns`, `busy_turns`,
+  `idle_turns`, `hits`, `span_us`, `cpu_ns` and `owner_cpu_ns` of the saturation phase.
+  The driver reads `busy_ns` and `hits` from that line and divides.
 - A turn of the timed loop (`timed.rs` under
   `crates/kestrike/src/storage/device/spdk/hardware_tests/cell/`) runs from the loop's
   clock reading ahead of one poll of the volume to its reading ahead of the next poll,
@@ -199,7 +209,8 @@ are of twenty runs of one build inside 55 minutes, with no block and no second b
 - Slow control: under `CAMPAIGN_SLOW=f`, the driver spends `f` times the run's
   `busy_ns` of processor time on one thread of its own process, after the measure
   returns. It measures that spend by `CLOCK_PROCESS_CPUTIME_ID` and adds it to
-  `busy_ns` before it divides. An ordinary run prints the measured figure unchanged.
+  `busy_ns` before it divides. It stretches the time behind `busy_ns_per_fill` the same
+  way with a spend of its own. An ordinary run prints the measured figures unchanged.
 - Guardrail `hit_throughput`, higher is better: the body bytes a second of the
   saturation phase's get rows that read `hit`, as the measure's judge computes its line
   `ebs.hit-throughput` (the sum of those rows' bytes over the phase's span from its
