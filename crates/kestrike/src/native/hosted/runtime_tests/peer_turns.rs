@@ -1,6 +1,6 @@
 //! The count of the polling thread's turns, in the hosted client's counters.
 //!
-//! The case runs a polling thread over the simulated link and holds it at the gate between two turns, so it reads the handle behind a turn the fixture counted. What it expects is the fixture's own: the passes the polling thread made at the gate say how many turns ended, and the READY frames the driver's transport handed in say which turn took the owner's READY. It submits no request.
+//! The case runs a polling thread over the simulated link and holds it at the gate between two turns, so it reads the handle behind a turn the fixture counted. What it expects is the fixture's own: the passes the polling thread made at the gate say how many turns ended. The endpoint's row, read behind each step, says behind which turn the client holds an active session: the session and not a READY's frame, since a frame that answers an opening the session policy abandoned activates none. It submits no request.
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -36,13 +36,16 @@ fn the_count_of_turns_adds_one_a_turn_through_an_activation_and_stands_behind_th
         "neither a call of the counters nor a pause adds a turn"
     );
     gate.silent.store(false, Ordering::SeqCst);
-    // The steps run through the turn that takes the owner's READY and one turn behind it.
+    // The steps run through the first turn behind which the client holds an active session and one turn behind it. The session and not the frame: a READY that came in may answer an opening the session policy abandoned.
     let (mut stepped, mut behind, began) = (0, 0, Instant::now());
     while behind < 2 {
-        assert!(began.elapsed() < PROMPT, "the owner's READY comes in");
+        assert!(
+            began.elapsed() < PROMPT,
+            "the client takes the owner's READY"
+        );
         gate.step();
         stepped += 1;
-        behind += u64::from(gate.readies.load(Ordering::SeqCst) > 0);
+        behind += u64::from(one_row(&handle).session.active.is_some());
         let turns = handle.counters().poll_turns;
         assert_eq!(
             (turns, passes()),
