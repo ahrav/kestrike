@@ -332,19 +332,38 @@ struct Tight<'a, const POLLS: usize> {
     seen: std::cell::RefCell<Vec<Seen>>,
     /// `step` calls `ahead` with the attached device's control before the simulated rig's step.
     ahead: Option<Ahead>,
+    /// On cold fallback, each poll with `accepted == first + 1` runs `clear` extra simulation steps, one per buffer-sized chunk of the delta region.
+    clear: usize,
+    warmed: bool,
+    fallback: bool,
+    writes: Option<usize>,
 }
 
 type Ahead = Box<dyn FnMut(&SimControl)>;
 
 impl<'a, const POLLS: usize> Tight<'a, POLLS> {
     fn over(sim: Sim<'a>) -> Self {
+        let shape = shape();
+        let layout = shape.layout().expect("the shape lays out");
+        let region =
+            crate::failover::records::delta_blocks(&layout) * crate::storage::IO_UNIT as u64;
         Self {
             sim,
             steps: 0,
             fail_at: None,
             seen: Default::default(),
             ahead: None,
+            clear: region.div_ceil(u64::from(shape.values().buffer_bytes)) as usize,
+            warmed: false,
+            fallback: false,
+            writes: None,
         }
+    }
+
+    fn attaching(&mut self, authority: &ServingAuthority) {
+        self.fallback = self.warmed && authority.warm().is_none();
+        self.warmed |= authority.warm().is_some();
+        self.writes = None;
     }
 }
 
@@ -358,6 +377,7 @@ impl<'a, const POLLS: usize> Rig<'a> for Tight<'a, POLLS> {
         storage: &'s Storage<TestPlatform>,
         authority: ServingAuthority,
     ) -> RigVolume<'s, 'a, Self::Disk> {
+        self.attaching(&authority);
         self.sim.attach(storage, authority)
     }
 
@@ -365,6 +385,13 @@ impl<'a, const POLLS: usize> Rig<'a> for Tight<'a, POLLS> {
         self.steps += 1;
         if let (Some(ahead), Some(control)) = (&mut self.ahead, self.sim.control()) {
             ahead(control);
+        }
+        let accepted = (self.sim.control()).map_or(0, |control| control.accepted(Operation::Write));
+        let first = *self.writes.get_or_insert(accepted);
+        if self.fallback && accepted == first + 1 {
+            for _ in 0..self.clear {
+                self.sim.step(volume, out);
+            }
         }
         self.sim.step(volume, out);
         let loading = volume.readiness().initializing();
@@ -425,6 +452,7 @@ impl<'a, const POLLS: usize> CellRig<'a> for Tight<'a, POLLS> {
         storage: &'s Storage<TestPlatform>,
         authority: ServingAuthority,
     ) -> Result<RigVolume<'s, 'a, Self::Disk>, Refused> {
+        self.attaching(&authority);
         self.sim.try_attach(storage, authority)
     }
 
