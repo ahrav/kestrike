@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 78 |
+| Revision | 79 |
 | Status | DRAFT |
 | Outcome | Each shard of the plan moved to its recorded standby on the same volume and serves warm there, or it resumed in place on its owner before the withdrawal, or, after a withdrawal whose transfer write did not move the record, its owner restarted once on its own tenure and serves there, or a confirmed non-enqueue (`Closed` or `Full`) stopped the procedure at step 2 with no action admitted for that submission, or the gate refused the handoff at step 2 and the procedure stopped there: the gate admitted no action for it and this procedure wrote nothing, a read of the shard record issued after the refusal names the owner at step 1's `(g, E)` or a tenure that another writer recorded since step 1's read, from which a handoff starts again at step 1, and the escalation stays open where the reason reads `receipts`; a drained host takes no new role, and a drain in which a designation gave it a standby role is not complete: it stays open at step 5's escalation. |
 | Applies to / excludes | A planned transfer of one shard to the standby its record names, and a drain of one host (every shard it owns, one handoff at a time). Excludes a deploy wave's restarts in place ([RB-wave](RB-wave.md)) and the replacement of a host ([RB-host-replacement](RB-host-replacement.md)). |
@@ -231,16 +231,10 @@
   record, and `moved` says the record names another tenure (`Gate::handoff` in the same file). An owner's roll or a
   takeover can write one between step 1's read and the command. So read the shard record again after every refusal
   and record it; where it names another owner or another `(g, E)` than step 1's, a resend names a tenure the
-  record left, and a handoff of the shard starts again at step 1 under a new id. `Refused` with `receipts` has two causes. One ends with the gate: the
-  gate holds `MAX_HOSTS` (4096) handoff receipts, a retry with the handoff it replaced counting
-  as one (RECEIPTS in `failover/rollout/gate.rs`). It keeps the receipt
-  of a verified handoff for its life, and a gate that takes its handover takes none of those
-  (`Gate::parted`). A rebuild holds the same bound: a log is refused `Length` where the rows the gate holds, merged with the log's, would hold more than `MAX_HOSTS` receipts, as a log that adds two receipts does on a gate one below the bound (`Gate::rebuild`); that refusal takes the rebuild rule of [RB-wave](RB-wave.md) step 3. The other ends on a tick: the gate's abandoned and unreleased actions together number `MAX_HOSTS`
-  (`Gate::check_in_place`). An unreleased action leaves that count when it verifies, and an abandoned one on
+  record left, and a handoff of the shard starts again at step 1 under a new id. `Refused` with `receipts` has two causes. One is the bound of the handoff receipts: the gate holds `MAX_HOSTS` (4096) handoff receipts, a retry with the handoff it replaced counting
+  as one (RECEIPTS in `failover/rollout/gate.rs`). It keeps the receipt of a verified handoff for its life, and a gate that takes its handover takes none of those (`Gate::parted`); the receipt of an abandoned handoff leaves on the tick that drops its row. A rebuild holds the same bound: a log is refused `Length` where the rows the gate holds, merged with the log's, would hold more than `MAX_HOSTS` receipts, as a log that adds two receipts does on a gate one below the bound (`Gate::rebuild`); that refusal takes the rebuild rule of [RB-wave](RB-wave.md) step 3. The other is the budget of rows: the gate's abandoned and unreleased actions together number `MAX_HOSTS` (`Gate::check_in_place`). An unreleased action leaves that count when it verifies, and an abandoned one on
   the tick that drops its row ([RB-wave](RB-wave.md), HANDED; step 4 of RB-wave names what moves a row while
-  the gate stands at the bound). `status.json` tells the two apart: where
-  `gate.unreleased` and `gate.abandoned_rows` together read `gate.rows_max`, the second cause stands, and
-  where they read below it, the first. The decision names neither, and no step here frees a row: record the
+  the gate stands at the bound). `status.json` tells the two apart in the first document of a tick above the one whose deploy phase decided the command: where `gate.unreleased` and `gate.abandoned_rows` together read `gate.rows_max`, the second cause stands and the first is not ruled out, and where they read below it, the first stands. The decision names neither, and no step here frees a row: record the
   decision, leave the shard where the read after the refusal shows it, escalate to `{escalation_owner}` with the
   decision, that read and the zone, and stop until the escalation decides. `Refused` with `busy` has five
   causes (`Gate::check` in `failover/rollout/gate.rs`): the owner host stands under the controller's move

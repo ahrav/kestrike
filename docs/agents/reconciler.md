@@ -2539,7 +2539,7 @@ The files:
     [RB-wave](../runbooks/failover/RB-wave.md) lists.
   - `rows_max`: the bound that `unreleased` and `abandoned_rows` count
     against together, 4,096. At it the gate refuses each new restart and
-    handoff `receipts`.
+    handoff `receipts`, or `host-cap` where `unreleased` alone reads it.
   - `release`: `null` while the gate holds no installed release. Else the
     release's `id` as a decimal string, since an id is a 64-bit identity
     and a reader that takes JSON numbers as binary64 cannot tell two ids
