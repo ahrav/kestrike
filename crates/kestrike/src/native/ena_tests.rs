@@ -422,34 +422,49 @@ fn a_proven_stop_is_not_repeated_over_a_function_that_stopped_reading_back() {
 }
 
 /// The public stop of a port whose stop is already proven gives the proof
-/// the port holds and makes no access to its function: over a command
+/// the port holds and makes no access to its function. Over a command
 /// register that no longer reads back, the call returns the proof, asks
-/// for no containment and leaves the port stopped. Behind the taken proof
-/// a further call is unproven, as a proof is given once, and still writes
-/// nothing and asks nothing.
+/// for no containment and leaves the port stopped; over one that still
+/// reads back, with bus mastering clear, no clear is written. Behind the
+/// taken proof a further call is unproven, as a proof is given once, and
+/// still writes nothing and asks nothing.
 ///
 /// The case rejects a public stop that stops the port again ahead of
 /// taking its proof: that stop's read of the register, ahead of its
-/// write, is refused here, which loses the port and asks for containment.
+/// write, is refused in the first row, which loses the port and asks for
+/// containment. Its second row rejects a public stop that writes the
+/// clear again over a register that takes it, where nothing is lost and
+/// the first row's claims cannot see the write.
 #[test]
 fn the_public_stop_of_a_stopped_port_gives_its_proof_and_writes_no_register() {
-    let (env, arena) = (Environment::detached(), new_arena());
-    let mut registration = ready(&env, &arena);
-    let dir = Dir::new(0x0406, None);
-    let supervisor = Arc::new(Recorder::new());
-    let mut port = leased_port(&dir, &mut registration, Arc::clone(&supervisor));
-    Port::stop(&mut port).expect("the premise: the port's stop is proven");
-    assert_eq!(dir.command(), 0x0402, "the stop cleared bus mastering");
-    // An all-zero command register is a read the function refuses.
-    std::fs::write(dir.0.join("config"), [0u8; 256]).unwrap();
-    let proof = stop_port(&mut port).expect("a stopped port gives its proof");
-    assert_eq!(supervisor.requests(), 0, "no containment is asked");
-    assert!(port.is_stopped(), "the port stays stopped");
-    registration.device_stopped(proof).unwrap();
-    assert!(stop_port(&mut port).is_err(), "a proof is given once");
-    assert_eq!(supervisor.requests(), 0, "behind the taken proof");
-    assert!(port.is_stopped(), "the port stays stopped");
-    let _undone = undone(registration);
+    for unreadable in [true, false] {
+        let (env, arena) = (Environment::detached(), new_arena());
+        let mut registration = ready(&env, &arena);
+        let dir = Dir::new(0x0406, None);
+        let supervisor = Arc::new(Recorder::new());
+        let mut port = leased_port(&dir, &mut registration, Arc::clone(&supervisor));
+        Port::stop(&mut port).expect("the premise: the port's stop is proven");
+        assert_eq!(dir.command(), 0x0402, "the stop cleared bus mastering");
+        let written = Arc::new(AtomicBool::new(false));
+        if unreadable {
+            // An all-zero command register is a read the function refuses.
+            std::fs::write(dir.0.join("config"), [0u8; 256]).unwrap();
+        } else {
+            // The register still reads back, so a further clear would be proven: its write runs this, armed behind the first stop's own clear.
+            let written = Arc::clone(&written);
+            port.stall_before_proof(move || written.store(true, Ordering::SeqCst));
+        }
+        let proof = stop_port(&mut port).expect("a stopped port gives its proof");
+        assert_eq!(supervisor.requests(), 0, "no containment is asked");
+        assert!(port.is_stopped(), "the port stays stopped");
+        registration.device_stopped(proof).unwrap();
+        assert!(stop_port(&mut port).is_err(), "a proof is given once");
+        assert_eq!(supervisor.requests(), 0, "behind the taken proof");
+        assert!(port.is_stopped(), "the port stays stopped");
+        let written = written.load(Ordering::SeqCst);
+        assert!(!written, "a stopped port's clear was written again");
+        let _undone = undone(registration);
+    }
 }
 
 /// The placement comes from the probe's one low-latency report and its entry size, the push prefix two descriptors shorter; a regular placement, a missing size, two probes or a descriptor fallback prove nothing.
