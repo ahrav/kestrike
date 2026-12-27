@@ -164,18 +164,24 @@ A client process reaches one owner
 ([One owner a process](agents/hosted-client.md#one-owner-a-process-and-what-one-owner-holds)),
 and an owner's plan admits 2 clients, so at most 2 client processes read one
 owner. Two is a value of this plan and no limit of the product: the plan
-gives an owner a table of 8 request slots and each client a share of 4, and
+gives an owner a table of 12 request slots and each of two clients a share of 6, and
 no key of an owner's configuration sets either. The owner file's loader takes
 862 `client.<n>` lines, and the plan refuses the third client ahead of the
 owner's start:
 
 ```text
-the values of client are refused: endpoint config: PeerRequests: 3 clients at a share of 4 request slots each pass the owner's table of 8, which admits 2 clients; the table and the share are values of this plan, and no key of the configuration sets them
+the values of client are refused: endpoint config: PeerRequests: 3 clients at a share of 6 request slots each pass the owner's table of 12, which admits 2 clients; the table and the share are values of this plan, and no key of the configuration sets them
 ```
 
-A client's session gets 4 request slots of the owner's table, for its gets
-and its puts together. Of them 2 can be puts at one time, and the owner
-holds 4 puts in all, so two clients that each hold 2 fill that cap. The
+A client's session gets 6 request slots. The owner holds a client's gets
+and its puts on places of their own: 4 places for the gets of each of two
+clients, 8 for the gets of an owner's one client, and 2 for a client's
+puts. The owner holds 4 puts in all, so two clients that each hold 2 fill
+that cap. A get past its client's places ends in pressure and a put past
+them ends `Failed`, each with status 7, whatever the other kind holds. A get
+that ended keeps its place until the owner's port has returned the buffers
+its bytes left in, so a client whose gets end faster than those buffers
+return meets that pressure with fewer gets in flight than its places. The
 caps are the same on each device kind. On a device of the kind `hdd`,
 whose reads and writes share one queue, the storage holds a fill's write
 back while a get's read command stands at the device: one held write goes

@@ -425,3 +425,119 @@ fn a_release_the_namespace_refuses_keeps_the_put_charge() {
         assert!(reached.get().peer_put_cap);
     });
 }
+
+#[test]
+fn start_refuses_a_put_reserve_that_leaves_a_peer_s_gets_fewer_places_than_their_reserve() {
+    let reserving = |peer_put_reserve| OwnerConfig {
+        peer_put_reserve,
+        ..OWNER
+    };
+    assert_eq!((OWNER.peer_requests, OWNER.peer_get_reserve), (2, 1));
+    assert_eq!(started(reserving(1)), Ok(()), "one GET place stays");
+    for past in [2, 3, u32::MAX] {
+        assert_eq!(
+            started(reserving(past)),
+            Err((OwnerError::GetReserve, true)),
+            "a PUT reserve of {past}"
+        );
+    }
+}
+
+#[test]
+fn a_peer_s_gets_stop_at_their_places_and_its_begin_takes_the_reserved_slot() {
+    let config = OwnerConfig {
+        request_slots: 6,
+        peer_requests: 3,
+        peer_put_reserve: 1,
+        ..OWNER
+    };
+    scene_with(config, &PRINCIPALS, |mut scene| {
+        let live = |scene: &Scene<'_, '_>| {
+            let census = scene.owner.peer_census(PeerId(1));
+            census.active + census.draining
+        };
+        let mut reads = Vec::new();
+        for slot in [0, 1] {
+            let get = scene.get(1, request(slot, 1), 1);
+            scene.inject(1, &get);
+            scene.polls(1);
+            let read = crate::storage::owner_fixture::last_read(&scene.control).expect("a read");
+            scene.control.hold(read);
+            reads.push(read);
+        }
+        let third = scene.get(1, request(2, 1), 1);
+        scene.inject(1, &third);
+        scene.polls(2);
+        let errors: Vec<_> = (scene.sent(1).iter())
+            .filter(|reply| reply.kind == Kind::Error && reply.request == third.request)
+            .filter_map(|reply| Status::from_wire(reply.status))
+            .collect();
+        let refused = scene.owner.serve_report().refused_pressure;
+        assert_eq!(
+            (
+                live(&scene),
+                refused.peer,
+                refused.busy + refused.table + refused.reads,
+                errors
+            ),
+            (2, 1, 0, vec![Status::RequestPressure]),
+            "the third GET is refused at the peer's two GET places while a slot of its share is free"
+        );
+        scene.begin(1, request(3, 1), 5);
+        let put = scene.owner.put_report();
+        assert_eq!(
+            (
+                live(&scene),
+                scene.owner.put_occupancy().records[1],
+                put.begun,
+                put.refused_namespace
+            ),
+            (3, 1, 1, 0),
+            "the peer's BEGIN takes the slot its GETs left"
+        );
+        for read in reads {
+            scene.control.release(read);
+        }
+        scene.turns(20);
+    });
+}
+
+#[test]
+fn a_get_that_ended_keeps_its_place_until_the_link_returns_its_buffers() {
+    use super::link::TxRelease;
+    let config = OwnerConfig {
+        request_slots: 6,
+        peer_requests: 3,
+        peer_put_reserve: 1,
+        ..OWNER
+    };
+    scene_with(config, &PRINCIPALS, |mut scene| {
+        let object = (Some(Outcome::Complete), payload(1000, 1));
+        scene.nets[1]
+            .borrow_mut()
+            .set_tx_release(TxRelease::Withheld);
+        for _ in 0..2 {
+            assert_eq!(scene.read(1, 1, 0), object);
+        }
+        let census = scene.owner.peer_census(PeerId(1));
+        assert_eq!(
+            (census.active, census.draining),
+            (0, 2),
+            "premise: both GETs ended and their records wait for the link's returns"
+        );
+        let pressure = Outcome::Pressure(Status::RequestPressure);
+        assert_eq!(
+            scene.read(1, 1, 0).0,
+            Some(pressure),
+            "a third GET finds both GET places held"
+        );
+        assert_eq!(scene.owner.serve_report().refused_pressure.peer, 1);
+        scene.nets[1].borrow_mut().release_tx();
+        scene.turns(4);
+        assert_eq!(
+            scene.read(1, 1, 0),
+            object,
+            "the returned buffers free the places"
+        );
+    });
+}
