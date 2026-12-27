@@ -23,12 +23,18 @@ const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
 const RUN: Duration = Duration::from_secs(60);
 
 /// `probed` runs the tool with `words` behind its name, from the checkout's top as a tool's top
-/// level, and returns its ending. The commands of these cases are `bash` programs, which take the
-/// tool's environment: the helper takes out of it the variables by which an environment gives a
-/// noninteractive `bash` a startup file or a trace, and each variable whose name starts with
-/// `BASH_FUNC_`, by which it gives one an exported function, and no other.
+/// level, and returns its ending, as [`started`] starts the built binary.
 fn probed(words: &[&str]) -> Output {
-    let mut command = Command::new(BINARY);
+    started(Command::new(BINARY), words)
+}
+
+/// `started` runs `command`, a start of the built binary, with the checkout's top as a tool's top
+/// level, the tool's name and `words` behind it, and returns its ending. The commands of these
+/// cases are `bash` programs, which take the tool's environment: the helper takes out of it the
+/// variables by which an environment gives a noninteractive `bash` a startup file or a trace, and
+/// each variable whose name starts with `BASH_FUNC_`, by which it gives one an exported function,
+/// and no other.
+fn started(mut command: Command, words: &[&str]) -> Output {
     command
         .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
         .arg("lane-probe")
@@ -327,6 +333,43 @@ fn a_command_that_does_not_start_exits_1_with_the_reason() {
         lines[0].starts_with("lane-probe: the command is not started: "),
         "{err}"
     );
+}
+
+/// Where the tool cannot read its command's exit, it exits 1 with one line that gives the system's
+/// reason, behind the copy as each refusal there stands: on a line of its own behind a last line
+/// with no line feed, and with no byte of the tool's ahead of it behind a last line that ended and
+/// behind no output. `env` starts the tool with SIGCHLD ignored, in the tool's process alone, so
+/// the system takes the command's exit itself and the tool's wait for it fails.
+#[test]
+fn a_command_whose_exit_is_not_read_exits_1_with_the_reason_on_a_line_of_its_own() {
+    let rows = [
+        (
+            "a last line with no line feed",
+            "printf 'owner: a lab build' >&2; exit 2",
+            "owner: a lab build\n",
+        ),
+        (
+            "a last line that ended",
+            "echo 'owner: a lab build' >&2; exit 2",
+            "owner: a lab build\n",
+        ),
+        ("no output", "exit 2", ""),
+    ];
+    for (row, program, ahead) in rows {
+        let mut ignoring = Command::new("/usr/bin/env");
+        ignoring.args(["--ignore-signal=CHLD", "--"]).arg(BINARY);
+        let ran = started(ignoring, &script("2", "", LAB, program));
+        let (out, err) = (text(&ran.stdout), text(&ran.stderr));
+        assert_eq!(ran.status.code(), Some(1), "{row}: {out}{err}");
+        let reason = err
+            .strip_prefix(ahead)
+            .and_then(|line| line.strip_prefix("lane-probe: the command's exit was not read: "))
+            .and_then(|reason| reason.strip_suffix('\n'));
+        assert!(
+            out.is_empty() && reason.is_some_and(|reason| !reason.contains('\n')),
+            "{row}: {out}{err}"
+        );
+    }
 }
 
 /// Words the tool cannot read exit 2 with the usage and start no command: fewer than a status, a
