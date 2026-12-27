@@ -1933,23 +1933,32 @@ fn a_seek_over_entries_decided_ahead_of_their_slot_gives_each_its_own_fate() {
 
 /// Identity exclusion and key supersession preserve `Seek` both before its first slot search and after a search on
 /// either side of the probe slot. A slot search records its slot, so the slot-decided probe changes `Seek` in each
-/// of those states, confirming that the `Debug` comparison detects the search.
+/// of those states, confirming that the `Debug` comparison detects the search. The patch holds a slot below the
+/// lower searched slot and one on each side of the probe's slot between the two searched ones, so the cursor a
+/// search leaves is never the probe's own place in the slot list and the one behind the lower search stands inside
+/// the list: in these states a decided entry that moved the cursor alone shows as well.
 #[test]
 fn an_entry_decided_ahead_of_its_slot_leaves_the_seek_as_it_was() {
-    let (live, gone) = (owner(7, &[(5000, 1)]), owner(30, &[(7000, 1)]));
-    let records = [Record::Insert(live.clone()), remove(&gone, Cause::Evict)];
+    let live = [
+        owner(2, &[(5100, 1)]),
+        owner(7, &[(5000, 1)]),
+        owner(35, &[(5200, 1)]),
+    ];
+    let gone = owner(30, &[(7000, 1)]);
+    let mut records: Vec<Record> = live.iter().cloned().map(Record::Insert).collect();
+    records.push(remove(&gone, Cause::Evict));
     let mut medium = Medium::default();
     let end = medium.write(0, packed(0, &records));
     let (_, report, patch) = medium.patch(0, &[suffix(0, end, end)]);
     assert_eq!(report.excluded, [identity_of(&gone)]);
+    assert!(
+        report.withheld.is_empty(),
+        "premise: the patch holds the slots 2, 7 and 35"
+    );
     // Only the slot decides this entry: its key and its unit lie outside the suffix's.
-    let plain = |slot: usize| {
-        let mut entry = owner(slot, &[(100, 1)]);
-        entry.key[17] = 1;
-        entry
-    };
+    let plain = |slot: usize| owner(slot, &[(100, 1)]);
     let (mut keyed, slotted) = (plain(30), plain(30));
-    keyed.key = live.key;
+    keyed.key = live[1].key;
     let probes = [
         (&gone, Fate::Excluded, false),
         (&keyed, Fate::Superseded, false),
@@ -1966,6 +1975,11 @@ fn an_entry_decided_ahead_of_its_slot_leaves_the_seek_as_it_was() {
                     fate,
                     Fate::Kept,
                     "premise: slot {slot} is free in the patch"
+                );
+                assert_ne!(
+                    state(&seek),
+                    state(&Seek::default()),
+                    "premise: the search of slot {slot} wrote the seek"
                 );
             }
             let before = state(&seek);
