@@ -155,11 +155,11 @@ pub(crate) fn crossing(
     let Some(disk) = disk else {
         return match disks.iter().any(|disk| disk.volume == record.active) {
             true => Crossing::Abandon,
-            false => Crossing::Unfit(NoDisk::unfit(held.layout, None)),
+            false => Crossing::Unfit(NoDisk::Unlisted(volume)),
         };
     };
     if held.layout.check_created_on(disk.units).is_err() {
-        return Crossing::Unfit(NoDisk::unfit(held.layout, Some(disk.units)));
+        return Crossing::Unfit(NoDisk::small(volume, held.layout, disk.units));
     }
     if errs(view, disk) {
         return Crossing::Unfit(NoDisk::Failed(volume));
@@ -288,13 +288,14 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             return (Verdict::Wait(Reason::Budget), None);
         }
         let record = &records.record;
-        let verdict = match self.reconciler.claim(gate, record.shard, evidence) {
-            Ok(Some(read)) if read.value().held => Verdict::Wait(Reason::Held),
-            Ok(Some(_)) => Verdict::Advance,
+        let (verdict, decision) = match self.reconciler.claim(gate, record.shard, evidence) {
+            Ok(Some(read)) => match (read.value().held, read.value().request) {
+                (true, made) => (Verdict::Wait(Reason::Held), Decision::Hold(Some(made))),
+                (false, made) => (Verdict::Advance, Decision::Provision(made)),
+            },
             Ok(None) => return (Verdict::Wait(Reason::Moved), None),
             Err(error) => return (self.failed(error), None),
         };
-        let decision = single_reach(record, evidence);
         self.telemetry.events.decided(decision);
         (verdict, Some(Replaced::Decided(decision)))
     }
@@ -330,7 +331,14 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let shard = records.record.shard;
         let next = crossing(tick.view, (records, volume), &self.moving());
         let crossed = match next {
-            Crossing::Wait(_) => return (Verdict::Wait(Reason::Attacher), None),
+            Crossing::Wait(blocker) => {
+                let reason = match blocker {
+                    Blocker::StoreUnavailable => Reason::NoDisk(NoDisk::Unread(volume)),
+                    Blocker::LossUnconfirmed => Reason::Unconfirmed,
+                    _ => Reason::Attacher,
+                };
+                return (Verdict::Wait(reason), None);
+            }
             Crossing::Unfit(none) => return (Verdict::Wait(Reason::NoDisk(none)), None),
             Crossing::Attach(at, instance) => {
                 if !budget.spend_write() {

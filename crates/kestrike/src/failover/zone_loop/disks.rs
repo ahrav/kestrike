@@ -36,6 +36,12 @@ pub enum NoDisk {
     },
     /// The host of the volume's attach event lives at another instance than the event binds.
     Rebound(Host),
+    Unlisted(VolumeId),
+    Small {
+        volume: VolumeId,
+        needed: u64,
+        units: u64,
+    },
     Draining(Host),
     Era(Host),
     Elsewhere(VolumeId),
@@ -45,15 +51,20 @@ pub enum NoDisk {
 }
 
 impl NoDisk {
-    pub(super) fn unfit(layout: Layout, largest: Option<u64>) -> Self {
-        let needed = layout.units.saturating_add(PAYLOAD_UNIT_MIN);
-        Self::Unfit { needed, largest }
+    pub(super) fn small(volume: VolumeId, layout: Layout, units: u64) -> Self {
+        Self::Small {
+            volume,
+            needed: needed(layout),
+            units,
+        }
     }
 
     pub(super) fn blocker(self) -> Option<Blocker> {
         match self {
             Self::Unread(_) => Some(Blocker::StoreUnavailable),
             Self::Unfit { .. }
+            | Self::Unlisted(_)
+            | Self::Small { .. }
             | Self::Era(_)
             | Self::Draining(_)
             | Self::Elsewhere(_)
@@ -62,6 +73,10 @@ impl NoDisk {
             Self::Unit => None,
         }
     }
+}
+
+fn needed(layout: Layout) -> u64 {
+    layout.units.saturating_add(PAYLOAD_UNIT_MIN)
 }
 
 pub(super) fn left_by_create(held: &VolumeRecord, shard: Shard, layout: Layout) -> bool {
@@ -99,7 +114,10 @@ pub fn pick(
         }
     }
     let largest = free.iter().map(|disk| disk.units).max();
-    let unfit = NoDisk::unfit(receipt.layout, largest);
+    let unfit = NoDisk::Unfit {
+        needed: needed(receipt.layout),
+        largest,
+    };
     let answer = unread.map_or(unfit, NoDisk::Unread);
     if unread.is_some() && receipt.phase == Phase::Issued {
         return Err(answer);
