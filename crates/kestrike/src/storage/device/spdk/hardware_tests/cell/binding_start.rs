@@ -940,6 +940,9 @@ fn native(text: &str) -> Result<Mappings, MappingsError> {
     parsed(text)
 }
 
+/// `parsed` reads `text` with the start commit's `Mappings::read`, which takes a path, since that commit's parser of
+/// a text is private to its module. It writes `text` to an anonymous memory file and hands over that file's
+/// `/proc/self/fd` path. A failure of the memory file or of the write is `MappingsError::Io`.
 fn parsed(text: &str) -> Result<Mappings, MappingsError> {
     use std::io::Write;
     let mut image = super::tools::anonymous(libc::MFD_CLOEXEC).map_err(MappingsError::Io)?;
@@ -949,6 +952,9 @@ fn parsed(text: &str) -> Result<Mappings, MappingsError> {
 
 const STATED: [&str; 3] = ["nvme.kind=", "nvme.serial=", "nvme.pci="];
 
+/// `stated_whole` returns true where the three values that a format 4 record states for its volume are well formed.
+/// `kind` is `ebs`, `nvme` or `hdd`. `serial` is 1 to 20 printable ASCII bytes with no space and no `=`, or `vol`
+/// and hexadecimal digits of any count. `pci` is two numbers of four lowercase hexadecimal digits joined by `:`.
 fn stated_whole(kind: &str, serial: &str, pci: &str) -> bool {
     let hex = |part: &str| {
         part.len() == 4 && (part.bytes()).all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
@@ -960,6 +966,12 @@ fn stated_whole(kind: &str, serial: &str, pci: &str) -> bool {
         && (pci.split_once(':')).is_some_and(|(vendor, device)| hex(vendor) && hex(device))
 }
 
+/// `format_3_of` rewrites the format 4 record `text` into format 3, the one format that the start commit reads:
+/// `format=4` becomes `format=3`, the `STATED` lines go with their line endings, and every other byte stays. Beside
+/// the rewritten text it returns the volume's stated kind and serial, or `None` for a record of no volume.
+///
+/// It returns `None` for the whole where no line reads `format=4`, where a `STATED` line stands twice, where a
+/// volume lacks one of the three, where a record of no volume holds one, and where `stated_whole` returns false.
 fn format_3_of(text: &str) -> Option<(String, Option<(&str, &str)>)> {
     let at = |line: &str| line.as_ptr().addr() - text.as_ptr().addr();
     let format = text.lines().find(|line| *line == "format=4")?;
@@ -1003,6 +1015,14 @@ fn format_3_of(text: &str) -> Option<(String, Option<(&str, &str)>)> {
     Some((restated, fields))
 }
 
+/// `restated` reads the format 4 record `text` through `format_3_of` and holds the stated kind and serial to the
+/// volume that `parsed` returns. It returns `Ok(None)` where `format_3_of` rewrites nothing and where the rewritten
+/// text does not parse.
+///
+/// # Errors
+///
+/// `restated` returns the refusal of `volume_alone`, and one of its own where the stated kind is not `ebs` or the
+/// stated serial is not the one that the record's volume ID gives.
 fn restated(text: &str) -> Result<Option<Mappings>, String> {
     let Some((restated, stated)) = format_3_of(text) else {
         return Ok(None);
@@ -1035,6 +1055,10 @@ fn read_whole(path: &Path) -> Result<Option<Mappings>, String> {
     }
 }
 
+/// `stop_serial` returns the serial of the mappings record of `state` that reads whole, under any stored boot ID and
+/// instance ID. Where that record holds anything but one `ebs` volume bound from the driver `nvme`, `stop_serial`
+/// returns a refusal. Where no mappings file stands it reads the record at `DISCARD`, and where no record reads
+/// whole it returns `Ok(None)`.
 pub(crate) fn stop_serial(state: &Path) -> Result<Option<String>, String> {
     let Some(mappings) = unlocked(state, read_whole)? else {
         return Ok(None);

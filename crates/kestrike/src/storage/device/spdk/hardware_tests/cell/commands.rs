@@ -385,8 +385,9 @@ impl Owner for Binder {
 
 /// `unit_env` is the launch data `start` gives every kind's owner unit: each variable of `PASSED` that the starter
 /// holds as UTF-8 text, then the start's ordinal and `workload_sha256`, the digest of the workload snapshot `start`
-/// chose the owner by. The starter's event and peer variables are not among them. `submitted` adds the kind's own
-/// variables behind these.
+/// chose the owner by. The starter's event, peer, boundary and arm variables are not among them. `submitted` adds
+/// the kind's own variables behind these, and the unit unsets each of the starter's variables named here that the
+/// kind does not set.
 pub(crate) fn unit_env(var: Var<'_>, ordinal: u64, workload_sha256: &str) -> Vec<(String, String)> {
     let mut env = passed_env(var);
     env.push((Reader::name(ORDINAL), ordinal.to_string()));

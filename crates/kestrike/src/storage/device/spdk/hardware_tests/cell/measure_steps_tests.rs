@@ -4045,6 +4045,59 @@ fn refused_beside_another_identity(scene: &str) {
     assert_eq!(mark, unreturned, "{scene}: the mark stays unless resolved");
 }
 
+/// A rollback takes another file from the identity's name, and the claim's own file stands at that name again ahead
+/// of the return. The run is refused with the claim unresolved: the identity and the mark link the claim's file and
+/// the other file stays at the aside name. The next command of the same line is cut as `identity-unsynced` and
+/// moves none of the three.
+#[test]
+fn a_claim_s_own_file_put_back_inside_its_rollback_refuses_the_run_and_cuts_the_next_command() {
+    let _quiet = super::binding::spawn_quiet();
+    let scratch = Scratch::new();
+    let (dir, inputs) = (scratch.path(), inputs(scratch.path()));
+    let user = owner(dir);
+    let (named, mark) = (dir.join("cell-identity"), dir.join("cell-identity.tmp"));
+    let aside = dir.join(format!("cell-identity.{}.aside", std::process::id()));
+    let fresh = |_: &OwnerLock| Ok(device(&inputs, Binding::Bind));
+    let rolled_back = |state: &Path, line: &str| {
+        let (side, at) = (dir.join("side"), named.clone());
+        state::TAKING.set(Some(Box::new(move || {
+            std::fs::write(&side, "another\n").unwrap();
+            std::fs::rename(&side, &at).unwrap();
+        })));
+        let (own, at) = (mark.clone(), named.clone());
+        state::RETURNING.set(Some(Box::new(move || {
+            std::fs::hard_link(&own, &at).unwrap();
+        })));
+        let unsynced =
+            |_: &Path| -> io::Result<()> { Err(io::Error::from_raw_os_error(libc::EIO)) };
+        super::measure::claimed_by(state, line, super::ledger::linked, unsynced)
+    };
+    let run = || admit_by(&inputs.base(), user, fresh, rolled_back).map(drop);
+    let refused = freed(run).unwrap_err();
+    let unreached = [
+        state::TAKING.take().is_some(),
+        state::RETURNING.take().is_some(),
+    ];
+    assert_eq!(unreached, [false; 2], "each seam it set ran");
+    let unreturned = "KESTRIKE_CELL_STATE: cell-identity was linked and unsynced, and an entry taken from its name was not returned: ";
+    assert!(refused.starts_with(unreturned), "{refused}");
+    let claim = identity_of(&mark);
+    let stands = |what: &str| {
+        let names = (identity_of(&named), identity_of(&mark));
+        assert_eq!(names, (claim, claim), "{what}: both names link one file");
+        let taken = std::fs::read(&aside).unwrap();
+        assert_eq!(taken, b"another\n", "{what}: the aside name");
+    };
+    stands("behind the refused run");
+    let next = || {
+        let admitted = admit(&inputs.base(), user, fresh)?;
+        begun(dir, &admitted.device, admitted.left).map_err(|(why, _)| why)
+    };
+    let cut = "identity-unsynced: cell-identity's claim of an earlier command has no verdict";
+    assert_eq!(freed(next), Err(cut.to_owned()));
+    stands("behind the next command");
+}
+
 #[test]
 fn another_identity_that_arrives_inside_the_rollback_s_sync_refuses_the_run_and_retires_nothing() {
     let _quiet = super::binding::spawn_quiet();
@@ -4581,13 +4634,22 @@ fn a_lookup_that_fails_behind_a_successful_link_leaves_the_identity_and_ends_sta
         "cell-identity.<pid>.aside of an identity's removal that stopped, each later measure or start of that ",
         "run, cycle, size and device that reaches the mark is cut as identity-unsynced, until the cell's pass ",
         "that empties the state directory, or the operator on the rig at rest, removes the entry of the mark's ",
-        "device and inode number at one of those two names and then the mark. A cell-identity of another device ",
-        "or inode number stays. Where a ",
+        "device and inode number at one of those two names and then the mark. A sync of the state directory goes ",
+        "between the two removals: without it a loss of power can bring the entry back with no mark beside it. ",
+        "A cell-identity of another device or inode number stays. Where a ",
         "mappings record of this boot stands in the state directory, the operator removes the mark alone and ",
         "leaves cell-identity: a command that finds a bound volume and no identity record refuses the state ",
         "directory with exit 2. The next command that goes on to claim or admit removes a mark with one link.",
     );
     assert!(usage.contains(repeated), "{repeated}");
+    let unread = concat!(
+        "Exit 2 also where, behind the admission, the command cannot open the admitted directory or an entry at ",
+        "cell-identity, cell-identity.tmp, cell-record or cell-samples in it. By then it has bound nothing, its ",
+        "cell-identity stands, and an earlier run's cell-record and cell-samples are removed where that removal ",
+        "did not fail. A verdict identity-unsynced of that admission is dropped: the refusal names the unread ",
+        "directory alone.",
+    );
+    assert!(usage.contains(unread), "{unread}");
 }
 
 /// `admitted_start` returns code 1 with `identity-unsynced` where a claim killed before its verdict holds the

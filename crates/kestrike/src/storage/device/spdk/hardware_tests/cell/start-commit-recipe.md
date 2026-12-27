@@ -1491,7 +1491,9 @@ full commit whose recipe ran; the pair file's two rows, the measure copy's SHA-2
 copy's, each ahead of two spaces and the copy's name in `$kind`; the count file's line, the measure copy's
 SHA-256, two spaces and `codegen-units=1`; and in a later build the symbols file's line, the measure copy's
 SHA-256, two spaces and `passed`. Whoever runs a publishing block keeps those lines, byte for
-byte, in a file outside the kind's directory.
+byte, in a file outside the kind's directory. In December 2026 publishing blocks of this recipe built the
+executables of six check runs and of ten closing runs of the kind `ebs`, and the receipts of those blocks are
+kept outside this repository.
 
 Whoever uses a pair (a measured run, the device-tests check of the cell stack) runs these commands first, as
 a command of its own, from the root of a checkout of the commit that holds this file, with `kind` set to the kind's directory, `trees` to the pair's two commits as

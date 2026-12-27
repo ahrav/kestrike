@@ -1181,6 +1181,9 @@ fn every_prctl_call_in_the_cell_s_sources_passes_the_option_and_four_operands_of
     assert_eq!(prctl_operands(made), [(5, 5, 4), (12, 5, 2), (15, 5, 0)]);
 }
 
+/// The launcher takes each inherited `KESTRIKE_CELL_CASE_` setting out of the environment of the case it starts. A
+/// launcher that left `DIGEST_LAUNCH` there would start that case as the digest child, which passes and prints
+/// `ENDED`.
 #[test]
 fn the_case_launcher_scrubs_an_inherited_case_marker() {
     use super::commands_tests::{CHILD_LIMIT_S, DIGEST_LAUNCH, ENDED, lines_of};

@@ -635,6 +635,8 @@ impl Stood {
 }
 
 /// `Case::verdict` and `exercise::judged_under` refuse an open that `Opening::unread` reads true for with `UNREAD`.
+/// `judged_under` asks `boundary::given` first, so an unread open whose scene holds a part of a successor's event,
+/// peer and boundary reads `GATED_SUCCESSOR`, or `boundary::UNMARKED` where the boundary alone is missing.
 pub(crate) const UNREAD: &str = "the judged open's gated start's record is unread";
 
 fn fixture_returned(code: &str) -> bool {
