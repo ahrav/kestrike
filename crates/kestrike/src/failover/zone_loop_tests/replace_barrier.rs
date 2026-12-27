@@ -683,8 +683,15 @@ fn each_mark_s_writer_is_held_by_its_own_ceiling_alone() {
     use crate::storage::store::Tracked;
     let [unmarked, fenced, judged] = one_mark_each();
     let key = Key::Replacement(unmarked.request.shard);
-    let writes =
-        || [&fenced, &judged].map(|next| (next.admits(&unmarked), next.creation(&key).map(drop)));
+    let store = crate::storage::store::sim::Shared::new();
+    let writes = || {
+        [&fenced, &judged].map(|next| {
+            (
+                next.admits(&unmarked),
+                next.creation(&key, &store).map(drop),
+            )
+        })
+    };
     let (open, held) = (
         (Ok(()), Ok(())),
         (Err(SuccessorRule::State), Err(CodecError::Version)),

@@ -569,7 +569,7 @@ pub trait Tracked: Record + sealed::Sealed {
     }
 
     /// Record kinds can override `creation` to restrict which formats a create writes.
-    fn creation(&self, key: &Key) -> Result<Vec<u8>, CodecError> {
+    fn creation(&self, key: &Key, _store: &impl Store) -> Result<Vec<u8>, CodecError> {
         self.encoded(key)
     }
 
@@ -632,12 +632,24 @@ impl Tracked for ShardRecord {
     /// Encoding errors take precedence over `CodecError::Version` when [`ShardRecord::creatable`] rejects the
     /// record. A named checkpoint must identify an activated session of the record's generation at or below
     /// `g * 2^32 + 2E`; any other name returns `CodecError::Field` before the `creatable` check.
-    fn creation(&self, key: &Key) -> Result<Vec<u8>, CodecError> {
+    ///
+    /// `creation` returns `CodecError::PageCap` with both sizes when the page cap exceeds the smallest
+    /// [`Store::limit`] of the record's page keys, after the [`ShardRecord::loadable`] check and before the
+    /// `creatable` check.
+    fn creation(&self, key: &Key, store: &impl Store) -> Result<Vec<u8>, CodecError> {
         let bytes = self.encoded(key)?;
         if !self.names_own_session() || !crate::storage::page_coverage::fence_fits(self.pages) {
             return Err(CodecError::Field);
         }
         self.loadable()?;
+        let cap = u64::from(self.page_cap.get());
+        let limit = (0..self.pages.get())
+            .map(|page| store.limit(&Key::Page(self.shard, page)))
+            .min()
+            .map_or(0, |limit| u64::try_from(limit).unwrap_or(u64::MAX));
+        if cap > limit {
+            return Err(CodecError::PageCap { cap, limit });
+        }
         match self.creatable() {
             true => Ok(bytes),
             false => Err(CodecError::Version),
@@ -767,7 +779,7 @@ impl Tracked for Receipt {
         *key == Key::Replacement(self.request.shard)
     }
 
-    fn creation(&self, key: &Key) -> Result<Vec<u8>, CodecError> {
+    fn creation(&self, key: &Key, _store: &impl Store) -> Result<Vec<u8>, CodecError> {
         let fence = self.fence.is_some() && !loss::marks_written();
         let judged = self.judged.is_some() && !loss::judged_written();
         if fence || judged {
@@ -1164,7 +1176,9 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     pub fn create<R: Tracked>(&mut self, key: Key, value: R) -> Result<Read<R>, StoreError> {
         self.admit()?;
         self.namespaced(&value)?;
-        let bytes = value.creation(&key).map_err(StoreError::Codec)?;
+        let bytes = value
+            .creation(&key, &self.store)
+            .map_err(StoreError::Codec)?;
         let version = self.submit(&key, &Write::Create(bytes))?;
         let created = self.adopt(key, version, value);
         self.settle_one(created)
@@ -1187,6 +1201,7 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     /// for it, or reads absent while the client holds a mark for it.
     /// The record's named checkpoint must identify an activated session of the record's generation at or below
     /// `g * 2^32 + 2E`; any other name returns [`StoreError::Codec`] with `CodecError::Field` before any request.
+    /// The record's page cap must fit within the smallest [`Store::limit`] among the shard's page keys.
     pub fn create_shard(&mut self, record: ShardRecord) -> Result<Read<ShardRecord>, StoreError> {
         self.check_shard(&record)?;
         let empty = Write::Create(CoveragePage::default().encode());
@@ -1209,7 +1224,7 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         self.admit()?;
         self.namespaced(record)?;
         record
-            .creation(&Key::Shard(record.shard))
+            .creation(&Key::Shard(record.shard), &self.store)
             .map(drop)
             .map_err(StoreError::Codec)
     }
