@@ -2158,10 +2158,12 @@ What the read does not see:
   `key 103:01:50991902` reads. An empty or a partial key makes the lookup a read that shows nothing, at
   either of its statuses. The lookup reads the host's own lock table only where the shell's mount table shows
   it:
-  `awk '$5 == "/proc" || $5 == "/proc/locks" { print $5, $(NF-2) }' /proc/self/mountinfo; cat /proc/locks > /dev/null; echo "locks $?"`
-  prints one line, `/proc proc`, and then `locks 0`. A second line, a line of `/proc/locks`, another type or
+  `awk '$5 == "/proc" || $5 == "/proc/locks" { print $5, $(NF-2) }' /proc/self/mountinfo && cat /proc/locks > /dev/null; echo "locks $?"`
+  prints one line, `/proc proc`, and then `locks 0`. The status is that of the scan and the read together:
+  the read of the lock table runs only behind a scan of the mount table that ended at status 0, so `locks 0`
+  stands only where both succeeded. A second line, a line of `/proc/locks`, another type, an error line or
   another status shows a table that a mount covers, that is not the host's one procfs or that cannot be read,
-  and the lookup is then a read that shows nothing.
+  or a scan that did not reach the table's end, and the lookup is then a read that shows nothing.
   The lookup prints a line for
   each process that holds that lock, as an owner's process and a soak run do, and exits 0 with such a
   line and 1 with none. Only behind `findmnt 0` with one whole pair, `stat 0` with one whole number and a
@@ -3610,11 +3612,21 @@ statements, and what does not:
   not stand they printed `findmnt 1` with no pair, and an error line and `stat 1` with no number, and the key
   then printed as `00:00:`. The lookup printed no line and exited 1 while no process held the file's lock, and
   one line, of the process that held it, at status 0 while a background `flock` held it. Its check of the
-  lock table ran there and on the host of the read's earlier form, each time in
+  lock table, in its present form, whose one status is that of the scan of the mount table and the read of
+  the lock table together, ran on one aarch64 host (Linux 6.12, GNU Awk 5.1.0, GNU coreutils 8.32, bash 5.2)
+  as an unprivileged user, in refusing outcomes alone. That host's mount table names `/proc` twice, so the
+  check printed two lines of `/proc proc` and `locks 0`. Over a path that does not stand, in the mount
+  table's place, the scan printed an error line and the check `locks 2`. With `exit 1` behind the print in
+  the `awk` program, which makes a scan that ends at status 1 behind its first row with no error line, the
+  check printed one line of `/proc proc` and `locks 1`. Over a path that does not stand, in the lock table's
+  place, behind a scan that succeeded, it printed an error line and `locks 1`. The check's earlier form,
+  whose status was the read's alone, printed `locks 0` over each of those two failed scans on that host.
+  That earlier form had run on the hosts of the read's two forms, each time in
   one outcome, the refusing one: each host's mount table names `/proc` twice, so the check printed two lines
-  of `/proc proc` and `locks 0`, by which those lookups are reads that show nothing, and no run shows its one
-  line of a host's own table or a covered
-  `/proc/locks`. The read ran 0 times as root, 0 times on the lock file of a state directory, 0 times beside
+  of `/proc proc` and `locks 0`, by which those lookups are reads that show nothing. No run shows the check's
+  one line and `locks 0` of a host's own table, and none a covered
+  `/proc/locks`: the host of the present form refuses a user namespace, so no table that names `/proc` once
+  was made there. The check ran 0 times as root. The read ran 0 times as root, 0 times on the lock file of a state directory, 0 times beside
   an owner's process or a soak run, and 0 times on an overlay mount. In its earlier form, which took the
   device and the inode from one `stat` and built the key from that device number, the `stat` ran on one
   aarch64 host in both outcomes, and its key printed whole there. The forms step 4
