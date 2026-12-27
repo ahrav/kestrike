@@ -121,3 +121,35 @@ fn control_the_reader_refuses_a_phase_that_opens_over_an_open_read_back() {
     let text = without(|line| line.starts_with("{\"phase\":\"read_back\",\"end_us\":"));
     File::read(&text);
 }
+
+/// The read-back's closing line closes the read-back its opening line opened: with no opening
+/// line ahead of it, it stands out of its place.
+#[test]
+#[should_panic(expected = "is out of its place")]
+fn control_the_reader_refuses_a_read_back_s_closing_line_with_no_opening_line_ahead_of_it() {
+    let text = without(|line| line.starts_with("{\"phase\":\"read_back\",\"begin_us\":"));
+    File::read(&text);
+}
+
+/// And the read-back's two lines stand behind the steady phase: a file that holds them behind
+/// the load's closing line holds them out of their place.
+#[test]
+#[should_panic(expected = "is out of its place")]
+fn control_the_reader_refuses_a_read_back_s_two_lines_ahead_of_the_steady_phase() {
+    let whole = without(|_| false);
+    let read_back = |line: &str| line.starts_with("{\"phase\":\"read_back\",");
+    let moved: Vec<&str> = whole.lines().filter(|line| read_back(line)).collect();
+    assert_eq!(moved.len(), 2, "the read-back's two lines");
+    let mut text = String::new();
+    for line in whole.lines().filter(|line| !read_back(line)) {
+        text.push_str(line);
+        text.push('\n');
+        if line.starts_with("{\"phase\":\"load\",\"end_us\":") {
+            for line in &moved {
+                text.push_str(line);
+                text.push('\n');
+            }
+        }
+    }
+    File::read(&text);
+}
