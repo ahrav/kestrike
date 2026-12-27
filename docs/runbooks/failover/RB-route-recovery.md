@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 82 |
+| Revision | 83 |
 | Status | DRAFT |
 | Outcome | The operator knows what the recovery alarm means and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `recovery` and whose `runbook` is this guide. The rows `hold-no-holder`, `suffix-only`, `recovery-stuck`, `shard-blocked`, `shard-recovering`, `fresh-refused`, `owner-stalled`, `owner-ended-fault`, `metadata-unsupported`, `first-format-held`, `replacement-held` and `volume-unnamed` name their procedures directly. An owner entry that reads `entries.metadata` `unsupported`, `foreign-format`, `format-mismatch` or `slot-unreadable` fires no row of this guide; [the section below](#an-owner-entry-that-reads-entriesmetadata-unsupported) routes it. An owner entry that reads `other-device` or `blank-device` fires no row either; [its section below](#an-owner-entry-that-reads-entriesmetadata-other-device-or-blank-device) routes it. An owner entry with `entries.metadata` `unloadable` that RB-blocker's step 3 sends to the row `load-refused` enters at that row. |
@@ -342,7 +342,8 @@ present build's format, which stays this guide's observation. Step M1 states whi
 area; two declared write ranges that differ show no other root on the volume. On an `nvme` or `hdd` device an equal root version
 leaves a second cause beside damage: a block-write verdict that changed between attaches, which step M1 names.
 On every device kind an equal root version leaves one more: a suffix insert that the load refuses, which step M1
-names with the entry's `entries.load_cause` and `entries.retention`, the fields that show it.
+names with the entry's `entries.load_cause` and `entries.retention`, fields whose values are consistent with it
+and do not show it: a block whose checksum fails gives the same cause and counts.
 
 ## A warm load refused `unrestorable`
 
@@ -354,14 +355,21 @@ warm install refused a pair the clock withholds, and `saved` or `limit` for ever
 refusal stands, so an earlier refusal keeps its own label and cause, or none, under an untrusted
 clock: where the slot's verdict refuses nothing, a load with an unread unit and a clock error reads `unreadable`,
 and a load whose slot decode withheld an entry reads `unrestorable` with the cause `saved`. The label `units`
-reads at two places. Where the checkpoint's own rows hold more units than the pool's capacity, the slot's verdict
+reads at two places. Where the checkpoint's own decoded rows hold more units than the pool's capacity and no
+earlier rule of the slot's verdict refuses the slot (`entries`, `bounds`, `key`, `slot`), the slot's verdict
 refuses `units` with the cause `limit` ahead of the clock's verdict, under either clock; that total counts every
-row of the checkpoint, also one that a later stage would omit. Where those rows fit, the `units` of the restored
+decoded row of the checkpoint, also one that a later stage would omit. Where those rows fit, the `units` of the restored
 entries is judged behind the clock's verdict and behind the conversion: a load whose restored entries pass the
 capacity and that may hold a present pair reads `unrestorable` with the cause `clock` under an untrusted clock and
 is held where no earlier refusal stands. Under a trusted reading the conversion can still refuse a pair
-`unrestorable` with the cause `clock` or `saved`; behind it the restored entries read `units` with the cause
-`limit` while they pass the capacity, and a set within the capacity still meets the load's later checks.
+`unrestorable` with the cause `clock` or `saved`; behind it the restored entries read `units` while they pass the
+capacity, and a set within the capacity still meets the load's later checks. That `units` carries the cause
+`limit` where the restored units pass the capacity also once the entries are left out that the load's reading
+keeps as expired members, and no cause where they fit it then: the storage is sound and the load holds. Where
+the conversion refuses more than one entry, an entry whose refusal holds decides the load's label and cause
+ahead of one that the cold fallback covers, whatever their order in the load: a pair that the clock withholds
+reads `unrestorable` with the cause `clock`, and an extent, tail or slot past the pool's geometry reads `bounds`
+with no cause, also where another entry of the load reads `saved` or `limit`.
 [RB-activation step 12](RB-activation.md#step-12-a-warm-restart-reads-a-trusted-clock) states the clock's
 prerequisite and its preflight. On AArch64 the shipped reader trusts a reading only behind a recorded daemon
 executable whose digest is an entry of its table of audited executables, which holds one entry, the build of
@@ -399,7 +407,12 @@ escalation records the line as unread, or as missing, partial or ambiguous, and 
 The refused load leaves admission closed, the bring-up held where its authority carries no flip request, nothing
 written to the device or the shard record by the refused load, and the checkpoint still named. What follows turns
 on the cause the load recorded (`entries.load_cause`). Under the cause `clock` each next start is refused the same
-way while the cause stands; this is no unattended cold fallback. Under the cause `saved` or `limit` with no slot
+way while the cause stands; this is no unattended cold fallback. Under `units` with no cause no fallback covers
+the refusal, and each next start is refused the same way until its reading omits the entries that the refused
+load kept as expired members: a reading whose earliest bound has reached their deadlines, one second later on a
+stepped scale. That start opens where its other checks pass
+([RB-blocker](RB-blocker.md#the-cold-fallback-behind-an-unloadable-warm-load) states who starts a held owner
+again). Under the cause `saved` or `limit` with no slot
 unit and no suffix block unread, the
 cold fallback covers the refusal
 ([RB-blocker](RB-blocker.md#the-cold-fallback-behind-an-unloadable-warm-load)): where the owner's composition
