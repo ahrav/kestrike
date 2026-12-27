@@ -88,6 +88,7 @@ pub(super) struct Window {
     tried: u32,
     rotor: u64,
     rest: u64,
+    origin: (u32, u32),
 }
 
 impl Window {
@@ -110,6 +111,7 @@ impl Window {
             tried: 0,
             rotor: 0,
             rest: 0,
+            origin: (0, 0),
         }
     }
 
@@ -121,13 +123,14 @@ impl Window {
     pub(super) fn refuse(&mut self, slots: usize) {
         self.victims = 0;
         self.chosen = 0;
-        self.pass_over(slots);
+        self.rest(slots);
     }
 }
 
 impl Window {
     fn span(&mut self, start: u64, len: u32) {
         (self.start, self.len) = (start, len);
+        self.origin = (0, 0);
         self.class = [UNNAMED; SPAN];
         (self.count, self.cursor) = (0, 0);
         self.phase = Phase::Pass;
@@ -153,6 +156,8 @@ impl Window {
         let start = (at + run).saturating_sub(wide);
         let last = at.min(payload - wide);
         self.span(start, (last + wide - start) as u32);
+        let low = (at - start) as u32;
+        self.origin = (low, low + run as u32);
     }
 
     fn pass_over(&mut self, slots: usize) {
@@ -224,17 +229,18 @@ impl Window {
         newest
     }
 
-    fn decide(&mut self, tables: &mut Tables<'_>, live: &Pool) {
+    fn decide(&mut self, tables: &mut Tables<'_>, live: &Pool, barred: &dyn Fn(u64) -> bool) {
         let records = live.records();
         let free = tables.extents().free_in(self.start, self.len);
         let newest = self.newest(tables);
         let (mut evictable, mut in_flight, mut read) = (0u128, 0u128, 0u128);
         for (index, holder) in self.holders[..self.count].iter().enumerate() {
-            let current = records[holder.slot as usize].ident.load(Ordering::Relaxed);
+            let record = &records[holder.slot as usize];
+            let current = record.ident.load(Ordering::Relaxed);
             match standing(current, holder.incarnation) {
-                Standing::Evictable => evictable |= 1 << index,
+                Standing::Evictable if !barred(record.fingerprint()) => evictable |= 1 << index,
                 Standing::InFlight => in_flight |= 1 << index,
-                Standing::Held | Standing::Gone => {}
+                Standing::Evictable | Standing::Held | Standing::Gone => {}
             }
             if current & VISITED != 0 {
                 read |= 1 << index;
@@ -281,6 +287,24 @@ impl Window {
         };
     }
 
+    fn nearest(&self) -> u32 {
+        let (low, high) = (self.origin.0 as usize, self.origin.1 as usize);
+        let len = self.len as usize;
+        let victim = |unit: usize| {
+            let class = usize::from(self.class[unit]);
+            (class < SPAN && self.victims >> class & 1 == 1).then_some(class as u32)
+        };
+        (0..len)
+            .flat_map(|step| {
+                let below = low.checked_sub(step + 1);
+                let above = Some(high + step).filter(|&unit| unit < len);
+                [below, above]
+            })
+            .flatten()
+            .find_map(victim)
+            .unwrap_or_else(|| self.victims.trailing_zeros())
+    }
+
     fn name(
         &mut self,
         tables: &mut Tables<'_>,
@@ -288,7 +312,7 @@ impl Window {
     ) -> Option<(Stepped, Option<(Victim, u32)>)> {
         let records = live.records();
         while self.victims != 0 {
-            let index = self.victims.trailing_zeros();
+            let index = self.nearest();
             let holder = self.holders[index as usize];
             let slot = holder.slot as usize;
             let current = records[slot].ident.load(Ordering::Relaxed);
@@ -328,6 +352,7 @@ impl Window {
         live: &Pool,
         units: u32,
         steps: usize,
+        barred: &dyn Fn(u64) -> bool,
     ) -> (Stepped, usize, Option<(Victim, u32)>) {
         let slots = live.records().len();
         if self.units != units {
@@ -344,7 +369,7 @@ impl Window {
                     if self.cursor < slots {
                         return (Stepped::Passing, scanned, None);
                     }
-                    self.decide(tables, live);
+                    self.decide(tables, live, barred);
                 }
                 Phase::Commit => {
                     if let Some((stepped, named)) = self.name(tables, live) {

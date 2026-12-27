@@ -77,10 +77,11 @@
 //! evicted as an anchored one is. A mismatch writes nothing and counts a stale mark, so
 //! `in_flight` and `in_flight_units` may under-count but never over-count.
 //!
-//! Budget. Selection spends only what the call's allowance leaves above
-//! [`Storage::commit_bundle`], which prepays the commit (hash, gate tries,
-//! the chain walk's bound, the fill-table scan) and the final mark try, so a
-//! chosen commit is never refused for budget. [`SELECT_MIN`] plus that
+//! Budget. Policy selection spends only the portion of the call's allowance above
+//! [`Storage::commit_bundle`], which prepays the commit (hash, gate tries, the
+//! chain walk's bound, the fill-table scan) and the final mark try, so a
+//! chosen commit has sufficient budget. A window step reads up to [`PASS`]
+//! slot records under the pool gate, outside the allowance. [`SELECT_MIN`] plus that
 //! bundle is the least allowance that makes one decision; less does nothing
 //! beyond the refusal.
 //!
@@ -337,8 +338,9 @@ impl<P: Platform> Storage<P> {
                 return None;
             };
             if let Some(units) = place {
+                let barred = |fingerprint: u64| self.shard_poisoned(fingerprint);
                 let mut window = self.maintain.window();
-                let (stepped, scanned, named) = window.step(tables, live, units, PASS);
+                let (stepped, scanned, named) = window.step(tables, live, units, PASS, &barred);
                 (report.scanned, report.window) = (scanned, Some(stepped));
                 let (victim, units) = named?;
                 report.units = units as usize;
@@ -459,6 +461,19 @@ impl<P: Platform> Storage<P> {
         }
         framed.mark_pending = live.pending_mark().is_pending();
         Ok(framed)
+    }
+
+    fn shard_poisoned(&self, fingerprint: u64) -> bool {
+        let Some(index) = self.index() else {
+            return false;
+        };
+        let route = index.hasher.reroute_unpaid(fingerprint, &index.geometry);
+        let Some(shard) = route.and_then(|route| index.image.shard(route.shard())) else {
+            return false;
+        };
+        // SAFETY: the index mapping is owned and initialized while the
+        // storage is live, which `&self` guarantees.
+        unsafe { shard.gate(&index.mapping) }.is_poisoned()
     }
 
     fn hand_past(
