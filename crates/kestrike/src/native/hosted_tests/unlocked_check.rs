@@ -17,10 +17,13 @@ fn a_check_reads_the_host_s_count_under_its_lock_alone() {
     let _live = Live::enter();
     let state = private_scratch("unlocked-check");
     let reads = Cell::new(0_u32);
+    let tried = Cell::new(None);
     let check_of = |state: &Path| {
         reads.set(0);
         let mut count = || {
             reads.set(reads.get() + 1);
+            // The read probes the check's lock: while the check holds it, `OwnerLock::acquire(state)` returns `WouldBlock` even in the same process.
+            tried.set(OwnerLock::acquire(state).err().map(|error| error.kind()));
             free(10)
         };
         let mut out = Vec::new();
@@ -43,6 +46,11 @@ fn a_check_reads_the_host_s_count_under_its_lock_alone() {
         check_of(&state),
         (0, refused_with("check:record"), 1),
         "the control: the lock is free"
+    );
+    assert_eq!(
+        tried.get(),
+        Some(std::io::ErrorKind::WouldBlock),
+        "the control's read stands while the check holds the lock"
     );
     let _ = std::fs::remove_dir_all(&state);
 }

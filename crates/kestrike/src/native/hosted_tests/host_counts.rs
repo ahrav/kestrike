@@ -89,8 +89,14 @@ fn a_pool_and_its_count_are_each_held_to_the_mount_of_the_directory_above() {
     UNREPORTED.set(libc::STATX_MNT_ID);
     let unreported = read_as(sysfs, &root);
     UNREPORTED.set(0);
+    // The pool's pin arms the hook for the count's pin. If that hook remains armed, `read_as` returned before pinning the count.
     UNREAD.set(Some(libc::EIO));
-    let pool = (read_as(sysfs, &root), UNREAD.take());
+    PINNED.set(Some(Box::new(|| PINNED.set(Some(Box::new(|| ()))))));
+    let pool = (
+        read_as(sysfs, &root),
+        UNREAD.take(),
+        PINNED.take().is_some(),
+    );
     let at_second_pin = || PINNED.set(Some(Box::new(|| UNREAD.set(Some(libc::EIO)))));
     PINNED.set(Some(Box::new(at_second_pin)));
     let count = (read_as(sysfs, &root), UNREAD.take());
@@ -98,7 +104,11 @@ fn a_pool_and_its_count_are_each_held_to_the_mount_of_the_directory_above() {
     let control = read_as(sysfs, &root);
     let _ = std::fs::remove_dir_all(&root);
     assert_eq!(unreported, None, "a kernel that reports no mount ID");
-    assert_eq!(pool, (None, None), "the pool's mount is compared");
+    assert_eq!(
+        pool,
+        (None, None, true),
+        "the pool's mount is compared, ahead of the count's pin"
+    );
     assert_eq!((count, armed), ((None, None), false), "the count's is");
     assert_eq!(control, Some(Free::from([(2048, 12)])));
 }
