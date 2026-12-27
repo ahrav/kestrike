@@ -1362,12 +1362,14 @@ fn shown(value: &str) -> String {
 fn record_slip(error: &MappingsError, arguments: &Arguments) -> Option<Slip> {
     let record = arguments.record();
     let release = arguments.reads_record();
-    // A release that named its volume compared none with a record of another format, and
-    // another build's release knows no expected volume, so this remedy names no build.
+    // A release that named its volume could not compare a volume from a record whose format this
+    // build refused, its own or another owner's, and another build's release knows no expected
+    // volume, so this remedy names no build.
     let named = matches!(arguments.action, Action::Release) && arguments.volume.is_some();
-    let uncompared = "the release compared no volume with the one --volume named: leave each \
-                      record in place, run no release of it with this build or with another, \
-                      and escalate with this output to the owner of the host's bindings";
+    let uncompared = "this build could not compare a volume from the record whose format it \
+                      refused: leave each record in place, run no release of it with this build \
+                      or with another, and escalate with this output to the owner of the host's \
+                      bindings";
     let no_build = |slip: Slip| match named {
         true => Slip {
             remedy: uncompared.to_owned(),
@@ -4712,7 +4714,8 @@ mod tests {
         assert_eq!(bind_lines(&denied, &release_request(&[]), None).len(), 1);
     }
 
-    /// A release that names its volume and reads a record of another format compared no volume.
+    /// A release that names its volume and meets a record of another format could not compare a
+    /// volume from that record, its own or another owner's behind a compare that passed.
     /// Its remedy leaves each record in place and escalates, with and without other directories,
     /// since either directory's record can raise the refusal. It sends nobody to another build's
     /// release: that build knows no expected volume, so its release would restore or clear a
@@ -4749,7 +4752,7 @@ mod tests {
                     first,
                     &[cause],
                     &[
-                        "the release compared no volume with the one --volume named",
+                        "this build could not compare a volume from the record whose format it refused",
                         "leave each record in place, run no release of it with this build or with another",
                         "escalate with this output to the owner of the host's bindings",
                     ],
@@ -4790,8 +4793,8 @@ mod tests {
 
     /// A bind with `--earlier-boot` reads the record as a release does, and it names a volume, the
     /// one it binds. Behind a record of another format its remedy is the bind's own, with and
-    /// without other directories: it holds none of the words of a release that named its volume
-    /// and compared none. A remedy chosen by "the command reads the record and names a volume"
+    /// without other directories: it holds none of the words of the remedy of a release that named
+    /// its volume. A remedy chosen by "the command reads the record and names a volume"
     /// prints those words for this bind.
     #[test]
     fn a_bind_over_an_earlier_boot_s_record_of_another_format_is_not_told_a_release_compared_no_volume()
@@ -4816,7 +4819,7 @@ mod tests {
                 let lines = bind_lines(refused, &bind_request(extra), None);
                 assert_eq!(lines.len(), 3, "{refused}, {extra:?}: {lines:#?}");
                 assert!(
-                    lines[2].contains(own) && !lines[2].contains("the release compared no volume"),
+                    lines[2].contains(own) && !lines[2].contains("could not compare a volume"),
                     "{refused}, {extra:?}: {}",
                     lines[2]
                 );

@@ -1845,8 +1845,8 @@ What the read does not see:
       `a kestrike-bind that writes format <n> and answers --version prints family=Mappings with writes=<n>-<n>`,
       and ends
       `a build from before that answer refuses --version with a usage line and exit status 2, and the binding's owner names the build that wrote a record`.
-      A release that names a volume with `--volume` is sent to the escalation: it compared no volume with the one
-      it named, and its remedy names no build and no check of one.
+      A release that names a volume with `--volume` is sent to the escalation: this build could not compare a
+      volume from the record whose format it refused, and its remedy names no build and no check of one.
       `kestrike-bind: Mappings(Version)` at the same requests: a record holds no `format=` line of this
       build's format and names no one other format, as a record with no such line, with several, or with
       another value. A record that holds this build's line and a second `format=` line prints

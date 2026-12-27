@@ -785,7 +785,7 @@ apart:
 
 | Status | Kind | Ends |
 | --- | --- | --- |
-| 0 | go | A bind or a release that completes, a release with no `--volume` whose state directory holds no mappings record, which prints `nothing to release: the state directory "<directory>" holds no mappings record` on standard output, `--help` that prints the help text, and `--version` that prints the answer of a build that recorded its revision. |
+| 0 | go | A bind or a release that completes, a release with no `--volume` that confirms under the owner lock that `mappings` is absent, which prints `nothing to release: the state directory "<directory>" holds no mappings record` on standard output, `--help` that prints the help text, and `--version` that prints the answer of a build that recorded its revision. |
 | 1 | stop | Every refusal and failure the other rows leave. No caller starts the command again on this status: the printed line names the check or the repair. `AlreadyBound` is among them, for a record of the running boot and of an earlier one alike, since the bind reports it before it reads the record, and so is a release that a held lock refuses. |
 | 2 | usage | A request the parser refuses, with the usage line. |
 | 75 | again | A bind that `Lock(Kind(WouldBlock))` refuses, where another holder has a lock the tool takes, and `instance metadata: <error>` where the connection for the token request timed out, was refused, found the host or the network unreachable or found the network down. The refusal comes ahead of every record and driver write, and the same command may pass later. Status 75 is necessary for a new start and does not permit one by itself: a caller waits between starts, bounds them, and makes the reads that RB-bind-volume's item for the line states. |
@@ -1260,8 +1260,9 @@ these codes:
   releases it; at a bind with no `--earlier-boot`, where the record is
   another owner's, the remedy withholds the host and escalates, since
   that step crosses one state directory; a release that names a volume
-  with `--volume` is sent to the escalation, since it compared no volume
-  with the one it named, and its remedy names no build and no step.
+  with `--volume` is sent to the escalation, since this build could not
+  compare a volume from the record whose format it refused, and its
+  remedy names no build and no step.
   `Boot`, at a release and at a
   bind with `--earlier-boot`: a record of an earlier boot of this
   instance that the command kept, as stated below.
@@ -1362,9 +1363,12 @@ ENI alone does, the release refuses with
 in the `vol-` form and the recorded volume as the record holds it, or
 `None`, keeps the record byte for byte, takes no device lock, reads
 no record of an `--other-state-dir`, writes no driver file and runs no
-command. Where the state directory holds no mappings record, a release
-with `--volume` compared no volume: it prints no `nothing to release`
-line and refuses with `Mappings(Io(..))` and exit 1. A release takes no
+command. Every release takes the state directory's lock ahead of its
+read, and the taking removes a whole or empty staging file of the
+directory's records whatever `--volume` names, so a release that then
+refuses has made that removal. When the named release's locked read
+finds no `mappings`, it refuses with `Mappings(Io(..))` of kind
+`NotFound` and exits 1. A release takes no
 `--kind` and no `--serial`: under every kind a record names its volume by
 the ID that the bind's `--volume` gave.
 

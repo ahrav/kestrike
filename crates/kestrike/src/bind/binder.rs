@@ -2645,9 +2645,8 @@ impl<K: Kernel> Binder<K> {
     }
 
     /// [`release_kept`](Self::release_kept) with the digest of the record the release consumed beside its
-    /// outcome, for the record of the digest `expected` alone where the caller gives one. Every release
-    /// that names no volume runs through this call; a caller that wants no digest drops it, and
-    /// `release_kept` gives no expected digest.
+    /// outcome, for the record of the digest `expected` alone where the caller gives one. `release_kept`
+    /// calls this with no expected digest and drops the returned digest.
     ///
     /// THE RELEASE'S RECORD: the digest of a successful release is the SHA-256, as 64 lowercase hexadecimal
     /// digits, of exactly the bytes that its one read of the record decoded under the owner lock, taken in
