@@ -2456,7 +2456,7 @@ impl Host {
     /// a link, or whose resolved end names one, present or not. The kernel
     /// answers for every such link: an
     /// entry under `proc` that the cover rules pass is
-    /// [opened once](Self::unheld) as spelled, with no such link followed,
+    /// [opened](Self::unheld) as spelled, with no such link followed,
     /// and is refused where the open meets one or cannot be checked. An
     /// entry under `sys` is not opened.
     ///
@@ -2503,49 +2503,73 @@ impl Host {
     /// The answers are a closed table. A descriptor passes. `ENOENT` and
     /// `ENOTDIR` pass as the kernel's own absence only where one plain
     /// lookup of the same path, which follows a last link as the probe
-    /// does, finds the entry absent as well: a system call policy can give
-    /// either answer for `openat2` with no lookup made, and an entry that
-    /// the plain lookup finds was not checked. `ELOOP` refuses: the lookup
+    /// does, finds the entry absent as well and the probe's own call then
+    /// opens the nearest name above the entry that stands. A system call
+    /// policy can give either answer for `openat2` with no lookup made,
+    /// and the plain lookup follows a link to a held place, so it shows
+    /// that the followed path is absent and not that the lookup passed no
+    /// such link; a policy that makes no lookup opens no name above the
+    /// entry either. A name above that both calls find absent is passed
+    /// over for the next one, and an entry whose nearest standing name the
+    /// call does not open was not checked. `ELOOP` refuses: the lookup
     /// passes such a link, or more links than the kernel follows. Every
     /// other answer counts as covered, since the lookup was not checked,
     /// an answer that is no descriptor and no error of the kernel's among
     /// them: under a kernel or a system call policy without `openat2`, no
-    /// entry that stands under `proc` passes. The probe and the plain
-    /// lookup are two calls, and an entry that appears behind both is
-    /// outside what they hold.
+    /// entry under `proc` passes, present or absent.
+    ///
+    /// The calls are made one behind another, and what they hold ends
+    /// there. An entry that appears behind them is outside it. So is a
+    /// party that answers one call with no lookup and leaves the next to
+    /// the kernel. Under such a party an absent entry whose last name is a
+    /// link that dangles through a link to a held place passes: the call
+    /// opens the name above the entry, not the route the link's text
+    /// takes.
     ///
     /// # Errors
     ///
     /// An error of a kind other than `NotFound` for `ELOOP`, for `ENOENT`
-    /// and `ENOTDIR` where the plain lookup finds the entry, and for every
-    /// answer outside the table.
+    /// and `ENOTDIR` where the plain lookup finds the entry or the call
+    /// opens no standing name above it, and for every answer outside the
+    /// table.
     pub(super) fn unheld(entry: &Path) -> io::Result<()> {
         let flags = libc::O_PATH | libc::O_CLOEXEC;
-        let Err(error) = opened(None, entry, flags, libc::RESOLVE_NO_MAGICLINKS) else {
-            return Ok(());
-        };
         let unchecked = || {
             io::Error::other(
                 "the entry's lookup could not be checked for a link that leads to a held place",
             )
         };
-        match error.raw_os_error() {
-            Some(libc::ENOENT | libc::ENOTDIR) => match fs::metadata(entry) {
-                Err(absent)
-                    if matches!(
-                        absent.kind(),
-                        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-                    ) =>
-                {
-                    Ok(())
+        let absent = |name: &Path| {
+            fs::metadata(name).is_err_and(|error| {
+                matches!(
+                    error.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                )
+            })
+        };
+        // The entry first, then each name above it for as long as the probe
+        // and the plain lookup both find the name below absent. A base that
+        // is not absolute ends at the working directory.
+        for name in entry.ancestors() {
+            let name = if name.as_os_str().is_empty() {
+                Path::new(".")
+            } else {
+                name
+            };
+            let Err(error) = opened(None, name, flags, libc::RESOLVE_NO_MAGICLINKS) else {
+                return Ok(());
+            };
+            match error.raw_os_error() {
+                Some(libc::ENOENT | libc::ENOTDIR) if absent(name) => {}
+                Some(libc::ELOOP) => {
+                    return Err(io::Error::other(
+                        "the entry's lookup passes a link that leads to a held place",
+                    ));
                 }
-                _ => Err(unchecked()),
-            },
-            Some(libc::ELOOP) => Err(io::Error::other(
-                "the entry's lookup passes a link that leads to a held place",
-            )),
-            _ => Err(unchecked()),
+                _ => return Err(unchecked()),
+            }
         }
+        Err(unchecked())
     }
 
     fn judged<'a>(

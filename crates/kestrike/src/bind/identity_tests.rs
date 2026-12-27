@@ -9850,16 +9850,19 @@ fn a_lookup_through_a_descriptor_link_is_refused_on_the_kernel_s_word() {
 }
 
 /// The probe's answers are a closed table, held here with a listener that answers the rule's `openat2` in the
-/// kernel's place, in a child of its own. With the call left to the kernel the boot ID reads and an absent name
-/// passes. `ENOENT` and `ENOTDIR` pass only as an absence that the kernel's plain lookup shows as well: an absent
-/// name and a name below a file pass, and the boot ID, which stands, is refused under either answer, since its
-/// lookup was not checked. `ELOOP` refuses, and so does every other answer: an error outside the table, as a
+/// kernel's place, in a child of its own. With the call left to the kernel the boot ID reads, and an absent name
+/// and a name below a file pass: the plain lookup finds each absent as well, and the rule's second call opens the
+/// name above it. `ENOENT` and `ENOTDIR` from a party that answers every call pass nothing: the boot ID, which
+/// stands, is refused under either answer, since its lookup was not checked, and an absent name and a name below
+/// a file are refused as well, since the call opens no name above them. `ELOOP` refuses, and so does every other
+/// answer: an error outside the table, as a
 /// kernel or a system call policy with no `openat2` gives; an answer of 0, which is no descriptor of the call's
 /// and leaves descriptor 0 as it was; and an answer below -1, for which the call writes no error number, so
 /// the number an earlier call left, `ENOENT` or `ENOTDIR`, decides nothing, also for a name that the plain
 /// lookup finds absent. Each refusal is an error of a kind other than `NotFound`, so a caller that reads
-/// `NotFound` as absence reads none. The rule makes one `openat2` call for an entry under `proc` and none for
-/// the asset tag, which reads under each answer: an entry under `sys` is not opened.
+/// `NotFound` as absence reads none. The rule makes one `openat2` call for an entry that stands under `proc`, a
+/// second for one that both lookups find absent, and none for the asset tag, which reads under each answer: an
+/// entry under `sys` is not opened.
 #[test]
 fn an_entry_under_proc_whose_lookup_the_kernel_does_not_vouch_for_counts_as_covered() {
     exact_child::run(
@@ -9886,47 +9889,65 @@ fn an_entry_under_proc_whose_lookup_the_kernel_does_not_vouch_for_counts_as_cove
             };
             let before = standard_input();
             assert!(before.is_some(), "premise: descriptor 0 is open");
-            let rows: [(Answer, &Path, &Shown, &str); 13] = [
-                (None, &boot, &read, "the kernel's own answer, a descriptor"),
-                (None, &absent, &passed, "the kernel's own answer, ENOENT"),
+            let rows: [(Answer, &Path, &Shown, usize, &str); 14] = [
+                (
+                    None,
+                    &boot,
+                    &read,
+                    1,
+                    "the kernel's own answer, a descriptor",
+                ),
+                (None, &absent, &passed, 2, "the kernel's own answer, ENOENT"),
+                (
+                    None,
+                    &below_a_file,
+                    &passed,
+                    2,
+                    "the kernel's own answer, ENOTDIR",
+                ),
                 (
                     Some(Err(libc::ENOENT)),
                     &absent,
-                    &passed,
+                    &refused,
+                    2,
                     "ENOENT for an absent name",
                 ),
                 (
                     Some(Err(libc::ENOTDIR)),
                     &below_a_file,
-                    &passed,
+                    &refused,
+                    2,
                     "ENOTDIR for a name below a file",
                 ),
                 (
                     Some(Err(libc::ENOENT)),
                     &boot,
                     &refused,
+                    1,
                     "ENOENT for an entry that stands",
                 ),
                 (
                     Some(Err(libc::ENOTDIR)),
                     &boot,
                     &refused,
+                    1,
                     "ENOTDIR for an entry that stands",
                 ),
-                (Some(Err(libc::ELOOP)), &boot, &refused, "ELOOP"),
-                (Some(Err(libc::ENOSYS)), &boot, &refused, "ENOSYS"),
-                (Some(Err(libc::EACCES)), &boot, &refused, "EACCES"),
-                (Some(Err(libc::EPERM)), &boot, &refused, "EPERM"),
-                (Some(Err(libc::EMFILE)), &boot, &refused, "EMFILE"),
+                (Some(Err(libc::ELOOP)), &boot, &refused, 1, "ELOOP"),
+                (Some(Err(libc::ENOSYS)), &boot, &refused, 1, "ENOSYS"),
+                (Some(Err(libc::EACCES)), &boot, &refused, 1, "EACCES"),
+                (Some(Err(libc::EPERM)), &boot, &refused, 1, "EPERM"),
+                (Some(Err(libc::EMFILE)), &boot, &refused, 1, "EMFILE"),
                 (
                     Some(Err(0)),
                     &boot,
                     &refused,
+                    1,
                     "0, no descriptor of the call's",
                 ),
-                (Some(Ok(-4096)), &boot, &refused, "a number below -1"),
+                (Some(Ok(-4096)), &boot, &refused, 1, "a number below -1"),
             ];
-            for (answer, entry, expected, what) in rows {
+            for (answer, entry, expected, calls, what) in rows {
                 let mut asked = 0;
                 let (shown, tagged) = super::fixture::answered(
                     &filter,
@@ -9944,7 +9965,7 @@ fn an_entry_under_proc_whose_lookup_the_kernel_does_not_vouch_for_counts_as_cove
                 );
                 assert_eq!(
                     (&shown, tagged.as_deref(), asked),
-                    (expected, Some(INSTANCE), 1),
+                    (expected, Some(INSTANCE), calls),
                     "the entry, the asset tag and the rule's calls of openat2, answered {what}"
                 );
             }
@@ -9970,6 +9991,96 @@ fn an_entry_under_proc_whose_lookup_the_kernel_does_not_vouch_for_counts_as_cove
                     "the probe of a name the plain lookup finds absent, answered a number below -1, with \
                      error number {stale} left by an earlier call"
                 );
+            }
+        },
+    );
+}
+
+/// An absent name behind a descriptor link is refused, whoever answers the rule's `openat2`. It is the entry
+/// that a plain lookup alone would pass as absent: that lookup follows the link and finds the name absent in the
+/// directory the descriptor holds, or below the file it holds, which a mount the rules count as hidden can show.
+/// Left to the kernel, the rule's call answers `ELOOP`, and the refusal's text shows that the cover rules passed
+/// the entry and the probe refused it. Answered `ENOENT` or `ENOTDIR` on every call, as a system call policy
+/// that makes no lookup answers, the entry is refused as unchecked: the plain lookup finds it absent, and the
+/// rule's second call does not open the name above it, which stands. Answered so on the first call alone, it is
+/// refused by the kernel's answer for that name. A listener answers in the kernel's place, in a child of its
+/// own.
+#[test]
+fn an_absent_name_behind_a_descriptor_link_is_refused_whoever_answers_the_probe() {
+    exact_child::run(
+        "bind::identity_tests::an_absent_name_behind_a_descriptor_link_is_refused_whoever_answers_the_probe",
+        CHILD_DEADLINE,
+        || {
+            const HELD: &str = "the entry's lookup passes a link that leads to a held place";
+            const UNCHECKED: &str =
+                "the entry's lookup could not be checked for a link that leads to a held place";
+            let fixture = Fixture::new(4096);
+            let host = &fixture.host;
+            fixture.table(&format!("{OWN_SYS_ROOT}{OWN_SYS_PROC}"));
+            let boot = host.proc.join("sys/kernel/random/boot_id");
+            let filter = crate::seccomp_tests::reporting(&[libc::SYS_openat2]);
+            let (random, held_boot) = (
+                File::open(boot.parent().unwrap()).unwrap(),
+                File::open(&boot).unwrap(),
+            );
+            let descriptor = |held: &File| format!("/proc/self/fd/{}", held.as_raw_fd());
+            fs::create_dir(host.proc.join("held")).unwrap();
+            symlink(descriptor(&random), host.proc.join("held/directory")).unwrap();
+            symlink(descriptor(&held_boot), host.proc.join("held/file")).unwrap();
+            for (errno, entry, lacking) in [
+                (
+                    libc::ENOENT,
+                    host.proc.join("held/directory/absent"),
+                    io::ErrorKind::NotFound,
+                ),
+                (
+                    libc::ENOTDIR,
+                    host.proc.join("held/file/name"),
+                    io::ErrorKind::NotADirectory,
+                ),
+            ] {
+                assert_eq!(
+                    fs::metadata(&entry)
+                        .map(drop)
+                        .map_err(|absent| absent.kind()),
+                    Err(lacking),
+                    "premise: the plain lookup follows the descriptor link and finds {entry:?} absent"
+                );
+                for (first, later, why, calls, what) in [
+                    (None, None, HELD, 1, "left to the kernel"),
+                    (
+                        Some(Err(errno)),
+                        Some(Err(errno)),
+                        UNCHECKED,
+                        2,
+                        "answered on every call",
+                    ),
+                    (
+                        Some(Err(errno)),
+                        None,
+                        HELD,
+                        2,
+                        "answered on the first call alone",
+                    ),
+                ] {
+                    let mut asked = 0;
+                    let shown = super::fixture::answered(
+                        &filter,
+                        || {
+                            let shown = host.kernel(&entry).map(drop);
+                            shown.map_err(|refused| (refused.kind(), refused.to_string()))
+                        },
+                        |_call| {
+                            asked += 1;
+                            if asked == 1 { first } else { later }
+                        },
+                    );
+                    assert_eq!(
+                        (shown, asked),
+                        (Err((io::ErrorKind::Other, why.to_owned())), calls),
+                        "{entry:?}, absent behind a descriptor link, with error number {errno} {what}"
+                    );
+                }
             }
         },
     );
