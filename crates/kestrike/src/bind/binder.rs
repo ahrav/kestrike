@@ -1594,7 +1594,7 @@ impl<K: Kernel> Binder<K> {
         let owner = lock.directory().metadata().map_err(unread)?.uid();
         let record = checkpoint::step("readRecord", "", || {
             let trusted = Trusted::read(owner).map_err(MappingsError::Io)?;
-            lock.mappings_where(|entry| trusted.admits(entry.uid()) && entry.mode() & 0o022 == 0)
+            lock.mappings_where(|entry| owned(entry, trusted))
         })
         .map_err(BindError::Mappings)?;
         let (instance, boot) = self.host.shown_instance_and_boot().ok_or(BindError::Host)?;
