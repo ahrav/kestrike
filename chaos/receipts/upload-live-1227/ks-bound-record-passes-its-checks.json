@@ -1,0 +1,38 @@
+{
+  "key": {
+    "command": [
+      "chaos-judge-invariant",
+      "ks-bound-record-passes-its-checks"
+    ],
+    "defect": "",
+    "detail": "no violation under the row's rule: no violation suspect of upload carries the rule \"a bound slot's record fails its header or chunk checks\" (obligation 1); valid: upload 2539031 pass of 64 required, 74 replays; 157442 control runs, 152651 caught",
+    "evidence": {
+      "findings.json": "b1ad033a239efa75bd330685f46f03117f82992da1169eefe7a84f59e1c50f8d",
+      "history.jsonl": "c26b2987217b199ff373d2fdf441ae7902918fcf709c281ba4268809d0bb468d",
+      "run.json": "ce0665c722bb03e2e08ad0daffbde406276ee9db92a6f9ec487c91c439359f66",
+      "suspects.jsonl": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "sweep-status.json": "c37b38ffbccdda9ad2bd10bde2d7d7f9f3dfcc505e7ffd094c40583d0749d860"
+    },
+    "harness": {
+      "chaos-run-scenario": "3f10147ccaa950f1ea66b90390eadeb1b7b29ecbc333c3c96901adf0d3dad351"
+    },
+    "judge": {
+      "chaos-judge-invariant": "3f10147ccaa950f1ea66b90390eadeb1b7b29ecbc333c3c96901adf0d3dad351"
+    },
+    "mode": "live",
+    "outcome": "held",
+    "row": "ks-bound-record-passes-its-checks",
+    "rows": {
+      "ks-bound-record-passes-its-checks": "1fc98d1b374abceee2ed545236a6a5d0b759dc39f48843fbf27d2916b92f8824",
+      "ks-upload-no-fault": "de4fe634d9f46228050cbfa427055297a40fde1905078945f5ceaa0b048b081c"
+    },
+    "scenario": "ks-upload-no-fault",
+    "system_build": "fa612238fd75200d9af5a890516cb68c9761e32a2d365c0774fd37758772bb9b"
+  },
+  "run": {
+    "interpreter": "chaos-judge-invariant 0.1.0",
+    "judged": "2026-12-27T11:22:10Z",
+    "run_id": "upload-live-1227",
+    "started": "2026-12-27T11:20:05Z"
+  }
+}

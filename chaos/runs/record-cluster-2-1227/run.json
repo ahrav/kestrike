@@ -1,0 +1,134 @@
+{
+  "archive": "archive",
+  "archive_build_after": "fa612238fd75200d9af5a890516cb68c9761e32a2d365c0774fd37758772bb9b",
+  "batch_s": 30,
+  "campaign": "record-cluster-2-1227",
+  "campaign_binary": {
+    "path": "campaign",
+    "sha256": "5b1aa87cd3cc123c23264e8c870ccfc91f1f08cc10df1f89a2de7a4d0ae0fc92",
+    "sha256_after": "5b1aa87cd3cc123c23264e8c870ccfc91f1f08cc10df1f89a2de7a4d0ae0fc92",
+    "source_sha256_after": "5b1aa87cd3cc123c23264e8c870ccfc91f1f08cc10df1f89a2de7a4d0ae0fc92",
+    "staged": "roots/record-cluster-2-1227.harness/campaign"
+  },
+  "cgroup_root": "campaign",
+  "commands": {
+    "confirm": [
+      "roots/record-cluster-2-1227.harness/campaign",
+      "confirm",
+      "--root",
+      "roots/record-cluster-2-1227",
+      "--archive",
+      "archive"
+    ],
+    "findings": [
+      "roots/record-cluster-2-1227.harness/campaign",
+      "findings",
+      "--state",
+      "roots/record-cluster-2-1227/confirm/state"
+    ],
+    "listing": [
+      "roots/record-cluster-2-1227.harness/campaign",
+      "sim",
+      "capabilities",
+      "--archive",
+      "archive",
+      "--artifacts",
+      "roots/record-cluster-2-1227.harness/listing"
+    ],
+    "sweep": [
+      "roots/record-cluster-2-1227.harness/campaign",
+      "sweep",
+      "--root",
+      "roots/record-cluster-2-1227",
+      "--archive",
+      "archive",
+      "--campaign",
+      "record-cluster-2-1227",
+      "--profiles",
+      "cluster-broad",
+      "--workers",
+      "28",
+      "--batch",
+      "30",
+      "--for",
+      "120"
+    ],
+    "sweep-status": [
+      "roots/record-cluster-2-1227.harness/campaign",
+      "sweep-status",
+      "--root",
+      "roots/record-cluster-2-1227"
+    ]
+  },
+  "complete": true,
+  "confirm_dispatch": "queue_empty",
+  "confirm_exit": 0,
+  "constants": {
+    "checkpoint_bytes": 16777216,
+    "judge_wait_s": 600,
+    "ledger_bytes": 16777216,
+    "line_bytes": 16777216,
+    "output_bytes": 268435456,
+    "poll_s": 0.5,
+    "receipt_bytes": 16777216,
+    "stop_wait_s": 120
+  },
+  "counts": {},
+  "deadline_fired": false,
+  "deadline_s": 3600,
+  "defect": "",
+  "environment": [
+    "CAMPAIGN_CGROUP_ROOT",
+    "HOME",
+    "LANG",
+    "LOGNAME",
+    "PATH",
+    "USER",
+    "XDG_RUNTIME_DIR"
+  ],
+  "error": null,
+  "findings_exit": 0,
+  "for_s": 120,
+  "harness": {
+    "chaos-run-scenario": "3f10147ccaa950f1ea66b90390eadeb1b7b29ecbc333c3c96901adf0d3dad351"
+  },
+  "interpreter": "chaos-run-scenario 0.1.0",
+  "listing": {
+    "cluster-broad": {
+      "class": "live",
+      "cluster": true,
+      "fails": null
+    }
+  },
+  "listing_exit": 0,
+  "mode": "live",
+  "profiles": [
+    "cluster-broad"
+  ],
+  "restored": {
+    "archive_verified": true,
+    "cause": null,
+    "left_a_process": 0
+  },
+  "root": "roots/record-cluster-2-1227",
+  "root_build": "fa612238fd75200d9af5a890516cb68c9761e32a2d365c0774fd37758772bb9b",
+  "run_id": "record-cluster-2-1227",
+  "runs": {
+    "cluster-broad": {
+      "first": 0,
+      "next": 437802
+    }
+  },
+  "scenario": "ks-cluster-link-faults",
+  "scenario_row": "d9111e356750f14b3e93def1b735e8a8361c3729fecff5ad7222eed78dd59b5f",
+  "schema": 1,
+  "seconds": 124.847,
+  "signal": null,
+  "started": "2026-12-27T11:35:45Z",
+  "status_exit": 0,
+  "status_refusal": null,
+  "sweep_elapsed_s": 120.849,
+  "sweep_exit": 0,
+  "system_build": "fa612238fd75200d9af5a890516cb68c9761e32a2d365c0774fd37758772bb9b",
+  "workers": 28
+}

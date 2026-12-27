@@ -255,3 +255,5 @@ contract check and the receipt replay on the head that holds all four parts ahea
 run. A file that reads another SHA-256 than its approved copy, and a line of another kind
 than `stale-receipt` of a run receipt with the `witness-missing` and `control-missing`
 lines that follow from it, stop the make ahead of its first run.
+
+**The answer's stamp, added on 2026-12-27.** The answer above is the campaign's decided entry of `2026-12-27T06:27:52Z`, given in the owner's place. No number stands beside it.

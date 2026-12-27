@@ -1,0 +1,37 @@
+{
+  "key": {
+    "command": [
+      "chaos-judge-validity",
+      "ks-cluster-link-faults"
+    ],
+    "defect": "",
+    "detail": "valid: cluster-broad 367888 covered of 64 required, 74 replays; reached faults, hits, invalidated; 36541 control runs, 6200 caught",
+    "evidence": {
+      "findings.json": "b1ad033a239efa75bd330685f46f03117f82992da1169eefe7a84f59e1c50f8d",
+      "history.jsonl": "9f20a5dee42019170c16b27f047afeb6e04cd1922d35bebaf5d5c9aeacca7287",
+      "run.json": "fccfd74ec449226914b2b0fc861ce742a726ea5a908dd91bdffcee97263d170d",
+      "suspects.jsonl": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "sweep-status.json": "f0747fbf1f14584b6609b6af40f081a3a27794b5b8ad0e81125749e34591432a"
+    },
+    "harness": {
+      "chaos-run-scenario": "3f10147ccaa950f1ea66b90390eadeb1b7b29ecbc333c3c96901adf0d3dad351"
+    },
+    "judge": {
+      "chaos-judge-validity": "3f10147ccaa950f1ea66b90390eadeb1b7b29ecbc333c3c96901adf0d3dad351"
+    },
+    "mode": "live",
+    "outcome": "held",
+    "row": "ks-cluster-link-faults",
+    "rows": {
+      "ks-cluster-link-faults": "d9111e356750f14b3e93def1b735e8a8361c3729fecff5ad7222eed78dd59b5f"
+    },
+    "scenario": "ks-cluster-link-faults",
+    "system_build": "fa612238fd75200d9af5a890516cb68c9761e32a2d365c0774fd37758772bb9b"
+  },
+  "run": {
+    "interpreter": "chaos-judge-validity 0.1.0",
+    "judged": "2026-12-27T11:26:39Z",
+    "run_id": "cluster-live-1227",
+    "started": "2026-12-27T11:24:34Z"
+  }
+}
