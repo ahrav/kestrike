@@ -283,7 +283,7 @@
 //!   validity. The `expire` module states the rules.
 //! - [`Storage::maintain`] runs the persistent cycle Fills, Certify,
 //!   Reclaim, Expiry, Headroom (fill service, one certification call, slot
-//!   service, one expiry step and one headroom decision), each under a
+//!   service, one expiry step and one or more headroom steps), each under a
 //!   persistent cursor that advances after its unit, behind a root gate
 //!   distinct from the grace maintenance and close gates; busy inner gates
 //!   are counted and skipped. It reports the bytes of the full extents

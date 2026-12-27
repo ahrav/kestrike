@@ -5,8 +5,10 @@
 //! Stages, in the persistent cycle Fills, Certify, Reclaim, Expiry,
 //! Headroom, one bounded unit each per call: fill service on a run of
 //! shards' tables from the shard cursor, at most one certification call, slot
-//! service on the volume (Reclaim), one expiry step on the volume, and one
-//! headroom decision in the volume's one domain. The Fills run covers every
+//! service on the volume (Reclaim), one expiry step on the volume, and
+//! headroom steps in the volume's one domain, a further one behind each
+//! recorded eviction while admission is open, the suffix queue admits it and
+//! the allowance funds the stage's minimum. The Fills run covers every
 //! shard the allowance funds beyond the minima of the stages still to run
 //! in the call, at most once around the shards, so a call funded for the
 //! whole run covers every shard and a smaller allowance covers a prefix and
@@ -49,7 +51,9 @@
 //!
 //! Work. Every stage is CPU work, so a stage's minimum is CPU steps and its
 //! operation and byte minima are zero: reclaiming an extent returns it to
-//! the allocator and coalesces it. The report's `operations` and
+//! the allocator and coalesces it. A Headroom step that forms the kept run
+//! (KEPT-RUN) also reads up to 4,096 slot records, and the CPU allowance is
+//! debited for none of these reads. The report's `operations` and
 //! `transfer_bytes` are what the call debited from the operation and byte
 //! allowances, zero for every stage, and `reclaimed_bytes` is the bytes of
 //! the full charged extents (header, payload and padding) Reclaim returned
@@ -69,7 +73,7 @@
 //! the block and the slot. Zero or less than the minimum refuses
 //! before the root gate with nothing debited and no cursor moved.
 //!
-//! Headroom, in units: evict one victim in the domain when the domain has a
+//! Headroom, in units: a step evicts at most one victim, when the domain has a
 //! member and `free_units.saturating_sub(escrow_units) + in_flight_units <
 //! low_units` (LOW-UNITS), `longest_run + in_flight_units < kept_run`
 //! (KEPT-RUN) or `free_slots + filling_slots + in_flight < min_free_slots`
@@ -1030,9 +1034,9 @@ impl<P: Platform> Storage<P> {
         }
     }
 
-    /// The stage repeats `evict_step` after a recorded eviction if
-    /// `budget.remaining() >= minimum`. `report.headroom.done` describes the
-    /// final step.
+    /// The stage repeats [`removal_step`](Self::removal_step) after a recorded
+    /// eviction while [`may_repeat`](Self::may_repeat) admits it.
+    /// `report.headroom.done` describes the final step.
     #[inline(never)]
     fn headroom_stage(
         &self,
