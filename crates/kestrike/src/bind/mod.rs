@@ -339,6 +339,8 @@ mod fake_disk;
 #[cfg(test)]
 mod fake_links;
 #[cfg(test)]
+mod fake_neighbors;
+#[cfg(test)]
 mod fault_tests;
 #[cfg(any(test, feature = "measure"))]
 pub(crate) mod fixture;
@@ -399,6 +401,8 @@ mod metadata;
 mod metadata_tests;
 #[cfg(test)]
 mod mount_order_tests;
+#[cfg(test)]
+mod neighbor_listing_tests;
 #[cfg(test)]
 mod network_tests;
 #[cfg(test)]

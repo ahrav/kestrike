@@ -1,0 +1,351 @@
+//! A bind's neighbor read, held to the closed form of `listing.rs`.
+//!
+//! Each case scripts the two listings of one read, the proxy entries and
+//! every ordinary entry of the ENI's device, as the JSON `ip -4 -json -N`
+//! prints, and resolves one next hop through `Host::next_hops`. The
+//! fixture's own neighbor table is empty in every case, so a hop resolves
+//! only from the scripted listings: a read of anything else leaves the hop
+//! unresolved, solicits it and ends `NextHop`.
+
+use std::fs;
+use std::net::Ipv4Addr;
+
+use super::eni::{Eni, EniError};
+use super::fake_neighbors::{Entry, LISTED, READ, json, table};
+use super::fixture::{ENI, FakeKernel, FakeMetadata, Fixture};
+
+/// The hop every case but the first resolves, and the hardware address its
+/// entry holds.
+const HOP: Ipv4Addr = Ipv4Addr::new(10, 0, 1, 9);
+const LLADDR: &str = "0a:00:00:00:01:09";
+const MAC: [u8; 6] = [0x0a, 0, 0, 0, 1, 9];
+
+/// The fixture with no neighbor entry of its own, its kernel scripted to
+/// print `proxies` and `entries` for the two listings of a neighbor read,
+/// and its ENI.
+fn listed(proxies: &str, entries: &str) -> (Fixture, FakeKernel, Eni) {
+    let fixture = Fixture::new(512);
+    fs::write(fixture.root.join("neigh/ens6"), "").unwrap();
+    let kernel = FakeKernel::new(&fixture.host);
+    for (line, output) in READ.into_iter().zip([proxies, entries]) {
+        let scripted = Some(output.to_owned());
+        kernel
+            .outputs
+            .borrow_mut()
+            .insert(line.to_owned(), scripted);
+    }
+    let eni = fixture.host.resolve_eni(&FakeMetadata::new(), ENI).unwrap();
+    (fixture, kernel, eni)
+}
+
+/// What a resolution answers: each peer with the MAC of its next hop.
+type Hops = Result<Vec<(Ipv4Addr, [u8; 6])>, EniError>;
+
+/// What the resolution of [`HOP`] answers beside an empty proxy listing and
+/// the ordinary listing `entries`, and how many solicitations it sent.
+fn resolved(entries: &str) -> (Hops, usize) {
+    let (fixture, kernel, eni) = listed("[]\n", entries);
+    let hops = fixture.host.next_hops(&kernel, &eni, &[HOP]);
+    let solicits = kernel.solicits.borrow().len();
+    (hops, solicits)
+}
+
+/// A reachable entry of [`HOP`] with its hardware address.
+fn reachable() -> Entry {
+    Entry::at("10.0.1.9").lladdr(LLADDR).state("REACHABLE")
+}
+
+/// One read is one `ip` process fed the two listings by device, each
+/// printed as one JSON array on a line of its own, and the hop's MAC is
+/// the `lladdr` member of its entry. The listings are those a build of
+/// iproute2 6.1.0 and one of 6.10.0 printed.
+#[test]
+fn a_neighbor_read_of_iproute2_6_1_0_and_6_10_0_is_two_json_arrays_of_one_process() {
+    let gateway = Ipv4Addr::new(10, 0, 1, 1);
+    let (fixture, kernel, eni) = listed(LISTED[0], LISTED[1]);
+    let (starts, runs) = (kernel.starts.borrow().len(), kernel.runs.borrow().len());
+    assert_eq!(
+        fixture.host.next_hops(&kernel, &eni, &[gateway]),
+        Ok(vec![(gateway, [0x0a, 0, 0, 0, 1, 1])])
+    );
+    assert_eq!(
+        kernel.starts.borrow()[starts..],
+        ["ip -4 -json -N -batch -"]
+    );
+    assert_eq!(kernel.runs.borrow()[runs..], READ);
+    assert!(kernel.solicits.borrow().is_empty());
+}
+
+/// A member holds its text whole. A protocol whose name spells a state, a
+/// hardware address behind the word `lladdr`, or the word `proxy`, with an
+/// ASCII space or one outside ASCII between its words, is one string of the
+/// member `protocol`: the hop takes the MAC and the state of its entry's
+/// own members. A reader of printed words ends a word at each ASCII space,
+/// and could give the first two names' entries only their own MAC or a
+/// refusal.
+#[test]
+fn a_name_that_spells_the_read_s_words_is_one_member_of_its_entry() {
+    let names = [
+        "REACHABLE",
+        "x lladdr 02:00:00:00:00:99",
+        "x\u{a0}lladdr\u{a0}02:00:00:00:00:99",
+        "STALE REACHABLE",
+        "proxy",
+        "dev ens5",
+    ];
+    for name in names {
+        let entries = table(&[reachable().protocol(name)]);
+        assert_eq!(
+            resolved(&json(&entries)),
+            (Ok(vec![(HOP, MAC)]), 0),
+            "{name:?}"
+        );
+        // An entry in the kernel's state zero stays unresolved under each name.
+        let entries = table(&[Entry::at("10.0.1.9").lladdr(LLADDR).protocol(name)]);
+        assert_eq!(
+            resolved(&json(&entries)),
+            (Err(EniError::NextHop(HOP)), 5),
+            "{name:?}"
+        );
+    }
+}
+
+/// A member the read does not take leaves the entry as it is: the flags the
+/// tool prints as members that hold `null`, a member a later release adds,
+/// and a `dev` that names the device the listing was asked by.
+#[test]
+fn a_member_the_read_does_not_take_leaves_the_entry_its_mac_and_state() {
+    let flagged = [
+        "router",
+        "managed",
+        "extern_learn",
+        "offload",
+        "extern_valid",
+    ]
+    .into_iter()
+    .fold(reachable(), Entry::flag);
+    let entries = [
+        table(&[flagged.protocol("4")]),
+        format!(
+            "{{\"dst\":\"10.0.1.9\",\"dev\":\"ens6\",\"lladdr\":\"{LLADDR}\",\"state\":[\"PERMANENT\"]}}\n"
+        ),
+        format!(
+            "{{\"dst\":\"10.0.1.9\",\"lladdr\":\"{LLADDR}\",\"probes\":3,\"later\":{{\"a\":[true,null,-1.5e3]}},\"state\":[\"REACHABLE\"]}}\n"
+        ),
+        // An unread member nests to the form's bound, six containers.
+        format!(
+            "{{\"dst\":\"10.0.1.9\",\"lladdr\":\"{LLADDR}\",\"state\":[\"REACHABLE\"],\"later\":[[[[7]]]]}}\n"
+        ),
+    ];
+    for entries in entries {
+        assert_eq!(
+            resolved(&json(&entries)),
+            (Ok(vec![(HOP, MAC)]), 0),
+            "{entries}"
+        );
+    }
+}
+
+/// An entry's state is the one word of its `state` member, and the kernel's
+/// state zero where the entry holds no such member. A member with no word,
+/// with two, with the word `NONE`, which the tool prints for no state, or
+/// with a word the read does not know refuses the hop as `Neighbor`, and
+/// so does the member `proxy`, whatever it holds and in either listing.
+#[test]
+fn a_state_is_one_known_word_or_no_member_and_a_proxy_member_refuses() {
+    let states = [
+        "[]",
+        "[\"NONE\"]",
+        "[\"REACHABLE\",\"STALE\"]",
+        "[\"NOARP\"]",
+        "[\"reachable\"]",
+        "[\"\"]",
+    ];
+    for state in states {
+        let entry =
+            format!("[{{\"dst\":\"10.0.1.9\",\"lladdr\":\"{LLADDR}\",\"state\":{state}}}]\n");
+        assert_eq!(
+            resolved(&entry),
+            (Err(EniError::Neighbor(HOP)), 0),
+            "{state}"
+        );
+    }
+    for proxy in ["null", "true", "false", "\"no\"", "0"] {
+        let flagged = format!(
+            "[{{\"dst\":\"10.0.1.9\",\"lladdr\":\"{LLADDR}\",\"proxy\":{proxy},\"state\":[\"REACHABLE\"]}}]\n"
+        );
+        assert_eq!(
+            resolved(&flagged),
+            (Err(EniError::Neighbor(HOP)), 0),
+            "{proxy}"
+        );
+        let alone = format!("[{{\"dst\":\"10.0.1.9\",\"proxy\":{proxy}}}]\n");
+        let (fixture, kernel, eni) = listed(&alone, &json(&table(&[reachable()])));
+        assert_eq!(
+            fixture.host.next_hops(&kernel, &eni, &[HOP]),
+            Err(EniError::Neighbor(HOP)),
+            "{proxy}"
+        );
+        assert!(kernel.solicits.borrow().is_empty(), "{proxy}");
+    }
+}
+
+/// An entry outside its row of the form refuses the whole read with
+/// `neighbors`, ahead of every hop's judgment and with nothing solicited:
+/// in either listing, and for an address no peer routes through as for the
+/// hop's own. The first listing is the control: the same read with every
+/// entry inside its row resolves the hop.
+#[test]
+fn an_entry_outside_its_row_refuses_the_read() {
+    let own = format!("{{\"dst\":\"10.0.1.9\",\"lladdr\":\"{LLADDR}\",\"state\":[\"REACHABLE\"]}}");
+    let other = "{\"dst\":\"10.0.1.40\",\"lladdr\":\"0a:00:00:00:01:40\",\"state\":[\"STALE\"]}";
+    assert_eq!(
+        resolved(&format!("[{other},{own}]\n")),
+        (Ok(vec![(HOP, MAC)]), 0),
+        "the control"
+    );
+    let outside = [
+        ("an element that is no object", "7".to_owned()),
+        ("an element that is a string", "\"10.0.1.9\"".to_owned()),
+        ("an element that is an array", format!("[{own}]")),
+        (
+            "no dst",
+            format!("{{\"lladdr\":\"{LLADDR}\",\"state\":[\"REACHABLE\"]}}"),
+        ),
+        (
+            "a dst that is a number",
+            own.replace("\"10.0.1.9\"", "167772425"),
+        ),
+        ("a dst that is null", own.replace("\"10.0.1.9\"", "null")),
+        ("a dst with a letter", own.replace("10.0.1.9", "10.0.1.x")),
+        (
+            "a dst with a prefix length",
+            own.replace("10.0.1.9", "10.0.1.9/32"),
+        ),
+        ("a dst behind a space", own.replace("10.0.1.9", " 10.0.1.9")),
+        ("an IPv6 dst", own.replace("10.0.1.9", "fe80::1")),
+        (
+            "a lladdr that is a number",
+            own.replace(&format!("\"{LLADDR}\""), "7"),
+        ),
+        (
+            "a lladdr that is null",
+            own.replace(&format!("\"{LLADDR}\""), "null"),
+        ),
+        (
+            "a state that is a string",
+            own.replace("[\"REACHABLE\"]", "\"REACHABLE\""),
+        ),
+        (
+            "a state that holds a number",
+            own.replace("[\"REACHABLE\"]", "[2]"),
+        ),
+        (
+            "a state that holds an array",
+            own.replace("[\"REACHABLE\"]", "[[\"REACHABLE\"]]"),
+        ),
+        (
+            "a state that is an object",
+            own.replace("[\"REACHABLE\"]", "{\"REACHABLE\":null}"),
+        ),
+        (
+            "a protocol that is a number",
+            own.replace('}', ",\"protocol\":4}"),
+        ),
+        (
+            "a protocol that is null",
+            own.replace('}', ",\"protocol\":null}"),
+        ),
+        ("a dev that is a number", own.replace('}', ",\"dev\":6}")),
+        (
+            "a dev of another name",
+            own.replace('}', ",\"dev\":\"ens5\"}"),
+        ),
+        (
+            "a dev of the name behind a space",
+            own.replace('}', ",\"dev\":\"ens6 \"}"),
+        ),
+    ];
+    for (what, entry) in &outside {
+        // The entry stands as the hop's own, as another address's beside the hop's, and in the
+        // proxy listing.
+        let places = [
+            ("[]\n".to_owned(), format!("[{entry}]\n")),
+            ("[]\n".to_owned(), format!("[{entry},{own}]\n")),
+            (format!("[{entry}]\n"), format!("[{own}]\n")),
+        ];
+        for (proxies, entries) in places {
+            let (fixture, kernel, eni) = listed(&proxies, &entries);
+            assert_eq!(
+                fixture.host.next_hops(&kernel, &eni, &[HOP]),
+                Err(EniError::Unverifiable("neighbors")),
+                "{what}: {proxies:?} {entries:?}"
+            );
+            assert!(kernel.solicits.borrow().is_empty(), "{what}");
+            assert_eq!(kernel.runs.borrow()[kernel.runs.borrow().len() - 2..], READ);
+        }
+    }
+}
+
+/// An output outside the closed form refuses the read with `neighbors` and
+/// nothing solicited: another count of arrays than the two commands, text
+/// between or behind them, a member name twice, a raw control byte, a
+/// container past the form's bound of six, and the words the tool prints
+/// without `-json`.
+#[test]
+fn an_output_outside_the_form_refuses_the_read() {
+    let own = format!("{{\"dst\":\"10.0.1.9\",\"lladdr\":\"{LLADDR}\",\"state\":[\"REACHABLE\"]}}");
+    let outside = [
+        ("one array", String::new(), format!("[{own}]\n")),
+        ("three arrays", "[]\n[]\n".to_owned(), format!("[{own}]\n")),
+        (
+            "no newline behind the last array",
+            "[]\n".to_owned(),
+            format!("[{own}]"),
+        ),
+        (
+            "two newlines between the arrays",
+            "[]\n\n".to_owned(),
+            format!("[{own}]\n"),
+        ),
+        (
+            "a space behind an array",
+            "[] \n".to_owned(),
+            format!("[{own}]\n"),
+        ),
+        (
+            "an object for an array",
+            "{}\n".to_owned(),
+            format!("[{own}]\n"),
+        ),
+        (
+            "a member name twice",
+            "[]\n".to_owned(),
+            format!("[{}]\n", own.replace('}', ",\"dst\":\"10.0.1.9\"}")),
+        ),
+        (
+            "a raw tab in a string",
+            "[]\n".to_owned(),
+            format!("[{}]\n", own.replace('}', ",\"protocol\":\"a\tb\"}")),
+        ),
+        (
+            "a seventh container",
+            "[]\n".to_owned(),
+            format!("[{}]\n", own.replace('}', ",\"later\":[[[[[7]]]]]}")),
+        ),
+        (
+            "printed words",
+            String::new(),
+            format!("10.0.1.9 lladdr {LLADDR} REACHABLE \n"),
+        ),
+    ];
+    for (what, proxies, entries) in outside {
+        let (fixture, kernel, eni) = listed(&proxies, &entries);
+        assert_eq!(
+            fixture.host.next_hops(&kernel, &eni, &[HOP]),
+            Err(EniError::Unverifiable("neighbors")),
+            "{what}"
+        );
+        assert!(kernel.solicits.borrow().is_empty(), "{what}");
+    }
+}
