@@ -3,13 +3,13 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 25 |
+| Revision | 27 |
 | Status | DRAFT |
 | Outcome | The zone's reconciler starts no new attach and runs no replacement step past the correlated hold's write and the mark of a lost disk that one host reaches while the hold is set, and its deploy gate admits no planned restart, handoff or host move; once it is cleared the hold stops none of them. A run that cannot read back its claim on an inherited hold at step 1 leaves the hold set, releases the lock and stops. |
 | Applies to / excludes | The directory's `zone_hold` flag of one zone. Excludes the zone host hold, which the loop computes from host verdicts. |
 | Entry conditions | A zone event in which new attaches or replacements would add risk, or its end. |
 | Global abort | The directory file holds other edits than the flag and the version. |
-| Required access | `{directory_file}` and the zone's directory lock `{directory_lock}` on `{reconciler_host}`; `{evidence_store}` to write this run's claim when it relies on an inherited hold, with a search by `zone` and directory `version` to read that claim back under the lock and to read other runs' Evidence ahead of a clear (step 1); `{state_dir}`; `{store_read_role}` for step 2's record reads; for a clear beside a `Replacing` row, `{ec2_read_role}` for the state of its volume, `{config}` for `replacements_inflight_max`, and root on `{reconciler_host}` for the read of which build runs; `{report_viewer}` for step 2's read of an owner's last host report (the tool is `TBD - BLOCKS EXECUTION`); the hand-over of the two lines of step 1's `install` to the controller of an installed wave (`TBD - BLOCKS EXECUTION`). The decoder `kestrike-record`, for each store record that this runbook decodes: built from `main`'s head and put on `PATH` as [reading a store record](README.md#reading-a-store-record) states, on a host that holds the native SPDK install the crate links. A host with no such install runs a copy of that build where it holds the shared libraries that section names; on a host that lacks one the read stops, as that section states. |
+| Required access | `{directory_file}` and the zone's directory lock `{directory_lock}` on `{reconciler_host}`; `{evidence_store}` to write this run's claim when it relies on an inherited hold, with a search by `zone` and directory `version` to read that claim back under the lock and to read other runs' Evidence ahead of a clear (step 1); `{state_dir}`; the state and `InvocationID` of the unit `kestrike-reconciler` on `{reconciler_host}`, read by the command of step 2's check (steps 1 and 2); `{store_read_role}` for step 2's record reads; for a clear beside a `Replacing` row, `{ec2_read_role}` for the state of its volume, `{config}` for `replacements_inflight_max`, and root on `{reconciler_host}` for the read of which build runs; `{report_viewer}` for step 2's read of an owner's last host report (the tool is `TBD - BLOCKS EXECUTION`); the hand-over of the two lines of step 1's `install` to the controller of an installed wave (`TBD - BLOCKS EXECUTION`). The decoder `kestrike-record`, for each store record that this runbook decodes: built from `main`'s head and put on `PATH` as [reading a store record](README.md#reading-a-store-record) states, on a host that holds the native SPDK install the crate links. A host with no such install runs a copy of that build where it holds the shared libraries that section names; on a host that lacks one the read stops, as that section states. |
 | Decision authority | `{oncall}` and `{approver}` |
 | Highest effect and overlays | REVERSIBLE, HIGH-BLAST-RADIUS, TWO-PERSON-REQUIRED |
 | Execution ownership | `{oncall}` executes; `{approver}` observes. |
@@ -291,11 +291,14 @@ escalate to `{escalation_owner}` with the rows.
   the return, the opposite value `false` and the record of a rollback as the run's end do not apply, on a repeat
   of this step that wrote no flag or at any other point: leave any claim standing, and record a stop, not a
   rollback.
-- **Evidence:** both versions, and the three things the Action records. For each write through this step, including
-  a rollback, keep the compared versions and what the comparison showed, without key material. Record the document
-  showing the written `directory_version` and `holds.operator` if seen, and any refusal; mark an unproved outcome
-  unknown. On refusal record the attempted version and the refusal tick and journal check as available. If the
-  previous content was not restored, record that. For a restore, link those records to its recorded new version.
+- **Evidence:** both versions, and the three things the Action records. For this pass, keep the reconciler
+  unit's state and `InvocationID` from the check's first reply, taken under the lock before the hold was read,
+  and `directory_version`, `tick` and `run.invocation` from the status document read under the same lock behind
+  that reply. For each write through this step, including a rollback, keep the compared versions and what the
+  comparison showed, without key material. Record the document showing the written `directory_version` and
+  `holds.operator` if seen, and any refusal; mark an unproved outcome unknown. On refusal record the attempted
+  version and the refusal tick and journal check as available. If the previous content was not restored, record
+  that. For a restore, link those records to its recorded new version.
   Keep the document showing the restored version and flag, or record whether the reads exclude its admission
   or leave it unknown. Record whether the reads from the attempt through the restore rule out admission of the
   attempted edit. A run that sets the hold records its
@@ -334,8 +337,31 @@ escalate to `{escalation_owner}` with the rows.
   the digits read from the file on that pass. Where either version is not known digit for digit, count it as not
   read, record that and do not rely on the hold.
   With no such read, watch without comparing versions; take step 1 before relying on the hold.
-  Where the versions differ, go back to step 1 under the lock to read the hold and look for its setter again,
-  whatever `holds.operator` reads.
+  Equal versions stand for the hold read on that latest pass only where two readings hold together, drawn from
+  item 9 of the capacity proof of [RB-host-replacement](RB-host-replacement.md). The first is of the unit: on
+  that pass, under the lock and before reading the hold, take the reconciler unit's state and `InvocationID`
+  from one reply (`systemctl show -p ActiveState -p InvocationID kestrike-reconciler` on `{reconciler_host}`)
+  and record the `InvocationID`; behind the last document of this check take both again from one reply of the
+  same command. This reading holds where both replies read `active`, the first reads the `InvocationID` under
+  which step 1's target proof counted its document on that pass and the second reads the recorded
+  `InvocationID`; a reply that lacks one of the two is a reading that failed, and an `InvocationID` of the
+  target proof that was not read or not recorded counts as one that differs. Where the first reply's
+  `InvocationID` differs from the target proof's when the hold is to be read, also where the pass writes no
+  flag, read no hold, do not rely on the hold and take no document of this check: write nothing, release the
+  lock and run step 1 again. The second is of the documents: on that pass, still under the lock and behind the
+  first reply, read the status document's `directory_version`, `tick` and `run.invocation`; it is the pass's
+  document where its `directory_version` equals that `version` digit for digit. This reading holds where the
+  review's document reads a higher `tick` than the pass's document and both documents read in `run.invocation`
+  the `InvocationID` of the first reply and of the second reply.
+  Together the two show one invocation of the unit from the first reply to the second, the one under which step
+  1's target proof counted its document on that pass. For documents read from the state directory it holds, it
+  published the review's document and the pass's document, under the limits of step 1's target proof. They do
+  not show that a tick read the directory file as this run read it under the lock. Nor do they show that the
+  file was not set back to its previous content and `version` and then written again at the `version` read under
+  the lock without a restart: ruling that out rests on every writer keeping the rule of [editing the directory
+  file](README.md#editing-the-directory-file). Where the versions differ, or equal versions lack either reading,
+  go back to step 1 under the lock to read the hold and look for its setter again, whatever `holds.operator`
+  reads.
   After this run sets the hold, expect one repeat at the raised version; if the hold still reads true, that pass
   writes no flag.
   If a fresh document cannot be read, record that, do not rely on the hold an older document displays, and, if
@@ -368,6 +394,10 @@ escalate to `{escalation_owner}` with the rows.
   - A `Closed` row with blocker `AttachClosed`, or a `NoCandidate` row with blocker `Headroom`, on a volume with
     three live attaches can wait on the end that would free a slot for its candidate's new attach: the hold
     withholds that end.
+  - A `StandbySilent` or `StandbyUnhealthy` row on a volume with three live attaches can wait on that same end:
+    the row of a shard whose named standby is silent reads the standby's state in place of `Closed` or
+    `NoCandidate` (`Zone::name_silent` in `failover/zone_loop/plan.rs`), and the hold withholds the end that
+    would free a slot for the successor's new attach.
   - A `NoCandidate` row with blocker `CensusFull` can hold a fresh need: a shard with no census entry while the
     census is at its cap. Where the candidate the plan chooses for it needs a new attach, the plan under either
     hold does not count the need as one the census alone stops (FRESH-FIRST, `Zone::admit` in
@@ -409,4 +439,6 @@ escalate to `{escalation_owner}` with the rows.
   Where a review stops while this run still needs the hold, leave the hold set: that stop is none of the three
   records that end a run's claim, its completion, its rollback and its abandonment, and any claim of this run
   stands under it.
-- **Evidence:** the documents.
+- **Evidence:** the documents. For each review's check, keep the review's document (`directory_version`, `tick`
+  and `run.invocation`), the reconciler unit's state and `InvocationID` from the second reply behind the
+  review's document, and whether both readings held together.
