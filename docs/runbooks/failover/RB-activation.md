@@ -393,7 +393,7 @@ blocked for a host that lacks one of the three conditions of its Pass.
     delivery behind it. The two windows end the wait for a heartbeat and no other check: the agent's turn
     deadline names their end (`Watch::wait_end`), and at that turn the nomination passes where the reading
     is still declared, the quorum's votes count, fewer declarations stand than the brake asks, the standby
-    reads itself healthy on a trusted clock with no suspicion of itself, and its process shows a fresh
+    trusts its clock and does not suspect itself, and its process shows a fresh
     `Standby` status. A heartbeat that reports the host healthy stops further witnesses on a declared
     reading and recalls none: a witness is valid for one detector window from its mint, and a takeover
     that it started goes on to the fence below. A host that serves again is taken over in three more
