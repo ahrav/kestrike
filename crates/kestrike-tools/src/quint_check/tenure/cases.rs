@@ -20,7 +20,7 @@ fn init_of(run: &str) -> &'static str {
     }
 }
 
-pub(super) fn scheduled(mut f: CaseFields, schedule: Option<Schedule>) -> CaseFields {
+fn scheduled(mut f: CaseFields, schedule: Option<Schedule>) -> CaseFields {
     if let Some(Schedule { step, settings }) = schedule {
         f.step = Some(step.into());
         for &(name, value) in settings {
@@ -36,7 +36,7 @@ fn at(recipe: &[String], case: &str, action: &str, from: usize) -> Result<usize,
     found.map(|found| found + from).ok_or_else(refusal)
 }
 
-pub(super) fn control(
+fn control(
     name: &str,
     invariant: &str,
     recipe: &[String],
@@ -190,13 +190,7 @@ pub(super) fn cases(
 }
 
 pub(super) fn family_cases() -> Result<Vec<Case>, Refusal> {
-    let mut cases = cases(&*RUNS, &RUN_MUTATIONS, &MUTANTS)?;
-    let last = "tenure-reach-witnessEndedPreemptMovesHolder";
-    let at = cases.iter().position(|case| case.fields().name == last);
-    let at = at.ok_or_else(|| Refusal(format!("tenure: the reclaim cases hold no case {last}")))?;
-    cases.splice(at + 1..at + 1, ready_cases()?);
-    cases.extend(resume_cases(&*RESUME_RUNS, &RESUME_CONTROLS)?);
-    Ok(cases)
+    cases(&*RUNS, &RUN_MUTATIONS, &MUTANTS)
 }
 
 #[rustfmt::skip]

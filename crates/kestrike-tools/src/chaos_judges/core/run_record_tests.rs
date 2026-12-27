@@ -127,7 +127,6 @@ mod short_stack {
     /// `FRAME` marks the child that tests the stack budget with a `MAX_DEPTH * ENTRY`-byte frame.
     const FRAME: &str = "KESTRIKE_RUN_RECORD_SHORT_STACK_FRAME";
 
-    /// `on_budget` leaves its `work` at most `STACK` bytes of stack.
     const STACK: usize = 32 << 10;
 
     // A frame of `MAX_DEPTH` entries exceeds `STACK` but fits within `SMALL_STACK` even with `STACK`
@@ -278,9 +277,9 @@ mod short_stack {
             .env_remove("RUST_TEST_NOCAPTURE");
         let start = crate::restart::Start::of(&mut child, FRAME);
         let output = crate::restart::bounded(child, std::time::Duration::from_secs(60));
-        let stderr = crate::restart::decoded(&output.stderr);
+        let stderr = String::from_utf8_lossy(&output.stderr);
         let report =
-            crate::restart::reported(&test, &crate::restart::decoded(&output.stdout), &stderr);
+            crate::restart::reported(&test, &String::from_utf8_lossy(&output.stdout), &stderr);
         assert_eq!(
             output.status.signal(),
             Some(libc::SIGABRT),

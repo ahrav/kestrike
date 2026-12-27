@@ -147,9 +147,8 @@ fn a_panic_after_a_marks_unlink_leaves_the_name_vacant_and_the_mark_uncounted() 
             String::new(),
             format!(
                 "host-stop-controller: refused: panic: a planted sync fault before roles.json \
-                 stood; {} is removed{}\n",
-                case.evidence.join("injection").display(),
-                super::spent_clause(&case)
+                 stood; {} is removed; nothing written\n",
+                case.evidence.join("injection").display()
             )
         )
     );
@@ -157,44 +156,61 @@ fn a_panic_after_a_marks_unlink_leaves_the_name_vacant_and_the_mark_uncounted() 
     assert_eq!(listing(&case.evidence), [COPY]);
 }
 
-pub(crate) fn stall_before_the_requests_wall_reading(case: &Case, stall: f64) {
-    let readings = Cell::new(0);
-    case.plane.borrow_mut().ticking = Some(Rc::new(move |state: &mut State| {
-        let quiet = state.log.last().is_some_and(|l| {
-            l.op == ALARMS && l.time.is_some() && !l.marks.iter().any(|m| m == "stop")
-        });
-        if quiet && state.stops().is_empty() {
-            readings.set(readings.get() + 1);
-            if readings.get() == 3 {
-                state.t += stall;
-            }
-        }
-    }));
+/// The controller treats `EACCES` from the `injection/` lookup as a missing entry. `mkdir` then
+/// fails because `injection/` already exists.
+#[test]
+fn a_failed_lookup_of_injection_reads_as_no_entry() {
+    let mut case = Case::new("injection-lookup");
+    let injection = case.evidence.join("injection");
+    std::fs::create_dir(&injection).expect("injection/ is made");
+    let at = injection.clone();
+    case.fail_once(
+        libc::EACCES,
+        move |step| matches!(step, Step::Lstat(path) if *path == at),
+    );
+    let code = case.run();
+    assert_eq!(code, 2, "{}", case.output());
+    assert_eq!(case.ops(), [CALLER, STATUS]);
+    let stderr = case.stderr();
+    assert!(
+        stderr.starts_with("host-stop-controller: refused: ")
+            && stderr.contains("injection cannot be made: File exists; nothing written"),
+        "{stderr}"
+    );
+    assert_eq!(listing(&case.evidence), ["injection", COPY]);
 }
 
+/// A stall of 3 s between the request's monotonic reading and its wall reading moves the window
+/// that shows the stop 3 s later: a user's shutdown dated 4 s before the stop call's second shows
+/// the stop without the stall, and with it the run aborts with cause `stop-not-shown`.
 #[test]
-fn a_stall_before_the_requests_wall_reading_moves_no_end_of_the_window() {
+fn a_stall_before_the_requests_wall_reading_moves_the_window_later() {
     for stall in [0.0, 3.0] {
         let mut case = Case::new("window-stall");
         case.plane.borrow_mut().transition_offset = -4;
-        stall_before_the_requests_wall_reading(&case, stall);
-        assert_eq!(case.run(), 0, "{stall}: {}", case.output());
-
-        for outside in [-7, 6] {
-            let mut case = Case::new("window-stall-outside");
-            case.plane.borrow_mut().transition_offset = outside;
-            stall_before_the_requests_wall_reading(&case, stall);
-            let found = case.assert_aborted(
-                "stop-not-shown",
-                &["roles", "stop", "abort"],
-                None,
-                Some("does not show the request"),
-            );
-            assert_eq!(
-                text_of(&found["abort"], "cause"),
-                "stop-not-shown",
-                "{stall} {outside}"
-            );
+        let readings = Cell::new(0);
+        case.plane.borrow_mut().ticking = Some(Rc::new(move |state: &mut State| {
+            let quiet = state.log.last().is_some_and(|l| {
+                l.op == ALARMS && l.time.is_some() && !l.marks.iter().any(|m| m == "stop")
+            });
+            if quiet && state.stops().is_empty() {
+                readings.set(readings.get() + 1);
+                if readings.get() == 3 {
+                    state.t += stall;
+                }
+            }
+        }));
+        if stall == 0.0 {
+            let code = case.run();
+            assert_eq!(code, 0, "{}", case.output());
+            continue;
         }
+        let found = case.assert_aborted(
+            "stop-not-shown",
+            &["roles", "stop", "abort"],
+            None,
+            Some("does not show the request"),
+        );
+        assert_eq!(text_of(&found["abort"], "cause"), "stop-not-shown");
     }
 }

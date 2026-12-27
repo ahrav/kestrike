@@ -1095,7 +1095,7 @@ fn the_held_record_names_its_package_catalog_and_seal_in_the_scripts_bytes() {
  }},
  "run_status": "COMPLETED",
  "seal": {{
-  "sha256": "c18cfd4e78f79adf6ae6938ca282b94211cf6e3fa052329dec5c86a239eafbe8",
+  "sha256": "7979ade2516adcd9b854b9d5776bc492ecf487b60acfe02de21911b78bfc1e5c",
   "time": 430
  }},
  "verdict": "HELD"
