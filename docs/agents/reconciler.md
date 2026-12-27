@@ -1060,17 +1060,19 @@ the standby silent in this way
 (`displaced` in `crates/kestrike/src/failover/zone_loop/plan.rs`), so a
 doubt of the report source behind the reservation pauses them until the
 bound has passed again; a standby that reads live again is displaced by
-the older rule, which asks no such proof. The census entry stays, and on
+the older rule, which asks no such proof. The census entry stays. Each
+survey of the pause decides two things for the slot from what it reads
+itself: on a survey that reads the record the slot holds no unit of
+`enroll_inflight_max`, also where its host holds an enrolled pair, and on
 every survey of the pause, one that reads no directory or leaves the
 shard's record unread among them, the clock of a slot whose host holds no
-enrolled pair and the clock of that host's attach request stand, and on
-one that reads the record the slot holds no unit of
-`enroll_inflight_max`. The pause stands on each survey that keeps the run
+enrolled pair and the clocks of that host's attach request stand. The
+pause stands on each survey that keeps the run
 of the silence short of its proof, and a survey that reads the owner other
 than live beside a whole instance listing ends that run and the pause with
-it. Two slots stand outside the pause: one whose host reads lost, or that
-the directory lists draining or retired, and one that the older road
-below reserved. One older road takes the
+it. Two readings take a slot out of the pause for the survey that makes
+them: its host reads lost, or the directory lists it draining or retired,
+and the older road below goes on, as the plan reads it on that survey. One older road takes the
 role of a standby that reads unknown with no such proof: the attach bound
 of a named standby whose instance a whole listing of the active volume
 omits (LISTED-STANDBY in the same file). The report source
@@ -4302,15 +4304,18 @@ again.
    `kestrike-reconciler` with its word `run`, or ends with
    `run --config <file>` under another program's name, is a service that
    can start a run. Its zone is read from the file its `--config` names,
-   as a process's of row 6 is, only where the service starts the
-   reconciler itself: its `argv[]` names the program `kestrike-reconciler`,
-   or the file that the line's `path=` names is a kept reconciler
-   executable, of which `sha256sum` prints the digest that it is kept
-   under. A service whose arguments end so under any other program's name
-   counts as one that can start a run, has no zone shown and holds the
-   takeover: a wrapper chooses the configuration that it starts the
-   program with, and the file that its own arguments name shows nothing of
-   that. A service that row 4 printed whose
+   as a process's of row 6 is, only where the service is shown to start
+   the reconciler itself. A name shows no program: the file that the
+   line's `path=` names is a reconciler executable only where `sha256sum`
+   of it prints the digest of a reconciler build that the site's record of
+   its installations holds, the installed build's or a kept one's,
+   whatever the file is called. A service whose `path=` names any other
+   file, one called `kestrike-reconciler` among them, counts as one that
+   can start a run, has no zone shown and holds the takeover: a wrapper
+   chooses the configuration that it starts the program with, and the
+   file that its own arguments name shows nothing of that. A service whose
+   `path=` or whose `--config` file cannot be read as stated has no zone
+   shown either. A service that row 4 printed whose
    `argv[]` is neither has no zone shown and holds the takeover:
    its `ExecStart=` can run a wrapper, and another of its `Exec` lines can
    start the program. A reply with no `ExecStart=` line shows nothing
@@ -4325,10 +4330,12 @@ again.
    start time and its command line. A row of another program that holds
    further words behind the file, as each incarnation of `kestrike-owner`
    holds `--incarnation`, is a process of that program and no run. A run
-   under another program's name has its zone shown, by the rule below, only
-   where `sha256sum /proc/<pid>/exe` prints the digest that its kept file
-   stands under: every other such run is a run whose zone is not shown, a
-   wrapper that waits between two starts of the program among them.
+   has its zone shown, by the rule below, only where
+   `sha256sum /proc/<pid>/exe` prints the digest of a reconciler build
+   that the site's record of its installations holds, under the name
+   `kestrike-reconciler` as under another: every other run is a run whose
+   zone is not shown, a wrapper of that name and one that waits between
+   two starts of the program among them.
 
 The jobs stand ahead of the services, and the processes last, so that a
 start which leaves the queue behind row 2 shows in row 3 or in row 6.
