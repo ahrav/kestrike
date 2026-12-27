@@ -1,14 +1,17 @@
 //! The shared inputs held apart from the entries a run reserves in its state directory and in the cell's device directory.
 //!
-//! - NO-INPUT-RESERVED: no input that these checks pass leads to or through a reserved entry when it is checked: a path is compared by its spelling and by the device and inode of each level it leads through. A level that cannot be read, otherwise than as a missing entry, is held as taken.
+//! - NO-INPUT-RESERVED: no input that these checks pass leads to or through a name that a run writes, by the spelling of its path, or through an entry of [`reserved_numbers`], by the device and inode of each level it leads through. A level that cannot be read, otherwise than as a missing entry, is held as taken. The tools' outputs and the bind's discarded record are held by their spelling alone, so a hard link of one passes.
 
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use super::super::cell::binding;
+use super::super::cell::exercise::OWNER_LOCK;
 use super::super::cell::inputs::Inputs;
 use super::super::cell::measure::collides;
 use super::super::cell::record::{self, SAMPLES};
 use super::super::cell::state;
+use super::cell_form;
 
 /// The name the kind's measure case publishes its capture samples under. That case's next run removes the entry as an earlier run's output.
 const CAPTURE_SAMPLES: &str = "cell-samples-capture";
@@ -219,7 +222,7 @@ fn reserved_numbers_by(
 }
 
 /// The variable of the first input that leads to or through a reserved entry of the state directory `held` or an entry of the cell's device directory, by device and inode.
-pub(super) fn aliased_input(
+fn aliased_input(
     var: &dyn Fn(&str) -> Option<std::ffi::OsString>,
     inputs: &Inputs,
     held: &Path,
@@ -270,11 +273,8 @@ fn aliased_among(
     given(targets.as_ref(), inputs).iter().find_map(aliased)
 }
 
-/// The owner lock's file in a state directory. The binder keeps the name private.
-const OWNER_LOCK: &str = "bind.lock";
-
 /// The variable of the first input that leads to or through the owner lock's file in `held`, by device and inode, and the state's variable where that entry cannot be read. Where none stands, the acquisition makes a file of its own.
-pub(super) fn locked_input(
+fn locked_input(
     var: &dyn Fn(&str) -> Option<std::ffi::OsString>,
     inputs: &Inputs,
     held: &Path,
@@ -286,4 +286,49 @@ pub(super) fn locked_input(
         Err(_) => return Some("KESTRIKE_CELL_STATE"),
     };
     aliased_among(var, inputs, &named)
+}
+
+/// Refuses the first of the shared inputs, and then `fio`, whose path leads to or through a reserved entry of the state directory `held` or an entry of the cell's device directory, by device and inode.
+pub(super) fn aliased(
+    var: &dyn Fn(&str) -> Option<OsString>,
+    inputs: &Inputs,
+    held: &Path,
+    fio: &Path,
+) -> Result<(), String> {
+    let rule = "a path that the check reads to an entry apart from each entry the run reserves in the state directory and in the device directory";
+    compared(inputs, fio, rule, |inputs| aliased_input(var, inputs, held))
+}
+
+/// Refuses the first of the shared inputs, and then `fio`, whose path leads to or through the owner lock's file in `held`, by device and inode.
+pub(super) fn unlocked(
+    var: &dyn Fn(&str) -> Option<OsString>,
+    inputs: &Inputs,
+    held: &Path,
+    fio: &Path,
+) -> Result<(), String> {
+    let rule = "a path that the check reads to an entry other than the owner lock's file in the state directory";
+    compared(inputs, fio, rule, |inputs| locked_input(var, inputs, held))
+}
+
+/// The refusal of the first input that `taken` names, of `inputs` and then of `fio`. `taken` reads fio's program in the workload's place, so a refusal of that place is stated under fio's variable with `rule`.
+fn compared(
+    inputs: &Inputs,
+    fio: &Path,
+    rule: &str,
+    taken: impl Fn(&Inputs) -> Option<&'static str>,
+) -> Result<(), String> {
+    if let Some(name) = taken(inputs) {
+        return Err(name.to_owned());
+    }
+    let placed = Inputs {
+        workload: fio.to_owned(),
+        ..inputs.clone()
+    };
+    match taken(&placed) {
+        None => Ok(()),
+        Some("KESTRIKE_CELL_WORKLOAD") => {
+            Err(cell_form::refused("FIO", &fio.display().to_string(), rule))
+        }
+        Some(name) => Err(name.to_owned()),
+    }
 }

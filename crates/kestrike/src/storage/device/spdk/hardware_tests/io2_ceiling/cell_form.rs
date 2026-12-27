@@ -1,4 +1,4 @@
-//! The module's calls of cell items that the io2 kind's start commit holds in another form or lacks, each as one function. `cell_form.start.rs` holds the same functions over that commit's cell.
+//! The module's calls of cell items that the io2 kind's start commit lacks, each as one function. `cell_form.start.rs` holds the same functions over that commit's cell.
 
 use std::path::Path;
 

@@ -1,19 +1,19 @@
-//! fio's program: the form of its path, its digest, and its place apart from the state directory's reserved entries. Each refusal names `KESTRIKE_CELL_FIO`, and stands ahead of a start of `fio-run`, whose own refusal reads as a writer that may still run.
+//! fio's program: the form of its path, its digest, and its place apart from the state directory's names. Its refusals stand ahead of a start of `fio-run`, whose own refusal reads as a writer that may still run.
 
 use std::ffi::OsString;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
-use super::super::cell::inputs::{Inputs, Reader};
+use super::super::cell::inputs::Reader;
 use super::super::cell::measure::{collides, inside, regular};
 use super::super::cell::tools::{Clock, Hashed, sha256_within};
-use super::cell_form::{misplaced, refused};
-use super::reserved::{aliased_input, locked_input, reserved};
+use super::cell_form;
+use super::reserved::reserved;
 
 /// The most bytes of fio's program that a read hashes. A longer file is refused from its length, with no byte read.
 const FIO_BYTES: u64 = 1 << 28;
 
-/// The digest of the regular file with an execute bit at `path`, read through one descriptor to at most the file's length at its opening, with `timely` asked ahead of each block. `None` for another entry, for a file above [`FIO_BYTES`] and for one that cannot be read.
+/// The digest of the regular file with an execute bit at `path`, read through one descriptor to at most the file's length at its opening, with `timely` asked ahead of each block. [`Hashed::Longer`] is a file that gave a byte past that length, which enters no digest, and [`Hashed::Late`] a read that `timely` ended. `None` for another entry, for a file above [`FIO_BYTES`] and for one that cannot be read.
 fn executable_sha256(path: &Path, timely: &mut dyn FnMut() -> bool) -> Option<Hashed> {
     // A FIFO at the name does not hold the open.
     let opened = std::fs::OpenOptions::new()
@@ -36,7 +36,7 @@ pub(super) fn fio_of(
 ) -> Result<(PathBuf, String), String> {
     let path = fio_named(var)?;
     fio_placed(state, &path)?;
-    let refused = |rule: &str| refused("FIO", &path.display().to_string(), rule);
+    let refused = |rule: &str| cell_form::refused("FIO", &path.display().to_string(), rule);
     match executable_sha256(&path, &mut || inside(clock(), limit_us)) {
         Some(Hashed::Whole(sha256)) => Ok((path, sha256)),
         Some(Hashed::Late) => {
@@ -51,9 +51,9 @@ pub(super) fn fio_of(
 
 /// Holds `path` clear of each name that the cell's run or the kind's measure case writes in the state directory `state`. A path that the check cannot walk is refused as one that is not clear, and a state directory that does not resolve is refused by its own variable.
 pub(super) fn fio_placed(state: &Path, path: &Path) -> Result<(), String> {
-    let unresolved = |error: std::io::Error| misplaced(state, error.kind());
+    let unresolved = |error: std::io::Error| cell_form::misplaced(state, error.kind());
     let named = std::fs::canonicalize(state).map_err(unresolved)?;
-    let refused = |rule: &str| Err(refused("FIO", &path.display().to_string(), rule));
+    let refused = |rule: &str| Err(cell_form::refused("FIO", &path.display().to_string(), rule));
     match collides(&named, path) {
         Ok(true) => {
             refused("a path at or below no name the cell's run writes in the state directory")
@@ -66,49 +66,6 @@ pub(super) fn fio_placed(state: &Path, path: &Path) -> Result<(), String> {
             "a path at or below neither name of the measure case's capture samples in the state directory",
         ),
         Ok(false) => Ok(()),
-    }
-}
-
-/// Refuses the first of the shared inputs, and then `fio`, whose path leads to or through a reserved entry of the state directory `held` or an entry of the cell's device directory, by device and inode.
-pub(super) fn aliased(
-    var: &dyn Fn(&str) -> Option<OsString>,
-    inputs: &Inputs,
-    held: &Path,
-    fio: &Path,
-) -> Result<(), String> {
-    let rule = "a path that the check reads to an entry apart from each entry the run reserves in the state directory and in the device directory";
-    compared(inputs, fio, rule, |inputs| aliased_input(var, inputs, held))
-}
-
-/// Refuses the first of the shared inputs, and then `fio`, whose path leads to or through the owner lock's file in `held`, by device and inode.
-pub(super) fn unlocked(
-    var: &dyn Fn(&str) -> Option<OsString>,
-    inputs: &Inputs,
-    held: &Path,
-    fio: &Path,
-) -> Result<(), String> {
-    let rule = "a path that the check reads to an entry other than the owner lock's file in the state directory";
-    compared(inputs, fio, rule, |inputs| locked_input(var, inputs, held))
-}
-
-/// The refusal of the first input that `taken` names, of `inputs` and then of `fio`. `taken` reads fio's program in the workload's place, so a refusal of that place is stated under fio's variable with `rule`.
-fn compared(
-    inputs: &Inputs,
-    fio: &Path,
-    rule: &str,
-    taken: impl Fn(&Inputs) -> Option<&'static str>,
-) -> Result<(), String> {
-    if let Some(name) = taken(inputs) {
-        return Err(name.to_owned());
-    }
-    let placed = Inputs {
-        workload: fio.to_owned(),
-        ..inputs.clone()
-    };
-    match taken(&placed) {
-        None => Ok(()),
-        Some("KESTRIKE_CELL_WORKLOAD") => Err(refused("FIO", &fio.display().to_string(), rule)),
-        Some(name) => Err(name.to_owned()),
     }
 }
 
@@ -183,7 +140,7 @@ fn fio_listed(
     list: std::io::Result<Vec<u8>>,
 ) -> Result<PathBuf, String> {
     let path = Reader(var).path("FIO")?;
-    let refused = |rule: &str| refused("FIO", &path.display().to_string(), rule);
+    let refused = |rule: &str| cell_form::refused("FIO", &path.display().to_string(), rule);
     let unlisted = |error: std::io::Error| {
         let kind = error.kind();
         refused(&format!(

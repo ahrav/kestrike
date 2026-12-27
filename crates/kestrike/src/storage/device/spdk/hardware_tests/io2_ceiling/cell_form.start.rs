@@ -5,7 +5,7 @@ use std::path::Path;
 use super::super::cell::inputs::Reader;
 use super::super::cell::measure::fits;
 
-/// A refusal of the variable `short` by its name, the value it holds and the rule it breaks. This cell has no writer of a shown value, so a control character in `value` stands as it is.
+/// A refusal of the variable `short` by its name, the value it holds and the rule it breaks. This cell has no writer of a shown value, so `value` stands whole, with its control characters as they are, where this tree's form escapes them and cuts a value above 200 bytes.
 pub(super) fn refused(short: &str, value: &str, rule: &str) -> String {
     format!("{}: {value}: {rule}", Reader::name(short))
 }
@@ -25,7 +25,7 @@ pub(super) fn fitted(bytes: u64, size: u64) -> Result<(), String> {
     }
 }
 
-/// The serial at the sysfs attribute `path` below the root `sys`, less one final line feed and the spaces that then end it. This cell has no read of an attribute that keeps its leading white space, so the read is stated here: one open with no link followed, of a regular file of at most 4,096 bytes in UTF-8 on the mount of `sys`, which is of sysfs where `sys` is its root. `None` where a check or a read fails.
+/// The serial at the sysfs attribute `path` below the root `sys`, less one final line feed and the spaces that then end it. This cell has no read of an attribute that keeps its leading white space, so the read is stated here: one open with no link followed at the name, of a regular file of at most 4,096 bytes in UTF-8 on the mount of `sys`, which is of sysfs where `sys` is its root. `None` where a check or a read fails.
 pub(super) fn serial_shown(sys: &Path, path: &Path) -> Option<String> {
     use std::fs::File;
     use std::io::Read;

@@ -37,7 +37,7 @@ fn variables(dir: &Path, class: &str) -> HashMap<String, OsString> {
         ("BYTES", "1073741824".into()),
         ("STATE", dir.join("state").into()),
         ("LIMIT_S", "600".into()),
-        ("WC_MANIFEST", "/etc/kestrike/wc.json".into()),
+        ("WC_MANIFEST", dir.join("wc.json").into()),
         ("WORKLOAD", workload.into()),
         ("SEED", "6".into()),
         ("COMMIT", "0123456789abcdef0123456789abcdef01234567".into()),
@@ -79,7 +79,8 @@ fn a_class_of_the_cache_is_refused_by_the_admission_ahead_of_the_state_directory
     assert_eq!(children_awaited(), Ok(()));
     let refusals = || {
         let class = "KESTRIKE_CELL_CLASS: this entry characterizes the raw volume, under the class characterization alone";
-        let fio = "KESTRIKE_CELL_FIO is not set";
+        // The start commit's cell states an unset variable by its name alone.
+        let fio = "KESTRIKE_CELL_FIO";
         for (given, refusal) in [
             ("baseline", class),
             ("noise", class),
@@ -88,7 +89,8 @@ fn a_class_of_the_cache_is_refused_by_the_admission_ahead_of_the_state_directory
             let dir = Dir::new();
             let variables = variables(dir.path(), given);
             let refused = admission(&|name| variables.get(name).cloned()).map(drop);
-            assert_eq!(refused, Err(refusal.to_owned()), "{given}");
+            let refused = refused.expect_err(given);
+            assert!(refused.starts_with(refusal), "{given}: {refused}");
             assert_eq!(names(dir.path()), ["tools", "workload.json"], "{given}");
         }
     };
@@ -105,17 +107,17 @@ fn a_volume_with_no_block_behind_the_span_is_refused_by_the_bytes_variable() {
     assert_eq!(sized(1_073_745_919), Err(short.to_owned()));
 }
 
-/// A volume with a binding on record is refused by the device's variable at each step that the cell's probe gives for one, also where the volume holds the span.
+/// A volume with a binding on record is refused by the device's variable at each step that the cell's probe gives for one, ahead of its size: the volume of the case has no block behind the span.
 #[test]
 fn a_volume_with_a_binding_on_record_is_refused_by_the_device_s_variable() {
     let refusal = "KESTRIKE_CELL_DEVICE: the state directory records a binding of the volume, and this entry runs on the kernel node of a volume with none on record";
     for step in [Binding::Reuse, Binding::RemoveThenBind, Binding::Refuse] {
-        let refused = volume_admitted((step, u64::MAX), 1 << 30);
+        let refused = volume_admitted((step, 1 << 30), 1 << 30);
         assert_eq!(refused, Err(refusal.to_owned()), "{step:?}");
     }
 }
 
-/// The node is taken where one open of it gives a block device of the number that the kernel shows under the volume's name and with the probe's serial. It is refused by the device's variable where that open gives no block device, another number or nothing, where the number shows another serial or the same one behind a space, and where a regular file stands at the name.
+/// The node is taken where one open of it gives a block device of the number that the kernel shows under the volume's name and with the probe's serial. It is refused by the device's variable where that open gives no block device, another number or nothing, where the number shows another serial or the same one behind a space, and where a regular file stands at the name. The open itself reads a node's own number and type, here a character device's.
 #[test]
 fn a_node_that_is_not_the_probed_volume_is_refused_by_the_device_s_variable() {
     let root = Dir::new();
@@ -151,6 +153,8 @@ fn a_node_that_is_not_the_probed_volume_is_refused_by_the_device_s_variable() {
     std::fs::write(&node, "").unwrap();
     let opened = node_of(&host, (serial, "nvme1n1"), &node_opened);
     assert_eq!(opened, refused, "a regular file at the name");
+    let null = node_opened(Path::new("/dev/null"));
+    assert_eq!(null, Some((libc::makedev(1, 3), false)));
 }
 
 /// The answer of `ask`, asked again for ten seconds while it is a refusal in `transient`: a child that another case forked keeps its copy of a released lock's descriptor until its `exec`.

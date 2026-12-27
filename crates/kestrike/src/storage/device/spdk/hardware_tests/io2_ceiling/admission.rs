@@ -1,4 +1,4 @@
-//! The admission of a characterization of the raw volume: every refusal of a run ahead of its first tool, in one order, and behind them what the run holds.
+//! The admission of a characterization of the raw volume: the refusals of a run that are made ahead of its mark and its first tool, in one order, and behind them what the run holds.
 //!
 //! - NOTHING-WRITTEN: the admission starts no tool and writes no byte of the volume.
 //! - ONE-HOLDER: an admitted run holds the guard and the owner lock of one directory, the one its state path names, and the volume's read and the node's check stand behind both.
@@ -13,10 +13,10 @@ use super::super::cell::measure::{Checked, Reads, checked, clock_us, device, reg
 use super::super::cell::tools::{Pinned, Tools, children_awaited, limits_as_errors};
 use super::super::io2::admission::admitted;
 use super::super::io2::measure::{AdmittedDir, reread, stepped};
-use super::fio::{aliased, fio_named, fio_of, fio_placed, unlocked};
+use super::fio::{fio_named, fio_of, fio_placed};
 use super::held::{guarded_lock_beside, held_admitted, unmarked};
 use super::node::{node_of, node_opened, volume_admitted};
-use super::reserved::{colliding_input, reserved_input};
+use super::reserved::{aliased, colliding_input, reserved_input, unlocked};
 use super::sums::Sums;
 
 /// The class `characterization` alone. Every other class is a measure of the cache, and a raw figure recorded under one would stand as the cache's.
@@ -90,6 +90,7 @@ pub(super) struct Admission {
     /// The sealed copy of the workload file's bytes that the input check admitted.
     workload: Pinned,
     executable_sha256: String,
+    /// `Err` names the step at which the sealed image was refused. The admission passes it on, and the run then starts no tool.
     tools: Result<Tools, String>,
     fio: PathBuf,
     fio_sha256: String,
@@ -103,11 +104,11 @@ pub(super) struct Admission {
     lock: OwnerLock,
 }
 
-/// The admission of a characterization over the variables `var`. It sets the process's dispositions of `SIGXFSZ` and `SIGCHLD` first. The refusals that read the variables and the workload stand ahead of the state directory's creation, the read of fio's program behind it, and the volume's behind the guard and the owner lock.
+/// The admission of a characterization over the variables `var`. It sets the process's dispositions of `SIGXFSZ` and `SIGCHLD` first. The refusals of a variable's form and of the workload stand ahead of the state directory's creation, the read of fio's program behind it, and the volume's behind the guard and the owner lock.
 ///
 /// # Errors
 ///
-/// The text of the first refusal, which opens with the refused variable's name but for a caller that is not root in the host's PID namespace and for a refusal that names a signal, the clock, the CPUs or the test executable.
+/// The text of the first refusal. It opens with the refused variable's name, but for a caller that is not root in the host's PID namespace, a workload of another kind, and what the host refuses: a signal's disposition, the clock, the CPUs, the hugepages, the test executable and the device directory.
 pub(super) fn admission(var: &dyn Fn(&str) -> Option<OsString>) -> Result<Admission, String> {
     limits_as_errors().and_then(|()| children_awaited())?;
     if let Some(refusal) = stepped(var) {

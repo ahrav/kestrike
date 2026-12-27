@@ -8,7 +8,7 @@ use std::path::Path;
 use super::super::cell::binding::Host;
 use super::super::cell::measure::{node_serial, shown_attribute};
 use super::super::cell::record::Binding;
-use super::cell_form::{fitted, serial_shown};
+use super::cell_form;
 
 /// Refuses each step of the cell's probe that reads a binding on record: a characterization runs on the kernel's node and returns no device.
 fn unbound(step: Binding) -> Result<(), String> {
@@ -24,13 +24,13 @@ fn unbound(step: Binding) -> Result<(), String> {
 /// The volume by the probe's step and its size: no binding on record, and room for the span of `bytes` with the cell's margin of one block behind it.
 pub(super) fn volume_admitted((step, size): (Binding, u64), bytes: u64) -> Result<(), String> {
     unbound(step)?;
-    fitted(bytes, size)
+    cell_form::fitted(bytes, size)
 }
 
 /// A node's device number, and whether it is a block device.
-pub(super) type Node = (u64, bool);
+type Node = (u64, bool);
 
-/// The attributes of the node at `path` by one open that follows no link at the name and waits for no device. No byte of the node is read, and the descriptor closes ahead of the return, so `fio-run` meets no holder.
+/// The attributes of the node at `path` by one open that follows no link at the name. The open asks for no wait, and it can still wait on the device, which no clock ends. No byte of the node is read, and the descriptor closes ahead of the return, so `fio-run` meets no holder.
 pub(super) fn node_opened(path: &Path) -> Option<Node> {
     let flags = libc::O_NOFOLLOW | libc::O_NONBLOCK;
     let mut options = std::fs::OpenOptions::new();
@@ -53,7 +53,7 @@ pub(super) fn node_of(
     let sys = host.sys();
     let number = format!("{}:{}", libc::major(rdev), libc::minor(rdev));
     let named = shown_attribute(sys, &sys.join("block").join(namespace).join("dev"));
-    let shown = serial_shown(sys, &node_serial(sys, rdev));
+    let shown = cell_form::serial_shown(sys, &node_serial(sys, rdev));
     match block && named.as_deref() == Some(number.as_str()) && shown.as_deref() == Some(serial) {
         true => Ok(rdev),
         false => Err(refused()),

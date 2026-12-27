@@ -1,13 +1,12 @@
 //! The state directory a run holds: its guard, its owner lock, and the checks made through their descriptors.
 //!
-//! - ONE-DIRECTORY: the guard, the owner lock and the state path name one directory when a run takes the two, by device and inode, so no lock file is made in another.
+//! - ONE-DIRECTORY: the owner lock is taken through the guard's descriptor, so its file is made in the guarded directory whatever the state path names by then. A state path that names another directory behind the acquisition refuses the run.
 
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
 use super::super::cell::binding::{self, Host, OwnerLock};
 use super::super::cell::measure::{Device, marked, state_rule};
-use super::super::cell::owner::{Overlap, overlap};
 use super::super::cell::record::IDENTITY;
 use super::super::cell::state;
 use super::super::io2::measure::{AdmittedDir, GUARDED_ELSEWHERE};
@@ -84,6 +83,7 @@ pub(super) fn unmarked<'p>(
 
 /// Refuses a guarded directory that the cell's overlap rule reads as overlapping `device`, the cell's device directory, or cannot read.
 fn held_apart(guard: &AdmittedDir, device: &Path) -> Result<(), String> {
+    use super::super::cell::owner::{Overlap, overlap};
     match overlap(&guard.held().join("."), device) {
         Overlap::Apart => Ok(()),
         Overlap::DeviceUnread(kind) => Err(format!(
