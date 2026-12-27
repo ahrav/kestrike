@@ -36,7 +36,7 @@
 #include <unistd.h>
 
 /* The fragments one request holds, in the session's caps and in its fetch. */
-#define WINDOW 4
+#define WINDOW 16
 /* An upload's retry time and the resends of its frame. */
 #define UPLOAD_RETRY_US KESTRIKE_FETCH_RETRY_US_DEFAULT
 #define UPLOAD_ATTEMPTS 20

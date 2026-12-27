@@ -54,7 +54,11 @@ alone.
 
 The table gives, for a volume size, the largest `keys_max` that the plan
 admits and, at that count, the most objects that rest for four values of
-`object_bytes`. One key more is refused at the engine budget.
+`object_bytes`. One key more is refused at the engine budget. The counts
+are those of an owner on `ebs` or `nvme`, which holds 4 puts in all. An
+owner on a rotating disk (`hdd`) holds 2, so its plan keeps 6 charges of
+the largest object fewer free, and where the units bind it rests 6 objects
+more than the table's count.
 
 `object_bytes` is the largest body an owner takes, and no mean of the
 bodies. Each count of objects is for objects that are all of that size. An
@@ -74,11 +78,11 @@ size, the count stood.
 
 | Volume | Most `keys_max` | 4,096 | 20,000 | 65,536 | 253,888 |
 | --- | --- | --- | --- | --- | --- |
-| 4 GiB | 1,834,944 | 434,247 | 173,694 | 51,081 | 13,778 |
-| 16 GiB | 1,831,802 | 1,831,802 | 802,901 | 236,142 | 63,715 |
-| 20 GiB | 1,830,628 | 1,830,628 | 1,012,639 | 297,830 | 80,361 |
-| 64 GiB | 1,817,612 | 1,817,612 | 1,817,612 | 976,395 | 263,466 |
-| 256 GiB | 1,760,860 | 1,760,860 | 1,760,860 | 1,760,860 | 1,062,469 |
+| 4 GiB | 1,834,944 | 434,241 | 173,688 | 51,075 | 13,772 |
+| 16 GiB | 1,831,802 | 1,831,802 | 802,895 | 236,136 | 63,709 |
+| 20 GiB | 1,830,628 | 1,830,628 | 1,012,633 | 297,824 | 80,355 |
+| 64 GiB | 1,817,612 | 1,817,612 | 1,817,612 | 976,389 | 263,460 |
+| 256 GiB | 1,760,860 | 1,760,860 | 1,760,860 | 1,760,860 | 1,062,463 |
 | 1 TiB | 1,533,858 | 1,533,858 | 1,533,858 | 1,533,858 | 1,533,858 |
 
 - **The plan admits a `keys_max` under two million, and a lower one on a
@@ -170,6 +174,26 @@ owner's start:
 ```text
 the values of client are refused: endpoint config: PeerRequests: 3 clients at a share of 4 request slots each pass the owner's table of 8, which admits 2 clients; the table and the share are values of this plan, and no key of the configuration sets them
 ```
+
+A client's session gets 4 request slots of the owner's table, for its gets
+and its puts together. Of them 2 can be puts at one time, and the owner
+holds 4 puts in all, so two clients that each hold 2 fill that cap. An
+owner on a rotating disk (`hdd`) holds 2 puts in all and 1 of a client: a
+hit's read and the fills' writes share the disk's one arm. A put
+holds its place from its BEGIN until the owner releases its record behind
+the put's end. A BEGIN that arrives at one of those limits ends `Failed`
+with status 7: the attempt did not publish, and the status names a limit on
+live requests and nothing of the volume
+([A put that ends `Failed`](agents/hosted-client.md#a-put-that-ends-failed)).
+The plan's index holds 4 fill records, one for each put of the widest cap,
+and a BEGIN that found none free would end `Failed` with status 9: in the
+plan's cases two clients that keep 4 fills in flight meet none.
+
+A window is 16 fragments of 8,192 bytes, 131,072 bytes, for a get's
+session and for a put, where both ends advertise it: a session takes the
+lesser of its two ends' windows, so a client that advertises 4 keeps 4
+([Sizing a get](agents/hosted-client.md#sizing-a-get-the-window-and-the-boxes)).
+The owner takes 16 datagrams in a poll and sends as many.
 
 So a service whose hosts each read every key does not fit. The service
 routes each key to a process of that key's owner: which owner holds a key is

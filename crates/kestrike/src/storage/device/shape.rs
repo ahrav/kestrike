@@ -232,6 +232,10 @@ impl AttachShape {
         }
     }
 
+    pub(crate) const fn one_arm(kind: DeviceKind) -> bool {
+        matches!(kind, DeviceKind::Hdd)
+    }
+
     /// # Errors
     ///
     /// The refusals come in this order: `Table(Geometry(..))` and [`ShapeRefusal::HeaderFit`] from

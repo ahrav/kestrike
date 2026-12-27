@@ -131,26 +131,8 @@
 //! four changes a key take it one tenure for each 256 keys. The ceiling stands where the warm attach's bounds
 //! fit the start's budget, as the text on that charge above states.
 //!
-//! A session holds four request slots and a peer's share of the owner's table of eight is four, so the share
-//! refuses no GET that a client's session lets it send once the peer's earlier requests have left the table, and
-//! two peers take the whole table; a case holds two clients with four hits in flight each. Three rules of the
-//! endpoint end a request inside a session's slots as request pressure all the same, each under a value this
-//! module gives: a request that ended keeps its share until its read has drained and its transmit buffers have
-//! returned; a peer holds one PUT at a time and the owner two; and a GET that joins a fill is held to the
-//! follower caps, two a fill, two a peer and four in all.
-//!
 //! What the terms cost, and what stands open:
 //!
-//! - The retired allowance stands at the cap's count of largest charges for the window between a victim's
-//!   retirement and the return of its units: at one charge, one retired victim of the largest size stops every
-//!   claim until its units return. A case holds the admitted side of that window: a PUT whose claim arrives
-//!   beside one retired object of the largest charge is published under the cap's count. Outside that window
-//!   no case of this module shows a running owner's gain from the cap's count over one charge; the sizing
-//!   cases hold the allowance's value through the structural floor.
-//! - An eviction's victim must fit the allowance
-//!   beside the units already retired and one unit more while any unit is retired, and one that does not keeps
-//!   the eviction's hand until they return: a victim of the largest charge fits while fewer units than that
-//!   charge are retired, and so not beside one retired object of that charge.
 //! - The low-unit mark is the structural floor itself, with no margin above it for the two raw terms of the
 //!   headroom's read that the watermark's own text names.
 //! - [`Plan::owner`] governs starts initiated by the plan.
@@ -462,19 +444,18 @@ fn windows(window: usize) -> (usize, usize) {
     (funded, funded.saturating_mul(24))
 }
 
-/// The owner endpoint's caps for `endpoint`: a table of [`REQUESTS`] request slots, of which a peer holds
-/// four, the slots of its session, and PUTs hold two, with one slot of each share kept for GETs. A session's
-/// slots and a peer's share are equal, so the share refuses no GET of a session whose earlier requests have left
-/// the table; the PUT caps, the follower caps and a request that ended and still holds its read or a transmit
-/// buffer each refuse inside it, as the module's text states. Two peers take the whole table, and [`Plan::of`]
-/// hands the shares to the endpoint's constructor beside the client count. The maintenance work stands at zero
-/// here: it is the storage's to state, and [`Plan::owner`] takes it from the storage.
-fn owner(endpoint: u32) -> OwnerConfig {
+/// On a rotating disk, cache-hit reads compete with in-flight fill writes for head access.
+fn put_caps(one_arm: bool) -> (u32, u32) {
+    if one_arm { (2, 1) } else { (4, 2) }
+}
+
+fn owner(endpoint: u32, one_arm: bool) -> OwnerConfig {
+    let (puts, peer_puts) = put_caps(one_arm);
     OwnerConfig {
         endpoint,
         caps: Caps {
             slots: 4,
-            window: 4,
+            window: 16,
         },
         serve: ServeConfig {
             retry_us: 2_000,
@@ -496,13 +477,13 @@ fn owner(endpoint: u32) -> OwnerConfig {
         maintain_work: 0,
         caller_maintains: false,
         put: PutConfig {
-            puts: 2,
-            peer_puts: 1,
+            puts,
+            peer_puts,
             run_waiters: 2,
             get_backlog: u32::MAX,
             commands: 8,
             command_bytes: 1 << 20,
-            window: 4,
+            window: 16,
             copy_bytes: 1 << 16,
             publish_tries: 4,
             publish_work: 1 << 12,
@@ -690,7 +671,8 @@ impl Plan {
                 config.object_bytes
             ))
         })?;
-        let caps = owner(config.endpoint);
+        let one_arm = mapped.is_some_and(|entry| AttachShape::one_arm(entry.kind));
+        let caps = owner(config.endpoint, one_arm);
         let layout = layout(config.keys_max, largest as u64, SPARE).map_err(refused(&ENTRIES))?;
         let keys = usize::try_from(config.keys_max)
             .map_err(|_| typed(&KEYS, "the key count passes its type"))?;

@@ -5,6 +5,7 @@ use std::path::Path;
 
 use super::super::{BUDGET, GUARD_LIMIT, Plan, ROLL_LEAST_US, SUFFIX, coverage_ceiling};
 use super::{Sizing, configured, rest};
+use crate::bind::DeviceKind;
 use crate::failover::fresh::tests as fresh_tests;
 use crate::failover::records::Layout;
 use crate::failover::zone_loop::config::{
@@ -53,7 +54,7 @@ fn a_sizing_s_figures_are_those_worked_by_hand_and_the_charge_of_its_initialized
     assert_eq!(storage.init_peak(), keys_bind.engine_bytes);
 
     let units_bind = sized(GIB, 8192, 253_888);
-    assert_eq!(units_bind.rest, 4124);
+    assert_eq!(units_bind.rest, 4118);
 }
 
 #[test]
@@ -389,6 +390,88 @@ fn the_sizing_page_states_the_plan_s_figures() {
     );
     page.states(&format!(
         "and no more than {admitted} hosts read a whole zone that way"
+    ));
+    let (owner, put) = (&plan.owner, plan.owner.put);
+    page.states(&format!(
+        "A client's session gets {} request slots of the owner's table, for its gets and its puts \
+         together. Of them {} can be puts at one time, and the owner holds {} puts in all, so two clients \
+         that each hold {} fill that cap.",
+        owner.caps.slots, put.peer_puts, put.puts, put.peer_puts
+    ));
+    assert_eq!(admitted as u32 * put.peer_puts, put.puts);
+    let records = plan.index.fills();
+    assert_eq!(records, [put.puts as usize]);
+    assert_eq!(crate::net::Status::StoragePressure as u16, 9);
+    page.states(&format!(
+        "The plan's index holds {} fill records, one for each put of the widest cap, and a BEGIN that \
+         found none free would end `Failed` with status 9: in the plan's cases two clients that keep {} \
+         fills in flight meet none.",
+        records[0], put.puts
+    ));
+    let on = |kind| {
+        let mapped = crate::host::recover_reach_tests::mapped(kind);
+        let plan = Plan::of(&alone, CpuSet::empty(), Some(&mapped));
+        let plan = plan.expect("the lab configuration plans on each kind");
+        let low = plan
+            .storage
+            .volume()
+            .maintenance
+            .map(|marks| marks.low_units);
+        let low = low.expect("the plan's watermarks");
+        let caps = &plan.owner;
+        let windows = (caps.caps.window, caps.put.window, caps.batch);
+        ((caps.put.puts, caps.put.peer_puts), windows, low)
+    };
+    let (ebs, nvme, hdd) = (
+        on(DeviceKind::Ebs),
+        on(DeviceKind::Nvme),
+        on(DeviceKind::Hdd),
+    );
+    let shared = plan
+        .storage
+        .volume()
+        .maintenance
+        .map(|marks| marks.low_units);
+    assert_eq!((ebs.0, ebs.1, Some(ebs.2)), ((4, 2), (16, 16, 16), shared));
+    assert_eq!((nvme.0, nvme.1, nvme.2), (ebs.0, ebs.1, ebs.2));
+    assert_eq!((hdd.0, hdd.1), ((2, 1), ebs.1));
+    let charge = plan.storage.largest_geometry().units(0);
+    assert_eq!((ebs.2 - hdd.2, charge), (6 * 63, 63));
+    page.states(&format!(
+        "The counts are those of an owner on `ebs` or `nvme`, which holds {} puts in all. An owner on a \
+         rotating disk (`hdd`) holds {}, so its plan keeps {} charges of the largest object fewer free, and \
+         where the units bind it rests {} objects more than the table's count.",
+        ebs.0.0,
+        hdd.0.0,
+        (ebs.2 - hdd.2) / charge,
+        (ebs.2 - hdd.2) / charge
+    ));
+    page.states(&format!(
+        "An owner on a rotating disk (`hdd`) holds {} puts in all and {} of a client",
+        hdd.0.0, hdd.0.1
+    ));
+    assert_eq!(
+        owner.caps.window, put.window,
+        "one window for a GET and a PUT"
+    );
+    let fragment = u64::from(crate::net::FRAGMENT_LEN);
+    page.states(&format!(
+        "A window is {} fragments of {} bytes, {} bytes, for a get's session and for a put",
+        put.window,
+        grouped(fragment),
+        grouped(u64::from(put.window) * fragment)
+    ));
+    let older = crate::net::Caps {
+        window: 4,
+        ..owner.caps
+    };
+    assert_eq!(owner.caps.meet(older).window, 4);
+    page.states(
+        "a session takes the lesser of its two ends' windows, so a client that advertises 4 keeps 4",
+    );
+    page.states(&format!(
+        "The owner takes {} datagrams in a poll and sends as many.",
+        owner.batch
     ));
     page.states(&format!(
         "Serve more than {admitted} client processes from one owner under this plan, so no more than \

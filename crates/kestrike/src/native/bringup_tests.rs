@@ -1226,7 +1226,6 @@ impl CallerStage<TestPlatform> for Caller {
     }
 }
 
-/// Source buffers, packet receive buffers and header buffers, eight of each.
 const POOLS: [PoolSpec; 3] = [
     PoolSpec {
         kind: PoolKind::ReadResponse,
@@ -1235,7 +1234,7 @@ const POOLS: [PoolSpec; 3] = [
     },
     PoolSpec {
         kind: PoolKind::PacketReceive,
-        count: 8,
+        count: 18,
         buffer_len: 16384,
     },
     PoolSpec {
@@ -1255,7 +1254,7 @@ pub(super) fn config() -> DataplaneConfig<'static> {
             nodes: NodeMask::from_nodes(&[0]).unwrap(),
             pools: &POOLS,
         },
-        receive: 8,
+        receive: 18,
         reserve: 2,
         descriptors: 6,
         batch: 4,

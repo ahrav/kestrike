@@ -172,6 +172,23 @@ fn the_plan_of_the_lab_configuration_initializes_its_storage_and_validates_its_a
     // A session's four slots are a peer's share of the table, and the two peers' shares are its eight slots.
     let shares = (owner.caps.slots, owner.peer_requests, owner.request_slots);
     assert_eq!(shares, (4, 4, 8));
+    let put = owner.put;
+    assert_eq!((put.puts, put.peer_puts), (4, 2), "the PUT caps");
+    let per_poll = (owner.caps.window, put.window, owner.batch);
+    assert_eq!(per_poll, (16, 16, 16), "both windows and the batch");
+    let older = crate::net::Caps {
+        slots: 4,
+        window: 4,
+    };
+    assert_eq!(owner.caps.meet(older).window, 4, "the lesser window");
+    assert_eq!(plan.index.fills(), [4], "a fill record for each PUT");
+    let staged = (dataplane.receive - dataplane.reserve, put.puts * put.window);
+    assert_eq!(staged, (424, 64), "the data buffers and the PUT windows");
+    let writes = arena.pool(PoolKind::ReceiveWrite).count;
+    assert_eq!(writes, 8, "a buffer for each fill record and one more");
+    let chained = (1 + crate::net::MAX_PAYLOAD_SLICES) * dataplane.batch;
+    let headers = arena.pool(PoolKind::PacketHeader).count;
+    assert_eq!((chained, headers, dataplane.descriptors), (48, 512, 256));
     let shape = (layout.slots, layout.slot_units, layout.units);
     assert_eq!(shape, (4, 28, 1148));
     assert_eq!(delta_blocks(&layout), 1027);
@@ -898,11 +915,6 @@ fn a_sizing_value_its_constructor_refuses_is_refused_with_the_sizing_keys() {
     };
     let words = "storage config: MinFreeSlotsOutOfRange { min_free_slots: 64 }".to_owned();
     assert_eq!(refusal(&none), (sizing.clone(), words));
-    // A payload of 200 units behind the lab's prefix holds the largest object's charge and the reserve, and
-    // not the structural floor of the cap. An object of one extent with its metadata charges 63 units, the
-    // extent's 62 and its record's first; the reserve's unit, two such charges for the cap's PUTs and an
-    // allowance of two more come to 253. The floor and the ceiling are the storage's figures, so the case
-    // holds the words up to them.
     let shallow = Config {
         volume_bytes: (1148 + 200) * IO_UNIT as u64,
         ..configured()
@@ -980,17 +992,17 @@ fn a_sizing_that_keeps_no_object_of_the_largest_size_at_rest_is_refused() {
     };
     let sizing = vec!["volume_bytes", "keys_max", "object_bytes"];
     let rows = [
-        (16 << 10, 39, 30, 32),
-        (16 << 10, 35, 30, 32),
-        (1 << 10, 8, 7, 8),
-        (8_128, 23, 18, 20),
-        (253_888, 503, 378, 380),
+        (16 << 10, 69, 60, 62),
+        (16 << 10, 66, 60, 62),
+        (1 << 10, 14, 13, 14),
+        (8_128, 41, 36, 38),
+        (253_888, 881, 756, 758),
     ];
     for (object_bytes, payload, beside, floor) in rows {
         let refused = refusal(&sized(object_bytes, payload));
         assert_eq!(refused, (sizing.clone(), words(beside, floor)));
     }
-    for (object_bytes, payload) in [(16 << 10, 40), (1 << 10, 9), (8_128, 24), (253_888, 504)] {
+    for (object_bytes, payload) in [(16 << 10, 70), (1 << 10, 15), (8_128, 42), (253_888, 882)] {
         let plan = planned(&sized(object_bytes, payload)).expect("the sizing is planned");
         let units = plan.layout().units;
         assert_eq!(units, 280);
@@ -1004,7 +1016,7 @@ fn a_sizing_that_keeps_no_object_of_the_largest_size_at_rest_is_refused() {
 /// than one.
 #[test]
 fn one_object_of_the_largest_size_rests_on_the_least_volume_the_plan_admits() {
-    for (object_bytes, payload) in [(1_u64 << 10, 9_u64), (8_128, 24)] {
+    for (object_bytes, payload) in [(1_u64 << 10, 15_u64), (8_128, 42)] {
         let config = Config {
             volume_bytes: (280 + payload) * IO_UNIT as u64,
             object_bytes,
@@ -1401,6 +1413,10 @@ struct Acquired<'a, 'r, 'c, D: Disk> {
     renewal: Option<&'r mut Renewal<'c>>,
 }
 
+thread_local! {
+    static KEPT: Cell<Option<u32>> = const { Cell::new(None) };
+}
+
 fn served<D: Disk>(
     plan: &Plan,
     (storage, volume): (&Storage<TestPlatform>, &Volume),
@@ -1420,8 +1436,9 @@ fn served<D: Disk>(
         .owner(storage)
         .expect("the plan's caps over its own storage");
     // The endpoint's start requires a control reserve of at least its batch. 128 packets serve data.
-    let wire = Wire::holding(128 + caps.batch);
-    let receive = wire.reserving(caps.batch);
+    let kept = KEPT.get().unwrap_or(caps.batch);
+    let wire = Wire::holding(128 + kept);
+    let receive = wire.reserving(kept);
     let entries = entries();
     let client_wires: Vec<Wire> = (0..peers).map(|_| Wire::new()).collect();
     let client_pools: Vec<_> = client_wires.iter().map(Wire::pool).collect();
@@ -1804,11 +1821,6 @@ fn an_owner_from_the_plan_publishes_past_its_fill_records_and_its_key_count_in_o
     assert_eq!(outcomes[5..], [UploadOutcome::Published; 2]);
 }
 
-/// A PUT is admitted beside one retired object of the largest charge. The second of two PUTs of the largest
-/// body sends an INVALIDATE of the first's key in the turn of its PREPARE, so the first object's units stand
-/// retired and not yet returned at the second's claim. The plan's allowance of two largest charges, one for
-/// each PUT of the cap, holds that one victim below it, and both PUTs are published. An allowance of one
-/// charge stands at its limit beside that victim and refuses the claim.
 #[test]
 fn a_put_is_admitted_beside_one_retired_object_of_the_largest_charge() {
     let config = Config {
@@ -1847,62 +1859,62 @@ fn the_caps_are_refused_over_a_storage_whose_watermarks_are_not_the_plans() {
     };
     let (_, smaller) = sized(6, 8_128);
     let words = "the storage holds other maintenance watermarks than the plan's: \
-        Some(VolumeWatermarks { low_units: 20, min_free_slots: 64, retired_units: 13, apart_units: 27, read_units: 3, \
+        Some(VolumeWatermarks { low_units: 38, min_free_slots: 64, retired_units: 25, apart_units: 27, read_units: 3, \
         spare_rights: 1 }) against \
-        Some(VolumeWatermarks { low_units: 32, min_free_slots: 64, retired_units: 21, apart_units: 45, read_units: 5, \
+        Some(VolumeWatermarks { low_units: 62, min_free_slots: 64, retired_units: 41, apart_units: 45, read_units: 5, \
         spare_rights: 1 })";
     assert_eq!(plan.owner(&smaller), Err(words.to_owned()));
     // The free-slot floor alone differs.
     let (wide, _) = sized(4, 24 << 10);
     let floor = storage_watched_over(72, |_| {
         Some(VolumeWatermarks {
-            low_units: 44,
+            low_units: 86,
             min_free_slots: 65,
-            retired_units: 29,
+            retired_units: 57,
             apart_units: 63,
             read_units: 7,
             spare_rights: 1,
         })
     });
     let words = "the storage holds other maintenance watermarks than the plan's: \
-        Some(VolumeWatermarks { low_units: 44, min_free_slots: 65, retired_units: 29, apart_units: 63, read_units: 7, \
+        Some(VolumeWatermarks { low_units: 86, min_free_slots: 65, retired_units: 57, apart_units: 63, read_units: 7, \
         spare_rights: 1 }) against \
-        Some(VolumeWatermarks { low_units: 44, min_free_slots: 64, retired_units: 29, apart_units: 63, read_units: 7, \
+        Some(VolumeWatermarks { low_units: 86, min_free_slots: 64, retired_units: 57, apart_units: 63, read_units: 7, \
         spare_rights: 1 })";
     assert_eq!(wide.owner(&floor), Err(words.to_owned()));
     // The retired allowance alone differs.
     let (four, _) = sized(4, 16 << 10);
     let allowance = storage_watched_over(72, |_| {
         Some(VolumeWatermarks {
-            low_units: 32,
+            low_units: 62,
             min_free_slots: 64,
-            retired_units: 15,
+            retired_units: 42,
             apart_units: 45,
             read_units: 5,
             spare_rights: 1,
         })
     });
     let words = "the storage holds other maintenance watermarks than the plan's: \
-        Some(VolumeWatermarks { low_units: 32, min_free_slots: 64, retired_units: 15, apart_units: 45, read_units: 5, \
+        Some(VolumeWatermarks { low_units: 62, min_free_slots: 64, retired_units: 42, apart_units: 45, read_units: 5, \
         spare_rights: 1 }) against \
-        Some(VolumeWatermarks { low_units: 32, min_free_slots: 64, retired_units: 21, apart_units: 45, read_units: 5, \
+        Some(VolumeWatermarks { low_units: 62, min_free_slots: 64, retired_units: 41, apart_units: 45, read_units: 5, \
         spare_rights: 1 })";
     assert_eq!(four.owner(&allowance), Err(words.to_owned()));
     // The low-unit mark alone differs.
     let low = storage_watched_over(72, |_| {
         Some(VolumeWatermarks {
-            low_units: 45,
+            low_units: 87,
             min_free_slots: 64,
-            retired_units: 29,
+            retired_units: 57,
             apart_units: 63,
             read_units: 7,
             spare_rights: 1,
         })
     });
     let words = "the storage holds other maintenance watermarks than the plan's: \
-        Some(VolumeWatermarks { low_units: 45, min_free_slots: 64, retired_units: 29, apart_units: 63, read_units: 7, \
+        Some(VolumeWatermarks { low_units: 87, min_free_slots: 64, retired_units: 57, apart_units: 63, read_units: 7, \
         spare_rights: 1 }) against \
-        Some(VolumeWatermarks { low_units: 44, min_free_slots: 64, retired_units: 29, apart_units: 63, read_units: 7, \
+        Some(VolumeWatermarks { low_units: 86, min_free_slots: 64, retired_units: 57, apart_units: 63, read_units: 7, \
         spare_rights: 1 })";
     assert_eq!(wide.owner(&low), Err(words.to_owned()));
 }
@@ -2952,10 +2964,12 @@ fn a_successor_at_its_capacity_publishes_each_put_two_lane_jobs_behind_its_own_p
 fn a_plan_of_a_larger_object_starts_warm_over_the_volume_of_a_plan_of_the_equal_layout() {
     const OBJECTS: u8 = 10;
     let filling = Config {
+        volume_bytes: 1 << 23,
         keys_max: 12,
         ..six_keys()
     };
     let starting = Config {
+        volume_bytes: 1 << 23,
         keys_max: 12,
         object_bytes: 253_888,
         ..six_keys()
@@ -3591,6 +3605,115 @@ fn two_clients_with_four_gets_in_flight_each_are_refused_none() {
     }
 }
 
+#[test]
+#[should_panic(expected = "owner start: Batch")]
+fn an_owner_from_the_plan_is_refused_over_a_receive_pool_that_keeps_eight_control_buffers() {
+    let config = six_keys();
+    let plan = planned(&config).expect("the configuration plans");
+    let volume = Volume::fresh(&plan, config.volume_bytes);
+    KEPT.set(Some(8));
+    let script = &mut |round: &mut Round<'_, '_>| round.stop.store(true, Ordering::Relaxed);
+    let fresh = (Role::Fresh, &volume);
+    tenure(&plan, config.volume_bytes, fresh, (1, false), script);
+}
+
+const FOLLOWED: u32 = 120;
+
+fn four_fills_at_once(body: usize, join: bool) -> (Vec<UploadOutcome>, u32, [u32; 2]) {
+    const HELD: u64 = 6;
+    let (config, plan) = lab();
+    let caps = (plan.owner.put.puts, plan.owner.put.peer_puts);
+    assert_eq!(caps, (4, 2), "two fills a client");
+    assert_eq!(plan.index.fills(), [4], "a fill record for each PUT");
+    let volume = Volume::fresh(&plan, config.volume_bytes);
+    let object = vec![0x5A_u8; body];
+    let followed_key = |peer: usize, fill: u32| turning_key((peer as u32) << 20 | fill);
+    let plain_key = |peer: usize, fill: u32| turning_key(1 << 22 | (peer as u32) << 20 | fill);
+    let mut followed: [Upload; 2] = [None, None];
+    let mut plain: [Upload; 2] = [None, None];
+    let mut fetches: [Option<(RequestId, Vec<u8>)>; 2] = [None, None];
+    let (mut filled, mut extra) = ([0_u32; 2], [0_u32; 2]);
+    let mut asked: [Option<(u32, u64)>; 2] = [None, None];
+    let (mut published, mut joined, mut refused) = (0_u32, [0_u32; 2], Vec::new());
+    let mut rounds = 0_u64;
+    let script = &mut |round: &mut Round<'_, '_>| {
+        rounds += 1;
+        let now = round.now;
+        let mut tally = |outcome: Option<UploadOutcome>| match outcome {
+            None => false,
+            Some(UploadOutcome::Published) => {
+                published += 1;
+                true
+            }
+            Some(other) => {
+                refused.push(other);
+                true
+            }
+        };
+        for peer in 0..2 {
+            let reader = 1 - peer;
+            let fill = filled[peer];
+            if fill < FOLLOWED {
+                let key = followed_key(peer, fill);
+                let prepared = matches!(followed[peer], Some((_, true, 0)));
+                if join && prepared && asked[reader].is_none() {
+                    asked[reader] = Some((fill, rounds));
+                }
+                let held = asked[reader].is_some_and(|(of, at)| of == fill && rounds >= at + HELD);
+                if !join || !prepared || held {
+                    let client = &mut round.clients[peer];
+                    let (outcome, _) = put(client, &mut followed[peer], (key, 0), &object, now);
+                    filled[peer] += u32::from(tally(outcome));
+                }
+            }
+            if let Some((of, _)) = asked[reader] {
+                let (key, client) = (followed_key(peer, of), &mut round.clients[reader]);
+                if let Some(read) = get(client, &mut fetches[reader], key, now) {
+                    assert_eq!(read, (Fetched::Complete, object.clone()), "fill {of}");
+                    joined[reader] += 1;
+                    asked[reader] = None;
+                }
+            }
+            if filled[peer] < FOLLOWED || plain[peer].is_some() {
+                let key = plain_key(peer, extra[peer]);
+                let client = &mut round.clients[peer];
+                let (outcome, _) = put(client, &mut plain[peer], (key, 0), &object, now);
+                extra[peer] += u32::from(tally(outcome));
+            }
+        }
+        let ended = filled == [FOLLOWED; 2] && plain == [None, None] && asked == [None, None];
+        if ended || rounds == 400_000 {
+            round.stop.store(true, Ordering::Relaxed);
+        }
+    };
+    let fresh = (Role::Fresh, &volume);
+    let (exit, _) = tenure(&plan, config.volume_bytes, fresh, (2, false), script);
+    assert_eq!(exit, Exit::Stopped);
+    assert_eq!(filled, [FOLLOWED; 2], "{body} bytes: {refused:?}");
+    assert!(extra[0] >= FOLLOWED && extra[1] >= FOLLOWED, "{extra:?}");
+    (refused, published, joined)
+}
+
+#[test]
+fn two_clients_with_two_fills_each_beside_a_joined_get_are_refused_no_fill_record() {
+    for body in [1_024, 100_000] {
+        let (refused, published, joined) = four_fills_at_once(body, true);
+        assert_eq!(refused, Vec::new(), "{body} bytes: {published} published");
+        assert_eq!(joined, [FOLLOWED; 2], "{body} bytes: a GET read each fill");
+        assert!(published >= 4 * FOLLOWED, "{body} bytes: {published}");
+    }
+}
+
+#[test]
+fn two_clients_with_two_fills_each_and_no_get_are_refused_no_fill_record() {
+    for body in [1_024, 100_000] {
+        let (refused, published, joined) = four_fills_at_once(body, false);
+        assert_eq!(refused, Vec::new(), "{body} bytes: {published} published");
+        assert_eq!(joined, [0, 0]);
+        assert!(published >= 4 * FOLLOWED, "{body} bytes: {published}");
+    }
+}
+
 fn domain(round: &Round<'_, '_>) -> (usize, usize, usize, u64, u64) {
     let domain = round.storage.domain_report();
     let domain = domain.expect("the domain reads");
@@ -3637,15 +3760,15 @@ fn the_residents_reach_the_key_count_while_puts_of_new_keys_go_on() {
 }
 
 #[test]
-fn two_puts_at_once_on_a_full_cache_take_a_slot_each_and_a_third_beside_them_is_refused() {
+fn four_puts_at_once_on_a_full_cache_take_a_slot_each_and_a_fifth_beside_them_is_refused() {
     let config = six_keys();
     let plan = planned(&config).expect("the configuration plans");
     let volume = Volume::fresh(&plan, config.volume_bytes);
     let object = vec![0x5A_u8; 1024];
     let (mut upload, mut filled, mut idle) = (None, 0_u8, 0_u32);
-    let mut pair: [Option<RequestId>; 2] = [None, None];
-    let (mut prepared, mut ends) = ([false; 2], [None; 2]);
-    let (mut third, mut refused) = (None, None);
+    let mut four: [Option<RequestId>; 4] = [None; 4];
+    let (mut prepared, mut ends) = ([false; 4], [None; 4]);
+    let (mut fifth, mut refused) = (None, None);
     let (mut full, mut least, mut held, mut rest) = (None, usize::MAX, None, None);
     let script = &mut |round: &mut Round<'_, '_>| {
         let read = domain(round);
@@ -3663,37 +3786,36 @@ fn two_puts_at_once_on_a_full_cache_take_a_slot_each_and_a_third_beside_them_is_
             full = Some(read);
         }
         least = least.min(read.1);
-        for (peer, client) in round.clients.iter_mut().enumerate() {
-            match pair[peer] {
+        for (at, begun) in four.iter_mut().enumerate() {
+            let client = &mut round.clients[at % 2];
+            match *begun {
                 None => {
-                    let key = object_key(7 + peer as u8);
-                    pair[peer] = client.put(key, CacheVersion(0), round.now, 2_000_000).ok();
+                    let key = object_key(7 + at as u8);
+                    *begun = client.put(key, CacheVersion(0), round.now, 2_000_000).ok();
                 }
-                Some(id) if !prepared[peer] => {
-                    prepared[peer] = client.prepare(id, 0, 1024, 60_000).is_ok();
+                Some(id) if !prepared[at] => {
+                    prepared[at] = client.prepare(id, 0, 1024, 60_000).is_ok();
                 }
                 Some(_) => {}
             }
         }
-        let (Some(first), Some(second)) = (pair[0], pair[1]) else {
-            return;
-        };
-        if prepared != [true; 2] || idle < 240 {
+        if prepared != [true; 4] || idle < 240 {
             return;
         }
-        if third.is_none() {
+        if fifth.is_none() {
             held = Some(read);
-            let begun = round.clients[0].put(object_key(9), CacheVersion(0), round.now, 2_000_000);
-            third = Some(begun.expect("the client sends a third BEGIN"));
+            let begun = round.clients[0].put(object_key(11), CacheVersion(0), round.now, 2_000_000);
+            fifth = Some(begun.expect("the client sends a fifth BEGIN"));
         }
-        refused = refused.or(third.and_then(|id| round.clients[0].put_outcome(id)));
+        refused = refused.or(fifth.and_then(|id| round.clients[0].put_outcome(id)));
         if refused.is_none() {
             return;
         }
-        for (peer, id) in [first, second].into_iter().enumerate() {
-            if ends[peer].is_none() {
-                let _ = round.clients[peer].supply(id, 0, &object);
-                ends[peer] = round.clients[peer].put_outcome(id);
+        for (at, id) in four.iter().flatten().enumerate() {
+            if ends[at].is_none() {
+                let client = &mut round.clients[at % 2];
+                let _ = client.supply(*id, 0, &object);
+                ends[at] = client.put_outcome(*id);
             }
         }
         if ends.iter().all(Option::is_some) {
@@ -3708,12 +3830,12 @@ fn two_puts_at_once_on_a_full_cache_take_a_slot_each_and_a_third_beside_them_is_
     let (exit, _) = tenure(&plan, config.volume_bytes, fresh, (2, false), script);
     assert_eq!(exit, Exit::Stopped);
     assert_eq!(full, Some((6, 64, 0, 0, 0)));
-    assert_eq!(least, 62);
-    assert_eq!(held, Some((4, 64, 0, 2, 0)));
+    assert_eq!(least, 60);
+    assert_eq!(held, Some((2, 64, 0, 4, 0)));
     let pressure = UploadOutcome::Failed(Status::RequestPressure);
     assert_eq!(refused, Some(pressure));
-    assert_eq!(ends, [Some(UploadOutcome::Published); 2]);
-    assert_eq!(rest, Some((6, 64, 0, 2, 0)));
+    assert_eq!(ends, [Some(UploadOutcome::Published); 4]);
+    assert_eq!(rest, Some((6, 64, 0, 4, 0)));
 }
 
 #[test]
@@ -3950,16 +4072,16 @@ fn two_clients_that_put_back_to_back_on_a_full_cache_find_a_slot_while_evictions
         }
         out
     };
+    let victims = victims_of_two_blocks(&plan);
     let out = rows(100, &[4_096, 253_888], &[250, 500, 1_000, 2_000]);
-    assert!(
-        out.iter().all(|out| *out <= VICTIMS_OF_TWO_BLOCKS),
-        "{out:?}"
-    );
+    assert!(out.iter().all(|out| *out <= victims), "{out:?}");
     let long = rows(380, &[253_888], &[2_000]);
-    assert!(long[0] <= VICTIMS_OF_TWO_BLOCKS, "{long:?}");
+    assert!(long[0] <= victims, "{long:?}");
 }
 
-const VICTIMS_OF_TWO_BLOCKS: usize = 2 * 2;
+fn victims_of_two_blocks(plan: &Plan) -> usize {
+    2 * plan.owner.put.puts as usize
+}
 
 #[test]
 fn two_clients_puts_of_each_cap_s_size_through_a_warm_tenure_s_journal_are_refused_no_slot() {
@@ -3991,7 +4113,7 @@ fn two_clients_puts_of_each_cap_s_size_through_a_warm_tenure_s_journal_are_refus
         assert!(behind.iter().all(|end| *end == bound), "{words}");
         assert!(published > 700, "{words}");
         assert!(
-            spare - least <= VICTIMS_OF_TWO_BLOCKS,
+            spare - least <= victims_of_two_blocks(&plan),
             "{words}: {least} of {spare} free"
         );
     }
