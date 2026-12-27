@@ -6,10 +6,6 @@
 //! - ONE-ADMISSION: `admit_start` runs the configuration validators in start order ([`StorageConfig::validate`],
 //!   [`IndexConfig::validate`], [`BufferConfig::validate`]), then calls `Volume::plan`, the checks of
 //!   [`Volume::attach`]. A refusal carries the error the start's own step returns.
-//! - READ-ONLY: `admit_start` borrows the volume shared. It reads the driver's `geometry`, `attach_facts` and
-//!   `reservation_limits`, the clock's `scale`, the size of `next.serving_clock`, and the serving authority's
-//!   bounds and label. It allocates the index geometry that `IndexConfig::validate` returns and frees it at
-//!   return. Each charge lands on a copy of the start's storage budget, `next.arena_budget` or `next.budget`.
 //! - FENCER-READY: the reserving fencer requires `next.limits.reported_by(next.reservation)` to be true at its
 //!   ready step. A false result makes `admit_reserving` return [`StartRefusal::Unreserved`].
 //! - PLAN-KEPT: `admit_start` returns [`StartRefusal::Plan`], with the member and both values, when the start's
@@ -18,9 +14,6 @@
 //!   `Composed::load_limits` derives both sides.
 //! - SCALE-KEPT: `admit_start` returns [`StartRefusal::Scale`], with both scales, when the start's clock scale
 //!   differs from the serving storage's clock scale.
-//! - SHARDS-KEPT: `admit_start` returns [`StartRefusal::Plan`] when the start's index enables a shard count
-//!   different from the serving index's, or gives an enabled shard a visible limit below the serving shard's at
-//!   the same position of `ValidatedIndex::enabled`.
 //! - RECORD-HELD: `admit_restart` returns [`StartRefusal::Named`] when `restart::layout_holds` refuses the record
 //!   under the bound layout, and [`StartRefusal::PageCap`] when `Fencing::page_bytes` refuses the record.
 //! - LOAD-ROUTED: with a warm source, `admit_start` returns [`StartRefusal::Load`] with the outcome that
@@ -413,8 +406,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     ///
     /// `admit_restart` returns `Named` when `restart::layout_holds` refuses `record` under the bound layout, then
     /// `PageCap` when `Fencing::page_bytes` refuses `record`, then `Unsized` when `record` names a checkpoint, the
-    /// authority has a bound layout, and `coverage_bytes` is `None`. Otherwise, [`admit_start`](Self::admit_start)
-    /// determines the result.
+    /// authority has a bound layout, and `coverage_bytes` is `None`.
     pub(crate) fn admit_restart(
         &self,
         next: &NextStart<'_>,
@@ -441,7 +433,11 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             }),
             _ => None,
         };
-        self.admit_start(next, source)
+        self.admit_start(next, source)?;
+        match source {
+            Some(_) => Ok(()),
+            None => clock_admits(&next.storage.volume.clock, &next.reading),
+        }
     }
 
     /// `admit_start` checks `next` in start order: storage, index, buffers, then attach admission.
@@ -503,27 +499,24 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let mut budget = next.budget;
         let shares = next.owner_bytes.saturating_add(next.side_list_bytes);
         let shares = budget.charge(shares);
-        let planned = contain(|| {
-            Self::plan(
-                &composed,
-                &pooled,
-                &driven,
-                next.clock,
-                &lent,
-                next.depth,
-                next.tick,
-                (&budget, 0),
-            )
-            .and_then(|plan| shares.map(|()| plan).map_err(AttachError::Envelope))
-        });
+        let planned = Self::plan(
+            &composed,
+            &pooled,
+            &driven,
+            next.clock,
+            &lent,
+            next.depth,
+            next.tick,
+            (&budget, 0),
+        )
+        .and_then(|plan| shares.map(|()| plan).map_err(AttachError::Envelope));
         match planned {
-            Ok(Ok(plan)) if plan.unfit() => {
+            Ok(plan) if plan.unfit() => {
                 let memory = MetadataOutcome::Unloadable(LoadRefusal::Memory);
                 return Err(StartRefusal::Load(memory));
             }
-            Ok(Ok(_)) => {}
-            Ok(Err(refused)) => return Err(StartRefusal::Attach(refused)),
-            Err(_) => return Err(StartRefusal::Unwound),
+            Ok(_) => {}
+            Err(refused) => return Err(StartRefusal::Attach(refused)),
         }
         if source.is_some() {
             super::warm::destinations(composed.index).map_err(StartRefusal::Load)?;
