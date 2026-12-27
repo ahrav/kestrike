@@ -16,9 +16,9 @@ use super::{
 };
 
 /// Rounds from the successor's first turn to its first read of its own records.
-const VIEW: u64 = 10;
+pub(super) const VIEW: u64 = 10;
 
-const SHIPPED: Sizes = Sizes {
+pub(super) const SHIPPED: Sizes = Sizes {
     policy: SessionPolicy {
         silence_floor_us: crate::native::hosted::SILENCE_FLOOR_US,
         ..POLICY
@@ -27,18 +27,18 @@ const SHIPPED: Sizes = Sizes {
 };
 
 /// With a get or put pending, the driver sends its first WHO HOLDS after this many rounds without an accepted datagram for the session.
-fn ask_after() -> u64 {
+pub(super) fn ask_after() -> u64 {
     let client = client_config(0);
     3 * client.fetch.retry_us.max(client.upload.retry_us) / ROUND_US
 }
 
 /// Rounds between two questions: the capped retry wait of the fixtures' fetch ladder.
-fn ask_every() -> u64 {
+pub(super) fn ask_every() -> u64 {
     (client_config(0).fetch.retry_us << RETRY_DOUBLINGS) / ROUND_US
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum End {
+pub(super) enum End {
     Roll,
     Cut,
 }
@@ -50,9 +50,9 @@ enum First {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct History {
-    end: End,
-    bring_up_rounds: u64,
+pub(super) struct History {
+    pub(super) end: End,
+    pub(super) bring_up_rounds: u64,
     first: First,
     pause_rounds: u64,
     lost_once: Option<Kind>,
@@ -78,7 +78,7 @@ fn get(scene: &mut Scene<'_, '_>) -> crate::net::driver::OperationId {
     scene.submit(key(9), Request::Get, &[], 2_000_000)
 }
 
-fn rounds(scene: &mut Scene<'_, '_>, count: u64) {
+pub(super) fn rounds(scene: &mut Scene<'_, '_>, count: u64) {
     for _ in 0..count {
         scene.round();
     }
@@ -159,7 +159,7 @@ fn crossing(history: History) -> Crossed {
     crossed.expect("an owner answers a get within two seconds of the end")
 }
 
-const ROLL: History = History {
+pub(super) const ROLL: History = History {
     end: End::Roll,
     bring_up_rounds: 138,
     first: First::GetRoundsBehindTheEnd(0),
@@ -167,7 +167,7 @@ const ROLL: History = History {
     lost_once: None,
 };
 
-const CUT: History = History {
+pub(super) const CUT: History = History {
     end: End::Cut,
     bring_up_rounds: 166,
     ..ROLL

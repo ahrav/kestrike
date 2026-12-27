@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 172 |
+| Revision | 175 |
 | Status | DRAFT |
 | Outcome | The operator knows which check holds the shard, the hold ends by the event the code names for it, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the volume retained. For a host that serves below the record's tenure, the stale process stops serving or the procedure ends at its blocked stop; for a host that suspects itself, the reach of the suspicion is read and the network repair is escalated. For a tenure withdrawn on an unverified registrant, the poll's judgment is watched to one of its three ends, or the wait is escalated at its timeout. For a tenure withdrawn with no flip request and no hold, the operator knows how the tenure ended: a retirement request, a later tenure, the next incarnation's restart, or a stop, which only a planned transfer brings: its commit, or a stop request that finds it outstanding. For a lost owner whose standby cannot gather a quorum, the operator knows the premise the loop read, and the return of the standby's probers is escalated. For a held owner whose volume's stored format this build refuses, the refusal and its reach are read; a volume another build formatted (`foreign-format`) on a shard of shared reach is retired to the spare through [RB-retirement](RB-retirement.md) exit B, unless [step M1](#step-m1-recognise-the-refusal) holds its request, which is then escalated; every other refusal is escalated, with the volume retained and unchanged. For a single-reach open that ends parked `other-device` or `blank-device`, or held `format-mismatch`, the operator retains both root slots (on an atomic area the whole root area, the device's first 32,768 bytes) and the shard record and escalates to `{escalation_owner}` with the owner entry and the shard record item, and for `format-mismatch` also with the device's persistence unit where read and the last serving build's `build.digest`. The record's label prints in the `label:` line of `kestrike-record 'shard#<shard>'` ([reading a store record](README.md#reading-a-store-record)), by its state and its format ID in hexadecimal; reading a root's format ID from the device waits for its command (`TBD - BLOCKS EXECUTION`), as [the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one) states. |
 | Applies to / excludes | A restart or takeover that refused and holds or parks, a tenure withdrawn on an unverified registrant, a lost owner whose standby cannot gather a quorum, a tenure withdrawn with no flip request and no hold under a foreign registrant label or under an attachment listing that reads `foreign` or `duplicate`, a shard the reconciler reads blocked, a single-reach shard whose owner's host does not answer, a stopped takeover, a held owner on a live host, a held owner whose volume's stored format this build refuses, an owner that stalls while its health bit reads true, a host that serves below the record's tenure and a host that suspects itself. Excludes a device hold or an impaired volume ([RB-hold-device](RB-hold-device.md)), a retirement request ([RB-retirement](RB-retirement.md)) and a write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). It also applies to a parked owner over a single-reach device whose entry reads `entries.metadata` `other-device` or `blank-device` ([the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one)). No alarm row reads the label; at `E > 0` a held or parked owner entry at the record's tenure on a fresh owner report classes its shard blocked where the shard's state fixes no class and the loop does not read the owner lost (step 1's Action states the order), so `shard-blocked` can ticket it through step 1. One such entry is the exception: the entry of a restart held on a bump that was not sent ([A restart held on a store error](#a-restart-held-on-a-store-error)) gives its shard no class, so the shard reads `silent` unless its state, a lost owner or a successor's entry fixes another class, and `hold-store` is its page. |
@@ -319,7 +319,8 @@ status), in either case built from the same process's recovery status for this v
   by the withdrawal label whatever the hold reads. While
   `entries.recovery.outcome` reads `completed`: the sequence reached its fencing boundary and the bring-up after it
   ended short of `Live`; an entry that reads `entries.metadata` `foreign-format`, `unsupported`, `format-mismatch`,
-  `stale-session`, `slot-unreadable` or `unloadable`, or `entries.ended` `fault`, is routed by step 3 by that label.
+  `stale-session`, `slot-unreadable` or `unloadable`, `entries.withdrawal` `suspend`,
+  or `entries.ended` `fault`, is routed by step 3 by that label.
   An entry of a device that the owner refused reads `entries.phase` parked, `entries.ended` `refused` and
   `entries.metadata` `other-device` or `blank-device`, and it carries no recovery part, so `entries.recovery.outcome`
   reads nothing beside it (`device_status` in `host/recover.rs`): step 3 routes it by its metadata label alone. The
@@ -360,6 +361,8 @@ status), in either case built from the same process's recovery status for this v
   | none, with `entries.withdrawal` `unverified` | | [Unverified registrant](#a-tenure-withdrawn-on-an-unverified-registrant) |
   | none, with `entries.withdrawal` `conflict` or `preempt-aborted` and `entries.flip` false | | [Withdrawn with no flip request](#a-tenure-withdrawn-with-no-flip-request-and-no-hold): a deposing command status withdrew the tenure, and `entries.hold` tells its cases apart. |
   | none, with `entries.withdrawal` `holder-volume` | | [Withdrawn with no flip request](#a-tenure-withdrawn-with-no-flip-request-and-no-hold): a record-basis tenure whose holder named another volume than its bump withdrew and ended `fault`. |
+  | none, with `entries.withdrawal` `suspend`, no `entries.tenure` and `entries.ended` `held` | | The host slept inside the bring-up: the owner's serving clock detected the suspend and withdrew the tenure with no flip request (`Cause::Suspend` in `failover/serving.rs`), and the bring-up ended held. The entry is that incarnation's final one (`suspended_status` in `host/recover.rs`): it reads phase `withdrawn` and `entries.serving` `withdrawn`, names no tenure and states no `entries.metadata`. Most reports miss this entry, since it stands for one backoff of a report period, 1 s of 10 s behind a first end: a short entry in phase `starting` with `entries.ended` `held` and no withdrawal label can stand for it. The shard's row reads no blocker for it, the host's health bit does not turn for it (`holds` in `host/agent.rs`), and no device step failed: take no act on the device and open no provider case. The next incarnation reads its role from the record: where the record still names this host owner, it restarts and loads again, from the checkpoint the record names where it names one, and its `Starting` status carries the label `held`, which the host-health rule reads as a hold until that start serves. A wave halts `withdrawal` while a fresh report of a host at its target build holds the entry ([RB-wave](RB-wave.md#step-5-a-halted-wave)). Return to step 2 on the next incarnation's report. |
+  | none, with `entries.withdrawal` `suspend` at an `entries.tenure` | | The host slept under a tenure that served: the owner's serving clock detected the suspend, and the tenure withdrew with no flip request and ended as a rerun (`Rerun::Withdrawn`; `withdrawn` in `host/serve.rs`). The entry is that tenure's own, in phase `withdrawn` with `entries.serving` `withdrawn`. No device step failed: take no act on the device and open no provider case. Where the record still names this host owner, the next incarnation runs the same-host restart and loads from the checkpoint the record names where it names one. A wave halts `withdrawal` on this entry as on a bring-up's. Return to step 2 on the next incarnation's report. |
   | none, with `entries.metadata` `foreign-format` | | [Unsupported volume format](#a-volume-whose-stored-format-this-build-refuses): on a shard of shared reach the bring-up requested the volume's retirement where `entries.serving` reads a state other than `withdrawn` or `closed`; on a shard of single reach a bring-up in that state ended as a fault with no request, and the volume is kept; step M1 tells a bring-up that held, on either reach, apart. |
   | none, with `entries.metadata` `unsupported` | | [Unsupported volume format](#a-volume-whose-stored-format-this-build-refuses) |
   | none, with `entries.metadata` `unformatted` in phase `recovering` or `withdrawn` | | [A first format held back](#a-volume-whose-first-format-is-held-back) |
@@ -373,7 +376,6 @@ status), in either case built from the same process's recovery status for this v
   | none, with `entries.metadata` `unloadable` and `entries.load_refusal` `unreadable` | | [A unit or block the device cannot read](#a-warm-load-held-on-a-unit-or-block-the-device-cannot-read): step K1 tells a unit or block that went unread from a suffix recorded past the delta region, reads whether the next start opened, and escalates a hold that recurs. |
   | none, with `entries.metadata` `unloadable` | | The recovery guide `RB-route-recovery`, row `load-refused`: an entry whose `entries.load_cause` reads `clock`, or that reads `entries.load_refusal` `unrestorable` with its `entries.load_cause` absent or unread, goes to [the section on a warm load refused unrestorable](RB-route-recovery.md#a-warm-load-refused-unrestorable) and its step C1 before the escalation. Escalate to `{escalation_owner}` with `entries.load_refusal`. A refusal the cold fallback covers reopens cold at the next incarnation ([the cold fallback](#the-cold-fallback-behind-an-unloadable-warm-load)), so read the owner's next entry before the escalation. |
   | none, with `entries.metadata` `collided` or `metadata-failed`, no `entries.load_refusal` and otherwise the held-load form in the Target proof of [RB-hold-device](RB-hold-device.md) step D1 | | [Unsupported volume format](#a-volume-whose-stored-format-this-build-refuses), its paragraph on the two endings that name no refusal: the final entry of a bring-up held on a warm load that ended so behind its stage's account. It reads no `entries.load_refusal` and carries the account `entries.retention`. Escalate to `{escalation_owner}` with `entries.metadata` and the account. The planner names no `DeviceFailureHold` for this entry. Where the shard's row reads that blocker beside it, also follow [RB-hold-device](RB-hold-device.md#step-d1-read-the-hold) for each other host whose device hold raises it. A cold start whose clear command or root write failed past its retries, or whose zeroed unit read back as a delta block of the shard at or above its session, or whose second reading of the region failed a read, ends `metadata-failed` as well and hands over no final entry, since it carries no warm load's account: the shard reads `producer-missing` and `shard-silent` beside a host whose owner process ended `held`, each later start reads the delta region from its first byte again, and the device fault goes to `{escalation_owner}`. |
-  | none, with `entries.phase` held and `entries.withdrawal` `suspend` | | The host slept inside the bring-up: the owner's serving clock detected the suspend and withdrew the tenure with no flip request (`Cause::Suspend` in `failover/serving.rs`), and the bring-up ended held. The shard's row reads the blocker `DeviceFailureHold` for this entry, and no device step failed: take no act on the device and open no provider case. The next incarnation reads its role from the record: where the record still names this host owner, it restarts and loads again, from the checkpoint the record names where it names one. Return to step 2 on its report. |
   | none, with `entries.phase` held and the blocker `DeviceFailureHold` | | [RB-hold-device](RB-hold-device.md#step-d1-read-the-hold): a bring-up that held after its acquisition, with no device step named. |
   | `unheld` | `hold` | [Nobody holds](#a-restart-that-finds-nobody-holding) |
   | any, with `entries.recovery.store` set and not `unknown` | `hold` | [Store error](#a-restart-held-on-a-store-error) |
@@ -1323,7 +1325,8 @@ read untrusted more than a second ago. A reader that was opened earlier can go o
 of a daemon that stopped behind it, or the file of a path that was removed behind it, and its wait runs on
 between two requests; a reader opened now does none of the three. A kept reader also answers from that
 snapshot, for the same second, on a turn whose reads of the segment tear or fall short
-(`Reader::read`, module `storage::portable`), where a reader opened on that turn reads untrusted: the check
+(`Reader::read`, module `storage::portable`), where a reader opened on that turn reads untrusted, and, on
+AArch64, on a turn within 100 ms of its last sample, with no read of the segment: the check
 takes the kept reader's answer, and the next start's own reader meets the segment as it then stands.
 
 A refusal holds the restart and the tenure serves on. For a requested restart the owner's entry reads
@@ -1412,7 +1415,12 @@ the stage unread, the acts are these, in this order:
     serving owner's is refused under its own values, which this run did not take: each of them is a line of
     the configuration like any other, as the `load` row states.
 - A requested restart that resumed with a healthy store (`resumed-store`), or a wave that halted
-  `resumed-twice`: compare the next start's configuration with the
+  `resumed-twice`: read the `attempts:` and `generation:` lines of the shard's record first. At an attempt
+  counter of 2,147,483,646 (`ATTEMPTS_MAX`), or at a generation of 4,294,967,295, the record has no room for the
+  restart's bump and that is the cause: leave the owner's process running, end a
+  retry that halted the gate by
+  [RB-wave](RB-wave.md#step-7-abandon-an-action-that-will-not-produce-evidence) step 7 with no rollback, and
+  escalate to `{escalation_owner}` with the record. Below both, compare the next start's configuration with the
   serving configuration line by line. A rollback needs a differing line that evidence other than the probe
   shows refused: a line whose two values a row of the stage table below names as refused, or the stage where
   a deployment reads it. For such a line, put it back, end the retry that halted the gate by
@@ -2994,7 +3002,9 @@ record the entry and escalate to `{escalation_owner}` with it.
   holds the suspected of the tracked peers, the self-suspicion dwell, the nomination count and `detector.clock`, which reads `trusted` where the clock check of a nomination at the report's seal passes and `untrusted` where it declines, and no vote,
   partition or quorum bound. The proof that this standby's probers answer from at least `k`
   partitions: `TBD - BLOCKS EXECUTION`. Its clock is trusted where its fresh report reads `detector.clock` `trusted`. The possible probers are the hosts outside
-  the owner's partition, other than the owner and the standby, that do not read lost (QUORUM-PREMISE in
+  the owner's partition, other than the owner and the standby, that do not read lost and that neither reading of
+  [a lost owner whose standby cannot gather a quorum](#a-lost-owner-whose-standby-cannot-gather-a-quorum) takes
+  out (QUORUM-PREMISE in
   `failover/zone_loop/plan.rs`); the directory's partitions are unreadable under the read role (step Q1), and no
   report states the configured `k`. The blocker `QuorumUnreachable` stands only on a shard whose owner's host reads
   lost or silent, so the reconciler shows nothing of this for an owner process stopped on a live host. The stop addresses
@@ -4065,19 +4075,34 @@ whose read of that host's report answered (`Zone::quorum_unreachable`). A host t
 instance the control plane lists healthy reads unknown for as long as that lasts, and only its standby's takeover
 ends its tenure. The
 possible probers are the hosts outside the owner's partition, other than the owner and the standby, that do not
-read lost; a retired host whose instance still runs counts as one. Every valid quorum counts at least two
+read lost; a retired host whose instance still runs counts as one. A prober counts only where it can answer, and
+two readings take a host out beside a lost verdict. The first is a fresh report of the host that shows its
+self-suspicion, `detector.self_suspect_us` above 0: such an agent answers a DEAD reading UNKNOWN
+(PROBE-OUTSIDE-PARTITION in `host/agent.rs`), so the standby counts no vote of it. The second is an unknown
+verdict with the host's report silent past the fresh window, on a tick whose read of that report answered: the
+host seals no report, and the loop takes its agent for silent too (`probes` in the plan). A host whose datagrams
+reach no peer while it hears every peer suspects nobody and not itself, and its reports arrive, so it stays
+counted: only its peers' counts of suspected peers show it, and those name no host. Where such a host keeps a
+standby from its quorum, the row reads `StandbyStalled` once the standby's nomination is due
+([a lost owner whose standby does not act](#a-lost-owner-whose-standby-does-not-act)). Every valid quorum counts at least two
 partitions, so the standby gathers fresh replies from fewer partitions than any quorum counts, and a nomination
 can form only from votes it already holds within their lifetime. The page fires where the zone's count of such shards
 starts and again at each status whose count is above the last one read (`again` 0 of the row in
 `failover/report/alarms.json`), so it can stand for one shard more than the last page: step Q1 reads the rows. A failed
 read of the owner's report takes the shard out of the count on that tick, unless the directory retired that
-host. A failed read of the report of a lost
-host reads that host unknown, and so a possible prober, until a silent window has been answered anew, and a shard
-whose premise rests on that host's loss leaves the count for that time. Each return pages again. The blocker names
+host. On a tick whose read of a host's report fails, the second reading does not hold for that host: it
+counts as a possible prober, and a shard whose premise rests on its silence leaves the count on that tick
+alone, under a `reports` flag that reads false. On the ticks that follow, a lost host whose report read failed
+reads unknown behind answered reads until a silent window has been answered anew, and stays out through it, so
+the row pages no second time for it. The blocker names
 the condition: the loop plans
 no step for it and moves no ownership. The loop's choice of a standby reads the same count: among the candidates
 it can take, it names one whose possible probers span two partitions ahead of every one whose probers span fewer,
-for a standby need and for a fresh need (`Zone::choose_under`). A named standby whose possible probers come to
+for a standby need and for a fresh need (`Zone::choose_under`). Ahead of that count it names a candidate whose
+fresh report shows its self-suspicion behind each that does not: such a host publishes no nomination, whatever
+its probers, and the count for it rests on hosts it does not hear. How many partitions a zone needs for the
+premise to hold behind one host that cannot answer stands under
+[the directory file's partitions](../../agents/reconciler.md#the-partitions-a-zone-needs). A named standby whose possible probers come to
 span fewer than two partitions beside a live owner keeps its role: the loop designates no successor for it, and
 its row reads `Protected` with no blocker until the owner reads lost or silent. Behind a restart of the
 reconciler, an owner whose first report the new loop has not taken inside the fresh window reads unknown and
@@ -4122,7 +4147,9 @@ standby that suspects itself reads `SelfSuspect` ahead of this blocker
   command of this procedure moves the shard or gives the standby a prober. For the same owner and named
   standby, the premise clears when the owner's host reads live again or possible probers again span at least two
   distinct partitions outside the owner's partition. The loop excludes the owner and the standby; outside the owner's partition, possible probers are hosts
-  that do not read lost, and retired hosts not shown down by the evidence apart from retirement. This tree has no
+  that do not read lost, whose fresh report shows no self-suspicion and that do not read unknown behind an
+  answered read with a report silent past the fresh window, and retired hosts not shown down by the evidence
+  apart from retirement. This tree has no
   procedure that returns
   one lost host: [RB-host-replacement](RB-host-replacement.md) retires a host and needs a handoff and a capacity
   proof, and [RB-zone-return](RB-zone-return.md) returns hosts that stopped together. Where every remaining host

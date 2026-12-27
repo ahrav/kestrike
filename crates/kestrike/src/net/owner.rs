@@ -3759,6 +3759,12 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         if self.ownership[usize::from(peer.0)].is_some() {
             return Err(DropReason::Declined);
         }
+        #[cfg(test)]
+        if super::driver_tests::planted(super::driver_tests::Plant::HolderInTheRing)
+            && self.serve.replies_full(peer)
+        {
+            return Err(DropReason::Declined);
+        }
         let query =
             super::ownership::OwnershipBody::decode(header.kind, question.frame().raw_body())
                 .map_err(|_| DropReason::Malformed)?;
