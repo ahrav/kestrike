@@ -66,13 +66,12 @@ impl StateError {
     }
 }
 
-const MOVE_ASIDE: &str = "with the service stopped, move each kept staging entry aside by hand, put no staging \
-                          entry in the place of `watermark`, restore a missing or damaged `watermark` as the \
-                          store-degraded runbook states, and open the directory again";
+const KEPT_STEP: &str = "with the service stopped, move no kept staging entry and put no file in the place of \
+                         `watermark` or under a staging name; see RB-control-plane step 3";
 
 const WRITER_FIRST: &str = "with the service stopped, keep the `watermark` and each kept staging entry in place \
                             and run the binary that wrote the `watermark`, which reads it or names its damage; \
-                            move aside by hand only a staging entry that binary keeps as well";
+                            a staging entry that binary keeps as well goes by that binary's own line";
 
 const KEPT_FAILED: &str = "with the service stopped, keep the `watermark` and each kept staging entry in place \
                            and restore nothing: the read of the `watermark` failed and told no format version";
@@ -111,7 +110,7 @@ impl fmt::Display for StateError {
             Self::Staging(directory, kept, loaded) => {
                 let reading = loaded.as_ref().map(|error| (LogReading::of(error), error));
                 let act = match reading {
-                    None | Some((LogReading::Known, _)) => MOVE_ASIDE.to_owned(),
+                    None | Some((LogReading::Known, _)) => KEPT_STEP.to_owned(),
                     Some((LogReading::Unread(cause), _)) => {
                         format!("the file `{WATERMARK}` states {cause}; {WRITER_FIRST}")
                     }
