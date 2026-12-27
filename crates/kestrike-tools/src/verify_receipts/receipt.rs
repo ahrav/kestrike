@@ -442,7 +442,9 @@ struct Judged {
 /// opens with `-` reads as a path. Where `held.selected` returns `Ok(None)` for `list.txt` or
 /// `ignored.txt`, where `run` or `exit_text` is `None`, or where `exit_text`
 /// is no exit code, no judgment runs and `unbound` names each such input; a judge that refuses
-/// its arguments gives one `unbound` reason with its exit.
+/// its arguments gives one `unbound` reason with its exit. Under `--cfg=ordinary`, `judged_selection`
+/// reads each name of `selector::record_names` through `held.selected` and, where there is one, adds
+/// `--outcomes=` with the evidence directory to the judge's words.
 fn judged_selection(
     top: &Path,
     cfg_args: &[Text],
@@ -478,6 +480,18 @@ fn judged_selection(
     if !unbound.is_empty() {
         return Ok(none(unbound));
     }
+    let ordinary = cfg_args.iter().any(|word| *word == "--cfg=ordinary");
+    let names = match ordinary {
+        true => selector::record_names(held.evidence),
+        false => Ok(Vec::new()),
+    };
+    let recorded = !matches!(&names, Ok(names) if names.is_empty());
+    let mut records = Vec::new();
+    for name in names.unwrap_or_default() {
+        if let Some(text) = held.selected(&name)? {
+            records.push((held.evidence.join(&name), text));
+        }
+    }
     let mut words = Vec::new();
     for word in cfg_args {
         words.push(word.to_os().ok_or_else(|| {
@@ -500,7 +514,16 @@ fn judged_selection(
         "--exit={}",
         exit_text.unwrap_or("None")
     )));
-    let inputs = |path: &Path| match served.iter().find(|(served, _)| served == path) {
+    if recorded {
+        let mut word = OsString::from("--outcomes=");
+        word.push(held.evidence);
+        words.push(word);
+    }
+    let served = served.iter().map(|(path, text)| (path, *text));
+    let served: Vec<(&PathBuf, &Selected)> = served
+        .chain(records.iter().map(|(path, text)| (path, text)))
+        .collect();
+    let inputs = |path: &Path| match served.iter().find(|(served, _)| *served == path) {
         Some((_, Ok(text))) => Ok(Cow::Borrowed(text)),
         Some((_, Err(error))) => Err(error.clone()),
         None => Err(selector::Error::Fault(text!(

@@ -238,6 +238,38 @@ fn an_argument_fault_writes_the_usage_and_exits_2() {
             ][..],
             "unrecognized arguments: --registry x",
         ),
+        (
+            &[
+                "listing",
+                "--cfg",
+                "ordinary",
+                "--list",
+                "a",
+                "--ignored",
+                "b",
+                "--outcomes",
+                "c",
+            ][..],
+            "--outcomes needs run and --cfg ordinary",
+        ),
+        (
+            &[
+                "run",
+                "--cfg",
+                "loom",
+                "--list",
+                "a",
+                "--ignored",
+                "b",
+                "--output",
+                "c",
+                "--exit",
+                "0",
+                "--outcomes",
+                "d",
+            ][..],
+            "--outcomes needs run and --cfg ordinary",
+        ),
     ] {
         let (code, out, err) = served(args);
         assert_eq!(code, 2, "{args:?}");
@@ -508,4 +540,63 @@ fn the_judged_document_of_a_credited_run_holds_the_summaries_of_its_output() {
     let summaries = json::parse(summaries.trim_end()).expect("the summaries are JSON");
     assert!(!matches!(at(&judged, &["summaries"]), Value::Null), "{out}");
     assert_eq!(at(&judged, &["summaries"]), &summaries);
+}
+
+const NO_PYTHON: &str =
+    "     Running unittests src/lib.rs (target/debug/deps/no_python-0123456789abcdef)";
+
+#[test]
+fn a_run_of_one_crate_under_outcomes_is_judged_on_the_program_s_record() {
+    let scratch = Scratch::new("selector-outcomes");
+    let path = |name: &str| {
+        let path = scratch.0.join(name);
+        path.to_str().expect("a UTF-8 path").to_owned()
+    };
+    let write = |name: &str, text: &str| {
+        fs::write(scratch.0.join(name), text).expect("the input is written");
+    };
+    write("list.txt", &listing(&["a".into(), "b".into()], NO_PYTHON));
+    write("ignored.txt", &listing(&[], NO_PYTHON));
+    let run = format!(
+        "{NO_PYTHON}\n\nrunning 2 tests\ntest a ... ok\ntest b ... outok\n\ntest result: ok. \
+         2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n"
+    );
+    write("run.txt", &run);
+    let (list, ignored, output) = (path("list.txt"), path("ignored.txt"), path("run.txt"));
+    let records = path("records");
+    fs::create_dir(&records).expect("the directory is made");
+    let judged = |outcomes: bool| {
+        let mut args = vec!["run", "--cfg", "ordinary", "--crate", "no-python"];
+        args.extend(["--list", &list, "--ignored", &ignored]);
+        args.extend(["--output", &output, "--exit", "0", "--today", "2026-01-01"]);
+        if outcomes {
+            args.extend(["--outcomes", &records]);
+        }
+        let (code, out, err) = served(&args);
+        let report = json::parse(out.trim_end()).expect("the report is JSON");
+        (code, report, err)
+    };
+    let counted = "select-tests: no_python reports 1 executed outcomes for a summary of 2\n";
+    let (code, _, err) = judged(false);
+    assert_eq!((code, err.as_str()), (4, counted));
+    let (code, _, err) = judged(true);
+    let missing = format!(
+        "select-tests: no_python: the program no_python-0123456789abcdef has no record in \
+         {records}\n"
+    );
+    assert_eq!((code, err), (4, missing));
+    write(
+        "records/no_python-0123456789abcdef.31.outcomes",
+        "ok a\nok b\n",
+    );
+    let (code, report, err) = judged(true);
+    assert_eq!((code, err.as_str()), (0, ""), "{report:?}");
+    let counts = concat!(
+        r#"{"declared_ignored": 0, "executed": 2, "failed": 0, "filtered": 0, "listed": 2, "#,
+        r#""observed_ignored": 0, "runnable": 2, "unread_lines": 1}"#
+    );
+    assert_eq!(
+        at(&report, &["targets", "no_python"]),
+        &json::parse(counts).expect("the expected counts are JSON")
+    );
 }
