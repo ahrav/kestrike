@@ -10,6 +10,7 @@ use std::path::Path;
 use std::process::{Command, Output};
 use std::time::Duration;
 
+use kestrike_tools::text::newlines;
 use kestrike_tools::tools::lane_probe::USAGE;
 
 use crate::paths::tests::Scratch;
@@ -246,7 +247,9 @@ fn pair((install, commit): (Option<&str>, &str)) -> String {
 /// lab module holds its renderer as [`RENDERER`] states it, this file holds the same function once, and that
 /// function writes them here, so a renderer of another text, and a form that no longer takes what that
 /// function writes for an install's digest or for none, fail this case, whatever digest the install of the
-/// lane's host gives. The case reads both files from the checkout with each line end as a line feed, as
+/// lane's host gives. The lab module's text is the checkout's file, and this file's text is the one compiled
+/// into this executable, so the count is of the source the running `pair` was compiled from and no later
+/// state of the file on disk answers for it. Each text has its line ends brought to line feeds, as
 /// [`RENDERER`] states its lines, so a checkout with other line ends holds the same two texts. The case feeds
 /// one digest's value and two lines outside the form: the table of the
 /// tool's reader holds the sixteen digits, a digest's length and every other line outside the form. The
@@ -261,7 +264,7 @@ fn behind_the_word_pair_the_first_line_is_the_given_opening_and_a_pair_of_digest
     let compiled = RENDERER
         .strip_prefix("pub(crate) ")
         .expect("the renderer is its crate's own");
-    let own = read("crates/kestrike-tools/tests/lane_probe.rs");
+    let own = newlines(include_str!("lane_probe.rs").to_owned());
     assert_eq!(own.matches(compiled).count(), 1, "{compiled}");
     let digest = "a5".repeat(32);
     let pairs = [pair((Some(&digest), &digest)), pair((None, &digest))];
