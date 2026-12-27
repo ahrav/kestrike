@@ -9547,3 +9547,203 @@ fn a_label_record_reads_in_its_one_form_and_a_format_beside_no_shard_record_refu
     drop(lock);
     remove(&state);
 }
+
+#[test]
+fn a_create_leaves_a_record_another_program_put_at_its_name_behind_the_create_s_read_and_answers_its_condition()
+ {
+    use crate::bind::record_step::{RecordStep, scripted_run};
+
+    let key = Key::Shard(Shard::new(SHARD).unwrap());
+    let item = |owner| Item {
+        version: Version::FIRST,
+        value: crate::failover::standbys::tests::shard_record(SHARD, owner, None).encode(),
+    };
+    let (ours, theirs) = (item(11), item(12));
+    let whose = |read: Result<Option<Item>, Unavailable>| {
+        read.map(|item| match item {
+            Some(item) if item == ours => "this store's",
+            Some(item) if item == theirs => "another program's",
+            Some(_) => "a third record",
+            None => "no record",
+        })
+    };
+    let names = |state: &Path| {
+        let mut names: Vec<_> = fs::read_dir(state)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        names.sort();
+        names
+    };
+    let mut seen = Vec::new();
+    for (row, taken) in [("taken", true), ("control", false)] {
+        let state = state(&format!("create-{row}"));
+        let record = state.join("shard-1");
+        let mut store = LocalStore::over(HeldDir::open(&state).unwrap(), owner()).unwrap();
+        let put_inode = std::rc::Rc::new(std::cell::Cell::new(None));
+        let (noted, at, bytes, mut free) = (
+            std::rc::Rc::clone(&put_inode),
+            record.clone(),
+            slot(0, &theirs),
+            taken,
+        );
+        let put = move |step| {
+            if step == RecordStep::Rename && std::mem::take(&mut free) {
+                staged(&at, &bytes);
+                noted.set(Some(fs::metadata(&at).unwrap().ino()));
+            }
+        };
+        let create = Write::Create(ours.value.clone());
+        let (created, _) = scripted_run(&[], put, || store.write(&key, &create));
+        let stood = put_inode
+            .get()
+            .map(|inode| inode == fs::metadata(&record).unwrap().ino());
+        let left = names(&state);
+        let mut read = || {
+            let (read, reached) = scripted_run(&[], |_| {}, || store.read(&key));
+            let synced = reached
+                .iter()
+                .any(|(step, _)| *step == RecordStep::DirectorySync);
+            (whose(read), synced)
+        };
+        let reads = [read(), read()];
+        let again = store.write(&key, &create);
+        drop(store);
+        staged(&state.join("shard-1.tmp"), &slot(0, &ours));
+        let mut store = LocalStore::over(HeldDir::open(&state).unwrap(), owner()).unwrap();
+        let (removed, kept) = crate::bind::KeptStaging::parted(store.swept());
+        let kept: Vec<String> = kept.iter().map(ToString::to_string).collect();
+        let swept = (
+            (removed.len(), kept),
+            names(&state),
+            whose(store.read(&key)),
+        );
+        drop(store);
+        remove(&state);
+        seen.push((row, created, stood, left, reads, again, swept));
+    }
+    let condition = Outcome::NotCommitted(Refusal::Condition);
+    let record = || vec![std::ffi::OsString::from("shard-1")];
+    assert_eq!(
+        seen,
+        [
+            (
+                "taken",
+                condition,
+                Some(true),
+                record(),
+                [
+                    (Ok("another program's"), true),
+                    (Ok("another program's"), false)
+                ],
+                condition,
+                ((1, Vec::new()), record(), Ok("another program's"))
+            ),
+            (
+                "control",
+                Outcome::Committed(Version::FIRST),
+                None,
+                record(),
+                [(Ok("this store's"), false), (Ok("this store's"), false)],
+                condition,
+                ((1, Vec::new()), record(), Ok("this store's"))
+            ),
+        ],
+        "a create whose read found no record, with a record put at its name as its rename is reached, and \
+         the ordinary first create: the create's answer; whether the name links the file that was put there; \
+         the directory's names; two reads of the key, each with whether it synced the directory; a second \
+         create; and, with the create's staged file standing beside the record as a crash behind the \
+         refusal leaves it, how many entries the next store value's sweep removes and which it keeps, the \
+         names behind it and its read"
+    );
+}
+
+#[test]
+fn a_first_run_leaves_a_watermark_another_program_put_at_its_name_behind_the_run_s_read_and_refuses_its_open()
+ {
+    use crate::bind::record_step::{RecordStep, scripted_run};
+
+    let other = state("seed-other");
+    let mut other_lock = lock(&other);
+    let (dir, _) = store_dir(&other_lock).unwrap();
+    FileLog::new(dir.at("watermark"))
+        .unwrap()
+        .record(&Watermark::default())
+        .unwrap();
+    drop(dir);
+    let empty = fs::read(other.join("soak-store/watermark")).unwrap();
+    volume_session(&mut other_lock, "vol-0a").unwrap();
+    let marked = fs::read(other.join("soak-store/watermark")).unwrap();
+    drop(other_lock);
+    remove(&other);
+    assert_ne!(empty, marked, "premise: the first run recorded a mark");
+    let names = |state: &Path| {
+        let mut names: Vec<_> = fs::read_dir(state.join(STORE_DIR))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        names.sort();
+        names
+    };
+    let mut seen = Vec::new();
+    for (row, taken) in [("taken", true), ("control", false)] {
+        let state = state(&format!("seed-{row}"));
+        let mut lock = lock(&state);
+        let watermark = state.join("soak-store/watermark");
+        let put_inode = std::rc::Rc::new(std::cell::Cell::new(None));
+        let (noted, at, bytes, mut free) = (
+            std::rc::Rc::clone(&put_inode),
+            watermark.clone(),
+            marked.clone(),
+            taken,
+        );
+        let put = move |step| {
+            if step == RecordStep::Rename && std::mem::take(&mut free) {
+                staged(&at, &bytes);
+                noted.set(Some(fs::metadata(&at).unwrap().ino()));
+            }
+        };
+        let session = |session: Session| (session.generation().get(), session.epoch().get());
+        let (first, _) = scripted_run(&[], put, || volume_session(&mut lock, "vol-0a"));
+        let stood = put_inode.get().map(|inode| {
+            inode == fs::metadata(&watermark).unwrap().ino()
+                && fs::read(&watermark).unwrap() == marked
+        });
+        let left = names(&state);
+        staged(&state.join("soak-store/watermark.tmp"), &empty);
+        let next = volume_session(&mut lock, "vol-0a").map(session);
+        let swept = names(&state);
+        drop(lock);
+        remove(&state);
+        seen.push((row, first.map(session), stood, left, next, swept));
+    }
+    let took =
+        "soak watermark: the record's name is taken, and the entry under it stands as it stood"
+            .to_owned();
+    let marked_absent = format!(
+        "soak store: shard {SHARD} is absent while the watermark holds its mark; {RESTORE}"
+    );
+    let log = || vec![std::ffi::OsString::from("watermark")];
+    let run = || -> Vec<std::ffi::OsString> {
+        vec!["page-1-0".into(), "shard-1".into(), "watermark".into()]
+    };
+    assert_eq!(
+        seen,
+        [
+            (
+                "taken",
+                Err(took),
+                Some(true),
+                log(),
+                Err(marked_absent),
+                log()
+            ),
+            ("control", Ok((1, 2)), None, run(), Ok((1, 4)), run()),
+        ],
+        "a first run whose read found no watermark, with a watermark that holds a mark of shard 1 put at \
+         the name as the seed's rename is reached, and the ordinary first run: the run's answer; whether \
+         the name links the file that was put there, with its bytes; the store directory's names; and, \
+         with the seed's staged file standing beside the watermark as a crash behind the refusal leaves \
+         it, the next run's answer and the names behind it"
+    );
+}

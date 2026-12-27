@@ -426,6 +426,10 @@ fn a_device_event_at_the_classes_reading_leaves_the_bind_s_result() {
 
 pub(super) const COMPLETE: &str = "ip -4 -o route show table all";
 pub(super) const COMPLETE6: &str = "ip -6 -o route show table all";
+/// The entry the kernel lists at the root of an IPv6 table that holds no route to `::/0`, as one line of
+/// `proc/net/ipv6_route`.
+pub(super) const ROOT6: &str = "00000000000000000000000000000000 00 00000000000000000000000000000000 00 \
+                                00000000000000000000000000000000 ffffffff 00000001 00000000 00200200       lo\n";
 const LINK_LOCAL6: &str = "fe80000000000000081122fffe334455 03 40 20 80     ens6\n";
 pub(super) const DERIVED6: &str = "fe80::/64 proto kernel metric 256 pref medium\n\
     local fe80::811:22ff:fe33:4455 table local proto kernel metric 0 pref medium\n\
@@ -874,6 +878,9 @@ fn ipv6_routes_in_a_namespace_with_no_ipv6_address_need_their_table_witness() {
         let fixture = Fixture::new(512);
         let kernel = FakeKernel::new(&fixture.host);
         fixture.file("proc/thread-self/net/if_inet6", inet6);
+        // The fixture's namespace holds two tables with no route, the main one and the local one, and
+        // its kernel lists one root entry for each and nothing else.
+        fixture.file("proc/thread-self/net/ipv6_route", &ROOT6.repeat(2));
         set(&kernel, ROUTES6, Some(routes6));
         set(&kernel, COMPLETE6, Some(String::new()));
         let (state, classes) = read(&fixture, &kernel);

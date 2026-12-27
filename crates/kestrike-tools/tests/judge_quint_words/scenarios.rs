@@ -458,7 +458,7 @@ pub(super) fn cases() -> Vec<Scenario> {
     );
     // A trace holds at most one state more than the case's `BOUND`, or its own count of states
     // where the case has no such constant.
-    let bound = reach.constants.split_once("\"BOUND\": \"");
+    let bound = reach.stated.split_once("\"BOUND\": \"");
     let limit = bound.map_or(4, |(_, rest)| {
         let digits = rest.split('"').next().unwrap_or_default();
         digits.parse::<usize>().expect("a bound counts") + 1
