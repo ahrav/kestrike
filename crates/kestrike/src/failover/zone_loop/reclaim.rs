@@ -61,7 +61,7 @@ use crate::failover::records::{
 use crate::failover::retire::Target;
 use crate::failover::zone_loop::ZoneLoop;
 use crate::failover::zone_loop::actuate::{
-    Budget, Reason, Reclaim, Tick, Verdict, lane, listing, records,
+    Budget, Reason, Reclaim, Tick, Verdict, lane, listing, lost, records,
 };
 use crate::failover::zone_loop::config::ZoneBounds;
 use crate::failover::zone_loop::evidence::{ListedVolumeState, loss_run};
@@ -1319,11 +1319,14 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         if waited && contradicts() {
             return (Verdict::Wait(Reason::Settling), None);
         }
+        let sought = record
+            .standby
+            .filter(|&standby| fenced || !lost(tick.view, standby));
+        let unlisted = |standby: Host| standby_awaited(held, standby, survey);
+        if (fenced || fence_waits(held, record.owner, host)) && sought.is_some_and(unlisted) {
+            return (Verdict::Wait(Reason::Unlisted), None);
+        }
         if fenced {
-            let standby = record.standby;
-            if standby.is_some_and(|standby| standby_awaited(held, standby, survey)) {
-                return (Verdict::Wait(Reason::Unlisted), None);
-            }
             return self.mark(
                 gate,
                 tick,
@@ -1361,7 +1364,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let mut read = None;
         let newest = || (effects.attachments(&volume)).inspect(|ids| read = Some(ids.clone()));
         let released = (self.reconciler).release_attach(
-            gate, &record, &witness, &listings, timing, &peers, &stated, newest,
+            gate, &record, sought, &witness, &listings, timing, &peers, &stated, newest,
         );
         if released == Err(ReconcileError::RowMismatch) {
             budget.return_write();
