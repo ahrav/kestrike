@@ -1252,6 +1252,7 @@ fn an_input_in_a_second_view_of_the_store(inputs: &Inputs) -> i32 {
     let (input, unrelated) = (outside.join("input"), outside.join("unrelated"));
     std::fs::hard_link(below.join("record"), &input).unwrap();
     std::fs::copy(&file, &unrelated).unwrap();
+    let mut fresh: Vec<Inputs> = (0..2 * 3).map(|_| Inputs::new("ebs")).collect();
     if let Err(refused) = own_user_namespace(libc::CLONE_NEWNS) {
         return refused;
     }
@@ -1287,7 +1288,8 @@ fn an_input_in_a_second_view_of_the_store(inputs: &Inputs) -> i32 {
             if named && !second_name.exists() {
                 std::os::unix::fs::symlink(&view, &second_name).unwrap();
             }
-            let fresh = Inputs::new("ebs").with("STATE", &state).with(short, path);
+            let fresh = fresh.pop().expect("one for each check of each input");
+            let fresh = fresh.with("STATE", &state).with(short, path);
             if first(&fresh) != expected {
                 return place;
             }
