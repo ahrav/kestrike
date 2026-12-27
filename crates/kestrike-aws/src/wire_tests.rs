@@ -265,26 +265,24 @@ fn an_idle_connection_older_than_the_idle_age_is_replaced() {
     );
 }
 
+fn framed(body: &[u8]) -> Vec<u8> {
+    let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", body.len());
+    [head.as_bytes(), body].concat()
+}
+
 #[test]
 fn a_reply_written_behind_another_is_never_the_next_sends_reply() {
-    let framed = |body: &str| {
-        format!(
-            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
-            body.len()
-        )
-        .into_bytes()
-    };
     let chunked =
         b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\n{}\r\n0\r\n\r\n".to_vec();
     let long = "x".repeat(1000);
     let firsts = [
-        ("a short reply", framed("{}"), b"{}".to_vec()),
+        ("a short reply", framed(b"{}"), b"{}".to_vec()),
         ("a chunked reply", chunked, b"{}".to_vec()),
-        ("a long body", framed(&long), long.into_bytes()),
+        ("a long body", framed(long.as_bytes()), long.into_bytes()),
     ];
     for (name, first, body) in firsts {
-        let unasked = framed("{\"unasked\":1}");
-        let own = framed("{\"own\":2}");
+        let unasked = framed(b"{\"unasked\":1}");
+        let own = framed(b"{\"own\":2}");
         let count = AtomicUsize::new(0);
         let server = serve(move |_| match count.fetch_add(1, Ordering::SeqCst) {
             0 => Answer::Keep([first.clone(), unasked.clone()].concat()),
@@ -1326,6 +1324,8 @@ fn a_send_to_a_kept_address_verifies_the_certificate_for_the_requests_host() {
 
 type Script = dyn Fn(usize) -> Vec<Vec<u8>> + Send + Sync;
 
+const CLOSE_NOTIFY: Vec<u8> = Vec::new();
+
 fn kept_tls(
     gap: Duration,
     script: impl Fn(usize) -> Vec<Vec<u8>> + Send + Sync + 'static,
@@ -1375,7 +1375,7 @@ fn keep_tls(
                 records.clear();
                 thread::sleep(gap);
             }
-            if message.is_empty() {
+            if *message == CLOSE_NOTIFY {
                 session.send_close_notify();
                 closed = true;
             } else {
@@ -1454,10 +1454,6 @@ impl KeptTls {
 
 #[test]
 fn a_reply_written_behind_another_over_tls_is_never_the_next_sends_reply() {
-    let framed = |body: &[u8]| {
-        let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", body.len());
-        [head.as_bytes(), body].concat()
-    };
     let clean = kept_tls(Duration::ZERO, move |_| vec![framed(b"{}")]);
     let wire = anchored();
     for _ in 0..2 {
@@ -1528,14 +1524,9 @@ fn a_reply_held_inside_tls_behind_another_is_never_the_next_sends_reply() {
 
 #[test]
 fn a_connection_whose_peer_sent_close_notify_behind_a_reply_serves_no_later_send() {
-    let own = |body: &str| {
-        let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", body.len());
-        (head + body).into_bytes()
-    };
-    let alert = Vec::new();
     let server = kept_tls(Duration::ZERO, move |nth| match nth {
-        0 => vec![own("{\"own\":1}"), alert.clone()],
-        _ => vec![own("{\"own\":2}")],
+        0 => vec![framed(b"{\"own\":1}"), CLOSE_NOTIFY],
+        _ => vec![framed(b"{\"own\":2}")],
     });
     let wire = anchored();
     let began = Instant::now();
@@ -1559,10 +1550,6 @@ fn a_connection_whose_peer_sent_close_notify_behind_a_reply_serves_no_later_send
 fn a_connection_whose_tls_layer_owes_a_write_closes_with_the_write_unsent() {
     use rustls::crypto::cipher::{OutboundChunks, OutboundPlainMessage};
     use rustls::{ConnectionTrafficSecrets, ContentType, ProtocolVersion, SupportedCipherSuite};
-    let own = |body: &str| {
-        let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", body.len());
-        (head + body).into_bytes()
-    };
     let tls12 = CryptoProvider {
         cipher_suites: vec![
             rustls::crypto::ring::cipher_suite::TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
@@ -1577,7 +1564,7 @@ fn a_connection_whose_tls_layer_owes_a_write_closes_with_the_write_unsent() {
         let mut stream = accept_one(&listener).unwrap();
         let mut session = rustls::ServerConnection::new(Arc::new(extracting)).unwrap();
         assert!(read_request(&mut session, &mut stream));
-        session.writer().write_all(&own("{\"own\":1}")).unwrap();
+        session.writer().write_all(&framed(b"{\"own\":1}")).unwrap();
         let mut flight = Vec::new();
         while session.wants_write() {
             session.write_tls(&mut flight).unwrap();
@@ -1607,7 +1594,8 @@ fn a_connection_whose_tls_layer_owes_a_write_closes_with_the_write_unsent() {
             .read_to_end(&mut behind)
             .map_err(|error| error.kind());
         if let Some(second) = accept_one(&listener) {
-            let (script, requests) = (move |_| vec![own("{\"own\":2}")], AtomicUsize::new(0));
+            let script = move |_| vec![framed(b"{\"own\":2}")];
+            let requests = AtomicUsize::new(0);
             keep_tls(
                 second,
                 untrusted_config(),
@@ -1647,14 +1635,10 @@ const INTERIMS: [(&str, bool); 4] = [
 ];
 
 fn behind_an_interim(interim: &'static str, followed: bool, nth: usize) -> Vec<Vec<u8>> {
-    let own = |body: &str| {
-        let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", body.len());
-        (head + body).into_bytes()
-    };
     match (nth, followed) {
-        (0, true) => vec![interim.as_bytes().to_vec(), own("{\"own\":1}")],
+        (0, true) => vec![interim.as_bytes().to_vec(), framed(b"{\"own\":1}")],
         (0, false) => vec![interim.as_bytes().to_vec()],
-        _ => vec![own("{\"own\":2}")],
+        _ => vec![framed(b"{\"own\":2}")],
     }
 }
 
@@ -1711,11 +1695,7 @@ fn the_requests_of_one_call_are_out_together_and_keep_their_positions() {
     let server = serve(move |head| {
         together.wait();
         let nth = crate::loopback::header(head, "x-nth").unwrap_or("none");
-        let reply = format!(
-            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{nth}",
-            nth.len()
-        );
-        Answer::Keep(reply.into_bytes())
+        Answer::Keep(framed(nth.as_bytes()))
     });
     let host = server.host();
     let headers: Vec<Vec<(String, String)>> = (0..4)
@@ -1785,11 +1765,7 @@ fn requests<'r>(host: &'r str, headers: &'r [Vec<(String, String)>]) -> Vec<Requ
 fn echo() -> crate::loopback::Server {
     serve(|head| {
         let nth = crate::loopback::header(head, "x-nth").unwrap_or("none");
-        let reply = format!(
-            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{nth}",
-            nth.len()
-        );
-        Answer::Keep(reply.into_bytes())
+        Answer::Keep(framed(nth.as_bytes()))
     })
 }
 
