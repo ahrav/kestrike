@@ -207,8 +207,8 @@ pub(crate) trait Inside<'a, R: CellRig<'a>> {
 
     fn unwrap(&mut self, disk: Capped<Self::Inner>) -> R::Disk;
 
-    fn single(&self, _rig: &R) -> Option<crate::bind::NvmeBinding> {
-        None
+    fn single(&self, _rig: &R) -> Result<Option<crate::bind::NvmeBinding>, String> {
+        Ok(None)
     }
 
     fn restart(
@@ -312,9 +312,12 @@ impl<'a, 'l> Inside<'a, Spdk<'a, 'l>> for Direct {
         disk
     }
 
-    fn single(&self, rig: &Spdk<'a, 'l>) -> Option<crate::bind::NvmeBinding> {
-        let mapped = rig.lock.0.mappings().ok()?.nvme?;
-        (crate::bind::identity_reach(mapped.kind, mapped.pci) != Reach::Shared).then_some(mapped)
+    fn single(&self, rig: &Spdk<'a, 'l>) -> Result<Option<crate::bind::NvmeBinding>, String> {
+        let mappings = (rig.lock.0.mappings()).map_err(|error| format!("mappings {error:?}"))?;
+        let alone = |mapped: &crate::bind::NvmeBinding| {
+            crate::bind::identity_reach(mapped.kind, mapped.pci) != Reach::Shared
+        };
+        Ok(mappings.nvme.filter(alone))
     }
 
     fn restart(
@@ -939,10 +942,10 @@ where
     };
     let taking = gated.successor;
     let (instance, pair) = (gated.local.binding.instance.clone(), gated.pair);
-    let single = inside.single(rig);
-    let opened = match single {
-        None => opened::<_, _, Networked>(rig, inside, gated, &scope, None),
-        single => opened::<_, _, Alone>(rig, inside, gated, &scope, single),
+    let opened = match inside.single(rig) {
+        Err(why) => Err(Ending::named("binding")(why)),
+        Ok(None) => opened::<_, _, Networked>(rig, inside, gated, &scope, None),
+        Ok(single) => opened::<_, _, Alone>(rig, inside, gated, &scope, single),
     };
     let mut tenured = match opened {
         Ok(mut tenured) => {
