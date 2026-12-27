@@ -1315,9 +1315,11 @@ impl<K: Kernel> Binder<K> {
     /// `ip -V` and holds it to the closed form's floor
     /// ([`listing::admitted`]). A bind makes the read ahead of its first
     /// other `ip` process and a release ahead of its first driver write,
-    /// each only where it names an ENI: the binder reads the JSON an `ip`
-    /// from that floor on prints, and a listing of an older one would be
-    /// refused behind a device's move.
+    /// each only where it names an ENI. The floor has the reasons that
+    /// [`listing::FLOOR`] states, and no listing shows them: the closed
+    /// form takes the link, address and neighbor listings of an `ip` of
+    /// 6.1.0 as it takes those of 6.2.0, so this read is what refuses
+    /// such a tool.
     ///
     /// # Errors
     ///
