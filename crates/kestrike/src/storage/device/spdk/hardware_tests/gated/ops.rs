@@ -247,7 +247,7 @@ impl Filling {
         let retire = Some(Retire::Upload(id));
         if let Some(outcome) = client.put_outcome(id) {
             return Step {
-                refused_as: refused_as(outcome),
+                refused_as: refused_as(outcome, self.phase()),
                 ..Step::ended(uploaded(outcome), Seen::Uploaded(outcome), retire)
             };
         }
@@ -439,10 +439,16 @@ pub(super) fn uploaded(outcome: UploadOutcome) -> Outcome {
     }
 }
 
-pub(super) fn refused_as(outcome: UploadOutcome) -> Option<Status> {
-    match outcome {
-        UploadOutcome::Failed(status) => Some(status),
-        UploadOutcome::Published | UploadOutcome::NotStarted | UploadOutcome::Unknown => None,
+/// The status the owner's reply states beside a fill it refused: the failed put's, where the put ended at its
+/// BEGIN, with no PREPARE taken by the client. The owner reads a version's coverage at the BEGIN, and the check
+/// of a covered fill reads the stated status as that answer. A put that failed behind its BEGIN, at the owner's
+/// reservation or later, states none, whatever its status: a reservation is refused `Contended` for other
+/// causes, a suffix log that cannot record the fill among them. Every other end states none.
+pub(super) fn refused_as(outcome: UploadOutcome, phase: Option<Phase>) -> Option<Status> {
+    match (outcome, phase) {
+        (UploadOutcome::Failed(status), Some(Phase::Begin)) => Some(status),
+        (UploadOutcome::Failed(_), Some(Phase::Reserve | Phase::Data) | None) => None,
+        (UploadOutcome::Published | UploadOutcome::NotStarted | UploadOutcome::Unknown, _) => None,
     }
 }
 

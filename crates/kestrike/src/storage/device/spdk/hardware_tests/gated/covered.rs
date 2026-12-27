@@ -75,7 +75,7 @@ pub(crate) fn admitted(
             (Replied::Refused, stated) => {
                 return Err(format!(
                     "the owner refused the covered fill of key {key} as {stated:?}; the check passes a fill \
-                     that the owner refuses as {CONTENDED} alone"
+                     that the owner refuses as {CONTENDED} at its BEGIN alone"
                 ));
             }
             (Replied::Acked, _) => {

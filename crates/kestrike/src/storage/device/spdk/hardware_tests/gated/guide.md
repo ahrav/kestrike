@@ -2004,13 +2004,17 @@ that ended with 0. Where the cell's result passed, the step judges the start the
 - it takes each key that A left invalidated, a key whose last row is an invalidation of the tenure ahead,
   and ends with exit 1 where the ledger holds none;
 - it sends each such key one fill at the invalidation's version and then one read, under the judged open's
-  session. The owner has to refuse the fill as `Contended`, the status the cache gives a covered version,
-  and the read has to miss. A fill that the owner acknowledges, and a hit behind a refused fill, read
-  `check:covered-fill`, name the key on standard error and end the step with no further request. A fill
-  that the owner refuses with another status or with none, as a device error, a pressure or a closed gate
-  ends it, ends the check with exit 1, and so does another answer.
+  session. The owner has to refuse the fill as `Contended` at the fill's BEGIN, where the cache reads a
+  version's coverage, and the read has to miss. A fill that the owner acknowledges, and a hit behind a
+  refused fill, read `check:covered-fill`, name the key on standard error and end the step with no further
+  request. A fill that the owner refuses with another status or with none, as a device error, a pressure or
+  a closed gate ends it, ends the check with exit 1, and so does another answer. A fill that the owner
+  refuses behind its BEGIN states no status, one refused as `Contended` included, and so ends the check with
+  exit 1: a reservation is refused as `Contended` for other causes than coverage, a suffix log that cannot
+  record the fill among them.
 
-The owner states the status of a refused fill in the reply's member `refused_as`. The step appends no row to
+The owner states the status of a fill it refused at the BEGIN, ahead of the put's PREPARE, in the reply's
+member `refused_as`, and states none beside a fill it refused behind the BEGIN. The step appends no row to
 the ledger. Behind the step the case publishes the report `cell-check.<ordinal>` once, under the ledger's
 lock: the cell's report as it was handed over, or, where a rule of the step failed, with that rule's result,
 which also replaces the cell's `RESULT` line. A step that ends with 1 or 2 publishes no report and prints no
@@ -2028,8 +2032,9 @@ A pass of the cycle shows one host and two volumes, neither physically removed. 
 and answered the provider's create with a volume that stood already. The zone loop ran none of the steps: the
 case called them in its order. The pass shows that B opened cold at the generation behind A's, that each key
 missed ahead of its refill, and that, for each key that A left invalidated, B's owner refused a fill at the
-invalidation's version as contended: the owner read that coverage from the store's pages. A pass says nothing
-of a provider's detach or of a deployed control plane.
+invalidation's version as contended at the fill's BEGIN, the stage at which the cache reads a version's
+coverage and ahead of the fill's reservation: the owner read that coverage from the store's pages. A pass says
+nothing of a provider's detach or of a deployed control plane.
 
 ## The takeover's cases
 
