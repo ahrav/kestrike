@@ -3690,7 +3690,8 @@ mod tests {
             ("text", "opens with no index"),
             (
                 "tables",
-                "no route with no encapsulation that lists a table",
+                "or that holds none while the kernel's own listing of its IPv6 routes holds a route or \
+                 could not be read, show no route with no encapsulation that lists a table",
             ),
             (
                 "network",
