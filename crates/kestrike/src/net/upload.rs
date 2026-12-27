@@ -34,7 +34,10 @@
 //!   expiry in whole seconds, rounded down, so the object may expire up to a
 //!   second before `ttl_ms` alone would put it. `prepare` refuses a zero
 //!   `ttl_ms`; the owner answers `InvalidRequest` for an expiry at or past
-//!   `u32::MAX` seconds.
+//!   `u32::MAX` seconds. With a `ttl_ms` under 1,000 the expiry can round
+//!   down to a second the owner's clock has already reached: the owner then
+//!   ends the PREPARE before its reservation with `Expired`, and the upload
+//!   ends `Failed(Expired)` with no PUT READY.
 //! - Caps. The owner admits the metadata and body lengths together through
 //!   its storage admission; a shape whose record layout its storage cannot
 //!   hold ends `Failed(TooLarge)`. The owner's total and per-peer PUT shares
