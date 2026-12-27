@@ -313,7 +313,7 @@ fn a_start_that_ends_ahead_of_its_arena_leaves_no_mark_and_a_corrected_start_com
 /// The libtest ID of the case of the file size limit, under which a child process runs its body: the body sets its process's file size limit to zero and its action for SIGXFSZ to the default.
 const LIMITED: &str = "native::hosted::runtime_tests::boot_mark::a_start_whose_lay_meets_the_file_size_limit_is_refused_and_its_process_lives";
 
-/// A start whose lay meets its process's file size limit is refused as the mappings' own, and its process lives to read the refusal. The limit stands at zero bytes, below the mark's 36, with SIGXFSZ at its default action and open on the starting thread, whose mask the polling thread takes. The kernel refuses the lay's write and raises the signal for the polling thread: the start returns the refusal, which names the lay's write, the scripted stages have recorded no step, no mark stands and the lock is given back.
+/// A start whose lay meets its process's file size limit is refused as the mappings' own, and its process lives to read the refusal. The start's polling thread opens SIGXFSZ on itself at its default action ahead of its function's claim, and the limit falls to zero bytes, below the mark's 36, where the lay creates its file. The kernel refuses the lay's write and raises the signal for the polling thread: the start returns the refusal, which names the lay's write, the scripted stages have recorded no step, no mark stands and the lock is given back.
 ///
 /// The case rejects a polling thread that writes its mark with SIGXFSZ open: the signal's default action then ends the process where the start promises a refusal, and the case's child ends by the signal.
 #[cfg_attr(
@@ -325,26 +325,40 @@ fn a_start_whose_lay_meets_the_file_size_limit_is_refused_and_its_process_lives(
     crate::exact_child::run(LIMITED, Duration::from_secs(120), || {
         let bound = Bound::new("mark-limited");
         let scene = Scripted::new();
-        let open = crate::net::serving::only(libc::SIGXFSZ);
+        let gate = Arc::clone(&scene.gate);
         let mut limit = libc::rlimit {
             rlim_cur: 0,
             rlim_max: 0,
         };
         // SAFETY: `limit` is a valid place for the limit the call reads.
         let read = unsafe { libc::getrlimit(libc::RLIMIT_FSIZE, &mut limit) };
+        assert_eq!(read, 0, "the premise: the inherited limit reads");
         let inherited = limit.rlim_cur;
-        limit.rlim_cur = 0;
-        // SAFETY: `open` is an initialized set, a null old mask is valid and `limit` is an initialized limit; the calls change the action of this process's signal, this thread's mask and this process's soft limit.
-        let lowered = unsafe {
-            libc::signal(libc::SIGXFSZ, libc::SIG_DFL) != libc::SIG_ERR
-                && libc::pthread_sigmask(libc::SIG_UNBLOCK, &open, std::ptr::null_mut()) == 0
-                && libc::setrlimit(libc::RLIMIT_FSIZE, &limit) == 0
+        // The maker runs on the polling thread, ahead of the function's claim. The scripted claim writes files of its own, so the limit falls behind it, at the lay's first record step, and the mark is the first file the process writes under the limit.
+        let limiting = move || -> Box<dyn FnMut(u64)> {
+            let open = crate::net::serving::only(libc::SIGXFSZ);
+            // SAFETY: `open` is an initialized set and a null old mask is valid; the calls change the action of this process's signal and this thread's mask.
+            let opened = unsafe {
+                libc::signal(libc::SIGXFSZ, libc::SIG_DFL) != libc::SIG_ERR
+                    && libc::pthread_sigmask(libc::SIG_UNBLOCK, &open, std::ptr::null_mut()) == 0
+            };
+            assert!(opened, "the premise: the signal's action and the mask");
+            let lower = move |step: RecordStep| {
+                if step == RecordStep::Create {
+                    limit.rlim_cur = 0;
+                    // SAFETY: `limit` is an initialized limit, and the call lowers this process's soft limit.
+                    let lowered = unsafe { libc::setrlimit(libc::RLIMIT_FSIZE, &limit) };
+                    assert_eq!(lowered, 0, "the premise: the limit falls");
+                }
+            };
+            SCRIPT.set(Some(Script {
+                outcomes: Vec::new(),
+                reached: Vec::new(),
+                observe: Box::new(lower),
+            }));
+            Box::new(move |_| gate.pass())
         };
-        assert!(
-            read == 0 && lowered,
-            "the premise: the limit and the action"
-        );
-        let refused = scene.public(bound.config()).0.err();
+        let refused = scene.public_with(bound.config(), limiting).0.err();
         limit.rlim_cur = inherited;
         // SAFETY: `limit` is an initialized limit, and the call raises this process's soft limit to the one it inherited.
         let restored = unsafe { libc::setrlimit(libc::RLIMIT_FSIZE, &limit) };
