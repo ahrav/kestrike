@@ -1054,7 +1054,12 @@ every survey of the pause, one that reads no directory or leaves the
 shard's record unread among them, the clock of a slot whose host holds no
 enrolled pair and the clock of that host's attach request stand, and on
 one that reads the record the slot holds no unit of
-`enroll_inflight_max`. One older road takes the
+`enroll_inflight_max`. The pause stands on each survey that keeps the run
+of the silence short of its proof, and a survey that reads the owner other
+than live beside a whole instance listing ends that run and the pause with
+it. Two slots stand outside the pause: one whose host reads lost, or that
+the directory lists draining or retired, and one that the older road
+below reserved. One older road takes the
 role of a standby that reads unknown with no such proof: the attach bound
 of a named standby whose instance a whole listing of the active volume
 omits (LISTED-STANDBY in the same file). The report source
@@ -1064,8 +1069,11 @@ bytes again, or no report for a host of which the loop holds none, and on
 which every other host of the zone holds a fresh report or reads lost
 beside a read instance listing (REPORTS-WHOLE, `Reports` in
 `crates/kestrike/src/failover/zone_loop/observe.rs`). A host that the
-directory lists `retired` stands outside this reading by that state
-alone, whatever its report read returns. One unanswered read,
+directory lists `retired` stands outside the refused, the missing and the
+unheard of this reading by that state alone. A read of its report that
+goes unanswered still puts the source in doubt, and the loop counts the
+first reply of bytes older than the report it holds of a host as such a
+read, a retired host's among them. One unanswered read,
 one refused reply, a read that returns no report for a host whose report
 the loop holds, a second silent host and a new run each start the bound
 anew, and the shard's row reads `StandbyUnknown` with `LossUnconfirmed`
@@ -4055,8 +4063,16 @@ again.
    holds an `ExecStart=` line. One whose `argv[]` names the program
    `kestrike-reconciler` with its word `run`, or ends with
    `run --config <file>` under another program's name, is a service that
-   can start a run, and its zone is read from the file its `--config`
-   names, as a process's of row 6 is. A service that row 4 printed whose
+   can start a run. Its zone is read from the file its `--config` names,
+   as a process's of row 6 is, only where the service starts the
+   reconciler itself: its `argv[]` names the program `kestrike-reconciler`,
+   or the file that the line's `path=` names is a kept reconciler
+   executable, of which `sha256sum` prints the digest that it is kept
+   under. A service whose arguments end so under any other program's name
+   counts as one that can start a run, has no zone shown and holds the
+   takeover: a wrapper chooses the configuration that it starts the
+   program with, and the file that its own arguments name shows nothing of
+   that. A service that row 4 printed whose
    `argv[]` is neither has no zone shown and holds the takeover:
    its `ExecStart=` can run a wrapper, and another of its `Exec` lines can
    start the program. A reply with no `ExecStart=` line shows nothing
@@ -4070,7 +4086,11 @@ again.
    with its units, its
    start time and its command line. A row of another program that holds
    further words behind the file, as each incarnation of `kestrike-owner`
-   holds `--incarnation`, is a process of that program and no run.
+   holds `--incarnation`, is a process of that program and no run. A run
+   under another program's name has its zone shown, by the rule below, only
+   where `sha256sum /proc/<pid>/exe` prints the digest that its kept file
+   stands under: every other such run is a run whose zone is not shown, a
+   wrapper that waits between two starts of the program among them.
 
 The jobs stand ahead of the services, and the processes last, so that a
 start which leaves the queue behind row 2 shows in row 3 or in row 6.
