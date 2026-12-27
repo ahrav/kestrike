@@ -3355,6 +3355,65 @@ fn a_reader_opened_for_a_start_waits_while_a_daemon_started_ten_seconds_ago_sync
 }
 
 #[test]
+fn a_kept_reader_whose_reading_turns_inside_its_wait_is_replaced_at_once_and_waits_one_bound() {
+    let now = Rc::new(Cell::new(MONO));
+    let hosts = |now: &Rc<Cell<u64>>, open: u32| {
+        let opened = now.get();
+        let mut host = Fake {
+            recorded: None,
+            ..ticking(update(4, opened - NANOS_PER_SECOND), now)
+        };
+        let synced = match open {
+            1 => 100,
+            _ => 0,
+        };
+        for step in 0..3_200_u16 {
+            let fields = Fields {
+                status: i32::from(step < synced),
+                ..update(6 + 2 * step, opened + u64::from(step) * 10 * MS)
+            };
+            host.then(std::iter::repeat_n(Some(image(fields)), 3));
+        }
+        host
+    };
+    let (mut start, opens) = opening(&now, hosts);
+    let mut trusted = 0;
+    let turned = loop {
+        let read = start.read();
+        if read.reading.trust != Trust::Trusted {
+            break read;
+        }
+        assert!(!read.waits, "{read:?}");
+        trusted += 1;
+        now.set(now.get() + 10 * MS);
+    };
+    assert!((1..=100).contains(&trusted), "{trusted} trusted readings");
+    assert_eq!(opens.get(), 2, "the reading that turned is a new reader's");
+    assert!(turned.waits, "{turned:?}");
+    let (waited, last) = read_out(&mut start, &now, 6_000);
+    assert_eq!(waited, 3_000, "the start's 30 s, once");
+    assert_eq!(cause(last.reading), Some(Untrusted::Unknown));
+    assert!(!last.waits && start.held_mut().is_none());
+    assert_eq!(opens.get(), 2);
+}
+
+#[test]
+fn two_handles_read_one_file_only_where_both_identities_were_read_and_are_equal() {
+    use super::clock_writer::FileId;
+    use super::segment_v2::replaced;
+    let id = |ino| Some(FileId { dev: 7, ino });
+    assert!(!replaced(None, None), "no handle and no file at the path");
+    assert!(!replaced(Some(id(1)), Some(id(1))));
+    assert!(replaced(Some(id(1)), Some(id(2))), "another file");
+    assert!(replaced(Some(id(1)), None), "the path opens no longer");
+    assert!(replaced(None, Some(id(1))), "a file where none was held");
+    assert!(replaced(Some(None), None), "the held identity is unread");
+    assert!(replaced(Some(None), Some(None)), "both are unread");
+    assert!(replaced(Some(id(1)), Some(None)), "the named one is unread");
+    assert!(replaced(Some(None), Some(id(1))));
+}
+
+#[test]
 fn a_kept_reader_whose_reading_turns_behind_its_wait_is_replaced_by_one_opened_in_the_same_reading()
 {
     let now = Rc::new(Cell::new(MONO));

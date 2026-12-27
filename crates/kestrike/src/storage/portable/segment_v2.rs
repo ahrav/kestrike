@@ -22,7 +22,7 @@ use super::super::os::order_loads;
 use super::clock::{
     ClockScale, PhysicalClock, ProviderShape, Reading, StartReading, Trust, Untrusted,
 };
-use super::clock_writer::{ClockWriter, LinuxFacts, Writer, file_id, open_input};
+use super::clock_writer::{ClockWriter, FileId, LinuxFacts, Writer, file_id, open_input};
 use super::expiry::NANOS_PER_SECOND;
 
 /// The segment's default path.
@@ -75,7 +75,6 @@ pub(crate) trait Host {
     fn admits_none(&self) -> bool;
     fn opened(&self) -> bool;
     fn awaits(&self) -> bool;
-    /// `renamed` returns `true` if either configured path yields a different `Option<FileId>` than its held handle. A failed open, missing handle, or failed ID lookup yields `None`. A host without configured paths returns `false`.
     fn renamed(&mut self) -> bool;
 }
 
@@ -603,7 +602,6 @@ pub(crate) fn opened_waiting<H: Host>(
 pub(crate) struct Awaited<H> {
     reader: Reader<H>,
     wait: Wait,
-    readied: bool,
     read_at: Option<u64>,
     met: bool,
 }
@@ -615,7 +613,6 @@ impl<H: Host> Awaited<H> {
             reader,
             read_at: wait.began,
             wait,
-            readied: false,
             met: false,
         }
     }
@@ -624,7 +621,6 @@ impl<H: Host> Awaited<H> {
         let sample = self.reader.host.clock(ClockId::Monotonic);
         let (reading, waits) = self.wait.round(&mut self.reader);
         (self.read_at, self.met) = (sample, self.wait.meets(&reading));
-        self.readied |= self.met;
         StartReading {
             sample,
             reading,
@@ -674,13 +670,15 @@ impl<H: Host, O: FnMut() -> Option<Awaited<H>>> Reopened<H, O> {
             self.held = None;
         }
         if let Some(held) = self.held.as_mut() {
+            let met = held.met;
             let read = held.read();
-            if held.keeps(&read) {
+            let turned = met && !held.met;
+            if held.keeps(&read) && !turned {
                 return read;
             }
-            let readied = held.readied;
+            let met = met || held.met;
             self.held = None;
-            if !readied {
+            if !met {
                 return read;
             }
         }
@@ -708,6 +706,14 @@ fn open_segment(segment: &Path) -> Option<File> {
     open_input(segment, libc::O_NOATIME, false)
         .or_else(|_| open_input(segment, 0, false))
         .ok()
+}
+
+pub(crate) fn replaced(held: Option<Option<FileId>>, named: Option<Option<FileId>>) -> bool {
+    match (held, named) {
+        (None, None) => false,
+        (Some(Some(held)), Some(Some(named))) => held != named,
+        _ => true,
+    }
 }
 
 pub(crate) struct LinuxHost {
@@ -798,7 +804,7 @@ impl Host for LinuxHost {
             return false;
         };
         let differs = |held: &Option<File>, named: Option<File>| {
-            held.as_ref().and_then(file_id) != named.as_ref().and_then(file_id)
+            replaced(held.as_ref().map(file_id), named.as_ref().map(file_id))
         };
         differs(&self.segment, open_segment(segment))
             || differs(&self.marker, open_input(marker, 0, true).ok())
