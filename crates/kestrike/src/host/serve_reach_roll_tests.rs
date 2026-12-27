@@ -115,7 +115,7 @@ impl Composes for Next {
 
 fn next_start(passes: u32) -> Box<dyn Composes> {
     let admitting = Composition::over(specs_with((16, BUFFER), (9, BUFFER), 4096, 2), 1 << 26)
-        .changed(|composition| composition.limits = Some(limits()));
+        .changed(|composition| composition.inputs = Some(limits()));
     let refusing = Composition::over(specs_with((16, BUFFER), (9, BUFFER), 4096, 2), 1 << 26)
         .changed(|composition| composition.storage.volume.read_commands = 8);
     Box::new(Next {
@@ -788,10 +788,9 @@ fn the_supervisor_starts_the_volume_again_behind_a_roll_whose_next_starts_fail()
         };
         let left = incarnation(&world, plan, &mut model);
         if left.live {
-            let phase = Phase::Serving;
             let serving = Event::Status {
                 incarnation: child,
-                phase,
+                served: true,
             };
             assert_eq!(core.step(serving), None);
         }

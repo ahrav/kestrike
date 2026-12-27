@@ -87,12 +87,12 @@ fn timed_out(route: Route, late: &[(Admitted, Kind, Status)]) -> Result<Seen, St
     match route {
         Route::Deadline => {
             now_us = DEADLINE_US;
-            core.tick(&mut requests, now_us);
+            core.tick(&mut requests, now_us, &0);
         }
         Route::Resends => {
             while core.outcome(&requests, id).is_none() && now_us + RETRY_US < DEADLINE_US / 2 {
                 now_us += RETRY_US;
-                core.tick(&mut requests, now_us);
+                core.tick(&mut requests, now_us, &0);
                 let again = sent(&mut core, &mut requests, now_us);
                 if again.iter().any(|kind| *kind != Kind::PutPrepare) {
                     return Err(format!("premise: a retry sent {again:?}"));
@@ -108,8 +108,8 @@ fn timed_out(route: Route, late: &[(Admitted, Kind, Status)]) -> Result<Seen, St
         let taken = core.receive(&mut requests, session, &frame, now_us + 1 + at as u64);
         answers.push((taken, core.outcome(&requests, id)));
     }
-    core.tick(&mut requests, now_us + RETRY_US);
-    core.tick(&mut requests, 2 * DEADLINE_US);
+    core.tick(&mut requests, now_us + RETRY_US, &0);
+    core.tick(&mut requests, 2 * DEADLINE_US, &0);
     Ok(Seen {
         ended,
         late: answers,
