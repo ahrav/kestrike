@@ -9,7 +9,7 @@ use super::connect::{
     stop_table,
 };
 use super::disk::{BETWEEN_RESTART_READS, SpdkAttachError, SpdkConfig, SpdkDisk};
-use super::disk_tests::{Call, SCRIPT, Scripted, ready_masks};
+use super::disk_tests::{Call, SCRIPT, Scripted, calls, ready_masks};
 use crate::bind::authority_tests::{Placement, Setup, owner_records, owner_setup_observing};
 use crate::bind::tool_tests::refuse;
 use crate::bind::{Mappings, Metadata, NvmeBinding};
@@ -460,12 +460,9 @@ fn a_restart_connects_through_connect_restart_and_reaches_the_fencing_boundary()
 }
 
 fn restart_connect() {
-    use crate::failover::attachments::InstanceId;
-    use crate::failover::poll::Holder;
-    use crate::failover::records::{ShardRecord, VolumeId, VolumeRecord};
     use crate::failover::restart::tests as restart_tests;
     use crate::failover::restart::{Check, Failed};
-    use crate::host::inputs::{Inputs, restart};
+    use crate::host::inputs::restart;
     for (bdf, mapped, disabled) in [
         ("0000:ab:1a.0", false, false),
         ("0000:ab:1e.0", true, false),
@@ -478,29 +475,7 @@ fn restart_connect() {
         }
         let host = setup.host().clone();
         let local = setup.lock.local().unwrap();
-        let own = local.pair();
-        let volume = VolumeId::new(&local.binding().volume).unwrap();
-        let holder = Holder {
-            volume,
-            host: restart_tests::host(),
-            instance: InstanceId::new(&local.binding().instance).unwrap(),
-        };
-        let bounds = crate::storage::gate_fixture::bounds_of(limits());
-        let enrolled = VolumeRecord {
-            volume,
-            pairs: Vec::new(),
-            ..restart_tests::volume_record()
-        }
-        .enroll(holder.host, own, &bounds)
-        .unwrap()
-        .expect("the own pair enrolls for this host's attach");
-        let records = restart_tests::store(
-            ShardRecord {
-                active: volume,
-                ..restart_tests::shard_record(1)
-            },
-            enrolled,
-        );
+        let (records, inputs) = restart_world(&local);
         let (env, arena) = (
             Environment::detached(),
             crate::storage::gate_fixture::arena(),
@@ -545,7 +520,6 @@ fn restart_connect() {
             &arena,
             &clock,
         );
-        let inputs = Inputs::new(shard(), holder, bounds, limits(), 4).unwrap();
         let restarted = restart(&inputs, &[]).run(&mut client(&records), &setup.lock, &mut fencer);
         if unready {
             let refused = restarted.unwrap_err();
@@ -573,6 +547,155 @@ fn restart_connect() {
         assert!(stop(disk, registration, Duration::from_secs(5)).is_ok());
         assert!(!super::disk::attached().contains(bdf));
     }
+}
+
+/// What a restart by the host that holds `local` runs over: a store whose shard record names the record's volume
+/// as active at one attempt and whose volume record enrolls the record's pair for that host, and the restart's
+/// inputs for that holder.
+fn restart_world(
+    local: &crate::failover::record::LocalRecord,
+) -> (
+    crate::storage::store::sim::Shared,
+    crate::host::inputs::Inputs,
+) {
+    use crate::failover::attachments::InstanceId;
+    use crate::failover::poll::Holder;
+    use crate::failover::records::{ShardRecord, VolumeId, VolumeRecord};
+    use crate::failover::restart::tests as restart_tests;
+    let volume = VolumeId::new(&local.binding().volume).unwrap();
+    let holder = Holder {
+        volume,
+        host: restart_tests::host(),
+        instance: InstanceId::new(&local.binding().instance).unwrap(),
+    };
+    let bounds = crate::storage::gate_fixture::bounds_of(limits());
+    let enrolled = VolumeRecord {
+        volume,
+        pairs: Vec::new(),
+        ..restart_tests::volume_record()
+    }
+    .enroll(holder.host, local.pair(), &bounds)
+    .unwrap()
+    .expect("the own pair enrolls for this host's attach");
+    let records = restart_tests::store(
+        ShardRecord {
+            active: volume,
+            ..restart_tests::shard_record(1)
+        },
+        enrolled,
+    );
+    let inputs = crate::host::inputs::Inputs::new(shard(), holder, bounds, limits(), 4).unwrap();
+    (records, inputs)
+}
+
+/// A restart whose mappings file stands as another boot's holds with the stale record as its cause.
+///
+/// The file is another boot's before the restart starts and nothing writes it again, as a reboot leaves a state
+/// directory that it keeps. The restart passes its records and runs `connect_restart` once, whose attach
+/// refuses the file ahead of every native call. The case reads what the hold carries:
+///
+/// - the cause: the restart's driver check with the stale record as its condition. The ready step's check, which
+///   a transport failure ends with as well, names no cause;
+/// - DEVICE-FAILURE-HOLD: no flip, the step-1 target as the recovery hint and no bump;
+/// - no park: the incarnation ends with the held restart's final status;
+/// - the report's labels: the entry of that status reads the check `driver` and the next step `hold`, which the
+///   alarm row `hold-device` lists.
+#[test]
+fn a_restart_over_a_standing_mappings_file_of_another_boot_holds_with_the_stale_record_as_its_driver_cause()
+ {
+    in_child(
+        "a_restart_over_a_standing_mappings_file_of_another_boot_holds_with_the_stale_record_as_its_driver_cause",
+        restart_behind_another_boot,
+    );
+}
+
+fn restart_behind_another_boot() {
+    use crate::failover::report::tests::kebab;
+    use crate::failover::report::{Ended, Phase};
+    use crate::failover::restart::{Check, Driver};
+    use crate::failover::retire::Target;
+    use crate::host::inputs::restart;
+    let bdf = "0000:ab:1c.0";
+    let setup = bound(bdf);
+    let mut aged = setup.lock.mappings().unwrap();
+    let current = aged.clone();
+    aged.boot = "6f2a9a1c-0000-4000-8000-000000000002".into();
+    assert_ne!(aged, current, "premise: the fixture's boot is another one");
+    aged.write(&setup.state.join("mappings")).unwrap();
+    let host = setup.host().clone();
+    let local = setup.lock.local().unwrap();
+    let (records, inputs) = restart_world(&local);
+    let record = shard_now(&records);
+    let (env, arena) = (
+        Environment::detached(),
+        crate::storage::gate_fixture::arena(),
+    );
+    let mut registration = registration_tests::registered(&env, &arena);
+    let (clock, connects) = (Ticking::default(), std::cell::Cell::new(0));
+    let (lock, connect_host, registration_ref) = (&setup.lock, &host, &mut registration);
+    let mut fencer = Fencer::new(
+        &HostGate::qualified(),
+        || {
+            connects.set(connects.get() + 1);
+            connect_restart::<Scripted>(
+                connect_host,
+                lock,
+                registration_ref,
+                CONFIG,
+                local,
+                limits(),
+            )
+        },
+        limits(),
+        &arena,
+        &clock,
+    );
+    let refused = restart(&inputs, &[])
+        .run(&mut client(&records), &setup.lock, &mut fencer)
+        .unwrap_err();
+    assert_eq!(
+        connects.get(),
+        1,
+        "premise: the restart passed its records and ran the connect once"
+    );
+    assert_eq!(
+        setup.lock.mappings().unwrap(),
+        aged,
+        "premise: the file stands as it stood before the restart"
+    );
+
+    assert_eq!(
+        refused.check,
+        Check::Driver(Driver::StaleRecord),
+        "the hold names the stale record as its cause"
+    );
+    assert_eq!(calls(), [], "the refusal precedes every native call");
+    assert!(!super::disk::attached().contains(bdf));
+    assert_eq!(
+        (refused.flip, refused.recovery),
+        (None, Some(Target::of(&record))),
+        "DEVICE-FAILURE-HOLD: no flip, and the step-1 target as the recovery hint"
+    );
+    assert_eq!(shard_now(&records), record, "DEVICE-FAILURE-HOLD: no bump");
+
+    let run = crate::host::link::tests::run(7);
+    let last = crate::host::agent::tests::refused_final(&record, run, refused.check);
+    assert_eq!(
+        (last.phase, last.ended),
+        (Phase::Held, Some(Ended::Held)),
+        "the incarnation ends held, with no park"
+    );
+    let entry = last
+        .entry
+        .expect("premise: the final status carries an entry");
+    assert_eq!(
+        (
+            entry.recovery.check.map(kebab),
+            entry.recovery.next.map(kebab)
+        ),
+        (Some("driver".to_owned()), Some("hold".to_owned())),
+        "the report's entry reads the labels the alarm row `hold-device` lists"
+    );
 }
 
 /// A table left holding a command ends through `stop_table`, which detaches the driver.
