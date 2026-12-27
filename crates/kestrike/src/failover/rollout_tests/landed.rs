@@ -469,8 +469,8 @@ fn unrecorded(landed: &[Row], breaks: &[Break]) -> Vec<String> {
                 continue;
             }
         };
-        let refused = compatible(&landed_set, &current).is_err()
-            || compatible(&current, &landed_set).is_err();
+        let refused = compatible(&landed_set, &current, false).is_err()
+            || compatible(&current, &landed_set, true).is_err();
         let pair = (versions(row), current.versions(family));
         let recorded = (breaks.iter()).any(|each| each.family == name && each.rows() == Some(pair));
         if refused && !recorded {
@@ -536,11 +536,11 @@ fn a_build_at_link_version_6_is_refused_beside_this_build_in_both_orders() {
     rows[Family::Link.position()] = Versions::one(6);
     let before = FormatSet::new(rows).expect("the set of a build at link version 6");
     assert!(
-        compatible(&before, &current).is_err(),
+        compatible(&before, &current, false).is_err(),
         "a version 6 agent beside this build's owner"
     );
     assert!(
-        compatible(&current, &before).is_err(),
+        compatible(&current, &before, false).is_err(),
         "this build's agent beside a version 6 owner"
     );
 }
@@ -563,27 +563,37 @@ fn this_build_admits_a_wave_with_the_readers_build_and_none_with_a_build_that_re
     };
     let one_form = with(Versions::one(link - 1), Versions::one(9));
     let readers = with(Versions::one(link - 1), reads(9, 9));
-    for (present, target) in [
-        (&one_form, &readers),
-        (&readers, &one_form),
-        (&readers, &current),
-        (&current, &readers),
+    for (present, target, rollback) in [
+        (&one_form, &readers, false),
+        (&readers, &one_form, true),
+        (&readers, &current, false),
+        (&current, &readers, true),
     ] {
-        assert_eq!(compatible(present, target), Ok(()));
+        assert_eq!(compatible(present, target, rollback), Ok(()));
     }
+    assert_eq!(
+        compatible(&current, &readers, false),
+        Err(FormatRefusal::TargetReads(Family::Link)),
+        "a start onto the readers' build, whose agent reads no status of this build's owner"
+    );
+    assert_eq!(
+        compatible(&readers, &current, true),
+        Err(FormatRefusal::PresentReads(Family::Link)),
+        "a rollback onto this build, under the readers' agent"
+    );
     let report = Family::Report;
     assert_eq!(
-        compatible(&one_form, &current),
+        compatible(&one_form, &current, false),
         Err(FormatRefusal::PresentReads(report))
     );
     assert_eq!(
-        compatible(&current, &one_form),
+        compatible(&current, &one_form, true),
         Err(FormatRefusal::TargetReads(report))
     );
     let apart = with(Versions::one(link + 1), current.versions(report));
     let neither = FormatRefusal::PresentReads(Family::Link);
-    assert_eq!(compatible(&current, &apart), Err(neither));
-    assert_eq!(compatible(&apart, &current), Err(neither));
+    assert_eq!(compatible(&current, &apart, false), Err(neither));
+    assert_eq!(compatible(&apart, &current, false), Err(neither));
 }
 
 #[test]
