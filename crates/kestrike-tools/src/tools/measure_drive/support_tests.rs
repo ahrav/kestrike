@@ -131,8 +131,8 @@ impl Case {
     }
 
     /// The case of the workload `text`, with its plan and its tape for [`SEED`]. The steady
-    /// requests are the open section's first rows, as many as the workload's rate gives its
-    /// steady span.
+    /// requests are the open section's rows, as many as the workload's rate gives its steady
+    /// span.
     pub(super) fn of(text: &str) -> Case {
         let workload = Workload::read(text.as_bytes()).expect("the workload reads");
         let tape_text = tape_of(&workload);

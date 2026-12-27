@@ -228,8 +228,8 @@ fn the_tape_s_reader_holds_a_key_to_one_class_and_a_new_key_to_its_order() {
     };
     let later = edited(&longer, "open", behind);
     let refused = Tape::read(&later, spare_plan).expect_err("a later GET");
-    assert!(refused.starts_with("line "), "{refused}");
-    assert!(refused.ends_with(two_classes), "{refused}");
+    let whole = format!("line {}: {two_classes}", first_changed(&longer, &later));
+    assert_eq!(refused, whole, "a later GET");
     for (what, text, refusal) in [
         (
             "a steady GET",
