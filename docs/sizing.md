@@ -68,10 +68,10 @@ filled for this page.
 
 Set `object_bytes` to the largest body that arrives and no higher. The owner
 keeps one free run, of the longest object that stood at its load or that a
-PUT was refused a run for, and makes it by evicting its policy's victims
-wherever they lie. On a simulated device, on a volume whose units bind,
-objects of one unit under an `object_bytes` of 253,888 held 95 percent of the
-units or more at every publication behind the fill.
+PUT was refused a run for, and makes it by evicting the residents of one
+window around its longest free run. On a simulated device, on a volume whose
+units bind, objects of one unit under an `object_bytes` of 253,888 held 95
+percent of the units or more at every publication behind the fill.
 
 | Volume | Most `keys_max` | 4,096 | 20,000 | 65,536 | 253,888 |
 | --- | --- | --- | --- | --- | --- |
