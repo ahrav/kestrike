@@ -1865,9 +1865,12 @@ A zone's first file goes in place the same way, ahead of the first `init`.
 itself, or a volume attached to one instance. No listing of the volume
 service shows an instance disk, so a person lists them. The loop checks the
 list with the file. The pick of a disk for a shard's next generation goes over
-the list (`pick` in `crates/kestrike/src/failover/zone_loop/disks.rs`), and no
-tick of the loop calls that pick. The list is optional, and an entry holds four
-fields:
+the list (`pick` in `crates/kestrike/src/failover/zone_loop/disks.rs`), and the
+loop's `Replace` step of a shard whose disk is lost takes the disk it gives. An
+entry stays in the list until the disk's volume record reads retired: the loop
+finds a lost disk whose retirement an earlier loop left by that entry, and it
+gives up a disk it has picked once the entry goes. The list is optional, and an
+entry holds four fields:
 
 | Field | Meaning |
 | --- | --- |

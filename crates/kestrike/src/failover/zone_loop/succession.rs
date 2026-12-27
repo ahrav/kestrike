@@ -1,0 +1,313 @@
+//! The `Replace` step replaces a lost volume for a shard with `Instance` or `Attached` reach.
+//!
+//! - PROVED-LOSS: [`drive`] returns `Runs(receipt.phase)` for a matching, unheld receipt after checking for exhaustion
+//!   and a newly latched hold.
+//! - WRITE-ORDER: a replacement tick that writes uses one of these call sequences: `Reconciler::claim`,
+//!   `create_attempt`, `record_attach_bound`, `supersede` followed by `retire`, or `retire_created` followed by
+//!   `abandon`.
+//! - ATTEMPTS-BY-LIST: `abandon` retires the attempt's disk, so the directory's disk list bounds the attempts.
+
+use std::collections::BTreeMap;
+
+use crate::failover::attachments::InstanceId;
+use crate::failover::loss::{
+    CreateError, Decision, Evidence, Phase, Provider, Receipt, single_reach,
+};
+use crate::failover::reconcile::{StandbyGate, marks, misstated};
+use crate::failover::records::{Host, Layout, MIN_ERA, Reach, VolumeId, VolumeState};
+use crate::failover::report::status::AttachOutcome;
+use crate::failover::zone_loop::ZoneLoop;
+use crate::failover::zone_loop::actuate::{Budget, Reason, Tick, Verdict};
+use crate::failover::zone_loop::directory::DiskEntry;
+use crate::failover::zone_loop::disks::NoDisk;
+use crate::failover::zone_loop::evidence::HostEvidence;
+use crate::failover::zone_loop::observe::{ShardRecords, ShardView, ZoneView};
+use crate::failover::zone_loop::plan::{Moves, created, pending, stated};
+use crate::failover::zone_loop::replace::Replaced;
+use crate::failover::zone_loop::status::{Blocker, ShardState};
+use crate::net::ownership::Shard;
+use crate::storage::store::{Store, WatermarkLog};
+
+pub(crate) type Picks = BTreeMap<Shard, Result<DiskEntry, NoDisk>>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Drive {
+    Claim { held: bool },
+    Held,
+    Exhausted,
+    Runs(Phase),
+}
+
+pub(crate) fn drive(view: &ZoneView, records: &ShardRecords) -> Option<Drive> {
+    let record = &records.record;
+    if record.reach == Reach::Shared {
+        return None;
+    }
+    let receipt = pending(records);
+    let marked = receipt.filter(|receipt| marks(receipt, record).is_ok());
+    let held = receipt.is_some_and(|receipt| receipt.held);
+    let latches = receipt.is_none_or(|receipt| !receipt.held && !receipt.released);
+    let claim = match view.proved.get(&record.shard) {
+        Some(Decision::Hold(None)) => return Some(Drive::Exhausted),
+        Some(Decision::Hold(Some(_))) if latches => return Some(Drive::Claim { held: true }),
+        Some(Decision::Hold(Some(_)) | Decision::Provision(_)) => Some(Drive::Claim { held }),
+        Some(Decision::Retain) | None => None,
+    };
+    match marked {
+        Some(_) if held => Some(Drive::Held),
+        Some(receipt) => Some(Drive::Runs(receipt.phase)),
+        None => claim,
+    }
+}
+
+pub(super) fn row(
+    view: &ZoneView,
+    records: &ShardRecords,
+) -> Option<(ShardState, Option<Blocker>)> {
+    let phase = pending(records).map_or(Phase::Open, |receipt| receipt.phase);
+    Some(match drive(view, records)? {
+        Drive::Exhausted => (
+            ShardState::ReplacementExhausted,
+            Some(Blocker::ReplacementExhausted),
+        ),
+        Drive::Held | Drive::Claim { held: true } => {
+            (ShardState::ReplacementHeld, Some(Blocker::CorrelatedHold))
+        }
+        Drive::Claim { held: false } | Drive::Runs(_) => (ShardState::Replacing { phase }, None),
+    })
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Crossing {
+    Attach(Host, InstanceId),
+    Supersede(Host),
+    Abandon,
+    Wait(Blocker),
+    Unfit(NoDisk),
+}
+
+impl Crossing {
+    pub(super) fn host(self) -> Option<Host> {
+        match self {
+            Self::Attach(host, _) | Self::Supersede(host) => Some(host),
+            Self::Abandon | Self::Wait(_) | Self::Unfit(_) => None,
+        }
+    }
+
+    pub(super) fn blocker(self) -> Option<Blocker> {
+        match self {
+            Self::Wait(blocker) => Some(blocker),
+            Self::Unfit(none) => Some(none.blocker()),
+            Self::Attach(..) | Self::Supersede(_) | Self::Abandon => None,
+        }
+    }
+}
+
+pub(crate) fn crossing(
+    view: &ZoneView,
+    (records, volume): (&ShardRecords, VolumeId),
+    moving: &Moves,
+) -> Crossing {
+    let Some(held) = created(records, volume) else {
+        return Crossing::Wait(Blocker::StoreUnavailable);
+    };
+    let (record, disks) = (&records.record, view.directory.disks());
+    let event = held.events.first();
+    let disk = disks.iter().find(|disk| {
+        (disk.volume, disk.reach) == (volume, record.reach)
+            && event.is_none_or(|event| event.host == disk.host)
+    });
+    let bound = event.and_then(|event| event.instance);
+    let ended = bound.is_some_and(|instance| view.terminated.contains(&instance));
+    let named = event.map(|event| event.host).or(disk.map(|disk| disk.host));
+    let host = (view.hosts.iter()).find(|host| Some(host.entry.host) == named);
+    let verdict = host.map_or(HostEvidence::Unknown, |host| host.verdict);
+    let lost = verdict == HostEvidence::Lost || (ended && record.reach == Reach::Instance);
+    if held.state >= VolumeState::Retired || lost {
+        return Crossing::Abandon;
+    }
+    let Some(disk) = disk else {
+        return match disks.iter().any(|disk| disk.volume == record.active) {
+            true => Crossing::Abandon,
+            false => Crossing::Unfit(NoDisk::unfit(held.layout, None)),
+        };
+    };
+    if held.layout.check_created_on(disk.units).is_err() {
+        return Crossing::Unfit(NoDisk::unfit(held.layout, Some(disk.units)));
+    }
+    let Some(host) = host.filter(|_| verdict == HostEvidence::Live) else {
+        return Crossing::Wait(Blocker::LossUnconfirmed);
+    };
+    let instance = host.entry.instance;
+    let other = event.is_some() && bound != Some(instance);
+    if other || misstated(&stated(&view.hosts), disk.host, instance) || moving.holds(disk.host) {
+        return Crossing::Wait(Blocker::OwnerNotReady);
+    }
+    match event {
+        None => Crossing::Attach(disk.host, instance),
+        Some(_) => Crossing::Supersede(disk.host),
+    }
+}
+
+struct Listed(VolumeId);
+
+impl Provider for Listed {
+    fn create(&mut self, _token: &str, _layout: Layout) -> Result<VolumeId, CreateError> {
+        Ok(self.0)
+    }
+}
+
+type Stepped = (Verdict, Option<Replaced>);
+
+fn read_of(shard: &ShardView) -> Option<&ShardRecords> {
+    shard.records.as_ref().ok()?.as_ref()
+}
+
+impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
+    pub(super) fn prove(&mut self, view: &mut ZoneView, now_us: u64) {
+        let single = |records: &&ShardRecords| records.record.reach != Reach::Shared;
+        let proves = |records: &ShardRecords| {
+            let evidence = self.judged(view, records, now_us)?;
+            let decision = single_reach(&records.record, &evidence);
+            Some((records.record.shard, decision))
+        };
+        let held = view.shards.iter().filter_map(read_of).filter(single);
+        view.proved = held.filter_map(proves).collect();
+        let runs = |records| {
+            matches!(
+                drive(view, records),
+                Some(Drive::Claim { .. } | Drive::Runs(_))
+            )
+        };
+        let driven = view.shards.iter().filter_map(read_of).any(runs);
+        if !self.swept || driven {
+            view.disks = self.disk_records(&view.directory);
+            self.sweep(view);
+        }
+    }
+
+    pub(super) fn succeed(
+        &mut self,
+        gate: &StandbyGate,
+        tick: &Tick<'_>,
+        records: &ShardRecords,
+        budget: &mut Budget<'_>,
+    ) -> Stepped {
+        let shard = records.record.shard;
+        match (drive(tick.view, records), pending(records)) {
+            (Some(Drive::Claim { held }), _) => {
+                match self.judged(tick.view, records, tick.surveyed_us) {
+                    Some(evidence) => self.claim(gate, (records, &evidence), held, budget),
+                    None => (Verdict::Wait(Reason::Unconfirmed), None),
+                }
+            }
+            (Some(Drive::Runs(Phase::Created(volume))), Some(receipt)) => {
+                self.cross(gate, tick, (records, receipt, volume), budget)
+            }
+            (Some(Drive::Runs(_)), Some(receipt)) => match tick.picks.get(&shard) {
+                Some(Ok(disk)) => self.take(gate, receipt, disk.volume, budget),
+                Some(Err(none)) => (Verdict::Wait(Reason::NoDisk(*none)), None),
+                None => (Verdict::Wait(Reason::Moved), None),
+            },
+            (Some(Drive::Held), _) => (Verdict::Wait(Reason::Held), None),
+            _ => (Verdict::Wait(Reason::Unconfirmed), None),
+        }
+    }
+
+    fn claim(
+        &mut self,
+        gate: &StandbyGate,
+        (records, evidence): (&ShardRecords, &Evidence),
+        held: bool,
+        budget: &mut Budget<'_>,
+    ) -> Stepped {
+        if !budget.spend_write() && !held {
+            return (Verdict::Wait(Reason::Budget), None);
+        }
+        let record = &records.record;
+        let verdict = match self.reconciler.claim(gate, record.shard, evidence) {
+            Ok(Some(read)) if read.value().held => Verdict::Wait(Reason::Held),
+            Ok(Some(_)) => Verdict::Advance,
+            Ok(None) => return (Verdict::Wait(Reason::Moved), None),
+            Err(error) => return (self.failed(error), None),
+        };
+        let decision = single_reach(record, evidence);
+        self.telemetry.events.decided(decision);
+        (verdict, Some(Replaced::Decided(decision)))
+    }
+
+    fn take(
+        &mut self,
+        gate: &StandbyGate,
+        receipt: &Receipt,
+        disk: VolumeId,
+        budget: &mut Budget<'_>,
+    ) -> Stepped {
+        if !budget.spend_write() {
+            return (Verdict::Wait(Reason::Budget), None);
+        }
+        let admitted = (receipt.request, receipt.attempt);
+        let (made, wrote) = (self.reconciler).create_attempt(gate, admitted, 0, &mut Listed(disk));
+        if !wrote {
+            budget.return_write();
+        }
+        match made {
+            Ok(_) => (Verdict::Advance, Some(Replaced::Created(Ok(())))),
+            Err(error) => (self.failed(error), None),
+        }
+    }
+
+    fn cross(
+        &mut self,
+        gate: &StandbyGate,
+        tick: &Tick<'_>,
+        (records, receipt, volume): (&ShardRecords, &Receipt, VolumeId),
+        budget: &mut Budget<'_>,
+    ) -> Stepped {
+        let shard = records.record.shard;
+        let next = crossing(tick.view, (records, volume), &self.moving());
+        let crossed = match next {
+            Crossing::Wait(_) => return (Verdict::Wait(Reason::Attacher), None),
+            Crossing::Unfit(none) => return (Verdict::Wait(Reason::NoDisk(none)), None),
+            Crossing::Attach(host, instance) => {
+                let view = tick.view.hosts.iter().find(|view| view.entry.host == host);
+                let Some(report) = view.and_then(|view| view.report.as_deref()) else {
+                    return (Verdict::Wait(Reason::Unreported), None);
+                };
+                let era = report.host.build.era;
+                if era < MIN_ERA {
+                    return (Verdict::Alarm(Reason::Era), None);
+                }
+                if !budget.spend_write() {
+                    return (Verdict::Wait(Reason::Budget), None);
+                }
+                let steps = &mut self.reconciler;
+                let recorded = steps.record_attach_bound(shard, volume, (host, era), instance);
+                if recorded.is_ok() {
+                    self.telemetry.events.attached(AttachOutcome::Recorded);
+                }
+                recorded.map(|_| Replaced::Recorded)
+            }
+            _ if !budget.spend_write() => return (Verdict::Wait(Reason::Budget), None),
+            Crossing::Supersede(_) => {
+                let displaced = records.record.active;
+                self.displaced.entry((shard, displaced)).or_insert(None);
+                if let Err(error) = self.reconciler.supersede(gate, shard, volume) {
+                    return (self.failed(error), None);
+                }
+                if let Err(error) = self.reconciler.retire(shard, displaced) {
+                    return (self.failed(error), Some(Replaced::Flipped));
+                }
+                self.displaced.remove(&(shard, displaced));
+                Ok(Replaced::Flipped)
+            }
+            Crossing::Abandon => (self.reconciler.retire_created(gate, receipt))
+                .and_then(|retired| (self.reconciler).abandon(gate, shard, receipt, &retired, 0))
+                .map(|_| Replaced::Abandoned),
+        };
+        match crossed {
+            Ok(replaced) => (Verdict::Advance, Some(replaced)),
+            Err(error) => (self.failed(error), None),
+        }
+    }
+}
