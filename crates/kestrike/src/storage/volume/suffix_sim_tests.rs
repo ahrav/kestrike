@@ -2233,6 +2233,8 @@ enum ReturnArm {
     Closed(CrashAfter),
     /// Admission stays open, a fill of the entry's size is published and slot service runs.
     OpenRefill,
+    /// A reservation pauses before it tries the pool gate. Admission closes and slot service runs during the pause.
+    Paused,
     /// Every stage of [`CrashAfter`] runs, and then a valid record of another key is written on the entry's
     /// extent: the write that a claim admitted after the close would make.
     Planted,
@@ -2316,15 +2318,20 @@ fn closed_return(arm: ReturnArm) -> ClosedReturn {
     use super::super::super::boundary_tests::free_runs;
     use super::super::super::evict::Commit;
     use super::super::super::evict_tests::generous;
+    use super::super::super::owner::INTERPOSE_BEFORE_GATE_TRY;
     use super::super::super::publication_tests::{payload, reserved};
     use super::super::super::publish_tests::{TRIES, budget};
     use super::super::super::volume_fixture::{
         device_byte, extent, place, receive_all, record_bytes, writes,
     };
     use super::super::journal_tests::{position as slot_position, state as slot_state};
-    let storage = storage(1);
+    thread_local! {
+        static PAUSED: std::cell::Cell<Option<&'static Storage<TestPlatform>>> =
+            const { std::cell::Cell::new(None) };
+    }
+    let storage: &'static Storage<TestPlatform> = Box::leak(Box::new(storage(1)));
     let buffers = arena_with(4, 9);
-    let mut dev = tenure(&storage, &buffers, 16);
+    let mut dev = tenure(storage, &buffers, 16);
     let media = dev.control.shared_media();
     let session = predecessor_session().get();
     let own = Suffix {
@@ -2427,7 +2434,7 @@ fn closed_return(arm: ReturnArm) -> ClosedReturn {
     // cut names.
     let mut refused = None;
     let stages: &[CrashAfter] = match arm {
-        ReturnArm::OpenRefill => &[],
+        ReturnArm::OpenRefill | ReturnArm::Paused => &[],
         ReturnArm::Closed(_) | ReturnArm::Planted => {
             &[CrashAfter::Close, CrashAfter::Return, CrashAfter::Refusal]
         }
@@ -2466,6 +2473,36 @@ fn closed_return(arm: ReturnArm) -> ClosedReturn {
         free.push(sample());
         published
     });
+    if arm == ReturnArm::Paused {
+        let mut taken = Vec::new();
+        let short = loop {
+            match storage.reserve(Some(4), Some(40), &mut budget()) {
+                Ok(reservation) => taken.push(reservation),
+                Err(refusal) => break refusal,
+            }
+        };
+        assert_eq!(
+            (short, sample().2),
+            (ReserveError::CleanReserve, 0),
+            "premise: with {} reservations taken no free unit is left for one more claim",
+            taken.len()
+        );
+        PAUSED.with(|paused| paused.set(Some(storage)));
+        INTERPOSE_BEFORE_GATE_TRY.with(|hook| {
+            hook.set(Some(|| {
+                let storage = PAUSED.with(std::cell::Cell::take).unwrap();
+                storage.close();
+                serve(storage);
+            }));
+        });
+        let claim = storage.reserve(Some(4), Some(40), &mut budget());
+        assert!(
+            INTERPOSE_BEFORE_GATE_TRY.with(|hook| hook.take().is_none()),
+            "premise: the reservation tried the pool gate"
+        );
+        refused = Some((None, claim.err()));
+        free.push(sample());
+    }
     if arm == ReturnArm::Planted {
         let next = AllocationId::new(id.slot(), id.incarnation() + 1);
         let record = record_bytes(
@@ -2592,6 +2629,7 @@ fn judge_first_tenure(seen: &ClosedReturn) {
             );
             vec![retired, retired, (before - seen.units, retired.1, 0)]
         }
+        ReturnArm::Paused => unreachable!("the paused arm has its own judge"),
     };
     assert_eq!(
         seen.free, free,
@@ -2665,6 +2703,40 @@ fn a_slot_returned_under_closed_admission_takes_no_claim_and_the_next_tenure_loa
     for cut in [CrashAfter::Close, CrashAfter::Return, CrashAfter::Refusal] {
         judge_closed_return(&closed_return(ReturnArm::Closed(cut)));
     }
+}
+
+#[test]
+fn a_reservation_paused_ahead_of_its_gate_try_takes_no_extent_that_a_closed_service_returned() {
+    let seen = closed_return(ReturnArm::Paused);
+    assert!(
+        seen.held && seen.absent && seen.evicted && seen.units > 0,
+        "premise: the REMOVE's block never left the device's hold: {seen:?}"
+    );
+    let [_, open, behind] = seen.free[..] else {
+        panic!("premise: two samples under open admission and one behind the claim: {seen:?}");
+    };
+    assert_eq!(
+        (open.1, open.2),
+        (Some(SlotState::Retired), 0),
+        "premise: service under open admission keeps the entry's slot and extent: {seen:?}"
+    );
+    assert_eq!(
+        seen.refused,
+        Some((None, Some(ReserveError::Closed))),
+        "the claim that tried the gate behind the close is refused: {seen:?}"
+    );
+    assert_eq!(
+        (behind.1, behind.2),
+        (Some(SlotState::Free), seen.units),
+        "the closed service returned the entry's extent and the claim left it free: {seen:?}"
+    );
+    assert_eq!(
+        (seen.closed, seen.writes, seen.kept),
+        (true, 0, true),
+        "{seen:?}"
+    );
+    assert_eq!(seen.entry, complete(ENTRY), "{seen:?}");
+    assert_eq!(seen.bystander, complete(BYSTANDER), "{seen:?}");
 }
 
 /// The sibling under open admission: slot service keeps the entry's slot while its REMOVE's block is not
