@@ -1469,38 +1469,31 @@ impl Coverage {
     }
 
     fn adding(&self, at: usize, key: &[u8; 32], hash: KeyHash, interval: Interval) -> Adding {
-        let mut union = interval;
-        loop {
-            let before = union;
-            let (mut held, mut kept, mut hull) = (0, 0, interval);
-            let contained = self.find(key, hash, |other| {
-                held += 1;
-                hull = hull.hull(other);
-                if union.meets(other) {
-                    union = union.hull(other);
-                }
-                kept += usize::from(!other.within(union));
-                interval.within(other)
-            });
-            if contained.is_some() {
-                return Adding::Held;
+        let (mut held, mut kept, mut hull, mut union) = (0, 0, interval, interval);
+        // The held intervals of one key lie a version or more apart, so each one that meets the union meets
+        // `interval`, and one pass takes them all in.
+        let contained = self.find(key, hash, |other| {
+            held += 1;
+            hull = hull.hull(other);
+            if union.meets(other) {
+                union = union.hull(other);
             }
-            // A pass that leaves the union as it found it judged every held interval against the whole union.
-            if union != before {
-                continue;
+            kept += usize::from(!other.within(union));
+            interval.within(other)
+        });
+        if contained.is_some() {
+            Adding::Held
+        } else if kept + 1 > self.limits.intervals {
+            Adding::Hull {
+                hull,
+                on_page: self.on_page[at] - held + 1,
             }
-            return if kept + 1 > self.limits.intervals {
-                Adding::Hull {
-                    hull,
-                    on_page: self.on_page[at] - held + 1,
-                }
-            } else {
-                Adding::Beside {
-                    union,
-                    inside: kept < held,
-                    on_page: self.on_page[at] - held + kept + 1,
-                }
-            };
+        } else {
+            Adding::Beside {
+                union,
+                inside: kept < held,
+                on_page: self.on_page[at] - held + kept + 1,
+            }
         }
     }
 
