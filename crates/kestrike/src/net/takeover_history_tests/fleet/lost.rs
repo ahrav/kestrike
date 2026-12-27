@@ -586,6 +586,7 @@ impl Fleet<'_> {
                 attempts: record.attempts,
                 committed: true,
             }),
+            cause: crate::failover::loss::Cause::Loss,
         };
         write(
             Key::Replacement(record.shard),
