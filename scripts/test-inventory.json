@@ -768,6 +768,7 @@
             "failover::zone_loop::tests::succession::a_cut_off_host_and_a_stopped_one_move_nothing_until_the_instance_ends",
             "failover::zone_loop::tests::succession::a_disk_one_unit_too_small_takes_no_write_and_no_unit_at_open_and_at_issued",
             "failover::zone_loop::tests::succession::a_disk_refused_for_its_own_root_is_left_for_the_next_one_at_the_next_generation",
+            "failover::zone_loop::tests::succession::a_hold_that_latches_behind_the_survey_stops_the_attach_event_of_a_created_disk",
             "failover::zone_loop::tests::succession::a_host_live_at_another_instance_waits_and_its_ended_row_gives_up_an_instance_s_disk_alone",
             "failover::zone_loop::tests::succession::a_host_that_one_picked_disk_fills_gives_a_second_shard_no_disk_at_any_phase_of_the_first",
             "failover::zone_loop::tests::succession::a_host_under_a_move_or_whose_report_states_another_instance_takes_no_shard_write",
