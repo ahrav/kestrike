@@ -5,7 +5,7 @@ use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use super::super::cell::binding::{BOOT, Host, INSTANCE, OwnerLock, Recorded, Resolved};
+use super::super::cell::binding::{self, BOOT, Host, INSTANCE, OwnerLock, Recorded, Resolved};
 use super::super::cell::inputs::Inputs;
 use super::super::cell::measure::Reads;
 use super::super::cell::record::Binding;
@@ -299,7 +299,7 @@ fn an_attribute_is_opened_with_its_root_held_open() {
     });
 }
 
-/// A host with no binding on record. Its resolver finds no controller and names the serial it was asked for.
+/// A host whose resolver finds no controller and names the serial it was asked for. What the state directory records is read as the cell reads it.
 struct Unresolved(Host);
 
 impl Reads for Unresolved {
@@ -307,13 +307,23 @@ impl Reads for Unresolved {
         &self.0
     }
 
-    fn held(&self, _: &OwnerLock, _: (&str, &str)) -> Result<Option<(Recorded, bool)>, String> {
-        Ok(None)
+    fn held(
+        &self,
+        lock: &OwnerLock,
+        pair: (&str, &str),
+    ) -> Result<Option<(Recorded, bool)>, String> {
+        binding::held(lock, pair)
     }
 
     fn resolved(&self, serial: &str) -> Result<Resolved, String> {
         Err(format!("none of {serial}"))
     }
+}
+
+/// The inputs that the variables of a run of the class `characterization` give.
+fn given(dir: &Path) -> Inputs {
+    let variables = variables(dir, "characterization");
+    Inputs::read(&|name| variables.get(name).cloned()).unwrap()
 }
 
 /// The admission's probe reads the volume's serial with the root of sysfs held open, and asks the resolver for that serial. The volume's entry in the case leads through the descriptor that the read opens the root by, so a reader that closes the root ahead of the attribute finds no serial. A stop mark of this boot refuses the probe with nothing asked of the resolver. The case runs in a child of its own, where no other thread takes the descriptor's number.
@@ -329,8 +339,7 @@ fn the_probe_reads_the_serial_with_the_root_of_sysfs_held_open() {
     crate::exact_child::run(id, Duration::from_secs(60), || {
         let (root, state) = (Dir::new(), Dir::new());
         let volume = Unresolved(Host::rooted(root.path(), INSTANCE, BOOT));
-        let variables = variables(root.path(), "characterization");
-        let inputs = Inputs::read(&|name| variables.get(name).cloned()).unwrap();
+        let inputs = given(root.path());
         let lock = OwnerLock::acquire(state.path()).unwrap();
         let (sys, entry) = (volume.0.sys(), volume.0.sys().join("block/nvme1n1"));
         std::fs::create_dir_all(&entry).unwrap();
@@ -339,13 +348,54 @@ fn the_probe_reads_the_serial_with_the_root_of_sysfs_held_open() {
         let next = std::fs::File::open(sys).unwrap().as_raw_fd();
         let through = format!("/proc/self/fd/{next}");
         std::os::unix::fs::symlink(through, entry.join("device")).unwrap();
-        let read = || probed(&inputs.base(), &volume, &lock).map(drop);
+        let read = || probed(&inputs.base(), None, &volume, &lock).map(drop);
         let asked = "KESTRIKE_CELL_DEVICE: the controller: none of vol0123456789abcdef";
         assert_eq!(read(), Err(asked.to_owned()));
         std::fs::write(state.path().join("cell-unstopped"), BOOT).unwrap();
         let marked = "KESTRIKE_CELL_DEVICE: a driver's stop was unproven in this boot: reboot the host before the next bind";
         assert_eq!(read(), Err(marked.to_owned()));
     });
+}
+
+/// A volume that a mappings record of this boot names ends in the refusal of a binding on record, also where the caller names another volume's serial: no serial was read from the device, and the refusal names none. The host of the case shows no block device, so a probe that read the block listing first would refuse in other words.
+#[test]
+fn a_volume_that_a_record_of_this_boot_names_is_refused_by_its_binding() {
+    let _live = crate::bind::fixture::Live::enter();
+    let (root, state) = (Dir::new(), Dir::new());
+    let record = crate::bind::mappings_tests::sample(None);
+    let volume = Unresolved(Host::rooted(root.path(), &record.instance, &record.boot));
+    let lock = OwnerLock::acquire(state.path()).unwrap();
+    record.write(&state.path().join("mappings")).unwrap();
+    let inputs = given(root.path());
+    let refusal = "KESTRIKE_CELL_DEVICE: the state directory records a binding of the volume, and this entry runs on the kernel node of a volume with none on record";
+    for named in [
+        None,
+        Some("vol0123456789abcdef0"),
+        Some("vol0123456789abcdef1"),
+    ] {
+        let read = probed(&inputs.base(), named.map(OsStr::new), &volume, &lock).map(drop);
+        assert_eq!(read, Err(refusal.to_owned()), "{named:?}");
+    }
+}
+
+/// With no mappings record, an entry at the discarded record's name refuses the probe and stands as it was. With none there the probe goes on to the serial, which the host of the case does not show. The start commit's cell knows no discarded record, so the case fails in that commit's tree.
+#[test]
+fn a_discarded_record_refuses_the_probe_and_stands() {
+    let _live = crate::bind::fixture::Live::enter();
+    let (root, state) = (Dir::new(), Dir::new());
+    let volume = Unresolved(Host::rooted(root.path(), INSTANCE, BOOT));
+    let inputs = given(root.path());
+    let lock = OwnerLock::acquire(state.path()).unwrap();
+    let read = || probed(&inputs.base(), None, &volume, &lock).map(drop);
+    let unread = "KESTRIKE_CELL_DEVICE: the serial is unreadable";
+    assert_eq!(read(), Err(unread.to_owned()));
+    let discarded = state.path().join("cell-discard");
+    std::fs::write(&discarded, "").unwrap();
+    let refused = read().expect_err("a discarded record");
+    let held =
+        "KESTRIKE_CELL_DEVICE: the mappings file: no file, and cell-discard holds an entry: ";
+    assert!(refused.starts_with(held), "{refused}");
+    assert_eq!(std::fs::read(&discarded).unwrap(), b"");
 }
 
 /// The rule that a program of fio's breaks where its file is not taken.
