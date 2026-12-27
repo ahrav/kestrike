@@ -1588,8 +1588,27 @@ fn an_issued_receipt_beside_a_single_reach_shard_leaves_a_lost_shared_neighbor_i
         let open = ShardState::Replacing { phase: Phase::Open };
         assert!(seen.contains(&open), "{context}: {seen:?}");
         assert!(cell.fixture.world.provider.calls > 0, "{context}");
+        let issued = ShardState::Replacing {
+            phase: Phase::Issued,
+        };
         for (tick, survey) in surveys.iter().enumerate() {
-            assert_no_plan(survey, &format!("{context} tick {tick}"));
+            match committed {
+                Some(false) => {
+                    let own = |step: &&Step| step.shard() == id(1);
+                    let mut steps = survey.plan().steps.iter().filter(own);
+                    let waits = |step: &Step| matches!(step, Step::Replace { host: None, .. });
+                    assert!(steps.all(waits), "{context} tick {tick}");
+                    let row = super::survey::state_of(survey.plan(), 1);
+                    let picks = !survey.plan().holds.warm_up;
+                    let blocker = picks.then_some(Blocker::NoEligibleHost);
+                    assert_eq!(
+                        row,
+                        (issued, blocker),
+                        "{context} tick {tick}: no disk is listed"
+                    );
+                }
+                _ => assert_no_plan(survey, &format!("{context} tick {tick}")),
+            }
             let read = records(survey, 1).receipt.as_ref();
             assert_eq!(read, Some(&seeded), "{context} tick {tick}");
         }

@@ -1,4 +1,5 @@
-use super::lost::{Case, SINGLE};
+use super::lost::{Case, SINGLE, Written};
+use super::reconcile::Ending;
 use super::tests::passing;
 use super::*;
 use crate::failover::loss::Phase;
@@ -284,6 +285,7 @@ fn two_loops_over_one_store_make_one_generation_and_leave_the_lower_disk_unused(
 
 #[test]
 fn a_loop_that_stops_at_each_write_leaves_one_generation_and_no_live_displaced_volume() {
+    let mut behind_a_label_write = Vec::new();
     for case in Case::stops() {
         let report = passing(&Config::single_loss(1, case));
         let named = format!("{case:?}");
@@ -291,5 +293,17 @@ fn a_loop_that_stops_at_each_write_leaves_one_generation_and_no_live_displaced_v
         assert_moved_once(&report, &named);
         assert_lower_disk_unused(&report, &named);
         assert_eq!(report.evidence.replaced, [(1, 1)], "{named}");
+        let served = report.shards[SINGLE].recoveries.last().expect("a recovery");
+        assert_eq!(served.tenure.g, 4, "{named}");
+        if served.tenure.a > 2 {
+            assert_eq!(served.tenure.a, 4, "{named}");
+            behind_a_label_write.push(case);
+        }
     }
+    let settled_later = [
+        Case::Stops(Written::Move, Ending::Acknowledged),
+        Case::Stops(Written::Move, Ending::Committed),
+        Case::Stops(Written::Retire, Ending::Lost),
+    ];
+    assert_eq!(behind_a_label_write, settled_later);
 }

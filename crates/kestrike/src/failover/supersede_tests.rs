@@ -1878,7 +1878,8 @@ fn a_retirement_that_lands_ahead_of_the_volume_fence_ends_the_step_ahead_of_its_
     let receipt = receipt_at(&told.store, shard()).unwrap();
     parked_retirement(&told.store, one, Some(&receipt));
     let before = stored(&told.store);
-    let moved = over(landing(&told.store, one)).supersede(&StandbyGate::qualified(), shard(), one.volume);
+    let moved =
+        over(landing(&told.store, one)).supersede(&StandbyGate::qualified(), shard(), one.volume);
     assert_eq!(moved, condition());
     assert_eq!(stored(&told.store), before, "no shard write is sent");
     let left = volume_now(&told.store, one.volume);
