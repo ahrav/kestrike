@@ -678,6 +678,7 @@ fn a_rollback_on_a_thread_moved_to_another_namespace_behind_the_checks_replays_n
 }
 
 fn live_namespaces() -> i32 {
+    crate::exact_child::child_only();
     if Host::system().leader_network("route") != Ok(()) {
         return SHARED_REFUSED;
     }

@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::history::Sample;
 use crate::outcome::{Domain, Outcome};
 use crate::parallel;
-use crate::snapshot::{Controller, Job, JobState, Snapshot};
+use crate::snapshot::{Controller, Job, JobState, Join, Snapshot};
 use crate::source::shell_quote;
 
 /// How urgent a signal is. Declaration order is most severe first, so the
@@ -256,7 +256,23 @@ fn failure_groups(context: &Context) -> Vec<Signal> {
         .filter_map(|group| {
             let domain = kind_domain(&group.kind)?;
             let new = previous.is_some_and(|sample| !sample.identities.contains(&group.key()));
-            let cause = group.cause.as_deref().unwrap_or(&group.kind);
+            let named = || group.cause.as_deref().unwrap_or(&group.kind).to_owned();
+            let (cause, shared, joined) = match group.join() {
+                Join::Place { build, place } => (
+                    format!("{} at {place}", group.kind),
+                    format!("at one place of build {build}"),
+                    true,
+                ),
+                Join::Profile { build, .. } => {
+                    (named(), format!("of one profile of build {build}"), true)
+                }
+                Join::Identity(_) | Join::Finding(_) => {
+                    (named(), "with one failure identity".to_owned(), false)
+                }
+            };
+            let first = (group.reason.as_deref().filter(|_| joined))
+                .map(|reason| format!("; the first reads `{reason}`"))
+                .unwrap_or_default();
             let at = group
                 .failure_virtual_us
                 .map(|us| format!(" at virtual_us {us}"))
@@ -272,7 +288,7 @@ fn failure_groups(context: &Context) -> Vec<Signal> {
                     list(&group.profiles)
                 ),
                 format!(
-                    "{} unresolved of {} finding(s) with one failure identity across {} {}{at}. \
+                    "{} unresolved of {} finding(s) {shared} across {} {}{at}{first}. \
                      Replay with `campaign triage --state {state} --cgroup-root <dir> --from-run \
                      <finding> --step replay`, or set CAMPAIGN_CGROUP_ROOT in place of \
                      --cgroup-root; dispose with `campaign dispose --state {state} --finding \

@@ -46,15 +46,15 @@ hand_cases! {
     DEVICE = the_committed_device_guide_routes_a_lost_volume_that_stands_behind_a_retirement_request;
     FLIP = the_committed_ownership_guide_routes_a_foreign_enumeration_by_the_flip_request;
     ADMIT = the_committed_blocker_runbook_admits_a_foreign_enumeration_with_no_flip_request_to_step_w1;
-    SCHEMA = the_committed_deploy_guide_blocks_the_sealed_schema_count_and_the_return_of_a_host_outside_the_format_set;
-    SILENT = the_committed_telemetry_guide_counts_a_host_with_no_report_advance_silent_and_blocks_the_sealed_gauge;
-    NEED = the_committed_standby_capacity_guide_reads_the_fresh_need_count_as_sealed_and_over_every_read_shard;
+    SCHEMA = the_committed_deploy_guide_reads_the_schema_count_in_the_part_and_blocks_the_return_of_a_host_outside_the_format_set;
+    SILENT = the_committed_telemetry_guide_counts_a_host_with_no_report_advance_silent_and_reads_the_gauge_in_the_part;
+    NEED = the_committed_standby_capacity_guide_reads_the_fresh_need_count_in_the_part_and_over_every_read_shard;
     BRANCH = no_committed_runbook_states_what_a_branch_of_the_repository_does;
-    RECORD = the_committed_guides_take_no_count_from_an_alarm_record_and_name_the_sealed_status_as_its_one_home;
+    RECORD = the_committed_guides_take_no_count_from_an_alarm_record_and_name_its_member_of_the_part;
     DECIDES = the_committed_device_guide_decides_a_lost_volume_page_by_one_table_with_one_end;
     ESCALATES = the_committed_device_guide_escalates_a_volume_that_left_the_listing_or_whose_record_is_unread;
     CLASSES = the_committed_device_guide_table_takes_each_class_of_input_in_exactly_one_row;
-    COUNT = the_committed_device_guide_reads_the_lost_count_from_the_sealed_status_alone;
+    COUNT = the_committed_device_guide_reads_the_lost_count_at_part_volumes_lost;
     LOSS = the_committed_loss_guide_takes_a_lost_volume_to_the_device_guides_table;
 }
 

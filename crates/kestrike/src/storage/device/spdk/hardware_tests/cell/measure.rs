@@ -964,8 +964,8 @@ fn claim_mark(state: &Path, line: &str) -> Result<Option<File>, Unclaimed> {
     if meta.nlink() == 1 {
         return Ok(Some(mark));
     }
-    let held = state::head(&mark, line.len()).map_err(unread)?;
-    match held == line.as_bytes() {
+    let held = state::head(&mark, state::TEXT_LIMIT).map_err(unread)?;
+    match super::record::same_volume(&held, line) {
         true => Err(Unclaimed::Left(format!(
             "{}'s claim of an earlier command has no verdict",
             super::record::IDENTITY
@@ -1003,12 +1003,13 @@ pub(crate) fn admitted_by(
     let stated = |why: String| Unclaimed::Refused(format!("KESTRIKE_CELL_STATE: {why}"));
     let failed = |error: io::Error| stated(error.to_string());
     let synced = || state::sync_directory(state).map_err(failed);
-    let held = || state::read_bounded(state, super::record::IDENTITY, line.len()).map_err(failed);
+    let held =
+        || state::read_bounded(state, super::record::IDENTITY, state::TEXT_LIMIT).map_err(failed);
     let other = || Err(Unclaimed::Refused(ANOTHER_RUN.to_owned()));
     let mark = claim_mark(state, line);
     let standing = held()?;
     match &standing {
-        Some(held) if held != line.as_bytes() => return other(),
+        Some(held) if !super::record::same_volume(held, line) => return other(),
         None if step == Binding::Reuse => {
             let why = "the state directory holds a bound volume and no identity record";
             return Err(Unclaimed::Refused(why.to_owned()));
@@ -1022,7 +1023,7 @@ pub(crate) fn admitted_by(
     match claim() {
         Ok(true) => Ok(()),
         Ok(false) => match held()? {
-            Some(held) if held == line.as_bytes() => synced(),
+            Some(held) if super::record::same_volume(&held, line) => synced(),
             _ => other(),
         },
         Err(Unclaimed::Refused(why)) => Err(stated(why)),
@@ -1099,6 +1100,8 @@ pub(crate) fn admitted_alone(
     Ok((cycle, admitted))
 }
 
+pub(crate) const HELD_STATE: &str = "the soak store's rule for its state directory: a 0700 directory of this user under ancestors only root or this user can write, outside /run and /var/run by path and by identity, on a file system other than tmpfs and ramfs";
+
 pub(crate) fn admit_by(
     inputs: &Base,
     owner: u32,
@@ -1110,6 +1113,7 @@ pub(crate) fn admit_by(
     let lock = OwnerLock::acquire(&inputs.state)
         .map_err(|error| stated(format!("the owner lock: {:?}", error.kind())))?;
     held_dir(&lock, &inputs.state).map_err(|cut| stated(cut.what))?;
+    binding::state_admitted(&lock).map_err(|why| stated(format!("{HELD_STATE}: {why}")))?;
     // A launch's base spells the directory its start holds, so the identity record is read and claimed in that
     // directory, whatever the path the lock resolved names behind the check above.
     let state = match inputs.launch {

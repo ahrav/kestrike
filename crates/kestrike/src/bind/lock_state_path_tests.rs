@@ -245,7 +245,11 @@ pub(super) fn keeps_ended_children(action: &libc::sigaction) -> bool {
 ///
 /// `forked` gives `SIGCHLD` its default action, so an ended copy keeps its process ID until the guard reaps
 /// it. Dropping the guard kills and reaps the copy and restores the earlier action.
-struct Sleeper {
+///
+/// At most one `Sleeper` lives in the process at a time, and while it lives nothing else changes the action
+/// of `SIGCHLD` or reaps the copy: each guard restores the action it found, and a guard that finds `SIGCHLD`
+/// ignored at its end kills no copy.
+pub(super) struct Sleeper {
     copy: libc::pid_t,
     earlier: libc::sigaction,
 }
@@ -254,7 +258,8 @@ impl Sleeper {
     /// `forked` returns `Some` after it reads the byte the copy writes once its `prctl` call has succeeded.
     /// `forked` returns `None` if PID conversion, pipe creation, `sigchld`, `fork`, or the readiness read
     /// fails.
-    fn forked() -> Option<Self> {
+    pub(super) fn forked() -> Option<Self> {
+        crate::exact_child::child_only();
         let parent = libc::pid_t::try_from(std::process::id()).ok()?;
         let (mut ready, set) = io::pipe().ok()?;
         let earlier = sigchld(Some(&disposition(libc::SIG_DFL))).ok()?;
@@ -285,7 +290,7 @@ impl Sleeper {
     }
 
     /// Returns `true` when a descriptor of the copy has the device and inode of `file`.
-    fn holds(&self, file: &Path) -> bool {
+    pub(super) fn holds(&self, file: &Path) -> bool {
         let Ok(wanted) = fs::metadata(file) else {
             return false;
         };
@@ -299,17 +304,22 @@ impl Sleeper {
     }
 
     /// `within` sets the polling deadline. `ended` returns `true` once `/proc/<pid>/stat` shows the copy in
-    /// state `Z`, ended and unreaped, and `false` once that file is gone.
+    /// state `Z`, ended and unreaped, whatever the clock read. It returns `false` once a read gives no state,
+    /// as when that file is gone, or once a read behind a clock reading at or past the deadline shows another
+    /// state.
     fn ended(&self, within: Duration) -> bool {
         let until = Instant::now() + within;
         loop {
+            // The clock reading precedes the read of the state, so a copy that ended ahead of `until` is found
+            // before a late reading can end the wait.
+            let late = Instant::now() >= until;
             let stat = fs::read_to_string(format!("/proc/{}/stat", self.copy)).unwrap_or_default();
             // The state is the first field behind the command name, which ends at the last `)`.
             let state =
                 (stat.rsplit_once(')')).and_then(|(_, rest)| rest.trim_start().chars().next());
             match state {
                 Some('Z') => return true,
-                Some(_) if Instant::now() < until => std::thread::sleep(Duration::from_millis(10)),
+                Some(_) if !late => std::thread::sleep(Duration::from_millis(10)),
                 _ => return false,
             }
         }
@@ -317,7 +327,7 @@ impl Sleeper {
 
     /// Kills and reaps the copy and restores the earlier action of `SIGCHLD`. Returns `true` when each call
     /// succeeds and `waitpid` reports that `SIGKILL` ended the copy.
-    fn killed(self) -> bool {
+    pub(super) fn killed(self) -> bool {
         let ended = self.end();
         std::mem::forget(self);
         ended

@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-ended-attach-judges-unfenced-holder",
+  "kind": "contract-change",
+  "changed": "The restart's lineage arm refuses Check::Unfenced over a recorded holder of another host whose pair pins an ended entry, its host's latest, with no takeover-fence mark behind it. It had refused such a holder RecordedHolder. The disposition stays a hold with no flip: the restart ends held at its recovery target and reruns, its entry reads unfenced, and the shard's blocker stays RecordedHolderHold. The refusal is Report #1's alone, and Report #2 refuses the same holder RecordedHolder as before. The arm preempts the same holder once the fence has marked it, and preempts a holder on a live attach as before. The kind is ebs, a shared Multi-Attach volume. nvme and hdd take no change: a shard record of Instance or Attached reach records no second host's pair, so the arm meets no holder of another host there (SINGLE-REACH-ONE-HOST in failover::reconcile).",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "ended-attach-judges",
+    "reason": "The invariant states the change in \"holds Unfenced with no flip beside a recorded holder of another host whose pair pins an ended entry\". failover::restart::tests::an_ended_key_holder_and_a_recorded_ended_holder_part_at_the_restart holds the refusal and failover::restart::tests::a_restart_refused_unfenced_preempts_its_holder_once_the_fence_has_marked_it the preempt behind the mark, and a_recorded_ended_holder_that_report_2_shows_refuses_recorded_holder_at_the_bumped_target Report #2."
+  }
+}

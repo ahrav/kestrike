@@ -72,17 +72,47 @@ fn outcome(out: &Output, code: i32, stdout: &[u8]) {
     assert_eq!(out.stderr, b"", "{out:?}");
 }
 
-fn record(dir: &Path) -> Vec<(String, String, u64)> {
+pub(crate) fn leave_own() {
+    let (Some(place), Ok(runner)) = (env::var_os("PEAK_RSS_OWN"), env::var("PEAK_RSS_RUNNER"))
+    else {
+        return;
+    };
+    if runner.parse() != Ok(std::os::unix::process::parent_id()) {
+        return;
+    }
+    // SAFETY: zero initializes the integer counters and timeval fields of rusage, and getrusage
+    // writes one rusage through the pointer.
+    let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
+    assert_eq!(
+        unsafe { libc::getrusage(libc::RUSAGE_SELF, &raw mut usage) },
+        0
+    );
+    fs::write(place, format!("{}\n", usage.ru_maxrss)).expect("the runner's file takes the peak");
+}
+
+fn own_record(dir: &Path) -> Vec<(String, String, u64, Option<u64>)> {
     let text = fs::read_to_string(dir.join("peak-rss.txt")).unwrap();
     text.strip_suffix('\n')
         .unwrap()
         .split('\n')
         .map(|line| {
             let fields: Vec<_> = line.split('\t').collect();
-            let [binary, end, peak] = fields[..] else {
-                panic!("bad row: {line}")
+            let (own, [binary, end, peak]) = match fields[..] {
+                [binary, end, peak] => (None, [binary, end, peak]),
+                [binary, end, peak, own] => (Some(own.parse().unwrap()), [binary, end, peak]),
+                _ => panic!("bad row: {line}"),
             };
-            (binary.into(), end.into(), peak.parse().unwrap())
+            (binary.into(), end.into(), peak.parse().unwrap(), own)
+        })
+        .collect()
+}
+
+fn record(dir: &Path) -> Vec<(String, String, u64)> {
+    own_record(dir)
+        .into_iter()
+        .map(|(binary, end, peak, own)| {
+            assert_eq!(own, None, "{binary} ({end}) holds an own peak");
+            (binary, end, peak)
         })
         .collect()
 }

@@ -82,9 +82,10 @@ fn launcher(top: &Path) {
         .mode(0o700)
         .create(binary.parent().expect("a parent"))
         .expect("the build directory is made");
-    fs::hard_link(BINARY, &binary)
-        .or_else(|_| fs::copy(BINARY, &binary).map(drop))
-        .expect("the binary is placed");
+    if fs::hard_link(BINARY, &binary).is_err() {
+        let image = fs::read(BINARY).expect("the tools binary is read");
+        crate::stand_in::executable_mode(&binary, image, 0o755);
+    }
 }
 
 fn named<'a>(document: &'a Object, name: &str) -> &'a Object {

@@ -2,7 +2,9 @@ use std::fs;
 
 use super::{read_litmus, relation_defects};
 use crate::json::{Object, Value};
-use crate::rc11::test_support::{checkout, declaration};
+use crate::rc11::reader::Form;
+use crate::rc11::test_support::{checkout, declaration, declaration_of};
+use crate::rc11::{AARCH64, RC11};
 
 const G1: &str = "G1-grace-all-fences";
 const G4: &str = "G4-grace-retire-fence-dropped";
@@ -24,7 +26,7 @@ const F3: &str = "F3-fill-terminal-acquire-fence";
 const T0: &str = "T0-terminal-removal-own-fence";
 
 fn litmus(name: &str) -> String {
-    read_litmus(&checkout(), name).expect("the litmus file reads")
+    read_litmus(&checkout(), &RC11, name).expect("the litmus file reads")
 }
 
 fn tests_of(expected: &mut Value) -> &mut Object {
@@ -49,13 +51,13 @@ fn string(text: &str) -> Value {
 }
 
 fn defects_of(expected: &Value, texts: &[(&str, String)]) -> Vec<String> {
-    relation_defects(
-        expected,
-        &mut |name| match texts.iter().find(|(held, _)| *held == name) {
-            Some((_, text)) => Ok(text.clone()),
-            None => read_litmus(&checkout(), name).map_err(|error| error.to_string()),
-        },
-    )
+    relation_defects(expected, Form::C, &mut |name| match texts
+        .iter()
+        .find(|(held, _)| *held == name)
+    {
+        Some((_, text)) => Ok(text.clone()),
+        None => read_litmus(&checkout(), &RC11, name).map_err(|error| error.to_string()),
+    })
 }
 
 fn defects(change: &dyn Fn(&mut Object), texts: &[(&str, String)]) -> Vec<String> {
@@ -205,7 +207,7 @@ fn a_test_set_or_a_field_outside_the_declared_shape_is_refused() {
 #[test]
 fn an_unreadable_litmus_program_is_refused() {
     let read = |error: &str| {
-        relation_defects(&declaration(), &mut |name| {
+        relation_defects(&declaration(), Form::C, &mut |name| {
             if name == G15 {
                 Err(error.to_owned())
             } else {
@@ -268,6 +270,7 @@ fn a_variant_that_is_not_its_base_with_fence_lines_removed_is_refused() {
     assert_eq!(
         defects(&set(G15, "condition", string("exists (0:r1=1)")), &[]),
         [
+            format!("{G15} declares another condition than its litmus file states"),
             format!("{G15} declares another condition than its base {G10}"),
             format!("no variant of {G10} drops its P0 fence at statement 5 alone")
         ]
@@ -417,5 +420,84 @@ fn a_stray_joint_or_reason_and_an_unnamed_copy_of_a_base_are_refused() {
             format!("no variant of {G10} drops its P0 fence at statement 5 alone"),
             format!("{G15} is {G10} with fence lines removed and names no drops_from")
         ]
+    );
+}
+
+#[test]
+fn a_litmus_file_whose_condition_line_is_not_the_declared_condition_is_refused() {
+    let condition = "exists (1:r0=0 /\\ 1:r1=2 /\\ 1:r2=0)";
+    let trailed = litmus(S1).replace(condition, &format!("{condition};"));
+    assert_ne!(trailed, litmus(S1));
+    let unlisted = |tests: &mut Object| {
+        test_of(tests, S1).remove("drops_from");
+        test_of(tests, S0).remove("base");
+    };
+    assert_eq!(
+        defects(&unlisted, &[(S1, trailed)]),
+        [format!(
+            "{S1} declares another condition than its litmus file states"
+        )]
+    );
+}
+
+const K0: &str = "K0-clock-writer-fenced";
+const K1: &str = "K1-clock-writer-fence-dropped";
+const K2: &str = "K2-clock-opening-barrier-dropped";
+const K4: &str = "K4-clock-even-store-plain";
+const K5: &str = "K5-clock-writer-load-fence";
+
+fn table_defects(change: &dyn Fn(&mut Object)) -> Vec<String> {
+    let mut expected = declaration_of(&AARCH64);
+    change(tests_of(&mut expected));
+    relation_defects(&expected, Form::AArch64, &mut |name| {
+        read_litmus(&checkout(), &AARCH64, name).map_err(|error| error.to_string())
+    })
+}
+
+#[test]
+fn the_committed_aarch64_declaration_has_no_relation_defect() {
+    assert_eq!(table_defects(&|_| {}), Vec::<String>::new());
+    assert_eq!(
+        fs::read_dir(checkout().join(AARCH64.litmus))
+            .expect("lists")
+            .count(),
+        8
+    );
+    assert_eq!(
+        crate::rc11::test_support::tests(&declaration_of(&AARCH64)).len(),
+        8
+    );
+}
+
+/// The base's writer fence and its reader's two barriers each need the variant that drops it alone,
+/// and a test that replaces an instruction is no variant of the base.
+#[test]
+fn the_relation_rules_hold_the_aarch64_base_to_a_variant_for_each_of_its_barriers() {
+    assert_eq!(
+        table_defects(&drop_key(K1, "drops_from")),
+        [
+            format!("no variant of {K0} drops its P0 fence at statement 2 alone"),
+            format!("{K1} is {K0} with fence lines removed and names no drops_from")
+        ]
+    );
+    assert_eq!(
+        table_defects(&without(&[K2])),
+        [format!(
+            "no variant of {K0} drops its P1 fence at statement 2 alone"
+        )]
+    );
+    for replaced in [K4, K5] {
+        assert_eq!(
+            table_defects(&set(replaced, "drops_from", string(K0))),
+            [format!("{replaced} is not {K0} with fence lines removed")]
+        );
+    }
+    let read_as_c = relation_defects(&declaration_of(&AARCH64), Form::C, &mut |name| {
+        read_litmus(&checkout(), &AARCH64, name).map_err(|error| error.to_string())
+    });
+    assert_eq!(read_as_c.len(), 8, "{read_as_c:?}");
+    assert_eq!(
+        read_as_c[0],
+        format!("{K0} has no readable litmus program: its first line is no `C NAME` line")
     );
 }

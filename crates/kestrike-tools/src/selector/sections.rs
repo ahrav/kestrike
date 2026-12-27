@@ -14,7 +14,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 use super::command::{STREAM_FAILED, answered, refusal_line, stopped, written};
-use super::{read, target_of};
+use super::{executable_of, read, target_of};
 use crate::args::{Kind, Opt, Prefixes, Reader, any};
 use crate::classes::compiled;
 use crate::text::{Text, text};
@@ -118,9 +118,7 @@ pub(super) fn judged(run: &str, asked: &Asked) -> Result<Vec<String>, Text> {
         let header = text.trim();
         if header.starts_with("Running ") || header.starts_with("Doc-tests ") {
             let target = target_of(header).filter(|_| header.starts_with("Running "));
-            let path = header
-                .rsplit_once(" (")
-                .and_then(|(_, path)| path.strip_suffix(')'));
+            let path = executable_of(header);
             current = if header.starts_with(LIBRARY_LINE) {
                 asked.library.then_some(0)
             } else {

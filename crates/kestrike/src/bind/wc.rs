@@ -137,6 +137,8 @@ impl std::error::Error for WcError {}
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ManifestStep {
     Open,
+    /// `Identity` identifies a failed identity read during the pin check.
+    Identity,
     Fstatfs,
     Fstat,
     Read,
@@ -146,6 +148,7 @@ impl fmt::Display for ManifestStep {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::Open => "open",
+            Self::Identity => "identity read",
             Self::Fstatfs => "fstatfs",
             Self::Fstat => "fstat",
             Self::Read => "read",
@@ -295,8 +298,9 @@ impl WcManifest {
     /// # Errors
     ///
     /// `ManifestFile` with the step and the error kind for a failed open,
-    /// `fstat` or read, including an open failure on a final-component
-    /// symbolic link; `Manifest` naming `mode` for group or other write
+    /// `fstatfs`, `fstat` or read, including an open failure on a final-component
+    /// symbolic link; `Manifest` naming `file system` for a file system type
+    /// that `local_fs::local` rejects, `mode` for group or other write
     /// permission, `owner` for an owner other than root; else as
     /// [`parse`](Self::parse).
     pub fn read(path: &Path) -> Result<Self, WcError> {
@@ -308,7 +312,7 @@ impl WcManifest {
             }
         };
         let mut file = super::held_directory::HeldDirectory::regular_at(path, false)
-            .map_err(failed(ManifestStep::Open))?;
+            .map_err(Self::unopened)?;
         let kind =
             super::binder::file_system_type(file.as_fd()).map_err(failed(ManifestStep::Fstatfs))?;
         if !super::local_fs::local(kind) {
@@ -326,10 +330,21 @@ impl WcManifest {
             .map_err(failed(ManifestStep::Read))?;
         Self::parse(&text)
     }
+
+    pub(super) fn unopened(error: io::Error) -> WcError {
+        let (step, kind) = match super::held_directory::Misplaced::of(&error) {
+            Some(super::held_directory::Misplaced::Unread(_, read))
+                if read.kind() != io::ErrorKind::Other =>
+            {
+                (ManifestStep::Identity, read.kind())
+            }
+            _ => (ManifestStep::Open, error.kind()),
+        };
+        WcError::ManifestFile { step, kind }
+    }
 }
 
 /// The hex SHA-256 of `bytes`.
-#[cfg(test)]
 pub(crate) fn sha256(bytes: &[u8]) -> String {
     hex(Sha256::digest(bytes))
 }
@@ -637,7 +652,7 @@ impl Host {
         let mut settings = Settings::new([iommufd, cdev, TYPE1, NOIOMMU]);
         let mut hasher = Sha256::new();
         let path = self.under_root(Path::new(&format!("/boot/config-{release}")));
-        let read = Host::stream(&path, |chunk| {
+        let read = Host::stream_regular(&path, |chunk| {
             hasher.update(chunk);
             settings.feed(chunk);
         });
@@ -697,7 +712,7 @@ impl Host {
     /// from `module`'s or reaches the file's end before its NUL.
     fn check_wc_module(&self, module: &WcModule) -> Result<(), WcError> {
         let (mut hasher, mut declares) = (Sha256::new(), Declares::new(&module.srcversion));
-        let read = Host::stream(&self.under_root(&module.file), |chunk| {
+        let read = Host::stream_regular(&self.under_root(&module.file), |chunk| {
             hasher.update(chunk);
             declares.feed(chunk);
         });

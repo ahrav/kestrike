@@ -1,12 +1,25 @@
 Run one Rust test by exact ID, serially, until it fails or N attempts pass.
 
 Usage:
-  bash scripts/tool.sh reproduce-test --package NAME --target lib|INTEGRATION
+  bash scripts/tool.sh reproduce-test --package NAME
+      (--target lib|INTEGRATION | --bin BIN)
       --test ID --attempts N [--watchdog SECONDS] [--artifacts DIR]
       [--run-id ID] [--lane NAME] [--cargo PATH] [--workspace] [--release]
       [--registry-key]
 
-The tree is the working directory. The command reads `--attempts` as Python's
+A run names its test target once: `--target lib` for the package's library,
+`--target INTEGRATION` for an integration test, or `--bin BIN` for the unit
+tests of a binary of the package, BIN being Cargo's name of the binary, as
+`kestrike-bind`. A command line with both options, or with neither, is an
+argument error.
+
+The tree is the working directory, and a run starts at the top level of its
+repository: where `git rev-parse --show-toplevel`, asked in the working
+directory with the variables that point Git at another repository taken out,
+names another directory, the run ends as rejected input with
+`DIRECTORY is not the top level of its repository, TOP` and makes no
+directory; a working directory in no repository, and a Git that gives no
+answer, refuse nothing. The command reads `--attempts` as Python's
 `int` reads a text and `--watchdog` as Python's `float` does: white space
 around the value, `_` between two digits and a decimal digit of any script
 are read, and so are `inf`, `infinity` and `nan` in any case. It rejects an
@@ -24,12 +37,13 @@ that holds `/` or `..` places the directory elsewhere; the command trusts
 them as it trusts `--artifacts`. The directory holds `artifact.json` and the
 output of every child the run starts: the tree's Git probes, `cargo metadata
 --format-version 1 --locked`, `rustc -vV` (`RUSTC` where it is set),
-`CARGO -V`, the build `cargo test -p NAME --lib|--test INTEGRATION
+`CARGO -V`, the build `cargo test -p NAME --lib|--test INTEGRATION|--bin BIN
 [--release] --locked --no-run --message-format=json`, the two listings of the
 test executable and each attempt. A `--release` run sets
 `CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16` for every child, the loom lane's
 count. The run resolves the package root from `cargo metadata`, the test
-executable from the build's one compiler artifact of the target, and the ID
+executable from the build's one compiler artifact of the target (for `--bin`,
+the test artifact named BIN whose kind is `bin`), and the ID
 from exactly one `--list --exact` line, a matching `--list --ignored --exact`
 line marking it ignored. Each listing and attempt runs the executable from
 the package root in its own session, an attempt with `--exact ID
@@ -40,7 +54,7 @@ attempt passes only on exit 0 with exactly one summary
 The build is of the one package: Cargo gives NAME and its dependencies the
 features that NAME asks of them, and none that another package of the
 workspace asks. With `--workspace` the build is
-`cargo test --workspace --lib|--test INTEGRATION [--release] --locked
+`cargo test --workspace --lib|--test INTEGRATION|--bin BIN [--release] --locked
 --no-run --message-format=json`, over every package of the workspace that
 holds such a target, so each package is built with the features that the
 workspace's members ask of it, as `cargo test --locked --workspace` of the
@@ -52,6 +66,29 @@ input ahead of the build, and so it does where the build names no such
 artifact or more than one. `verify-receipts row --mutant` reruns a row's
 tests with `--workspace`.
 
+The run records the SHA-256 of the test executable behind the build and
+takes it again behind its last start of the file. Where the second reading
+differs, the verdict is `rejected input: another build wrote the test
+executable PATH during the run: its SHA-256 was FIRST behind the build and is
+SECOND behind the last start`, in the place of the verdict that the listings
+and attempts gave; where it finds no regular file, the line ends `behind the
+build, and no regular file stands at the path behind the last start`. A
+fault and an interruption keep their own verdicts. Equal readings show the
+same bytes at the path at both readings: a file that was replaced and then
+restored between them passes.
+
+The record names no host. Its `host` holds `architecture`, the machine word
+of `uname`; `kernel`, the release word; `processors`, the count of
+processors online, or `null` where the system states none; and `cpu`, the
+CPU model of `/proc/cpuinfo`. The record spells `package_root`,
+`executable.path` and the first word of the build's and of each attempt's
+`command` from the working directory where the path lies below it, as
+`target/debug/deps/NAME-HASH`, with `.` for that directory itself, and by
+its last name where it lies elsewhere; a relative word stands as given.
+`result` repeats the verdict line, whose refusals name the test executable
+and a fault's file by their full paths, and `environment`, `revision` and
+`toolchain` repeat what the caller set and what the probes printed.
+
 The verdict is the one line on standard output, and every run that made its
 directory names `artifact: DIR/artifact.json` on standard error once the
 record holds its ending, at exit 0 as well. After N passing attempts the
@@ -60,7 +97,8 @@ verdict is `not reproduced in N attempts`; otherwise it is the result's name,
 (a check above, a `cargo metadata` that fails, as `--locked` makes it fail for
 a tree whose `Cargo.lock` is absent or does not satisfy its manifests, a
 package, build or listing that names other than exactly one, a child that
-cannot start, an unreadable output, a record that cannot be written), 3 a build failure, 4 a crash, 5 an interruption and
+cannot start, an unreadable output, a record that cannot be written, a test
+executable that another build wrote during the run), 3 a build failure, 4 a crash, 5 an interruption and
 6 a watchdog expiry; 120 is a verdict that cannot be written. Argument errors
 exit 2 with the usage and `reproduce-test: error: MESSAGE` on standard error.
 
@@ -83,7 +121,8 @@ there with the invoking user's authority.
 With `--registry-key` the command reads the other options as a run does and
 refuses what a run's reader refuses, with the same usage and exit 2, then
 prints one JSON object and a line feed on standard output and starts nothing:
-`target`, the package with each `-` as `_` for the target `lib` and else the
+`target`, the package with each `-` as `_` for the target `lib`, BIN with
+each `-` as `_` for `--bin BIN`, and else the
 target, as the test registry names a row; `id`, the test; and `reported`, the
 exits `"0"`, `"1"` and `"6"` beside the words a verdict of each opens with.
 It checks no bound of `--attempts` or `--watchdog` and no doc-test ID, which
