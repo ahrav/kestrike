@@ -99,19 +99,15 @@ fn next(call: impl FnOnce() -> Call, buffer: Option<&mut [u8]>) -> Option<isize>
             .pending
             .pop_front()
             .expect("syscall script exhausted");
-        match (&expected, &call) {
-            (
-                Call::AdviceOfAFreshMapping(len, advice),
-                Call::Advice(_, len_given, advice_given),
-            ) => {
-                assert_eq!(
-                    (len_given, advice_given),
-                    (len, advice),
-                    "ordered syscall/argument oracle"
-                );
+        // A fresh mapping's advice is expected at the base the call observed, so one comparison holds every
+        // call to its expectation.
+        let expected = match (expected, &call) {
+            (Call::AdviceOfAFreshMapping(len, advice), Call::Advice(base, ..)) => {
+                Call::Advice(*base, len, advice)
             }
-            _ => assert_eq!(call, expected, "ordered syscall/argument oracle"),
-        }
+            (expected, _) => expected,
+        };
+        assert_eq!(call, expected, "ordered syscall/argument oracle");
         if let Some(buffer) = buffer {
             let address = buffer.as_ptr() as usize;
             if script.first == 0 {

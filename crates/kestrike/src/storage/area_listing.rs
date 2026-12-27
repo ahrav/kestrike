@@ -75,6 +75,7 @@ pub(crate) fn areas_over(base: usize, len: usize) -> Vec<Area> {
 /// carries every word of `flags`, and prints the count read for each word.
 pub(crate) fn assert_on_every_area(name: &str, (base, len): (usize, usize), flags: &[&str]) {
     let areas = areas_over(base, len);
+    assert!(!areas.is_empty(), "no area overlaps the {name} mapping");
     for flag in flags {
         let carrying = areas.iter().filter(|area| area.has(flag)).count();
         eprintln!(
@@ -82,7 +83,7 @@ pub(crate) fn assert_on_every_area(name: &str, (base, len): (usize, usize), flag
             areas.len()
         );
         assert!(
-            carrying == areas.len() && carrying > 0,
+            carrying == areas.len(),
             "{flag} on {carrying} of {} areas of the {name} mapping: {areas:?}",
             areas.len()
         );
