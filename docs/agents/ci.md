@@ -3087,7 +3087,8 @@ intended fault was reached and the expected outcome, abort guardrails, a
 restoration class and the prerequisites, a missing one reading `TBD - BLOCKS
 EXECUTION`. A prerequisite names the environment or a capability the runbooks
 mark blocked; the access a runbook step states for itself is the runbook's.
-Budgets stay null until the owner sets them. The catalog's
+Budgets stay null until the lead of the package's ticket sets them, with the
+reason in the package. The catalog's
 `run_rule` states what every run obeys: what its filled package pins before any
 injection, when a phase failed to inject, and which observations grade a
 clause. An oracle text that leaves a precondition unnamed is decided by that
@@ -7831,9 +7832,9 @@ exclusions. A row's `id` is its file name and its `kind` is `escape`,
 - An exclusion file `exclusions/<id>.json` holds `id`, `reason` and
   `covers`, the ids of the escape rows it excludes, each once; each of those
   rows names the file's id, without `.json`, in its `exclusion`. `approval`
-  stays absent until the owner approves, and is then the citation of that
-  approval. `admit` checks that the citation is nonblank text and leaves its
-  authenticity to review.
+  stays absent until a reviewer of another model family than the author's
+  approves, and is then the citation of that approval. `admit` checks that the
+  citation is nonblank text and leaves its authenticity to review.
 - An incident or contract change holds `property_action`: `action` `added`
   with a `place` (`obligation`, `rule` or `model`, with `model` a file under
   `tla/` or `quint/`) and the `reference` there that states the property, or
@@ -7844,7 +7845,7 @@ exclusions. A row's `id` is its file name and its `kind` is `escape`,
   the name where that record has an earlier row; a row that changes several
   records names what the change does. The `id` holds no tracker number.
   A disagreement holds two distinct
-  `sources`, and once the owner answers, `holds` (the owner's answer) with
+  `sources`, and once the lead of the ticket decides, `holds` (that decision) with
   `corrected`, which reads `true` once the other text is corrected. An open
   disagreement holds neither.
 - An intake row's `evidence` supports its `cause` with a run or a file a

@@ -103,12 +103,14 @@ observed makes that behavior the contract unless another of the six places
 forbids it, and your finding is then an observation or a design question.
 
 A bound, deadline or expectation that you introduce is a hypothesis. A run
-that exceeds it is an observation until the owner adopts the bound as a
-property. When two sources disagree, such as a comment and a merged pull
-request's notes, or a merged pull request's disclosure and an obligation
-record, report the disagreement, classify the finding against the source
-that forbids the behavior, and ask the owner which one holds. Correct the
-other text after the owner answers; that correction is a minor bug fix.
+that exceeds it is an observation until the lead of its ticket adopts the
+bound as a property, with the reason in `docs/DECISIONS.md`. When two
+sources disagree, such as a comment and a merged pull request's notes, or a
+merged pull request's disclosure and an obligation record, report the
+disagreement and classify the finding against the source that forbids the
+behavior. The lead of the ticket decides which one holds, behind one read by
+a reviewer of another model family, and records the reason. Correct the
+other text in the same change; that correction is a minor bug fix.
 
 ## Write a profile or scripted history
 
@@ -358,8 +360,9 @@ contract run. When a defect escaped simulation because the two devices
 differ, add a row and a pin for each side in the fix's pull request. The
 guard `every_listed_difference_is_pinned` checks each pin against the
 obligation catalog, the test inventory and the hardware manifest, and names
-what is missing. The owner approves, in that pull request, each new
-or changed row whose treatment is `Outside`.
+what is missing. A reviewer of another model family than the author's
+approves, in that pull request, each new or changed row whose treatment is
+`Outside`.
 
 ### Replay a control run
 
@@ -1142,10 +1145,10 @@ report it as a candidate.
    the defect fails the test or history again.
 4. Two read-only reviewers on different models judge it independently and
    agree. A split verdict keeps it a candidate at its class; report both
-   verdicts. A verdict that depends on the owner's intent makes it a design
-   question. When that intent is which of two disagreeing sources holds, the
-   finding keeps the class that disagreement gives it until the owner
-   answers.
+   verdicts. A verdict that depends on what is intended makes it a design
+   question, which the lead of the ticket decides. When the question is which
+   of two disagreeing sources holds, the finding keeps the class that
+   disagreement gives it until that decision is recorded.
 5. When a model under `tla/` or `quint/` covers the property, its model case
    passes.
 6. The effect is stated for builds with and without debug assertions, and the
@@ -1190,8 +1193,8 @@ requires.
   proceeds when it preserves every agreed property. Title and describe it as
   an improvement. State each model or obligation-catalog edit it makes, and
   report its cost: memory per unit, work added to a hot path, and
-  model-checking time. A large cost goes to the owner for a decision before
-  the change continues.
+  model-checking time. The lead of the ticket decides on a large cost before
+  the change continues, and records the reason.
 - **Harness results.** Fix the profile, generator or goal when the result
   costs coverage, and report the lost coverage until then.
 
