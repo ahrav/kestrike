@@ -5879,7 +5879,7 @@ fn a_fresh_activation_whose_confirm_reply_is_unknown_after_its_bump_runs_again_a
 #[test]
 fn a_crash_of_a_fresh_activation_s_host_before_the_retry_leaves_the_retry_to_restart_the_shard() {
     let mut script = Scenario::LostAlone.episodes(false);
-    // The activation's writes are H0's next three: the enrollment, the bump and the Confirm.
+    // H1's fresh activation of s3 commits its bump before Confirm times out.
     let writes = [Arm::Pass, Arm::Pass, Arm::Timeout { commit: false }];
     script.extend(writes.map(|arm| Episode {
         trigger: Trigger::When(|fleet| fleet.fresh_due().is_some()),
@@ -6638,22 +6638,22 @@ fn fresh_hold_then_crash() -> Vec<Episode> {
     script
 }
 
-/// The recovery kind of each start of H0's held entry for s3, in order.
-fn h0_held_kinds(report: &Report) -> Vec<Option<crate::failover::report::RecoveryKind>> {
+/// `h1_held_kinds` returns one recovery kind per start of H1's held entry for s3, in start order.
+fn h1_held_kinds(report: &Report) -> Vec<Option<crate::failover::report::RecoveryKind>> {
     (replacement_held(report, H1, 4).iter())
         .map(|(_, (kind, ..), _)| *kind)
         .collect()
 }
 
-/// A held fresh activation whose host crashes stays due. s3's volume is lost alone, H0's fresh activation over the
-/// replacement holds at a kept command. H0 reports its recovery slot as held, then crashes. The crash ends the hold
+/// A held fresh activation whose host crashes stays due. s3's volume is lost alone, H1's fresh activation over the
+/// replacement holds at a kept command. H1 reports its recovery slot as held, then crashes. The crash ends the hold
 /// with the replacement never attached, so H0's return runs the activation's retry in place of a restart of s3: its
 /// role read finds the restart role at `E = 1`, bumps to `E = 2` and serves the shard cold, once, and the lone loss
 /// earns its credit. The zone log records no restart of s3, since H0 held no tenure of it when it stopped.
 #[test]
 fn a_held_fresh_activation_whose_host_crashes_retries_on_the_host_s_return_and_serves_cold() {
     let report = scripted(&Config::lost_alone(1), fresh_hold_then_crash());
-    assert_eq!(h0_held_kinds(&report), []);
+    assert_eq!(h1_held_kinds(&report), []);
     let slots = &report.hosts.held_slots;
     assert_eq!(held_slots(&report, (H1, 4)), [slot_held()], "{slots:?}");
     let shard = hosts::FAULTED as u32 + 1;
@@ -6675,7 +6675,7 @@ fn a_held_fresh_activation_whose_host_crashes_retries_on_the_host_s_return_and_s
 
 /// Whether H0 has crashed and runs again, holds a fresh activation of s3, and a report of its present boot reads its
 /// recovery slot held under that hold.
-fn s3_fresh_held_by_the_returned_h0(fleet: &Fleet<'_>) -> bool {
+fn s3_fresh_held_by_the_returned_h1(fleet: &Fleet<'_>) -> bool {
     fleet.log.host_losses > 0
         && fleet.hosts[1].up == hosts::Up::Running
         && s3_fresh_held_by_h1(fleet)
@@ -6697,13 +6697,13 @@ fn a_held_fresh_activation_that_holds_again_after_its_host_s_return_reruns_as_th
         heal: None,
     });
     script.push(Episode {
-        trigger: Trigger::When(s3_fresh_held_by_the_returned_h0),
+        trigger: Trigger::When(s3_fresh_held_by_the_returned_h1),
         scope: Vec::new(),
         action: Action::Rerun(hosts::FAULTED),
         heal: None,
     });
     let report = scripted(&Config::lost_alone(1), script);
-    assert_eq!(h0_held_kinds(&report), []);
+    assert_eq!(h1_held_kinds(&report), []);
     let slots: Vec<&hosts::HeldSlot> = (report.hosts.held_slots.iter())
         .filter(|slot| (slot.host, slot.shard) == (H1, 4))
         .collect();
@@ -6741,7 +6741,7 @@ fn a_held_fresh_activation_that_holds_again_after_its_host_s_return_reruns_as_th
 #[test]
 fn a_held_retry_whose_host_crashes_retries_again_on_the_host_s_return_and_serves_cold() {
     let mut script = Scenario::LostAlone.episodes(false);
-    // The activation's writes are H0's next three: the enrollment, the bump and the Confirm.
+    // H1's fresh activation of s3 commits its bump before Confirm times out.
     let writes = [Arm::Pass, Arm::Pass, Arm::Timeout { commit: false }];
     script.extend(writes.map(|arm| Episode {
         trigger: Trigger::When(|fleet| fleet.fresh_due().is_some()),
@@ -6762,7 +6762,7 @@ fn a_held_retry_whose_host_crashes_retries_again_on_the_host_s_return_and_serves
         heal: Some(2),
     });
     let report = scripted(&Config::lost_alone(1), script);
-    assert_eq!(h0_held_kinds(&report), []);
+    assert_eq!(h1_held_kinds(&report), []);
     let slots = &report.hosts.held_slots;
     assert_eq!(held_slots(&report, (H1, 4)), [slot_held()], "{slots:?}");
     let shard = hosts::FAULTED as u32 + 1;
