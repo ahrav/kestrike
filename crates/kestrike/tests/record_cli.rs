@@ -342,6 +342,13 @@ fn based(bytes: &[u8]) -> Vec<u8> {
     text
 }
 
+/// `text` in lines of `width` symbols, each ended by a line feed, as `base64` writes at 76 and `xxd -p` at 60.
+fn in_lines(text: &[u8], width: usize) -> Vec<u8> {
+    text.chunks(width)
+        .flat_map(|line| line.iter().copied().chain(*b"\n"))
+        .collect()
+}
+
 #[test]
 fn a_value_still_in_base64_or_behind_a_line_feed_exits_1_naming_the_slip() {
     let record = shard_record().encode();
@@ -371,6 +378,12 @@ fn a_value_still_in_base64_or_behind_a_line_feed_exits_1_naming_the_slip() {
         (
             based(&volume),
             "kestrike-record: cause: standard input holds base64 text, whose bytes open with the magic of a volume \
+             record\n",
+            decode_it,
+        ),
+        (
+            in_lines(&based(&record), 76),
+            "kestrike-record: cause: standard input holds base64 text, whose bytes open with the magic of a shard \
              record\n",
             decode_it,
         ),
@@ -419,6 +432,7 @@ fn a_value_in_hexadecimal_text_exits_1_naming_the_slip() {
         (hex(&record, false), "a shard record"),
         (upper_line, "a shard record"),
         (hex(&volume, false), "a volume record"),
+        (in_lines(&hex(&record, false), 60), "a shard record"),
     ];
     for (value, spelled) in cases {
         let expected = format!(

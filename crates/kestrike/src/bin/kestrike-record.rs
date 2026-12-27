@@ -73,11 +73,26 @@ fn kind(key: &Key) -> (&'static [u8; 4], &'static str, &'static str) {
     }]
 }
 
-/// `unbased` decodes `text` as standard base64: one or more four-symbol groups, `=` padding in the last group
-/// only, and an optional trailing line feed. `unbased` returns `None` for other input.
-fn unbased(text: &[u8]) -> Option<Vec<u8>> {
+/// `joined` returns the symbols of `text`, which stands in one line or in several, as `base64` and `xxd -p` write
+/// a value: each line holds one symbol or more and ends with a line feed, which the last line may lack. `joined`
+/// returns `None` for a text with an empty line, the empty text among them.
+fn joined(text: &[u8]) -> Option<Vec<u8>> {
     let text = text.strip_suffix(b"\n").unwrap_or(text);
-    if text.is_empty() || !text.len().is_multiple_of(4) {
+    let mut symbols = Vec::with_capacity(text.len());
+    for line in text.split(|&symbol| symbol == b'\n') {
+        if line.is_empty() {
+            return None;
+        }
+        symbols.extend_from_slice(line);
+    }
+    Some(symbols)
+}
+
+/// `unbased` decodes the symbols [`joined`] gives for `text` as standard base64: one or more four-symbol groups,
+/// with `=` padding in the last group only. `unbased` returns `None` for other input.
+fn unbased(text: &[u8]) -> Option<Vec<u8>> {
+    let text = joined(text)?;
+    if !text.len().is_multiple_of(4) {
         return None;
     }
     let groups = text.len() / 4;
@@ -110,11 +125,11 @@ fn unbased(text: &[u8]) -> Option<Vec<u8>> {
     Some(bytes)
 }
 
-/// `unhexed` accepts one or more pairs of case-insensitive hexadecimal digits followed by an optional line feed
-/// and returns the bytes they spell. `unhexed` returns `None` for other input.
+/// `unhexed` accepts the symbols [`joined`] gives for `text` where they are one or more pairs of case-insensitive
+/// hexadecimal digits, and returns the bytes they spell. `unhexed` returns `None` for other input.
 fn unhexed(text: &[u8]) -> Option<Vec<u8>> {
-    let text = text.strip_suffix(b"\n").unwrap_or(text);
-    if text.is_empty() || !text.len().is_multiple_of(2) {
+    let text = joined(text)?;
+    if !text.len().is_multiple_of(2) {
         return None;
     }
     let digit = |symbol: u8| char::from(symbol).to_digit(16);
@@ -945,6 +960,8 @@ mod tests {
         assert_eq!(unbased(b"U0hSRAA=\n"), Some(b"SHRD\0".to_vec()));
         assert_eq!(unbased(b"U0hSRAAA"), Some(b"SHRD\0\0".to_vec()));
         assert_eq!(unbased(b"+/+/"), Some(vec![0xfb, 0xff, 0xbf]));
+        assert_eq!(unbased(b"U0hS\nRAAA\n"), Some(b"SHRD\0\0".to_vec()));
+        assert_eq!(unbased(b"U0h\nSRA=="), Some(b"SHRD".to_vec()));
         let refused: [&[u8]; 9] = [
             b"",
             b"\n",
@@ -966,6 +983,7 @@ mod tests {
         assert_eq!(unhexed(b"53485244"), Some(b"SHRD".to_vec()));
         assert_eq!(unhexed(b"564f4C52\n"), Some(b"VOLR".to_vec()));
         assert_eq!(unhexed(b"00ff"), Some(vec![0x00, 0xff]));
+        assert_eq!(unhexed(b"5348\n5244\n"), Some(b"SHRD".to_vec()));
         let refused: [&[u8]; 8] = [
             b"",
             b"\n",
