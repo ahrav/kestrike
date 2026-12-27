@@ -3049,6 +3049,8 @@
    ],
    "alarms": [
     "mutation-backlog-full",
+    "store-refused-rate",
+    "store-unavailable-rate",
     "store-unknown-rate",
     "store-unknown-rate-reconciler"
    ],

@@ -1824,6 +1824,19 @@ pub(crate) fn fired_on_entries(
 
 pub(crate) type EntryRows = (Vec<String>, Vec<(String, String)>);
 
+/// Returns the firing count of the shipped report row `id` over `entries`. Each `entries` element contributes one
+/// report step in slice order. `id` must identify a catalog row with source `report` and a `u64` `window.us` value.
+pub(crate) fn timed_fired_on_entries(
+    id: &str,
+    entries: &[crate::failover::report::VolumeEntry],
+) -> usize {
+    let row = row(&catalog(), id);
+    assert_eq!(row["source"], "report", "{id} reads report records");
+    assert!(row["window"]["us"].is_u64(), "{id}: a window in time");
+    let steps: Vec<controls::Step> = entries.iter().map(|entry| report(*entry)).collect();
+    fired_in(&row, "entries", &steps)
+}
+
 /// The first list contains ids for [`fired_on_entries`], one per entry-scoped report row of the catalog with a
 /// `window.reports` count. The second list pairs each remaining entry-scoped report row's id with its signal.
 pub(crate) fn entry_rows() -> EntryRows {
@@ -1968,7 +1981,7 @@ fn the_part_count_refuses_an_empty_slice() {
 fn the_shipped_catalog_validates() {
     let catalog = catalog();
     assert_eq!(validate(&catalog, &controls::names()), []);
-    assert_eq!(catalog["rows"].as_array().unwrap().len(), 90);
+    assert_eq!(catalog["rows"].as_array().unwrap().len(), 92);
     let routes = catalog["routes"].as_array().unwrap();
     assert_eq!(routes.len(), 9, "nine route classes");
 }
