@@ -34,7 +34,7 @@
   {"case": "a_committed_blocker_runbook_says_what_a_held_warm_load_costs_until_its_next_start_serves",
    "document": "docs/runbooks/failover/RB-blocker.md",
    "region": [{"section": "## A warm load held on a unit or block the device cannot read"}],
-   "in": ["From the hold until that start serves, the host reads unhealthy where the shard record names a standby on another host: the agent reads the exit label `Held` in every phase other than `Serving` (HOST-HEALTH in `host/agent.rs`). So a standby that nominates in between takes the shard over although the retry would have served. A hold of a volume whose role the agent marked as taken over leaves the bit as it is ([the health bit of a host](#the-health-bit-of-a-host))."]},
+   "in": ["While the agent's row of the volume reads held, the host reads unhealthy where the shard record names a standby on another host: the agent reads the phase `Held`, and the exit label `Held` in every phase other than `Serving` (HOST-HEALTH in `host/agent.rs`). The next start's first status carries that label, and a start that ends on a record rerun hands its successor another one, so the bit follows the row the agent holds now. A standby that nominates while the bit reads false takes the shard over although the retry would have served. A hold of a volume whose role the agent marked as taken over leaves the bit as it is ([the health bit of a host](#the-health-bit-of-a-host))."]},
   {"case": "a_committed_unknown_write_runbook_ends_each_watch_and_routes_an_entry_that_superseded_the_alarm",
    "document": "docs/runbooks/failover/RB-unknown-write.md",
    "region": [{"step": "4", "field": "Deviation"}],

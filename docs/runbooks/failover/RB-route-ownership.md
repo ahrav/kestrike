@@ -182,7 +182,8 @@ that `fresh-refused` and `retirement-parked-fresh` read, as [RB-activation](RB-a
   while the loss stands, and a second ticket then names the same loss. A status that leaves the zone out counts
   as a clear status. Behind the bump a row of state `RetirementRequested`, `VolumeImpaired` or `LossUnconfirmed`,
   the operator hold and the zone host hold each
-  withhold the attach record step, so page 0 is not read and the statuses built meanwhile count as clear ones. A
+  withhold the attach record step, so page 0 is not read and the statuses built meanwhile count as clear ones
+  where their store, instance and volume flags read true. A
   shard that reads class `Blocked` by its owner's entry alone, as beside a held or parked owner, keeps its
   enrollment, and its step still reads the page (`Zone::assess` of the loop's plan, `entry_class`
   in `failover/report/status/build.rs`).

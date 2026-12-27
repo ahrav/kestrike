@@ -643,11 +643,13 @@ serving owner whose `entries.registrants` reads `ended-registrant` over 6 report
   shard: the scan's rule stops no host that owns a shard, so both bounds hold at every stop it admits. Each
   record of the scan is current when it is read and no later, so a read of the volume's shard record, by its own
   key, follows the scan right before the stop, and with it a read of the record of every shard that the scan
-  read naming the host its standby or the host of its spare. An existing record comes to name a new owner from
+  read naming the host its standby or the host of its spare. One more read goes with them, of the volume's record by
+  its own key: step K1 read the host's attach entries, and a host that took a new live attach of the volume since
+  then passes every shard-record read, so the stop needs the host's latest entry of the volume to read `Ended` still. An existing record comes to name a new owner from
   those two fields alone: a takeover and a planned transfer name the record's standby (`taken_over` and
   `transferred` in `failover/flip.rs`), and a flip names the spare's host (`flipped`). Abort when the shard
   record names the host owner of the volume, with or without a standby, or names it standby, and when one of the
-  other records read again names the host owner: this step stops no owner process by plan, since with a live
+  other records read again names the host owner, and when the volume record's latest entry of the host reads other than `Ended`: this step stops no owner process by plan, since with a live
   standby the stop turns the health bit false one grace later, which can move the stopped process's shard and
   each other shard the host owns whose record names a standby on another host and whose tenure the host's
   unhealthy heartbeat leaves out, and with none it ends the owner while no host takes the shard over. It stops no named standby either: a standby

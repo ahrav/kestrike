@@ -1809,7 +1809,7 @@
   {"case": "a_committed_activation_says_what_a_restart_behind_a_long_store_outage_costs",
    "document": "docs/runbooks/failover/RB-activation.md",
    "region": [{"step": "1", "field": "Action"}],
-   "in": ["So a restart through a store outage can end this way wherever the standby can nominate. Each start that ends on a failed record read serves nothing, and at the third or a later one that comes more than `RESTART_GRACE_US` behind the first the host's bit turns false, by the count this item states above, and stays false until the owner serves. The takeover's fence then ends the owner's attach inside a recovery that would have served, and the shard has no serving process until its standby serves.",
+   "in": ["So a restart through a store outage can end this way wherever the standby can nominate. Each start that ends on a failed record read serves nothing, and at the third or a later one that comes more than `RESTART_GRACE_US` behind the first the host's bit turns false, by the count this item states above. From then on it reads false while the agent's row of the process is no fresh `Parked` or `Closing` one, so a start that parks reads healthy while its parked receipt is fresh, and a status of a served tenure ends the count. The takeover's fence then ends the owner's attach inside a recovery that would have served, and the shard has no serving process until its standby serves.",
           "While the declarations of three hosts stand at the standby's detector (`SELF_SUSPECT` of `host/agent.rs`, DECLARED-BRAKE of the host detector), no such nomination passes."]},
   {"case": "a_committed_activation_says_what_a_restart_behind_a_long_store_outage_costs",
    "document": "crates/kestrike/src/host/agent.rs",
