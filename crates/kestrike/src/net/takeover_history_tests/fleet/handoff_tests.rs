@@ -1875,8 +1875,15 @@ fn a_restart_s_handover_publishes_no_status() {
     fleet.alarms.scripted = true;
     let _inline = Inline::set();
     let grace = hosts::HANDOFF_GRACE_ROUNDS;
-    // Whether H1's agent read its host unhealthy as the restart parked, half a grace on and a grace behind that.
+    // Whether the fleet's log held H1's shard exempt as the restart parked, half a grace on and a grace behind
+    // that. The log exempts a shard in the first turn whose agent reads its holder's host unhealthy and keeps
+    // it, so the first two reads show that no turn up to them read H1 unhealthy.
     let mut unhealthy = [false; 3];
+    // H1's health bit at the same three points, read from its agent at the detector time of the agent's own
+    // turn, and the round of the last stretch behind which it first reads false: the grace's end, which the
+    // samples on either side stand clear of by more than one round.
+    let mut healthy = [false; 3];
+    let mut ended = None;
     let ran = fleet.play_script_with(draws, |fleet, live, slots| {
         let mut rounds = 0;
         while !(hosts::booted(fleet) && fleet.cells[HANDOFF_CELL].waiting.is_some()) {
@@ -1919,15 +1926,26 @@ fn a_restart_s_handover_publishes_no_status() {
             rounds += 1;
         }
         assert_eq!(fleet.parked_on(HANDOFF_CELL), [target]);
+        let health = |fleet: &Fleet<'_>| {
+            let agent = fleet.hosts[target].agent.as_ref();
+            let at = fleet.detector_now() + fleet.agent_phase(target);
+            agent.expect("the target's agent").healthy(at)
+        };
         unhealthy[0] = fleet.log.exempt.contains(&S6);
+        healthy[0] = health(fleet);
         for _ in 0..grace / 2 {
             fleet.turn(live);
         }
         unhealthy[1] = fleet.log.exempt.contains(&S6);
-        for _ in 0..grace {
+        healthy[1] = health(fleet);
+        for round in 0..grace {
             fleet.turn(live);
+            if ended.is_none() && !health(fleet) {
+                ended = Some(round);
+            }
         }
         unhealthy[2] = fleet.log.exempt.contains(&S6);
+        healthy[2] = health(fleet);
         Ok(())
     });
     let report = ran.expect("a run inside the limits");
@@ -1946,9 +1964,19 @@ fn a_restart_s_handover_publishes_no_status() {
         report.hosts.held
     );
     assert_eq!(
+        healthy,
+        [true, true, false],
+        "H1 reads healthy as its restart parks and inside the grace, and unhealthy once its silence passed it"
+    );
+    let ended = ended.expect("the grace ends inside the last stretch");
+    assert!(
+        ended > 1 && ended + 2 < grace,
+        "the grace ends {ended} rounds into the last stretch of {grace}, more than a round from each sample"
+    );
+    assert_eq!(
         unhealthy,
         [false, false, true],
-        "H1 reads healthy as its restart parks and inside the grace, and unhealthy once its silence passed it"
+        "the log exempts H1's shard in no turn up to the sample inside the grace, and holds it exempt past it"
     );
     assert_eq!(
         hosts::expected(&report),
