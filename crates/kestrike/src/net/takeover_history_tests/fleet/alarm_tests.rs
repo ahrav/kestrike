@@ -2202,6 +2202,7 @@ const UNJUDGED: [&str; 52] = [
     "metadata-unsupported",
     "owner-lost-unfenced",
     "absent-pair",
+    "first-format-held",
 ];
 
 /// The shipped catalog's rows, in catalog order, that the set of no scenario of `listed` holds, each stated set
