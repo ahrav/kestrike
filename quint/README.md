@@ -1237,11 +1237,13 @@ flip on its own: a flip that drops only the generation term breaks no property
 at these bounds, and the control removes the whole flip condition. These are
 finite checks at the stated bounds.
 
-The family lists eighteen further cases after `tenure-replay`, for the resume
-of a first acquisition: three witnesses and one mutant under `restartStep`,
+The family lists twenty further cases after `tenure-replay`: the two of
+`TakeoverSentBehindMarks` last, and ahead of them eighteen for the resume
+of a first acquisition, three witnesses and one mutant under `restartStep`,
 eight runs and six controls. They stand in
 `crates/kestrike-tools/src/quint_check/added_cases.json`, and
-[Resume of a first acquisition](#resume-of-a-first-acquisition) states each.
+[Resume of a first acquisition](#resume-of-a-first-acquisition) states each of
+the eighteen.
 
 The restart cases run under `restartStep` at `BOUND = 15`: the owner's start at
 `E = 0`, a reconciler's flip, mid-tenure events, landings of the ended
@@ -1352,12 +1354,11 @@ holder transfers the reservation; a different PRKEY leaves the holder in
 place. A successor may crash after the CAS; the record then names it with no
 standby, and its next process reads the record naming itself. A restart Report
 showing a recorded pair of another host holding, of a live attach or an ended
-one, takes the lineage arm described below. The model's arm admits a recorded
-pair whatever its entry reads; Rust's arm admits one whose attach is live or
-whose ended entry has the fence's mark behind it (`VolumeRecord::preemptable`),
-refuses `Unfenced` over a holder whose latest entry is ended with no mark and
-`RecordedHolder` for any other, so a model path over an ended,
-unmarked holder is one the code does not take. A restart Report showing nobody
+one, takes the lineage arm described below where that pair's entry is live or
+is ended with the fence's mark behind it, in the model (`preemptable`) and in
+Rust (`VolumeRecord::preemptable`). Over a holder whose latest entry is ended
+with no mark the model refuses `refusedUnfenced` and Rust `Unfenced`; Rust
+refuses `RecordedHolder` for any other. A restart Report showing nobody
 holding beside only its own and recorded pairs refuses without a flip
 (NO-HOLDER-HOLD), which a
 registration that ended without a preempt leaves; an unrecorded registrant
@@ -2934,12 +2935,11 @@ The code and the model differ in four places the replay states:
   starts its takeover only behind the mark of the owner and of the third
   host, so `Takeover::run`'s `Unfenced` refusal has no model step and no
   committed trace reaches it.
-- The model's `restartReport1` takes the lineage arm over any recorded pair of
-  another host; `Restart::run` takes it over a pair whose attach is live or
-  whose ended entry has the fence's mark behind it, refuses `Unfenced` over
-  a holder whose latest entry is ended with no mark, and `RecordedHolder` for
-  any other. Each committed trace that takes the arm
-  holds the mark behind the former owner's entry.
+- The model's `restartReport1` and `Restart::run` take the lineage arm over a
+  recorded pair of another host whose attach is live or whose ended entry has
+  the fence's mark behind it, and refuse `refusedUnfenced` and `Unfenced` over
+  a holder whose latest entry is ended with no mark. Each committed trace that
+  takes the arm holds the mark behind the former owner's entry.
 
 These requests of the code have no model step and are answered where the
 code issues them: the volume-record reread after each Report, the shard
