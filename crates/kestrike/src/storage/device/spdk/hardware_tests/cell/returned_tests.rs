@@ -17,11 +17,12 @@ use super::owner_tests::Scratch;
 use super::pattern::{Act, Fate, Pattern};
 use super::record::{Binding, IDENTITY, identity};
 use super::replace::{
-    Change, GENERATION, Held, INTENT, Intent, Report, Side, change_record, intent_record,
+    Change, GENERATION, INTENT, Intent, Report, Side, change_record, intent_record,
 };
 use super::replace_tests::{BOOT, device, listed, open_of, publish, session, started};
 use super::returned::{
-    Changed, SUPERSEDED, listed as listed_change, patterned, readmitted, recorded, refused, ruled,
+    Changed, SUPERSEDED, listed as listed_change, patterned, readmitted, recorded, recorded_as,
+    ruled, tenured,
 };
 use super::rules::{Arm, Composition, Event, Opening};
 use super::rules_tests::{KEYS, SEED, pattern};
@@ -80,6 +81,7 @@ impl Reach {
                 ordinal: 2,
                 code: "BlankDevice".to_owned(),
                 elapsed_us: Some(7_000_000),
+                other: None,
             },
         };
         Change {
@@ -281,7 +283,6 @@ impl Cycle {
             active: self.reach.a.1.to_owned(),
             label: "0123456789abcdef0123456789abcdef".to_owned(),
             successor: self.reach.b.0.to_owned(),
-            volume: self.reach.b.1.to_owned(),
         };
         let line = intent_record(self.base(), &intent);
         publish(&self.held(), &record_name(INTENT, 2), &line);
@@ -294,6 +295,30 @@ impl Cycle {
 
     fn stop_successor(&self) {
         self.end(self.reach.recorded(), Ended::Clean);
+    }
+
+    fn gate(&self, ordinal: u64, open: &OpenRecord) {
+        let line = {
+            let _cache = super::exercise::composing(Composition::Cache { named: None });
+            open_record(self.base(), ordinal, open)
+        };
+        publish(&self.held(), &record_name("open", ordinal), &line);
+        let noted = serde_json::json!({
+            "form": 1,
+            "run": self.base().run,
+            "cycle": self.base().cycle,
+            "ordinal": ordinal,
+            "owner": "gated",
+            "why": "both owners stand",
+            "checkpoint_named": false,
+            "seeded": ["shard-0"],
+            "played": ["attachment-listing"],
+            "first_publish": {"cause": "time-ceiling", "turn_us": 7},
+            "seed": SEED,
+            "keys": KEYS,
+        });
+        let name = record_name("gated", ordinal);
+        publish(&self.held(), &name, &format!("{noted}\n"));
     }
 
     fn give_back(&self, open: &OpenRecord, ended: Option<Ended>) {
@@ -571,7 +596,7 @@ fn a_second_fill_behind_a_cut_first_fill_starts_above_the_act_the_former_may_hol
 }
 
 #[test]
-fn a_first_pattern_followed_by_refills_or_a_refused_open_takes_no_second_fill() {
+fn a_second_fill_is_refused_behind_refills_or_a_refused_open_and_taken_by_the_cache_s_owner() {
     let _quiet = super::binding::spawn_quiet();
     let (pattern, reach) = (pattern(), REACHES[0]);
     let refilled = replaced(reach);
@@ -615,44 +640,20 @@ fn a_first_pattern_followed_by_refills_or_a_refused_open_takes_no_second_fill() 
         reason_code: super::rules::OPENED_COLD.to_owned(),
         ..cold((2, 1))
     };
-    {
-        let _cache = super::exercise::composing(Composition::Cache { named: None });
-        let line = open_record(gated.base(), at, &cache);
-        publish(&gated.held(), &record_name("open", at), &line);
-    }
-    let noted = serde_json::json!({
-        "form": 1,
-        "run": gated.base().run,
-        "cycle": gated.base().cycle,
-        "ordinal": at,
-        "owner": "gated",
-        "why": "both owners stand",
-        "checkpoint_named": false,
-        "seeded": ["shard-0"],
-        "played": ["attachment-listing"],
-        "first_publish": {"cause": "time-ceiling", "turn_us": 7},
-        "seed": SEED,
-        "keys": KEYS,
-    });
-    publish(
-        &gated.held(),
-        &record_name("gated", at),
-        &format!("{noted}\n"),
-    );
+    gated.gate(at, &cache);
     let read = super::exercise::opening(&gated.held(), at, gated.base());
     let (read, _) = read.unwrap().expect("the cache's open record");
     let read = super::exercise::composed(&gated.held(), at, read, gated.base(), (SEED, KEYS));
     let composition = read.map(|read| read.composition);
     let cache = Composition::Cache { named: Some(false) };
     assert_eq!(composition, Ok(cache), "the open reads as the cache's");
-    let (standing, mut b) = (listed(&gated.held()), owner(&pattern, (2, 1)));
-    let unread = gated.fill(&mut b);
+    let mut b = owner(&pattern, (2, 1));
     assert_eq!(
-        unread, 2,
-        "an open of the cache's composition takes no second pattern"
+        gated.fill(&mut b),
+        0,
+        "the cache's owner takes the second pattern"
     );
-    assert_eq!(b.asked, 0);
-    assert_eq!(listed(&gated.held()), standing);
+    assert_eq!(b.held, kept(&pattern, 3));
 }
 
 #[test]
@@ -704,6 +705,52 @@ fn a_return_refused_by_the_store_passes_shown_where_both_patterns_stand_whole() 
         assert_eq!(exit, 0, "{reach:?}");
         assert_eq!(verdict(&control), (false, "check:open", None));
     }
+}
+
+#[test]
+fn a_return_to_the_gated_owner_passes_its_stated_code_alone_and_none_until_one_is_stated() {
+    let _quiet = super::binding::spawn_quiet();
+    let reach = REACHES[0];
+    let last = reach.recorded() + 1;
+    let retired = "Exit::Retired";
+    let judged = |code: &str, tenure: (u64, u32)| {
+        let cycle = refilled(reach);
+        let open = refusal(code, Some(tenure));
+        cycle.give_back(&open, Some(Ended::Failed));
+        cycle.gate(last, &open);
+        let read = super::exercise::opening(&cycle.held(), last, cycle.base());
+        let exercise = Exercise {
+            base: Base {
+                state: cycle.held(),
+                ..cycle.base().clone()
+            },
+            ..cycle.returning(Arm::Event)
+        };
+        let (_, changed) = patterned(&exercise, pattern()).unwrap();
+        (cycle, exercise, read.unwrap().unwrap().0, changed)
+    };
+    let (cycle, exercise, open, changed) = judged(retired, (2, 1));
+    let stated = |code| recorded_as(&exercise, last, (&open, code), changed.as_ref());
+    assert_eq!(stated(Some(retired)), Some(true));
+    assert_eq!(stated(Some("Recovery::Waits")), Some(false), "another code");
+    assert_eq!(stated(None), Some(false), "no stated code");
+    let read = tenured(&exercise, open.clone(), changed.as_ref());
+    assert_eq!(
+        (read.generation, read.session),
+        (Some(1), Some(session(1, 2)))
+    );
+    assert_eq!(tenured(&exercise, open.clone(), None), open);
+
+    let (exit, result) = cycle.check(Arm::Event, None);
+    assert_eq!(
+        (exit, verdict(&result)),
+        (0, FAILED),
+        "this build states no code"
+    );
+
+    let (_cycle, exercise, former, changed) = judged(retired, (1, 2));
+    let read = recorded_as(&exercise, last, (&former, Some(retired)), changed.as_ref());
+    assert_eq!(read, Some(false), "a role read of the former's tenure");
 }
 
 #[test]
@@ -1246,224 +1293,6 @@ fn a_return_start_exits_2_with_nothing_written_where_its_directory_does_not_admi
     }
 }
 
-fn stored(generation: u64, attempts: u32, active: &str) -> Held {
-    Held {
-        generation,
-        owner: 1,
-        attempts,
-        active: active.to_owned(),
-        own: true,
-        single: true,
-        label: None,
-    }
-}
-
-fn said(active: &str, stated: &str) -> String {
-    format!(
-        "soak store: shard 1 names {active}, not {stated}; restore the soak store that last attached this volume, or bind a replacement volume into a new state directory"
-    )
-}
-
-fn stated(reason: Option<String>) -> OpenRecord {
-    OpenRecord {
-        reason,
-        ..refusal("store", None)
-    }
-}
-
-#[test]
-fn the_store_s_own_refusal_reads_superseded_with_the_last_tenure_of_the_former_generation() {
-    let _quiet = super::binding::spawn_quiet();
-    let sessions = [4_294_967_300, 4_294_967_298];
-    for (reach, session) in REACHES.into_iter().zip(sessions) {
-        let cycle = returned(reach);
-        let starter = cycle.returning(Arm::Event);
-        let (a, b) = (reach.a, reach.b);
-        let named = || (a.0, Some(a.1.to_owned()));
-        let successor = || Ok(stored(2, 1, b.1));
-        let own = stated(Some(said(b.1, a.1)));
-
-        let starter_s = |name: &str| match name {
-            "KESTRIKE_CELL_EVENT" => Some("return".into()),
-            "KESTRIKE_CELL_RUN" => Some(starter.base.run.clone().into()),
-            "KESTRIKE_CELL_CYCLE" => Some(starter.base.cycle.to_string().into()),
-            "KESTRIKE_CELL_DEVICE" => Some(starter.base.device.clone().into()),
-            "KESTRIKE_CELL_BYTES" => Some(starter.base.bytes.to_string().into()),
-            "KESTRIKE_CELL_STATE" => Some(starter.base.state.clone().into()),
-            "KESTRIKE_CELL_LIMIT_S" => Some("160".into()),
-            "KESTRIKE_CELL_WC_MANIFEST" => Some(starter.base.wc_manifest.clone().into()),
-            "KESTRIKE_CELL_WORKLOAD" => Some(starter.workload.clone().into()),
-            "KESTRIKE_CELL_SEED" => Some(SEED.to_string().into()),
-            "KESTRIKE_CELL_KEYS" => Some(KEYS.to_string().into()),
-            _ => None,
-        };
-        let held = std::fs::File::open(cycle.held()).unwrap();
-        let drawn = || super::commands::launch_of(&held).expect("a launch identifier");
-        let mut handed: HashMap<String, String> = unit_env(&starter_s, 4, "").into_iter().collect();
-        handed.extend(drawn().passed());
-        let unit = |name: &str| handed.get(name).map(std::ffi::OsString::from);
-        let mut exercise = Exercise::read(&unit).expect("the owner's variables");
-        assert_eq!(exercise.event, Event::Plain, "start withholds its event");
-        exercise.base.launch = super::inputs::Reader(&unit).launch().unwrap();
-        let (owner_s, successor_s) = (exercise.base.launch.clone(), drawn());
-        assert_ne!(owner_s.as_ref(), Some(&successor_s), "two launches");
-        let opened = Base {
-            launch: Some(successor_s),
-            ..cycle.base().clone()
-        };
-        let line = open_record(&opened, reach.recorded(), &cold((2, 1)));
-        publish(&cycle.held(), &record_name("open", reach.recorded()), &line);
-
-        let record = refused(&exercise, named(), successor, own.clone());
-        let superseded = OpenRecord {
-            reason_code: "store-superseded".to_owned(),
-            generation: Some(1),
-            session: Some(session),
-            ..own.clone()
-        };
-        assert_eq!(record, superseded, "{reach:?}");
-        let line = open_record(cycle.base(), reach.recorded() + 1, &record);
-        assert!(
-            Opening::parse(&line).is_some(),
-            "an open record of the form"
-        );
-
-        type Read<'r> = &'r dyn Fn() -> Result<Held, String>;
-        let unread: Read<'_> = &|| Err("soak store: shard 1 does not decode".to_owned());
-        let renamed: Read<'_> = &|| Ok(stored(2, 1, a.1));
-        let later: Read<'_> = &|| Ok(stored(3, 0, b.1));
-        let set_back: Read<'_> = &|| Ok(stored(2, 0, b.1));
-        let named_b: Read<'_> = &|| Ok(stored(2, 1, b.1));
-        let unasked: Read<'_> = &|| panic!("the store is read behind its own refusal alone");
-        let volume = Some(a.1.to_owned());
-        let marked = stated(Some(super::owner::MARKED.to_owned()));
-        let third = stated(Some(said(b.1, "vol-0c")));
-        let fourth = stated(Some(said("vol-0d", a.1)));
-        let other = Some("vol-0c".to_owned());
-        let sessioned = OpenRecord {
-            session: Some(session),
-            generation: Some(1),
-            ..own.clone()
-        };
-        let shaped = OpenRecord {
-            reason_code: "shape".to_owned(),
-            ..own.clone()
-        };
-        type Row<'r> = (&'r str, (&'r str, Option<String>), Read<'r>, &'r OpenRecord);
-        let rows: [Row<'_>; 15] = [
-            (
-                "a stated name the text does not refuse",
-                (a.0, other.clone()),
-                unasked,
-                &own,
-            ),
-            (
-                "a stated name that is not the former's",
-                (a.0, other),
-                unasked,
-                &third,
-            ),
-            (
-                "a store's name that is not the successor's",
-                (a.0, volume.clone()),
-                unasked,
-                &fourth,
-            ),
-            (
-                "a refusal with no text of the store",
-                (a.0, volume.clone()),
-                unasked,
-                &stated(None),
-            ),
-            ("a retirement mark", (a.0, volume.clone()), unasked, &marked),
-            ("a third cache name", (a.0, volume.clone()), unasked, &third),
-            ("a kind with no stated volume", (a.0, None), unasked, &own),
-            ("the successor's disk", (b.0, volume.clone()), unasked, &own),
-            (
-                "a store refusal under a session",
-                (a.0, volume.clone()),
-                unasked,
-                &sessioned,
-            ),
-            (
-                "another code with no session",
-                (a.0, volume.clone()),
-                unasked,
-                &shaped,
-            ),
-            (
-                "an accepted open",
-                (a.0, volume.clone()),
-                unasked,
-                &cold((1, 3)),
-            ),
-            (
-                "an unread shard record",
-                (a.0, volume.clone()),
-                unread,
-                &own,
-            ),
-            (
-                "another volume than the text's",
-                (a.0, volume.clone()),
-                renamed,
-                &own,
-            ),
-            ("another generation", (a.0, volume.clone()), later, &own),
-            (
-                "a store set back inside the successor generation",
-                (a.0, volume.clone()),
-                set_back,
-                &own,
-            ),
-        ];
-        for (row, named, held, record) in rows {
-            let kept = refused(&exercise, named, held, record.clone());
-            assert_eq!(kept, *record, "{row}, {reach:?}");
-        }
-        assert_eq!(
-            refused(&exercise, named(), named_b, own.clone()),
-            superseded
-        );
-        std::fs::remove_file(cycle.held().join(record_name(INTENT, 2))).unwrap();
-        let kept = refused(&exercise, named(), unasked, own.clone());
-        assert_eq!(kept, own, "no intent record names the two volumes");
-        cycle.intend();
-
-        let mut unactivated = reach.change();
-        unactivated.former.attempts = 0;
-        cycle.change(&unactivated);
-        let kept = refused(&exercise, named(), successor, own.clone());
-        assert_eq!(kept, own, "a former tenure of no activated session");
-        cycle.change(&level(reach));
-        let kept = refused(&exercise, named(), successor, own.clone());
-        assert_eq!(kept, own, "a successor generation that is not the next");
-        let mut beyond = reach.change();
-        beyond.former.generation = 2;
-        beyond.successor.generation = 3;
-        cycle.change(&beyond);
-        let kept = refused(&exercise, named(), successor, own.clone());
-        let behind =
-            "a store at the successor's open's session, one generation behind the record's";
-        assert_eq!(kept, own, "{behind}");
-        cycle.unrecorded();
-        let kept = refused(&exercise, named(), unasked, own.clone());
-        assert_eq!(kept, own, "no generation record");
-
-        let (later, _) = rerun(reach, 1);
-        let elsewhere = Exercise {
-            base: Base {
-                launch: exercise.base.launch.clone(),
-                ..later.returning(Arm::Event).base.clone()
-            },
-            ..exercise.clone()
-        };
-        let read = refused(&elsewhere, named(), successor, own.clone());
-        let bare = "a start refused at its bind at the generation record's ordinal";
-        assert_eq!(read, superseded, "{bare}, {reach:?}");
-    }
-}
-
 #[test]
 fn a_generation_record_that_left_its_listing_is_refused_and_a_return_s_ruling_asks_for_shown() {
     let _quiet = super::binding::spawn_quiet();
@@ -1500,22 +1329,3 @@ fn a_generation_record_that_left_its_listing_is_refused_and_a_return_s_ruling_as
     assert_eq!(ruled(unshown, Some(true)), five);
     assert_eq!(ruled(failed, Some(true)), five);
 }
-
-#[test]
-fn the_owner_s_tenure_hands_its_open_record_to_the_refusal_s_reading_ahead_of_its_row() {
-    let source: String = include_str!("commands.rs").split_whitespace().collect();
-    let hook = concat!(
-        "let(record,tenure)=open(&mutrig,dir,shape,&storages,&mutwindowed);",
-        "#[cfg(test)]letrecord={",
-        "letheld=||super::binding::shard_held(&lock.0);",
-        "super::returned::refused(exercise,(serial,binder.stated_volume()),held,record)};",
-        "reported(&mutrig.started);",
-        "letrow=record.row(warm_reads_peak(&record,tenure.as_ref()));",
-    );
-    assert_eq!(source.matches(hook).count(), 1);
-    let take = "lettaken=queued.take(lock).map_err(|error|untaken(&error))?;";
-    let device: String = include_str!("device.rs").split_whitespace().collect();
-    assert_eq!(device.matches(take).count(), 1);
-}
-
-mod act;

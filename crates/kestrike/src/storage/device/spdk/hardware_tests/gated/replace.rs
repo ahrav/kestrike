@@ -369,7 +369,7 @@ fn stopped(dir: &Path, base: &Base) -> Result<u64, String> {
     }
 }
 
-fn at_rest(lock: &crate::bind::OwnerLock, boot: &str) -> Result<(), String> {
+pub(super) fn at_rest(lock: &crate::bind::OwnerLock, boot: &str) -> Result<(), String> {
     marked(&lock.directory().anchored(), boot)?;
     match lock.mappings() {
         Err(MappingsError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -420,7 +420,7 @@ fn presented(
     Ok(held)
 }
 
-fn blank(root: Result<Vec<u8>, String>) -> Result<(), String> {
+pub(super) fn blank(root: Result<Vec<u8>, String>) -> Result<(), String> {
     let root = root.map_err(|why| format!("the spare's root area: {why}"))?;
     if root.len() != ROOT_BYTES {
         return Err(format!(
@@ -459,7 +459,7 @@ fn unrefused(dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn stored(dir: &Path) -> Result<(), String> {
+pub(super) fn stored(dir: &Path) -> Result<(), String> {
     match std::fs::symlink_metadata(dir.join(crate::soak::STORE_DIR)) {
         Ok(meta) if meta.is_dir() => {}
         Ok(_) => return Err("the soak store's name holds no directory".to_owned()),
@@ -472,7 +472,7 @@ fn stored(dir: &Path) -> Result<(), String> {
     }
 }
 
-const CUT: &str =
+pub(super) const CUT: &str =
     "the store names the spare active, so the cycle is cut and begins again at a wipe";
 
 struct Stated<'s> {
@@ -656,7 +656,7 @@ where
     Ok(value)
 }
 
-type Root<'r> = &'r dyn Fn(&Path, u64) -> Result<Vec<u8>, String>;
+pub(crate) type Root<'r> = &'r dyn Fn(&Path, u64) -> Result<Vec<u8>, String>;
 
 pub(crate) struct Reads<'r> {
     pub(crate) identity: Option<(String, String)>,
@@ -790,29 +790,36 @@ fn boot_us() -> Option<u64> {
     crate::storage::os::clock_ticks(libc::CLOCK_BOOTTIME).map(|ticks| ticks / 1_000)
 }
 
-fn root_within(node: &Path, limit_s: u64) -> Result<Vec<u8>, String> {
-    use std::io::Read;
-    use std::os::unix::fs::OpenOptionsExt;
+pub(super) fn node_within<T: Send + 'static>(
+    limit_s: u64,
+    act: impl FnOnce() -> std::io::Result<T> + Send + 'static,
+) -> Result<T, String> {
     let (sent, read) = std::sync::mpsc::channel();
-    let node = node.to_owned();
-    let reading = move || {
-        let mut bytes = vec![0; ROOT_BYTES];
-        let opened = std::fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(&node);
-        let got = opened.and_then(|mut file| file.read_exact(&mut bytes));
-        let got = got.map(|()| bytes);
-        let _ = sent.send(got.map_err(|error| format!("{:?}", error.kind())));
-    };
     std::thread::Builder::new()
-        .name("spare-root".to_owned())
-        .spawn(reading)
-        .map_err(|error| format!("the reading thread: {:?}", error.kind()))?;
+        .name("root-area".to_owned())
+        .spawn(move || {
+            let _ = sent.send(act().map_err(|error| format!("{:?}", error.kind())));
+        })
+        .map_err(|error| format!("the root area's thread: {:?}", error.kind()))?;
     match read.recv_timeout(std::time::Duration::from_secs(limit_s)) {
         Ok(got) => got,
-        Err(_) => Err(format!("no whole read inside {limit_s} s")),
+        Err(_) => Err(format!("no answer inside {limit_s} s")),
     }
+}
+
+pub(crate) fn root_within(node: &Path, limit_s: u64) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+    let node = node.to_owned();
+    node_within(limit_s, move || {
+        let mut bytes = vec![0; ROOT_BYTES];
+        let mut file = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(&node)?;
+        file.read_exact(&mut bytes)?;
+        Ok(bytes)
+    })
 }
 
 pub(super) fn replace_command(var: Var<'_>) -> i32 {

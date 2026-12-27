@@ -1427,10 +1427,10 @@ fn the_listings_are_taken_once_behind_the_witness_and_not_behind_an_earlier_refu
 #[test]
 fn a_change_cut_behind_the_flip_keeps_the_identity_of_the_volume_ahead_and_a_start_refuses_the_spare()
  {
-    use super::super::cell::binding::{shard_held, superseded};
+    use super::super::cell::binding::shard_held;
     use super::super::cell::exercise::tenure_record;
     use super::super::cell::measure::{Unclaimed, admitted_by};
-    use super::super::cell::replace::{Store, succeeded_by};
+    use super::super::cell::replace::slotted;
     let rows = [
         (
             "authority.tmp",
@@ -1441,7 +1441,7 @@ fn a_change_cut_behind_the_flip_keeps_the_identity_of_the_volume_ahead_and_a_sta
         (
             "cell-generation.2.tmp",
             "cell-generation.2",
-            "an entry stands at the staging name of cell-generation.2",
+            "the device's kind states no volume ahead of its bind",
             "is not that of",
         ),
         (
@@ -1484,21 +1484,11 @@ fn a_change_cut_behind_the_flip_keeps_the_identity_of_the_volume_ahead_and_a_sta
         assert!(refused, "{staging}: {admitted:?}");
 
         let before = held(&cell);
-        let store = Store {
-            held: &shard_held,
-            superseded: &superseded,
-        };
+        let read = || shard_held(&cell.setup.lock);
         let ended = std::cell::Cell::new(None);
         let probed = Ok(spare_device(&cell));
         let given = (&cell.base, Event::Replace);
-        let unstarted = succeeded_by(
-            probed,
-            given,
-            (None, None),
-            &cell.setup.lock,
-            &ended,
-            &store,
-        );
+        let unstarted = slotted(probed, given, (true, None), &read, &ended);
         let (exit, told) = ended.take().expect("the start's act ends the start");
         assert!(unstarted.is_err() && exit == 2, "{staging}: {told}");
         assert!(told.contains(started), "{staging}: {told}");
