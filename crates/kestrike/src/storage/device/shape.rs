@@ -9,6 +9,12 @@
 //! [`AttachShape::expected`] derives the pre-attach shape from the device kind
 //! and the record chunk length.
 //!
+//! SHAPE-FOLLOWS-GRANT: [`AttachShape::admit_serving`] derives the shape from what its driver states, the
+//! geometry's queue depth and largest transfer and the reservation limits' commands and Report deadline, and from
+//! its caller's [`HostGrant`], and requires the storage bounds, both arena buffer lengths and the table depth to
+//! match the derived shape exactly. A start that planned for another queue than its driver grants is refused by
+//! the first member that differs, with both values.
+//!
 //! ONE-RULE: [`AttachShape::derive`] is the one body that turns what the driver grants ([`DriverGrant`]), what
 //! the host grants and what is stated of the volume ([`HostGrant`]) into a [`Shaped`]: the attach shape with the
 //! write share, the buffer counts, the GETs and the PUTs that go with it. The kinds enter it as rows of data
@@ -34,7 +40,7 @@ use super::acceptance::serving_selected;
 use super::arena::BufferArena;
 use super::config::PoolKind;
 use super::disk::Disk;
-use super::geometry::DeviceGeometry;
+use super::geometry::{DeviceGeometry, ValidDeviceGeometry};
 use super::identify::AttachFacts;
 use super::reservation::ReservationLimits;
 use super::table::{TableError, check_geometry};
@@ -194,10 +200,10 @@ impl DriverGrant {
 
     /// The grant a driver states: its geometry's queue depth and largest transfer, and the commands and the Report
     /// deadline of its reservation limits.
-    pub fn of(geometry: DeviceGeometry, reservation: Option<ReservationLimits>) -> Self {
+    pub fn of(geometry: ValidDeviceGeometry, reservation: Option<ReservationLimits>) -> Self {
         Self {
-            queue: geometry.queue_depth,
-            transfer: geometry.max_transfer,
+            queue: geometry.queue_depth(),
+            transfer: geometry.max_transfer(),
             report: reservation.map(ReportShare::of),
         }
     }
@@ -302,6 +308,22 @@ impl Shaped {
 fn report_bound(deadline_us: u64, rate: u64) -> u32 {
     let commands = u128::from(deadline_us) * u128::from(rate) / 2_000_000;
     u32::try_from(commands).unwrap_or(u32::MAX)
+}
+
+impl ShapeHeld {
+    pub(crate) fn of<P: Platform>(storage: &Storage<P>, arena: &BufferArena<P>) -> Self {
+        let pools = arena.config();
+        Self {
+            read_ops: storage.read_ops,
+            read_commands: storage.read_commands,
+            read_ahead: storage.read_ahead,
+            read_buffer: pools.pool(PoolKind::ReadResponse).buffer_len,
+            receive_buffer: pools.pool(PoolKind::ReceiveWrite).buffer_len,
+            metadata_commands: storage.metadata_commands,
+            write_join: storage.write_join,
+            chunk: storage.record.chunk_len(),
+        }
+    }
 }
 
 impl AttachShape {
@@ -636,17 +658,7 @@ impl AttachShape {
         disk: &D,
         depth: u16,
     ) -> Result<Self, ShapeRefusal> {
-        let pools = arena.config();
-        let held = ShapeHeld {
-            read_ops: storage.read_ops,
-            read_commands: storage.read_commands,
-            read_ahead: storage.read_ahead,
-            read_buffer: pools.pool(PoolKind::ReadResponse).buffer_len,
-            receive_buffer: pools.pool(PoolKind::ReceiveWrite).buffer_len,
-            metadata_commands: storage.metadata_commands,
-            write_join: storage.write_join,
-            chunk: storage.record.chunk_len(),
-        };
+        let held = ShapeHeld::of(storage, arena);
         let kind = disk.attach_facts().map(|facts| facts.kind);
         Self::admit_granted_held(&held, disk.geometry(), kind, depth)
     }
@@ -665,19 +677,50 @@ impl AttachShape {
         Ok(shape)
     }
 
+    /// Derives the shape of `disk` under `host` and holds the storage, the arena and `depth` to it
+    /// (SHAPE-FOLLOWS-GRANT).
+    ///
     /// # Errors
     ///
     /// `admit_serving` returns [`ShapeRefusal::Kind`] when the driver's attach facts report `DeviceKind::Nvme`
     /// or `DeviceKind::Hdd` and `serving_selected(kind)` is `false`, before shape validation. For every other driver it
-    /// returns the refusals of [`admit_granted`](Self::admit_granted).
+    /// returns the refusals of [`admit_derived`](Self::admit_derived).
     pub fn admit_serving<P: Platform, D: Disk>(
         storage: &Storage<P>,
         arena: &BufferArena<P>,
         disk: &D,
         depth: u16,
-    ) -> Result<Self, ShapeRefusal> {
+        host: &HostGrant,
+    ) -> Result<Shaped, ShapeRefusal> {
         Self::admit_kind(disk.attach_facts())?;
-        Self::admit_granted(storage, arena, disk, depth)
+        let held = ShapeHeld::of(storage, arena);
+        let kind = disk.attach_facts().map(|facts| facts.kind);
+        let granted = (disk.geometry(), disk.reservation_limits());
+        Self::admit_derived(&held, granted, kind, depth, host)
+    }
+
+    /// [`derive`](Self::derive) from the driver's `geometry` and `reservation` and from `host`, then the
+    /// comparison of `held` and `depth` with the derived shape, member for member.
+    ///
+    /// # Errors
+    ///
+    /// In this order: `Table(Geometry(..))` for an invalid geometry; the refusals of [`derive`](Self::derive);
+    /// [`ShapeRefusal::Departs`] for the first member that differs from the derived shape, in the order of
+    /// [`ShapeMember`]'s variants; [`ShapeRefusal::Table`] where [`CommandTable::check_driver`] refuses a table of
+    /// `depth` slots over the device.
+    pub(crate) fn admit_derived(
+        held: &ShapeHeld,
+        (geometry, reservation): (DeviceGeometry, Option<ReservationLimits>),
+        kind: Option<DeviceKind>,
+        depth: u16,
+        host: &HostGrant,
+    ) -> Result<Shaped, ShapeRefusal> {
+        let valid = (geometry.validate())
+            .map_err(|error| ShapeRefusal::Table(TableError::Geometry(error)))?;
+        let driver = DriverGrant::of(valid, reservation);
+        let shaped = Self::derive(kind, &driver, held.chunk, host)?;
+        shaped.shape.admit(held, geometry, depth)?;
+        Ok(shaped)
     }
 
     /// # Errors

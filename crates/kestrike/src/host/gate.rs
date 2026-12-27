@@ -21,7 +21,7 @@
 
 #[cfg(kestrike_lab)]
 use crate::failover::assignment::AuthenticatedAssignment;
-use crate::storage::{AttachShape, BufferArena, Disk, Platform, ShapeRefusal, Storage};
+use crate::storage::{AttachShape, BufferArena, Disk, HostGrant, Platform, ShapeRefusal, Storage};
 
 // `env!` refuses an unset marker when the macro expands, and the assertion refuses an empty one when the constant
 // is evaluated, each with the guard's one message. Both macros are named through `::core`, so a macro that a
@@ -131,9 +131,10 @@ impl HostGate {
         arena: &BufferArena<P>,
         disk: &D,
         depth: u16,
+        host: &HostGrant,
     ) -> Result<(), ShapeRefusal> {
         match self.shaped() {
-            true => AttachShape::admit_serving(storage, arena, disk, depth).map(|_| ()),
+            true => AttachShape::admit_serving(storage, arena, disk, depth, host).map(|_| ()),
             false => Ok(()),
         }
     }
@@ -155,8 +156,8 @@ impl HostGate {
     /// predicate, so a test build without the lab cfg compiles no lab constructor. A build without `test` has
     /// the unit as the gate's one value. A test build under the lab cfg gives the gate the value of
     /// `HostGate::serving`.
-    /// `HostGate::admit` holds a lab gate to the shape [`AttachShape::granted`] returns: the device-kind shape
-    /// when attach facts supply the kind and `granted >= shape.buffer_bytes`, else `AttachShape::select(granted, chunk)`.
+    /// `HostGate::admit` holds a lab gate to the shape [`AttachShape::derive`] returns for the driver's grant and
+    /// the caller's [`HostGrant`]: for a volume of which no rate is stated, the shape of [`AttachShape::granted`].
     #[cfg(kestrike_lab)]
     pub fn lab(_qualification: &LabQualification) -> Self {
         Self(

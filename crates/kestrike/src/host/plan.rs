@@ -188,10 +188,10 @@ use crate::storage::page_coverage::loaded_within;
 
 use crate::storage::{
     AttachShape, BufferConfig, CaptureConfig, CapturePolicy, Cleanup, ClockContract, ClockScale,
-    CpuSet, EXTENT_PAYLOAD, EngineBudget, FeedContract, HostShare, HugepageSize, IO_UNIT, NodeMask,
-    PlacementConfig, Platform, PoolKind, PoolSpec, RecordConfig, RecoveryLimits, SpdkConfig,
-    Storage, StorageCharges, StorageConfig, TickConfig, ValidatedBufferConfig, ValidatedConfig,
-    VolumeConfig, VolumeWatermarks,
+    CpuSet, EXTENT_PAYLOAD, EngineBudget, FeedContract, HostGrant, HostShare, HugepageSize,
+    IO_UNIT, NodeMask, PlacementConfig, Platform, PoolKind, PoolSpec, RecordConfig, RecoveryLimits,
+    SpdkConfig, Storage, StorageCharges, StorageConfig, TickConfig, ValidatedBufferConfig,
+    ValidatedConfig, VolumeConfig, VolumeWatermarks,
 };
 
 /// The three keys of the configuration that size the storage.
@@ -901,6 +901,12 @@ impl Plan {
 
     pub fn depth(&self) -> u16 {
         self.shape.table_depth
+    }
+
+    /// What the plan's host grants the owner and what the configuration states of its volume, for the serving
+    /// gate, which derives the attach shape from it and from the driver's grant.
+    pub fn grant(&self) -> HostGrant {
+        HostGrant::UNSTATED
     }
 
     pub fn spdk(&self) -> SpdkConfig {

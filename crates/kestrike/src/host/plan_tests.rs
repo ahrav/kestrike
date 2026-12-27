@@ -282,7 +282,7 @@ fn the_serving_gate_admits_the_shape_of_the_lab_configurations_plan() {
         mode: Mode::Direct,
         script: SCRIPT,
     });
-    let admitted = HostGate::serving().admit(&storage, &arena, &disk, plan.depth());
+    let admitted = HostGate::serving().admit(&storage, &arena, &disk, plan.depth(), &plan.grant());
     assert_eq!(admitted, Ok(()));
 }
 
@@ -362,7 +362,13 @@ impl Composed {
         let mut facts = facts_for(MEDIA, max_transfer);
         facts.kind = kind;
         let (disk, _control) = sim_attached(config, media(MEDIA), facts);
-        HostGate::serving().admit(&self.storage, &self.arena, &disk, self.plan.depth())
+        HostGate::serving().admit(
+            &self.storage,
+            &self.arena,
+            &disk,
+            self.plan.depth(),
+            &self.plan.grant(),
+        )
     }
 }
 
@@ -1665,6 +1671,7 @@ fn served<D: Disk, S: Store, L: WatermarkLog>(
         storage,
         clock: ScriptedClock::trusted(),
         depth: plan.depth(),
+        grant: plan.grant(),
         tick: TICK,
     };
     let bootstrap = || {

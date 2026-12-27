@@ -448,6 +448,7 @@ where
             storage,
             clock: lab_clock(),
             depth: plan.depth(),
+            grant: plan.grant(),
             tick: plan::TICK,
         },
         endpoint: Endpoint {

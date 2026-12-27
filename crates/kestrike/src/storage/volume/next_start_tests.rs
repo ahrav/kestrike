@@ -7,8 +7,8 @@ use std::rc::Rc;
 use super::super::config::StorageConfig;
 use super::super::device::sim::{Media, SimConfig, SimControl, SimDisk, sim_attached};
 use super::super::device::{
-    AttachFacts, AttachShape, BufferArena, BufferConfigError, Disk, Operation, PoolKind, PoolSpec,
-    ReservationLimits, ShapeMember, ShapeRefusal, TableError,
+    AttachFacts, AttachShape, BufferArena, BufferConfigError, Disk, HostGrant, Operation, PoolKind,
+    PoolSpec, ReservationLimits, ShapeMember, ShapeRefusal, TableError,
 };
 use super::super::ledger::EngineBudget;
 use super::super::mapping::Region;
@@ -69,6 +69,8 @@ pub(crate) struct Composition {
     pub(crate) inputs: Option<ReservationLimits>,
     pub(crate) window_us: u64,
     pub(crate) queue_depth: u32,
+    /// The start's host grant: what a shaped start's attach shape is derived from beside `queue_depth`.
+    pub(crate) grant: HostGrant,
     pub(crate) intervals: usize,
     pub(crate) reading: StartReading,
     pub(crate) chain: Chain,
@@ -144,6 +146,7 @@ impl Composition {
             inputs: None,
             window_us: u64::MAX,
             queue_depth: u32::from(DEPTH),
+            grant: HostGrant::UNSTATED,
             intervals: 4,
             reading: READY,
             chain: Chain {
@@ -190,6 +193,7 @@ impl Composition {
             index: Some(self.index()),
             buffers: self.buffers(),
             depth: self.depth,
+            grant: self.grant,
             tick: self.tick,
             clock: self.clock,
             serving_clock: &*self.serving.1,
@@ -367,7 +371,10 @@ fn attached_over<D: Disk>(
     next: &NextStart<'_>,
 ) -> Result<(), StartRefusal> {
     if next.shaped {
-        (AttachShape::admit_granted(storage, arena, &disk, next.depth))
+        let held = Composed::of(storage).shape_held(&Pooled::of(arena));
+        let kind = disk.attach_facts().map(|facts| facts.kind);
+        let granted = (disk.geometry(), disk.reservation_limits());
+        AttachShape::admit_derived(&held, granted, kind, next.depth, &next.grant)
             .map_err(StartRefusal::Shape)?;
     }
     let mut budget = next.budget;
@@ -1349,7 +1356,8 @@ fn a_composition_that_departs_from_the_granted_shape_is_refused_by_the_shape_s_o
             ..facts(BUFFER)
         };
         let (disk, _control) = sim_attached(config_for(7), Rc::clone(&written.media), sealed);
-        let refused = AttachShape::admit_serving(&storage, &arena, &disk, DEPTH).err();
+        let refused =
+            AttachShape::admit_serving(&storage, &arena, &disk, DEPTH, &HostGrant::UNSTATED).err();
         assert_eq!(
             refused,
             Some(ShapeRefusal::Kind(kind)),
@@ -1440,6 +1448,73 @@ fn a_restart_over_a_device_of_a_262_144_grant_is_admitted_in_the_shape_of_the_de
             let admitted = volume.admit_start(&next.start(), Some(sourced(&written, &layout)));
             assert_eq!(admitted, expected, "{kind}: the admission of that start");
         }
+    }
+}
+
+/// A start derives its shape from the queue its own driver grants, whatever table the serving volume holds.
+/// The serving volume stands over a table of 8. Under 256,000 operations a second, 64 MiB of read buffers and
+/// 24 MiB of write buffers, a driver with no Reports that grants 64 commands leaves 63 slots beside the metadata
+/// command: 15 kept for the writes and 48 reads of one command each. One that grants 192 leaves 191: the 128 GETs
+/// that 256 buffers back, and 63 writes. Each start is admitted on its own queue and refused on the other's by
+/// the first member that differs. An admission that derived from the serving driver's queue, or that compared
+/// a start with the serving volume's shape, would refuse both.
+#[test]
+fn a_start_on_a_smaller_queue_derives_its_shape_from_its_own_grant_and_is_admitted() {
+    let written = written();
+    let grant = HostGrant {
+        read_bytes: 64 << 20,
+        write_bytes: 24 << 20,
+        operations: Some(256_000),
+        bytes: None,
+        clients: 2,
+    };
+    let shaped = |(reads, depth): (u32, u16), queue: u32| {
+        let pools = specs_with((4, 262_144), (9, 262_144), maintenance_len(), 0);
+        Composition::over(pools, BUDGET).changed(|c| {
+            let volume = &mut c.storage.volume;
+            (volume.read_ops, volume.read_commands, volume.read_ahead) = (reads, reads, 0);
+            (c.depth, c.queue_depth, c.grant) = (depth, queue, grant);
+            c.shaped = true;
+        })
+    };
+    let (small, large) = ((48, 64), (128, 192));
+    let (storage, arena) = (
+        storage(1),
+        super::super::volume_fixture::arena_with(POOLS.0, POOLS.1),
+    );
+    let authority = authority(&written, layout(), None).expect("the record names a checkpoint");
+    let attached = Volume::attach(
+        &storage,
+        &arena,
+        wide_of(DeviceKind::Ebs, &written, u32::from(DEPTH)),
+        ScriptedClock::trusted(),
+        authority,
+        DEPTH,
+        TICK,
+        &mut EngineBudget::new(BUDGET),
+    );
+    let volume = attached.map_err(|(refused, _)| refused);
+    let volume = volume.expect("the serving composition attaches");
+    let layout = layout();
+    let departs = |held, shape| {
+        Err(StartRefusal::Shape(ShapeRefusal::Departs {
+            member: ShapeMember::ReadOps,
+            held,
+            shape,
+        }))
+    };
+    for (members, queue, expected) in [
+        (small, 64, Ok(())),
+        (large, 192, Ok(())),
+        (small, 192, departs(48, 128)),
+        (large, 64, departs(128, 48)),
+    ] {
+        let next = shaped(members, queue);
+        let disk = wide_of(DeviceKind::Ebs, &written, queue);
+        let started = started_on(&next, &written, disk);
+        assert_eq!(started, expected, "the start on a queue of {queue}");
+        let admitted = volume.admit_start(&next.start(), Some(sourced(&written, &layout)));
+        assert_eq!(admitted, expected, "the admission of that start");
     }
 }
 

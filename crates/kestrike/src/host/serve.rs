@@ -9,9 +9,10 @@
 //!   fencing covers every FILL and INVALIDATE the tenure admits.
 //! - ONE-ATTACH: an incarnation attaches its volume once and reaches `Live` only through the bootstrap of that
 //!   attach.
-//! - SHAPE-BEFORE-ATTACH: [`bring_up`] calls `HostGate::admit` on the storage, the arena, the driver and the table
-//!   depth before [`Volume::attach`]. A refusal yields [`Exit::Fault`] and returns the driver in
-//!   [`Custody::Driver`].
+//! - SHAPE-BEFORE-ATTACH: [`bring_up`] calls `HostGate::admit` on the storage, the arena, the driver, the table
+//!   depth and the host's grant before [`Volume::attach`]. The gate derives the shape from what the driver grants
+//!   and from that grant, and holds the other three to it. A refusal yields [`Exit::Fault`] and returns the
+//!   driver in [`Custody::Driver`].
 //! - CUSTODY-RETURNS: a bring-up that ends short of `Live` returns the transport and the value that holds the
 //!   driver, in [`Custody`], so the caller can stop the driver.
 //! - HOST-LOSS-KEEPS-VOLUME: a bring-up that ends short of `Live` requests a flip only where the tenure's authority
@@ -94,8 +95,8 @@ use crate::net::{
 use crate::storage::portable::ClockReason;
 use crate::storage::store::{Client, Read, Store, StoreError, WatermarkLog};
 use crate::storage::{
-    AuthorityReport, Basis, Disk, EngineBudget, FormatId, Labeled, LoadCause, LoadRefusal,
-    MetadataOutcome, OpenReason, PhysicalClock, Platform, RECOVERY_PHASES, Readiness,
+    AuthorityReport, Basis, Disk, EngineBudget, FormatId, HostGrant, Labeled, LoadCause,
+    LoadRefusal, MetadataOutcome, OpenReason, PhysicalClock, Platform, RECOVERY_PHASES, Readiness,
     RecoveryPhase, Storage, TickConfig, Volume, contain,
 };
 
@@ -104,6 +105,9 @@ pub struct Attachment<'s, P: Platform> {
     pub storage: &'s Storage<P>,
     pub clock: Box<dyn PhysicalClock>,
     pub depth: u16,
+    /// What the host grants the owner and what is stated of its volume: the gate derives the attach shape from
+    /// it and from the driver's grant.
+    pub grant: HostGrant,
     pub tick: TickConfig,
 }
 
@@ -909,6 +913,7 @@ where
         storage,
         clock,
         depth,
+        grant,
         tick,
     } = attachment;
     let Endpoint {
@@ -961,7 +966,7 @@ where
     // its driver drops once inside an unwind boundary, and the same payload resumes: an unwind of the check is
     // no refusal of the shape.
     let admitted = match catch_unwind(AssertUnwindSafe(|| {
-        gate.admit(storage, arena, &disk, depth)
+        gate.admit(storage, arena, &disk, depth, &grant)
     })) {
         Ok(admitted) => admitted,
         Err(payload) => {

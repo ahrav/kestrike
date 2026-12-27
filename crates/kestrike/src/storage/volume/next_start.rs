@@ -29,7 +29,7 @@
 use super::super::capture::MembersUnread;
 use super::super::config::{ConfigError, StorageConfig};
 use super::super::device::{
-    AttachShape, BufferConfig, BufferConfigError, Disk, ReservationLimits, ShapeRefusal,
+    AttachShape, BufferConfig, BufferConfigError, Disk, HostGrant, ReservationLimits, ShapeRefusal,
     arena_admitted,
 };
 use super::super::init::{self, InitError};
@@ -57,6 +57,9 @@ pub struct NextStart<'c> {
     pub index: Option<IndexConfig<'c>>,
     pub buffers: BufferConfig<'c>,
     pub depth: u16,
+    /// What the start's host grants its owner and what is stated of its volume. A shaped start's admission
+    /// derives the attach shape from it and from `queue_depth`, the start's own driver's grant.
+    pub grant: HostGrant,
     pub tick: TickConfig,
     pub clock: ProviderShape,
     pub serving_clock: &'c dyn ServingClock,
@@ -500,7 +503,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             AttachShape::admit_kind(driven.facts).map_err(StartRefusal::Shape)?;
             let held = composed.shape_held(&pooled);
             let kind = driven.facts.map(|facts| facts.kind);
-            AttachShape::admit_granted_held(&held, driven.geometry, kind, next.depth)
+            let granted = (driven.geometry, driven.reservation);
+            AttachShape::admit_derived(&held, granted, kind, next.depth, &next.grant)
                 .map_err(StartRefusal::Shape)?;
         }
         let mut budget = next.budget;

@@ -34,8 +34,8 @@ use crate::storage::volume_fixture::{MEDIA, TICK, facts_for, pools_with};
 use crate::storage::warm_sim::{storage_changed, storage_with_fills};
 use crate::storage::{
     AtomicsRefusal, AttachError, AttachShape, BufferArena, DeriveRefusal, DeviceGeometryError,
-    Disk, EngineBudget, MetadataOutcome, OpenReason, Operation, PoolKind, Readiness, ShapeMember,
-    ShapeRefusal, Storage, TableError, Volume,
+    Disk, EngineBudget, HostGrant, MetadataOutcome, OpenReason, Operation, PoolKind, Readiness,
+    ShapeMember, ShapeRefusal, Storage, TableError, Volume,
 };
 
 const EBS: AttachShape = AttachShape::EBS;
@@ -115,6 +115,7 @@ fn attachment(storage: &Storage<TestPlatform>, depth: u16) -> Attachment<'_, Tes
         storage,
         clock: ScriptedClock::trusted(),
         depth,
+        grant: HostGrant::UNSTATED,
         tick: TICK,
     }
 }
@@ -468,7 +469,7 @@ fn a_largest_transfer_below_one_unit_is_refused_as_the_geometry_s_ahead_of_the_h
     let (disk, _control) = device(&registry, 16, 4095);
     let (storage, arena) = (storage_of(EBS), arena(262_144, 262_144));
     assert_eq!(
-        HostGate::serving().admit(&storage, &arena, &disk, 16),
+        HostGate::serving().admit(&storage, &arena, &disk, 16, &HostGrant::UNSTATED),
         Err(ShapeRefusal::Table(TableError::Geometry(
             DeviceGeometryError::ZeroMaxTransfer { max_transfer: 4095 }
         )))
@@ -525,7 +526,13 @@ fn the_serving_gate_admits_the_composition_a_196_608_grant_selects() {
     let shape = selected(131_072);
     let (storage, arena) = (storage_of(shape), arena(131_072, 131_072));
     assert_eq!(
-        HostGate::serving().admit(&storage, &arena, &disk, shape.table_depth),
+        HostGate::serving().admit(
+            &storage,
+            &arena,
+            &disk,
+            shape.table_depth,
+            &HostGrant::UNSTATED
+        ),
         Ok(())
     );
 }
@@ -631,7 +638,10 @@ fn refuses_each_input_that_departs(shape: AttachShape, granted: u32) {
     let (disk, _control) = device(&registry, u32::from(shape.table_depth), granted);
     let buffer = shape.buffer_bytes;
     let (storage, arena, depth) = (storage_of(shape), arena(buffer, buffer), shape.table_depth);
-    assert_eq!(gate.admit(&storage, &arena, &disk, depth), Ok(()));
+    assert_eq!(
+        gate.admit(&storage, &arena, &disk, depth, &HostGrant::UNSTATED),
+        Ok(())
+    );
 
     let departs = |member, held, shape| {
         Err(ShapeRefusal::Departs {
@@ -683,23 +693,35 @@ fn refuses_each_input_that_departs(shape: AttachShape, granted: u32) {
         (&joined, ShapeMember::WriteJoin, 262_144, shape.write_join),
     ] {
         assert_eq!(
-            gate.admit(storage, &arena, &disk, depth),
+            gate.admit(storage, &arena, &disk, depth, &HostGrant::UNSTATED),
             departs(member, held, held_by_shape),
             "{member:?}"
         );
     }
     let half = buffer / 2;
     assert_eq!(
-        gate.admit(&storage, &self::arena(half, buffer), &disk, depth),
+        gate.admit(
+            &storage,
+            &self::arena(half, buffer),
+            &disk,
+            depth,
+            &HostGrant::UNSTATED
+        ),
         departs(ShapeMember::ReadBuffer, half, buffer)
     );
     assert_eq!(
-        gate.admit(&storage, &self::arena(buffer, half), &disk, depth),
+        gate.admit(
+            &storage,
+            &self::arena(buffer, half),
+            &disk,
+            depth,
+            &HostGrant::UNSTATED
+        ),
         departs(ShapeMember::ReceiveBuffer, half, buffer)
     );
     for depth in [depth - 1, depth + 1] {
         assert_eq!(
-            gate.admit(&storage, &arena, &disk, depth),
+            gate.admit(&storage, &arena, &disk, depth, &HostGrant::UNSTATED),
             departs(
                 ShapeMember::TableDepth,
                 u32::from(depth),
@@ -708,7 +730,7 @@ fn refuses_each_input_that_departs(shape: AttachShape, granted: u32) {
         );
     }
     assert_eq!(
-        gate.admit(&more_ops, &arena, &disk, depth - 1),
+        gate.admit(&more_ops, &arena, &disk, depth - 1, &HostGrant::UNSTATED),
         departs(ShapeMember::ReadOps, shape.read_ops + 1, shape.read_ops)
     );
 }
@@ -729,7 +751,7 @@ fn an_ebs_composition_over_a_131_072_grant_departs_at_its_first_member() {
     let (disk, _control) = device(&registry, 16, 131_072);
     let (storage, arena) = (storage_of(EBS), arena(262_144, 262_144));
     assert_eq!(
-        HostGate::serving().admit(&storage, &arena, &disk, 16),
+        HostGate::serving().admit(&storage, &arena, &disk, 16, &HostGrant::UNSTATED),
         Err(ShapeRefusal::Departs {
             member: ShapeMember::ReadCommands,
             held: 8,
@@ -744,11 +766,11 @@ fn a_qualified_gate_admits_a_fixture_composition_that_the_serving_gate_refuses()
     let (disk, _control) = device(&registry, 8, 16_384);
     let (storage, arena) = (crate::storage::warm_sim::storage(1), arena(16_384, 16_384));
     assert_eq!(
-        HostGate::qualified().admit(&storage, &arena, &disk, 8),
+        HostGate::qualified().admit(&storage, &arena, &disk, 8, &HostGrant::UNSTATED),
         Ok(())
     );
     assert_eq!(
-        HostGate::serving().admit(&storage, &arena, &disk, 8),
+        HostGate::serving().admit(&storage, &arena, &disk, 8, &HostGrant::UNSTATED),
         Err(ShapeRefusal::Departs {
             member: ShapeMember::ReadOps,
             held: 4,
@@ -768,7 +790,7 @@ fn the_serving_gate_refuses_a_driver_of_kind_nvme_or_hdd_by_its_kind_before_the_
     let registry = shared_table(Vec::new());
     let (ebs, _control) = device_of(DeviceKind::Ebs, &registry, queue, grant);
     assert_eq!(
-        HostGate::serving().admit(&storage, &arena, &ebs, depth),
+        HostGate::serving().admit(&storage, &arena, &ebs, depth, &HostGrant::UNSTATED),
         Ok(()),
         "premise: the composition holds the ebs shape"
     );
@@ -777,24 +799,24 @@ fn the_serving_gate_refuses_a_driver_of_kind_nvme_or_hdd_by_its_kind_before_the_
         let (disk, _control) = device_of(kind, &registry, queue, grant);
         let refusal = ShapeRefusal::Kind(kind);
         assert_eq!(
-            HostGate::serving().admit(&storage, &arena, &disk, depth),
+            HostGate::serving().admit(&storage, &arena, &disk, depth, &HostGrant::UNSTATED),
             Err(refusal),
             "{kind}: a gate that admits by the attach shape alone passes this driver"
         );
         assert!(
             matches!(
-                HostGate::serving().admit(&storage, &arena, &ebs, depth - 1),
+                HostGate::serving().admit(&storage, &arena, &ebs, depth - 1, &HostGrant::UNSTATED),
                 Err(ShapeRefusal::Departs { .. })
             ),
             "premise: one slot below the shape's depth the shape refuses the ebs driver"
         );
         assert_eq!(
-            HostGate::serving().admit(&storage, &arena, &disk, depth - 1),
+            HostGate::serving().admit(&storage, &arena, &disk, depth - 1, &HostGrant::UNSTATED),
             Err(refusal),
             "{kind}: a gate that checks the shape ahead of the kind reads the shape's refusal here"
         );
         assert_eq!(
-            HostGate::qualified().admit(&storage, &arena, &disk, depth),
+            HostGate::qualified().admit(&storage, &arena, &disk, depth, &HostGrant::UNSTATED),
             Ok(()),
             "{kind}: the fixture gate"
         );
@@ -930,8 +952,9 @@ fn a_geometry_that_unwinds_in_the_shape_s_admission_reaches_the_caller_behind_th
     }
 }
 
-/// Volume attach reads the driver's reservation limits twice during pre-claim checks and four times during
-/// post-claim command-table construction.
+/// The shape check reads the driver's reservation limits once, for the reservation commands and the Report
+/// deadline the shape is derived from. Volume attach then reads them twice during pre-claim checks and four
+/// times during post-claim command-table construction.
 /// A read that unwinds is no refusal: the caller of the start-up receives the read's own payload, and the
 /// authority's serving clock drops once, while its thread is not panicking, under a clock whose drop unwinds and
 /// under one that drops in quiet. Ahead of the claim the authority stayed with the start-up, which dropped it
@@ -945,7 +968,7 @@ fn a_geometry_that_unwinds_in_the_shape_s_admission_reaches_the_caller_behind_th
 fn reservation_limits_that_unwind_inside_the_attach_reach_the_caller_behind_the_authority_s_drop() {
     // `passes` counts successful reservation-limit reads before the next read unwinds. `claimed` distinguishes a
     // command-table build unwind from a pre-claim check unwind.
-    let reads = (0..6).map(|passes| (passes, passes >= 2));
+    let reads = (0..7).map(|passes| (passes, passes >= 3));
     for ((passes, claimed), unwinds) in reads.flat_map(|read| [(read, true), (read, false)]) {
         let gate = HostGate::serving();
         let registry = shared_table(Vec::new());
@@ -1222,3 +1245,77 @@ fn an_unwind_inside_the_owner_s_start_reaches_the_caller_behind_the_bundle_s_dro
 
 #[path = "gate_served_tests.rs"]
 mod served;
+
+/// Under a stated rate the serving gate derives the shape from the queue its driver grants and holds the start
+/// to it. The volume ends 16,000 operations a second, 800 in half the Report deadline of 100 ms, so the queue
+/// binds: 64 commands give 46 reads and a table of 64, and 192 give 128 reads and a table of 192, each worked by
+/// hand in the rule's own cases. A start composed for one queue is refused over the other by its first member,
+/// and so is one that kept the `ebs` shape. A volume of 100 operations a second ends 5 commands in that time and
+/// is refused by the bound, under the 16 of the `ebs` shape. With no rate stated the same drivers hold the `ebs`
+/// shape at each queue.
+#[test]
+fn the_serving_gate_holds_a_start_to_the_shape_its_driver_s_queue_gives_under_a_stated_rate() {
+    let gate = HostGate::serving();
+    let registry = shared_table(Vec::new());
+    let limits = crate::storage::ReservationLimits::new(8, 2, 100_000, 100_000);
+    let limits = limits.expect("limits of a Report deadline of 100 ms");
+    let driver = |queue| device(&registry, queue, 262_144).0.with_limits(limits);
+    let io2 = HostGrant {
+        read_bytes: 64 << 20,
+        write_bytes: 24 << 20,
+        operations: Some(16_000),
+        bytes: None,
+        clients: 2,
+    };
+    let shape = |reads, table_depth| AttachShape {
+        read_ops: reads,
+        read_commands: reads,
+        table_depth,
+        ..EBS
+    };
+    let (small, large) = (shape(46, 64), shape(128, 192));
+    let arena = arena(262_144, 262_144);
+    let departs = |held, shape| {
+        Err(ShapeRefusal::Departs {
+            member: ShapeMember::ReadOps,
+            held,
+            shape,
+        })
+    };
+    for (queue, held, expected) in [
+        (64, small, Ok(())),
+        (192, large, Ok(())),
+        (192, small, departs(46, 128)),
+        (64, large, departs(128, 46)),
+        (192, EBS, departs(8, 128)),
+    ] {
+        let admitted = gate.admit(
+            &storage_of(held),
+            &arena,
+            &driver(queue),
+            held.table_depth,
+            &io2,
+        );
+        assert_eq!(admitted, expected, "{held:?} over a queue of {queue}");
+    }
+    let slow = HostGrant {
+        operations: Some(100),
+        ..io2
+    };
+    assert_eq!(
+        gate.admit(&storage_of(EBS), &arena, &driver(192), 16, &slow),
+        Err(ShapeRefusal::ReportBound {
+            bound: 5,
+            today: 16
+        })
+    );
+    for queue in [64, 192] {
+        let unstated = HostGrant::UNSTATED;
+        assert_eq!(
+            gate.admit(&storage_of(EBS), &arena, &driver(queue), 16, &unstated),
+            Ok(())
+        );
+        let raised = gate.admit(&storage_of(large), &arena, &driver(queue), 192, &unstated);
+        assert_eq!(raised, departs(128, 8), "a queue of {queue}");
+    }
+}
