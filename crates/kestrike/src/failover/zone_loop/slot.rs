@@ -66,7 +66,6 @@ struct Clock {
     unready: bool,
     waited: bool,
     withheld: bool,
-    paused: bool,
     /// An `Attach` step's volume read has restarted this entry's clock.
     read: bool,
 }
@@ -96,6 +95,7 @@ pub struct Slots {
     clocks: BTreeMap<Shard, Clock>,
     passed: BTreeMap<(Shard, Host), Passed>,
     walks: BTreeMap<Shard, Walk>,
+    paused: BTreeSet<Shard>,
 }
 
 impl Slots {
@@ -140,10 +140,12 @@ impl Slots {
         }
     }
 
-    pub(super) fn pause(&mut self, shard: Shard) {
-        if let Some(clock) = self.clocks.get_mut(&shard) {
-            clock.paused = true;
-        }
+    pub(super) fn pause(&mut self, shards: BTreeSet<Shard>) {
+        self.paused = shards;
+    }
+
+    pub(super) fn paused(&self, shard: Shard) -> bool {
+        self.paused.contains(&shard)
     }
 
     pub(super) fn owner_waits(&mut self, shard: Shard, host: Host) {
@@ -159,13 +161,15 @@ impl Slots {
     }
 
     pub(super) fn withheld_attaches(&self) -> impl Iterator<Item = (VolumeId, u32)> + '_ {
-        let withheld = (self.clocks.values()).filter(|clock| clock.withheld || clock.paused);
-        withheld.filter_map(|clock| Some((clock.volume, clock.attempt.1?)))
+        let held =
+            |(shard, clock): &(&Shard, &Clock)| clock.withheld || self.paused.contains(shard);
+        let withheld = self.clocks.iter().filter(held);
+        withheld.filter_map(|(_, clock)| Some((clock.volume, clock.attempt.1?)))
     }
 
     pub(super) fn paused_attaches(&self) -> impl Iterator<Item = (VolumeId, u32)> + '_ {
-        let paused = self.clocks.values().filter(|clock| clock.paused);
-        paused.filter_map(|clock| Some((clock.volume, clock.attempt.1?)))
+        let paused = (self.clocks.iter()).filter(|(shard, _)| self.paused.contains(shard));
+        paused.filter_map(|(_, clock)| Some((clock.volume, clock.attempt.1?)))
     }
 
     pub(super) fn unready(&self, shard: Shard, host: Host) -> bool {
@@ -221,6 +225,7 @@ impl Slots {
             clocks: BTreeMap::new(),
             passed: passed.collect(),
             walks: BTreeMap::new(),
+            paused: BTreeSet::new(),
         }
     }
 
@@ -247,6 +252,7 @@ impl Slots {
             clocks: BTreeMap::new(),
             passed: marked.collect(),
             walks: walk.map(|walk| (shard, walk)).into_iter().collect(),
+            paused: BTreeSet::new(),
         }
     }
 
@@ -330,6 +336,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             clocks,
             passed,
             walks,
+            paused: silenced,
         } = &mut self.survey.slots;
         let stand = |clock: &mut Clock| {
             clock.since_us = clock.since_us.saturating_add(gap_us).min(now_us);
@@ -343,7 +350,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         };
         let mut stood = BTreeSet::new();
         for (&shard, clock) in clocks.iter_mut() {
-            let waited = std::mem::take(&mut clock.waited) | std::mem::take(&mut clock.paused);
+            let waited = std::mem::take(&mut clock.waited) | silenced.contains(&shard);
             if waited || clock.withheld || paused || unread(shard) {
                 stand(clock);
                 stood.insert(shard);
@@ -503,7 +510,6 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 unready: false,
                 waited: false,
                 withheld: false,
-                paused: false,
                 read,
             });
             if bare {
