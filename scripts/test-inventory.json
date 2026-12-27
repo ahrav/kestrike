@@ -5921,6 +5921,7 @@
             "net::takeover_history_tests::fleet::driven::a_complete_read_of_other_bytes_is_not_served_and_violates_the_history",
             "net::takeover_history_tests::fleet::driven::a_crash_counts_a_withdrawal_only_for_a_tenure_that_withdrew_and_named_no_exit",
             "net::takeover_history_tests::fleet::driven::a_default_tenure_holds_a_capture_policy_and_a_plain_cell_s_tenure_holds_none",
+            "net::takeover_history_tests::fleet::driven::a_deposed_tenure_s_exit_follows_the_completion_its_authority_judges_first_and_the_rule_scripts_it",
             "net::takeover_history_tests::fleet::driven::a_get_counts_inside_the_window_until_the_recovering_session_is_active",
             "net::takeover_history_tests::fleet::driven::a_get_the_client_refuses_for_its_route_settles_unserved_and_fails_the_untouched_check",
             "net::takeover_history_tests::fleet::driven::a_hold_after_a_recovery_that_served_counts_both_attempts",

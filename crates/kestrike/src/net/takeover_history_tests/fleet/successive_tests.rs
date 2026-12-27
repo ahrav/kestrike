@@ -687,6 +687,9 @@ fn stale_view_of(isolated: &Report) -> Report {
             closed: (next.g, next.a),
             roll_due: false,
             fenced: false,
+            // The fence that withdrew the authority is its successor's activated session, which names that tenure.
+            cause: of.withdrawal,
+            successor: true,
         };
         let exit = crate::host::Exit::Deposed;
         (report.duties.exits).push((of.shard, of.tenure, exit, records));

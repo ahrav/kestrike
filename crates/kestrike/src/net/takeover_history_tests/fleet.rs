@@ -1595,7 +1595,7 @@ pub(crate) const BOOT_INVALIDATE: u8 = 1;
 
 /// The format tag [`Config::identity`] hashes first.
 pub(crate) const IDENTITY_TAG: &[u8] =
-    b"fleet-v118-each-look-that-ends-a-bring-up-names-the-store-version-of-its-volume-s-record";
+    b"fleet-v119-each-duty-exit-names-the-cause-its-authority-held-and-whether-it-named-a-later-tenure";
 
 /// One tenure that started, loaded from the source it carried and opened its client session: warm from the
 /// checkpoint its shard record named, or cold where the record named none, as on a replacement volume.
@@ -1791,7 +1791,8 @@ pub(crate) struct Report {
     pub(crate) alarm_log: alarms::AlarmLog,
 }
 
-/// The shard's records at a tenure's duty exit, each read with no store request.
+/// The shard's records at a tenure's duty exit, each read with no store request, and the reading of the tenure's
+/// authority at its close.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ExitRecords {
     /// The `(g, 2 * attempts)` the shard record named in the turn whose duties named the exit; `None` for an exit no
@@ -1809,6 +1810,13 @@ pub(crate) struct ExitRecords {
     /// reached its handoff bound.
     pub(crate) roll_due: bool,
     pub(crate) fenced: bool,
+    /// The cause the tenure's authority held for its withdrawal when the tenure closed (`Owner::authority_withdrawal`):
+    /// the cause that withdrew it, or the retirement trigger that replaced that cause while its flip was open.
+    /// `None` for an authority that had not withdrawn.
+    pub(crate) cause: Option<crate::failover::serving::Cause>,
+    /// Whether a withdrawal cause of the tenure's authority had named a later tenure of the shard when the tenure
+    /// closed (`Owner::has_successor`).
+    pub(crate) successor: bool,
 }
 
 /// What the tenures' serving duties did: the closed tenures whose duties' open ended `Opened` (a tenure whose record
@@ -3576,6 +3584,8 @@ impl Cell {
                 closed: (record.generation.get(), u64::from(record.attempts) * 2),
                 roll_due: (serving.duties.as_ref()).is_some_and(|duties| duties.roll_due()),
                 fenced: self.fenced_tenure(serving.tenure, &record),
+                cause: serving.owner.authority_withdrawal(),
+                successor: serving.owner.has_successor(),
             };
             self.duty_exits
                 .push((serving.tenure, exit.clone(), records));

@@ -443,6 +443,8 @@ fn each_owner_rule_fails_on_its_altered_report() {
             closed: (tenure.g, tenure.a),
             roll_due: false,
             fenced: false,
+            cause: None,
+            successor: false,
         };
         r.duties.exits.push((1, tenure, withdrawn.clone(), records));
     };

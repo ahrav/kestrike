@@ -1112,6 +1112,163 @@ fn a_write_after_a_duty_exit_excuses_no_deposition_the_exits_turn_did_not_meet()
     assert_eq!(deposed, None);
 }
 
+/// A deposed tenure's exit follows the completion its authority judges first, and the duty-exit rule scripts both
+/// ends. The case deposes one live tenure by hand, as a takeover's preempt leaves it: the tenure submitted a Report in
+/// its last serving round, the shard's record then names its standby's host owner one attempt later, the pair the
+/// volume record enrolls for that host holds the reservation alone, and the tenure's device completes its medium
+/// commands with Reservation Conflict. It then offers the tenure one FILL, whose write and the Report stand at one
+/// pick, and takes the tenure's serving turns, which name the exit. With the Report handed over in that pick the
+/// authority withdraws on the recorded holder, names no exit while it is open and ends `Deposed` once a view of its
+/// duties reads the record. With the registry's budget holding the Report back through the FILL the authority
+/// withdraws on the write's status, and its first serving turn ends `Rerun(Withdrawn)`, the last row of
+/// `serve::ended`. In both runs the tenure publishes nothing, holds no INVALIDATE and leaves the media as it was,
+/// and the rule scripts the exit on its row's records and its authority's reading.
+#[test]
+fn a_deposed_tenure_s_exit_follows_the_completion_its_authority_judges_first_and_the_rule_scripts_it()
+ {
+    use crate::failover::serving::{Cause, Deposing};
+    use crate::host::{Exit, Rerun};
+    const AT: usize = 2;
+    let deposed = |report_held_back: bool| {
+        driven(
+            &six(),
+            (&ALL, &[]),
+            |_| {},
+            |mut fleet| {
+                let mut serving = fleet.live[AT].take().expect("a live tenure");
+                assert!(
+                    duties_opened(&mut serving, &mut actors::duties),
+                    "premise: the duties' open"
+                );
+                let own = serving.own;
+                let tenure = (serving.tenure.g, serving.tenure.a);
+                // The tenure's last serving round ahead of its deposition submits a Report.
+                let submitted = serving.registry.borrow().reports_by(own);
+                assert_eq!(actors::duties(&mut serving), None);
+                assert_eq!(serving.registry.borrow().reports_by(own), submitted + 1);
+                assert_eq!(serving.owner.authority_state(), State::Serving);
+
+                // The deposition, as a takeover leaves it. The shard's record names the standby's host owner one
+                // attempt later, with no standby.
+                let key = Key::Shard(fleet.fleet.cells[AT].placement.shard);
+                let stored = fleet.fleet.store.0.borrow().current(&key).cloned();
+                let item = stored.expect("a stored shard record");
+                let record = fleet.fleet.cells[AT].decoded(&item);
+                let successor = record.standby.expect("premise: the record names a standby");
+                assert_eq!(
+                    (record.generation.get(), u64::from(record.attempts) * 2),
+                    tenure
+                );
+                let taken = ShardRecord {
+                    owner: successor,
+                    standby: None,
+                    attempts: record.attempts + 1,
+                    ..record
+                };
+                let write = Write::Exact {
+                    expect: item.version,
+                    value: taken.encode(),
+                };
+                let committed = Store::write(&mut fleet.fleet.store.clone(), &key, &write);
+                assert!(matches!(committed, Outcome::Committed(_)));
+                let later = (tenure.0, tenure.1 + 2);
+                // The pair the volume record enrolls for the successor's host holds the reservation alone, and the
+                // tenure's own registration is gone.
+                let volume = Key::Volume(serving.volume);
+                let enrolled = {
+                    let store = fleet.fleet.store.0.borrow();
+                    let item = store.current(&volume).expect("a stored volume record");
+                    let held = crate::failover::records::VolumeRecord::decode(&item.value);
+                    let pairs = held.expect("a volume record").pairs;
+                    let of = pairs.iter().find(|of| of.host == successor);
+                    of.expect("premise: the volume record enrolls the standby's pair")
+                        .pair
+                };
+                assert_ne!(enrolled.exhid, own.exhid);
+                serving.reservation.borrow_mut().entries = vec![registrant(enrolled, 2, true)];
+                assert!(serving.deposed(), "the tenure's registration is gone");
+                assert!(
+                    serving.fenced(serving.deposed()),
+                    "the deposed tenure's device answers Reservation Conflict"
+                );
+                assert_eq!(serving.records_seen().0, later);
+                assert!(serving.records_seen().1, "another pair holds");
+                // No Report went out behind the tenure's last round, so the Report the offer's pick meets is one the
+                // tenure submitted ahead of its deposition.
+                assert_eq!(serving.registry.borrow().reports_by(own), submitted + 1);
+
+                // The offer: one FILL of a new object, and one INVALIDATE behind it of the first object the shard has
+                // not acknowledged one for. The budget holds back the completions of the tenure's own table.
+                let fill = fleet.fleet.config.shape.objects + 2;
+                let mut objects = 1..=fleet.fleet.config.shape.objects;
+                let invalidated = &fleet.fleet.cells[AT].invalidated;
+                let invalidate = objects.find(|n| !invalidated.contains(n));
+                let invalidate =
+                    invalidate.expect("an object outside the acknowledged INVALIDATEs");
+                let world = &mut fleet.fleet.cells[AT].world;
+                let media = world.a.media.borrow().clone();
+                if report_held_back {
+                    serving.registry.borrow_mut().budget = Some(0);
+                }
+                let published = serving.fill(world, fill);
+                serving.registry.borrow_mut().budget = None;
+                let cause = serving.owner.authority_withdrawal();
+                let held = super::super::hold(&mut serving, invalidate) == Ok(true);
+                assert_eq!((published, held), (false, false));
+                assert_eq!(serving.conflicted.len(), 1, "the FILL's one write");
+                assert!(*world.a.media.borrow() == media, "the media changed");
+                assert_eq!(serving.owner.authority_state(), State::Withdrawn);
+                assert!(!serving.owner.has_successor());
+
+                // The serving turns name the exit.
+                let first = actors::duties(&mut serving);
+                for _ in 0..64 {
+                    if serving.duty_exit.is_some() {
+                        break;
+                    }
+                    let _ = actors::duties(&mut serving);
+                }
+                let exit = serving.duty_exit.clone();
+                let shard = fleet.fleet.cells[AT].placement.shard.get();
+                let _ = fleet.fleet.tear_down(AT, serving);
+                let report = fleet.fleet.report(&fleet.live, 0, Vec::new());
+                let rows: Vec<_> = (report.duties.exits.iter())
+                    .filter(|(of, ..)| *of == shard)
+                    .cloned()
+                    .collect();
+                let [(_, of, named, records)] = &rows[..] else {
+                    panic!("the tenure's one exit row: {rows:?}");
+                };
+                assert_eq!(((of.g, of.a), Some(named)), (tenure, exit.as_ref()));
+                assert_eq!((records.named, records.held_by_other), (Some(later), true));
+                (cause, first, exit, *records, report)
+            },
+        )
+    };
+    let judged =
+        |report: &Report| hosts::unscripted_exit(report).and_then(|verdict| verdict.rule());
+
+    // The Report handed over in the pick of the write's conflict is judged first.
+    let (cause, first, exit, records, report) = deposed(false);
+    assert_eq!(cause, Some(Cause::RecordedHolder));
+    assert_eq!(
+        first, None,
+        "an open authority under a recorded holder names no exit"
+    );
+    assert_eq!(exit, Some(Exit::Deposed));
+    assert_eq!((records.cause, records.successor), (cause, true));
+    assert_eq!(judged(&report), None);
+
+    // The Report held back through the FILL leaves the write's conflict to be judged first.
+    let (cause, first, exit, records, report) = deposed(true);
+    let status = Some(Cause::Status(Deposing::Conflict));
+    let withdrawn = Some(Exit::Rerun(Rerun::Withdrawn));
+    assert_eq!(cause, status);
+    assert_eq!((first.clone(), exit), (withdrawn.clone(), withdrawn));
+    assert_eq!((records.cause, records.successor), (status, false));
+    assert_eq!(judged(&report), None);
+}
+
 /// A tenure's serving duties are built as a deployed owner's are, under a capture policy, and the duties of a cell
 /// of [`Fleet::plain`] hold none. s0 and s1 boot on the host-loss layout with s1 named plain. s0's duties report
 /// their capture counts, as duties with a policy do, and s1's report none. s0's boot tenure loaded the seeded
