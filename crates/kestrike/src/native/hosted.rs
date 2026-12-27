@@ -214,9 +214,10 @@
 //!   a contained start writes none of that log. A start that ends at or
 //!   behind its environment's native initialization with no stop of its
 //!   port proven, a served start's stop and a refused start alike, has
-//!   its function's bus mastering shown off on its polling thread:
+//!   its function shown stopped on its polling thread: its bus mastering
 //!   cleared and read back where the start is shown to control the
-//!   function, and read, with nothing written, where it is not. Where
+//!   function, and read, with nothing written, where it is not, and
+//!   behind either no request of the function's own pending. Where
 //!   that is not shown the start makes its attempt at its end record, as
 //!   a start that returns writes it, and
 //!   then parks its starter for good in place of ending, whether or not
@@ -282,7 +283,8 @@
 //! the start's supervisor parks the asking thread, the polling thread,
 //! with the process's memory held, and the starter waits on it for good;
 //! a start that ended with no stop of its port proven and whose network
-//! function's bus mastering was not shown off parks its starter
+//! function was not shown stopped, its bus mastering off and no request
+//! of its own pending, parks its starter
 //! the same way, behind its attempt at its end record, whether or not
 //! that attempt published the record.
 //! The cases run the same steps over scripted stages, built on the polling
@@ -362,7 +364,7 @@ use trust::{
 };
 
 /// The usage line of every refused command line.
-pub(crate) const USAGE: &str = "usage: kestrike-client serve|start-fail --state <dir> --mappings <bind dir>/mappings --peer <IPv4>:<port> --shard <number> --principal <n> --endpoint <n> --key-file <file> --slots <n> --idle-sleep-us <n> --pool <kind>:<count>x<bytes>... --page 2M|1G --node <n> --reserve <buffers> --descriptors <count> --batch <datagrams> --port <UDP port> --hugepage-dir <dir> --engine-bytes <bytes> --recovery-ms <n> --teardown-ms <n> --no-iommu allowed|refused\n       kestrike-client stop --state <dir> -- <words>\n       kestrike-client check --state <dir>\n       kestrike-client fill|get|miss --state <dir> --seed <n> --limit-ms <n>\n       kestrike-client put --state <dir> --seed <n> --cycle <n> --place <n> --limit-ms <n>\n       kestrike-client concurrent-gets --state <dir> --seed <n> --threads <n> --gets <n> --limit-ms <n>\n       kestrike-client loaded-stop --state <dir> --seed <n> --gets <n> --limit-ms <n>\n       kestrike-client status --state <dir>\n       kestrike-client check requests --state <dir> --seed <n> --cycle <n> --threads <n> --gets <n>\n       kestrike-client --version\n       --state and --mappings take absolute paths that read no entry of a proc file system, and --key-file an absolute path in a directory that reads none; <bind dir> is the directory kestrike-bind wrote; <file> holds the one line <principal>=<64 hexadecimal digits>; <kind> is packet-receive, packet-header, read-response, receive-write, maintenance or reservation; --slots caps the client's requests in flight and declares no slot of the driver's table, which --shard alone names; --batch takes at most 65535; --threads takes 1 to 8, --gets of concurrent-gets and of check requests no fewer than --threads, --gets of loaded-stop 1 to 7 and, with its put, no more than the session's slot cap, and --place 0 to 154; --version or -V ahead of -- prints the build's revision and formats, and a word behind -- belongs to the stop's command";
+pub(crate) const USAGE: &str = "usage: kestrike-client serve|start-fail --state <dir> --mappings <bind dir>/mappings --peer <IPv4>:<port> --shard <number> --principal <n> --endpoint <n> --key-file <file> --slots <n> --idle-sleep-us <n> --pool <kind>:<count>x<bytes>... --page 2M|1G --node <n> --reserve <buffers> --descriptors <count> --batch <datagrams> --port <UDP port> --hugepage-dir <dir> --engine-bytes <bytes> --recovery-ms <n> --teardown-ms <n> --no-iommu allowed|refused\n       kestrike-client stop --state <dir> -- <words>\n       kestrike-client check --state <dir>\n       kestrike-client fill|get|miss --state <dir> --seed <n> --limit-ms <n>\n       kestrike-client put --state <dir> --seed <n> --cycle <n> --place <n> --limit-ms <n>\n       kestrike-client concurrent-gets --state <dir> --seed <n> --threads <n> --gets <n> --limit-ms <n>\n       kestrike-client loaded-stop --state <dir> --seed <n> --gets <n> --limit-ms <n>\n       kestrike-client status --state <dir>\n       kestrike-client check requests --state <dir> --seed <n> --cycle <n> --threads <n> --gets <n>\n       kestrike-client --version\n       --state and --mappings take absolute paths that read no entry of a proc file system, and --key-file an absolute path in a directory that reads none; <bind dir> is the directory kestrike-bind wrote; <file> holds the one line <principal>=<64 hexadecimal digits>; <kind> is packet-receive, packet-header, read-response, receive-write, maintenance or reservation; --slots caps the client's requests in flight and declares no slot of the driver's table, which --shard alone names; --batch takes at most 65535, and --recovery-ms and --teardown-ms each 1000 to 86400000; a number is decimal digits with no sign and no leading zero, and 0 for zero; --threads takes 1 to 8, --gets of concurrent-gets and of check requests no fewer than --threads, --gets of loaded-stop 1 to 7 and, with its put, no more than the session's slot cap, and --place 0 to 154; --version or -V ahead of -- prints the build's revision and formats, and a word behind -- belongs to the stop's command";
 
 /// The refusal of a first word that names no step.
 const STEPS: &str = "the first word is serve, stop, start-fail, check, fill, put, get, miss, concurrent-gets, status or loaded-stop";
@@ -443,11 +445,9 @@ const BOOTSTRAP_RETRY_US: u64 = 5_000;
 const BOOTSTRAP_ATTEMPTS: u32 = CONFIRM_REPEATS + 2;
 /// The session policy of the program's client, in microseconds: the
 /// backoff ceiling at four of the client's opening times, its bootstrap
-/// resends and one more each [`BOOTSTRAP_RETRY_US`] apart, and the silence
-/// floor at [`UPLOAD_RETRY_US`], the larger retry interval of its fetch and
-/// its upload.
+/// resends and one more each [`BOOTSTRAP_RETRY_US`] apart.
 const BACKOFF_CEILING_US: u64 = 4 * (BOOTSTRAP_ATTEMPTS as u64 + 1) * BOOTSTRAP_RETRY_US;
-const SILENCE_FLOOR_US: u64 = UPLOAD_RETRY_US;
+pub(crate) const SILENCE_FLOOR_US: u64 = 150_000;
 
 /// The words a start takes.
 pub(crate) const START_WORDS: [&str; 21] = [
@@ -819,8 +819,19 @@ impl Words {
     }
 }
 
+/// `number` parses `0` or a sequence of ASCII digits starting with `1` through `9`.
 fn number<T: std::str::FromStr>(text: &str) -> Option<T> {
-    text.parse().ok()
+    let digits = !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
+    let canonical = digits && (text == "0" || !text.starts_with('0'));
+    canonical.then(|| text.parse().ok()).flatten()
+}
+
+/// `deadline` accepts millisecond values from one second through one day, inclusive.
+const DEADLINE_MS: std::ops::RangeInclusive<u64> = 1_000..=86_400_000;
+
+fn deadline(text: &str) -> Option<Duration> {
+    let millis = number(text).filter(|millis| DEADLINE_MS.contains(millis))?;
+    Some(Duration::from_millis(millis))
 }
 
 /// A pool as `<kind>:<count>x<bytes>`.
@@ -838,7 +849,7 @@ fn pool(word: &str) -> Option<PoolSpec> {
 /// A peer as `<IPv4>:<port>`.
 fn peer(word: &str) -> Option<(Ipv4Addr, u16)> {
     let (address, port) = word.split_once(':')?;
-    Some((number(address)?, number(port)?))
+    Some((address.parse().ok()?, number(port)?))
 }
 
 /// The step a command line names.
@@ -864,8 +875,8 @@ pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Step, St
         }
         // A WATCHED DEADLINE IS POSITIVE: the two deadline words are read by the rule the hosted configuration's validation holds their fields to, so a zero is a value its word does not take and is refused here, ahead of every effect of a start.
         let deadline = |text: &str| {
-            let millis = number(text).map(Duration::from_millis);
-            millis.filter(|deadline| config::watchable(*deadline))
+            let ranged = deadline(text);
+            ranged.filter(|deadline| config::watchable(*deadline))
         };
         let start = Start {
             state: words.path("--state")?,
@@ -1913,6 +1924,13 @@ pub(crate) fn file_fault(error: &MappingsError) -> String {
         MappingsError::Version => {
             "the file holds no line of the format this build reads and writes".to_owned()
         }
+        MappingsError::OtherVersion { record, build } => {
+            let formats = MappingsError::formats(*record, *build);
+            let crossing = crate::bind::CROSSING;
+            format!(
+                "the file {formats}; this start counts as a hosted client's start on this boot, so no release and no bind of this host follows on this boot: run no reset, take no other state directory, withhold the host and escalate with this output to the owner of the host's bindings; {crossing} states the crossing, in which the build that wrote the record releases it"
+            )
+        }
         MappingsError::Instance => "the file was written on another instance".to_owned(),
         MappingsError::Boot => {
             "the boot identity the record names differs from the one this host reads now".to_owned()
@@ -1974,8 +1992,9 @@ fn unmapped(words: &Start, refused: &bringup::StartError<Infallible>) -> Option<
 ///
 /// A start that the runtime reads as leaving its network function in
 /// reach does not return, whether it stopped or was refused: no stop of a
-/// port is proven, and the function's bus mastering was not shown off
-/// where the start ended, so the device may
+/// port is proven, and the function was not shown stopped where the start
+/// ended, its bus mastering off and no request of its own pending, so the
+/// device may
 /// still reach memory the process hands back at its exit. The attempt at
 /// the end record comes first, with `failed` and `held` as a start that
 /// returns has them, and the calling thread then parks for good whether or not
@@ -1986,9 +2005,10 @@ fn unmapped(words: &Start, refused: &bringup::StartError<Infallible>) -> Option<
 /// `at_ready`.
 /// Where the bring-up's call returns, every other start returns: one
 /// that did not enter its environment's native initialization, one whose
-/// port's stop is proven, and one whose function's bus mastering was
-/// shown off, by a clear that read back or by a read where the start
-/// wrote nothing. A supervisor asked to contain, by the port or by the
+/// port's stop is proven, and one whose function was shown stopped: its
+/// bus mastering off, by a clear that read back or by a read where the
+/// start wrote nothing, and no request of its own pending behind that. A
+/// supervisor asked to contain, by the port or by the
 /// teardown watchdog at its deadline, keeps that call from returning;
 /// such a start reaches neither this rule nor its end record. Where a
 /// start that returns held its release it
@@ -2247,7 +2267,7 @@ pub(crate) fn guarded<P: Platform, S: Stages<P>>(
         Err(error) => {
             // The refused start's locks are given back ahead of its line.
             drop(locked);
-            return failed(format_args!("SIGTERM: {error}"));
+            return failed(format_args!("the stop signals: {error}"));
         }
     };
     let Locked {

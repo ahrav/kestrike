@@ -12,13 +12,17 @@ ExecStart=/usr/local/bin/kestrike-reconciler run --config /etc/kestrike-reconcil
 Restart=always
 # The delay exceeds the 60 s window of the alarm row status-absent.
 RestartSec=75
-# A refused configuration (2), a withdrawn store client (3) and a refused state directory (4) wait for an operator.
-RestartPreventExitStatus=2 3 4
+# A refused configuration (2), a withdrawn store client (3), a refused state directory (4) and a CPU that lacks
+# a feature the executable's native install requires (126) wait for an operator.
+RestartPreventExitStatus=2 3 4 126
 # SIGTERM ends the run after the tick in progress; a tick reads every shard's records under the store client's
 # 1 s request deadline and the zone listings under EC2's 10 s deadline per read.
 KillSignal=SIGTERM
 TimeoutStopSec=300
 UMask=0077
+# One journal stream keeps each diagnostic in order with the status lines.
+StandardOutput=journal
+StandardError=inherit
 NoNewPrivileges=yes
 ProtectSystem=strict
 # The state directory is the one path the run writes. ReadWritePaths= preserves its owner and mode, which the run

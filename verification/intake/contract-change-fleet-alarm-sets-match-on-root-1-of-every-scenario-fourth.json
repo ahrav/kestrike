@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-fleet-alarm-sets-match-on-root-1-of-every-scenario-fourth",
+  "kind": "contract-change",
+  "changed": "The invariant of fleet-alarm-sets-match-on-root-1-of-every-scenario, in two clauses on the planned handoff's faults. The clause on the unread-takeover cell listed host-silent, shard-silent, store-unread and wave-halted, and the clause on the target that dies added host-silent for the crashed target. Each now lists owner-attach-ended as well, since a shard record names an owner whose attach of the active volume reads ended or gone across the three statuses of that row's window. No other clause changes.",
+  "property_action": {
+    "action": "none",
+    "reason": "The two clauses are restated to what fleet::alarms::expected and the record's listed test already hold, and add no property. The expected set of HandoffFault::UnreadTakeover is host-silent, owner-attach-ended, shard-silent, store-unread and wave-halted, that of HandoffFault::TargetDies is host-silent, owner-attach-ended, shard-silent and wave-halted, and every_scenario_fires_its_expected_alarm_set_on_its_scheduled_root compares each cell's run on root 1 with its set. No expected set, test or control changes."
+  }
+}

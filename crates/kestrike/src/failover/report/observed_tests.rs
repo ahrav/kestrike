@@ -502,3 +502,37 @@ fn read_defects_count_each_header_and_chunk_mismatch_a_first_extent_key_mismatch
     };
     assert_eq!(read_defects(&first_extents), 2);
 }
+
+#[test]
+fn absent_pairs_sum_the_five_clock_causes_and_leave_a_passed_live_deadline_uncounted() {
+    use crate::storage::portable::Absent;
+    let causes = [
+        (Absent::Untrusted, 1),
+        (Absent::WidthExceeded, 2),
+        (Absent::EarliestZero, 4),
+        (Absent::MonotonicUnavailable, 8),
+        (Absent::LiveDeadlinePassed, 16),
+        (Absent::Overflow, 32),
+    ];
+    let mut absent = AbsentCounts::default();
+    for (cause, times) in causes {
+        for _ in 0..times {
+            absent.count(cause);
+        }
+    }
+    assert_eq!(absent.total(), 63);
+    assert_eq!(absent_pairs(&absent), 1 + 2 + 4 + 8 + 32);
+    assert_eq!(absent_pairs(&AbsentCounts::default()), 0);
+    for (cause, times) in causes {
+        let mut one = AbsentCounts::default();
+        for _ in 0..times {
+            one.count(cause);
+        }
+        let counted = if cause == Absent::LiveDeadlinePassed {
+            0
+        } else {
+            times
+        };
+        assert_eq!(absent_pairs(&one), counted, "{cause:?}");
+    }
+}

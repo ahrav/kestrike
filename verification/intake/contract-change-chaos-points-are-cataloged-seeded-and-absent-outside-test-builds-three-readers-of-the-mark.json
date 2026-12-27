@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-chaos-points-are-cataloged-seeded-and-absent-outside-test-builds-three-readers-of-the-mark",
+  "kind": "contract-change",
+  "changed": "The invariant of chaos-points-are-cataloged-seeded-and-absent-outside-test-builds in verification/obligations.json counted two readers of the catalog's mark; it counts three and says where each stands under cfg(test). No code, test, rule text, model or linked item changes. MARK of crates/kestrike/src/sim/chaos.rs is read by arm and by fire, each an item under the attribute cfg(test), and by the constant assertion of crates/kestrike/src/sim/chaos_tests.rs that holds the mark to its reversed copy REVERSED_MARK; that file is the module sim::chaos::tests, which chaos.rs mounts under cfg(test). The clause concludes that no binary built without cfg(test) holds the mark, and the third reader stands under cfg(test) as the other two do.",
+  "property_action": {
+    "action": "none",
+    "reason": "The count now reads what the source holds, and the clause's conclusion stands: every reader of the mark is compiled under cfg(test) alone. No property is added, removed or re-pointed."
+  }
+}
