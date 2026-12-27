@@ -260,10 +260,9 @@ fn a_name_cargo_s_record_cannot_state_fails_the_kani_lane_ahead_of_the_listing()
     assert_eq!(
         fixture.lane.read("evidence/failure.txt"),
         format!(
-            "the checkout holds the name {}, which Cargo's dependency record cannot state: it \
-             holds white space other than a space, ends in a space, or has a step that ends in a \
-             backslash; a line feed in the name shows here as \\t\n",
-            fixture.lane.quoted(&named)
+            "the checkout holds the name '{tracked}\\t', which Cargo's dependency record cannot \
+             state: it holds white space other than a space, ends in a space, or has a step that \
+             ends in a backslash\n"
         )
     );
     assert!(
@@ -997,14 +996,26 @@ fn assert_timed_out(dirty: bool) {
             "{report:?}"
         );
     }
-    let batch = fixture.lane.read("evidence/kani-2.txt");
-    let timer =
-        Regex::new(r"deadline: cargo passed (\d+); stopping it").expect("the pattern compiles");
-    let given: u32 = timer
-        .captures(&batch)
-        .unwrap_or_else(|| panic!("the timeout names its limit: {batch:?}"))[1]
+    // The lane states the limit it gave the second batch in the line it prints behind the batch.
+    // The tool gives the write of its limit line one second and goes on to its stop, so the
+    // batch's file holds that line, with the same limit, or no line of the tool's. `kani-2.exit`
+    // holds the stop either way.
+    let took = Regex::new(r"(?m)^kani-2 took \d+ s of its (\d+)s deadline$")
+        .expect("the pattern compiles");
+    let given: u32 = took
+        .captures(&step.stdout)
+        .unwrap_or_else(|| panic!("the lane states the second batch's limit: {step:?}"))[1]
         .parse()
         .expect("the given limit fits");
+    let batch = fixture.lane.read("evidence/kani-2.txt");
+    let said: Vec<&str> = batch
+        .lines()
+        .filter(|line| line.starts_with("deadline: "))
+        .collect();
+    assert!(
+        said.is_empty() || said == [format!("deadline: cargo passed {given}; stopping it")],
+        "the timeout names another limit than the lane's {given}: {batch:?}"
+    );
     let run = fixture.record(RECORD);
     let ran = items(member(&run, "runs"));
     let (start, end) = (second(&ran[0], "start"), second(&ran[0], "end"));
@@ -1719,6 +1730,36 @@ fn a_stop_ahead_of_the_kani_lane_s_function_writes_143_through_no_entry_left_at_
                 "{kind:?}: {name} of an earlier run stands beside the stop's 143"
             );
         }
+    }
+}
+
+#[test]
+fn a_credited_kani_run_writes_its_0_through_no_link_that_stands_at_exit_txt() {
+    for (planted, code) in [(None, 0), (Some(Left::Symbolic), 1), (Some(Left::Hard), 1)] {
+        let fixture = BatchLane::new();
+        let (kept, exit) = (
+            fixture.lane.path("outside.txt"),
+            fixture.evidence.join("exit.txt"),
+        );
+        let aside = fixture.evidence.join("planted");
+        made(&fixture.evidence);
+        if let Some(left) = planted {
+            left.plant(&kept, &aside, "kept\n");
+        }
+        let real = which("bash");
+        let behind = format!(
+            "#!{0}\nif [ \"$1 ${{2-}} ${{3-}}\" = \"scripts/tool.sh judge-kani judge\" ]; then\n  {0} \"$@\"; code=$?\n  \
+             [ ! -e {1} ] || mv {1} {2}\n  exit \"$code\"\nfi\nexec {0} \"$@\"\n",
+            real.display(),
+            super::super::quoted(&aside),
+            super::super::quoted(&exit),
+        );
+        executable(&fixture.lane.bin().join("bash"), &behind);
+        let step = fixture.run("pr", &[]);
+        assert_eq!(step.code, Some(code), "{planted:?}: {step:?}");
+        let ended = if planted.is_some() { "kept\n" } else { "0\n" };
+        assert_eq!(read_file(&exit), ended, "{planted:?}: {step:?}");
+        assert_eq!(exists(&fixture.evidence.join("failure.txt")), code != 0);
     }
 }
 

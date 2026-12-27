@@ -21,14 +21,14 @@ takes. `crates/kestrike/src/bin/` holds the files of `kestrike-bind`,
 `kestrike-client`, `kestrike-inspect`, `kestrike-record`, `kestrike-soak` and
 `kestrike-measure`, and `crates/kestrike-aws/src/bin/kestrike-owner/main.rs`
 is the file of `kestrike-owner`. Of these programs, `kestrike-bind`,
-`kestrike-record` and `kestrike-soak` answer `--help`, with the text of
-`crates/kestrike/help/kestrike-bind.md`, of
+`kestrike-record` and `kestrike-soak` answer `--help` and exit 0, with the text
+of `crates/kestrike/help/kestrike-bind.md`, of
 `crates/kestrike/help/kestrike-record.txt` and of
-`crates/kestrike/help/kestrike-soak.txt`.
-Run with `--help` as its only argument, each of the others prints one line or
-its usage and exits 2. `kestrike-soak` reads its inputs from the environment,
-and `--help` on its command line prints the help text and starts no run, also
-while those variables are set. The header
+`crates/kestrike/help/kestrike-soak.txt`. `kestrike-soak` takes a run's inputs
+from environment variables and reads its command line ahead of them, so with
+`--help` as its only argument it starts no run, whichever variables are set.
+Run the same way, `kestrike-client`, `kestrike-inspect`, `kestrike-measure` and
+`kestrike-owner` each print one line or their usage and exit 2. The header
 `crates/kestrike-c/include/kestrike.h` states the C interface's calls, and
 [docs/agents/c-interface.md](docs/agents/c-interface.md) states what else a
 caller relies on.
@@ -75,10 +75,19 @@ cargo build --locked --release -p kestrike --bins      # target/release/kestrike
 cargo build --locked --release -p kestrike-aws --bins  # target/release/kestrike-owner
 ```
 
+A build whose command gives no `KESTRIKE_SOURCE_REVISION`, as each command
+of this section, records no source revision, so each of the five programs of
+the second command answers `--version` with the word `unrecorded` and a
+receipt of `kestrike-soak` holds that word as its `revision`:
+`crates/kestrike/help/kestrike-bind.md` gives the build command that records
+the revision.
+
 Build the C library with its own command, the first above, as
 `crates/kestrike-c/src/lib.rs` says: a build of the whole workspace can give
 another artifact. `kestrike-measure` is built only with the feature `measure`,
-so none of the commands above builds it; the command below does.
+so none of the commands above builds it; the command below does. Its
+subcommands are the device measurement harness: run none of them against a
+volume you keep.
 
 ```sh
 cargo build --locked --release -p kestrike --features measure --bin kestrike-measure  # target/release/kestrike-measure

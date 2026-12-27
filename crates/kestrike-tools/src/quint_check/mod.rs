@@ -1,8 +1,5 @@
 //! Quint case declarations and family dispatch. Lookup follows family names; generation follows module
 //! order. A projection yields cases only when every declaration passes validation.
-//!
-//! The recorded names identify the runner by its blob. A change confined to a family module can leave
-//! its recording stale until registration brings that family's generated names into the comparison.
 
 mod allowance;
 mod binder;
@@ -89,8 +86,8 @@ pub use case::{Case, CaseFields, Command, Depth, Expected, Refusal};
 #[cfg(target_os = "linux")]
 pub use command::{End, RunCase};
 pub(crate) use detect_route::{
-    Recipes, fixture_recipes as detect_route_recipes, trace_case as detect_route_trace_case,
-    witness_recipes as detect_witness_recipes,
+    Recipes, fixture_model as detect_route_fixture_model, fixture_recipes as detect_route_recipes,
+    trace_case as detect_route_trace_case, witness_recipes as detect_witness_recipes,
 };
 #[cfg(target_os = "linux")]
 pub(crate) use dispatch::read_model;

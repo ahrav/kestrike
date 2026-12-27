@@ -279,6 +279,7 @@ pub(crate) struct FillImage {
     /// its fill took at reservation, as the `place_claim` module encodes
     /// them, or zero; written and read only under the shard gate.
     pub places: Field<u64>,
+    pub versions: Field<u64>,
     /// Each record's row: its producer's terminal, its followers and the
     /// reserved object a follower reads, as the `row` module states.
     pub rows: Field<FillRow>,
@@ -349,6 +350,7 @@ impl RootImage {
                 keys: layout.field::<Key>(records)?,
                 fingerprints: layout.field::<u64>(records)?,
                 places: layout.field::<u64>(records)?,
+                versions: layout.field::<u64>(records)?,
                 rows: layout.field::<FillRow>(records)?,
             }));
         }
@@ -459,6 +461,9 @@ pub(crate) struct PoolImage {
     /// The retired allowance `T`, or `u64::MAX` for a storage without
     /// watermarks, which no retired charge reaches.
     pub retired_limit: u64,
+    pub apart_limit: u64,
+    pub read_limit: u64,
+    pub holder_rights: usize,
 }
 
 impl PoolImage {
@@ -492,6 +497,14 @@ impl PoolImage {
             retired_limit: volume
                 .maintenance
                 .map_or(u64::MAX, |marks| marks.retired_units),
+            apart_limit: volume
+                .maintenance
+                .map_or(u64::MAX, |marks| marks.apart_units),
+            read_limit: volume
+                .maintenance
+                .map_or(u64::MAX, |marks| marks.read_units),
+            holder_rights: config.object_rights()
+                - volume.maintenance.map_or(0, |marks| marks.spare_rights),
         })
     }
 
