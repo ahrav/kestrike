@@ -1202,7 +1202,7 @@ fn names(version: &ShardRecord, tenure: Tenure) -> bool {
 
 fn looks_of(report: &Report, shard: u32, tenure: Tenure) -> Vec<u64> {
     let looks = report.evidence.looks.iter();
-    let own = looks.filter(|(of, named, _)| (of.get(), *named) == (shard, tenure));
+    let own = looks.filter(|(of, named, ..)| (of.get(), *named) == (shard, tenure));
     own.map(|&(.., version)| version).collect()
 }
 
@@ -1223,9 +1223,31 @@ fn mark_of(report: &Report, volume: crate::failover::records::VolumeId, host: Ho
 
 fn relook(report: &mut Report, shard: u32, tenure: Tenure, version: u64) {
     let looks = report.evidence.looks.iter_mut();
-    for look in looks.filter(|(of, named, _)| (of.get(), *named) == (shard, tenure)) {
-        look.2 = version;
+    for look in looks.filter(|(of, named, ..)| (of.get(), *named) == (shard, tenure)) {
+        look.3 = version;
     }
+}
+
+fn look_at_a_replacement(report: &mut Report, shard: u32, tenure: Tenure, host: Host) {
+    use crate::failover::records::{EventKind, VolumeId};
+    let mut looks = report.evidence.looks.iter_mut();
+    let look = looks.find(|(of, named, ..)| (of.get(), *named) == (shard, tenure));
+    let look = look.expect("the tenure's look");
+    let (lost, version) = (look.2, look.3);
+    let replacement = VolumeId::new("vol-0fe").expect("a volume id");
+    look.2 = replacement;
+    let histories = &mut report.evidence.volume_histories;
+    let held = histories.iter().find(|(of, _)| *of == lost);
+    let (_, versions) = held.expect("the lost volume's history");
+    let attached = versions.iter().find(|(_, held)| {
+        (held.latest_entry(host)).is_some_and(|(_, entry)| entry.kind == EventKind::Attach)
+    });
+    let (_, live) = attached.expect("a version that holds the host's attach live");
+    let record = VolumeRecord {
+        volume: replacement,
+        ..live.clone()
+    };
+    histories.push((replacement, vec![(version, record)]));
 }
 
 fn unname_the_loaded_checkpoint(report: &mut Report, at: usize, tenure: Tenure) {
@@ -1884,10 +1906,15 @@ fn misread_of_a_deposed_bring_up() -> Vec<(String, Judgment)> {
                 unborne(shard.get(), deposed, BringUp::Fenced),
             ),
             (
+                "the look of the tenure the fence ended, taken at a replacement volume whose record of that version holds the host's attach live",
+                &|report| look_at_a_replacement(report, shard.get(), deposed, host),
+                unborne(shard.get(), deposed, BringUp::Fenced),
+            ),
+            (
                 "the look of the tenure the fence ended left out",
                 &|report| {
                     let looks = &mut report.evidence.looks;
-                    looks.retain(|&(of, tenure, _)| (of, tenure) != (shard, deposed));
+                    looks.retain(|&(of, tenure, ..)| (of, tenure) != (shard, deposed));
                 },
                 unborne(shard.get(), deposed, BringUp::Fenced),
             ),

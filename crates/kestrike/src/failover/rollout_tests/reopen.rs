@@ -3800,6 +3800,69 @@ fn a_restart_that_a_rebuild_ended_is_read_once_for_its_host_s_takeover() {
 }
 
 #[test]
+fn a_restart_that_resumed_in_place_and_that_a_rebuild_ended_is_read_once_for_its_host_s_takeover() {
+    use super::complete::crowded;
+    for refused_first in [false, true] {
+        let (mut replaced, mut world, extra) = crowded();
+        let canary = replaced.unreleased().next().copied().unwrap();
+        world.later(1);
+        world.entry(1).exit = exit(canary.id, resumed());
+        let held = tick(&mut replaced, &mut world, Vec::new());
+        assert_eq!(
+            read(&held),
+            (State::Held, Some(Reason::Resumed)),
+            "refused first {refused_first}: tick 2, host 1 reports the exit of its restart of shard 1 resumed in \
+             place"
+        );
+        world.later(1);
+        world.inputs.store_alarm = true;
+        let halted = tick(&mut replaced, &mut world, Vec::new());
+        assert_eq!(
+            read(&halted),
+            ALARMED,
+            "refused first {refused_first}: tick 3, the store alarm latches"
+        );
+        world.inputs.store_alarm = false;
+        let mut gate = Gate::succeeding(bounds(), &replaced);
+        assert_eq!(gate.rebuild([], [], None, world.now_us), Ok(()));
+        assert_eq!(
+            gate.unreleased().count(),
+            0,
+            "the rebuild ended the restart"
+        );
+        taken_by_its_owner(&mut world, 1);
+        if refused_first {
+            world.omitted.clone_from(&extra);
+            world.later(1);
+            let over = tick(&mut gate, &mut world, vec![resumption()]);
+            assert_eq!(
+                (read(&over), over.decisions),
+                (ALARMED, vec![Decision::Refused(Reason::Inventory)]),
+                "a tick refused at the bound reads the takeover under the store halt and refuses the resume"
+            );
+            world.omitted.clear();
+        }
+        world.later(1);
+        let first = tick(&mut gate, &mut world, vec![resumption()]);
+        assert_eq!(
+            (read(&first), first.decisions, first.admitted.len()),
+            (TAKEOVER, vec![Decision::Accepted], 0),
+            "refused first {refused_first}: the first fitting tick behind the rebuild. The record names host 1 \
+             owner of shard 1 one attempt higher and host 1 reports that tenure's recovery as a takeover. A \
+             resume ends the store halt, and the takeover of the ended restart latches behind it with nothing \
+             admitted"
+        );
+        world.later(1);
+        let again = tick(&mut gate, &mut world, vec![resumption()]);
+        assert_eq!(
+            (again.decisions, gate.halt()),
+            (vec![Decision::Accepted], None),
+            "refused first {refused_first}: one further resume ends that halt, with the report unchanged"
+        );
+    }
+}
+
+#[test]
 fn a_gate_built_anew_counts_an_omitted_shard_under_the_host_its_predecessor_read_by_a_takeover() {
     let mut world = World::new();
     world.records.remove(&shard(3));
