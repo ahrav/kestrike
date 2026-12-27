@@ -119,6 +119,7 @@ fn the_acquisition_s_look_ends_where_the_cold_bring_up_over_the_same_bytes_ends_
             let slots = 2 * unit() as usize / 4096;
             let armed = stand_in.write() == BlockWrite::Atomic;
             match look.expect("no read failed") {
+                Some(Unwritten::Area) => panic!("{case}: the stand-in's facts derive an area"),
                 Some(Unwritten::Roots(outcome)) => {
                     roots.push(outcome);
                     assert_eq!(reads, slots, "{case}: the decision reads the root slots");
@@ -175,4 +176,36 @@ fn a_look_returns_the_error_of_a_failed_slot_read_and_unread_for_a_failed_place_
     let unread = |_| -> Result<Vec<u8>, ()> { panic!("a look with no attach facts read a unit") };
     let no_facts = look::first(Crc32c::detect(), (None, units), &session_at(1, 2), unread);
     assert_eq!(no_facts, Ok(None));
+}
+
+#[test]
+fn a_look_over_facts_whose_area_the_attach_refuses_ends_unwritten_with_no_read() {
+    let units = prefix_units();
+    let _one_block = OneBlock::hold(BlockWrite::Atomic);
+    let (store, facts) = (seeded(), facts_of(MEDIA));
+    let unread = |_| -> Result<Vec<u8>, ()> { panic!("the look read a unit of such a device") };
+    let look = look::first(
+        Crc32c::detect(),
+        (Some(&facts), units),
+        &session_at(1, 2),
+        unread,
+    );
+    assert_eq!(look, Ok(Some(Unwritten::Area)));
+    let (storage, arena) = (storage_prefixed_as(FIXTURE, CHUNK_LEN), arena(16));
+    let (disk, _control) = sim_attached(config_for(7), Rc::clone(&store), facts);
+    let attached = Volume::attach(
+        &storage,
+        &arena,
+        disk,
+        ScriptedClock::trusted(),
+        under(2),
+        DEPTH,
+        TICK,
+        &mut EngineBudget::new(1 << 25),
+    );
+    let refused = attached.map(drop).map_err(|(error, _)| error);
+    assert!(
+        matches!(refused, Err(crate::storage::AttachError::Metadata(_))),
+        "the volume's attach refuses the same facts: {refused:?}"
+    );
 }

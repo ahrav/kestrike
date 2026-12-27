@@ -992,6 +992,16 @@ fn exit_code(exit: &Exit) -> String {
     }
 }
 
+fn looked_code(held: &crate::storage::Unwritten, exit: &Exit) -> String {
+    use crate::storage::{MetadataOutcome, OpenReason, Unwritten};
+    let outcome = match held {
+        Unwritten::Roots(outcome) => *outcome,
+        Unwritten::Guard(_) => MetadataOutcome::Unformatted,
+        Unwritten::Area => return exit_code(exit),
+    };
+    OpenReason::Metadata(outcome).to_string()
+}
+
 fn exit_reason(exit: &Exit) -> Option<String> {
     match exit {
         Exit::Fault(text) => Some(text.clone()),
@@ -1262,6 +1272,12 @@ fn refused(
                 (Exit::Retire(_), Cause::Fresh(check)) => retire_code(check),
                 (Exit::Retire(_), Cause::Restart(check)) => retire_code(check),
                 (Exit::Retire(_), Cause::Takeover(check)) => retire_code(check),
+                (
+                    _,
+                    Cause::Fresh(crate::failover::fresh::Check::Activation(
+                        crate::storage::activation::Fault::Held(held),
+                    )),
+                ) => looked_code(held, exit),
                 _ => exit_code(exit),
             };
             (code, why)

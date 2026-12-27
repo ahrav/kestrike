@@ -2246,6 +2246,7 @@ fn the_fresh_rows_agree_between_the_card_and_the_fencer() {
         "look signature",
         "look slot failed",
         "look place failed",
+        "look area refused",
     ];
     for row in rows {
         let scripted =
@@ -2273,6 +2274,7 @@ fn the_fresh_rows_agree_between_the_card_and_the_fencer() {
             "look signature" => card.held = Some(HELD_SIGNATURE),
             "look slot failed" => card.look_status = Some(failing),
             "look place failed" => card.held = Some(HELD_UNREAD),
+            "look area refused" => card.held = Some(crate::storage::Unwritten::Area),
             "register wrong key" => card.fail = Some("register"),
             _ => {}
         }
@@ -2301,7 +2303,13 @@ fn the_fresh_rows_agree_between_the_card_and_the_fencer() {
             "alias" => registry.borrow_mut().after_acquire = Some(registrant(alias, 2, false)),
             _ => {}
         }
+        let one_block = (row == "look area refused").then(|| {
+            crate::storage::volume_fixture::OneBlock::hold(
+                crate::storage::device::BlockWrite::Atomic,
+            )
+        });
         let (disk, control) = host(&registry, own(), 1);
+        drop(one_block);
         if row == "look signature" {
             control.shared_media().borrow_mut()[65_600..65_608].copy_from_slice(b"_BHRfS_M");
         }
@@ -2495,7 +2503,7 @@ fn the_fresh_rows_agree_between_the_card_and_the_fencer() {
                     assert!(matches!(fencer.release(), Release::Driver(_)), "{row}");
                 }
             }
-            "look signature" | "look slot failed" | "look place failed" => {
+            "look signature" | "look slot failed" | "look place failed" | "look area refused" => {
                 let refused = by_fencer.unwrap_err();
                 let (check, reads) = match row {
                     "look signature" => (
@@ -2505,6 +2513,12 @@ fn the_fresh_rows_agree_between_the_card_and_the_fencer() {
                         SLOT_READS + ZFS_LIST_READS + BTRFS_READS,
                     ),
                     "look slot failed" => (FreshCheck::Read(Failed(Some(failing))), 1),
+                    "look area refused" => (
+                        FreshCheck::Activation(crate::storage::activation::Fault::Held(
+                            crate::storage::Unwritten::Area,
+                        )),
+                        0,
+                    ),
                     _ => (
                         FreshCheck::Activation(crate::storage::activation::Fault::Held(
                             HELD_UNREAD,

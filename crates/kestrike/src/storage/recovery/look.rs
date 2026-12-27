@@ -108,6 +108,7 @@ pub enum Unwritten {
     Guard(HeldBack),
     /// The cold bootstrap refuses based on probes of both root slots.
     Roots(MetadataOutcome),
+    Area,
 }
 
 pub(crate) fn first<E>(
@@ -116,12 +117,14 @@ pub(crate) fn first<E>(
     session: &Session,
     mut read: impl FnMut(u64) -> Result<Vec<u8>, E>,
 ) -> Result<Option<Unwritten>, E> {
-    let area = facts.and_then(|facts| {
-        let profile = PersistenceProfile::derive(facts).ok()?;
-        Area::new(profile, units, facts.block_write).ok()
-    });
-    let Some(area) = area else {
+    let Some(facts) = facts else {
         return Ok(None);
+    };
+    let area = PersistenceProfile::derive(facts)
+        .ok()
+        .and_then(|profile| Area::new(profile, units, facts.block_write).ok());
+    let Some(area) = area else {
+        return Ok(Some(Unwritten::Area));
     };
     let (write, layout) = (area.block_write(), area.layout());
     let per = u64::from(layout.unit) / UNIT_BYTES;
