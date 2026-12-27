@@ -1083,7 +1083,7 @@ fn no_formatted_value_shows_a_byte_of_its_buffer() {
     );
 }
 
-/// A `Lent` or a `Done` that another table issued names no entry its receiver lent or took a terminal from. Each call that takes one hands it back whole ahead of any change, and the table that issued it then takes it: the receiver's queued request keeps its own buffer, its free entry stays free once, and its counters stand.
+/// A `Lent` or a `Done` that another table issued names no entry its receiver lent or took a terminal from. Each call that takes one hands it back whole ahead of any change, and the table that issued it then takes it: the receiver's queued request keeps its own buffer, its free entry stays free once, and its counters stand. The loan offered to `unlend` is of the entry that holds the receiver's queued request; the loan offered to `put` and the terminal offered to `release` are of the entry that stands free there.
 #[test]
 fn a_token_of_another_table_is_refused_ahead_of_any_change() {
     let small = Limits {
@@ -1100,12 +1100,16 @@ fn a_token_of_another_table_is_refused_ahead_of_any_change() {
     let back = table.unlend(lent).expect_err("a loan of another table");
     source.unlend(back).expect("its own table takes the loan");
 
-    let (held, lent) = (source.lend(12).unwrap(), source.lend(13).unwrap());
+    let (lent, held) = (source.lend(12).unwrap(), source.lend(13).unwrap());
     let back =
         (table.put(lent, KEY, Request::Get, 1, 100, 14)).expect_err("a loan of another table");
     let theirs = (source.put(back, KEY, Request::Get, 2, 18, 14))
         .expect("its own table takes the loan")
         .expect("and queues its request");
+    assert_eq!(
+        theirs.entry, 1,
+        "the loan and the terminal behind it name the entry that stands free in the receiver"
+    );
     source.unlend(held).unwrap();
 
     let held = source.lend(15).unwrap();
