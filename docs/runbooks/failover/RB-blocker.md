@@ -2760,7 +2760,7 @@ read a shard record of single reach (`Reach::Instance` or `Reach::Attached`), an
 and the record's reach again. A standby's entry reads `records` with no store label as well, with kind `takeover` and
 `next` `stop`, where its takeover compared the host's plan with the shard record and the volume record of its first
 step and refused (`takeover::Check::Unvetted`): the shard record's reach or the volume record's layout differs from
-the plan's (`Plan::vet` in `host/plan.rs`). That takeover wrote nothing and issued no device command, so the shard
+the plan's (`Plan::vet`, module `host::plan`). That takeover wrote nothing and issued no device command, so the shard
 record names the owner it named before. While the records still differ, the standby's process ends as a fault at the
 next role read that would start a takeover, and at a role read that would enroll its pair, with the text
 `incarnation: the caller's vetting step refused the records of the role read` and both values behind it. Read the
