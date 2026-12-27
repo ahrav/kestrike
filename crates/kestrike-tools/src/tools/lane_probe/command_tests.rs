@@ -82,9 +82,10 @@ fn the_relay_copies_each_piece_and_reads_on_behind_a_failed_write_and_an_interru
         left: usize::MAX,
     };
     let mut first = First::new(b"error", Wanted::Line(b"error: first"));
-    let (unread, unwritten) = relay(stream, &mut copy, &mut first);
+    let (unread, unwritten, open) = relay(stream, &mut copy, &mut first);
     assert!(unread.is_none() && unwritten.is_none());
     assert_eq!(copy.kept, b"Compiling\nerror: first\nerror: second\n");
+    assert!(!open, "the copy ends at a line feed");
     assert_eq!(first.end(), Found::Line);
 
     let mut stream = Pieces(vec![
@@ -97,13 +98,17 @@ fn the_relay_copies_each_piece_and_reads_on_behind_a_failed_write_and_an_interru
         left: 1,
     };
     let mut first = First::new(b"error", Wanted::Line(b"error: first"));
-    let (unread, unwritten) = relay(&mut stream, &mut copy, &mut first);
+    let (unread, unwritten, open) = relay(&mut stream, &mut copy, &mut first);
     assert!(unread.is_none());
     let unwritten = unwritten.expect("the second write failed");
     assert_eq!(unwritten.raw_os_error(), Some(libc::EFBIG));
     assert_eq!(
         copy.kept, b"Compiling\n",
         "no piece is written behind the failed write"
+    );
+    assert!(
+        !open,
+        "the copy ends at the line feed ahead of the failed write"
     );
     assert!(
         stream.0.is_empty(),
@@ -128,14 +133,46 @@ fn the_relay_ends_at_a_failed_read_with_what_it_read_ahead_of_it() {
         left: usize::MAX,
     };
     let mut first = First::new(b"", Wanted::Line(b"lab"));
-    let (unread, unwritten) = relay(stream, &mut copy, &mut first);
+    let (unread, unwritten, open) = relay(stream, &mut copy, &mut first);
     assert_eq!(
         unread.and_then(|error| error.raw_os_error()),
         Some(libc::EIO)
     );
     assert!(unwritten.is_none());
     assert_eq!(copy.kept, b"lab\n");
+    assert!(!open, "the copy ends at a line feed");
     assert_eq!(first.end(), Found::Line);
+}
+
+/// The relay's third answer is whether its copy ends inside a line. It follows the last piece the
+/// copy took whole: a line feed at the end of a later piece ends a line that an earlier piece left
+/// open, a line feed inside the last piece ends nothing, and a piece the copy refused changes
+/// nothing, whether it ends with a line feed or not. A copy of no byte ends inside no line.
+#[test]
+fn the_relay_says_whether_its_copy_ends_inside_a_line() {
+    let rows: [(&[&str], usize, &str, bool); 7] = [
+        (&[], usize::MAX, "", false),
+        (&["a\n"], usize::MAX, "a\n", false),
+        (&["a"], usize::MAX, "a", true),
+        (&["a\nb"], usize::MAX, "a\nb", true),
+        (&["a", "\n"], usize::MAX, "a\n", false),
+        (&["a\n", "b"], 1, "a\n", false),
+        (&["a", "b\n"], 1, "a", true),
+    ];
+    for (pieces, left, kept, expected) in rows {
+        let stream = Pieces(pieces.iter().copied().map(piece).collect());
+        let mut copy = Copy {
+            kept: Vec::new(),
+            left,
+        };
+        let mut first = First::new(b"", Wanted::Line(b"a"));
+        let (_, _, open) = relay(stream, &mut copy, &mut first);
+        assert_eq!(
+            (copy.kept.as_slice(), open),
+            (kept.as_bytes(), expected),
+            "{pieces:?}"
+        );
+    }
 }
 
 #[test]

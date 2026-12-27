@@ -29,26 +29,32 @@ fn status(word: &OsStr) -> Option<u8> {
 }
 
 /// `relay` reads `stream` to its end, hands each piece to `first` and writes it to `copy`. It
-/// returns the first error of the read and the first of the writes. Behind a failed write it
-/// reads on and writes nothing more, so the writer of `stream` meets no full pipe; a failed read
-/// ends it.
+/// returns the first error of the read, the first of the writes, and whether the copy ends inside
+/// a line: whether the last piece that `copy` took whole ends with another byte than a line feed.
+/// Behind a failed write it reads on and writes nothing more, so the writer of `stream` meets no
+/// full pipe, and the piece of that write is no part of the third answer, though `copy` may hold
+/// a part of it; a failed read ends it.
 fn relay(
     mut stream: impl Read,
     mut copy: impl Write,
     first: &mut First<'_>,
-) -> (Option<io::Error>, Option<io::Error>) {
+) -> (Option<io::Error>, Option<io::Error>, bool) {
     let mut unwritten = None;
+    let mut open = false;
     let mut bytes = [0; 8192];
     loop {
         let piece = match stream.read(&mut bytes) {
-            Ok(0) => return (None, unwritten),
+            Ok(0) => return (None, unwritten, open),
             Ok(count) => &bytes[..count],
             Err(error) if error.kind() == ErrorKind::Interrupted => continue,
-            Err(error) => return (Some(error), unwritten),
+            Err(error) => return (Some(error), unwritten, open),
         };
         first.take(piece);
         if unwritten.is_none() {
             unwritten = copy.write_all(piece).err();
+            if unwritten.is_none() {
+                open = !piece.ends_with(b"\n");
+            }
         }
     }
 }
@@ -97,7 +103,9 @@ fn line(found: Found, prefix: &OsStr, wanted: Wanted<'_>) -> Option<String> {
 /// `probe` runs the command behind the leading words of `args`, the word `pair` where it stands
 /// first and the three behind it, and returns its faults in one refusal: an ending other than
 /// the given status, a first line other than the expected one, a failed read of the command's
-/// standard error and a failed write of its copy.
+/// standard error and a failed write of its copy. Where the copy ends inside a line, the refusal
+/// opens with a line feed, so the one write that states the faults puts them on a line of their
+/// own.
 fn probe(args: &[OsString]) -> Result<String, Stop> {
     let (pair, args) = match args.split_first() {
         Some((word, rest)) if word == "pair" => (true, rest),
@@ -122,9 +130,9 @@ fn probe(args: &[OsString]) -> Result<String, Stop> {
     };
     let mut first = First::new(prefix.as_bytes(), wanted);
     let stderr = io::stderr();
-    let (unread, unwritten) = match stream {
+    let (unread, unwritten, open) = match stream {
         Some(stream) => relay(stream, Unbuffered(stderr.as_fd()), &mut first),
-        None => (None, None),
+        None => (None, None, false),
     };
     let ended = child
         .wait()
@@ -139,10 +147,14 @@ fn probe(args: &[OsString]) -> Result<String, Stop> {
     .flatten()
     .collect();
     if faults.is_empty() {
-        Ok(String::new())
-    } else {
-        Err(Stop::refused(faults.join(", and ")))
+        return Ok(String::new());
     }
+    let faults = faults.join(", and ");
+    Err(if open {
+        Stop::exit(1, &format!("\n{NAME}: {faults}"))
+    } else {
+        Stop::refused(faults)
+    })
 }
 
 /// `run` ends as [`finish`] ends the probe of `args`: 0 for a command that ended as given, 1 with
