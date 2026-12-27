@@ -1829,9 +1829,11 @@ impl<K: Kernel> Binder<K> {
     /// fails its `network` step with its record kept. The lock orders the
     /// replays and the binds that take it and is no snapshot of the host's
     /// routes. The capture reads its listings again until two runs in a row
-    /// agree ([`Kernel::start_settled_listing`]), so no one change of the
+    /// agree and hold each line of the runs before them
+    /// ([`Kernel::start_settled_listing`]), so no one change of the
     /// route table between two of the kernel's replies hides a route from
-    /// both: a route that every run of the read leaves out, and a route
+    /// both, and a route that leaves the table during the read refuses the
+    /// bind with `"ip"`: a route that every run of the read leaves out, and a route
     /// that another program writes, pass the capture. An acquisition that
     /// fails, behind a wait of 180 seconds among others, fails the bind's
     /// `network` step ahead of the capture: the ENI is noted in no `moved`

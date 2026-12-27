@@ -111,7 +111,8 @@
 //! until two runs in a row agree and hold each line of the runs before
 //! them, six runs at the most that share the first run's deadline for
 //! their input, output and exit waits, and refuses with `"ip"` where
-//! none do. No one change of a table hides a route from both of those
+//! none do, as it does for a route that leaves a table while the capture
+//! reads it. No one change of a table hides a route from both of those
 //! runs, and two listings that agree are no snapshot of a table
 //! (`HostRoutes` states what they can still leave
 //! out). Its
@@ -306,7 +307,10 @@ const READS: [Duration; 4] = [
 /// well, and the read refuses as
 /// it refuses a failed run. The kernel flags no listing of routes or of
 /// rules whose table changed between two of its replies, so each program
-/// is run again until two runs agree. The IPv6 listings are settled by
+/// is run again until two runs in a row agree and hold each line of the
+/// runs before them: a route that leaves a table while its program runs
+/// is a line the later runs lack, and the read refuses with `"ip"` for
+/// it. The IPv6 listings are settled by
 /// that agreement alone: no count of the IPv6 tables' changes
 /// (`route_census`) is read around the runs, as one is around each
 /// listing of the address table, so two runs that each lost the same
@@ -1465,8 +1469,8 @@ impl Host {
         // each line of the runs before them; the runs of one program share
         // the first run's deadline for their input, output and exit waits.
         // The two finishes follow one another, so the pair
-        // ends within the later program's deadline and one cleanup bound for
-        // each of the two. The IPv6
+        // ends within the later program's deadline, one cleanup bound for
+        // each of the two and the start of a further run. The IPv6
         // run's failure is judged where its listing is read, behind every
         // judgment of the IPv4 listing. Each answer behind this feed waits for
         // both finishes: a refusal of the IPv4 listing is answered
@@ -3302,8 +3306,8 @@ pub(crate) fn replay_order(route: &str) -> u8 {
 ///   two outputs are equal. A route is also left out of every run on a
 ///   host that nothing changes. An `ip -batch` listing is no strict one,
 ///   so the kernel walks each route's cached exceptions inside it, and
-///   where a reply ends among them the kernel passes over the next route
-///   of that destination, in each run alike. A recorded route under
+///   where a reply ends among them the kernel passes over each later
+///   route of that leaf, in each run alike. A recorded route under
 ///   the key of a route left out in one of those ways is replaced, and the replace
 ///   writes over that route, or is refused where the recorded route stands
 ///   behind it.

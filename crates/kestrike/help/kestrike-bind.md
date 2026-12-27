@@ -237,10 +237,13 @@ would rest on the listing. A read of routes or of rules is made as
 several runs of `ip`: each of a bind's two capture programs and a
 release's route read runs `ip` again on the same commands, six runs at
 the most, until two runs in a row print the same listings, the count of
-seconds of a lifetime or of an expiry apart, and hold each line a run
+seconds of a lifetime or of an expiry and a route's words `linkdown`
+and `dead` apart, and hold each line a run
 before them printed. A read of which none do is a failed read as well:
 a bind refuses with `ip`, and the replay of a release fails at its
-`network` step with the mappings file kept. A release reads the host's links as the JSON
+`network` step with the mappings file kept. A route that leaves a table
+while the read runs is a line the later runs lack, so it fails that
+read; the next reads a table without it. A release reads the host's links as the JSON
 `ip -json -details link show` prints, ahead of its first command and
 again in its route read, behind the route listings, in
 a closed form: one array of objects, each device's `ifindex` an
@@ -561,10 +564,12 @@ routes in two listings of one `ip` run, the listing by device and the
 listing of every table, and refuses with `routes` a route that the second
 names under the ENI and the first does not hold in the same words, apart
 from the kernel's own entries of the ENI's addresses. It runs that `ip`
-again until two runs in a row print the same listings, so a route
-added while it reads makes it read again, and a route that the two
+again until two runs in a row print the same listings and hold each
+line a run before them printed, so a route
+added while it reads makes it read again, a route that leaves while it
+reads refuses the bind with `ip`, and a route that the two
 runs that agree show in the second listing and not in the first
-refuses the bind; a bind started again reads both
+refuses the bind with `routes`; a bind started again reads both
 afresh. A route added behind both listings leaves with the device, and a
 release does not restore it. Where the ENI carries a
 main-table IPv4 route to the destination 0.0.0.0, as its default route
@@ -760,7 +765,8 @@ release at its
 run the release again, behind the change of the host's state where the
 failure names one. The read is two reads of `ip`, the route listings
 and the link listing. The route listings are run at least twice and six
-times at the most, until two runs in a row agree, and those runs share
+times at the most, until two runs in a row agree and hold each line a
+run before them printed, and those runs share
 one bound of 30 seconds; the link listing is one run of at most 30
 seconds. Each run prints at most
 1 MiB of output, the bound of every tool the bind
