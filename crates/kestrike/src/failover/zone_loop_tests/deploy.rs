@@ -4764,6 +4764,7 @@ fn a_committed_transfer_keeps_its_slot_until_the_loop_names_and_enrolls_a_standb
             outcome: Some(RecoveryOutcome::Completed),
             ..Recovery::UNAVAILABLE
         };
+        owned.ended = Some(crate::failover::report::Ended::RoleChanged);
     };
     let mut named = None;
     let mut released = None;
@@ -4821,7 +4822,7 @@ fn an_exit_the_owner_reports_ended_for_the_operation_stops_the_resend() {
 
 #[test]
 fn an_ended_exit_stops_the_resend_at_the_admitted_tenure_alone() {
-    use crate::failover::report::form_tests::sealed_10;
+    use crate::failover::report::{ENTRY_10, form_tests::sealed_as};
     for (above, copies) in [(0, 1), (1, 4)] {
         let mut zone = Zone::new();
         zone.open(100);
@@ -4854,7 +4855,8 @@ fn an_ended_exit_stops_the_resend_at_the_admitted_tenure_alone() {
             let writer = (host(OWNER), &host_key(OWNER), [0xEE; 16]);
             let mut state = super::observe::host_state();
             state.build.digest = zone.fixture.digests.get(&OWNER).copied();
-            let sealed = sealed_10(writer, &state, &[entry], (round, u64::MAX / 2 + round));
+            let slot = (round, u64::MAX / 2 + round);
+            let sealed = sealed_as::<ENTRY_10>(10, writer, &state, &[entry], slot);
             zone.fixture.world.reports.insert(host(OWNER), sealed);
             zone.surveyed();
         }
@@ -4864,6 +4866,64 @@ fn an_ended_exit_stops_the_resend_at_the_admitted_tenure_alone() {
             "{above} above the admitted tenure"
         );
         assert_eq!(zone.unreleased(), 1);
+    }
+}
+
+#[test]
+fn a_transfer_whose_target_the_record_no_longer_names_holds_the_shard_over_an_ended_exit_of_its_tenure()
+ {
+    use crate::failover::report::{ENTRY_10, form_tests::sealed_as};
+    use std::collections::BTreeSet;
+    let rows = [
+        (0, ExitStatus::Waiting, true),
+        (1, ExitStatus::Waiting, false),
+        (0, ExitStatus::Exited, false),
+    ];
+    for (above, status, holds) in rows {
+        let mut zone = Zone::new();
+        zone.open(100);
+        zone.rebuild(Vec::new());
+        zone.fixture.zone.command(zone.handoff(7)).unwrap();
+        zone.step();
+        assert_eq!(zone.unreleased(), 1);
+        let record = zone.record();
+        super::survey::designate_attached(&mut zone.fixture, 1, host(BYSTANDER));
+        assert_eq!(zone.record().standby, Some(host(BYSTANDER)));
+        let survey = zone.step();
+        assert_eq!(held_on(&zone, &survey), BTreeSet::new());
+        zone.silent.push(OWNER);
+        let epoch = (record.attempts + above) * 2;
+        let ended = crate::failover::report::EndedExit {
+            exit: Exit {
+                operation: ExitOperation::new([7; 16]).unwrap(),
+                status,
+            },
+            tenure: (
+                record.generation,
+                crate::net::ownership::ActivatedEpoch::new(epoch).unwrap(),
+            ),
+            withdrawal: Some(Withdrawal::Planned),
+        };
+        let entry = VolumeEntry {
+            ended_exit: Some(ended),
+            ..zone.owner_entry()
+        };
+        assert_eq!(entry.exit, None);
+        zone.publish();
+        let writer = (host(OWNER), &host_key(OWNER), [0xEE; 16]);
+        let state = super::observe::host_state();
+        let sealed = sealed_as::<ENTRY_10>(10, writer, &state, &[entry], (1, u64::MAX / 2 + 1));
+        zone.fixture.world.reports.insert(host(OWNER), sealed);
+        let survey = zone.surveyed();
+        let held = match holds {
+            true => BTreeSet::from([record.shard]),
+            false => BTreeSet::new(),
+        };
+        assert_eq!(
+            held_on(&zone, &survey),
+            held,
+            "{status:?}, {above} above the admitted tenure"
+        );
     }
 }
 

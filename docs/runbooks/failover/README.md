@@ -695,7 +695,7 @@ reads it; a count that fell is a new run's count and shows nothing of the
 events between.
 
 `gate` holds one tick's reading of the deploy gate, or `null` while the loop
-holds no open deploy phase. From `"format": 8` on it carries, beside `state`
+holds no open deploy phase. From `"format": 11` on it carries, beside `state`
 and `reason`: `hold_alarm`, `unreleased`, `transfers`, `moves`, `rebuilt`, `halt`,
 `abandoned` with `abandoned_omitted`, and `release` with its `id`, `target`,
 `until_us`, `on_target`, `canary_released`, `color` and `done`, and from
