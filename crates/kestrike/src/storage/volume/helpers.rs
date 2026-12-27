@@ -191,7 +191,7 @@ fn ran(job: Job) -> (Result<Output, Panicked>, Spent) {
             (output, spent)
         }
         Job::Restore(job) => (
-            contain(|| Output::Restored(super::warm::convert(*job))),
+            contain(|| Output::Restored(super::warm::convert::<false>(*job))),
             Spent::default(),
         ),
         Job::Free(converted, pairs) => (

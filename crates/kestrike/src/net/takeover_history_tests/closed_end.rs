@@ -320,9 +320,6 @@ impl Arm {
             _ => (Source::Named, State::Whole),
         };
         world.designate_fresh();
-        let owned: Vec<(u32, Vec<u8>)> = (0..BLOCKS)
-            .map(|lsn| (block_unit(lsn), world.unit(block_unit(lsn))))
-            .collect();
         let taken = tenure(world, d_host());
         serve_reading(world, (taken, source), (END, state), |world, d, outcome| {
             let held = MetadataOutcome::Unloadable(LoadRefusal::Unreadable);
@@ -335,11 +332,6 @@ impl Arm {
             if self.behind == Behind::Held {
                 return None;
             }
-            if self.behind == Behind::Cold {
-                for (unit, bytes) in &owned {
-                    world.land(*unit, bytes);
-                }
-            }
             d.read_all(world);
             if self.behind == Behind::NoSuffix {
                 return None;
@@ -348,7 +340,13 @@ impl Arm {
                 step: LATER_BLOCKS,
                 ..suffix_bounds()
             };
-            let opened = d.open_suffix_under_refused_bounds(&world.records, bounds);
+            let opened = match self.behind {
+                Behind::Cold => {
+                    let ends = d.planted_ends(&world.records);
+                    d.opened(&world.records, bounds, &ends, false).unwrap()
+                }
+                _ => d.open_suffix_under_refused_bounds(&world.records, bounds),
+            };
             assert!(opened, "premise, {self:?}: D's suffix opens");
             if self.behind == Behind::Empty {
                 return None;

@@ -3468,3 +3468,104 @@ fn a_recovery_outside_the_initial_time_namespace_ends_ahead_of_its_attempt_its_s
         }
     }
 }
+
+#[test]
+fn a_volume_record_that_names_another_shard_or_none_refuses_each_shared_sequence_with_no_command_to_a_device_that_holds_two_format_ids()
+ {
+    use crate::failover::retire::Trigger;
+    use crate::failover::takeover::tests::{self as takeover_tests, marked, stored_c, takeover_of};
+    use crate::host::serve::tests::{host_over, warm_volume};
+    use crate::storage::device::sim::Media;
+    use crate::storage::volume_fixture::root_formats;
+    use crate::storage::{FormatId, Operation, Slot};
+    const LOWER: FormatId = FormatId([0x5c; 16]);
+    let another = crate::net::ownership::Shard::new(shard().get() + 1).unwrap();
+    let unsent = |media: &Media, planted: &[u8], control: &SimControl, registry: &Control| {
+        commands(registry).is_empty()
+            && control.accepted(Operation::Read) == 0
+            && control.accepted(Operation::Write) == 0
+            && *media.borrow() == planted
+    };
+    for named in [None, Some(another)] {
+        let (_, media) = warm_volume();
+        crate::storage::place_lower_root(&media, LOWER, Slot::A);
+        let [Some(LOWER), Some(kept)] = root_formats(&media, 4096) else {
+            panic!("premise: slot A holds the lower root of another ID");
+        };
+        assert_ne!(kept, LOWER, "premise: two format IDs");
+        let planted = media.borrow().clone();
+        let arena = arena_with(16, 9);
+        let clock = Ticking::default();
+
+        let held = VolumeRecord {
+            shard: named,
+            ..with_c()
+        };
+        let records = store(shard_record(4), held);
+        let registry = own_holds();
+        let (disk, control) = host_over(&registry, &media, own());
+        let (exit, _) = ended(recovered(Role::Restart, &records, disk, &arena, &clock));
+        let expected = match named {
+            None => Exit::Deposed,
+            Some(_) => Exit::Retire(Target::of(&shard_record(4))),
+        };
+        assert_eq!(exit, expected, "naming {named:?}: the restart");
+        assert_eq!(shard_now(&records), shard_record(4), "naming {named:?}");
+        assert!(
+            unsent(&media, &planted, &control, &registry),
+            "naming {named:?}: the restart sent its device a command"
+        );
+
+        let held = VolumeRecord {
+            shard: named,
+            ..fresh_tests::volume_record()
+        };
+        let records = fresh_tests::store(fresh_tests::shard_record(0), held);
+        let registry = shared_table(Vec::new());
+        let (disk, control) = host_over(&registry, &media, fresh_own());
+        let (exit, _) = ended(recovered(Role::Fresh, &records, disk, &arena, &clock));
+        let expected = match named {
+            None => Exit::Deposed,
+            Some(_) => Exit::Retire(Target::of(&fresh_tests::shard_record(0))),
+        };
+        assert_eq!(exit, expected, "naming {named:?}: the fresh acquisition");
+        assert_eq!(
+            fresh_tests::shard_now(&records),
+            fresh_tests::shard_record(0),
+            "naming {named:?}"
+        );
+        assert!(
+            unsent(&media, &planted, &control, &registry),
+            "naming {named:?}: the fresh acquisition sent its device a command"
+        );
+
+        let held = marked(VolumeRecord {
+            shard: named,
+            ..with_c()
+        });
+        let records = store(takeover_tests::shard_record(), held);
+        let registry = own_holds();
+        let (disk, control) = host_over(&registry, &media, c_pair());
+        let mut fencer = fencer_of(disk, c_pair(), &arena, &clock);
+        let refused = takeover_of(&records, c_host())
+            .run(&mut client(&records), &stored_c(), &mut fencer)
+            .expect_err("the takeover over a volume record of another name");
+        assert_eq!(
+            (refused.check, refused.recovery),
+            (
+                crate::failover::takeover::Check::Volume(Trigger::VolumeState),
+                None
+            ),
+            "naming {named:?}: the takeover"
+        );
+        assert_eq!(
+            shard_now(&records),
+            takeover_tests::shard_record(),
+            "naming {named:?}"
+        );
+        assert!(
+            unsent(&media, &planted, &control, &registry),
+            "naming {named:?}: the takeover sent its device a command"
+        );
+    }
+}

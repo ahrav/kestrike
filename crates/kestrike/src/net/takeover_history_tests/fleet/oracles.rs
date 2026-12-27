@@ -285,7 +285,10 @@ pub(crate) fn retained_set(report: &super::Report) -> Verdict {
         let shard = row.placement.shard;
         let entries = report.evidence.activations.iter();
         let owed = entries.filter(|(of, tenure, _, ended)| {
-            *of == shard && ended.owes_a_sweep() && !recorded_drop(report, shard, *tenure)
+            *of == shard
+                && ended.owes_a_sweep()
+                && !recorded_drop(report, shard, *tenure)
+                && !super::lost::parked_over(report, (shard, *tenure))
         });
         Retention {
             shard,
@@ -383,23 +386,56 @@ fn unbacked(report: &super::Report, row: &super::ShardReport) -> Option<&'static
     (!(accounted && listed)).then_some(UNACCOUNTED)
 }
 
+/// Whether `holds` accepts the volume record at store version `look` for the owner that a version of `versions`
+/// naming `tenure` records.
+fn held_at(
+    evidence: &super::Evidence,
+    versions: &[ShardRecord],
+    tenure: Tenure,
+    look: u64,
+    holds: impl Fn(&VolumeRecord, Host) -> bool,
+) -> bool {
+    use crate::failover::retire::Target;
+    let names = |version: &&ShardRecord| super::owners::tenure_at(Target::of(version)) == tenure;
+    versions.iter().filter(names).any(|version| {
+        let mut volumes = evidence.volume_histories.iter();
+        let held = volumes.find(|(volume, _)| *volume == version.active);
+        let held = held.and_then(|(_, records)| records.iter().find(|(at, _)| *at == look));
+        held.is_some_and(|(_, record)| holds(record, version.owner))
+    })
+}
+
+pub(crate) fn ended_at(
+    evidence: &super::Evidence,
+    versions: &[ShardRecord],
+    tenure: Tenure,
+    look: u64,
+) -> bool {
+    use crate::failover::records::EventKind;
+    held_at(evidence, versions, tenure, look, |record, owner| {
+        let entry = record.latest_entry(owner);
+        entry.is_some_and(|(_, entry)| entry.kind == EventKind::Ended)
+    })
+}
+
+/// Whether the volume record at store version `look` holds the takeover fence's mark behind the ended entry of
+/// `tenure`'s owner (`VolumeRecord::marked`): the entry a successor may preempt.
+pub(crate) fn marked_at(
+    evidence: &super::Evidence,
+    versions: &[ShardRecord],
+    tenure: Tenure,
+    look: u64,
+) -> bool {
+    held_at(evidence, versions, tenure, look, |record, owner| {
+        record.marked(owner).is_some()
+    })
+}
+
 pub(crate) fn fenced_at_each_look(
     evidence: &super::Evidence,
     versions: &[ShardRecord],
     (shard, tenure): (Shard, Tenure),
 ) -> bool {
-    use crate::failover::records::EventKind;
-    use crate::failover::retire::Target;
-    let names = |version: &&ShardRecord| super::owners::tenure_at(Target::of(version)) == tenure;
-    let ended_at = |look: u64| {
-        versions.iter().filter(names).any(|version| {
-            let mut volumes = evidence.volume_histories.iter();
-            let held = volumes.find(|(volume, _)| *volume == version.active);
-            let held = held.and_then(|(_, records)| records.iter().find(|(at, _)| *at == look));
-            let entry = held.and_then(|(_, record)| record.latest_entry(version.owner));
-            entry.is_some_and(|(_, entry)| entry.kind == EventKind::Ended)
-        })
-    };
     let own = |look: &&(Shard, Tenure, u64)| (look.0, look.1) == (shard, tenure);
     let mut looks = evidence
         .looks
@@ -407,7 +443,7 @@ pub(crate) fn fenced_at_each_look(
         .filter(own)
         .map(|look| look.2)
         .peekable();
-    looks.peek().is_some() && looks.all(ended_at)
+    looks.peek().is_some() && looks.all(|look| ended_at(evidence, versions, tenure, look))
 }
 
 pub(crate) fn borne_out(report: &super::Report, at: usize) -> bool {
@@ -437,6 +473,12 @@ pub(crate) fn borne_out(report: &super::Report, at: usize) -> bool {
         BringUp::Deposed => succeeded,
         BringUp::Fenced => fenced_at_each_look(evidence, versions, (shard, tenure)),
         BringUp::Refused => !row.blockers.is_empty(),
+        BringUp::Unlabeled => {
+            let of = |version: &&ShardRecord| {
+                super::owners::tenure_at(crate::failover::retire::Target::of(version)) == tenure
+            };
+            !row.blockers.is_empty() && versions.iter().filter(of).all(|v| v.label.is_none())
+        }
         BringUp::Served => true,
     }
 }
@@ -2789,7 +2831,8 @@ pub(crate) fn degraded(report: &super::Report) -> Option<Verdict> {
 /// correlated hold the operator has not released.
 fn unserved(report: &super::Report) -> Vec<Verdict> {
     let settled = report.evidence.settled.iter();
-    let unserved = settled.filter(|settled| !settled.served);
+    let unserved = settled
+        .filter(|settled| !settled.served && !super::lost::silent_to_the_end(report, settled));
     let faults = (&report.volumes, &report.end_faults());
     let failed = unserved.filter_map(|settled| {
         let shard = settled.shard.get();

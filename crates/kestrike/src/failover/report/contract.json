@@ -1,27 +1,29 @@
 {
-  "schema": 10,
+  "schema": 11,
   "key": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
   "report_key": "2d7e523074b34e4af4fcb79b6af0b493ed046bc5b3e38a88fe6984bf84470ca6",
   "report_key_derivation": "HMAC-SHA256 under the host key over the ASCII bytes \"ebs-host-report-key\"; readers hold the report key, and the tag is HMAC-SHA256 under it over \"ebs-host-report1\" and the body",
   "layout": {
     "header": 48,
-    "host": 256,
-    "entry": 544,
+    "host": 265,
+    "entry": 548,
     "entry_authority": 189,
     "entry_recovery": 329,
     "entry_ended_exit": 26,
+    "entry_disputed": 4,
     "tag": 32,
     "max_entries": 128,
-    "max_len": 69968,
-    "bound": "a report is 336 + 544 * n bytes for n entries; at 128 entries it is 69,968 bytes, within 73,728 bytes, 18 pages of 4,096, and one fifth of the store's 409,600-byte item limit"
+    "max_len": 70489,
+    "bound": "a report is 345 + 548 * n bytes for n entries; at 128 entries it is 70,489 bytes, within 73,728 bytes, 18 pages of 4,096, and one fifth of the store's 409,600-byte item limit"
   },
   "wire": {
     "order": "a report is the header, the host part, one entry per volume and the tag; each part lists its fields in wire order with their widths in bytes, and a field's offset is the sum of the widths before it in its part; a row whose parent field is null holds zero bytes",
     "encodings": {
       "magic": "the 4 ASCII bytes HRPT",
       "u16": "a big-endian unsigned 16-bit integer",
-      "u32": "a big-endian unsigned 32-bit integer",
+      "known_u16": "a big-endian unsigned 16-bit integer whose largest value, 65,535, reads null, an unknown count, as unavailable.counts states",
       "known_u32": "a big-endian unsigned 32-bit integer whose largest value, 4,294,967,295, reads null, an unknown count, as unavailable.counts states",
+      "u32": "a big-endian unsigned 32-bit integer",
       "u64": "a big-endian unsigned 64-bit integer",
       "hex": "raw bytes, which a view shows as lowercase hex",
       "count": "the number of entries, one unsigned byte",
@@ -173,6 +175,11 @@
       },
       {
         "field": "entries_refused",
+        "bytes": 9,
+        "encoding": "flagged_u64"
+      },
+      {
+        "field": "other_version_frames",
         "bytes": 9,
         "encoding": "flagged_u64"
       }
@@ -640,6 +647,16 @@
         "bytes": 1,
         "encoding": "label",
         "table": "withdrawal"
+      },
+      {
+        "field": "entries.retention.disputed_units",
+        "bytes": 2,
+        "encoding": "known_u16"
+      },
+      {
+        "field": "entries.retention.disputed_blocks",
+        "bytes": 2,
+        "encoding": "known_u16"
       }
     ],
     "tag": [
@@ -683,7 +700,7 @@
     "flagged": "a flag byte then the value: 1 carries the value, 0 with zero value bytes reads null; any other flag, or 0 with a nonzero value byte, refuses",
     "gauge": "a flag byte, used (8) and limit (8): 1 carries a reading whose limit is nonzero and at or above used, 0 with zero bytes reads unavailable; anything else refuses; entries.pressure.full's known limit is 3",
     "group": "entries.retention is one byte then its 73 bytes: bit 0 set carries the account, and a byte of 0 with zero bytes reads null; bits 1 to 7 of that byte are entries.witness and a label, as unavailable.witness states; a present account's first damage matches its slot unit counts: null with no failed or unread unit, unread with unread units and no failed one, header, chunk and units with a failed unit, and content with any counts; any other account refuses",
-    "counts": "entries.retention.installed, omitted and expired are 4 bytes each: 4,294,967,295 reads null, an unknown count, and a writer writes a count above 4,294,967,294 as unknown; the 4 bytes behind them are 0, and a body carrying a nonzero byte there refuses; a body whose expired count is above its omitted count, both known, refuses",
+    "counts": "entries.retention.installed, omitted and expired are 4 bytes each: 4,294,967,295 reads null, an unknown count, and a writer writes a count above 4,294,967,294 as unknown; the 4 bytes behind them are 0, and a body carrying a nonzero byte there refuses; entries.retention.disputed_units and entries.retention.disputed_blocks are 2 bytes each, at the entry's end in that order: 65,535 reads null, an unknown count, and a writer writes a count above 65,534 as 65,534, which reads that many or more; a writer of this build seals the two beside each account; beside a null entries.retention the four bytes are 0, and a body carrying another byte there refuses; a known entries.retention.disputed_units is at most entries.retention.unread_units and a known entries.retention.disputed_blocks at most entries.retention.suffix_unread, and a body carrying a larger one refuses",
     "witness": "entries.witness is bit 1 of the retention account's first byte: set reads true and clear reads null, which is unknown and not no; bits 2 to 7 of that byte hold the label of the owner's own read, whose one code is 0, unknown; a body carrying the witness bit beside no account, or a label code other than 0, refuses",
     "recovery": "entries.recovery.kind is present whenever outcome, check, next, store or age_us is, and a body carrying one of them without a kind refuses; attempts, a count since the writer boot, is known without a kind, so a volume with no attempt reads 0; check, next and store describe a refused attempt and appear only beside outcome refused or null, and store only beside a check, so a body carrying one beside outcome running or completed, or a store with no check, refuses",
     "known_flags": "the second flags byte carries named, roll_due, roll_active and publication_due: bit i holds the value of the i-th and bit i + 4 marks it known; a clear known bit reads null, and a value bit set without its known bit refuses",
@@ -699,7 +716,7 @@
     "clock_class": "entries.clock_class is present exactly when entries.load_cause reads clock: bits 3, 4 and 7 of the flags byte hold one value, 0 for no cause, 1 and 2 for saved and limit with no class, and 3 to 6 for clock with missing-input, writer-order, contract and other, so no body carries the cause clock without a class or a class beside another cause, and a body carrying the value 7 refuses",
     "side_list": "entries.captures.side_list is true only beside an entries.captures.abandoned count above zero, and a body carrying the flag beside a null or a zero count refuses",
     "held_restart": "an entry of phase held whose recovery reads outcome refused and next hold and that carries a tenure is the final entry of an incarnation that ended held, in one of two forms: a held restart's diagnostic entry, with role owner, a tenure at an activated epoch, exit label held, a recovery of kind restart at any check or of kind lineage at check recorded-holder, and every other field but its ended exit null or unavailable; or the final entry of a bring-up held on a refused warm load, with the same role, tenure and exit label, metadata unloadable, the load's refusal, a served count of 0, a recovery other than a held bump's and its ended exit; a body carrying that phase, that outcome and next step and a tenure in any other shape refuses, and one with a null tenure joins no tenure and decodes",
-    "withdrawal": "entries.withdrawal unverified and holder-volume each appear only beside entries.serving withdrawn or closed and a clear flip bit, and holder-volume, a record-basis holder of another volume, requests no flip; for unverified: the lapsed deferral that sets it requests no flip, and a later retirement trigger that sets the flip bit replaces the label in the same step, while a trigger after a successor observation or the close sets no flip bit and leaves the label; a body carrying unverified beside a set flip bit, or beside any other serving state, null included, refuses",
+    "withdrawal": "entries.withdrawal unverified, holder-volume and suspend each appear only beside entries.serving withdrawn or closed and a clear flip bit, holder-volume, a record-basis holder of another volume, requests no flip, and suspend, a host suspend that the serving clock detected, requests none either; for unverified: the lapsed deferral that sets it requests no flip, and a later retirement trigger that sets the flip bit replaces the label in the same step, while a trigger after a successor observation or the close sets no flip bit and leaves the label; a body carrying unverified beside a set flip bit, or beside any other serving state, null included, refuses",
     "instance": "instance is a length byte, 10 or 19, then i- and 8 or 17 lowercase hexadecimal digits, then zero bytes to 20 bytes; 20 zero bytes read null; anything else refuses"
   },
   "nullable": [
@@ -739,6 +756,8 @@
     "entries.registrants",
     "entries.report_age_us",
     "entries.retention",
+    "entries.retention.disputed_blocks",
+    "entries.retention.disputed_units",
     "entries.retention.expired",
     "entries.retention.first_damage",
     "entries.retention.installed",
@@ -764,7 +783,8 @@
     "entries.witness",
     "entries_refused",
     "health",
-    "instance"
+    "instance",
+    "other_version_frames"
   ],
   "labels": {
     "role": [
@@ -805,7 +825,8 @@
       "later-tenure",
       "regression",
       "unverified",
-      "holder-volume"
+      "holder-volume",
+      "suspend"
     ],
     "refusal": [
       "admission",
@@ -1135,6 +1156,8 @@
     "entries.registrants",
     "entries.report_age_us",
     "entries.retention",
+    "entries.retention.disputed_blocks",
+    "entries.retention.disputed_units",
     "entries.retention.expired",
     "entries.retention.failed_units",
     "entries.retention.first_damage",
@@ -1205,6 +1228,7 @@
     "headroom.workers.used",
     "health",
     "instance",
+    "other_version_frames",
     "producer",
     "producer.missing",
     "producer.missing.limit",
@@ -1220,7 +1244,7 @@
     "writer.host"
   ],
   "units": {
-    "schema": "report schema version; schema 10 fixes the layout, the label tables, the unavailable encodings, the decoder's field rules and every unit, rate window and counter reset point below; a production build's first sealed report freezes them, and after that a change to any of them, an appended label included, takes a new version; a reader of this build also accepts a schema-9 report, which it reads by the contract of the build that seals it",
+    "schema": "report schema version; schema 11 fixes the layout, the label tables, the unavailable encodings, the decoder's field rules and every unit, rate window and counter reset point below; a production build's first sealed report freezes them, and after that a change to any of them, an appended label included, takes a new version; a reader of this build also accepts a schema-9 and a schema-10 report, each of which it reads by the contract of the build that seals it",
     "writer.host": "fleet host identifier",
     "writer.boot": "16-byte nonce, hex, drawn when the writer starts; a new value restarts the sequence and every count whose reset identity is writer.boot",
     "sequence": "reports this writer boot sealed, counting from 1",
@@ -1256,7 +1280,7 @@
     "entries.checkpoint.session": "capturing session (g * 2^32 + a)",
     "entries.checkpoint.capture": "capture number within the capturing session",
     "entries.checkpoint.units": "unit count of the checkpoint",
-    "entries.checkpoint_age_us": "microseconds on the owner's turn clock since this owner tenure first read a shard record naming the checkpoint; restarts with each tenure; null when the clock reads before that first read",
+    "entries.checkpoint_age_us": "microseconds on the owner's turn clock since the later of two times: this owner tenure's first read of a shard record naming the checkpoint, and the last turn on which its capture duty found that checkpoint current and deferred a start; restarts with each tenure; null when the clock reads before that time",
     "entries.captures.refused": "capture refusals in the entry's tenure",
     "entries.captures.abandoned": "capture abandonments in the entry's tenure",
     "entries.captures.side_list": "a capture pass of the entry's tenure ended abandoned at its side-list bound, or ended with its side-list mark unread: at the bound a removal ahead of the walk found the side list at its entry bound or would have taken it past its extent-word bound, so the pass published no checkpoint; the mark is unread when the walk's visit found the storage finalizing or holding no pass under the walk's counter, and the pass the walk then ended published no checkpoint; false until such a pass and false again from the next tenure; true only beside an entries.captures.abandoned count above zero, which counts that pass; bit 6 of the flags byte",
@@ -1268,7 +1292,7 @@
     "entries.ended_exit.tenure.g": "shard generation of the ended process's tenure",
     "entries.ended_exit.tenure.a": "activated epoch of the ended process's tenure",
     "entries.ended_exit.withdrawal": "label of the withdrawal table: the cause of the ended process's withdrawal; null when that process reported none",
-    "entries.ended_exit": "the exit that the volume's last ended process on this host ended with, at or past its withdrawal: the operation, the status, the tenure and the withdrawal cause are all that ended process's own; the host's agent keeps it and lays it into the first entry of the same shard that a later process of the volume publishes, and into each entry of the shard after that; it is evidence about that one exit and no state of the process that runs now, whose own exit request, tenure and withdrawal entries.exit, entries.tenure and entries.withdrawal hold; null when the agent keeps none; the agent keeps it across a later process that ends with no exit request of its own and drops it when a later process of the volume reports an exit request of its own, when the shard's record names this host owner above the tenure one attempt past the ended exit's, and when the agent itself ends",
+    "entries.ended_exit": "the exit that the volume's last ended process on this host ended with, at or past its withdrawal: the operation, the status, the tenure and the withdrawal cause are all that ended process's own; the host's agent keeps it and lays it into the first entry of the same shard that a later process of the volume publishes, and into each entry of the shard after that; it is evidence about that one exit and no state of the process that runs now, whose own exit request, tenure and withdrawal entries.exit, entries.tenure and entries.withdrawal hold; null when the agent keeps none; the agent keeps it across a later process that ends with no exit request of its own and drops it when a later process of the volume reports an exit request of its own, when the shard's record names this host owner above the tenure one attempt past the ended exit's and a sealed report has carried the exit, and when the agent itself ends; it keeps no exit whose status first reaches it behind such a record",
     "entries.witness": "whether a complete, verified read of a record that an earlier session wrote ended under this tenure: true, or null, which is unknown and not no; it stands beside a retention account alone; a writer of this build seals null",
     "entries.pressure.frontier": "delta blocks the last accepted shard record's replay still requires, of the own volume's delta region, saturating at the region, when the producer built the entry; unavailable unless that record names the own volume active and its layout is known",
     "entries.pressure.ancestry": "retained ancestry suffixes of the last accepted shard record, of the chain bound",
@@ -1308,11 +1332,13 @@
     "entries.retention": "the tenure's warm load account of what the slot and its suffixes kept and lost: null until the load commits or ends unloadable, collided or metadata-failed after its stage recorded the decoded load's account, then the account the deciding result holds, fixed for the tenure; a load refused before its stage, awaiting its commit or stopped there by a withdrawal reads null; a monitor keeps a known account of a series over a later null",
     "entries.retention.first_damage": "label: the kind of the checkpoint slot's first damage, which outranks the rest; null with no damage",
     "entries.retention.installed": "entries installed at the warm load's commit; null is an unknown count, as unavailable.counts states",
-    "entries.retention.omitted": "entries the warm load's conversion omitted, counted once its last piece landed; a load that ended before then reads 0; it counts the entries entries.retention.expired counts among its own; null is an unknown count, never 0, as unavailable.counts states",
-    "entries.retention.expired": "entries the warm load left out because they had ended by their own time; null is an unknown count, as unavailable.counts states; a writer of this build seals null",
+    "entries.retention.omitted": "entries the warm load's conversion omitted for an absent portable pair or for the tenure's fenced coverage, counted once its last piece landed; a load that ended before then reads 0; it counts no entry that entries.retention.expired counts, and beside a null entries.retention.expired it holds those entries too; null is an unknown count, never 0, as unavailable.counts states",
+    "entries.retention.expired": "entries the warm load's conversion skipped because their own deadline had finally passed under a clock reading the recovery trusts, counted once its last piece landed; a load that ended before then reads 0; 4,294,967,294 reads that many or more; null is an unknown count, never 0, as unavailable.counts states",
     "entries.retention.held_units": "units the warm bootstrap's allocator holds restored",
     "entries.retention.failed_units": "slot units that failed their identity, crc or content check; the entries with a row on them are lost",
     "entries.retention.unread_units": "slot units the device could not read",
+    "entries.retention.disputed_units": "slot units whose two completed reads returned other bytes, each one of the units entries.retention.unread_units counts; 65,534 reads that many or more; null is an unknown count, as unavailable.counts states",
+    "entries.retention.disputed_blocks": "suffix blocks whose two completed reads returned other bytes, each one of the markers entries.retention.suffix_unread counts; 65,534 reads that many or more; null is an unknown count, as unavailable.counts states",
     "entries.retention.suffix_damage": "suffixes whose first hole is damage",
     "entries.retention.suffix_tails": "suffixes whose first hole ends their unflushed tail",
     "entries.retention.suffix_dropped": "whole suffix inserts behind their suffix's first hole",
@@ -1336,7 +1362,8 @@
     "entries.absent_pairs": "publications of the tenure that stored no portable expiry pair for a cause of the clock: a reading its provider reported untrusted, a reading wider than the clock contract's maximum uncertainty, an earliest bound of zero, a failed monotonic sample or a deadline past the largest value; a later warm load omits each such entry, so each object the count names starts cold at the tenure's next restart; a publication whose own live deadline had passed at the sample stores no pair either and counts in no part of this field",
     "instance": "the instance identifier the writer's host read for itself in the writer's boot, from the kernel's DMI text that the binder stamps its records with; null where the host could not read it or the text is no instance identifier; the zone loop refuses a directory row that names another instance for the writer's host, or this instance for another host, while the report is fresh, and the field admits no row",
     "detector.clock": "label: trusted where the detector's clock holds a trusted sample taken at most the arbiter's clock age before the seal, on the writer's elapsed clock, which is the clock check a nomination at the seal would pass; untrusted for an untrusted clock, an older sample and a sample after the seal; null where the writer states none",
-    "entries_refused": "status entries that this seal left out of the report, each one that is not its status's own (it names another volume, shard or tenure, or a form that the status's phase does not admit) or that the entry codec refused; the count covers every status the seal reads and is of this report alone, so it restarts with each seal; null where the writer states none"
+    "entries_refused": "status entries that this seal left out of the report, each one that is not its status's own (it names another volume, shard or tenure, or a form that the status's phase does not admit) or that the entry codec refused; the count covers every status the seal reads and is of this report alone, so it restarts with each seal; null where the writer states none",
+    "other_version_frames": "frames that open with another version's number, which the host's owner processes dropped at the parse, summed over the statuses the writer accepted since its boot: for each volume, incarnation and tenure the first status adds its whole count and a later one its rise; the parse reads the version ahead of any tag, so a sender that holds no key raises the count; an owner process whose build writes link version 10 or 11 states no count, and the sum holds none for it; null where the writer states none"
   },
   "reset_identities": {
     "tenure": {
@@ -1369,6 +1396,7 @@
     "entries.store.refused": "tenure",
     "entries.store.unavailable": "tenure",
     "entries.store.unknown": "tenure",
+    "other_version_frames": "writer.boot",
     "sequence": "writer.boot"
   },
   "omitted": [
@@ -1413,20 +1441,20 @@
   },
   "cases": {
     "owner-serving": {
-      "bytes": "48525054000a01020304050607085a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a00000000000000050006379da05b6000010000000002013c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c01000000018000000000000004000000000100000000000000960000000000000320010000000000002ee0000000000000fa00010000000019000000000000004000000001000000000000000300000000000000800100000000000000020000000000000008010000000000000001000000000000000202010000000000000001000000000000000c0100000000000000000100000000000000020100000000000000000000000000000001010000000000100000000000000800000013692d30313233343536373839616263646566300201000000000000000106766f6c2d306100000000000000000000000000000000000007010000000300000004030300000301010100000000000005dc0100000001010000000100000003000000040000000900000028010000000023c34600010000000000000002010000000000000001017777777777777777777777777777777701000000000000000a0000000000000040010000000000000002000000000000000401000000000000000100000000000000200100000000000000010000000000000003020105030002020000000502fa0100000003010000000035a4e900010000000000009c40010000000000015f90010000000000017318010000000000015f9001000000000001d4c0030200000025000000020000000100000000000000000000002800000001000000000000000000000004000000000000000300000000000000000000000000000004000000000000000001000000000000000200000000000000080100000000000002ee010000000000100000000000000040000001000000000000000101000000000000000200000000000000030100000000000000010100000000000000040100000000000000030100000000000000020100000000000000010000000000000010010000000000000bb8000000000000100001000000000000000500000000000000400100000000000000010100000000000030390100000000000000060d5555555555555555555555555555555500000003000000020cab2b750b0289795b6cfa8bdce9f6a76a412ca6c44544d0b2b03e4815909b3ae5",
+      "bytes": "48525054000b01020304050607085a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a00000000000000050006379da05b6000010000000002013c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c01000000018000000000000004000000000100000000000000960000000000000320010000000000002ee0000000000000fa00010000000019000000000000004000000001000000000000000300000000000000800100000000000000020000000000000008010000000000000001000000000000000202010000000000000001000000000000000c0100000000000000000100000000000000020100000000000000000000000000000001010000000000100000000000000800000013692d30313233343536373839616263646566300201000000000000000101000000000000000706766f6c2d306100000000000000000000000000000000000007010000000300000004030300000301010100000000000005dc0100000001010000000100000003000000040000000900000028010000000023c34600010000000000000002010000000000000001017777777777777777777777777777777701000000000000000a0000000000000040010000000000000002000000000000000401000000000000000100000000000000200100000000000000010000000000000003020105030002020000000502fa0100000003010000000035a4e900010000000000009c40010000000000015f90010000000000017318010000000000015f9001000000000001d4c0030200000025000000020000000100000000000000000000002800000001000000000000000000000004000000000000000300000000000000000000000000000004000000000000000001000000000000000200000000000000080100000000000002ee010000000000100000000000000040000001000000000000000101000000000000000200000000000000030100000000000000010100000000000000040100000000000000030100000000000000020100000000000000010000000000000010010000000000000bb8000000000000100001000000000000000500000000000000400100000000000000010100000000000030390100000000000000060d5555555555555555555555555555555500000003000000020c000000003ef9aa8e292050b3428bf7c7d77b9d93de4aa131c4c04dbe5d5dfa0a5ff33253",
       "report": {
         "build": {
           "digest": "3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c",
           "era": 2
         },
         "detector": {
+          "clock": "untrusted",
           "nominations": 2,
           "peers": {
             "limit": 12,
             "used": 1
           },
-          "self_suspect_us": 0,
-          "clock": "untrusted"
+          "self_suspect_us": 0
         },
         "entries": [
           {
@@ -1447,6 +1475,7 @@
               "units": 40
             },
             "checkpoint_age_us": 600000000,
+            "clock_class": null,
             "coverage": {
               "largest": {
                 "limit": 4096,
@@ -1458,11 +1487,6 @@
               }
             },
             "ended": "rerun",
-            "enumeration": "matches",
-            "exit": {
-              "operation": "77777777777777777777777777777777",
-              "status": "received"
-            },
             "ended_exit": {
               "operation": "55555555555555555555555555555555",
               "status": "restarting-planned",
@@ -1472,17 +1496,19 @@
               },
               "withdrawal": "planned"
             },
-            "witness": true,
+            "enumeration": "matches",
+            "exit": {
+              "operation": "77777777777777777777777777777777",
+              "status": "received"
+            },
             "flip": false,
-            "spent": false,
             "hold": "clear",
             "invalidations": {
               "limit": 64,
               "used": 5
             },
-            "load_refusal": null,
             "load_cause": null,
-            "clock_class": null,
+            "load_refusal": null,
             "metadata": "open",
             "named": false,
             "own_records": 1,
@@ -1529,12 +1555,14 @@
             "registrants": "recorded",
             "report_age_us": 1500,
             "retention": {
+              "disputed_blocks": 0,
+              "disputed_units": 0,
+              "expired": 1,
               "failed_units": 1,
               "first_damage": "chunk",
               "held_units": 40,
               "installed": 37,
               "omitted": 2,
-              "expired": 1,
               "slot_superseded": 4,
               "slot_withheld": 0,
               "suffix_damage": 0,
@@ -1549,6 +1577,7 @@
             "served": 12345,
             "serving": "serving",
             "shard": 7,
+            "spent": false,
             "store": {
               "log": 2,
               "refused": 3,
@@ -1577,9 +1606,11 @@
             "volume_state": "active",
             "watermark": "clear",
             "withdrawal": null,
-            "withheld": false
+            "withheld": false,
+            "witness": true
           }
         ],
+        "entries_refused": 1,
         "headroom": {
           "attachments": {
             "limit": 128,
@@ -1612,6 +1643,7 @@
         },
         "health": "unhealthy",
         "instance": "i-0123456789abcdef0",
+        "other_version_frames": 7,
         "producer": {
           "missing": {
             "limit": 1,
@@ -1622,28 +1654,27 @@
           "limit": 134217728,
           "used": 1048576
         },
-        "schema": 10,
+        "schema": 11,
         "sealed_at_us": 1750000000000000,
         "sequence": 5,
         "writer": {
           "boot": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
           "host": 72623859790382856
-        },
-        "entries_refused": 1
+        }
       }
     },
     "replacement-restarting": {
-      "bytes": "48525054000a01020304050607085a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a00000000000000090006379da05b600001000000000200000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000006766f6c2d3163000000000000000000000000000000000000070300000000000000000004000d00040200000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000c42424242424242424242424242424242000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000103040200080510010000000101000000000000000a00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000caea9b01abd40b716228bd3e2fb4725756a81a8b142c9982f58276e5648dad56",
+      "bytes": "48525054000b01020304050607085a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a00000000000000090006379da05b600001000000000200000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000006766f6c2d3163000000000000000000000000000000000000070300000000000000000004000d00040200000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000c42424242424242424242424242424242000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000103040200080510010000000101000000000000000a0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000c23aee94f28a70eb77fd5bc9a2c8077f6c2c98dde638a174f8f8b4d7ff90b0d0",
       "report": {
         "build": {
           "digest": null,
           "era": 2
         },
         "detector": {
+          "clock": null,
           "nominations": null,
           "peers": "unavailable",
-          "self_suspect_us": null,
-          "clock": null
+          "self_suspect_us": null
         },
         "entries": [
           {
@@ -1656,25 +1687,23 @@
             },
             "checkpoint": null,
             "checkpoint_age_us": null,
+            "clock_class": null,
             "coverage": {
               "largest": "unavailable",
               "saturated": "unavailable"
             },
             "ended": "retire",
+            "ended_exit": null,
             "enumeration": "duplicate",
             "exit": {
               "operation": "42424242424242424242424242424242",
               "status": "restarting-refused-volume"
             },
-            "ended_exit": null,
-            "witness": null,
             "flip": false,
-            "spent": false,
             "hold": null,
             "invalidations": "unavailable",
-            "load_refusal": null,
             "load_cause": null,
-            "clock_class": null,
+            "load_refusal": null,
             "metadata": null,
             "named": false,
             "own_records": null,
@@ -1712,6 +1741,7 @@
             "served": null,
             "serving": "withdrawn",
             "shard": 7,
+            "spent": false,
             "store": {
               "log": null,
               "refused": null,
@@ -1734,9 +1764,11 @@
             "volume_state": null,
             "watermark": "regression",
             "withdrawal": "flipped",
-            "withheld": false
+            "withheld": false,
+            "witness": null
           }
         ],
+        "entries_refused": null,
         "headroom": {
           "attachments": "unavailable",
           "bandwidth": "unavailable",
@@ -1748,32 +1780,32 @@
         },
         "health": null,
         "instance": null,
+        "other_version_frames": null,
         "producer": {
           "missing": "unavailable"
         },
         "recovery_io": "unavailable",
-        "schema": 10,
+        "schema": 11,
         "sealed_at_us": 1750000000000000,
         "sequence": 9,
         "writer": {
           "boot": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
           "host": 72623859790382856
-        },
-        "entries_refused": null
+        }
       }
     },
     "standby-unavailable": {
-      "bytes": "48525054000a01020304050607085a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a00000000000000010006379da05b600001000000000200000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000006766f6c2d3062000000000000000000000000000000000000070200000000000000000000000000010000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000010000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000a1e66ed2bcb89cc317b76d4fc116c6122317e51e8288f9327b3e7be3c392e257",
+      "bytes": "48525054000b01020304050607085a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a00000000000000010006379da05b600001000000000200000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000006766f6c2d306200000000000000000000000000000000000007020000000000000000000000000001000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000fcdefd1024216b38df1d6b06fb8a828c495d72b3fee92f7dc96a25cfdf63f86c",
       "report": {
         "build": {
           "digest": null,
           "era": 2
         },
         "detector": {
+          "clock": null,
           "nominations": null,
           "peers": "unavailable",
-          "self_suspect_us": null,
-          "clock": null
+          "self_suspect_us": null
         },
         "entries": [
           {
@@ -1786,22 +1818,20 @@
             },
             "checkpoint": null,
             "checkpoint_age_us": null,
+            "clock_class": null,
             "coverage": {
               "largest": "unavailable",
               "saturated": "unavailable"
             },
             "ended": null,
+            "ended_exit": null,
             "enumeration": "matches",
             "exit": null,
-            "ended_exit": null,
-            "witness": null,
             "flip": false,
-            "spent": false,
             "hold": null,
             "invalidations": "unavailable",
-            "load_refusal": null,
             "load_cause": null,
-            "clock_class": null,
+            "load_refusal": null,
             "metadata": null,
             "named": false,
             "own_records": null,
@@ -1839,6 +1869,7 @@
             "served": null,
             "serving": null,
             "shard": 7,
+            "spent": false,
             "store": {
               "log": null,
               "refused": null,
@@ -1861,9 +1892,11 @@
             "volume_state": null,
             "watermark": "unavailable",
             "withdrawal": null,
-            "withheld": false
+            "withheld": false,
+            "witness": null
           }
         ],
+        "entries_refused": null,
         "headroom": {
           "attachments": "unavailable",
           "bandwidth": "unavailable",
@@ -1875,18 +1908,18 @@
         },
         "health": null,
         "instance": null,
+        "other_version_frames": null,
         "producer": {
           "missing": "unavailable"
         },
         "recovery_io": "unavailable",
-        "schema": 10,
+        "schema": 11,
         "sealed_at_us": 1750000000000000,
         "sequence": 1,
         "writer": {
           "boot": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
           "host": 72623859790382856
-        },
-        "entries_refused": null
+        }
       }
     }
   }

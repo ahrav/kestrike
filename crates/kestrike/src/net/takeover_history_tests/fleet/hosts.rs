@@ -319,6 +319,7 @@ pub(crate) enum Scenario {
     SupervisedKill,
     /// The `HeldRing` witness requires another host to take over each shard in [`RING`] by round [`RING_ROUNDS`].
     HeldRing,
+    SingleLoss(super::lost::Case),
 }
 
 /// The rounds H0 of [`Scenario::ZonePaused`] runs after its pause heals before its zone stops.
@@ -528,6 +529,7 @@ impl Scenario {
             Self::SupervisedKill => 53,
             Self::ImpairedReread => 54,
             Self::HeldRing => 55,
+            Self::SingleLoss(_) => 68,
         };
         let cell = match self {
             Self::Crash(cell) => cell.code(),
@@ -542,6 +544,7 @@ impl Scenario {
             Self::Successive(cell) => cell.code(),
             Self::EarlierFormat { warm } => u8::from(warm),
             Self::ColdFallback(cell) => cell as u8,
+            Self::SingleLoss(case) => case.code(),
             _ => 0,
         };
         [code, cell]
@@ -762,7 +765,15 @@ impl Scenario {
         match (self, at) {
             (Self::Reaches, 0) => Reach::Instance,
             (Self::Reaches, 1) => Reach::Attached,
+            (Self::SingleLoss(case), at) => case.reach(at),
             _ => Reach::Shared,
+        }
+    }
+
+    pub(super) fn disks(self) -> Vec<super::lost::Disk> {
+        match self {
+            Self::SingleLoss(case) => case.disks(),
+            _ => Vec::new(),
         }
     }
 
@@ -1088,6 +1099,7 @@ impl Scenario {
                 script
             }
             Self::SlotMoved => vec![crash(vec![0], Trigger::When(booted))],
+            Self::SingleLoss(case) => case.script(),
             Self::StandbyLoss => {
                 let mut script = vec![crash(vec![5], Trigger::When(booted))];
                 if let Some(member) = super::held_attach::second() {
@@ -1478,16 +1490,6 @@ pub(crate) struct HostActor {
     /// The heartbeats carried to the host, each with the round its agent reads it in.
     pub(super) inbox: Vec<(u64, Vec<u8>)>,
     probes: Vec<(u64, [u8; probe::LEN])>,
-    /// Each process status the fleet built, or a supervisor handed over, that the latest turn passed to the
-    /// agent: its shard, volume, run and phase, and the exit label its run's start carried, which the
-    /// `Withdrawn` status the fleet makes once the run's publication stops carries too.
-    published: Vec<(
-        crate::net::ownership::Shard,
-        VolumeId,
-        Run,
-        OwnerPhase,
-        Option<report::Ended>,
-    )>,
     /// The volume a case watches at the host's agents, and none outside such a case.
     pub(super) watch: Option<VolumeId>,
     /// Each status of the watched volume that a turn of the host's agents received, with the round since the
@@ -1625,9 +1627,7 @@ pub(crate) struct HostLog {
     pub(crate) handoffs: Vec<super::handoff::Handed>,
     pub(crate) parks: Vec<super::handoff::Park>,
     /// Each status a parked restart published while its park stood: the round since the hosts started, the host and
-    /// the shard. The `Withdrawn` the fleet publishes once for the ended wait's publication that stopped is the
-    /// wait's and is not listed. A retired serving tenure's park publishes its last status as `Parked` and is not
-    /// listed.
+    /// the shard. The list holds a parked restart's statuses.
     pub(crate) parked_published: Vec<(u64, u64, u32)>,
     /// Each standby wait that read its host named owner, ended `Rerun::RoleChanged` and queued its process's next
     /// incarnation: the round since the hosts started, the shard and the host. A wait of a process whose next
@@ -2308,6 +2308,7 @@ pub(crate) const COLD_PUBLISHED: &str = "witness cold-published missing";
 /// or a Publish whose store error a later Confirm settled as not committed. Any other exit of a shard's last
 /// tenure fails, whatever the tenure's authority reads.
 pub(crate) fn unscripted_exit(report: &super::Report) -> Option<super::Verdict> {
+    use crate::failover::serving::{Cause, Deposing};
     let regressed = matches!(
         report.config.scenario,
         Scenario::PageRegressed | Scenario::RecordRegressed | Scenario::RecordNamespace
@@ -2354,11 +2355,42 @@ pub(crate) fn unscripted_exit(report: &super::Report) -> Option<super::Verdict> 
                             && handed.exit == Some(crate::host::Exit::Stopped)
                     });
                 let holder = crate::host::Exit::Rerun(crate::host::Rerun::RecordedHolder);
-                let fenced = records.fenced && *exit == holder;
+                // A withdrawal is the fence's by two roads. A lapsed deferral: the exit's turn read the lapse
+                // verified and its duties named no exit, so no store error of that turn ended it. A Reservation
+                // Conflict: the turn read the fence's mark behind the ended entry, the entry a preempt may take.
+                let lapse = records.withdrawal == Some(Cause::Unverified) && records.lapse_verified;
+                let conflict = records.withdrawal == Some(Cause::Status(Deposing::Conflict));
+                let left = *exit == withdrawn;
+                let own = (tenure.g, tenure.a);
+                let names = |version: &ShardRecord| {
+                    (version.generation.get(), u64::from(version.attempts) * 2) == own
+                };
+                // When a withdrawn turn reports a conflict and `records.named` names a later tenure, `fenced`
+                // requires the shard version immediately before `met` to name `own`.
+                let succeeded = left && conflict && records.named.is_some_and(|named| named > own);
+                let fenced = (*exit == holder || (left && (lapse || conflict)))
+                    && (records.named == Some(own) || succeeded)
+                    && (records.version.zip(records.fenced)).is_some_and(|(met, look)| {
+                        let (versions, stored) = paired(report, *at).unwrap_or_default();
+                        let read = stored.iter().position(|&version| version == met);
+                        let read = read.and_then(|read| match succeeded {
+                            true => versions
+                                .get(read.checked_sub(1)?)
+                                .filter(|&before| names(before)),
+                            false => versions.get(read),
+                        });
+                        read.is_some_and(|read| {
+                            let read = std::slice::from_ref(read);
+                            if left && conflict {
+                                super::oracles::marked_at(&report.evidence, read, *tenure, look)
+                            } else {
+                                super::oracles::ended_at(&report.evidence, read, *tenure, look)
+                            }
+                        })
+                    });
                 let scripted = regression || foreign || planned || handed || rolled || fenced;
                 // A write after the exit's turn, such as a later takeover of the shard or the same host's rerun,
                 // excuses nothing: the successor stands in the records the duties met.
-                let own = (tenure.g, tenure.a);
                 let superseded = match exit {
                     crate::host::Exit::Deposed => records.named.is_some_and(|named| own < named),
                     crate::host::Exit::Rerun(crate::host::Rerun::RecordedHolder) => {
@@ -2667,6 +2699,8 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
         let unnamed = versions.windows(2).find(|pair| {
             let named = if pair[0].generation == pair[1].generation {
                 pair[0].standby
+            } else if pair[1].reach != Reach::Shared {
+                super::lost::attached_first(report, pair[1].active)
             } else {
                 pair[0].spare.map(|(_, host)| host)
             };
@@ -3014,7 +3048,9 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
     if stall_only && let Some((shard, _)) = unrowed {
         return Err(Verdict::Fail(HEALTHY_MOVED, moves(shard.get(), None)));
     }
-    let attempts: usize = (volumes.lost.iter())
+    let shared = |shard: &&u32| scenario.reach(**shard as usize - 1) == Reach::Shared;
+    let provided_for = volumes.lost.iter().filter(shared).count();
+    let attempts: usize = (volumes.lost.iter().filter(shared))
         .filter_map(|&shard| {
             let at = (shard as usize).checked_sub(1)?;
             report.evidence.receipts.get(at)?.as_ref()
@@ -3022,7 +3058,7 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
         .map(|receipt| receipt.attempt as usize)
         .sum();
     let tokens: BTreeSet<&String> = volumes.provided.iter().map(|(token, _)| token).collect();
-    if volumes.made > volumes.lost.len().max(attempts) || tokens.len() < volumes.provided.len() {
+    if volumes.made > provided_for.max(attempts) || tokens.len() < volumes.provided.len() {
         let at = format!("{} volumes for {} lost", volumes.made, volumes.lost.len());
         return Err(Verdict::Fail(SECOND_VOLUME, at));
     }
@@ -3030,7 +3066,7 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
         let Phase::Created(volume) = receipt.phase else {
             return false;
         };
-        !volumes.provided.contains(&(receipt.token(), volume))
+        receipt.judged.is_none() && !volumes.provided.contains(&(receipt.token(), volume))
     });
     if let Some(receipt) = unprovided {
         let at = format!("shard {}", receipt.request.shard.get());
@@ -3416,6 +3452,7 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
             ),
         ],
         Scenario::LostAlone => replaced,
+        Scenario::SingleLoss(case) => super::lost::witnesses(report, case),
         Scenario::Correlated => {
             let mut witnesses = replaced;
             witnesses.push((volumes.latched == 1, HOLD_LATCHED));
@@ -4155,8 +4192,8 @@ impl<'c> Fleet<'c> {
     /// When `reread_due` returns `true`, `agent_turn` rereads `member`'s zone records before collecting statuses.
     fn reread_due(&self, member: usize) -> bool {
         let since = self.round - self.host_start;
-        let due =
-            (self.config.scenario.reread()).is_some_and(|period| since.is_multiple_of(period));
+        let due = (self.config.scenario.reread().or(self.reread))
+            .is_some_and(|period| since.is_multiple_of(period));
         due && self.hosts[member].up == Up::Running
     }
 
@@ -4218,7 +4255,6 @@ impl<'c> Fleet<'c> {
         host.up = Up::Running;
         host.inbox.clear();
         host.probes.clear();
-        host.published.clear();
         host.held.clear();
         host.held_volumes.clear();
         let period = NonZeroU64::new(REPORT_ROUNDS * ROUND_US).expect("a report period");
@@ -4266,7 +4302,6 @@ impl<'c> Fleet<'c> {
                 resync: false,
                 inbox: Vec::new(),
                 probes: Vec::new(),
-                published: Vec::new(),
                 watch: None,
                 watched: Vec::new(),
                 held: Vec::new(),
@@ -4621,13 +4656,13 @@ impl<'c> Fleet<'c> {
             // not reach the loop, which keeps the host's earlier report.
             let forged = (self.forging.iter()).position(|&of| of == member);
             let mut bytes = self.sealed_for(own, bytes, read.as_ref().ok());
-            let mut delivered = true;
+            let mut delivered = !self.cut_off(member);
             if let Some(index) = forged {
                 self.forging.swap_remove(index);
                 // The plant changes the run only where a zone double would take the altered report.
                 let undelivered = self.config.planted_at(Plant::ForgeUndelivered, member);
                 self.planted |= undelivered && self.double(zone).is_some();
-                delivered = !undelivered;
+                delivered &= !undelivered;
                 if let Some(last) = bytes.last_mut() {
                     *last ^= 1;
                 }
@@ -4833,7 +4868,6 @@ impl<'c> Fleet<'c> {
     ///   witness-bearing period of [`Fleet::take_over`] that ended `Exit::Stopped` and whose role read named the host
     ///   standby published that read's status, which [`Fleet::publish_read`] checks for those two callers
     ///   (`HostLog::unpublished_waits`). A view period of [`Fleet::unnamed_waits`] does not pass through that check;
-    /// - and an entryless `Withdrawn` status, once, for a process that published last turn and runs no more.
     ///
     /// Each status of a run that carries no exit label of its own takes the label its run's start carried, the
     /// exit label of the run ahead of it, `Held` as every other ([`Fleet::behind`]); a held and a parked status
@@ -4849,16 +4883,7 @@ impl<'c> Fleet<'c> {
     /// statuses of one volume, in the order the volume published them: the incarnation's ahead of the first
     /// status the fleet made for the volume this turn under the incarnation's run or a newer one, each a later
     /// publication, and ahead of the last status the fleet made for the volume where it made none under such a
-    /// run, but behind the `Withdrawn` status the fleet
-    /// makes for an older run of the volume, whose publication stopped ahead of the newer run's start; and at
-    /// the end of the turn's statuses for a volume with none. They are no part of the
-    /// fleet's own statuses: none counts as a publication that a `Withdrawn` status follows.
-    ///
-    /// A turn keeps each run's publication order: its `Starting` status, then a held status its incarnation
-    /// handed over, then the status the fleet made for the run this turn. One order differs: where a run's
-    /// publication stopped and its held final status arrives in the turn, the `Withdrawn` status the fleet makes
-    /// for that run stands for the statuses that stopped ahead of that last word, so it comes first and the turn
-    /// ends on the held status.
+    /// run; and at the end of the volume's statuses if the fleet produced no status for that volume this turn.
     pub(super) fn statuses(&mut self, live: &Live<'_>, member: usize, t: u64) -> Vec<LinkStatus> {
         // The flat-progress plant freezes the counters of each tenure status the host publishes, with one command
         // pending, from its first turn.
@@ -4881,7 +4906,18 @@ impl<'c> Fleet<'c> {
             self.planted |= flat;
         }
         let mut unrecorded = Vec::new();
-        for (at, held) in self.holds(live, member) {
+        let holds: Vec<(usize, super::volumes::Held)> = self.holds(live, member).collect();
+        // The duplicate-status checks below treat each volume in `holding` as already published.
+        let holding: Vec<VolumeId> = (holds.iter())
+            .map(|&(at, _)| self.cells[at].placement.volume)
+            .collect();
+        for (at, held) in holds {
+            let handed = &mut self.cells[at].handed;
+            if handed.contains(&(member, held)) {
+                continue;
+            }
+            handed.retain(|(of, _)| *of != member);
+            handed.push((member, held));
             let placement = &self.cells[at].placement;
             let (shard, volume) = (placement.shard, placement.volume);
             if self.config.planted_at(Plant::HeldNoRecovery, at) {
@@ -4903,7 +4939,8 @@ impl<'c> Fleet<'c> {
                 continue;
             };
             let exit = &self.log.parks[parked.entry].exit;
-            if !statuses.iter().any(|status| status.volume == last.volume) {
+            let published = statuses.iter().any(|status| status.volume == last.volume);
+            if !published && !holding.contains(&last.volume) {
                 statuses.push(last.parked(exit));
                 self.log.parks[parked.entry].published += 1;
             }
@@ -4917,6 +4954,7 @@ impl<'c> Fleet<'c> {
             let silent = self.park_unpublished || super::ended::silent();
             if let Some(status) = parked.refused.filter(|_| !silent)
                 && !statuses.iter().any(|built| built.volume == status.volume)
+                && !holding.contains(&status.volume)
             {
                 statuses.push(super::ended::dropped(parked.at, self.round, status));
                 self.log.parks[parked.entry].published += 1;
@@ -4952,7 +4990,8 @@ impl<'c> Fleet<'c> {
             let Some((of, target, volume)) = self.cells[at].waiting else {
                 continue;
             };
-            let published = statuses.iter().any(|status| status.volume == volume);
+            let published =
+                statuses.iter().any(|status| status.volume == volume) || holding.contains(&volume);
             if of != member || self.cells[at].holder == member || published {
                 continue;
             }
@@ -4994,7 +5033,8 @@ impl<'c> Fleet<'c> {
             let Some(status) = waited else {
                 continue;
             };
-            if statuses.iter().any(|built| built.volume == status.volume) {
+            let published = statuses.iter().any(|built| built.volume == status.volume);
+            if published || holding.contains(&status.volume) {
                 continue;
             }
             let (pid, incarnation) = self.run_or_start(member, at);
@@ -5030,41 +5070,26 @@ impl<'c> Fleet<'c> {
             statuses.retain(|built| built.volume != status.volume);
             statuses.push(status);
         }
-        // The statuses pushed from here on are the fleet's own: one `Withdrawn` for each publication that stopped,
-        // under the exit label the stopped run's start carried, as every status of that run carried it.
+        let announced = self.announced(member);
+        let last_word = |status: &LinkStatus| {
+            status.phase == OwnerPhase::Held
+                && status.tenure.is_none()
+                && status.ended == Some(report::Ended::Held)
+        };
+        statuses.retain(|built| {
+            let own = |published: &LinkStatus| {
+                last_word(published)
+                    && (published.volume, published.run()) == (built.volume, built.run())
+            };
+            !(last_word(built) && announced.iter().any(own))
+        });
         let stopped = statuses.len();
-        let last = std::mem::take(&mut self.hosts[member].published);
-        for (shard, volume, pid, phase, behind) in last {
-            let ended = matches!(phase, OwnerPhase::Withdrawn | OwnerPhase::Closing);
-            if !ended && !statuses.iter().any(|status| status.volume == volume) {
-                statuses.push(LinkStatus {
-                    ended: behind,
-                    ..LinkStatus::idle(shard, volume, pid, OwnerPhase::Withdrawn)
-                });
-            }
-        }
-        // The label a run's start carried: the one its status carries, and for a held or a parked status,
-        // which carries the label of its own exit, the one its supervisor's child holds.
-        let published: Vec<_> = (statuses.iter())
-            .map(|status| {
-                let own = matches!(status.phase, OwnerPhase::Held | OwnerPhase::Parked);
-                let behind = match (own, self.cell_of(status.shard)) {
-                    (true, Some(at)) => self.behind(member, at, status.incarnation),
-                    (true, None) => None,
-                    (false, _) => status.ended,
-                };
-                let run = status.run();
-                (status.shard, status.volume, run, status.phase, behind)
-            })
-            .collect();
-        self.hosts[member].published = published;
         let since = self.round - self.host_start;
         let restarts =
             |parked: &&super::handoff::Parked| parked.member == member && parked.last.is_none();
         for parked in self.parks.iter().filter(restarts) {
             let shard = self.cells[parked.at].placement.shard;
             let pid = self.run_or_start(member, parked.at);
-            // The `Withdrawn` that follows the ended wait's last status is the wait's, not the park's.
             let parks = |status: &&LinkStatus| {
                 status.shard == shard && status.run() == pid && Some(**status) != parked.refused
             };
@@ -5073,22 +5098,10 @@ impl<'c> Fleet<'c> {
                 self.log.parked_published.push((since, host, shard.get()));
             }
         }
-        // What the incarnations published to their volumes' cells reaches the agent in each volume's order of
-        // publication: ahead of the status the fleet made for the volume this turn, the later publication, or
-        // behind every status of the turn where the fleet made none for the volume. The `Withdrawn` status of
-        // an older run is no such later publication: that run stopped ahead of the newer run's start. Neither
-        // is the `Withdrawn` status the fleet made for the run whose held final status arrives this turn: that
-        // status is the run's last word, published behind the statuses whose stop the `Withdrawn` one stands
-        // for. It is the run's last status of the turn, so the agent ends the turn on it, with the latch it
-        // sets, where a `Withdrawn` status behind it would clear that latch before the turn's report seals.
-        let (mut built, mut made) = (stopped, statuses.len());
-        let announced = self.announced(member);
+        let mut built = stopped;
         // Whether the status at each index is one this merge placed, and none the fleet made.
         let mut placed = vec![false; statuses.len()];
         for status in &announced {
-            let last_word = status.phase == OwnerPhase::Held
-                && status.tenure.is_none()
-                && status.ended == Some(report::Ended::Held);
             // Each status the fleet built for the volume this turn under the announced status's run or a newer
             // one is a later publication, so the announced status goes ahead of the first of them. A host that
             // holds two tenures of the volume builds two statuses under one run: a place ahead of the last one
@@ -5097,18 +5110,13 @@ impl<'c> Fleet<'c> {
                 !merged && of.volume == status.volume && of.incarnation >= status.incarnation
             });
             let later = own.or_else(|| {
-                statuses[..made].iter().enumerate().rposition(|(at, of)| {
-                    let older = of.incarnation < status.incarnation;
-                    let own = last_word && of.run() == status.run();
-                    let stopped_earlier = at >= built && (older || own);
-                    of.volume == status.volume && !stopped_earlier
-                })
+                (statuses.iter().zip(&placed))
+                    .rposition(|(of, merged)| !merged && of.volume == status.volume)
             });
             match later {
                 Some(at) => {
                     statuses.insert(at, *status);
                     placed.insert(at, true);
-                    made += 1;
                     built += usize::from(at < built);
                 }
                 None => {
@@ -5222,6 +5230,7 @@ impl<'c> Fleet<'c> {
                 | Effect::Crash(member)
                 | Effect::Return(member)
                 | Effect::Resume(member)
+                | Effect::EndInstance(member, _)
                     if member >= members =>
                 {
                     unreachable!("`Scenario::episodes` scopes every crash and pause to hosts")
@@ -5285,11 +5294,20 @@ impl<'c> Fleet<'c> {
                 Effect::Crash(member) if self.hosts[member].up == Up::Down => {}
                 Effect::Crash(member) => {
                     crashed = true;
+                    self.sweep_instance(live, member)?;
                     // The drawn cycles count each host crash here and read its window where the tenures drop.
                     self.cycles.crashes += u32::from(self.config.scenario == Scenario::Cycles);
                     lost.extend(self.lose_host(live, member, Up::Down)?);
                     self.ended_boot(member);
                 }
+                Effect::EndInstance(member, true) => {
+                    crashed |= self.hosts[member].up != Up::Down;
+                    lost.extend(self.end_instance(live, member)?);
+                }
+                Effect::EndInstance(member, false) => self.unlist_instance(member),
+                Effect::ListDisk(disk) => self.list_disk(disk),
+                Effect::SwapDisk(at) => self.swap_disk(live, at)?,
+                Effect::BindDisk(at) => self.bind_disk(at),
                 Effect::Return(member) => {
                     returned = true;
                     self.boot_host(member);
@@ -5869,7 +5887,7 @@ impl<'c> Fleet<'c> {
     /// unsettled round clears it again. `ReconLog::settled` records
     /// whether the phase has stayed settled through the fixpoint count's ticks or has passed
     /// [`REPAIR_SETTLE_ROUNDS`] with a shard unsettled or no reclaim due. The fixpoint count starts at a settled round
-    /// on which every loop's plan is empty, no reclaim is due ([`Fleet::unwinding`]) and no end of a down host's
+    /// on which [`Fleet::quiet`] returns `true`, no reclaim is due ([`Fleet::unwinding`]) and no end of a down host's
     /// live attach is due ([`Fleet::end_due`]), which holds the start for at most
     /// [`LOSS_ROUNDS`](super::reconcile::LOSS_ROUNDS) behind the host's crash. A run whose shards are all settled
     /// ends only with no reclaim due: while one is due it goes on past the bound, to the host loop's horizon if the
@@ -6551,7 +6569,7 @@ impl<'c> Fleet<'c> {
                 self.takeover_blockers
                     .push((self.log.takeovers.len(), blocker.clone()));
                 self.log.takeovers.push(attempt(Some(blocker)));
-                let mut local = super::owners::OwnerLocal(local);
+                let mut local = super::owners::OwnerLocal(local, self.cells[at].hold.clone());
                 let mut plane = crate::failover::fresh::tests::plane();
                 let mut refusals = crate::failover::fresh::Refusals::default();
                 let sources = (&mut local, &mut plane, &mut refusals);

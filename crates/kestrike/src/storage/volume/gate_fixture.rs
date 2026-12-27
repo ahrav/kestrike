@@ -198,6 +198,10 @@ impl super::super::ServingClock for Latching {
     fn clear_suspend(&mut self) {
         self.inner.clear_suspend();
     }
+
+    fn suspended(&self) -> bool {
+        self.inner.suspended()
+    }
 }
 
 /// How an [`OwnerClock`] reads the true elapsed microseconds `t` of its tenure.

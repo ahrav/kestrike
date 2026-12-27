@@ -107,8 +107,15 @@ fn a_start_whose_read_of_the_end_record_fails_is_refused_and_removes_nothing() {
         staged_record(&client.state.join("ready.tmp"), b"");
         client
     };
-    let start =
-        |client: &Client| super::super::hosted::admitted(&client.start, Duration::ZERO).map(drop);
+    let start = |client: &Client| {
+        super::super::hosted::admitted_on(
+            &Host::system(),
+            &client.start,
+            Duration::ZERO,
+            &mut Vec::new(),
+        )
+        .map(drop)
+    };
     let tail = ": this start removes nothing, and a start begins here only once that record reads or is gone";
 
     let client = planted(false);

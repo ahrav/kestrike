@@ -7,9 +7,11 @@
 //!   [`IndexConfig::validate`], [`BufferConfig::validate`]), then calls `Volume::plan`, the checks of
 //!   [`Volume::attach`]. A refusal carries the error the start's own step returns.
 //! - READ-ONLY: `admit_start` borrows the volume shared. It reads the driver's `geometry`, `attach_facts` and
-//!   `reservation_limits`, the clock's `scale`, the size of `next.serving_clock`, and the serving authority's
+//!   the clock's `scale`, the size of `next.serving_clock`, and the serving authority's
 //!   bounds and label. It allocates the index geometry that `IndexConfig::validate` returns and frees it at
 //!   return. Each charge lands on a copy of the start's storage budget, `next.arena_budget` or `next.budget`.
+//! - FENCER-READY: the reserving fencer requires `next.limits.reported_by(next.reservation)` to be true at its
+//!   ready step. A false result makes `admit_reserving` return [`StartRefusal::Unreserved`].
 //! - PLAN-KEPT: `admit_start` returns [`StartRefusal::Plan`], with the member and both values, when the start's
 //!   load limits hold fewer object slots, fewer payload units, a lower entry cap or a larger clean reserve than
 //!   the serving volume's, or a record chunk length different from the serving volume's.
@@ -144,6 +146,8 @@ pub enum PlanMember {
     ShardLimit(u32),
     /// `NextStart::intervals`, with 0 counted as 1.
     Intervals,
+    /// `Bounds::registrant_max`.
+    Registrants,
 }
 
 /// `serving` and `next` give the values of `member` for the serving volume's storage and the proposed start,
@@ -336,16 +340,25 @@ pub enum StartRefusal {
     Named,
     /// `PageCap` reports that `Fencing::page_bytes` rejected the restart record.
     PageCap,
+    /// `record` and `serving` differ in page count (first tuple element) or page cap in bytes (second tuple element).
+    Pages {
+        serving: (u16, u64),
+        record: (u16, u64),
+    },
     /// `Unreserved` reports that `ReservationLimits::reported_by` rejected `driver`, the limits the start's driver
     /// reports, under `fencer`.
     Unreserved {
         driver: Option<ReservationLimits>,
         fencer: ReservationLimits,
     },
+    Reserved {
+        driver: ReservationLimits,
+    },
+    Window(u64),
+    SequenceArena,
     /// `Load` carries the error `warm::destinations` returns for the start's index.
     Load(MetadataOutcome),
     Register(RegisterError),
-    /// Warm-read admission requires a coverage size.
     Unsized,
     /// The start admission ends at the attach stage when the volume's command table reaches its proven stop.
     Stopped,
@@ -362,16 +375,25 @@ impl StartRefusal {
             Self::Shape(_) | Self::Attach(_) | Self::Unsized | Self::Stopped | Self::Unwound => {
                 "attach"
             }
-            Self::Plan(_) | Self::Chain(_) | Self::PastCap { .. } | Self::Scale { .. } => "plan",
+            Self::Plan(_)
+            | Self::Chain(_)
+            | Self::PastCap { .. }
+            | Self::Scale { .. }
+            | Self::Window(_) => "plan",
             Self::Record(_) | Self::Uncounted { .. } => "record",
-            Self::Named | Self::PageCap => "shard-record",
-            Self::Unreserved { .. } => "ready",
+            Self::Named | Self::PageCap | Self::Pages { .. } => "shard-record",
+            Self::Unreserved { .. } | Self::Reserved { .. } => "ready",
+            Self::SequenceArena => "capture",
             Self::Load(_) | Self::Clock { .. } => "load",
         }
     }
 }
 
 impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
+    /// # Errors
+    ///
+    /// `admit_reserving` returns `Unreserved` when `next.limits.reported_by(next.reservation)` is false, then `Plan`
+    /// of `PlanMember::Registrants` when the registrant bound of `next.bounds` is below the serving authority's.
     pub(crate) fn admit_reserving(&self, next: &NextStart<'_>) -> Result<(), StartRefusal> {
         if !next.limits.reported_by(next.reservation) {
             return Err(StartRefusal::Unreserved {
@@ -379,20 +401,23 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 fencer: next.limits,
             });
         }
+        let bound = |bounds: &Bounds| u64::from(bounds.registrant_max());
+        let (serving, lower) = (bound(&self.authority.bounds), bound(&next.bounds));
+        if lower < serving {
+            return Err(StartRefusal::Plan(PlanShort {
+                member: PlanMember::Registrants,
+                serving,
+                next: lower,
+            }));
+        }
         Ok(())
     }
 
-    /// # Errors
-    ///
-    /// `admit_restart` returns `Named` when `restart::layout_holds` refuses `record` under the bound layout, then
-    /// `PageCap` when `Fencing::page_bytes` refuses `record`, then `Unsized` when `record` names a checkpoint, the
-    /// authority has a bound layout, and `coverage_bytes` is `None`. Otherwise, [`admit_start`](Self::admit_start)
-    /// determines the result.
     pub(crate) fn admit_restart(
         &self,
         next: &NextStart<'_>,
         record: &crate::failover::records::ShardRecord,
-        coverage_bytes: Option<usize>,
+        covered: bool,
     ) -> Result<(), StartRefusal> {
         let layout = self.authority.bound_layout();
         let held = layout
@@ -405,16 +430,19 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             return Err(StartRefusal::PageCap);
         }
         let source = match (record.checkpoint, layout.as_ref()) {
+            (Some(_), Some(_)) if !covered => return Err(StartRefusal::Unsized),
             (Some(named), Some(layout)) => Some(Sourced {
                 layout,
                 named,
                 cut: record.cut,
                 ancestry: record.ancestry.as_slice(),
-                coverage_bytes: coverage_bytes.ok_or(StartRefusal::Unsized)?,
             }),
             _ => None,
         };
-        self.admit_start(next, source)
+        match (source, layout.is_some()) {
+            (None, true) => self.admit_loading(next, None, true),
+            _ => self.admit_start(next, source),
+        }
     }
 
     /// `admit_start` checks `next` in start order: storage, index, buffers, then attach admission.
@@ -432,6 +460,15 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         &self,
         next: &NextStart<'_>,
         source: Option<Sourced<'_>>,
+    ) -> Result<(), StartRefusal> {
+        self.admit_loading(next, source, source.is_some())
+    }
+
+    fn admit_loading(
+        &self,
+        next: &NextStart<'_>,
+        source: Option<Sourced<'_>>,
+        loads: bool,
     ) -> Result<(), StartRefusal> {
         let config = next.storage.validate().map_err(StartRefusal::Config)?;
         let index = (next.index)
@@ -498,7 +535,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             Ok(Err(refused)) => return Err(StartRefusal::Attach(refused)),
             Err(_) => return Err(StartRefusal::Unwound),
         }
-        if source.is_some() {
+        if loads {
             super::warm::destinations(composed.index).map_err(StartRefusal::Load)?;
         }
         let bound = authority.bound_layout().map(|layout| layout.entries);
@@ -548,9 +585,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 }));
             }
         }
-        match source {
-            Some(_) => clock_admits(&composed.clock, &next.reading),
-            None => Ok(()),
+        match loads {
+            true => clock_admits(&composed.clock, &next.reading),
+            false => Ok(()),
         }
     }
 
@@ -594,11 +631,13 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
 
 fn clock_admits(next: &ClockContract, read: &StartReading) -> Result<(), StartRefusal> {
     let reading = read.reading;
-    let Err(withheld) = super::warm::clock_verdict(next, &(read.sample, reading)) else {
-        return Ok(());
+    let reason = match super::warm::clock_verdict(next, &(read.sample, reading)) {
+        Ok(()) if !read.waits => return Ok(()),
+        Ok(()) => None,
+        Err(withheld) => ClockReason::of(withheld, &reading),
     };
     Err(StartRefusal::Clock {
-        reason: ClockReason::of(withheld, &reading),
+        reason,
         width_ns: reading.latest.saturating_sub(reading.earliest),
         bound_ns: next.max_uncertainty_ns,
         waits: read.waits,

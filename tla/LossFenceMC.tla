@@ -7,7 +7,7 @@
 (* restart that raises Fence, a flip that commits on the attempt after an  *)
 (* abandon, and the windows of the split steps: a commit behind a listing  *)
 (* or a return whose barrier has yet to run, a commit between a hold's two *)
-(* writes, and a detach request behind a hold that latched behind its      *)
+(* writes, and a detach request behind a receipt written held behind its   *)
 (* barrier or its reread.                                                  *)
 EXTENDS LossFence, TLC
 
@@ -24,7 +24,7 @@ LfNoLandOverRelisting ==
 LfNoBoundFlip == ~(flipped /\ bph = "landed")
 \* A commit in flight whose condition a later shard write made stale.
 LfNoStaleLanding == [][\A l \in Loops : ~(Land(l) /\ ~pkCur[l])]_vars
-\* A listing of a bound instance behind a hold that latched after the
+\* A listing of a bound instance behind a receipt written held after the
 \* witness: the shard write-back commits, the receipt's refuses, and no
 \* detach goes out.
 LfNoHeldRefusal == [][\A l \in Loops : ~(Detach(l) /\ rheld /\ seen' # seen)]_vars
@@ -35,16 +35,16 @@ LfNoRestartedAlarm ==
 \* The listing-to-barrier window: a commit lands while the relisted owner's
 \* instance is attached and a loop's listing of it waits for its barrier.
 LfNoLandBehindListing ==
-    [][\A l, m \in Loops : ~(Land(m) /\ pkCur[m] /\ "o" \in lst[l] \cap att)]_vars
+    [][\A l, m \in Loops : ~(Land(m) /\ pkCur[m] /\ pc[l] # "post" /\ "o" \in lst[l] \cap att)]_vars
 \* The return-to-post-pass window: a commit lands while a loop that listed
 \* the relisted owner's instance returned and waits for the post-pass.
 LfNoLandBehindReturn ==
     [][\A l, m \in Loops : ~(Land(m) /\ pkCur[m] /\ pc[l] = "post" /\ "o" \in lst[l] \cap att)]_vars
-\* The barrier-to-request window: a detach request goes out while the
-\* receipt reads held, a hold having latched behind the barrier.
-LfNoHeldRequest == [][\A l \in Loops : ~(Send(l) /\ rheld)]_vars
-\* The reread-to-request window: a later request of the batch goes out while
-\* the receipt reads held, a hold having latched behind its reread.
+\* The barrier-to-request window: the batch's first detach request goes out
+\* over a receipt written held behind the barrier.
+LfNoHeldRequest == [][\A l \in Loops : ~(Send(l) /\ rheld /\ ~sent[l])]_vars
+\* The reread-to-request window: a later request of the batch goes out over
+\* a receipt written held behind its reread.
 LfNoHeldLaterRequest == [][\A l \in Loops : ~(Send(l) /\ rheld /\ sent[l])]_vars
 \* The hold's window: a commit parked ahead of a hold lands between the
 \* hold's receipt write and its shard write-back.

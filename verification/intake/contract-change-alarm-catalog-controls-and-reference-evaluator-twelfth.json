@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-alarm-catalog-controls-and-reference-evaluator-twelfth",
+  "kind": "contract-change",
+  "changed": "The invariant of alarm-catalog-controls-and-reference-evaluator in verification/obligations.json lists moved-unserved among the rows that page: \"fence-foreign, fence-overdue and shard-unserved, each reads missing = quiet\" reads \"fence-foreign, fence-overdue, shard-unserved and moved-unserved, each reads missing = quiet\". The row moved-unserved of crates/kestrike/src/failover/report/alarms.json states severity page where it stated ticket, on the same signal zones.moved_unserved, the same condition, window, route and runbook: the zone loop counts a shard there behind one takeover whose successor reads short of service as well as behind two owner changes with no served tenure between them, and from either the loop moves the shard no further by itself.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "alarm-catalog-controls-and-reference-evaluator",
+    "reason": "Its invariant names each row that pages, and failover::report::alarm_tests::the_paging_rows_are_the_listed_ones_and_none_pages_on_missing_data compares the catalog's rows of severity page with the list PAGING, which holds moved-unserved, and holds each of them to missing = quiet with its signal unavailable. With the row at severity ticket the two sets differ and the case fails by the row's id."
+  }
+}

@@ -761,3 +761,9 @@ fn a_block_reads_patterned_one_byte_above_each_bound_and_not_at_it() {
         "a read of a signature place did not complete"
     );
 }
+
+#[path = "first_format_armed_tests.rs"]
+mod armed_tests;
+
+#[path = "first_look_tests.rs"]
+mod first_look;

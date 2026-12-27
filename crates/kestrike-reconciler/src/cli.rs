@@ -10,10 +10,12 @@ use crate::check::{Prior, Words};
 
 /// `init` recorded the watermark, `run` stopped on SIGTERM or SIGINT after its tick in progress, or `verdict` read
 /// the zone's volumes complete, whatever the verdicts it printed.
+/// `init`, `verdict`, `check` and `install` return [`EXIT_OK`] only if the report write succeeds ([`reported`]).
 pub const EXIT_OK: u8 = 0;
 /// The store table failed to open, the signal handlers failed to install, the boot clock failed to read (`run`,
 /// and `verdict` ahead of its one read), or the status writer's draw from the operating system's entropy failed. A
 /// boot clock that fails to read at the end of the withdrawing tick exits [`EXIT_WITHDRAWN`].
+/// On report write failure, [`reported`] maps [`EXIT_OK`] to [`EXIT_OPEN`].
 pub const EXIT_OPEN: u8 = 1;
 /// The command line, the configuration or a file it names failed a check.
 pub const EXIT_CONFIG: u8 = 2;
@@ -34,7 +36,7 @@ pub const EXIT_DIGEST: u8 = 7;
 pub const EXIT_UNPLACED: u8 = 9;
 pub const EXIT_UNCONFIRMED: u8 = 10;
 
-pub const USAGE: &str = "usage: kestrike-reconciler init --config <file>\n       kestrike-reconciler run --config <file>\n       kestrike-reconciler verdict --config <file>\n       kestrike-reconciler check --config <file> --candidate <file> [--prior <file> --prior-sha256 <digest>] [--retire <host>]... [--uncompared]\n       kestrike-reconciler install --config <file> --candidate <file> --sha256 <digest> --lock <file> --directory <file> [--prior <file> --prior-sha256 <digest>] [--retire <host>]... [--uncompared]\n";
+pub const USAGE: &str = "usage: kestrike-reconciler init --config <file>\n       kestrike-reconciler run --config <file>\n       kestrike-reconciler verdict --config <file>\n       kestrike-reconciler marks <file>\n       kestrike-reconciler check --config <file> --candidate <file> [--prior <file> --prior-sha256 <digest>] [--retire <host>]... [--uncompared]\n       kestrike-reconciler install --config <file> --candidate <file> --sha256 <digest> --lock <file> --directory <file> [--prior <file> --prior-sha256 <digest>] [--retire <host>]... [--uncompared]\n";
 
 /// `GUIDE` is relative to the repository root.
 pub const GUIDE: &str = "docs/agents/reconciler.md";
@@ -42,6 +44,27 @@ pub const GUIDE: &str = "docs/agents/reconciler.md";
 /// `report` ignores stderr write errors so the caller retains control of the exit code.
 pub fn report(message: fmt::Arguments<'_>) {
     let _ = writeln!(std::io::stderr(), "kestrike-reconciler: {message}");
+}
+
+pub fn print(text: &[u8]) -> std::io::Result<()> {
+    use std::os::fd::AsFd;
+    kestrike::soak::limits_as_errors()?;
+    let duplicate = std::io::stdout().as_fd().try_clone_to_owned()?;
+    std::fs::File::from(duplicate).write_all(text)
+}
+
+/// `reported` preserves the command's exit code when stdout accepts the report. On report write failure it
+/// writes `standard output: <error>` followed by `stands` on standard error, and maps [`EXIT_OK`] to
+/// [`EXIT_OPEN`].
+pub fn reported(text: &[u8], code: u8, stands: fmt::Arguments<'_>) -> u8 {
+    let Err(error) = print(text) else {
+        return code;
+    };
+    report(format_args!("standard output: {error}{stands}"));
+    match code {
+        EXIT_OK => EXIT_OPEN,
+        code => code,
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -60,6 +83,10 @@ pub enum Command {
     /// neither the state directory nor the store table.
     Verdict {
         config: PathBuf,
+    },
+    /// `marks` prints the format version and each mark from the watermark file at `file`.
+    Marks {
+        file: PathBuf,
     },
     Check {
         config: PathBuf,
@@ -202,6 +229,14 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
         "verdict" => |config| Command::Verdict { config },
         "check" => return check(&args[1..]),
         "install" => return install(&args[1..]),
+        "marks" => {
+            return match &args[1..] {
+                [file] => Ok(Command::Marks {
+                    file: PathBuf::from(file),
+                }),
+                _ => Err("expected `<file>` after marks".to_owned()),
+            };
+        }
         "--help" | "-h" => {
             return match &args[1..] {
                 [] => Ok(Command::Help),

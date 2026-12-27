@@ -24,7 +24,7 @@ for that one call in `<directory>`, as [A fresh build](#a-fresh-build) states.
 Two callers start the binary by its path in place of the launcher: the `workspace` lane names
 `target/tools/<host>/debug/kestrike-tools . peak-rss run` as Cargo's runner, as
 [The tool peak-rss](#the-tool-peak-rss) states, and the generated-traces tests for binder, capture, creation,
-detect, detect-witness, keyops, loss, route, standbys and tenure start the binary that
+detect, detect-witness, keyops, loss, route, standbys, suffix and tenure start the binary that
 `KESTRIKE_REPLAY_TOOLS` names as
 `<binary> <top> <tool> <arguments>`, which in the `quint` lane is the lane's own
 [fresh build](#a-fresh-build).
@@ -210,7 +210,8 @@ its own for that; a tool's own ownership checks run after the build.
 
 With the two words `--fresh-build <directory>` ahead of the tool's name, the launcher builds the binary
 for that one call and starts the binary that build left. `<directory>` is an absolute path of an existing
-directory that holds no entry and is itself no link. The launcher trusts that directory as the caller's
+directory that holds no entry and is itself no link. The launcher refuses a path that holds `{` or `}`,
+since Cargo reads a brace in its build directory as a path template. The launcher trusts that directory as the caller's
 own and adds no ownership check. The directory is Cargo's build directory and its target directory for
 the call (`CARGO_BUILD_BUILD_DIR` and `--target-dir`), so Cargo finds no fingerprint and no binary of an
 earlier build and compiles the checkout's sources, with the same pinned toolchain and the same build
@@ -251,6 +252,7 @@ the rerun it leaves the rerun's directory in place. A signal the starter blocked
 | 127 | The top level's physical path holds a line feed, which the one line that names the binary to the caller's shell cannot carry; the build's shell refuses it ahead of rustup, rustc and Cargo, for a fresh build as well | `tool.sh: the top level's path holds a line feed` |
 | 127 | `--fresh-build` is the last word, or the word after it is empty or a relative path | `tool.sh: --fresh-build names no absolute path` |
 | 127 | The path after `--fresh-build` is absent, is no directory or is a link | `tool.sh: <path> is not a directory` |
+| 127 | The path after `--fresh-build` holds `{` or `}`, which Cargo reads in its build directory as a path template | `tool.sh: <path> holds a brace, which Cargo reads as a template` |
 | 127 | The directory after `--fresh-build` holds an entry, a name that starts with a dot included, or the launcher cannot list it: it lacks read permission, or a glob setting of the listing cannot be made | `tool.sh: <path> is not an empty directory` |
 | 127 | The workflow path is absent, a directory, a FIFO, a device or another file that is not a regular file once links are followed | `tool.sh: <path> is not a regular file` |
 | 127 | The workflow is a regular file that cannot be opened, or a read of it fails | `tool.sh: cannot read <path>` |
@@ -2962,9 +2964,10 @@ The cuts, each a JSON object:
   text. A line left of the item that
   follows text of the item, a nested item's or a nested quote's included, continues that
   paragraph and stays in the item. The cut reads each such lead where it holds, so a lead inside a
-  literal of a `.rs` document changes nothing. The activation-record checker
+  literal of a `.rs` document changes nothing. `field_span` of the activation-record checker
   (`crates/kestrike-tools/src/tools/activation_records/runbook.rs`) still cuts a field at the next
-  line that opens with `- **`.
+  line that opens with `- **`; the checker's own reader calls it no more and takes a runbook in
+  one strict form, which `bash scripts/tool.sh activation-records -h` states.
 - `{"section": "## A heading"}`: from the line that is the heading, a line feed behind it, to the
   next line that opens with `## `, or the end, joined.
 - `{"row": "Verification"}`: the one line that opens with `| Verification |`, which must read
@@ -4175,8 +4178,8 @@ gives it; the first line of `--version` of `LLVM_CONFIG`, `CLANG` and `CXX`; and
 where `ldd` names none, 1 with `genmc-record: <reason>` where a file cannot be read, a command fails
 or prints no line, or `rustc -vV` lacks a field, and 2 with the usage for another count of operands. A
 `RECIPE/patches` whose lookup fails otherwise than with `ENOENT`, `ENOTDIR`, `ELOOP` or `EBADF`, a
-permission error included, ends the record with exit 1, and one whose listing a permission denies holds
-no patch, as under the program; `reach-measure batches` lists `SCRATCH/prof` by the same rule. The
+permission error included, ends the record with exit 1, and so does one whose listing fails;
+`reach-measure batches` lists `SCRATCH/prof` by the same rule. The
 case `tools::genmc_record::tests::each_recorded_prefix_gives_the_program_s_record` compares the printed
 record and the written file with 31 rows recorded from the recipe's inline program over stand-ins for
 `ldd`, the compilers and `rustc`, and the cases of `crates/kestrike-tools/tests/genmc_recipe.rs` run the
@@ -4211,16 +4214,24 @@ text an editor of the tool keeps true: a case holds it to the kind's constants a
 under [Rules held twice](#rules-held-twice) states.
 
 The tool makes the refusals of its two paths, of its caller's environment, of a Git older than 2.32, of
-the checkout and of the
-copy's name ahead of any write. It then adds the start tree at the kind's start commit with no hook run,
+the checkout, of the
+copy's name and of a Cargo configuration file outside the start tree ahead of any write. Such a file is
+an entry named `.cargo/config.toml` or `.cargo/config` in a directory above TREE, the checkout's own
+among them where TREE stands inside the checkout, or `config.toml` or `config` in Cargo's home, the
+caller's nonempty `CARGO_HOME` or else `.cargo` under its nonempty `HOME`; a caller that holds neither
+is refused, since the tool cannot name Cargo's home (`configured` of `executor.rs`). It then adds the start tree at the kind's start commit with no hook run,
 writes each file that `HEAD` holds under the kind's module into it from its blob, copies the start form
 over the cell's form, adds the module's line to the file of test modules, and holds the tree to four
 checks: its commit, the one changed file with its one added line, its status with its ignored entries,
 and each file of the module as a regular file that holds `HEAD`'s blob. The overlay's own refusals, of a file of the module that is
 no regular file, of a start tree whose root is a link, that holds an entry at the module's path, a link above it or a
 directory above it that cannot be read, or whose file of test modules is no regular file or has a second name, and of each of the four checks, come behind the worktree's making and leave the start
-tree where it stands. It then starts `cargo test --locked --release -p <package> --lib --no-run -v` in the start tree with
-`KESTRIKE_MEASURE_INSTALL_RUN=shipped`, reads Cargo's standard error for one compiler line of the
+tree where it stands. It then writes one line on standard error that names the build's log and starts its own image as
+`lane-supervise --drain 6h cargo test --locked --release -p <package> --lib --no-run -v` in the start tree with
+`KESTRIKE_MEASURE_INSTALL_RUN=shipped`, so [the supervisor](#the-tool-lane-supervise) runs Cargo at the head of
+a process group of its own and stops that group at 6 hours and at its own SIGTERM, SIGINT or SIGHUP. The kernel
+sends the supervisor SIGTERM when the tool's process ends (`ended_with_parent` of `compiled.rs`), so a signal that
+ends the tool, SIGKILL among them, ends Cargo and the compiler too. The tool reads Cargo's standard error for one compiler line of the
 library's test target that sets the codegen units once, to 1, and for one `Executable` line, stages that
 executable in INTO through `cp`, lists its cases, runs the kind's probe on the staged file, compares the
 staged file's SHA-256 with the executable's and publishes the staged file by a hard link that replaces
@@ -4232,7 +4243,10 @@ prints the usage line on standard error and exits 2, and a standard stream that 
 120. The tool runs on Linux; on another system it exits 2 with
 `baseline-executor: error: the run needs Linux`.
 
-Each child of the tool starts with `PATH` and `HOME` as the caller holds them, `TMPDIR` as the caller
+Each child of the tool starts with `PATH` and `HOME` as the caller holds them, `CARGO_HOME`,
+`RUSTUP_HOME` and `SPDK_PKG_CONFIG_PATH` where the caller holds them (`KEPT` of `environment.rs`: the
+homes of Cargo and of the toolchains and the metadata directory of a native install that stand
+elsewhere than under `HOME` and at `/usr/local/lib/pkgconfig`), `TMPDIR` as the caller
 holds it or `/tmp`, `LANG=C.UTF-8`, `GIT_NO_REPLACE_OBJECTS=1`, `GIT_OPTIONAL_LOCKS=0`, so a status
 read writes no index, and ten variables that keep a Git child from the system's configuration, the
 configuration under the caller's home, the system's attributes file, the attributes file and the
@@ -4259,7 +4273,7 @@ files that name the tick's variable to its places: it admits each file of this t
 seam, the measurement cell's directory, the registry, the lane script's clearing lines and their texts,
 and it reports `environment.rs` of this directory where that file no longer names the variable, since a
 tool that stopped setting it would build a baseline's executor at the test build's tick. The tool finds
-`git`, `cargo`, `rustc` and `cp` on that `PATH`, bounds no child by a time
+`git`, `cargo`, `rustc` and `cp` on that `PATH`, bounds the build by the supervisor's 6 hours and no other child by a time
 limit and gives each Git its directory by `-C`, so the caller's working directory decides nothing. It
 holds no descriptor of the staged file that is open for writing, so its start of that file meets no
 `ETXTBSY` from this process, in a test process of several threads as well.
@@ -4278,15 +4292,21 @@ no hook run and with no configuration and no attributes file under the caller's 
 no hook run and no index of the checkout written, the reader of the compiler's line and the
 reader of the executable's line over tables, each refusal of the build and of the staged file with no
 staged file left, and the publication over a name that stands. The cases need `git`, `cp`, `sh`, `env`,
-`cat`, `mkdir` and
-`chmod` of the host. The cases of `cargo test -p kestrike-tools --test tools -- baseline_executor::` start
-the built tool for its usage fault and for each refusal that needs neither the start commit nor a build.
+`cat`, `mkdir`, `kill` and
+`chmod` of the host, and an `env` that takes `--default-signal` (GNU coreutils 8.31 or later). The cases of `cargo test -p kestrike-tools --test tools -- baseline_executor::` start
+the built tool for its usage fault and for each refusal that needs neither the start commit nor a build,
+the refusal of a Cargo configuration file above TREE among them.
 Two more of them start the test executable again and no tool: one holds that the fixture's Git starts
 from a cleared environment, so an inherited `GIT_INDEX_FILE` reaches none of its commands, and one that
 the started process takes its part by its parent's token and not by the variable alone.
 No case starts a real Cargo or builds the start commit: the built tool's one kind names a start commit
 that a scratch checkout does not hold, so the kind's real build is a run on a checkout of the repository,
-as the recipe gives it. No case holds the refusal of a copy that is not the staged file behind its link,
+as the recipe gives it. The cases of the tool's core start a stand-in in the supervisor's place, which
+records its words and starts the stand-in for Cargo; one of them starts the test executable again,
+four times, with SIGINT, SIGHUP and SIGTERM at their default actions, ends that process by each of
+SIGINT, SIGHUP, SIGTERM and SIGKILL while its stand-in supervisor runs, and requires the stand-in's
+SIGTERM each time. No case
+runs the tool's build under the real supervisor. No case holds the refusal of a copy that is not the staged file behind its link,
 which needs a second writer of INTO, or the refusal of an INTO that takes no hard link.
 
 ## The tool record-places
