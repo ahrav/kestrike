@@ -3214,7 +3214,11 @@ fn a_file_above_its_bound_is_refused_by_its_length_with_none_of_its_bytes_held()
 /// counts of 20 digits: 166, 47, 75 and 53 bytes with their line feeds, the 341 of the bound. A row of each
 /// section with a key and an offset of 20 digits and the class 254, the last of a plan's 255, is read: 41, 56
 /// and 40 bytes. For a population of 64 the bound is 1,879,053,717 bytes: the 341, 64 rows of 41 and of 40
-/// bytes, and 33,554,432 open rows of 56. The case admits its inputs with that bound of the plan's population
+/// bytes, and 33,554,432 open rows of 56. The arithmetic is checked at both of its steps: the greatest
+/// population with a bound in 64 bits, 227,737,581,133,709,914, has one 48 bytes below the greatest number,
+/// the next population is refused for the sum, and 227,737,581,156,908,045, the first whose rows alone pass
+/// 64 bits, by 29 bytes, is refused where a product that wrapped would give it a bound of 1,879,048,562. The
+/// case admits its inputs with the bound of the plan's population
 /// handed to the tape's loader, and a plan whose population gives no bound in 64 bits is refused ahead of the
 /// tape's load.
 #[test]
@@ -3268,6 +3272,13 @@ fn the_tape_s_bound_is_stated_from_the_plan_s_population_at_the_widest_lines_rea
     assert_eq!(tape_bytes(64), Ok(1_879_053_717));
     let unbounded = "the plan's population_objects of 18446744073709551615 gives its tape's file no bound in 64 bits";
     assert_eq!(tape_bytes(most), Err(unbounded.to_owned()));
+    assert_eq!(
+        tape_bytes(227_737_581_133_709_914),
+        Ok(18_446_744_073_709_551_567)
+    );
+    for population in [227_737_581_133_709_915, 227_737_581_156_908_045] {
+        assert!(tape_bytes(population).is_err(), "{population}");
+    }
     let handed = Cell::new(0);
     let tape = |bound| {
         handed.set(bound);
