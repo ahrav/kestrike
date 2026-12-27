@@ -1358,10 +1358,10 @@ pub(crate) enum Held {
 /// Two calls of the stop pass an id whose child may be reaped: [`Identity::of`] where the open
 /// fails with `ESRCH`, `EINVAL` or `ENOENT`, and [`stop_opened`] where it fails with `EMFILE`,
 /// `ENFILE` or `ENOMEM`. There [`Held::Gone`] shows that the id names no child of this process
-/// that this wait reports. Every other answer, a failed one included, counts as a child at the id
-/// that may be another
-/// than the leader: [`Identity::of`] refuses the stop, and [`stop_by_id`] requests SIGKILL for the
-/// group the id names.
+/// that this wait reports. [`Held::Running`] and [`Held::Ended`] establish that the id names a
+/// child, which may differ from the leader: [`Identity::of`] refuses the stop, and [`stop_by_id`]
+/// requests SIGKILL for the group the id names. If `held(pid)` returns `Err(_)`, [`Identity::of`]
+/// refuses the stop and [`stop_by_id`] returns before its first signal.
 ///
 /// # Errors
 ///
@@ -2304,8 +2304,8 @@ fn awaited(child: &mut Child) -> io::Result<ExitStatus> {
 }
 
 /// `stop_by_id` is the stop behind [`Unheld::Scarce`], by the id and through `child`, and returns
-/// the error [`unheld`] formats. `held` contains the result of `held(pid)`: [`Held::Gone`]
-/// withholds every signal and wait, and a failed answer counts as a held child. `stop_by_id` then
+/// the error [`unheld`] formats. If `held(pid)` returns [`Held::Gone`] or `Err(_)`, `stop_by_id`
+/// returns before its first signal and wait. For [`Held::Running`] and [`Held::Ended`] it
 /// requests SIGKILL for the group by the id and calls `child.try_wait()`. Only behind `Ok(None)`
 /// does it call `kill(child)`, for which [`stop_opened`] passes `Child::kill`, and behind a kill
 /// that succeeds it waits through `child` under the stop's bound, with `child.wait()` where the
@@ -2319,8 +2319,13 @@ fn stop_by_id(
     send: &mut dyn FnMut(libc::pid_t, i32) -> io::Result<bool>,
     kill: &mut dyn FnMut(&mut Child) -> io::Result<()>,
 ) -> io::Error {
-    if matches!(held, Ok(Held::Gone)) {
-        return unheld(child.id(), Cleaned::Gone, error);
+    let withheld = match held {
+        Ok(Held::Running | Held::Ended(_)) => None,
+        Ok(Held::Gone) => Some(Cleaned::Gone),
+        Err(_) => Some(Cleaned::Unread),
+    };
+    if let Some(cleaned) = withheld {
+        return unheld(child.id(), cleaned, error);
     }
     let group = libc::pid_t::try_from(child.id()).expect("a process id fits pid_t");
     let _ = send(group, libc::SIGKILL);
@@ -2344,18 +2349,21 @@ fn stop_by_id(
 enum Cleaned {
     /// The answer by the id was [`Held::Gone`], so [`stop_by_id`] sent zero signals.
     Gone,
+    /// `held(pid)` returned an error, so [`stop_by_id`] took the error path before signaling.
+    Unread,
     /// [`stop_by_id`] requested SIGKILL for the group and discarded the result.
     Requested,
 }
 
 /// `unheld` is the error of a stop whose identity `pidfd_open` refused for want of a descriptor or
 /// of memory. It preserves `error.kind()`. The message names the leader `pid` and `error`, and says
-/// what `cleaned` records of the cleanup by the id: that the stop requested SIGKILL for the group,
-/// or that the id named no child of this process.
+/// what `cleaned` records of the cleanup by the id. The message distinguishes a confirmed
+/// `Held::Gone` result from a failed `waitid` query.
 fn unheld(pid: u32, cleaned: Cleaned, error: &io::Error) -> io::Error {
     let did = match cleaned {
         Cleaned::Requested => "so the stop requested SIGKILL for its group by its id",
         Cleaned::Gone => "and its id names no child of this process, so the stop sent no signal",
+        Cleaned::Unread => "and waitid gave no answer for its id, so the stop sent no signal",
     };
     let text = format!(
         "the leader {pid} could not be held by a process descriptor, {did}: pidfd_open: {error}"

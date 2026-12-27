@@ -5282,13 +5282,14 @@ fn a_stop_by_the_id_sends_its_leader_nothing_where_the_handle_holds_a_status() {
     let (bound, cause) = (Some(WAIT), refusal(libc::EMFILE));
     let requested = "so the stop requested SIGKILL for its group by its id";
     let unnamed = "and its id names no child of this process, so the stop sent no signal";
+    let unread = "and waitid gave no answer for its id, so the stop sent no signal";
     let (running, gone) = (super::Held::Running, super::Held::Gone);
     let (polled, unreaped) = (2..=usize::MAX, Some(true));
     #[rustfmt::skip]
     let rows = [
         ("a stored status", true, Ok(running), bound, None, requested, 0, (1..=1, 0), None),
         ("a gone answer", false, Ok(gone), bound, None, unnamed, 0, (0..=0, 0), Some(false)),
-        ("a failed answer", false, Err(refusal(libc::EIO)), bound, None, requested, 1, (polled.clone(), 0), None),
+        ("a failed answer", false, Err(refusal(libc::EIO)), bound, None, unread, 0, (0..=0, 0), Some(false)),
         ("the control", false, Ok(running), bound, None, requested, 1, (polled, 0), None),
         ("no bound", false, Ok(running), None, None, requested, 1, (1..=1, 1), None),
         ("a kill that returns ESRCH", false, Ok(running), bound, Some(libc::ESRCH), requested, 1, (1..=1, 0), unreaped),
