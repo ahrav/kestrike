@@ -30,7 +30,7 @@ enum Stop {
 struct Model {
     terms: Terms,
     last: Option<Incarnation>,
-    /// The consecutive ends without `Serving`.
+    /// The consecutive unforgiven ends.
     failures: u32,
     ended: Option<Ended>,
     /// The running incarnation, the time of its start and whether it served.
@@ -98,7 +98,10 @@ impl Model {
                     self.stop = Stop::Done;
                     return Some(Output::Exit);
                 }
-                self.failures = if served { 0 } else { self.failures + 1 };
+                // An end is forgiven where its child served, or ran the cap's length from its start to the
+                // end's reading; an end that reads earlier than the start is a run of no length.
+                let long = now_us >= started_us && now_us - started_us >= self.terms.cap_us;
+                self.failures = if served || long { 0 } else { self.failures + 1 };
                 self.ended = label;
                 let mut wait_us = self.terms.backoff_us;
                 for _ in 1..self.failures {

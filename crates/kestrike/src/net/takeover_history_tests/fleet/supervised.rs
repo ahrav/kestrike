@@ -29,7 +29,8 @@
 //! host's stop ends its supervisors with its processes: its boot builds idle cores that assigned no incarnation
 //! ([`Fleet::reset_supervisors`]), and gives no end. The fleet gives a core its ticks, its ends and the answers
 //! to its publish tries, and no status event of a child: the core therefore reads no incarnation as having
-//! served and counts every end in its streak, which moves no start while the policy's backoff and its cap are
+//! served and forgives an end by its run alone (RUN-FORGIVES of the core), which moves no start while the
+//! policy's backoff and its cap are
 //! one microsecond each. A hand-over runs to its close inside the call that reads the end
 //! ([`Fleet::end_child`]), so the fleet's queue ticks no core while a hand-over is open; the core's own cases
 //! hold what a tick does there, and the planted early start asserts it at its tick.

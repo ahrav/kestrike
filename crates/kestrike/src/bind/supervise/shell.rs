@@ -8,9 +8,11 @@
 //! - CORE-DECIDES: every start, every backoff and the exit are outputs of `host::supervise::Core`, which this
 //!   loop steps and does not change. The shell decides when to read its clock and its child, and nothing of
 //!   the policy. It gives the core no status event: a child publishes its statuses to the host agent and
-//!   none to its parent, so the core reads no incarnation as having served and counts every end. The
-//!   backoff is therefore the policy's first value behind a supervision's first end and doubles behind each
-//!   later end up to the cap, where it stays for that supervision's life, however long an incarnation ran.
+//!   none to its parent, so the core reads no incarnation as having served. It forgives an end by the run
+//!   alone (RUN-FORGIVES of the core), from the tick's reading that started the child to the reading the
+//!   shell takes behind the wait that returned its status: the backoff is the policy's first value behind a
+//!   supervision's first end and behind every incarnation that ran at least the cap, and doubles up to the
+//!   cap behind each end in a row of an incarnation that ran short of it.
 //! - ONE-END-A-START: each start the core asks for is answered with one end, built by the keeper's
 //!   constructor in one function (`Shell::end`) with the incarnation that start carried. The end of a child
 //!   comes from the wait through that child's own descriptor. A start that made no child is answered at
@@ -75,7 +77,8 @@ pub const START_US: u64 = 10_000_000;
 /// three times of one restart, the run behind the last status, the backoff's cap and the start, sum to the
 /// restart grace: 42 s, 8 s and 10 s. The compiler evaluates it, so terms the core refuses fail the build.
 /// The shell gives the core no status event (CORE-DECIDES), so under this policy a supervision's backoff
-/// doubles to the cap and stays there.
+/// doubles to the cap behind ends in a row of incarnations that ran under 8 s and returns to 1 s behind an
+/// incarnation that ran 8 s or longer.
 pub const POLICY: Policy = {
     let terms = Terms {
         backoff_us: BACKOFF_US,

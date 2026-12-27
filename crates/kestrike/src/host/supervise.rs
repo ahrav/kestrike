@@ -46,10 +46,19 @@
 //! - BACKOFF-FIRST: every start but the first follows a backoff of at least [`Terms::backoff_us`], which a policy
 //!   holds above zero, counted from the reading the child's end carries, or from the tick that started the child
 //!   where that reading is earlier; the core corrects no other reading. The backoff doubles with each consecutive
-//!   incarnation that ended without publishing `Serving`, up to [`Terms::cap_us`], and no count of ends stops
+//!   incarnation that ended unforgiven (RUN-FORGIVES), up to [`Terms::cap_us`], and no count of ends stops
 //!   the restarts: the tick at a backoff's end starts the next incarnation. The clock's range does stop them: a
 //!   backoff whose end lies past `u64::MAX` never ends, and [`Incarnation::next`] assigns nothing after
 //!   `u64::MAX`.
+//! - RUN-FORGIVES: an end is forgiven where its incarnation published `Serving`, or ran at least
+//!   [`Terms::cap_us`] from the tick that started it to the reading its end carries; a forgiven end sets the count
+//!   of unforgiven ends back to zero, so the first backoff follows it, and every other end adds one. The core
+//!   needs no status for the second ground: both readings are its caller's, so a caller that passes no status
+//!   still has a long run forgiven. A run of the cap's length is itself the spacing the cap asks between two
+//!   starts: the start behind an end forgiven for its run stands more than the cap behind the start of that
+//!   run. An end that reads earlier than the tick that started its incarnation is a run of no length, and an
+//!   incarnation that ran short of the cap with no `Serving` status is counted, so such ends in a row still
+//!   double the backoff up to the cap.
 //! - HAND-OVER-FIRST: the unpublished final status of an ended incarnation is tried at most [`Terms::tries`]
 //!   times, and the tries end, published or abandoned, before the next start.
 //! - STOP-IS-FINAL: after a stop request the core starts nothing. It forwards the request to a running child and
@@ -97,9 +106,9 @@ pub const PUBLISH_TRIES: u32 = 3;
 /// The values a [`Policy`] is built from. Every time is in microseconds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Terms {
-    /// The first backoff, which is also the backoff after an incarnation that published `Serving`.
+    /// The first backoff, which is also the backoff after a forgiven end (RUN-FORGIVES).
     pub backoff_us: u64,
-    /// The longest backoff.
+    /// The longest backoff, and the run from which an end is forgiven (RUN-FORGIVES).
     pub cap_us: u64,
     /// The longest time from the host agent's last receipt, at or before an incarnation's end, of a status of
     /// that incarnation that the agent kept, to that end, over the ends whose last kept status reads `Starting`,
@@ -202,7 +211,7 @@ impl Policy {
         self.wait
     }
 
-    /// The backoff after the end that leaves `streak` consecutive incarnations ended without `Serving`: the first
+    /// The backoff after the end that leaves `streak` consecutive unforgiven ends (RUN-FORGIVES): the first
     /// backoff for a streak of zero or one, doubled for each further end and held at the cap. The result lies in
     /// `backoff_us..=cap_us`, so it is above zero.
     pub fn backoff_us(&self, streak: u32) -> u64 {
@@ -501,7 +510,7 @@ const _: () = {
 };
 
 /// The supervision of one volume's owner incarnations: the state, and beside it the last incarnation the core
-/// assigned, the count of consecutive incarnations that ended without publishing `Serving`, and the exit label
+/// assigned, the count of consecutive unforgiven ends (RUN-FORGIVES), and the exit label
 /// of the last end. One core serves one volume: it tells statuses and ends apart by their incarnation alone, so
 /// a status or an end of another volume's child must not reach it: one that names the incarnation of this
 /// volume's child is taken for that child's.
@@ -536,7 +545,7 @@ impl Core {
         self.last
     }
 
-    /// The count of consecutive incarnations that ended without publishing `Serving`.
+    /// The count of consecutive unforgiven ends (RUN-FORGIVES).
     pub const fn streak(&self) -> u32 {
         self.streak
     }
@@ -636,7 +645,7 @@ impl Core {
 
     /// Ends the child the state holds, where the end names it; an end that names another incarnation is a late
     /// one (STALE-DROPPED). Behind a forwarded stop request the core exits (STOP-IS-FINAL). Otherwise it records
-    /// the exit label, resets the streak behind an incarnation that published `Serving` and counts any other,
+    /// the exit label, resets the streak behind a forgiven end and counts any other (RUN-FORGIVES),
     /// and sets the backoff's end from the end's time, or from the tick that started the incarnation where the
     /// end reads earlier (EVERY-END-RESTARTS, BACKOFF-FIRST). A final status the child returned unpublished gets
     /// its first publish try (HAND-OVER-FIRST); one that carries another incarnation is not handed over
@@ -661,7 +670,9 @@ impl Core {
                 return None;
             }
         };
-        self.streak = if served {
+        // The run from the tick that started the child to the end's reading, zero where the end reads earlier.
+        let ran_us = now_us.saturating_sub(started_us);
+        self.streak = if served || ran_us >= self.policy.terms.cap_us {
             0
         } else {
             self.streak.saturating_add(1)

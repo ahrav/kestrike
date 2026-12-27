@@ -236,11 +236,11 @@ fn core(state: State, last: u64, streak: u32, ended: Option<Ended>) -> Core {
     }
 }
 
-/// Incarnation 7, started at 7 us.
+/// Incarnation 7, started at 93 s: 7 s ahead of the cases' end at 100 s, so short of the 8 s cap.
 fn running(served: bool) -> State {
     State::Running {
         incarnation: inc(7),
-        started_us: 7,
+        started_us: 93 * S,
         served,
     }
 }
@@ -439,27 +439,33 @@ fn early_rows() -> Vec<Row> {
             None,
         )
     }));
-    // The streak before the end, whether the incarnation served, the streak behind the end and its backoff in
-    // seconds.
+    // The streak before the end, the start in microseconds of the incarnation that ends at 100 s, whether it
+    // served, the streak behind the end and its backoff in seconds. A start at 92 s is a run of the 8 s cap,
+    // which is forgiven, and a start one microsecond later is a run short of it, which is counted.
     let waits = [
-        (0, false, 1, 1),
-        (1, false, 2, 2),
-        (2, false, 3, 4),
-        (3, false, 4, 8),
-        (4, false, 5, 8),
-        (u32::MAX, false, u32::MAX, 8),
-        (5, true, 0, 1),
-        (0, true, 0, 1),
+        (0, 93 * S, false, 1, 1),
+        (1, 93 * S, false, 2, 2),
+        (2, 93 * S, false, 3, 4),
+        (3, 93 * S, false, 4, 8),
+        (4, 93 * S, false, 5, 8),
+        (u32::MAX, 93 * S, false, u32::MAX, 8),
+        (5, 93 * S, true, 0, 1),
+        (0, 93 * S, true, 0, 1),
+        (3, 92 * S, false, 0, 1),
+        (3, 92 * S + 1, false, 4, 8),
+        (u32::MAX, 7, false, 0, 1),
     ];
-    rows.extend(waits.map(|(before, served, after, wait)| {
+    rows.extend(waits.map(|(before, started_us, served, after, wait)| {
         let (fault, until_us) = (Some(Ended::Fault), 100 * S + wait * S);
+        let running = State::Running {
+            incarnation: inc(7),
+            started_us,
+            served,
+        };
         row(
-            "an end backs off the first value, doubled for each end without Serving up to the cap",
+            "an end backs off the first value, doubled for each unforgiven end up to the cap",
             (rules::BACKOFF, Arm::End),
-            (
-                core(running(served), 7, before, held),
-                end(7, 100 * S, fault, None),
-            ),
+            (core(running, 7, before, held), end(7, 100 * S, fault, None)),
             (
                 core(backoff(Some(until_us)), 7, after, fault),
                 wake(until_us),
@@ -502,19 +508,19 @@ fn early_rows() -> Vec<Row> {
             "a backoff that ends at the clock's last reading has its wake",
             (rules::BACKOFF, Arm::End),
             (runs(), end(7, u64::MAX - S, held, None)),
-            (core(backoff(Some(u64::MAX)), 7, 1, held), wake(u64::MAX)),
+            (core(backoff(Some(u64::MAX)), 7, 0, held), wake(u64::MAX)),
         ),
         row(
             "a backoff whose end passes the clock's last reading never ends",
             (rules::BACKOFF, Arm::End),
             (runs(), end(7, u64::MAX - S + 1, held, None)),
-            (core(backoff(None), 7, 1, held), None),
+            (core(backoff(None), 7, 0, held), None),
         ),
         row(
             "an end that reads earlier than its child's start backs off from the start",
             (rules::BACKOFF, Arm::End),
             (runs(), end(7, 3, held, None)),
-            (core(backoff(Some(7 + S)), 7, 1, held), wake(7 + S)),
+            (core(backoff(Some(94 * S)), 7, 1, held), wake(94 * S)),
         ),
         stay(
             "the end of an earlier incarnation, sent again while the next one runs, is dropped",
@@ -839,8 +845,8 @@ fn every_pair_of_state_and_event_steps_as_the_table_states() {
 }
 
 /// Rule 3 over a thousand ends in a row: each restart answers the tick at its backoff's end and no earlier
-/// one, the backoff runs 1, 2, 4, 8 s and stays at 8 s however many incarnations end without `Serving`, and an
-/// incarnation that served returns it to 1 s. The judge passes every step.
+/// one, the backoff runs 1, 2, 4, 8 s and stays at 8 s however many incarnations end unforgiven, each 7 us
+/// behind its start, and an incarnation that served returns it to 1 s. The judge passes every step.
 #[test]
 fn every_start_but_the_first_follows_a_backoff_above_zero_and_no_count_ends_the_retries() {
     let mut run = Run::new(None, None);
@@ -867,6 +873,49 @@ fn every_start_but_the_first_follows_a_backoff_above_zero_and_no_count_ends_the_
             "round {round}"
         );
     }
+}
+
+/// RUN-FORGIVES over ends in a row with no status: each restart answers the tick at its backoff's end. Each
+/// round is a child's run in microseconds and the backoff in seconds behind its end, worked by hand from
+/// the working terms, a first backoff of 1 s and a cap of 8 s. Three runs of 7 us leave streaks of 1, 2 and
+/// 3. The fourth runs 8 s to the microsecond and is forgiven: a streak of 0. The fifth runs one microsecond
+/// short of 8 s and is counted, a streak of 1, which the sixth's 2 s tells from a forgiven one. The streak
+/// then climbs to 5 at the cap, and a run of 900 s returns it to 0. A core that forgives no run with no
+/// status backs off 8 s behind the fourth round, one that forgives only a run above the cap does as well,
+/// and one that forgives the fifth round backs off 1 s behind the sixth. The judge passes every step.
+#[test]
+fn a_run_of_the_cap_s_length_is_forgiven_with_no_status_and_a_shorter_one_is_counted() {
+    let mut run = Run::new(None, None);
+    let mut now_us = 3 * S;
+    assert_eq!(run.step(tick(now_us)), Ok(start(now_us, None)));
+    let rounds = [
+        (7, 1),
+        (7, 2),
+        (7, 4),
+        (8 * S, 1),
+        (8 * S - 1, 1),
+        (7, 2),
+        (7, 4),
+        (7, 8),
+        (7, 8),
+        (900 * S, 1),
+    ];
+    for (round, (ran_us, wait)) in rounds.into_iter().enumerate() {
+        let (child, ended_us, fault) = (now_us, now_us + ran_us, Some(Ended::Fault));
+        now_us = ended_us + wait * S;
+        assert_eq!(
+            run.step(end(child, ended_us, fault, None)),
+            Ok(wake(now_us)),
+            "round {round}"
+        );
+        assert_eq!(run.step(tick(now_us - 1)), Ok(wake(now_us)));
+        assert_eq!(
+            run.step(tick(now_us)),
+            Ok(start(now_us, fault)),
+            "round {round}"
+        );
+    }
+    assert_eq!(run.subject.core.streak, 0);
 }
 
 /// Control of rule 3 and of the table: the planted core `NoBackoff` starts the next incarnation in its answer
@@ -1296,7 +1345,8 @@ const LEVEL: Stated = (9 * S, 9 * S, 1, &[9 * S, 9 * S, 9 * S]);
 /// A first backoff of one microsecond under a cap of three, below the working first backoff, with two tries.
 const SHORT: Stated = (1, 3, 2, &[1, 2, 3, 3]);
 
-/// Steps a core of `stated`'s terms, sound or under `plant`, under the judge of those terms. Each end in a row
+/// Steps a core of `stated`'s terms, sound or under `plant`, under the judge of those terms. Each child runs
+/// 2 us, short of every stated cap, so no end is forgiven for its run. Each end in a row
 /// without `Serving` is answered with the wake its stated wait past the end, a tick one microsecond short of
 /// that wake with the wake again, and the tick at it with the restart. The child behind them publishes
 /// `Serving` and returns its final status unpublished; the cell refuses every try, and the wake behind the
@@ -1327,7 +1377,7 @@ fn by_its_terms(
         rules::INCREASE,
     )?;
     for wait_us in waits {
-        let (child, ended_us) = (now_us, now_us + 7);
+        let (child, ended_us) = (now_us, now_us + 2);
         now_us = ended_us + wait_us;
         let ended = run.step(end(child, ended_us, fault, None))?;
         holds(ended, wake(now_us), rules::BACKOFF)?;
@@ -1338,7 +1388,7 @@ fn by_its_terms(
             rules::BACKOFF,
         )?;
     }
-    let (child, ended_us) = (now_us, now_us + 7);
+    let (child, ended_us) = (now_us, now_us + 2);
     let publish = Some(Output::Publish {
         incarnation: inc(child),
     });
