@@ -782,7 +782,7 @@ fn pair() -> Bounds {
 /// stands on the reopened gate behind a renewed `Rollback` once the names have left the reports. A `Resume`
 /// returns `Accepted` on that gate, and the gate of a reopen over the resumed gate admits the restart.
 #[test]
-fn a_resume_and_a_reopen_end_the_refusal_of_a_name_past_the_bound_on_a_halted_gate() {
+pub(super) fn a_resume_and_a_reopen_end_the_refusal_of_a_name_past_the_bound_on_a_halted_gate() {
     let refusing = (State::Held, Some(Reason::Inventory));
     let mut world = naming(MAX_HOSTS + 1);
     let mut replaced = gate_with(2, 2);
@@ -2151,6 +2151,7 @@ fn a_late_copy_of_a_handoff_answers_from_the_retry_that_the_gate_holds_alone() {
     let mut record = world.records[&shard(1)];
     record.attempts += 1;
     world.put(record);
+    world.entry(1).serving = Some(Serving::Recovering);
     world.later(1);
     let renamed = handoff(&world, 1, 7);
     let other = tick(&mut gate, &mut world, vec![renamed]);

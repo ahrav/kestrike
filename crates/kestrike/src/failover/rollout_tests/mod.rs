@@ -37,8 +37,10 @@ mod handover;
 mod histories;
 mod host_move;
 mod landed;
+mod left;
 mod moved;
 mod moves;
+mod names;
 mod operator_hold;
 mod order;
 mod own_build;
@@ -95,12 +97,15 @@ pub(crate) enum Plant {
     OwnBuildUnread,
     SavedUnread,
     EndsUncompared,
+    NamesByCheck,
 }
 
 thread_local! {
     static PLANTED: Cell<Option<Plant>> = const { Cell::new(None) };
     static CHANGED: Cell<bool> = const { Cell::new(false) };
     static ORDERS: Cell<u32> = const { Cell::new(0) };
+    static WALKS: Cell<usize> = const { Cell::new(0) };
+    static LISTINGS: Cell<usize> = const { Cell::new(0) };
 }
 
 pub(crate) const RUN_S: u32 = 1_000;
@@ -130,6 +135,22 @@ pub(crate) fn at(to: Order, mut command: Command) -> Command {
         *order = to;
     }
     command
+}
+
+pub(super) fn walked() {
+    WALKS.with(|cell| cell.set(cell.get() + 1));
+}
+
+pub(crate) fn walks() -> usize {
+    WALKS.with(|cell| cell.replace(0))
+}
+
+pub(super) fn listing_read() {
+    LISTINGS.with(|cell| cell.set(cell.get() + 1));
+}
+
+pub(crate) fn listing_reads() -> usize {
+    LISTINGS.with(|cell| cell.replace(0))
 }
 
 pub(super) fn planted(plant: Plant) -> bool {

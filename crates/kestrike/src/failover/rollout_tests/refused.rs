@@ -218,14 +218,17 @@ fn a_delivery_reads_both_bounds_on_the_view_it_is_given() {
 /// shard, the name stands: the removal and a handoff onto host 4 read `inventory`. Where the tick judged the
 /// listed shard, the name ended there.
 #[test]
-fn a_listing_the_gate_does_not_judge_keeps_the_name_of_the_shard_s_volume() {
+pub(super) fn a_listing_the_gate_does_not_judge_keeps_the_name_of_the_shard_s_volume() {
     #[derive(Debug, Clone, Copy, PartialEq)]
     enum Listing {
         Refused,
         Unread,
         Judged,
+        RefusedRetired,
+        UnreadRetired,
     }
-    for listing in [Listing::Refused, Listing::Unread, Listing::Judged] {
+    use Listing::{Judged, Refused, RefusedRetired, Unread, UnreadRetired};
+    for listing in [Refused, Unread, Judged, RefusedRetired, UnreadRetired] {
         let mut world = World::new();
         apart(&mut world, 2);
         let extra = crowd(&mut world);
@@ -238,14 +241,23 @@ fn a_listing_the_gate_does_not_judge_keeps_the_name_of_the_shard_s_volume() {
         run(&mut gate, &mut world, Vec::new(), 1);
         world.omitted.clear();
         match listing {
-            Listing::Refused => world.omitted.clone_from(&extra),
-            Listing::Unread => {
+            Refused | RefusedRetired => world.omitted.clone_from(&extra),
+            Unread | UnreadRetired => {
                 world.unread.push(shard(2));
                 world.inputs.store = false;
             }
-            Listing::Judged => {}
+            Judged => {}
+        }
+        if matches!(listing, RefusedRetired | UnreadRetired) {
+            let retired = VolumeEntry {
+                volume_state: Some(crate::failover::records::VolumeState::Retired),
+                role: None,
+                ..standby_entry(&world.records[&shard(2)])
+            };
+            world.departed.push((host(4), retired));
         }
         run(&mut gate, &mut world, Vec::new(), 1);
+        world.departed.clear();
         world.unread.clear();
         world.inputs.store = true;
         world.omitted = vec![shard(2)];
@@ -255,9 +267,10 @@ fn a_listing_the_gate_does_not_judge_keeps_the_name_of_the_shard_s_volume() {
         assert_eq!(attached.map(|row| row.attachments.len()), Some(2));
         let commands = vec![removal(&world, 2), handoff(&world, 5, 9)];
         let decided = tick(&mut gate, &mut world, commands);
-        let named = listing != Listing::Judged;
+        let named = matches!(listing, Refused | Unread);
         let refused = Decision::Refused(Reason::Inventory);
-        assert_eq!(decided.decisions[0] == refused, named, "{listing:?}");
+        let removal = if named { refused } else { Decision::Accepted };
+        assert_eq!(decided.decisions[0], removal, "{listing:?}");
         assert_eq!(decided.decisions[1] == refused, named, "{listing:?}");
         assert_eq!(decided.admitted.len(), usize::from(!named), "{listing:?}");
         assert_eq!(kept_shards(&gate) == [2], named, "{listing:?}");
