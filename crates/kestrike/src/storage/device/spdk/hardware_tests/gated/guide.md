@@ -364,8 +364,9 @@ under the name of one of these records that only its owner writes, each behind t
 alone, a cut or empty one as well, and its absence shows nothing. The list is not every record an owner
 alone writes: the gated start's record `cell-gated` stands outside it, as it stands outside the cell's own
 list for its admission of an owner, which holds the same five. The cell's own readers count each of the five
-by its name: its admission of an owner, its search for the tenure ahead of a start, which `fill` and `check`
-read, and its refusal of a record above the last start, which `start`, `fill`, `check` and `stop` read. The
+by its name: its admission of an owner, whose list the check of a return reads as well; its search for the
+tenure ahead of a start, which `fill`, `check` and `reuse` read; and its refusal of a record above the last
+start, which `start`, `fill`, `check`, `reuse`, `stop` and the gated `replace` step read. The
 admission counts an entry of any type at the name and follows no link. The search and the refusal list each
 kind's names: a listing that holds a malformed name under the kind's prefix (one with no ordinal that is
 neither a staging name nor a removal name of an open, ready or took record), or an entry at a record's name
