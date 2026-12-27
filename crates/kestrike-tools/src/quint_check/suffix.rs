@@ -9,7 +9,8 @@
 //! A trace of a recipe's length plus one states holds the initial state and the state after each action.
 //!
 //! The replay case comes last and binds one committed trace for each run, the recipe as the unchanged model
-//! takes it under the run's settings. The replay against the suffix log drives each trace's leading steps.
+//! takes it under the run's settings. The replay against the suffix log and its store steps drives each trace's
+//! leading steps.
 
 use std::ffi::{OsStr, OsString};
 use std::path::Path;
@@ -34,8 +35,14 @@ const FIXTURES: &str = "crates/kestrike/src/storage/suffix_replay_fixtures";
 const REPLAY_TEST: &str = "storage::suffix_replay_tests::generated_suffix_traces_replay";
 /// The seed of every replay trace.
 const REPLAY_SEED: u64 = 0x5f00;
-/// The actions the replay drives. It compares each trace up to its first step of another action.
-const DRIVEN: &[&str] = &["fill", "evict", "replace", "seal", "land", "complete"];
+/// The actions the replay has a call for. It compares each trace up to its first step of another action, and the run of
+/// [`LANDS_BEHIND_THE_FRONT`] up to an earlier one.
+#[rustfmt::skip]
+const DRIVEN: &[&str] = &["fill", "evict", "replace", "seal", "land", "complete", "certify", "extend", "publish",
+                          "startPass", "publishPass"];
+/// The run the replay stops ahead of a step of those actions, and the steps it drives of it: the next one lands a block
+/// behind the front pending one, and the log hands its writer the front block alone.
+const LANDS_BEHIND_THE_FRONT: (&str, usize) = ("frontierBehindHole", 8);
 
 const CONSTANTS: &[(&str, &str)] = &[("BOUND", "12"), ("UNCERTIFIED", "4")];
 const SEARCH_BOUND: usize = 9;
@@ -361,8 +368,9 @@ pub(crate) fn writer_traces() -> Vec<fixtures::Trace> {
         .collect()
 }
 
-/// The leading actions of `recipe` that the replay drives. A recipe's entry may pick arguments ahead of its action.
-fn driven(recipe: &[&str]) -> usize {
+/// The leading actions of `recipe`, the one of the run `name`, that the replay drives. A recipe's entry may pick
+/// arguments ahead of its action.
+fn driven(name: &str, recipe: &[&str]) -> usize {
     let taken = |entry: &&&str| {
         let call = entry
             .rsplit_once(".oneOf() ")
@@ -370,7 +378,9 @@ fn driven(recipe: &[&str]) -> usize {
         let action = call.split_once('(').map_or(call, |(action, _)| action);
         DRIVEN.contains(&action)
     };
-    recipe.iter().take_while(taken).count()
+    let (run, stop) = LANDS_BEHIND_THE_FRONT;
+    let most = if name == run { stop } else { recipe.len() };
+    recipe.iter().take(most).take_while(taken).count()
 }
 
 /// What each trace of `declared` ran under, by its name: the bound its case text binds, which is its recipe's length,
@@ -400,7 +410,7 @@ fn declaration() -> Result<Declaration, Refusal> {
             metadata.insert("recipe", Value::Array(actions.collect()));
             metadata.insert("steps", Value::Integer(Integer::from(recipe.len())));
             metadata.insert("uncertified", uncertified(&settings));
-            Trace::new(name, MODEL, metadata)?.driven(driven(&recipe))
+            Trace::new(name, MODEL, metadata)?.driven(driven(name, &recipe))
         })
         .collect::<Result<Vec<_>, _>>()?;
     Declaration::new(FIXTURES, FAMILY, traces)

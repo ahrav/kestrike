@@ -1,37 +1,58 @@
-//! Replays the suffix model's committed traces against a live [`SuffixLog`] and the delta region its blocks land in.
+//! Replays the suffix model's committed traces against a live [`SuffixLog`], the delta region its blocks land in, and
+//! the store's record of its suffix and checkpoint.
 //!
 //! Each trace under `suffix_replay_fixtures` is one run of the suffix family, its recipe as the unchanged
 //! `quint/suffix.qnt` takes it: thirty traces of 369 steps. The replay drives each trace from its initial state up
-//! to its first step of a kind the table below leaves out, 130 steps in twenty-nine traces, and compares the log and
-//! the region with the trace's state at the initial state and after each of those steps. [`RUNS`] names, for each
-//! trace, the steps driven and the action it stops at. `handoffResumeAdmitsFill` opens with an action of the planned
-//! exit, so its initial state alone is compared.
+//! to its first step that the table below has no call for, 221 steps in twenty-nine traces, and compares the log, the
+//! region and the record with the trace's state at the initial state and after each of those steps. [`RUNS`] names,
+//! for each trace, the steps driven and the action it stops at. `logFull` and `uncertifiedCap` are driven to their last
+//! state. `handoffResumeAdmitsFill` opens with an action of the planned exit, so its initial state alone is compared.
+//! `frontierBehindHole` stops at a `land` of block 2 while block 1 is pending: the log hands its writer the front block
+//! alone.
 //!
 //! # The driver
 //!
 //! | Model step | Calls |
 //! | --- | --- |
-//! | `fill(k, u, split)` | `SuffixLog::frame` and `record` with the INSERT of a new entry |
-//! | `evict(r)` | the same with the REMOVE of `r`'s identity |
-//! | `replace(r, u, split)` | the same with the REPLACE of `r`'s identity by a new entry |
+//! | `fill(k, u, split)` | `SuffixLog::frame` and `record` with the INSERT of a new entry; once taken, `Capture::joined` |
+//! | `evict(r)` | the same with the REMOVE of `r`'s identity; once taken, `Capture::removed` with `r`'s entry, then `left` |
+//! | `replace(r, u, split)` | the same with the REPLACE of `r`'s identity by a new entry; once taken, `removed`, `left` and `joined` |
 //! | `seal` | `seal_cut` |
 //! | `land(b)` | `take_within`, and the block copied to the unit the log maps it to |
 //! | `complete(b)` | the same, then `written` |
+//! | `certify` | `checkpoint::certify` at the log's durable prefix, then `SuffixLog::certified` |
+//! | `extend` | `checkpoint::reserve_unbound` for one more block, then `SuffixLog::extend` |
+//! | `startPass` | `Capture::start`, which seals the cut |
+//! | `publishPass` | `Capture::batch`, `advance`, `take_saved` and `intact`; the entries staged, landed and read back; `checkpoint::publish`; then `SuffixLog::covered` at the settled floor |
+//! | `publish` | the calls of `startPass`, then those of `publishPass` |
+//!
+//! `checkpoint::suffix_step`, the owner's store step, is not the call at an `extend`: it certifies the durable prefix
+//! ahead of an extension, which the model takes as two steps. It would also refuse every bounds over the model's four
+//! blocks, which lie below the six of `SuffixBounds::least_region`. `reserve_unbound` is the test build's way to the
+//! store's reservation with its own checks; no storage stands ahead of it, so `Storage::admits_layout` is not asked.
+//!
+//! No storage stands behind the pass either. The driver holds the members, tells the capture of each change as recorded,
+//! and picks the members of the cut by the step that `batch` gives, so the owner's walk, its filter, its budget and its
+//! schedule are not shown.
 //!
 //! The log opens where the model starts: session 2 of the model from LSN 0 to the reserved end 3, which it excludes,
 //! certified to 0, with a capacity of 4 blocks, over a layout whose delta region holds 4 blocks behind three
-//! checkpoint slots. The region is the last four units of an image of that layout's prefix, and every block is packed
-//! and read under `BlockWrite::Atomic`. A trace records the model's uncertified limit, and the log runs under it. The
-//! model has no queue bound, no flush interval, no stall bound and no recovery I/O share, so the log's stand out of
-//! reach: each block is taken through the test's `SuffixLog::take`, which calls `take_within` at tick 0 under a new
-//! share that holds the block.
+//! checkpoint slots. The store double's record holds that suffix as its one ancestry suffix and names an empty checkpoint
+//! in slot 0 at cut 0. The region is the last four units of an image of that layout's prefix, and every block and
+//! checkpoint unit is packed and read under `BlockWrite::Atomic`. A trace records the model's uncertified limit, and the
+//! log runs under it. The model has no queue bound, no flush interval, no stall bound and no recovery I/O share, so the
+//! log's stand out of reach: each block is taken through the test's `SuffixLog::take`, which calls `take_within` at tick
+//! 0 under a new share that holds the block. The model has no bound of a pass or of a reader either: a pass walks
+//! [`SLOTS`] slots, admits as many members and saves as many entries and extent words, the slot reader takes the limits
+//! of [`load_limits`] at that count, and no driven step reaches one.
 //!
-//! The driver borrows the log and the image, and it calls the log directly, below the owner's admission. A model entry
-//! stands for a checkpoint entry whose key is the model key's, whose identity names the model id, and whose first
-//! extent is the model unit. Each id takes a slot of its own, since the model has no slots. A `split` record's entry
-//! names 600 extents, the others in a range that no other entry names, which makes its record span two blocks from an
-//! empty one. The owner's publication path would refuse that entry over this layout, whose entry cap is 41 rows, and
-//! the log's append does not read the cap.
+//! The driver borrows the capture that holds the log, the image, the store's client and the tenure's possibly named set,
+//! and it calls the log directly, below the owner's admission. A model entry stands for a checkpoint entry whose key is
+//! the model key's, whose identity names the model id, and whose first extent is the model unit. Each id takes a slot of
+//! its own, since the model has no slots, and is the insertion step that the capture reads for its member. A `split`
+//! record's entry names 600 extents, the others in a range that no other entry names, which makes its record span two
+//! blocks from an empty one. The owner's publication path would refuse that entry over this layout, whose entry cap is
+//! 41 rows, and the log's append does not read the cap. No driven checkpoint holds such an entry.
 //!
 //! # What is compared
 //!
@@ -40,7 +61,7 @@
 //!   model's state and the recorded limit, in the order the log tests them: a span that never fits, the tenure's bound,
 //!   the capacity, the reserved end and the uncertified limit.
 //! - The head, the durable prefix, the capacity, and the recorded suffix: its session, start, certified end and
-//!   reserved end. No driven step moves the capacity or the recorded suffix, so each stands at its opening value.
+//!   reserved end. No driven step moves the capacity, the session or the start, so each stands at its opening value.
 //! - Whether the open block holds a record. The model's open record is the one the driver appended, and the log's
 //!   bytes of it are read from the `seal` on.
 //! - The count of pending blocks, and the front one's LSN, session and record, read as the unit a write attempt
@@ -53,6 +74,14 @@
 //! - The payload units held for a removal: those whose newest removal's position `reusable` refuses against the
 //!   durable prefix, with no right outstanding and admission open. The driver pairs the unit with the position its
 //!   append returned; no slot is retired, so no slot's stored position is read.
+//! - The store's record, read back from the double: its cut; whether it names a checkpoint; its last ancestry suffix,
+//!   which is the tenure's own, and those ahead of it, which are the model's chain.
+//! - The slot that record names, against the tenure's possibly named set, which holds it alone. Both are values of the
+//!   code: the model has no slots, so no value of the trace stands behind this comparison.
+//! - The entries of the named checkpoint, the empty one of the start among them, as the slot reader loads them from the
+//!   image with no suffix behind them and none withheld: they are the driver's entries of the model's `base`, each member
+//!   of which is the mutation that brought its id.
+//! - The phase: the model's is `serving` at every driven state, and the log's admission is open there.
 //!
 //! Two values of the model are held to the driver and to no answer of the log: its event `ev`, the name of the step's
 //! action or `refusedRange` behind an append, and `nextId`, one past the entries that the taken appends brought.
@@ -68,24 +97,33 @@
 //! append, the log's head is the model's and that one block. The count that `queued` returns is the model's pending
 //! blocks, that early block, the open block where it holds a record, and the landed block behind a `land`, which the log
 //! holds as its outstanding write and the model no longer counts as pending. In that last state the log hands out no
-//! block, and the front one is read once the last state the replay drives is compared and the landed write
-//! acknowledged, which is no step of the model.
+//! block.
+//!
+//! Behind the last state the replay drives, once that state is compared, the replay reads what it leaves unread in the
+//! log: the landed write is acknowledged, each block still pending is read as the front one and acknowledged, and a
+//! record still open is sealed and read. None of these calls is a step of the model.
 //!
 //! A trace is held to its own recipe by the names of the recorded actions, and a driven step takes its picks as Quint
 //! recorded them. The tools crate holds each committed file to the recipe and the limit registered for its name, and
 //! the Quint lane makes the bytes again, the picks among them.
 //!
-//! Every other variable of the model is compared nowhere, its membership, `payload`, pass and ghosts among them. A
-//! part's sequence number has no counterpart in the model.
+//! Every other variable of the model is compared nowhere, its membership, `payload`, the cut and the snapshot of a pass
+//! in flight, and its ghosts among them. A part's sequence number has no counterpart in the model.
 //!
 //! # What is not reached
 //!
-//! No trace is driven to its last state. No driven step appends while a block is pending, completes a block behind a
+//! The driven steps certify from 0 to 2 or 3, extend the reserved end from 3 to 4, and publish at cut 1 or 2, once in a
+//! trace. So the model's chain is empty at every compared state and its record names a checkpoint at each, no publish
+//! reaches the tenure's reserved end and drops its suffix, none raises the capacity, and none finds an earlier
+//! checkpoint with an entry. Each driven publish is the first store write of its trace, so none carries a raised end and
+//! none settles the set over an earlier write. Each `certify` and `extend` finds no block pending, so nothing here tells
+//! the durable prefix from the head there. Every store write is acknowledged. No store step is taken while the open
+//! block holds a record. No driven step completes a block behind a
 //! `land`, replaces with a record that fits one block, or is refused at a `replace`, as a span that never fits, at the
 //! capacity or past both bounds. None writes a split record's first block ahead of the `seal`, though the log hands it
 //! out from the append on. No take meets a refused share or a charge kept past a failed write, since each take's share
-//! is new. No block takes an LSN above 2, so none wraps the region. No step drives `certify`, `extend`, `publish`,
-//! `startPass`, `publishPass`, `corrupt`, `lose`, `recover`, `fallBack` or an action of the planned exit.
+//! is new. No driven block takes an LSN above 3, so none wraps the region. No step drives `corrupt`, `lose`, `recover`,
+//! `fallBack` or an action of the planned exit.
 
 macro_rules! unit_test {
     ($($test:tt)*) => { $crate::library_unit_test! { $($test)* } };
@@ -93,21 +131,35 @@ macro_rules! unit_test {
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use serde::Deserialize;
 use serde_json::Value;
 
 use super::IO_UNIT;
 use super::capture_replay_tests::{int, parsed};
-use super::checkpoint::tests::{SESSION, entry, layout};
+use super::checkpoint::tests::{
+    Inline, SESSION, entry, layout, load_limits, prefix, read, slot_reader, tenure, tenure_of,
+};
+use super::checkpoint::{
+    CaptureEpoch, Checkpoint, PossiblyNamed, StagedCheckpoint, certify, encode, publish,
+    reserve_unbound, settled_floor,
+};
 use super::device::BlockWrite;
 use super::extent::ExtentLocator;
 use super::keyops_replay_tests::altered;
+use super::ledger::EngineBudget;
 use super::record::Crc32c;
+use super::recovery::checkpoint_tests::canonical;
 use super::recovery::delta::{self, Cause, PART_HEADER, Record, identity_of, room};
 use super::recovery::suffix::{SuffixLimits, SuffixLog, SuffixRefusal};
 use super::recovery::suffix_tests::take;
-use super::recovery::{CaptureEntry, LSN_SHIFT, reusable};
+use super::recovery::{
+    Capture, CaptureEntry, CaptureError, CutIntact, GuardedLoad, LSN_SHIFT, SideCap, reusable,
+};
+use super::store::Client;
+use super::store::sim::{MemLog, Shared};
 use super::store_tests::shard;
-use crate::failover::records::{Layout, Suffix};
+use crate::failover::records::{Layout, NamedCheckpoint, Suffix};
+use crate::failover::retire::Target;
 
 /// One run of the model, its committed trace and how far the replay drives it.
 struct Run {
@@ -117,9 +169,13 @@ struct Run {
     steps: usize,
     /// The leading steps the replay drives.
     driven: usize,
-    /// The action behind them, which the replay does not drive.
+    /// The action behind them; [`END`] where it drives every step. The replay does not drive that step: it has no call
+    /// for the action, or the action is a `land` of a block behind the front pending one.
     stop: &'static str,
 }
+
+/// The stop of a run that the replay drives to its last state.
+const END: &str = "the last state";
 
 macro_rules! runs {
     ($($name:literal: $driven:literal of $steps:literal, $stop:expr;)*) => {
@@ -134,53 +190,61 @@ macro_rules! runs {
 }
 
 static RUNS: [Run; 30] = runs![
-    "tombLost": 3 of 8, "publish";
-    "replaceOther": 3 of 9, "publish";
-    "replaceWhole": 3 of 10, "publish";
-    "removeLostInsertRetained": 3 of 14, "publish";
+    "tombLost": 6 of 8, "lose";
+    "replaceOther": 7 of 9, "lose";
+    "replaceWhole": 8 of 10, "lose";
+    "removeLostInsertRetained": 11 of 14, "corrupt";
     "splitCut": 3 of 5, "lose";
-    "midRegion": 6 of 12, "publish";
-    "logFull": 10 of 12, "extend";
+    "midRegion": 10 of 12, "lose";
+    "logFull": 12 of 12, END;
     "chainABC": 3 of 9, "lose";
-    "ringReuse": 3 of 14, "publish";
+    "ringReuse": 4 of 14, "lose";
     "wrapRefused": 3 of 9, "lose";
-    "sameLevelDamage": 6 of 13, "certify";
-    "frontierBehindHole": 3 of 11, "publish";
-    "crossLevelDamage": 3 of 16, "publish";
-    "exhaustedSuccessor": 3 of 19, "extend";
-    "staleUnit": 3 of 13, "publish";
-    "publishAfterRecordedRemoval": 3 of 13, "startPass";
-    "uncertifiedCap": 7 of 9, "certify";
-    "damagedTombReused": 2 of 20, "publish";
-    "splitTombFirstDamaged": 7 of 13, "certify";
-    "splitTombLastDamaged": 7 of 13, "certify";
-    "removedAgain": 6 of 15, "certify";
-    "coldFallback": 6 of 11, "certify";
-    "coldFallbackRemovedKey": 3 of 15, "publish";
-    "coldThenWarm": 6 of 17, "certify";
-    "coldAgain": 6 of 16, "certify";
-    "fallBackUnnames": 6 of 10, "certify";
+    "sameLevelDamage": 10 of 13, "corrupt";
+    "frontierBehindHole": 8 of 11, "land";
+    "crossLevelDamage": 8 of 16, "lose";
+    "exhaustedSuccessor": 13 of 19, "lose";
+    "staleUnit": 6 of 13, "lose";
+    "publishAfterRecordedRemoval": 11 of 13, "lose";
+    "uncertifiedCap": 9 of 9, END;
+    "damagedTombReused": 9 of 20, "corrupt";
+    "splitTombFirstDamaged": 10 of 13, "corrupt";
+    "splitTombLastDamaged": 10 of 13, "corrupt";
+    "removedAgain": 8 of 15, "lose";
+    "coldFallback": 7 of 11, "corrupt";
+    "coldFallbackRemovedKey": 11 of 15, "corrupt";
+    "coldThenWarm": 7 of 17, "corrupt";
+    "coldAgain": 7 of 16, "corrupt";
+    "fallBackUnnames": 7 of 10, "corrupt";
     "handoffCutExact": 5 of 15, "stopFills";
     "handoffCutDamageReported": 5 of 16, "stopFills";
     "handoffLostDuringDrain": 3 of 9, "stopFills";
     "handoffResumeAdmitsFill": 0 of 3, "stopFills";
 ];
 /// The steps the replay drives, by the action they take. Later steps of these actions stand behind a trace's stop.
-const TAKEN: [(&str, usize); 6] = [
-    ("complete", 41),
-    ("evict", 4),
-    ("fill", 39),
-    ("land", 1),
-    ("replace", 2),
-    ("seal", 43),
+const TAKEN: [(&str, usize); 11] = [
+    ("certify", 13),
+    ("complete", 57),
+    ("evict", 15),
+    ("extend", 4),
+    ("fill", 51),
+    ("land", 2),
+    ("publish", 11),
+    ("publishPass", 1),
+    ("replace", 4),
+    ("seal", 62),
+    ("startPass", 1),
 ];
 const MODEL: &[u8] = include_bytes!("../../../../quint/suffix.qnt");
 /// The model's `J`.
 const BLOCKS: u64 = 4;
 /// The model's `RESERVE`, the first tenure's reserved end.
 const RESERVE: u64 = 3;
-/// The byte the image is made of ahead of every write.
+/// The byte that [`prefix`] makes the image of ahead of every write.
 const UNWRITTEN: u8 = 0xEE;
+/// The slots a capture pass walks, its entry limit and each bound of its side list. The driven steps bring the ids 1 to
+/// 3, so the fourth slot stays empty.
+const SLOTS: usize = 4;
 /// The extents of a split record's entry: with either body, more than one block's part holds and less than two.
 const SPLIT_EXTENTS: u64 = 600;
 /// The units kept for each model id's extents behind its first, the model's own units among those of no id.
@@ -197,8 +261,9 @@ enum Driver {
     Faithful,
     /// A `complete` step lands its block and makes no call of `written`.
     WrittenDropped,
-    /// A `fill` hands the log its entry under another version than the one the replay holds.
-    AnotherVersion,
+    /// The append at this head hands the log its record under another version than the one the replay holds, which keeps
+    /// the record's length and its number.
+    AnotherVersion(u64),
     /// The entry that stands for a new model id departs from it by this edit.
     Entry(fn(&mut CaptureEntry)),
     /// The identity that a removal names departs from the removed entry's by this edit.
@@ -217,6 +282,28 @@ enum Driver {
     Closed,
     /// The log is closed behind an append that the model takes, which drops the open block's record.
     OpenDropped,
+    /// An `extend` makes no call.
+    ExtendDropped,
+    /// A `certify` writes the store's record and never tells the log.
+    CertifiedDropped,
+    /// A `certify` or an `extend` tells the log alone and writes no record.
+    RecordDropped,
+    /// A `publishPass` ends the pass in flight and publishes one that starts at the head.
+    PassAtPublish,
+    /// The pass in flight is not handed the entry that a removal takes.
+    RemovalUnsaved,
+    /// The log is closed behind a `publish`.
+    ClosedAtPublish,
+    /// An own write that names another slot stands submitted behind a `publish`.
+    WriteUnsettled,
+    /// The tenure's set is made anew behind a `publish`, over another slot than the record names.
+    AnotherSlot,
+    /// The tenure's set is made anew ahead of a stage, over no slot.
+    SetForgotten,
+    /// A stage names another capture than its pass.
+    AnotherCapture,
+    /// A stage holds one entry more, of a session that the slot reader does not admit.
+    EntryWithheld,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
@@ -240,8 +327,17 @@ struct Mutation {
     split: bool,
 }
 
+/// The model's `Suffix`: an earlier tenure's as the record keeps it.
+#[derive(Debug, Clone, Copy, serde::Deserialize)]
+struct Earlier {
+    session: u64,
+    start: u64,
+    certified: u64,
+    end: u64,
+}
+
 /// The model's `Block`, whose LSN is -1 where no block landed.
-#[derive(Debug, Clone, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
 struct Block {
     lsn: i64,
     session: u64,
@@ -263,7 +359,12 @@ struct State {
     pending: Vec<Block>,
     durable: u64,
     certified: u64,
+    chain: Vec<Earlier>,
+    cut: u64,
+    base: Vec<Mutation>,
+    named: bool,
     held: BTreeSet<u64>,
+    phase: String,
     ev: String,
 }
 
@@ -282,6 +383,23 @@ impl State {
     /// Whether the model refused the append this state follows.
     fn refused(&self) -> bool {
         self.ev == "refusedRange"
+    }
+
+    /// The suffixes that the stored record holds at this state: those of the model's chain, then the tenure's own.
+    fn suffixes(&self) -> (Vec<Suffix>, Suffix) {
+        let recorded = |suffix: &Earlier| Suffix {
+            session: session_of(suffix.session),
+            start: suffix.start,
+            certified: suffix.certified,
+            end: suffix.end,
+        };
+        let own = Earlier {
+            session: self.session,
+            start: self.start,
+            certified: self.certified,
+            end: self.reserved,
+        };
+        (self.chain.iter().map(recorded).collect(), recorded(&own))
     }
 
     /// The cause for which the log refuses, at this state and under the uncertified limit `uncertified`, a record whose
@@ -320,15 +438,20 @@ enum Step {
     Seal,
     Land(i64),
     Complete(i64),
+    Certify,
+    Extend,
+    Publish,
+    StartPass,
+    PublishPass,
 }
 
 impl Step {
     /// Whether the step appends a record, which the model may refuse.
     fn appends(&self) -> bool {
-        match self {
-            Self::Fill { .. } | Self::Evict(_) | Self::Replace { .. } => true,
-            Self::Seal | Self::Land(_) | Self::Complete(_) => false,
-        }
+        matches!(
+            self,
+            Self::Fill { .. } | Self::Evict(_) | Self::Replace { .. }
+        )
     }
 
     /// The step of `action` with its arguments, a pick of the model's by its name in `picks`; `None` for an action
@@ -336,7 +459,7 @@ impl Step {
     fn parse(action: &str, arguments: &str, picks: &Value) -> Option<Self> {
         let arguments: Vec<&str> = arguments.split(", ").collect();
         let pick = |name: &str| (picks[name]["tag"] == "Some").then(|| &picks[name]["value"]);
-        let member = || serde_json::from_value(pick("r")?.clone()).ok();
+        let member = || Mutation::deserialize(pick("r")?).ok();
         let block = || pick("b")?["lsn"].as_i64();
         Some(match (action, arguments.as_slice()) {
             ("fill", [key, unit, split]) => Self::Fill {
@@ -353,6 +476,11 @@ impl Step {
             ("seal", [""]) => Self::Seal,
             ("land", ["b"]) => Self::Land(block()?),
             ("complete", ["b"]) => Self::Complete(block()?),
+            ("certify", [""]) => Self::Certify,
+            ("extend", [""]) => Self::Extend,
+            ("publish", [""]) => Self::Publish,
+            ("startPass", [""]) => Self::StartPass,
+            ("publishPass", [""]) => Self::PublishPass,
             _ => return None,
         })
     }
@@ -377,9 +505,31 @@ fn session_of(session: u64) -> u64 {
     SESSION - 2 + session
 }
 
-/// The log at the model's start under the uncertified limit `uncertified`, and an unwritten image of its layout's
-/// prefix.
-fn opened(uncertified: u64) -> (SuffixLog, Vec<u8>) {
+/// The parts of the world at the model's start, which the driver's caller owns.
+struct Start {
+    capture: Capture,
+    image: Vec<u8>,
+    client: Client<Shared, MemLog>,
+    possible: PossiblyNamed,
+    own: Target,
+}
+
+impl Start {
+    fn world(&mut self) -> World<'_> {
+        World {
+            capture: &mut self.capture,
+            image: &mut self.image,
+            client: &mut self.client,
+            possible: &mut self.possible,
+            own: self.own,
+        }
+    }
+}
+
+/// The model's start: a store whose record names an empty checkpoint at cut 0 and holds the tenure's own suffix, the
+/// log opened at that suffix under the uncertified limit `uncertified`, and an image of the layout's prefix that holds
+/// the empty checkpoint alone.
+fn opened(uncertified: u64) -> Start {
     let slots = layout(2);
     let layout = Layout {
         units: slots.units + BLOCKS,
@@ -397,21 +547,45 @@ fn opened(uncertified: u64) -> (SuffixLog, Vec<u8>) {
         certified: 0,
         end: RESERVE,
     };
-    let mut log = SuffixLog::default();
+    let (_, mut client, own) = tenure(1, &[suffix]);
+    let named = read(&mut client).value().checkpoint;
+    let named = named.expect("the seeded record names a checkpoint");
+    let possible = PossiblyNamed::new((shard(), SESSION), layout, Some(named));
+    let mut capture = Capture::default();
+    let log = &mut capture.suffix;
     let opened = log.open((Crc32c::detect(), shard()), (limits, &layout), suffix, 0);
     assert!(opened, "the log opens at the model's start");
-    let image = vec![UNWRITTEN; layout.units as usize * IO_UNIT];
-    (log, image)
+    let empty = Checkpoint {
+        shard: shard(),
+        session: named.session,
+        capture: named.capture,
+    };
+    let units = encode(Crc32c::detect(), empty, &[], layout.slot_units).unwrap();
+    Start {
+        capture,
+        image: prefix(&layout, named.slot, &units),
+        client,
+        possible,
+        own,
+    }
 }
 
-/// The log under replay and the image of the prefix of the layout it opened over, whose last [`BLOCKS`] units are the
-/// delta region. Both belong to the caller.
+/// What the driver drives, all of it the caller's: the capture whose log is under replay, the image of the prefix of
+/// the layout that log opened over, whose last [`BLOCKS`] units are the delta region, and the store's client with the
+/// tenure's possibly named set over that layout and the tenure's target.
 struct World<'a> {
-    log: &'a mut SuffixLog,
+    capture: &'a mut Capture,
     image: &'a mut [u8],
+    client: &'a mut Client<Shared, MemLog>,
+    possible: &'a mut PossiblyNamed,
+    own: Target,
 }
 
 impl World<'_> {
+    fn log(&mut self) -> &mut SuffixLog {
+        &mut self.capture.suffix
+    }
+
     /// The units of the prefix.
     fn units(&self) -> u64 {
         (self.image.len() / IO_UNIT) as u64
@@ -421,6 +595,29 @@ impl World<'_> {
     fn unit(&mut self, unit: u64) -> &mut [u8] {
         let start = unit as usize * IO_UNIT;
         &mut self.image[start..start + IO_UNIT]
+    }
+
+    /// Makes the tenure's possibly named set anew over the slot of `named`, as a control asks.
+    fn set_over(&mut self, named: Option<NamedCheckpoint>) {
+        let (tenure, layout) = (tenure_of(self.possible), *self.possible.layout());
+        *self.possible = PossiblyNamed::new(tenure, layout, named);
+    }
+
+    /// The entries of the checkpoint `named` as the slot reader loads them from the image with no suffix behind them,
+    /// in [`canonical`] order; `None` where the slot does not decode whole, the reader withholds an entry for its
+    /// session or the load's guard refuses them. `checkpoint_tests.rs` keeps its own loop over a reader private.
+    fn checkpoint(&self, named: NamedCheckpoint) -> Option<Vec<CaptureEntry>> {
+        let mut reader = slot_reader(self.possible.layout(), named, load_limits(SLOTS), 1);
+        while let Some(range) = reader.next_read() {
+            let start = range.start() as usize;
+            reader.complete(range, &self.image[start..start + range.byte_len() as usize]);
+        }
+        let load = reader.load();
+        let whole = load.damage.is_none() && load.slot_withheld == 0;
+        match load.load() {
+            GuardedLoad::Warm(entries) if whole => Some(entries),
+            _ => None,
+        }
     }
 }
 
@@ -445,8 +642,15 @@ struct Replay {
     /// The entry each model id's fill or replacement appended. An id joins it with its append and leaves it where the
     /// log refuses that append for the model's cause.
     entries: BTreeMap<u64, CaptureEntry>,
+    /// The mutation that brought each model id, from the append the log took.
+    brought: BTreeMap<u64, Mutation>,
+    /// The counter of the capture pass in flight, as its start returned it.
+    counter: Option<u32>,
     /// The appends the log took, whose records it numbers from 0.
     appended: u64,
+    /// The ids live at this state, which are the capture's members. The driver takes an id as its member's insertion
+    /// step and the id less one as its slot, since each taken insertion brings the next id.
+    members: BTreeSet<u64>,
     /// The record of the open block, from its append to the `seal`.
     open: Option<Mutation>,
     /// The part each sealed block carries, by the block's LSN.
@@ -466,7 +670,10 @@ impl Replay {
             driver,
             uncertified,
             entries: BTreeMap::new(),
+            brought: BTreeMap::new(),
+            counter: None,
             appended: 0,
+            members: BTreeSet::new(),
             open: None,
             sealed: BTreeMap::new(),
             landed: None,
@@ -575,7 +782,7 @@ impl Replay {
             Step::Seal => {
                 let m = self.open.take().ok_or("seal of an empty block")?;
                 let head = before.lsn_head as i64;
-                if world.log.next_seq() != self.appended {
+                if world.log().next_seq() != self.appended {
                     return Err("record sequence".into());
                 }
                 let seq = self.appended - 1;
@@ -584,7 +791,7 @@ impl Replay {
                     self.sealed.insert(head + 1, part(m.clone(), 1));
                 }
                 self.sealed.insert(head, part(m, 0));
-                match world.log.seal_cut() == after.lsn_head {
+                match world.log().seal_cut() == after.lsn_head {
                     true => Ok(()),
                     false => Err("cut".into()),
                 }
@@ -593,21 +800,165 @@ impl Replay {
                 self.landed = Some(lsn);
                 self.land(world, lsn)?;
                 if matches!(self.driver, Driver::LandFailed) {
-                    world.log.failed(lsn as u64);
+                    world.log().failed(lsn as u64);
                 }
                 Ok(())
             }
             Step::Complete(lsn) => {
                 self.land(world, lsn)?;
                 if !matches!(self.driver, Driver::WrittenDropped) {
-                    world.log.written(lsn as u64);
+                    world.log().written(lsn as u64);
                 }
                 Ok(())
+            }
+            Step::Certify => {
+                let durable = world.log().durable();
+                if !matches!(self.driver, Driver::RecordDropped) {
+                    let record = read(world.client);
+                    let tenure = (&record, world.own);
+                    certify(world.client, world.possible, tenure, durable)
+                        .map_err(|refused| format!("certify {refused:?}"))?;
+                }
+                if !matches!(self.driver, Driver::CertifiedDropped) {
+                    world.log().certified(durable);
+                }
+                Ok(())
+            }
+            Step::Extend => {
+                if matches!(self.driver, Driver::ExtendDropped) {
+                    return Ok(());
+                }
+                let recorded = world.log().recorded();
+                let end = recorded.end + 1;
+                if !matches!(self.driver, Driver::RecordDropped) {
+                    let record = read(world.client);
+                    let tenure = (&record, world.own);
+                    let extended = Suffix { end, ..recorded };
+                    reserve_unbound(world.client, world.possible, tenure, extended)
+                        .map_err(|refused| format!("extend {refused:?}"))?;
+                }
+                world.log().extend(end);
+                Ok(())
+            }
+            Step::Publish => {
+                self.start(world)?;
+                self.publish(world)?;
+                match self.driver {
+                    Driver::ClosedAtPublish => world.log().close(),
+                    Driver::WriteUnsettled => drop(world.possible.submit(Some(0))),
+                    Driver::AnotherSlot => {
+                        let named = read(world.client).value().checkpoint;
+                        world.set_over(named.map(|named| NamedCheckpoint { slot: 0, ..named }));
+                    }
+                    _ => {}
+                }
+                Ok(())
+            }
+            Step::StartPass => self.start(world),
+            Step::PublishPass => {
+                if matches!(self.driver, Driver::PassAtPublish) {
+                    drop(world.capture.finish());
+                    self.start(world)?;
+                }
+                self.publish(world)
             }
         }
     }
 
-    /// Appends the record of `m` and compares the log's answer with the model's.
+    /// Starts a capture pass over the members, which seals the log's cut at the head.
+    fn start(&mut self, world: &mut World<'_>) -> Result<(), String> {
+        let snapshot = (self.entries.len() as u64, CaptureEpoch::default());
+        let free = world.possible.free_slot().is_some();
+        let cap = SideCap {
+            entries: SLOTS,
+            words: SLOTS,
+        };
+        let members = self.members.len();
+        let started = (world.capture).start(snapshot, SLOTS, members, SLOTS, free, cap);
+        self.counter = Some(started.map_err(|refused| format!("start {refused:?}"))?);
+        Ok(())
+    }
+
+    /// The proof of the pass in flight and the entries of its cut: the members up to the step the pass started at, one
+    /// slot each, then what the pass saved of the members removed since. The pass gives the step, the slots and the
+    /// side list; the driver looks the members up and applies the step to them, as the owner's walk,
+    /// `Storage::capture_visit_marked`, does over a storage's tables. The pass ends. The proofs that the capture's own
+    /// tests make are of a capture of theirs, with no member.
+    fn walked(
+        &self,
+        world: &mut World<'_>,
+    ) -> Result<(CutIntact, Vec<CaptureEntry>), CaptureError> {
+        let tenure = tenure_of(world.possible);
+        let capture = &mut *world.capture;
+        let (started, slots) = capture.batch(SLOTS)?;
+        let end = slots.end;
+        let ids = slots.map(|slot| slot as u64 + 1);
+        let cut = ids.filter(|id| *id <= started && self.members.contains(id));
+        let mut entries: Vec<_> = cut.map(|id| self.entries[&id].clone()).collect();
+        capture.advance(end)?;
+        entries.extend(capture.take_saved()?);
+        let proof = capture.intact(tenure, CaptureEpoch::default())?;
+        drop(capture.finish());
+        Ok((proof, entries))
+    }
+
+    /// Publishes the pass in flight: stages its entries in a free slot under the counter its start returned, lands and
+    /// reads back every unit, names the checkpoint in the store's record and hands the log the floor that record
+    /// settles. `published_over` of `checkpoint_tests.rs` stages, lands and publishes as well, but it lands in an image
+    /// of its own, where the slot reader here loads the entries from the world's, and its `land` is private to its file.
+    fn publish(&mut self, world: &mut World<'_>) -> Result<(), String> {
+        let walked = self.walked(world);
+        let (proof, mut entries) = walked.map_err(|refused| format!("pass {refused:?}"))?;
+        let mut capture = self.counter.take().ok_or("publish of no pass")?;
+        match self.driver {
+            Driver::SetForgotten => world.set_over(None),
+            Driver::AnotherCapture => capture += 1,
+            Driver::EntryWithheld => entries.push(CaptureEntry {
+                session: session_of(4),
+                ..entry(SLOTS - 1, 1, SLOTS as u64)
+            }),
+            _ => {}
+        }
+        let checkpoint = Checkpoint {
+            shard: shard(),
+            session: proof.tenure().1,
+            capture,
+        };
+        let mut stage = StagedCheckpoint::new(
+            (Crc32c::detect(), BlockWrite::Atomic),
+            world.possible,
+            (checkpoint, &entries),
+            &EngineBudget::unlimited(),
+        )
+        .map_err(|refused| format!("stage {refused:?}"))?;
+        for at in 0..stage.units().len() as u32 {
+            let unit = world.possible.layout().prefix_unit(stage.slot(), at);
+            let landed = world.unit(unit.ok_or("a stage past its slot")?);
+            landed.copy_from_slice(&stage.units()[at as usize][..]);
+            stage.wrote(at);
+            stage.read_back((stage.slot(), at), (&*landed).try_into().unwrap());
+        }
+        let record = read(world.client);
+        let known = record.value().checkpoint;
+        let known = known.filter(|named| world.possible.contains(named.slot));
+        let tenure = (world.own, known);
+        let pass = (&proof, CaptureEpoch::default());
+        let committed = publish(
+            world.client,
+            world.possible,
+            &record,
+            tenure,
+            pass,
+            &mut stage,
+        )
+        .map_err(|refused| format!("publish {refused:?}"))?;
+        let floor = settled_floor(world.possible, committed.value()).ok_or("unsettled floor")?;
+        world.log().covered(floor);
+        Ok(())
+    }
+
+    /// Appends the record of `m` and compares the log's answer with the model's. Behind an append the log takes, the
+    /// capture is told of the member removed, its entry first, and then of the one that joined, each as recorded.
     fn append(
         &mut self,
         world: &mut World<'_>,
@@ -628,27 +979,39 @@ impl Replay {
             self.entries.insert(m.id, new);
         }
         let mut record = self.record(&m).ok_or("append of no known entry")?;
-        if matches!(self.driver, Driver::AnotherVersion)
-            && let Record::Insert(new) = &mut record
-        {
-            new.version += 1;
+        if matches!(self.driver, Driver::AnotherVersion(head) if head == before.lsn_head) {
+            match &mut record {
+                Record::Insert(new) | Record::Replace { new, .. } => new.version += 1,
+                Record::Remove { identity, .. } => identity.version += 1,
+            }
         }
         if matches!(self.driver, Driver::Closed) && after.refused() {
-            world.log.close();
+            world.log().close();
         }
-        let unchanged = format!("{:?}", world.log);
-        let answer = world.log.append(0, &record);
+        let unchanged = format!("{:?}", world.log());
+        let answer = world.log().append(0, &record);
         let span = u64::from(m.split);
         let last = before.lsn_head + span;
         match answer {
             Ok(position) if !after.refused() && position >> LSN_SHIFT == last => {
                 if m.kind != Kind::Ins {
                     self.removals.insert(m.old_unit, position);
+                    if self.members.remove(&m.old) && !matches!(self.driver, Driver::RemovalUnsaved)
+                    {
+                        let removed = self.entries[&m.old].clone();
+                        world.capture.removed(m.old, removed);
+                    }
+                    world.capture.left(m.old, true);
+                }
+                if m.kind != Kind::Rem {
+                    self.members.insert(m.id);
+                    self.brought.insert(m.id, m.clone());
+                    world.capture.joined(true);
                 }
                 self.appended += 1;
                 self.open = Some(m);
                 if matches!(self.driver, Driver::OpenDropped) {
-                    world.log.close();
+                    world.log().close();
                 }
                 Ok(())
             }
@@ -660,7 +1023,7 @@ impl Replay {
                     return Err("refused record".into());
                 }
                 self.entries.remove(&m.id);
-                match format!("{:?}", world.log) == unchanged {
+                match format!("{:?}", world.log()) == unchanged {
                     true => Ok(()),
                     false => Err("a refused append changed the log".into()),
                 }
@@ -674,7 +1037,7 @@ impl Replay {
 
     /// Lands the block the log hands its writer, which must be block `lsn`, on the unit the log maps it to.
     fn land(&self, world: &mut World<'_>, lsn: i64) -> Result<(), String> {
-        let (taken, mut bytes) = take(world.log).ok_or("no block waits for its write")?;
+        let (taken, mut bytes) = take(world.log()).ok_or("no block waits for its write")?;
         if taken as i64 != lsn {
             return Err(format!("the writer gives block {taken}"));
         }
@@ -696,7 +1059,7 @@ impl Replay {
             assert_eq!(numbers, Ok(vec![part.seq + 1]));
         }
         let units = world.units();
-        let unit = world.log.unit(taken).filter(|&unit| unit < units);
+        let unit = world.log().unit(taken).filter(|&unit| unit < units);
         let unit = unit.ok_or("the log maps no unit")?;
         world.unit(unit).copy_from_slice(&bytes[..]);
         Ok(())
@@ -773,7 +1136,8 @@ impl Replay {
     }
 
     /// Compares the block that `log` hands a write attempt with the model's lowest pending block, and each further
-    /// pending block with the part sealed under its LSN, whose bytes the log hands out later. Where the model has none
+    /// pending block with the part sealed under its LSN. The bytes of such a block are read once it is the front, at a
+    /// later state or behind the last one the replay drives ([`drained`](Self::drained)). Where the model has none
     /// pending, the log hands out a block only behind a split record's append, which queued it at the model's head.
     /// That block is kept, and the unit handed out for its LSN once the model holds the block pending must equal it:
     /// the log encodes the same bytes for every write attempt of a block.
@@ -813,12 +1177,12 @@ impl Replay {
         if self.entries.len() as u64 + 1 != st.next_id {
             return Err("next id".into());
         }
-        let log = &mut *world.log;
+        let log = world.log();
         let recorded = log.recorded();
         // The block that a split record's append sealed and queued, which the model counts from the `seal` on.
         let early = u64::from(self.open.as_ref().is_some_and(|open| open.split));
         for (component, actual, model) in [
-            ("head", log.head(), st.lsn_head + early),
+            ("head", log.head(), st.lsn_head.saturating_add(early)),
             ("durable prefix", log.durable(), st.durable),
             ("session", recorded.session, session_of(st.session)),
             ("start", recorded.start, st.start),
@@ -871,16 +1235,103 @@ impl Replay {
             .iter()
             .filter(|(_, position)| !reusable(0, **position, durable, false));
         let units: BTreeSet<u64> = unreleased.map(|(unit, _)| *unit).collect();
-        match units == st.held {
+        if units != st.held {
+            return Err("held units".into());
+        }
+        self.stored(world, st)
+    }
+
+    /// Compares the store's record, the checkpoint it names and the tenure's phase with the model state `st`.
+    fn stored(&self, world: &mut World<'_>, st: &State) -> Result<(), String> {
+        let record = *read(world.client).value();
+        let (chain, own) = st.suffixes();
+        let suffixes = record.ancestry.as_slice().split_last();
+        let serves = world.log().is_open();
+        for (component, agrees) in [
+            ("stored cut", record.cut == st.cut),
+            ("stored name", record.checkpoint.is_some() == st.named),
+            (
+                "stored suffix",
+                suffixes.map(|(last, _)| *last) == Some(own),
+            ),
+            (
+                "stored chain",
+                suffixes.map(|(_, kept)| kept) == Some(&chain),
+            ),
+            ("phase", serves && st.phase == "serving"),
+        ] {
+            if !agrees {
+                return Err(component.into());
+            }
+        }
+        // The record names a checkpoint at every driven state, and what follows reads its slot.
+        let named = record.checkpoint.ok_or("unnamed record")?;
+        if world.possible.slots() != [named.slot] {
+            return Err("possibly named slots".into());
+        }
+        let base = st.base.iter().map(|m| {
+            let brought = self.brought.get(&m.id) == Some(m);
+            brought.then(|| self.entries[&m.id].clone())
+        });
+        let base: Option<Vec<_>> = base.collect();
+        match base.is_some() && base.map(canonical) == world.checkpoint(named) {
             true => Ok(()),
-            false => Err("held units".into()),
+            false => Err("checkpoint entries".into()),
         }
     }
+
+    /// Reads what the last driven state `st` leaves unread in the log: each pending block in turn, then the open record
+    /// in the block that a seal gives it, each compared as [`front`](Self::front) does. The world ends here, so no
+    /// acknowledgment and no seal among these calls is a step of the model.
+    fn drained(&mut self, world: &mut World<'_>, mut st: State) -> Result<(), String> {
+        if let Some(lsn) = self.landed.take() {
+            world.log().written(lsn as u64);
+        }
+        let before = st.clone();
+        if let [open] = before.open.as_slice() {
+            let head = before.lsn_head as i64;
+            let block = |lsn, recs| Block {
+                lsn,
+                session: before.session,
+                recs,
+            };
+            st.pending.push(block(head, std::mem::take(&mut st.open)));
+            if open.split {
+                st.pending.push(block(head + 1, Vec::new()));
+            }
+            st.lsn_head += 1 + u64::from(open.split);
+            self.act(world, Step::Seal, (&before, &st))?;
+        }
+        while let Some(lsn) = st.pending.iter().map(|block| block.lsn).min() {
+            self.front(world.log(), &st)
+                .map_err(|error| format!("block {lsn} left unread: {error}"))?;
+            take(world.log()).ok_or("no block waits for its write")?;
+            world.log().written(lsn as u64);
+            st.pending.retain(|block| block.lsn != lsn);
+        }
+        Ok(())
+    }
+}
+
+/// Whether step `i` of `trace`, a `land` that the state `before` leads to, picks a pending block with another ahead of
+/// it. The log hands its writer the front block alone, so the replay has no call for that step.
+///
+/// # Errors
+///
+/// `stop pick`, for a pick that is absent, does not read or is no pending block.
+fn lands_behind_the_front(trace: &Value, i: usize, before: &State) -> Result<bool, String> {
+    let pick = &trace["states"][i]["mbt::nondetPicks"]["b"];
+    let block = (pick["tag"] == "Some").then(|| Block::deserialize(&pick["value"]).ok());
+    let block = block.flatten();
+    let block = block.filter(|block| before.pending.contains(block));
+    let block = block.ok_or("stop pick")?;
+    Ok(before.pending.iter().any(|front| front.lsn < block.lsn))
 }
 
 /// Replays the first `run.driven` steps of `json`, the trace of `run` or an altered copy of it, under `driver`, and
 /// returns their actions. It first holds the trace to the steps of `run`, every recorded action to the name its recipe
-/// entry calls, and the action behind the driven steps to the stop of `run`, which the replay does not drive.
+/// entry calls, and the action behind the driven steps to the stop of `run`. A stop at a `land` is held to its pick once
+/// the state ahead of it is compared.
 ///
 /// # Errors
 ///
@@ -892,11 +1343,8 @@ fn replay(run: &Run, json: &str, driver: Driver) -> Result<Vec<String>, String> 
     let uncertified = trace["#meta"]["suffix"]["uncertified"].as_u64();
     let uncertified = uncertified.filter(|&limit| limit > 0);
     let uncertified = uncertified.ok_or("fixture uncertified limit")?;
-    let (mut log, mut image) = opened(uncertified);
-    let mut world = World {
-        log: &mut log,
-        image: &mut image,
-    };
+    let mut start = opened(uncertified);
+    let mut world = start.world();
     if trace["states"].as_array().unwrap().len() != run.steps + 1 {
         return Err("fixture steps".into());
     }
@@ -904,8 +1352,12 @@ fn replay(run: &Run, json: &str, driver: Driver) -> Result<Vec<String>, String> 
         declared(&trace, i).map_err(at(i))?;
     }
     let behind = run.driven + 1;
-    let drives = TAKEN.iter().any(|(action, _)| *action == run.stop);
-    if drives || trace["states"][behind]["mbt::actionTaken"] != run.stop {
+    let called = TAKEN.iter().any(|(action, _)| *action == run.stop);
+    let stops = match run.stop {
+        END => run.driven == run.steps,
+        stop => (!called || stop == "land") && trace["states"][behind]["mbt::actionTaken"] == stop,
+    };
+    if !stops {
         return Err(at(behind)("stop action".into()));
     }
     if trace["states"][0]["mbt::actionTaken"] != "init" {
@@ -933,10 +1385,11 @@ fn replay(run: &Run, json: &str, driver: Driver) -> Result<Vec<String>, String> 
         taken.push(action.into());
         before = after;
     }
-    // The world ends here, so the acknowledgment of a landed block is no step of the model.
-    if let Some(lsn) = replay.landed {
-        world.log.written(lsn as u64);
-        replay.front(world.log, &before).map_err(at(run.driven))?;
+    replay
+        .drained(&mut world, before.clone())
+        .map_err(at(run.driven))?;
+    if run.stop == "land" && !lands_behind_the_front(&trace, behind, &before).map_err(at(behind))? {
+        return Err(at(behind)("stop action".into()));
     }
     Ok(taken)
 }
@@ -948,10 +1401,11 @@ fn runs() -> &'static [Run] {
     &RUNS
 }
 
-/// Each committed trace agrees with the log and the region at its initial state and after each step the replay
-/// drives, as [`TAKEN`] counts them, and the replay stops at the trace's first action of another kind. Two of the
-/// appends are refused: the last one of `logFull` at the reserved end and that of `uncertifiedCap` at the uncertified
-/// limit.
+/// Each committed trace agrees with the log, the region and the store's record at its initial state and after each step
+/// the replay drives, as [`TAKEN`] counts them, and the replay stops at the trace's first step it has no call for, or
+/// drives the trace to its last state. Two of the appends are refused: the third fill of `logFull` at the reserved end
+/// and the first REMOVE of `uncertifiedCap` at the uncertified limit. The steps behind each clear the bound, and the
+/// log takes the append.
 #[test]
 fn committed_suffix_traces_replay() {
     let mut counts = BTreeMap::new();
@@ -987,13 +1441,19 @@ fn region(trace: &mut Value, i: usize, at: usize) -> &mut Value {
 }
 
 /// Each driver departs from the table of the module doc in one call or in one value of its mapping and disagrees at the
-/// first state that shows it: a completed block the log is never told of; an entry under another version; an entry on
-/// another unit, on two units, with a second extent on a model unit, under another key and under another id; a removal
-/// of another version of its entry; a REPLACE that stands as an INSERT; a second block under another sequence number; a
-/// landed block handed back; a front block that a comparison keeps; a split record's early block kept with a byte
-/// altered; a log that holds no open record behind a taken append; and a log that refuses for another cause than the
-/// model's state gives. A log under an uncertified limit of four blocks takes the REMOVE that the model refuses under
-/// its limit of two.
+/// first state that shows it: a completed block the log is never told of; a record under another version, also in a block
+/// that stays pending behind the last driven step and in one that stays open there; an entry on another unit, on two
+/// units, with a second extent on a model unit, under another key and under another id; a removal of another version of
+/// its entry; a REPLACE that stands as an INSERT; a second block under another sequence number; a landed block handed
+/// back; a front block that a comparison keeps; a split record's early block kept with a byte altered; a log that holds
+/// no open record behind a taken append; and a log that refuses for another cause than the model's state gives. Of the
+/// store steps: an extension that makes no call; a certified end the log is never told of; a
+/// certification and an extension that reach the log and no record; a pass that starts at its publish, whose cut is the
+/// head; a pass that is not handed the entry a removal takes; a stage under another capture than its pass, and one with
+/// an entry that the slot reader withholds; a set that forgets the named slot ahead of a publish; and behind one, a log
+/// that is closed, a set with one slot more and a set over another slot. A log under an uncertified limit of four blocks
+/// takes the REMOVE that the model refuses under its limit of two, and one under a limit of three refuses the last fill
+/// of `logFull`, which the model takes behind the extension.
 #[test]
 fn a_driver_that_departs_from_the_model_and_a_log_under_a_wider_limit_fail_at_their_states() {
     let split = "splitTombFirstDamaged";
@@ -1003,7 +1463,21 @@ fn a_driver_that_departs_from_the_model_and_a_log_under_a_wider_limit_fail_at_th
             Driver::WrittenDropped,
             "state 3: durable prefix",
         ),
-        ("tombLost", Driver::AnotherVersion, "state 2: front block"),
+        (
+            "tombLost",
+            Driver::AnotherVersion(0),
+            "state 2: front block",
+        ),
+        (
+            split,
+            Driver::AnotherVersion(3),
+            "state 10: block 3 left unread: front block",
+        ),
+        (
+            "frontierBehindHole",
+            Driver::AnotherVersion(2),
+            "state 8: block 2 left unread: front block",
+        ),
         (
             "tombLost",
             Driver::Entry(|entry| entry.extents[0] = ExtentLocator::new(2, 1).unwrap().bits()),
@@ -1045,24 +1519,72 @@ fn a_driver_that_departs_from_the_model_and_a_log_under_a_wider_limit_fail_at_th
         ("splitCut", Driver::EarlyAltered, "state 2: early block"),
         ("logFull", Driver::Closed, "state 10: append Err(Closed)"),
         ("tombLost", Driver::OpenDropped, "state 1: open record"),
+        ("logFull", Driver::ExtendDropped, "state 11: reserved end"),
+        (
+            "uncertifiedCap",
+            Driver::CertifiedDropped,
+            "state 8: certified end",
+        ),
+        (
+            "uncertifiedCap",
+            Driver::RecordDropped,
+            "state 8: stored suffix",
+        ),
+        ("logFull", Driver::RecordDropped, "state 11: stored suffix"),
+        (
+            "publishAfterRecordedRemoval",
+            Driver::PassAtPublish,
+            "state 11: stored cut",
+        ),
+        (
+            "publishAfterRecordedRemoval",
+            Driver::RemovalUnsaved,
+            "state 11: checkpoint entries",
+        ),
+        ("tombLost", Driver::ClosedAtPublish, "state 4: phase"),
+        (
+            "tombLost",
+            Driver::WriteUnsettled,
+            "state 4: possibly named slots",
+        ),
+        (
+            "tombLost",
+            Driver::AnotherSlot,
+            "state 4: possibly named slots",
+        ),
+        ("tombLost", Driver::SetForgotten, "state 4: publish Known"),
+        (
+            "tombLost",
+            Driver::AnotherCapture,
+            "state 4: publish OtherPass",
+        ),
+        (
+            "tombLost",
+            Driver::EntryWithheld,
+            "state 4: checkpoint entries",
+        ),
     ] {
         let run = run(name);
         assert_eq!(replay(run, run.json, driver).unwrap_err(), error);
     }
-    let wider = failure("uncertifiedCap", |trace| {
-        trace["#meta"]["suffix"]["uncertified"] = 4.into();
-    });
-    assert_eq!(wider, "state 7: append Ok(2)");
+    let under = |name, limit: u64| {
+        failure(name, |trace| {
+            trace["#meta"]["suffix"]["uncertified"] = limit.into();
+        })
+    };
+    assert_eq!(under("uncertifiedCap", 4), "state 7: append Ok(2)");
+    assert_eq!(under("logFull", 3), "state 12: append Err(Uncertified)");
 }
 
 /// Each edit to one compared variable of a recorded state or to one field of a refused removal's pick, made alone,
-/// fails its trace at that state on the component the row names, the initial state among them. The last eight stand
-/// where the comparison counts a block apart: behind a split record's append, at both its blocks, behind a `land` and
-/// at the block of its second part.
+/// fails its trace at that state on the component the row names, the initial state among them. Eight rows stand where
+/// the comparison counts a block apart: behind a split record's append, at both its blocks, behind a `land` and at the
+/// block of its second part. The rows behind them change what the store's record, its checkpoint, the phase or an end
+/// that a store step moved is compared with.
 #[test]
 fn an_altered_suffix_trace_fails_at_the_state_it_changes() {
     type Edit = fn(&mut Value);
-    let rows: [(&str, &str, Edit); 46] = [
+    let rows: [(&str, &str, Edit); 64] = [
         ("tombLost", "state 0: event", |trace| {
             *var(trace, 0, "ev") = "fill".into();
         }),
@@ -1180,6 +1702,9 @@ fn an_altered_suffix_trace_fails_at_the_state_it_changes() {
         ("sameLevelDamage", "state 5: held units", |trace| {
             *var(trace, 5, "held") = serde_json::json!({ "#set": [] });
         }),
+        ("sameLevelDamage", "state 5: held units", |trace| {
+            *var(trace, 5, "held") = serde_json::json!({ "#set": [int(2)] });
+        }),
         ("sameLevelDamage", "state 6: held units", |trace| {
             *var(trace, 6, "held") = serde_json::json!({ "#set": [int(1)] });
         }),
@@ -1199,18 +1724,89 @@ fn an_altered_suffix_trace_fails_at_the_state_it_changes() {
         ("splitCut", "state 3: pending blocks", |trace| {
             *var(trace, 3, "pending") = serde_json::json!({ "#set": [] });
         }),
-        ("splitCut", "state 3: front block", |trace| {
-            var(trace, 3, "pending")["#set"][0]["lsn"] = int(2);
-        }),
-        ("splitCut", "state 3: front block", |trace| {
-            var(trace, 3, "pending")["#set"][0]["session"] = int(4);
-        }),
-        ("splitCut", "state 3: front block", |trace| {
-            let recs = region(trace, 3, 0)["recs"].clone();
-            var(trace, 3, "pending")["#set"][0]["recs"] = recs;
-        }),
+        (
+            "splitCut",
+            "state 3: block 2 left unread: front block",
+            |trace| {
+                var(trace, 3, "pending")["#set"][0]["lsn"] = int(2);
+            },
+        ),
+        (
+            "splitCut",
+            "state 3: block 1 left unread: front block",
+            |trace| {
+                var(trace, 3, "pending")["#set"][0]["session"] = int(4);
+            },
+        ),
+        (
+            "splitCut",
+            "state 3: block 1 left unread: front block",
+            |trace| {
+                let recs = region(trace, 3, 0)["recs"].clone();
+                var(trace, 3, "pending")["#set"][0]["recs"] = recs;
+            },
+        ),
         ("splitTombFirstDamaged", "state 7: region unit 2", |trace| {
             region(trace, 7, 2)["session"] = int(4);
+        }),
+        ("tombLost", "state 0: stored cut", |trace| {
+            *var(trace, 0, "cut") = int(1);
+        }),
+        ("tombLost", "state 0: checkpoint entries", |trace| {
+            *var(trace, 0, "base") = var(trace, 4, "base").clone();
+        }),
+        ("tombLost", "state 3: checkpoint entries", |trace| {
+            *var(trace, 3, "base") = var(trace, 4, "base").clone();
+        }),
+        ("tombLost", "state 4: stored cut", |trace| {
+            *var(trace, 4, "cut") = int(0);
+        }),
+        ("tombLost", "state 4: stored name", |trace| {
+            *var(trace, 4, "named") = false.into();
+        }),
+        ("tombLost", "state 4: stored chain", |trace| {
+            let earlier = serde_json::json!({
+                "session": int(0), "start": int(0), "certified": int(0), "end": int(3)
+            });
+            *var(trace, 4, "chain") = serde_json::json!([earlier]);
+        }),
+        ("tombLost", "state 4: checkpoint entries", |trace| {
+            *var(trace, 4, "base") = serde_json::json!({ "#set": [] });
+        }),
+        ("tombLost", "state 4: checkpoint entries", |trace| {
+            var(trace, 4, "base")["#set"][0]["unit"] = u64::MAX.into();
+        }),
+        ("tombLost", "state 4: checkpoint entries", |trace| {
+            var(trace, 4, "base")["#set"][0]["key"] = int(2);
+        }),
+        ("tombLost", "state 4: checkpoint entries", |trace| {
+            var(trace, 4, "base")["#set"][0]["split"] = true.into();
+        }),
+        ("tombLost", "state 4: checkpoint entries", |trace| {
+            var(trace, 4, "base")["#set"][0]["kind"] = "rep".into();
+        }),
+        ("midRegion", "state 7: checkpoint entries", |trace| {
+            let members = var(trace, 7, "base")["#set"].as_array_mut();
+            members.unwrap().pop();
+        }),
+        (
+            "publishAfterRecordedRemoval",
+            "state 11: checkpoint entries",
+            |trace| {
+                *var(trace, 11, "base") = var(trace, 11, "live").clone();
+            },
+        ),
+        ("tombLost", "state 6: checkpoint entries", |trace| {
+            *var(trace, 6, "base") = serde_json::json!({ "#set": [] });
+        }),
+        ("tombLost", "state 4: phase", |trace| {
+            *var(trace, 4, "phase") = "published".into();
+        }),
+        ("uncertifiedCap", "state 8: certified end", |trace| {
+            *var(trace, 8, "certified") = int(0);
+        }),
+        ("logFull", "state 11: reserved end", |trace| {
+            *var(trace, 11, "reserved") = int(3);
         }),
     ];
     for (name, error, edit) in rows {
@@ -1231,8 +1827,10 @@ fn shortened(trace: &mut Value) {
 /// of no block, one with a set or a map that repeats a member or a tag of another form, and one that records another
 /// action than its recipe's, also behind the driven steps, or another first action than `init`, are refused by name. So
 /// are a driven entry whose arguments do not read, a `seal` with an argument among them, a `complete` with no pick of
-/// its block, and an action behind the driven steps that is not the run's stop or that the replay drives. A recipe entry
-/// that names its recorded action with another unit reaches the log and fails at the open record.
+/// its block, and an action behind the driven steps that is not the run's stop or that the replay drives, as it does a
+/// `land` of the front pending block. A stop at a `land` whose pick is no pending block is refused as `stop pick`, and
+/// driven past its stop, `frontierBehindHole` fails at the block that the log hands its writer. A recipe entry that
+/// names its recorded action with another unit reaches the log and fails at the open record.
 #[test]
 fn a_suffix_trace_of_another_model_text_step_count_or_recipe_is_refused() {
     type Edit = fn(&mut Value);
@@ -1246,6 +1844,45 @@ fn a_suffix_trace_of_another_model_text_step_count_or_recipe_is_refused() {
     };
     let stopped = replay(&stops_at_a_driven_action, tomb.json, Driver::Faithful);
     assert_eq!(stopped.unwrap_err(), "state 3: stop action");
+    let stops_ahead_of_its_end = Run { stop: END, ..*tomb };
+    let stopped = replay(&stops_ahead_of_its_end, tomb.json, Driver::Faithful);
+    assert_eq!(stopped.unwrap_err(), "state 7: stop action");
+    // Blocks 0 and 1 are pending ahead of this land, and it is of block 0.
+    let stops_at_a_front_land = Run {
+        driven: 2,
+        stop: "land",
+        ..*run("splitCut")
+    };
+    let stopped = replay(
+        &stops_at_a_front_land,
+        stops_at_a_front_land.json,
+        Driver::Faithful,
+    );
+    assert_eq!(stopped.unwrap_err(), "state 3: stop action");
+    // The land behind the driven steps of this run is of block 2 while block 1 is pending.
+    let hole = run("frontierBehindHole");
+    let picks: [(&str, Edit); 3] = [
+        ("state 9: stop pick", |trace| {
+            trace["states"][9]["mbt::nondetPicks"]["b"]["value"]["lsn"] = int(0);
+        }),
+        ("state 9: stop pick", |trace| {
+            trace["states"][9]["mbt::nondetPicks"]["b"]["tag"] = "None".into();
+        }),
+        ("state 8: pending blocks", |trace| {
+            let blocks = var(trace, 8, "pending")["#set"].as_array_mut().unwrap();
+            blocks.retain(|block| block["lsn"] != int(1));
+        }),
+    ];
+    for (error, edit) in picks {
+        assert_eq!(failure(hole.name, edit), error);
+    }
+    let lands_behind_the_front = Run {
+        driven: 9,
+        stop: "lose",
+        ..*hole
+    };
+    let landed = replay(&lands_behind_the_front, hole.json, Driver::Faithful);
+    assert_eq!(landed.unwrap_err(), "state 9: the writer gives block 1");
     let rows: [(&str, Edit); 19] = [
         ("fixture steps", shortened),
         ("fixture #set", |trace| {
@@ -1275,9 +1912,9 @@ fn a_suffix_trace_of_another_model_text_step_count_or_recipe_is_refused() {
         ("state 3: recipe", |trace| {
             trace["states"][3]["mbt::nondetPicks"]["b"]["tag"] = "None".into();
         }),
-        ("state 4: stop action", |trace| {
-            trace["states"][4]["mbt::actionTaken"] = "lose".into();
-            trace["#meta"]["suffix"]["recipe"][3] = "lose".into();
+        ("state 7: stop action", |trace| {
+            trace["states"][7]["mbt::actionTaken"] = "corrupt".into();
+            trace["#meta"]["suffix"]["recipe"][6] = "corrupt(0)".into();
         }),
         ("fixture model digest", |trace| {
             trace["#meta"]["suffix"]["model_sha256"] = "stale".into();
@@ -1297,8 +1934,8 @@ fn a_suffix_trace_of_another_model_text_step_count_or_recipe_is_refused() {
         ("state 3: recipe", |trace| {
             trace["states"][3]["mbt::actionTaken"] = "land".into();
         }),
-        ("state 5: recipe", |trace| {
-            trace["states"][5]["mbt::actionTaken"] = "land".into();
+        ("state 8: recipe", |trace| {
+            trace["states"][8]["mbt::actionTaken"] = "land".into();
         }),
         ("state 1: recipe", |trace| {
             trace["#meta"]["suffix"]["recipe"][0] = "fill(1, 1)".into();
@@ -1321,11 +1958,8 @@ fn a_record_wider_than_the_uncertified_limit_is_refused_as_one_that_never_fits()
     let start = State::read(&trace, 0).unwrap();
     let mut refused = start.clone();
     refused.ev = "refusedRange".into();
-    let (mut log, mut image) = opened(1);
-    let mut world = World {
-        log: &mut log,
-        image: &mut image,
-    };
+    let mut owned = opened(1);
+    let mut world = owned.world();
     let fill = Step::Fill {
         key: 1,
         unit: 1,
