@@ -18906,6 +18906,9 @@ fn a_start_refused_under_the_lifecycle_lock_frees_it_ahead_of_a_stalled_diagnost
     }
 }
 
+/// `Spanned` reports an empty census and records, at `active`, `run`, `shows` and `stop`, whether the state
+/// directory's lifecycle lock is held. With `opens` set, `run` publishes the ready and open records of the launch that
+/// the unit's words state.
 struct Spanned<'a> {
     state: &'a Path,
     opens: bool,
@@ -18982,6 +18985,8 @@ impl super::units::Runner for Spanned<'_> {
     }
 }
 
+/// `launched` holds the lifecycle lock at every call of its units and at the release: the census, the submission and,
+/// where the unit leaves no open record, the unwind's stop. The lock is free when `launched` returns.
 #[test]
 fn a_launch_over_a_reusable_binding_submits_its_unit_under_the_lifecycle_lock() {
     use std::os::unix::fs::MetadataExt;
@@ -19322,6 +19327,8 @@ fn the_lock_file_case_takes_its_lease_request_from_the_cell_s_own_directory() {
     );
 }
 
+/// A lease on the lock file fails its nonblocking open with `EWOULDBLOCK` while the lock is free. `lifecycle` reports
+/// that open as `ResourceBusy`, and a fill exits 1 with nothing added. A fill beside a held lock exits 2.
 #[test]
 fn a_lock_file_whose_open_would_block_is_an_open_error_and_no_held_lock() {
     use super::commands::roomed;
@@ -19514,6 +19521,8 @@ fn a_check_whose_ledger_creation_fails_behind_its_link_exits_1_and_names_the_led
 
 /// A stop of kind `ebs` exits 2 and stops no unit over a mappings file that reads whole and records a device of
 /// another kind, whatever else the file records, or an `ebs` volume of another serial than the identity record's.
+/// Over its own record, over a file that does not parse and over no record it ends the cycle's unit. The stop's
+/// binder stands on a scratch host, so its release polls that host's block devices.
 #[test]
 fn an_ebs_stop_over_a_record_of_another_kind_or_volume_ends_no_unit() {
     use super::commands::{ebs_stop, stop_by};
@@ -20737,8 +20746,8 @@ fn start_reads_its_manifest_through_the_directory_its_placement_walk_reached() {
     }
 }
 
-/// `start` refuses a Unicode noncharacter in each value that it passes to its unit, ahead of its units and of any
-/// write: the workload's path, the manifest's path and a variable of its binder.
+/// `start` exits 2 where the workload's path, the manifest's path or a variable of its binder holds a Unicode
+/// noncharacter or a control character. It makes no unit and writes nothing.
 #[test]
 fn start_refuses_a_noncharacter_in_each_value_it_passes_to_its_unit() {
     use super::binding::Binder;
@@ -21533,6 +21542,9 @@ fn a_formatter_s_panic_in_a_guarded_span_writes_the_queued_lines_ahead_of_the_ab
     assert_eq!(text.matches("panicked at").count(), 1, "{text}");
 }
 
+/// The outer queue stays open where `catch_unwind` ends a formatter's panic outside `said`. The nested scope that the
+/// formatter drops in its unwind writes the lines queued so far. A later line waits for the outer scope's drop, and a
+/// nested scope that drops outside an unwind writes nothing.
 #[test]
 fn a_formatter_s_caught_panic_writes_the_queued_lines_and_leaves_the_outer_queue_open() {
     use super::commands::told;
