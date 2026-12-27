@@ -1273,19 +1273,20 @@ refusal=$(mktemp) &&
 echo "exit $? candidate lines $(grep -c '^kestrike-reconciler: candidate ' -- "$refusal")"
 echo "unknown command lines $(grep -c '^kestrike-reconciler: unknown command ' -- "$refusal") expected lines $(grep -c '^kestrike-reconciler: expected ' -- "$refusal")"
 printf '%s\n' "$checked"
-# 5. The install and, behind its exit 0 or 10 alone, the clock and the reading. Behind the "installed" line and exit 0, take the reading again until the edit ends.
+# 5. The install, the clock and the reading. Behind the "installed" line and exit 0, take the reading again until the edit ends. Where the last line opens "stop", the install ended at another exit than 0 or 10: go by that exit and not by the reading above it.
 refusal=$(mktemp) &&
   sudo -u {reconciler_user} /usr/local/bin/kestrike-reconciler install --config {config} --candidate "$new" --sha256 "${checked##* }" --lock {directory_lock} --directory {directory_file} <&9 2> "$refusal"
 ended=$?; echo "exit $ended candidate lines $(grep -c '^kestrike-reconciler: candidate ' -- "$refusal")"
 echo "unknown command lines $(grep -c '^kestrike-reconciler: unknown command ' -- "$refusal") expected lines $(grep -c '^kestrike-reconciler: expected ' -- "$refusal")"
-[ "$ended" = 0 ] || [ "$ended" = 10 ] && date -u +%s
-[ "$ended" = 0 ] || [ "$ended" = 10 ] && first=$(systemctl show -p ActiveState -p InvocationID kestrike-reconciler) && printf '%s\n' "$first" &&
+date -u +%s
+first=$(systemctl show -p ActiveState -p InvocationID kestrike-reconciler) && printf '%s\n' "$first" &&
   invocation=$(systemctl show -p InvocationID --value kestrike-reconciler) &&
   journalctl -o cat _SYSTEMD_INVOCATION_ID="$invocation" | grep -q -m 1 '^tick=[0-9][0-9]* zone=' &&
   echo "published, read at $(cut -d ' ' -f 1 /proc/uptime) s of uptime" &&
   sudo -u {reconciler_user} /usr/bin/dd if={state_dir}/status.json iflag=nofollow status=none | jq -er --arg invocation "$invocation" --arg file {directory_file} '"format \(.format)", "zone \(.zone)", "tick \(.tick)", "run \(.run | tojson)", "run.invocation \(if .run.invocation == $invocation then "equals" else "DIFFERS from" end) the InvocationID of the reply", "run.directory \(if .run.directory == $file then "equals" else "DIFFERS from" end) the file of this edit", "directory_read \(.directory_read | tojson)", "observed_at \(.observed_at_us / 1000000 | floor, todate)"' &&
   last=$(systemctl show -p ActiveState -p InvocationID kestrike-reconciler) && printf '%s\n' "$last" &&
   [ "$first" = "$last" ] && echo "the two replies are equal"
+[ "$ended" = 0 ] || [ "$ended" = 10 ] || echo "stop: the install of this part ended at exit $ended"
 # 6. The release, behind the edit's end or a stop.
 exec 9>&-
 ```
@@ -1328,7 +1329,7 @@ each in words. Its last line reads `the two replies are equal`. The lines of `ru
 read `equals` where the member is the `InvocationID` that the reading asked the unit for and the path written for
 `{directory_file}`, and `DIFFERS from` where it is another value or `null`. Go by those words, by
 `ActiveState=active` and by the `format`. Where a reading ends without its last line, a command of it failed, `dd`
-handed over no document or the two replies differ, and nothing of it counts. Each tick rereads the path that
+handed over no document or the two replies differ, and its document does not count. Each tick rereads the path that
 `run.directory` prints
 ([Parameters](#parameters) states where the file stands so that the unit sees it). Where the running unit's own
 document prints another path or `null` there, escalate at once: the unit rereads another file.
@@ -1340,10 +1341,10 @@ none, try again, for at most three tick periods, and then escalate. A unit whose
 baseline, so no edit has a proof under it: escalate for the upgrade.
 
 The **deadline** is three tick periods of elapsed time behind the read of the baseline. No later document, reply or
-restart starts it again, and it holds in the place of the calling step's timeout. A reading prints the time of its
-read beside `published`, ahead of `dd`: the host's uptime in seconds, a count on the boot clock, which does not step.
-The deadline has passed for a reading whose figure is more than three tick periods above the figure of the baseline's
-reading. A document's `tick` is the loop's
+restart starts it again, and it holds in the place of the calling step's timeout. A reading that passed the match
+prints the time of its read beside `published`, ahead of `dd`: the host's uptime in seconds, a count on the boot
+clock, which does not step. The deadline has passed for a reading whose figure is more than three tick periods above
+the figure of the baseline's reading. A document's `tick` is the loop's
 count of its ticks in one run, so it orders two documents of one run on no clock. The tick one above the baseline can
 have read the file ahead of the lock or of the rename; a tick two or more above it, in the same run, read the file as
 it stands. Record the uptime that each reading prints. Record the count that `date` prints in part 5 and each
@@ -1397,12 +1398,13 @@ a host gives parts 4 and 5 `--retire <host>`. A start applies one check more tha
 `install` of part 5 keeps a copy of the former file, puts the judged bytes in place by a rename and syncs both. Its
 `installed` line names the copy with its SHA-256: record that path as `$kept`, and the digest. A run of part 5 that
 finds the candidate's bytes at the name, as a second run over one candidate does, names a copy of the new file: its
-line, and its line of an exit 10, reads `the former file held the same bytes` and states no digest. Such a copy is
-none for `$kept` and goes with `$new`. `$kept` is the copy that a line of this edit names behind
-`the former file stands as`, and an edit that read no such line, as behind a lost session, has none. Exit 2, 6, 7 or 9
-of part 4 or 5 is a stop: `{directory_file}` holds what it held, and the copy that the line of an exit 9 names goes
-with `$new`. Part 5 prints its clock and its reading behind exit 0 or 10 of its `install` alone, so behind a stop its
-last two lines are the exit status and the counts. Behind exit 10 the new file stands and its rename is not shown
+line, and its line of an exit 10, reads `the former file held the same bytes` and states no digest of the copy. Such a
+copy is none for `$kept` and goes with `$new`: record as `$kept` only a copy that the line names behind
+`the former file stands as`. An edit that read no such line, as behind a lost session, has no `$kept`. Exit 2, 6, 7 or
+9 of part 4 or 5 is a stop: `{directory_file}` holds what it held, and the copy that the line of an exit 9 names goes
+with `$new`. Part 5 runs its clock and its reading whatever its `install` returned, and behind every exit but 0 and 10
+its last line reads `stop: the install of this part ended at exit` and the exit: the reading above that line is a
+reading of the unit and no proof of the edit. Behind exit 10 the new file stands and its rename is not shown
 durable: record as `$kept` the copy that its line names behind `the former file stands as`, with the digest, take the
 edit to its end, keep both files, and escalate the open durability. Where part 5
 ends with no line, as behind a lost session, take the lock again and hold `sha256sum` of `{directory_file}`, read as

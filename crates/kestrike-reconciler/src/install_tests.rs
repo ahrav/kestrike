@@ -604,7 +604,7 @@ fn a_sync_that_fails_behind_the_placing_reports_the_new_file_in_place_and_a_seco
     assert_eq!(placing.calls, ORDER);
     assert_eq!(sha256sum(&site.configured), digest);
     // A run over the bytes that stand at the name keeps a copy of those bytes. Its line, at exit 0 and at exit 10,
-    // names the copy by what it holds and states no digest: `stands as` with a digest is the line of a copy of an
+    // names the copy by what it holds and states no digest of it: `stands as` with a digest is the line of a copy of an
     // earlier content, which a repair hands to `--prior`.
     let held = "the former file held the same bytes, and a copy of it stands as";
     assert_eq!(
