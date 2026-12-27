@@ -58,11 +58,11 @@ The checks that refuse the accepted faults read the host reports the loop holds,
 
 ### 7. The preconditions of a host's move that the gate does not hold
 
-A move of a host outside the gate has eleven preconditions in RB-wave step 3. At a first `HostMove` the gate holds three whole and three in part (`Gate::host_move`, `Gate::open`, `Gate::joins`), and the controller alone holds the other five.
+A move of a host outside the gate has thirteen preconditions in RB-wave step 3. At a first `HostMove` the gate holds three whole and three in part (`Gate::host_move`, `Gate::open`, `Gate::joins`), and the controller alone holds the other seven.
 
 - Whole: the host owns no shard, no transfer goes onto it while the move stands, and each owner it stands by for can lose it.
 - In part: a set for each fresh host's build under an installed release, the view that still lists the host, and the stored format of the shards the host stands by for against the installed target's write range.
-- The controller's alone: a fresh report of the moved host, the two lists of builds read again, the record of the format comparison, the check of the deployment, and that no other writer gives the host a shard before its restart ends.
+- The controller's alone: a fresh report of the moved host, the two lists of builds read again, the record of the format comparison, the check of the deployment, that no other writer gives the host a shard before its restart ends, the hold of RB-wave step 2's action standing from before the read of the two lists until the move has ended, and the evidence that the `directory_version` and the shard list of that read stay in force until the move has ended.
 
 `a_first_host_move_reads_each_fresh_host_s_build_against_the_installed_release_and_no_stale_report` in `crates/kestrike/src/failover/rollout_tests/moves.rs` shows a move accepted on a stale report. The gate accepts a first move only on a view that holds a verified inventory of the zone's shard records, which the zone loop's survey does not build, so through the loop each first `HostMove` reads `inventory` (`a_host_move_is_refused_on_the_loop_s_view_which_reads_the_directory_s_shards_alone` in `crates/kestrike/src/failover/zone_loop_tests/deploy.rs`).
 
