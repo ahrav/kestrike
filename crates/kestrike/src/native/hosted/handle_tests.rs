@@ -797,6 +797,7 @@ fn row(seed: u8) -> PeerRow {
             activations: u64::from(seed) + 4,
             active: Some(active),
         },
+        other_version: None,
     }
 }
 

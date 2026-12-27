@@ -689,6 +689,7 @@ pub(crate) fn initialize<P: Platform>(
         control: Mapping::empty(Region::Control),
         image,
         deadline_bound: std::sync::atomic::AtomicU32::new(u32::MAX),
+        sweep_owed: AtomicUsize::new(0),
         warm_hold: std::sync::atomic::AtomicBool::new(false),
         failed_writes: super::failed_writes::FailedWrites::new(),
     };

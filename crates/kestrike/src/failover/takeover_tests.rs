@@ -4339,6 +4339,11 @@ fn a_takeover_fences_the_coverage_pages_before_its_capability_and_a_fencing_refu
     }
     let source = taken.warm().expect("the record names a checkpoint");
     assert_eq!(*source.layout(), with_c().layout);
+    let fenced = taken.fencing().shared().expect("every page is fenced");
+    assert!(
+        source.shares(fenced),
+        "the source reads the fencing's own table"
+    );
     // A fence of the next generation stands on page 0, above the takeover's own session, so the fencing refuses
     // behind every device step.
     let store = restart_tests::store(shard_record(), with_c());
