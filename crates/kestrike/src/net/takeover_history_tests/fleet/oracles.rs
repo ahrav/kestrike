@@ -4766,7 +4766,24 @@ pub(crate) fn restart_witnesses(
             });
             witnesses.push((deferred, RESTART_DEFERRED));
         }
-        Cell::LostWrite | Cell::StaleCurrentRead => {
+        Cell::LostWrite => {
+            let dropped = restarts.first().is_some_and(|of| {
+                let coverage = Some(crate::failover::report::RecoveryCheck::Coverage);
+                let above = 2 * (u64::from(of.from) + 1);
+                let fenced = matches!(
+                    of.ending,
+                    Ending::Refused { check, held: Some(held), .. } if check == coverage && held.a == above
+                );
+                inside(of.round) && fenced && wrote_record(of) && of.to == of.from
+            });
+            let later = restarts.get(1..).unwrap_or_default();
+            let regressed = !later.is_empty()
+                && later
+                    .iter()
+                    .all(|of| of.ending.store() == Some(StoreClass::Regression) && role_reads(of));
+            witnesses.push((dropped && regressed, RESTART_REGRESSED));
+        }
+        Cell::StaleCurrentRead => {
             // A regressed read ends a role read that sent both of its reads.
             let regressed = restarts
                 .iter()

@@ -691,6 +691,11 @@ pub(super) fn kill_cells_on(root: u64) {
                 };
                 assert_eq!(target.a, 2 * (u64::from(held.from) + 1));
                 assert_eq!((held.to, served(held)), (held.from, None));
+                assert_eq!(
+                    records_sent(&report, held)[1].1,
+                    1,
+                    "the held restart's one write of its shard record: {held:?}"
+                );
                 assert_eq!(superseding_at(&report), None);
                 assert_eq!(activated(&report), []);
                 let regression = Ending::Unread {
@@ -713,6 +718,24 @@ pub(super) fn kill_cells_on(root: u64) {
                 retotal(&mut unlooped);
                 let witnesses = oracles::restart_witnesses(&unlooped, Cell::LostWrite);
                 assert!(witnesses.contains(&(false, hosts::RESTART_REGRESSED)));
+                let mut unwritten = report.clone();
+                let key = Key::Shard(crate::net::ownership::Shard::new(SHARD).expect("s3"));
+                count_more(&mut unwritten, own_at(&report)[0], key, &|sent| {
+                    sent.writes -= 1
+                });
+                let kept = restarts(&unwritten);
+                assert_eq!(records_sent(&unwritten, kept[0])[1].1, 0);
+                assert_eq!(
+                    kept[0].ending, held.ending,
+                    "the coverage hold and its target"
+                );
+                assert_eq!(kept[1..], own[1..], "every regressed read");
+                assert_eq!(
+                    (judged(&unwritten), unrun(&unwritten)),
+                    (None, Some(hosts::RESTART_REGRESSED)),
+                    "a held restart that sent no write of its shard record passes every rule and leaves the \
+                     witness missing"
+                );
             }
         }
         let refused = run(&config.arm_legal()).expect_err("a legal run holds no kill arm");
@@ -3379,6 +3402,40 @@ fn each_restart_clause_fails_alone_and_each_restart_witness_reads_unreached_with
         Cell::LostWrite,
         hosts::RESTART_REGRESSED
     ));
+    let healed = window(&lost).healed().expect("a healed window");
+    let holds: [(&str, &dyn Fn(&mut Incarnation)); 4] = [
+        ("a hold at another check", &|of| {
+            let Ending::Refused { check, .. } = &mut of.ending else {
+                unreachable!("a held restart");
+            };
+            assert_eq!(*check, Some(RecoveryCheck::Coverage));
+            *check = Some(RecoveryCheck::Preempt);
+        }),
+        (
+            "a hold under the tenure of the record the restart read",
+            &|of| {
+                let Ending::Refused {
+                    held: Some(held), ..
+                } = &mut of.ending
+                else {
+                    unreachable!("a held restart");
+                };
+                held.a -= 2;
+            },
+        ),
+        (
+            "a record one attempt above the one the restart read",
+            &|of| of.to += 1,
+        ),
+        ("a restart at the heal's round", &|of| of.round = healed),
+    ];
+    for (clause, hold) in holds {
+        let elsewhere = altered(&lost, &|r| hold(&mut r.degraded.restarts.incarnations[0]));
+        assert!(
+            !witnessed(&elsewhere, Cell::LostWrite, hosts::RESTART_REGRESSED),
+            "{clause} leaves the witness unreached"
+        );
+    }
     for acquired in [Ending::Unopened, Ending::Discarded] {
         let before = altered(&stale, &|r| {
             let restarts = &mut r.degraded.restarts.incarnations;
