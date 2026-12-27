@@ -269,3 +269,6 @@ fn a_second_record_over_untouched_media_of_a_two_tenure_record_restarts_warm_on_
     let served = history_of((10, 10), &second, |_, _| {}, true);
     assert_eq!(served, OWN_ALONE);
 }
+
+#[path = "single_reach_used_media_tests.rs"]
+mod single_reach;
