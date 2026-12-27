@@ -465,7 +465,6 @@ fn a_step_due_by_need_goes_out_ahead_of_a_proved_pass_s_publish() {
                     duties.lane.inline_mut().hold();
                     held = true;
                 }
-                // A pass that starts for an owed publication waits for no view, and a view then falls due while the pass runs.
                 if duties.capture_due(now) == Some(true) {
                     duties.owe_publication();
                 }

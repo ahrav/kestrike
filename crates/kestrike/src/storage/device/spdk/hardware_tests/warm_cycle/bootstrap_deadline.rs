@@ -923,8 +923,7 @@ const RESETS: u64 = 2;
 const RETRIES: u64 = 1;
 const HEADS: [u64; 3] = [2, 3, 4];
 
-/// The first count is for a cold open; the second is for a fallback open. Each open clears the delta region with `clears` commands
-/// ahead of its RESET.
+/// The first count is for a cold open; the second is for a fallback open.
 fn counts(
     kind: DeviceKind,
     (write, unit): (BlockWrite, u64),
