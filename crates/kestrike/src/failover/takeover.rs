@@ -171,6 +171,8 @@ type StepOne = (
 
 pub const LISTING_BOUND_US: u64 = 1_000_000;
 
+pub(crate) const FENCE: u32 = 2;
+
 /// On the listing path, the takeover lists the active volume once, immediately before the compare-and-swap. If the
 /// call returns [`Unlisted`], the fence's marks determine whether the takeover proceeds.
 #[derive(Clone, Copy)]
