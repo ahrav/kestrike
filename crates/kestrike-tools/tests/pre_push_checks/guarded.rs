@@ -4,11 +4,12 @@
 use std::fs;
 
 use super::chaos_checks::{CONTRACT_CHECK, RUN, contract};
-use super::push::{Fixture, ZERO, finished, top};
-use super::sent::tracks_an_unrelated_root;
+use super::push::{BINARY, Fixture, ZERO, finished, spawn_with_input, top};
+use super::sent::{PROJECT, tracks_an_unrelated_root};
 
 const REFUSED: &str = "holds what may be an AWS account number";
 const LEAK: &str = r#"{"account": 123456789012}"#;
+const HOSTED: &str = "holds what may be an absolute path or a user's number";
 
 fn failed(path: &str, commit: &str, said: &str) -> String {
     format!("failed: {path} at {} {said}", &commit[..12])
@@ -202,6 +203,35 @@ fn the_history_guard_skips_the_records_of_commits_the_destination_holds() {
     let run = fx.push(&[(&new, ZERO), (&merged, &old)]);
     assert_eq!(run.code, Some(0), "{}", run.stderr);
     assert!(fx.ran().is_empty(), "{:?}", fx.ran());
+}
+
+/// For a new branch pushed by the project's URL, the guard reads the tip's whole history and refuses a
+/// record with an absolute path in a commit that `refs/remotes/origin/main` reaches. For the same
+/// branch pushed to `origin` by name, that ref bounds the history and the push passes.
+/// For a push by URL, Git passes the URL to the pre-push hook as both the remote name and the remote
+/// location.
+#[test]
+fn a_new_branch_is_refused_by_a_url_for_a_record_main_holds_and_passes_by_the_remote_s_name() {
+    let fx = Fixture::new();
+    contract(&fx);
+    let placed = r#"{"commands": {"sweep": ["--root", "/@worker/run"]}}"#;
+    let main = fx.commit(&[("chaos/runs/old/run.json", placed)]);
+    fx.git(&["update-ref", "refs/remotes/origin/main", &main]);
+    fx.git(&["config", "remote.origin.url", PROJECT]);
+    let head = fx.commit(&[("crates/plain.rs", "a new branch\n")]);
+    let url = format!("{PROJECT}.git");
+    let mut tool = fx.command(BINARY);
+    tool.arg(&fx.top).args(["pre-push-checks", &url, &url]);
+    let lines = Fixture::input(&[(&head, ZERO)]);
+    let by_url = finished(spawn_with_input(&mut tool, lines));
+    assert_eq!(by_url.code, Some(1), "{}", by_url.stderr);
+    let line = failed("chaos/runs/old/run.json", &main, HOSTED);
+    assert!(by_url.stderr.contains(&line), "{line}: {}", by_url.stderr);
+    fx.clear();
+    let by_name = fx.push(&[(&head, ZERO)]);
+    assert_eq!(by_name.code, Some(0), "{}", by_name.stderr);
+    let old = "chaos/runs/old/run.json at";
+    assert!(!by_name.stderr.contains(old), "{}", by_name.stderr);
 }
 
 #[test]

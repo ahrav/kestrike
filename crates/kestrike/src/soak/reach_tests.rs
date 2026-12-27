@@ -22,7 +22,7 @@ use crate::storage::{
     EngineBudget, FormatId, LookupError, MetadataOutcome, Operation, Readiness, Volume,
 };
 
-type Opened = super::store::Opened<Shared>;
+type Opened = super::store::Opened<Shared, Shared>;
 
 const CONFIG: SoakConfig = SoakConfig {
     seed: 0x5EED,
@@ -3797,7 +3797,12 @@ fn a_cut_that_waits_on_its_receipt_renews_the_record_window_as_a_turn_does() {
             clock.set(clock.get() + PERIOD);
             clock.get() < until
         })));
+        // With `patience` at `Duration::MAX`, the `AT_FLUSH` hook ends the cut's wait when the scene's clock
+        // reaches `until`.
+        let patience = scene.soak.config.patience;
+        scene.soak.config.patience = std::time::Duration::MAX;
         scene.soak.cut(Some(&mut *scene.records));
+        scene.soak.config.patience = patience;
         super::AT_FLUSH.take();
         assert!(now.get() >= until, "premise: the cut waited three windows");
         seen = Some((scene.soak.failure(), scene.soak.closures - closures));
@@ -5601,6 +5606,26 @@ fn remapped_as(
 }
 
 #[test]
+fn a_store_opens_again_once_a_deferred_draw_s_tenancy_has_ended() {
+    let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
+    let mut setup = crate::bind::authority_tests::Setup::new();
+    remapped(&setup, SERIAL);
+    let nvme = setup.lock.mappings().unwrap().nvme.unwrap();
+    let draw = super::draw(&mut setup.lock, own());
+    assert!(matches!(draw, super::Draw::Deferred { .. }));
+    let tenancy = draw.take(&setup.lock).unwrap();
+    let during = super::store::open(&mut setup.lock, &nvme).map(drop);
+    drop(tenancy);
+    let behind = super::store::open(&mut setup.lock, &nvme).map(drop);
+    let locked = during.is_err_and(|refusal| refusal.contains("is locked by another store value"));
+    assert_eq!(
+        (locked, behind),
+        (true, Ok(())),
+        "(a second store value is refused while the tenancy lives; the open behind the tenancy's end)"
+    );
+}
+
+#[test]
 fn a_deferred_draw_of_a_serial_the_identity_row_refuses_ends_at_its_take_ahead_of_the_store() {
     use super::bound_tests::store_files;
     const WRONG: &str = "vol0123456789abcdef012";
@@ -5717,7 +5742,7 @@ fn a_deferred_draw_of_a_malformed_volume_id_ends_at_its_take_with_the_store_s_re
 fn a_deferred_draw_of_a_kind_the_driver_does_not_attach_ends_at_its_take_ahead_of_the_store() {
     use super::bound_tests::store_files;
     let mut setup = crate::bind::authority_tests::Setup::new();
-    let nvme = super::policy::tests::mapped(&setup, DeviceKind::Hdd, (0x1d0f, 0x8061));
+    let nvme = super::policy::tests::mapped(&setup, DeviceKind::Hdd, (0x1d0f, 0xcd02));
     assert!(
         !crate::storage::device::attaches_kind(nvme.kind, nvme.pci),
         "premise: the driver does not attach the kind"

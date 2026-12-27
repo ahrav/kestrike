@@ -1,5 +1,7 @@
 //! Replays the committed traces of the Starting-order model `quint/starting.qnt` against the supervisor core
 //! ([`Core`]), its keeper ([`Unpublished`]), the volume's status cell ([`StatusCell`]) and the host agent's turn.
+//! The model's cell is the status cell's first slot: the replay's statuses carry no entry, so none of them waits
+//! in the second slot, which holds the final status of a hold on a `collided` or `metadata-failed` load alone.
 //!
 //! The core runs under [`policy`], which holds the model's `TRIES` and `BACKOFF`, and takes the model's `now`
 //! as its clock's reading. The incarnations are stand-ins: a [`Child`] is the handle of one started
@@ -45,6 +47,7 @@ use super::link::{Incarnation, Status, StatusCell};
 use super::supervise::{Core, Event, Output, Policy, State, Terms, Unpublished};
 use crate::failover::records::VolumeId;
 use crate::failover::report::{Ended, Phase};
+use crate::host::time_namespace::Source;
 use crate::net::ownership::Shard;
 
 const MODEL: &[u8] = include_bytes!("../../../../quint/starting.qnt");
@@ -330,7 +333,7 @@ impl World {
     fn new(driver: Driver) -> Self {
         Self {
             driver,
-            core: Core::new(policy(), None),
+            core: Core::new(policy(), None, &Source::INITIAL).unwrap(),
             keeper: Unpublished::new(),
             cell: StatusCell::default(),
             agent: agent(),

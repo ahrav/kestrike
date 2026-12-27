@@ -3002,10 +3002,14 @@ fn the_hub_behind_its_turns() {
     assert_eq!(behind, (0, 0), "the hub kept a lease behind its turn");
     b.borrow_mut().inject(0, &[0xB2; 64]);
     assert_eq!(hub.borrow_mut().receive(), 1);
+    // Behind the hub's receive and ahead of either port's own receive, each port reads the three datagrams drawn so far.
+    assert_eq!(ports.each_ref().map(Datagrams::rx_drawn), [3, 3]);
     assert_eq!(polled(&mut ports[0], &receive), []);
     assert_eq!(polled(&mut ports[1], &receive), [(0xB2, Some(PeerId(0)))]);
     hub.borrow_mut().finish();
     assert_eq!(hub.borrow().strangers(), 0);
+    // Behind the turn's end each port still gives the draws of the hub's two receives, three datagrams over the two links, whichever port was handed them: the ports' own receives and the hub's `finish` left the count. The ports are read directly; the count's helper holds the hub's transport itself in the owner's scenes.
+    assert_eq!(ports.each_ref().map(Datagrams::rx_drawn), [3, 3]);
 }
 
 #[test]

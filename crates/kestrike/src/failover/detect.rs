@@ -296,6 +296,10 @@ impl Peer {
         self.empty >= b.d || self.stalled >= b.d
     }
 
+    pub fn empty(&self) -> u32 {
+        self.empty
+    }
+
     /// The caller supplies an authenticated, assignment-named heartbeat from this boot and the sender's health bit.
     /// A duplicate preserves every field, including the window's seen and affirmed flags.
     pub fn heartbeat(&mut self, sequence: u64, progress: u64, healthy: bool) {

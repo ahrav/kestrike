@@ -345,6 +345,34 @@ fn extended_reports_decode_zero_one_and_the_bound_with_exact_pairs() {
     }
 }
 
+/// Bit 0 of a row's reservation status byte alone determines `entry.holder`; NVMe reserves bits 1 to 7. When the
+/// own pair is the sole registration and bit 0 is clear, `sole` returns `Err(NotSole::NotHolder)`.
+#[test]
+fn the_holder_bit_is_bit_zero_of_the_status_byte() {
+    for reserved in (1..8).map(|bit| 1u8 << bit).chain([0xFE]) {
+        let mut entries = [dummy(); 3];
+        let mut bytes = report(3);
+        for row in 0..3 {
+            bytes[64 + 64 * row + 2] |= reserved;
+        }
+        let parsed = parse_extended_report(&bytes, bounds(), 0, &mut entries).unwrap();
+        let holders: Vec<bool> = parsed.entries.iter().map(|entry| entry.holder).collect();
+        assert_eq!(
+            holders,
+            [true, false, false],
+            "reserved bits {reserved:#04x}"
+        );
+        let mut alone = report(1);
+        alone[64 + 2] = reserved;
+        let parsed = parse_extended_report(&alone, bounds(), 0, &mut entries).unwrap();
+        assert_eq!(
+            parsed.sole(dummy().pair, &preempt_bounds()),
+            Err(NotSole::NotHolder),
+            "reserved bits {reserved:#04x}"
+        );
+    }
+}
+
 #[test]
 fn malformed_short_format_and_over_bound_reports_establish_no_evidence() {
     let mut entries = [dummy(); 3];
