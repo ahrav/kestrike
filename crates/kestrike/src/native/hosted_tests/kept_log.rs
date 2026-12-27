@@ -1,4 +1,4 @@
-//! The environment's kept native log on the error stream: a served start whose port's stop stays unproven writes it ahead of its park, the write returns inside its bound over a stream no reader takes and over one that refuses it, the bound cuts the log, the log goes out once, a start that ends with a log returns its status over a stream no reader takes, the program's bench gives its supervisor the slot its stages keep the log in, and a client asked to contain ignores the terminal's signals from ahead of the write. A case runs in a process of its own where its start under its guard holds SIGTERM, where a thread parks for good, where it sets a signal's action and where a helper stays inside a write no reader takes: each ends with that process.
+//! The environment's kept native log on the error stream: a served start whose port's stop stays unproven writes it ahead of its park, the write returns inside its bound over a stream no reader takes and over one that refuses it, each line is flushed ahead of the next, the bound cuts the log, the log goes out once, a start that ends with a log returns its status over a stream no reader takes, the program's bench gives its supervisor the slot its stages keep the log in, and a client asked to contain ignores the terminal's signals from ahead of the write. A case runs in a process of its own where its start under its guard holds SIGTERM, where a thread parks for good, where it sets a signal's action and where a helper stays inside a write no reader takes: each ends with that process.
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -194,6 +194,39 @@ fn a_write_of_the_kept_log_that_the_error_stream_refuses_comes_back_to_its_calle
     let refused = refused.load(Ordering::SeqCst);
     assert_eq!(refused, 1, "the write ends at the line the stream refused");
     assert_eq!(kept.take(), None, "the write took the log");
+}
+
+/// A stream that keeps each write it is given.
+struct Sunk(Taken);
+
+impl std::io::Write for Sunk {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().push((bytes.to_vec(), false));
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Each line of the kept log is flushed ahead of the next. Over a stream that buffers what it is written, with room for the whole log, each line reaches what stands behind the buffer as a write of its own, in order.
+///
+/// The case rejects a helper that flushes once behind the whole log, or leaves the flush to the stream's drop: a stream that buffers then holds every line it was given until that flush, so the lines begun inside the bound go out together behind the park's notice, however many they are.
+#[test]
+fn each_line_of_the_kept_log_is_flushed_ahead_of_the_next() {
+    let kept = KeptLog::default();
+    kept.keep(PROBE.to_owned());
+    let taken = Taken::default();
+    let behind = Sunk(Arc::clone(&taken));
+    let buffered = std::io::BufWriter::with_capacity(PROBE.len() * 2, behind);
+    let supervisor = Logged::over(kept, Box::new(buffered));
+    supervisor.write_log();
+    assert_eq!(
+        lines_of(&taken),
+        probe(false),
+        "a write a line, behind the buffer"
+    );
 }
 
 /// A stream that keeps each line it is written, takes each line in half the write's bound, and tells where its writer lets it go.
