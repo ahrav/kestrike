@@ -542,7 +542,55 @@ fn a_device_whose_atomic_unit_exceeds_its_command_is_refused_at_the_volume_attac
     let registry = shared_table(Vec::new());
     let (disk, control) = device(&registry, u32::from(shape.table_depth), 8192);
     let clock = Driving::new(&control, []);
-    let tenure = acquired(&gate, disk, &arena, &clock);
+    let store = fresh_tests::store(fresh_tests::shard_record(0), fresh_tests::volume_record());
+    let log = fresh_tests::Log::default();
+    let limits = disk.reservation_limits().expect("a reserving driver");
+    let mut attempts = RecoveryStatus::NO_ATTEMPT;
+    let looked = recover(
+        (&gate, &Source::INITIAL),
+        (Role::Fresh, reached_over(&store)),
+        (&inputs(), &[]),
+        Sources {
+            client: &mut client(&store),
+            local: &mut fresh_tests::records(&log),
+            plane: &mut fresh_tests::plane(),
+            refusals: &mut Refusals::default(),
+        },
+        Fencer::new(&gate, connected(disk, fresh_own()), limits, &arena, &clock),
+        Box::new(ZeroClock),
+        (&mut attempts, 0),
+    );
+    let crate::host::recover::Recovery::Ended(ended) = looked else {
+        panic!("a first acquisition activated over a device its attach refuses");
+    };
+    let area = crate::failover::fresh::Check::Activation(crate::storage::activation::Fault::Held(
+        crate::storage::Unwritten::Area,
+    ));
+    assert_eq!(
+        (&ended.exit, &ended.cause),
+        (
+            &Exit::Rerun(crate::host::Rerun::Unactivated),
+            &Some(crate::host::cause::Cause::Fresh(area))
+        )
+    );
+    assert_eq!(issued(&control), 0, "the look sends no medium command");
+    let crate::host::fencer::Release::Driver(disk) = ended.device else {
+        panic!("the look's end returns the driver");
+    };
+    let tenure = tenure(recover(
+        (&gate, &Source::INITIAL),
+        (Role::Restart, reached_over(&store)),
+        (&inputs(), &[]),
+        Sources {
+            client: &mut client(&store),
+            local: &mut fresh_tests::holding(&log, fresh_tests::local_record()),
+            plane: &mut fresh_tests::plane(),
+            refusals: &mut Refusals::default(),
+        },
+        Fencer::new(&gate, connected(disk, fresh_own()), limits, &arena, &clock),
+        Box::new(ZeroClock),
+        (&mut attempts, 0),
+    ));
     let medium = issued(&control);
     let labels = label_store();
     let (mut held, asked) = (client(&labels), labels.0.borrow().asked());

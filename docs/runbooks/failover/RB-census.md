@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 47 |
+| Revision | 50 |
 | Status | DRAFT |
 | Outcome | A shard that needs only a standby keeps serving without one, in a named state. For a fresh need the loop counts the owner as lost; the need does not show whether the shard is served. The census admits each once the cap is raised or an entry is released by its recorded rule; no entry is evicted. A shard whose candidates fail another of the planner's checks then reads that blocker, which the full census had masked, and the procedure the Verification row names for that blocker takes it from there. A shard whose enrollment names no blocker shows its host-side blocker where it has one, which the full census had masked as well, and the procedure step 3's Deviation opens for that blocker takes it from there. A shard whose owner reads lost and that the raise leaves `Protected` with `QuorumUnreachable` goes by the procedure step 3's Deviation opens for that blocker. |
 | Applies to / excludes | A zone whose standby census lists `population_cap` shards; a configured cap below the zone's shard count; and a census that is full under a cap at or above the directory's shard count, where `cap_below` reads null because entries of shards the directory does not list hold places (step 3). Excludes a shard with a slot that cannot attach ([RB-attach-slots](RB-attach-slots.md)). |
@@ -311,8 +311,12 @@
   loads, which is `{config}` as it stands. So ahead of this step's edit, between the two replies that bracket
   the document, show that `{config}` is unchanged since the unit's start, by the comparison that
   [RB-control-plane step 2](RB-control-plane.md#step-2-confirm-static-behavior-during-a-control-plane-outage)
-  makes, and that its `directory` reads `{directory_file}`, and keep a copy of the file as checked. A restart that
-  returns the previous value under this lock, and a start behind an exit 2, load that copy. Where one of these is
+  makes, and that its `directory` reads `{directory_file}`, and keep a copy of the file as checked: record
+  `sudo stat -c '%U %G %a' -- {config}` ahead of the edit and make the copy with `sudo cp -p -- {config} COPY`,
+  which keeps the owner, the group and the mode, where a plain `cp` by root makes a file of root's whose mode
+  root's umask cuts. A restart that
+  returns the previous value under this lock, and a start behind an exit 2, load that copy, put back with the
+  recorded owner, group and mode. Where one of these is
   not shown, or the comparison of the proposed file that the Action makes does not hold, `{config}` stays as it
   stands: remove the proposed file, release `{directory_lock}` and resume the deploy dispatch from the stop that
   this step set.
@@ -355,6 +359,10 @@
   once where none is owed, `{oncall}` releases `{directory_lock}` and resumes the deploy dispatch from the stop
   that this step set, as each stop of this step ahead of the restart does (the Deviation), and records both
   with their times.
+  Where this step stops at the unit's lock or at the read of its holds, ahead of the rename over `{config}`,
+  `{oncall}` puts the record of that stop into `{evidence_store}` with both settings of `population_cap`: the
+  one that stands in `{config}` and the approved one that the proposed file held, each as a value or as the
+  member's absence.
   Behind each start, read the run's `status_schema=` line and take the running-file record where none names the
   file that runs: that entry states the record with its access, its evidence and its unread outcome.
   Whatever `cap_below` reads, the new value is at least the directory's shard count plus the entries of shards the
@@ -490,11 +498,20 @@
   restart, so no first document follows one: where the undo holds `{directory_lock}` or a stop of the deploy
   dispatch that this step set, `{oncall}` releases the lock and resumes the dispatch behind the restore of the
   file, and records both with their times. The restored value takes effect at the unit's next start, which
-  waits for the end of step R1's hold. A restart resets
+  waits for the end of step R1's hold.
+  Where the read of the unit's holds shows none standing, you can read the unit's state ahead of the restart that
+  returns the previous value while this step still holds `{directory_lock}`, under the unit's lock that the
+  Action takes ahead of each later start: where it reads inactive or failed, do not restart the unit here,
+  and leave it to the Deviation's first case. A restart resets
   the service's process memory: follow [RB-control-plane](RB-control-plane.md) step 4 after it.
 - **Evidence:** both configuration values; the readings of the target proof and of the baseline, each as read:
   the unit's replies, and for each document its `tick`, its `run` and `directory_read` members and its whole
   seconds with their time in UTC ([the recipe](README.md#reading-the-reconciler-status)).
+  For a stop at the unit's lock or at the read of its holds ahead of the rename over `{config}`: the time of
+  the read, or of the last try at the lock where it was not taken, if timed; any readable file condition that stood as a hold; the words that in this step no rename over `{config}`
+  and no restart followed and that the proposed file was removed; each `hold` line that stands, as read, or
+  the words that `{hold_file}` could not be read or that the lock was not taken; and the escalation where
+  this step makes one.
 
 ### Step 4: A cap below the shard count by choice
 

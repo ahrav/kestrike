@@ -256,7 +256,7 @@ there where it is absent. `quint-check cases` starts neither program and
 makes none of these checks.
 
 The tool `quint-check` runs on Linux. `scripts/tool.sh` builds it with the
-pinned Rust toolchain. `quint-check cases` lists the 3,051 cases from all 47
+pinned Rust toolchain. `quint-check cases` lists the 3,053 cases from all 47
 families in declaration order, each with its input texts; `cases --fields`
 lists them without the texts, and `cases --case NAME` lists the named cases
 alone. The `--fields` form alone adds the member `stepped` to each case: for
@@ -2888,7 +2888,7 @@ holder.
 | `takeoverCrash` | the sequence is dropped at the call it stands at |
 | `nameStandby` | the replay writes the standby into the stored record |
 | `freshReport` | the connect, Register, Acquire and the fresh Report |
-| `freshWrite` | the activation unit's write and read-back, the Confirm and the coverage fence |
+| `freshWrite` | the look's reads of the root slots and the signature places, the activation unit's write and read-back, the Confirm and the coverage fence |
 | `command`, `observe` | `admit` answers `Ok`; the withdrawal is delivered |
 | `fenceEnd` | `Reconciler::deposition` of the stored record's owner and standby for the host of the entry the step names, the owner or another host of the set, then `Reconciler::end_deposed` with that host's instance as its lookup |
 | `fenceMark` | `Reconciler::deposition` for that host, then `Reconciler::mark_deposed` over two settled listings that omit its instance |
@@ -3206,20 +3206,21 @@ uses two of them, and raising `BOUND` leaves the budget unchanged. An
 `invalidate` always submits the coverage write, including on a saturated page
 or one that already blocks the entry. A `repeat` answers INVALIDATE(k, v) with
 no request: it is enabled where the page value the tenure holds is the value
-of its own coverage write whose success it learned from the reply and that
+of a write of its own, a fence, a confirm or a coverage write, whose success
+it learned from the reply and that
 value blocks the entry, and its acknowledgment names that write, which
 `NoAckBeforeAuthoritative` judges as it judges a reply's. An answer with no
 such write would name request 0, which no reply names; the guard keeps the
 unmutated model from that step. The guard reads the
 held value alone, so the model also answers behind a re-read that shows that
-value again; the implementation answers only until a re-read or a fence write
+value again; the implementation answers only until a re-read
 replaces the value, so each of its answers is one of the model's. Per-key
 interval hulls lie outside the model and are covered by the implementation's
 tests.
 
 | Property | Guarantee |
 |---|---|
-| `NoAckBeforeAuthoritative` | An acknowledged INVALIDATE rests on the tenure's own coverage write, learned from its reply, that committed with the tenure's fence after it fenced every page, and whose page value blocks the entry; every coverage write in flight belongs to a tenure that fenced every page. |
+| `NoAckBeforeAuthoritative` | An acknowledged INVALIDATE rests on a write of the tenure's own, learned from its reply, that committed with the tenure's fence and whose page value blocks the entry, by a tenure that fenced every page: a reply acknowledges on its coverage write, and a repeat on the fence, confirm or coverage write whose value the tenure holds; every coverage write in flight belongs to a tenure that fenced every page. |
 | `CoverageNeverDecreases` | No page's fence or blocked set shrinks across its committed writes, and no tenure's covered set shrinks in a step. |
 | `FencedCoverageComplete` | A tenure that fenced every page covers every INVALIDATE an earlier tenure acknowledged. |
 | `NoCoveredResidency` | No resident FILL is an entry that its tenure or an earlier one acknowledged. |
@@ -3232,28 +3233,34 @@ with tenure 1's pages fenced, and `coverage-safety-unfenced` repeats the
 safety check unfenced, as the `fence-unconditional` and
 `invalidate-before-fenced` mutations do. The cases are each property and their conjunction,
 eight reachability witnesses checked as the inverted invariant
-`not(witness)`, seventeen directed runs checked with `BOUND` set to the recipe's
+`not(witness)`, eighteen directed runs checked with `BOUND` set to the recipe's
 length (`successorRefusesAckedFill`, `successorRefusesAckedFillsOnBothPages`,
 `coverLosesToSuccessorFence`, `confirmAfterFenceTimeout`, `newerFenceWithdraws`,
 `saturationCoveredInFlight`, `ackBeforeSuccessorFence`,
 `successorFenceBeforeCover`, `rereadAfterCondition`, `saturateAfterReject`,
 `carryAfterConfirm`, `fenceLosesRace`, `successorRefusesFillOfAckedResident`, `successorAdmitsUncoveredKey`,
-`fencedBeforeFirstFill`, `repeatRestsOnAcknowledgedWrite` and
-`repeatBesideSuccessorsFences`), and fifteen
+`fencedBeforeFirstFill`, `repeatRestsOnAcknowledgedWrite`,
+`repeatBesideSuccessorsFences` and `repeatRestsOnSuccessorsFenceWrite`), and sixteen
 mutations that must each break one property. In
 `repeatRestsOnAcknowledgedWrite` the tenure answers two repeats of an
 acknowledged INVALIDATE with no request: the first rests on the write whose
 page value holds the entry, and the second on a later write that saturated
 the page. In `repeatBesideSuccessorsFences` tenure 1's saturated write of
 page 0 is acknowledged, tenure 2 fences both pages, tenure 1 then answers a
-repeat of key 1 on that write, and tenure 2 refuses the FILL of key 1. Three
+repeat of key 1 on that write, and tenure 2 refuses the FILL of key 1. In
+`repeatRestsOnSuccessorsFenceWrite` tenure 1's INVALIDATE of key 1 commits
+and its reply times out, tenure 2 fences both pages and answers a repeat of
+key 1 with no request, on its fence write of page 0, and refuses the FILL of
+key 1. Four
 of the mutations plant a repeat that `NoAckBeforeAuthoritative` refuses:
 `repeat-from-coverage` answers where the tenure's in-memory coverage covers
 the entry and the tenure holds the value of an acknowledged write of the
 page, `repeat-on-committed-timeout` answers on the value of a write that
-committed and whose reply timed out, and `repeat-without-acknowledged-write`
+committed and whose reply timed out, `repeat-without-acknowledged-write`
 answers on a held value that blocks the entry with no acknowledged write of
-the tenure behind it, a fence write's value or a re-read's. These are finite
+the tenure behind it, a re-read's value, and `repeat-before-fenced` answers
+on the tenure's acknowledged fence write of the entry's page while its other
+page is unfenced. These are finite
 checks at the stated bounds.
 
 ## Capture model
@@ -4038,11 +4045,15 @@ on the count of medium submissions the deposed tenure's driver keeps,
 admitted or refused, across its four steps there,
 so this history does not exercise it. END-self is an external premise of the
 preservation model's END; this history runs no in-tenure barrier and neither
-relies on nor establishes it. Test builds alone build the host's
-composition, so the duties that turn the pass run in no deployed binary.
-END-self, END-foreign and NEW-EXCLUSION, none of them read as established,
-and that deployment assumption are external assumptions, and
-neither the history nor its control establishes END.
+relies on nor establishes it. The rule HOST-GATE confines the host's
+composition to callers with a HostGate. The test composes the owner and its
+duties; DEPLOYED-COMPOSITION assumes a deployed composition equals that one.
+Test builds construct a HostGate and a StandbyGate, and so does a build under
+the lab cfg, which no manifest, Cargo configuration, workflow or unit file sets,
+so the duties that turn the pass run in no shipped build. END-self, END-foreign
+and NEW-EXCLUSION, none of them read as established, and that deployment
+assumption are external assumptions, and neither the history nor its control
+establishes END.
 
 Its order: the model's run takes the fill ahead of the capture, and the
 history takes the held write last. The ownership monitor's O1 passes a write
@@ -4129,7 +4140,7 @@ These preservation runs have no witness:
 |---|---|
 | `invisibleAttempt`, `bothCopiesHit` | Each rests on attempts the in-tenure barrier ended, END-self, which the run checks mid-run after payload or slot reuse behind that barrier, and ends on a recovery; no tenure on this base releases a quarantined unit. |
 | `takeoverBeforePreempt`, `chainABCevict` | Each ends on an attempt a successor's fence ended, END-foreign, after reuse of the deposed tenure's unit. |
-| `replaceRefused`, `releaseReuse`, `journalWrap`, `slotsExhausted`, `logFull`, `payloadFull`, `exhaustedTakeover` | The refusals and releases belong to the owner's suffix and capture writer; the saturation tests check the refusals at the library seams. |
+| `replaceRefused`, `releaseReuse`, `journalWrap`, `slotsExhausted`, `logFull`, `payloadFull`, `exhaustedTakeover` | Each needs the owner's suffix and capture writer; no witness of these runs is read from a tenure that runs it, and the saturation tests check slot and log limits at the library seams. `releaseReuse` and `journalWrap` also need the in-tenure barrier, which is absent on this base. The refusal of `replaceRefused`, a refill under a pending tombstone of its key, has no Rust counterpart. |
 | `damageRepairedByCapture` | Needs the successor's capture writer. |
 | `damageRepairedByFill` | Tried: the allocator placed the refill on another free unit, and no seam directs it to the damaged one. |
 | `storeRollback`, `rollbackPastReuse` | Need the store restoration gate. |
@@ -4144,16 +4155,20 @@ These suffix runs and mutant have no witness:
 | `mutant-release-before-durable` | Varies a rule of that writer. The test `a_payload_unit_reused_before_its_removal_record_landed_leaves_a_retained_entry_unserved` writes the state it reaches as an injected end state. |
 | `removeLostInsertRetained`, `sameLevelDamage`, `crossLevelDamage` | Outcomes unreached, as stated above. |
 
-The other mutants have no witness: each varies a model rule (the barrier, the
+The other mutants have no witness: each varies the provider premise `END`, the
+model's own property, ghost or recipe guard, or a model rule (the barrier, the
 fence's registrant set, the release of named rows, the refusal steps, the
-journal replay) whose Rust counterpart either is checked by that module's own
-tests or is not run by the owner on this base. The tenure that writes the cut
+journal replay) whose Rust counterpart is checked by that module's own tests,
+is absent on this base, as the in-tenure barrier is, or belongs to the owner's
+suffix and capture writer. No outcome of these is read here from a tenure that
+runs that writer. The tenure that writes the cut
 is driven from the test, and the earlier tenure's suffix block and the first
 record's chain are placed by the test. In every suffix case the owner the
 record names runs no volume: the test appends its removal records to a bare
 `SuffixLog`, takes the sealed blocks, marks them written with no device write
-and copies their bytes onto the media, so the durable-before-reuse rule never
-runs. An acknowledged INVALIDATE before the loss is a coverage page write by
+and, unless the case loses the removal, copies their bytes onto the media, so
+the durable-before-reuse rule never runs.
+An acknowledged INVALIDATE before the loss is a coverage page write by
 the store client. The successor of
 `control_fills_opened_before_the_allocator_holds_the_cut_overwrite_it_and_fail`
 opens its suffix through `checkpoint::open_suffix`, called from the test: a
@@ -4163,6 +4178,20 @@ the suffix writer driven through the owner's duties: outside test code the
 functions `open_suffix` and `suffix_step`, and the owner turns that start a
 capture or stage a checkpoint, run only behind the host gate, which no
 production build constructs.
+
+The owner runs its suffix and capture writer through its lane and its duties,
+and its volume writes the suffix's blocks. The lane calls
+`checkpoint::open_suffix` in its Open job and `checkpoint::suffix_step` in its
+Step job (`crates/kestrike/src/host/lane.rs`), and the duties submit both jobs
+from a serving turn. The duties also stage the writes of a checkpoint's units
+and submit a Publish (`crates/kestrike/src/host/duties_capture.rs`). The test
+`host::duties::step_tests::two_seeded_restart_cycles_load_the_published_cut_plus_the_suffix`,
+two seeds of two restart cycles each, reaches both calls through the owner's
+turn and witnesses no model run.
+
+In the table of witnessed cases, only the history of `run-deposedWrites` has a
+tenure that runs those duties, the deposed one. In the other rows' histories the
+test drives or places the captures, checkpoints and suffix blocks.
 
 ### Handoff
 
@@ -4400,7 +4429,12 @@ a hole after a valid block are checked by the Rust tests of
 unit is held until its tombstone's block completes and is then reusable by
 the same tenure; the model has no quarantine for a stale payload attempt, so
 that rule rests on the preservation model's barrier and on the record format's
-identity check at the hit. Unlike the preservation model, journal blocks may
+identity check at the hit. The record
+`stale-attempt-on-a-reused-extent-serves-no-byte` holds that check in two
+simulated cases: once a stale header write has landed on a reused extent, the
+reads of the object that refilled the extent end in an identity refusal and
+serve no byte.
+Unlike the preservation model, journal blocks may
 be damaged here: a damaged certified tombstone resurrects its entry, which may
 sit on a unit a later fill of its own level took; that entry's checked bytes
 then fail the hit's identity check, a safe miss, and `RecoveredIntact` names
@@ -6891,6 +6925,9 @@ goes out by itself: the highest fragment received, the base and the grant
 the owner last learned, and the burst, the most fragments received beyond
 that base. An ACK is due for the raised grant once the advertised grant
 admits at most one burst beyond the highest fragment received.
+The code also sends that grant once where it reaches the manifest's last
+fragment and the advertised grant does not; at this instance low credit covers
+each such state.
 
 Abstractions:
 
@@ -8874,6 +8911,12 @@ shard to the next generation on an empty listed disk. The steps stand in
 `claim` makes W0, W1 and W1b, `create_replacement` W2 to W4,
 `record_attach_bound` W5 and `supersede` W6 and W7. `retire` makes W8,
 `retire_created` A1 and A2, and `abandon` A3.
+
+The map has no row for the operator's hold. The code can open a receipt held
+or latch one, `create_replacement`, `record_attach_bound`, `supersede` and
+`retire_created` refuse over it, and `release_hold` clears it. R of the model
+holds no such flag, so no history here has a held receipt, a latch or a
+release.
 
 Three store records carry the change:
 
@@ -11422,7 +11465,10 @@ step is one act of F, of N, of the store or of the shared tick counter:
 
 - `advance`: one tick, also while F stalls and while its reads fail.
 - `fSend`: the view of F's host duties (`host::duties`) sends one read of the
-  shard record a period, sampling `sent_at`, while F's machine serves.
+  shard record a period, sampling `sent_at`, while F's machine serves. A view
+  of the code that finds its volume record at a new version reads the shard
+  record a second time under the same `sent_at` and returns that read alone
+  (`Client::read_view`); the step stands for the read a view returns.
 - `answer`: the store replies with the record as it stood at one point between
   the send and this step, or with no value. A running F steps its machine at
   the read's `sent_at` (RECORD-WINDOW of `failover::serving`): a naming reply

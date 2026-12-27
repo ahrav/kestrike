@@ -24,11 +24,12 @@ const SERVED: u8 = 7;
 /// How one start of the runner ends: the stage that refuses, the fault its script plants, and whether its body unwinds.
 type Ending = (Option<Stage>, Option<Plant>, bool);
 
-/// One start of the shared runner over `process`'s scripted stages, under `supervisor`, which ends as `ending` says: the body's value where the runner returned, and the panic's text where it unwound.
+/// One start of the shared runner over `process`'s scripted stages, under `supervisor`, which ends as `ending` says, with the scripted caller's stage or, where `alone`, with the unit stage, which brings no device: the body's value where the runner returned, and the panic's text where it unwound.
 fn started(
     process: &mut Process,
     supervisor: Arc<dyn Supervisor>,
     (fail, plant, unwinds): Ending,
+    alone: bool,
 ) -> Result<u8, String> {
     process.script.fail.set(fail);
     process.script.plant.set(plant);
@@ -39,13 +40,28 @@ fn started(
     let config = DataplaneConfig { dma, ..config() };
     // The script keeps no mock over the start's arena behind the call, however the call ends.
     let stages = Uncached(&mut process.stages);
+    let (inventory, platform) = (&process.inventory, TestPlatform::heap(4096));
     let ended = catch_unwind(AssertUnwindSafe(|| {
+        if alone {
+            return stopped_or_held(
+                &mut *stages.0,
+                &config,
+                inventory,
+                supervisor,
+                platform,
+                &mut (),
+                |dataplane, _| {
+                    assert!(!unwinds, "{UNWOUND}");
+                    (Returned::Transport(dataplane.transport), SERVED)
+                },
+            );
+        }
         stopped_or_held(
             &mut *stages.0,
             &config,
-            &process.inventory,
+            inventory,
             supervisor,
-            TestPlatform::heap(4096),
+            platform,
             &mut process.caller,
             |dataplane, _| {
                 assert!(!unwinds, "{UNWOUND}");
@@ -133,7 +149,7 @@ fn told(scene: Scene, ending: Ending) -> mpsc::Receiver<Told> {
             process.supervisor.clone()
         };
         // A RETURN IS WITNESSED AS A RETURN: the call's outcome is bound and told, so a runner that returned or unwound behind its stop is seen as one.
-        let ended = started(&mut process, supervisor, ending);
+        let ended = started(&mut process, supervisor, ending, false);
         let (clears, register) = left(&process);
         let steps = process.script.counted.read();
         let _ = told.send(Told::Left(ended, steps, clears, register));
@@ -387,8 +403,8 @@ const OWNER: &str = concat!(
 /// What a start of the runner over an owner's inventory left: how the call ended; its asks for the network function's stop, with that function's command register; the controller's command register; and the caller's hold that the release handed a stop of the allowed functions, `None` where the release called no such stop.
 type Owned = (Result<u8, String>, Remains, Option<u16>, Option<bool>);
 
-/// One start of the runner on a thread of its own, over a fresh scripted process whose inventory is an owner's: it records the volume's controller beside the port, and the scripted host shows that controller on `vfio-pci` with its bus mastering on. The thread tells what the start left where the runner's call leaves its frame, and the park's notice where the runner parks.
-fn owned(ending: Ending) -> mpsc::Receiver<Result<Owned, String>> {
+/// One start of the runner on a thread of its own, over a fresh scripted process whose inventory is an owner's: it records the volume's controller beside the port, and the scripted host shows that controller on `vfio-pci` with its bus mastering on. The start hands the scripted caller's stage, and the script then holds the environment's list to the controller ahead of the interface; where `alone`, it hands the unit stage, which brings no device, and the script holds that list to the interface alone. The thread tells what the start left where the runner's call leaves its frame, and the park's notice where the runner parks.
+fn owned(ending: Ending, alone: bool) -> mpsc::Receiver<Result<Owned, String>> {
     let (told, seen) = mpsc::channel();
     let start = std::thread::spawn(move || {
         let mut process = Process::new();
@@ -400,14 +416,14 @@ fn owned(ending: Ending) -> mpsc::Receiver<Result<Owned, String>> {
         let controller = process.stages.host.0.pci(bdf);
         bound(&process.stages.host.0, bdf, VFIO);
         function_files(&controller, LIVE, Some(false));
-        process.script.volume.set(true);
+        process.script.volume.set(!alone);
         process.inventory = inventory;
         let parks = told.clone();
         crate::storage::device::connect::HELD.set(Some(Box::new(move |why: &str| {
             let _ = parks.send(Err(why.to_owned()));
         })));
         let supervisor = process.supervisor.clone();
-        let ended = started(&mut process, supervisor, ending);
+        let ended = started(&mut process, supervisor, ending, alone);
         let handed = process.script.handed.get();
         let _ = told.send(Ok((ended, left(&process), command_at(&controller), handed)));
     });
@@ -444,9 +460,30 @@ fn the_runner_claims_the_network_function_alone_over_an_owner_s_inventory() {
             ),
         ];
         for (row, ending, ended, network) in rows {
-            let told = owned(ending).recv_timeout(PROMPT);
+            let told = owned(ending, false).recv_timeout(PROMPT);
             let left: Owned = (ended, network, Some(LIVE), None);
             assert_eq!(told, Ok(Ok(left)), "{row}");
         }
+    });
+}
+
+const ALONE: &str = concat!(
+    "native::bringup_tests::runner::",
+    "the_runner_starts_a_stage_that_brings_no_device_over_the_record_with_no_controller",
+);
+
+/// The runner with the unit stage, which brings no device, over an owner's inventory, which records the volume's controller beside the port. The runner starts such a stage over the record with no controller, the one its claim is made over: the start is served, and the scripted environment's stage, which this case holds to the interface alone, is given no address of the controller. The network function reads stopped behind the port's own stop, with no ask of the runner's. The controller's command register reads as it stood, bus mastering on, and the release calls no stop of the allowed functions.
+///
+/// The case rejects a runner that hands a stage that brings no device the whole record: the bring-up refuses that start for its role, ahead of every stage, and the runner's call ends with that refusal in the served value's place.
+#[cfg_attr(
+    miri,
+    ignore = "reads the overflow user ID for its scratch base, which Miri's isolation refuses"
+)]
+#[test]
+fn the_runner_starts_a_stage_that_brings_no_device_over_the_record_with_no_controller() {
+    run_in_scratch(ALONE, CHILD, || {
+        let told = owned((None, None, false), true).recv_timeout(PROMPT);
+        let left: Owned = (Ok(SERVED), (0, Some(QUIET)), Some(LIVE), None);
+        assert_eq!(told, Ok(Ok(left)));
     });
 }

@@ -21,7 +21,7 @@ use super::super::cell::sim::Sim;
 use super::super::cell::state;
 use super::owner::{
     Admitting, Attacher, BOUNDS, Direct, Gated, Inside, Publisher, Recorded, Stored, Tenured,
-    admitted, boot_ticks, endpoint, receive_buffers, records, tenure,
+    admitted, boot_clock, boot_ticks, endpoint, receive_buffers, records, tenure,
 };
 use super::sizing::{self, Pattern, Wide};
 use crate::bind::FreshRecords;
@@ -37,8 +37,8 @@ use crate::storage::gate_fixture::{self, Control, Reserving, registry, reserving
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::store::Key;
 use crate::storage::{
-    BufferArena, CommandTable, DeviceRange, Disk, EngineBudget, IO_UNIT, Operation, PoolKind,
-    Refusal, ReservationLimits, ServingAuthority,
+    BootClock, BufferArena, CommandTable, DeviceRange, Disk, EngineBudget, IO_UNIT, Operation,
+    PoolKind, Refusal, ReservationLimits, ServingAuthority, ServingClock,
 };
 
 thread_local! {
@@ -189,8 +189,9 @@ impl<'a> Inside<'a, Sim<'a>> for Doubled {
     fn wrap(&mut self, capped: Capped<SimDisk>, pair: Pair) -> Capped<Reserving> {
         let bytes = capped.geometry().capacity;
         let issued = self.pinned.unwrap_or(pair);
-        let doubled =
-            reserving_as(capped.into_inner(), &self.registry, issued, 1).with_limits(self.limits);
+        let doubled = reserving_as(capped.into_inner(), &self.registry, issued, 1)
+            .with_limits(self.limits)
+            .with_medium_open();
         Capped::new(doubled, bytes).unwrap_or_else(|_| panic!("the cap of a capped disk"))
     }
 
@@ -306,6 +307,7 @@ pub(super) struct Run<'r> {
     pub(super) limit_s: u64,
     pub(super) opened: &'r dyn Fn(&Setup),
     pub(super) ticks_ns: &'r dyn Fn() -> Option<u64>,
+    pub(super) serving_clock: &'r dyn Fn() -> Box<dyn ServingClock>,
     pub(super) timed: bool,
     pub(super) time: crate::host::time_namespace::Source<'r>,
     pub(super) clock_us: &'r dyn Fn() -> Option<u64>,
@@ -331,6 +333,41 @@ pub(super) const SEED: u64 = 0x6761_7465_6400_0001;
 pub(super) const KEYS: u64 = 12;
 pub(super) const LIMIT_S: u64 = 60;
 
+/// The largest advance between two consecutive readings of [`Paced`], in microseconds.
+pub(super) const PACE_US: u64 = 10_000;
+
+/// A serving clock over the boot clock. The first reading is the boot clock's. Each later reading adds to
+/// the previous reading the elapsed boot time, capped at [`PACE_US`].
+#[derive(Default)]
+pub(super) struct Paced {
+    boot: BootClock,
+    /// The boot clock's last reading and the reading given for it.
+    last: Cell<Option<(u64, u64)>>,
+}
+
+impl Paced {
+    pub(super) fn open() -> Box<dyn ServingClock> {
+        Box::new(Self::default())
+    }
+
+    fn paced(&self, boot: u64) -> u64 {
+        let (was, gave) = self.last.get().unwrap_or((boot, boot));
+        let now = gave.saturating_add(boot.saturating_sub(was).min(PACE_US));
+        self.last.set(Some((boot, now)));
+        now
+    }
+}
+
+impl ServingClock for Paced {
+    fn now_us(&self) -> Option<u64> {
+        self.boot.now_us().map(|boot| self.paced(boot))
+    }
+
+    fn clear_suspend(&mut self) {
+        self.boot.clear_suspend();
+    }
+}
+
 impl Run<'_> {
     pub(super) fn of(ordinal: u64) -> Self {
         Self {
@@ -344,6 +381,7 @@ impl Run<'_> {
             limit_s: LIMIT_S,
             opened: &|_| {},
             ticks_ns: &boot_ticks,
+            serving_clock: &boot_clock,
             timed: true,
             time: crate::host::time_namespace::Source::INITIAL,
             clock_us: &super::super::cell::measure::clock_us,
@@ -426,6 +464,7 @@ where
                 opened: &opened,
                 intake: run.intake,
                 ticks_ns: run.ticks_ns,
+                serving_clock: run.serving_clock,
                 clock_us: run.clock_us,
                 timed: &|| run.timed,
                 time: &run.time,
@@ -538,6 +577,128 @@ fn seeded_with(
     if volume {
         let key = Key::Volume(volume_record.volume);
         client.create(key, volume_record).unwrap();
+    }
+}
+
+#[test]
+fn a_paced_reading_adds_the_boot_clock_s_advance_up_to_the_pace() {
+    let clock = Paced::default();
+    let start = 5_000_000;
+    assert_eq!(clock.paced(start), start, "the first reading");
+    assert_eq!(clock.paced(start + 400), start + 400, "below the pace");
+    let even = start + 400 + PACE_US;
+    assert_eq!(clock.paced(even), even, "an advance of the pace");
+    let stalled = even + 1_100_000;
+    assert_eq!(clock.paced(stalled), even + PACE_US, "a span of 1.1 s");
+    assert_eq!(
+        clock.paced(stalled + 7),
+        even + PACE_US + 7,
+        "the advance since the boot clock's last reading"
+    );
+    assert_eq!(
+        clock.paced(stalled),
+        even + PACE_US + 7,
+        "a boot reading below the last"
+    );
+}
+
+struct Counted(BootClock, Rc<Cell<u32>>);
+
+impl ServingClock for Counted {
+    fn now_us(&self) -> Option<u64> {
+        self.1.set(self.1.get() + 1);
+        self.0.now_us()
+    }
+
+    fn clear_suspend(&mut self) {
+        self.0.clear_suspend();
+    }
+}
+
+#[test]
+fn a_tenure_opens_the_serving_clock_of_its_run_once_and_reads_it() {
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let (opened, readings) = (Cell::new(0_u32), Rc::new(Cell::new(0_u32)));
+    let open = || -> Box<dyn ServingClock> {
+        opened.set(opened.get() + 1);
+        Box::new(Counted(BootClock::default(), Rc::clone(&readings)))
+    };
+    let run = Run {
+        serving_clock: &open,
+        ..Run::of(1)
+    };
+    let tenured = tenured_by(&mut rig, &mut Doubled::new(), &setup, run);
+    assert_eq!(
+        (tenured.open, &tenured.stopped),
+        (Opened::Cold, &Stopped::Clean),
+        "{tenured:?}"
+    );
+    assert_eq!(opened.get(), 1, "{tenured:?}");
+    assert!(readings.get() > 0, "{tenured:?}");
+}
+
+/// Each turn of the fill blocks the owner's thread for one and a half report deadlines of the device double.
+#[test]
+fn a_fill_whose_turns_outlast_the_report_deadline_is_acknowledged_on_the_paced_clock_alone() {
+    use super::super::cell::channel::Replied;
+    use super::ops::{Link, Plant};
+    use super::ops_tests::{fill, replied, served};
+    let floor = super::owner::DEADLINE_FLOOR_US;
+    let stall = Duration::from_micros(floor + floor / 2);
+    let filled = |serving_clock: &dyn Fn() -> Box<dyn ServingClock>| {
+        let setup = owner_setup();
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let (mut rig, _) = rig(&arena);
+        let mut doubled = Doubled {
+            limits: ReservationLimits::new(8, 2, floor, floor).unwrap(),
+            ..Doubled::new()
+        };
+        let link: Link = Box::new(move |(request, ended), _| {
+            if request.is_some() && ended.is_none() {
+                std::thread::sleep(stall);
+            }
+        });
+        let run = Run {
+            serving_clock,
+            ..Run::of(1)
+        };
+        let seen = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let plant = Plant {
+            link: Some(link),
+            seen: Some(Rc::clone(&seen)),
+            ..Plant::default()
+        };
+        let rigged = (&mut rig, &mut doubled, &setup);
+        let (tenured, replies) = served(rigged, run, plant, &[fill(12, 1, 0)]);
+        let seen = seen.borrow().clone();
+        (replied(&replies), seen, tenured)
+    };
+    let (paced, seen, tenured) = filled(&Paced::open);
+    assert_eq!(paced, [Replied::Acked], "{seen:?} {tenured:?}");
+    let (boot, seen, tenured) = filled(&boot_clock);
+    assert_eq!(boot, [Replied::Error], "{seen:?} {tenured:?}");
+}
+
+#[test]
+fn each_run_that_states_a_patience_of_200_ms_opens_the_paced_clock() {
+    let files = [
+        ("commands_tests.rs", include_str!("commands_tests.rs")),
+        ("reading_tests.rs", include_str!("reading_tests.rs")),
+        ("crash_tests.rs", include_str!("crash_tests.rs")),
+        ("crash_tests/point.rs", include_str!("crash_tests/point.rs")),
+        ("instants_tests.rs", include_str!("instants_tests.rs")),
+    ];
+    for (name, text) in files {
+        let runs: Vec<&str> = (text.split("let run = Run {").skip(1))
+            .filter_map(|rest| rest.split_once("..Run::of("))
+            .map(|(run, _)| run)
+            .filter(|run| run.contains("200_000"))
+            .collect();
+        assert_eq!(runs.len(), 1, "{name}: {runs:?}");
+        let paced = runs[0].contains("\n            serving_clock: &Paced::open,\n");
+        assert!(paced, "{name}: {}", runs[0]);
     }
 }
 
@@ -2135,10 +2296,11 @@ fn a_serving_tenure_that_ends_through_a_retirement_request_parks_and_returns() {
         "the park published its parked status and ended on the stop the owner's release raised"
     );
     let parked = last.expect("a parked status");
+    let entry = parked.entry.expect("the entry of the tenure that ended");
     assert_eq!(
-        (parked.entry.is_none(), parked.ended.is_some()),
+        (entry.tenure.is_some(), parked.ended.is_some()),
         (true, true),
-        "the gated duties hold no status link, so the parked status carries the exit's label and no entry"
+        "the duties publish through the link, so the parked status keeps the tenure's entry"
     );
     assert_eq!(counts, (1, 0));
 }
@@ -2149,7 +2311,6 @@ fn a_serving_tenure_that_ends_through_a_retirement_request_parks_and_returns() {
 #[test]
 fn a_returned_driver_whose_stop_the_rig_could_not_prove_runs_no_park_and_publishes_no_parked_status()
  {
-    use crate::failover::report::Phase;
     let mut doubled = Doubled {
         unstopped: Unstopped::AtStop,
         ..Doubled::new()
@@ -2161,9 +2322,9 @@ fn a_returned_driver_whose_stop_the_rig_could_not_prove_runs_no_park_and_publish
         "{tenured:?}"
     );
     assert_eq!(
-        (left, last.map(|status| status.phase)),
-        (None, Some(Phase::Starting)),
-        "no park ran behind the stop the rig could not prove, and the link's cell holds no parked status"
+        (left, last),
+        (None, None),
+        "no park ran behind the stop the rig could not prove, and the serving turns emptied the link's cell"
     );
     assert_eq!(counts, (1, 0), "the driver was stopped once");
 }
@@ -3350,7 +3511,7 @@ fn identity(path: &std::path::Path) -> (u64, u64) {
 
 /// The file of the host-local record of `setup`: its device and inode, and its bytes. A persist of the record
 /// installs a new file, of another inode, whatever bytes it holds.
-fn local_file(setup: &Setup) -> ((u64, u64), Vec<u8>) {
+pub(super) fn local_file(setup: &Setup) -> ((u64, u64), Vec<u8>) {
     let path = setup.state.join("authority");
     (identity(&path), std::fs::read(&path).unwrap())
 }
@@ -7554,6 +7715,7 @@ fn a_clock_that_panics_reads_as_a_failed_clock_with_the_driver_stopped_or_contai
     // the 65th reading may come ahead of the open's submission or behind it.
     for (behind, strict) in [(0_u32, true), (1, true), (8, true), (64, false)] {
         let setup = owner_setup();
+        let arena = shape().arena(TestPlatform::heap(4096));
         let mut rig = Sim::new(&arena, shape().bytes);
         let started = Rc::new(Cell::new(false));
         let seen = Rc::clone(&started);
@@ -8899,7 +9061,7 @@ fn a_seeding_cut_behind_its_volume_record_is_refused_store_at_the_next_start_and
     assert_eq!(judged, (false, "check:5".to_owned(), None));
 }
 
-fn first_attach(setup: &Setup) -> AttachmentEvent {
+pub(super) fn first_attach(setup: &Setup) -> AttachmentEvent {
     let binding = crate::failover::fresh::tests::local_record()
         .binding()
         .clone();

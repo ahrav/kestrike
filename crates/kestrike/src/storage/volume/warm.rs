@@ -99,7 +99,8 @@
 //! - BOUNDED: the stage refuses a load whose [`warm_bytes`] the engine budget cannot hold; the conversion holds the
 //!   load's own entries and hands the consumed chunks to helper jobs that free them after the commit or a refused
 //!   conversion; each install
-//!   tick takes at most [`INSTALL_RUN`] entries per lane and each publication tick as many pairs per destination; the
+//!   tick takes at most [`INSTALL_RUN`] entries per lane, the last install tick also reads each slot's word at most
+//!   once in the search for the policy list's tail, and each publication tick takes as many pairs per destination; the
 //!   marks walk the bitmap once, and the allocator's hold resets the allocator's tables and walks its runs twice, to
 //!   check and count them and to build the free index. A withdrawal waits for the hold in progress: at most that
 //!   reset and those walks, one install tick, or the commit's ledger read and readiness event. The decode keeps at most
@@ -161,7 +162,7 @@ pub struct WarmSource {
     ancestry: Ancestry,
     layout: Layout,
     reader: u64,
-    coverage: Coverage,
+    coverage: Arc<Coverage>,
     captures: bool,
 }
 
@@ -174,7 +175,7 @@ impl WarmSource {
         record: &ShardRecord,
         layout: Layout,
         session: &Session,
-        coverage: &Coverage,
+        coverage: &Arc<Coverage>,
     ) -> Option<Self> {
         Some(Self {
             shard: record.shard,
@@ -183,7 +184,7 @@ impl WarmSource {
             ancestry: record.ancestry,
             layout,
             reader: session.get(),
-            coverage: coverage.clone(),
+            coverage: Arc::clone(coverage),
             captures: false,
         })
     }
@@ -202,18 +203,22 @@ impl WarmSource {
         self.named
     }
 
+    #[cfg(test)]
+    pub(crate) fn shares(&self, coverage: &Arc<Coverage>) -> bool {
+        Arc::ptr_eq(&self.coverage, coverage)
+    }
+
     pub(super) fn sourced(&self) -> Sourced<'_> {
         Sourced {
             layout: &self.layout,
             named: self.named,
             cut: self.cut,
             ancestry: self.ancestry.as_slice(),
-            coverage_bytes: self.coverage.heap_bytes(),
         }
     }
 
     pub(super) fn uncovered(mut self) -> Self {
-        self.coverage = self.coverage.emptied();
+        self.coverage = Arc::new(self.coverage.emptied());
         self
     }
 }
@@ -225,8 +230,6 @@ pub(crate) struct Sourced<'v> {
     pub(crate) named: NamedCheckpoint,
     pub(crate) cut: u64,
     pub(crate) ancestry: &'v [crate::failover::records::Suffix],
-    /// `coverage_bytes` counts the source's coverage heap allocation toward the shared-memory estimate.
-    pub(crate) coverage_bytes: usize,
 }
 
 /// The inputs of a warm read, which attach computes once from the storage and the driver: the limits the decode checks
@@ -288,8 +291,7 @@ impl Planned {
         );
         let shared = composed
             .index
-            .map_or(0, |index| index.inventory().geometry_bytes)
-            .checked_add(source.coverage_bytes)?;
+            .map_or(0, |index| index.inventory().geometry_bytes);
         let warm = warm_estimate(load, payload_units, (lanes, groups, shared))?;
         let window = Charge::decode(read_len as usize);
         let charged = held.checked_mul(window.input.checked_add(window.output)?)?;
@@ -378,17 +380,15 @@ pub(super) fn clock_verdict(
     Recovery::new(&contract.encode(), contract, reading, *sample).verdict()
 }
 
-/// `destinations` returns the count of enabled shards a warm load installs into.
-///
 /// # Errors
 ///
 /// `destinations` returns `MetadataFailed` when the storage has no index and `Unloadable(Limits)` when the index
 /// has zero enabled shards.
-pub(super) fn destinations(index: Option<&ValidatedIndex>) -> Result<usize, MetadataOutcome> {
+pub(super) fn destinations(index: Option<&ValidatedIndex>) -> Result<(), MetadataOutcome> {
     match index.map(|index| index.enabled().len()) {
         None => Err(MetadataOutcome::MetadataFailed),
         Some(0) => Err(MetadataOutcome::Unloadable(LoadRefusal::Limits)),
-        Some(count) => Ok(count),
+        Some(_) => Ok(()),
     }
 }
 
@@ -928,12 +928,11 @@ pub(super) fn warm_bytes(
     load: &SlotLoad,
     payload_units: u64,
     (lanes, index): (usize, &ValidatedIndex),
-    coverage: &Coverage,
 ) -> Option<usize> {
     let groups = groups_of(index).1;
     let chunks: usize = load.shards.iter().map(Vec::len).sum();
     let entries: usize = load.shards.iter().flatten().map(Chunk::len).sum();
-    let shared = (index.inventory().geometry_bytes).checked_add(coverage.heap_bytes())?;
+    let shared = index.inventory().geometry_bytes;
     warm_estimate(
         (entries, chunks, load.shards.len()),
         payload_units,
@@ -952,8 +951,8 @@ pub(super) fn warm_bytes(
 /// lane the two run cursors, both copies of the two run slices and the two run counts of an install tick; the
 /// consumed-chunk lists and the pieces' split lists; and the attempt's fixed state, its `Warm` record and per lane a
 /// merge, a tick's fold and the tick's three run lists, its run list, reservation, work, result, refusal and counts;
-/// each piece's chunks slice and the copy the free jobs split off; and the coverage and routing `Arc` blocks,
-/// including `shared_bytes`, the heap bytes of the coverage copy's tables and the routing copy's geometry
+/// each piece's chunks slice and the copy the free jobs split off; and the routing `Arc` block,
+/// including `shared_bytes`, the heap bytes of the routing copy's geometry
 /// tables. Scoped workers' spawn state is allocated beside this estimate.
 fn warm_estimate(
     (entries, chunks, destinations): (usize, usize, usize),
@@ -965,10 +964,9 @@ fn warm_estimate(
     let emptied = (entries / 64)
         .checked_add(4 * lanes + 1)?
         .checked_mul(3 * size_of::<usize>())?;
-    // Each `Arc` block holds two counts beside its value.
-    let shared =
-        (4 * size_of::<usize>() + size_of::<Coverage>() + size_of::<(KeyHasher, ValidatedIndex)>())
-            .checked_add(shared_bytes)?;
+    // The `Arc` block holds two counts beside its value.
+    let shared = (2 * size_of::<usize>() + size_of::<(KeyHasher, ValidatedIndex)>())
+        .checked_add(shared_bytes)?;
     let tick = size_of::<Vec<&[Placed]>>()
         + size_of::<u64>()
         + size_of::<((Lane<'static>, Vec<&[Placed]>), usize)>()
@@ -1406,9 +1404,10 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     pub(super) fn stage_warm(
         &mut self,
         load: SlotLoad,
-        coverage: Coverage,
+        coverage: impl Into<Arc<Coverage>>,
         certified: Vec<(u64, u64)>,
     ) {
+        let coverage = coverage.into();
         let contracts = self.storage.clock.encode();
         debug_assert!(
             self.metadata.fenced.is_some(),
@@ -1452,7 +1451,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let lanes = (self.storage.recovery.helpers as usize).max(1);
         let payload_units = self.descriptor.geometry.payload_units();
         let groups = groups_of(&index.geometry);
-        let fits = warm_bytes(&load, payload_units, (lanes, &index.geometry), &coverage)
+        let fits = warm_bytes(&load, payload_units, (lanes, &index.geometry))
             .is_some_and(|bytes| self.budget.charge(bytes).is_ok());
         let refused = refused.or((!fits).then_some((LoadRefusal::Memory, None)));
         let sample = self.recovery_sample();
@@ -1513,7 +1512,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             converted: Vec::with_capacity(queued.len()),
             destinations,
             held: Vec::new(),
-            coverage: (!queued.is_empty()).then(|| Arc::new(coverage)),
+            coverage: (!queued.is_empty()).then_some(coverage),
             queued,
             split,
             routing,
@@ -1562,7 +1561,11 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     ///
     /// Once the attach passed its gate and submitted a probe.
     #[cfg(test)]
-    pub(crate) fn assume_warm(&mut self, load: SlotLoad, coverage: Coverage) -> Result<(), ()> {
+    pub(crate) fn assume_warm(
+        &mut self,
+        load: SlotLoad,
+        coverage: Arc<Coverage>,
+    ) -> Result<(), ()> {
         let gate = super::fence::Fenced::assumed();
         match &self.metadata.phase {
             Phase::Gate { .. } => self.authority.pending_fence = Some(gate),
@@ -1575,7 +1578,10 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             _ => return Err(()),
         }
         self.budget = EngineBudget::unlimited();
-        self.metadata.assumed = Some(Box::new(super::metadata::Assumed { load, coverage }));
+        self.metadata.assumed = Some(Box::new(super::metadata::Assumed {
+            load,
+            coverage: Arc::unwrap_or_clone(coverage),
+        }));
         Ok(())
     }
 
@@ -1588,7 +1594,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     pub(super) fn begin_warm(&mut self, (source, planned): (WarmSource, Planned)) {
         let index = self.storage.index();
         let index = match (index, destinations(index.map(|index| &index.geometry))) {
-            (Some(index), Ok(_)) => index,
+            (Some(index), Ok(())) => index,
             (_, Err(MetadataOutcome::Unloadable(refusal))) => {
                 return self.refuse(refusal, None, None);
             }

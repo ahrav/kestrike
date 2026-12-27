@@ -100,6 +100,7 @@ enum Action {
 /// together choose one action.
 struct Arguments {
     action: Action,
+    /// The volume a bind binds, or the volume a release expects its record to name.
     volume: Option<String>,
     kind: Option<DeviceKind>,
     serial: Option<String>,
@@ -120,7 +121,7 @@ impl Arguments {
 
 fn usage(message: &str) -> ExitCode {
     eprintln!(
-        "kestrike-bind: {message}; give --wc-manifest <file> with --volume <id> [--kind <ebs|nvme|hdd>] [--serial <text>], --eni <id> --peer <ipv4>..., or both, [--allow-no-iommu] [--earlier-boot]; or --release; or --move-kept with --state-dir <dir>; and optionally --state-dir <dir> and --other-state-dir <dir>...; --help prints the usage and requirements"
+        "kestrike-bind: {message}; give --wc-manifest <file> with --volume <id> [--kind <ebs|nvme|hdd>] [--serial <text>], --eni <id> --peer <ipv4>..., or both, [--allow-no-iommu] [--earlier-boot]; or --release [--volume <id>]; or --move-kept with --state-dir <dir>; and optionally --state-dir <dir> and --other-state-dir <dir>...; --help prints the usage and requirements"
     );
     ExitCode::from(USAGE)
 }
@@ -236,7 +237,6 @@ fn choose_one(given: &Given) -> Option<Slip> {
         }
     } else if given.release {
         let bind = [
-            (given.volume, "--volume"),
             (given.eni, "--eni"),
             (given.peers, "--peer"),
             (given.manifest, "--wc-manifest"),
@@ -753,29 +753,62 @@ fn identity_slip(error: &IdentityError, arguments: &Arguments) -> Option<Slip> {
         IdentityError::KindModel {
             kind,
             read: Some(model),
-        } => Slip::of(
-            format!("the controller's model {model:?} is no model of --kind {kind}"),
-            format!(
-                "give the --kind whose rows name that model, of these: {}; or the {} of the \
-                 controller meant",
-                identity_rows(|model, _| format!("{model:?}")),
-                arguments.selector()
-            ),
-        ),
+        } => {
+            let cause = format!("the controller's model {model:?} is no model of --kind {kind}");
+            let rows = identity_rows(|model, _| format!("{model:?}"));
+            let selector = arguments.selector();
+            // A model that no row of any kind names leaves no `--kind` to give.
+            let remedy = match identities().any(|(_, named, _)| named == model) {
+                true => format!(
+                    "give the --kind whose rows name that model, of these: {rows}; or the \
+                     {selector} of the controller meant"
+                ),
+                false => format!(
+                    "stop, and {ESCALATE}: this build binds a controller of a model its rows name \
+                     alone, of these: {rows}; no row of any kind names the model read, and no \
+                     option changes that; where the {selector} names another controller than \
+                     the one meant, give the {selector} of the controller meant"
+                ),
+            };
+            Slip::of(cause, remedy)
+        }
         IdentityError::KindPci {
             kind,
             read: Some((vendor, device)),
-        } => Slip::of(
-            format!(
+        } => {
+            let cause = format!(
                 "the controller's PCI pair {vendor:04x}:{device:04x} is no pair of --kind {kind}"
-            ),
-            format!(
-                "give the --kind whose rows name that pair, of these: {}; or the {} of the \
-                 controller meant",
-                identity_rows(|_, (vendor, device)| format!("{vendor:04x}:{device:04x}")),
-                arguments.selector()
-            ),
-        ),
+            );
+            // Resolution answers `KindPci` only for a controller whose model a row of the kind names, so a
+            // pair that no row of any kind names leaves no other `--kind` to give.
+            let remedy = match identities().any(|(_, _, pci)| pci == (*vendor, *device)) {
+                true => format!(
+                    "give the --kind whose rows name that pair, of these: {}; or the {} of the \
+                     controller meant",
+                    identity_rows(|_, (vendor, device)| format!("{vendor:04x}:{device:04x}")),
+                    arguments.selector()
+                ),
+                false => {
+                    let rows: Vec<String> = identities()
+                        .filter(|(of, _, _)| of == kind)
+                        .map(|(of, model, (vendor, device))| {
+                            format!("{of} {model:?} {vendor:04x}:{device:04x}")
+                        })
+                        .collect();
+                    format!(
+                        "stop, and {ESCALATE}: the controller's model is a model of --kind {kind}, \
+                         and under --kind {kind} this build binds a controller of such a model on \
+                         the PCI pair its row names alone, of these: {}; no row of any kind names \
+                         the pair read, and no option changes that; where the {selector} names \
+                         another controller than the one meant, give the {selector} of the \
+                         controller meant",
+                        rows.join(", "),
+                        selector = arguments.selector()
+                    )
+                }
+            };
+            Slip::of(cause, remedy)
+        }
         IdentityError::SerialStated { kind } => Slip::of(
             format!(
                 "the command gives --serial, and under --kind {kind} the controller's serial is \
@@ -911,8 +944,9 @@ fn unverifiable(what: &str) -> Option<String> {
         }
         "tables" => {
             "the IPv4 route listings, or the IPv6 ones in a network namespace that holds an \
-             IPv6 address, show no route with no encapsulation that lists a table, as where \
-             the host's table names file names a table all"
+             IPv6 address, or that holds none while the kernel's own listing of its IPv6 \
+             routes holds a route or could not be read, show no route with no encapsulation \
+             that lists a table, as where the host's table names file names a table all"
         }
         "network" => {
             "the tool could not show, from the mount table and the namespace files of /proc, \
@@ -1160,6 +1194,16 @@ fn bind_slip(
             )
         }
         BindError::EarlierRecord(unmet) => earlier_record_slip(*unmet, arguments),
+        BindError::OtherVolume { expected, recorded } => {
+            let names = match recorded {
+                Some(volume) => format!("the volume {volume}"),
+                None => "no volume, as the record of an ENI alone does".to_owned(),
+            };
+            Slip::of(
+                format!("the record {record} names {names}, and --volume gave {expected}"),
+                left_in_place(&record),
+            )
+        }
         BindError::Wc(WcError::Kernel(fault)) => kernel_slip(fault, arguments),
         BindError::Wc(WcError::Interface(symbol)) => interface_slip(symbol, arguments, manifest),
         BindError::Wc(WcError::Loaded(name)) => loaded_slip(name, arguments, manifest),
@@ -1352,8 +1396,23 @@ fn shown(value: &str) -> String {
 fn record_slip(error: &MappingsError, arguments: &Arguments) -> Option<Slip> {
     let record = arguments.record();
     let release = arguments.reads_record();
+    // A release that named its volume could not compare a volume from a record whose format this
+    // build refused, its own or another owner's, and another build's release knows no expected
+    // volume, so this remedy names no build.
+    let named = matches!(arguments.action, Action::Release) && arguments.volume.is_some();
+    let uncompared = "this build could not compare a volume from the record whose format it \
+                      refused: leave each record in place, run no release of it with this build \
+                      or with another, and escalate with this output to the owner of the host's \
+                      bindings";
+    let no_build = |slip: Slip| match named {
+        true => Slip {
+            remedy: uncompared.to_owned(),
+            ..slip
+        },
+        false => slip,
+    };
     match error {
-        MappingsError::Version => format_slip(None, arguments),
+        MappingsError::Version => format_slip(None, arguments).map(no_build),
         MappingsError::OtherVersion {
             record: format,
             build,
@@ -1362,10 +1421,12 @@ fn record_slip(error: &MappingsError, arguments: &Arguments) -> Option<Slip> {
             let others = arguments.others.iter().map(|other| mappings_path(other));
             let (holds, named) =
                 stated_formats(&read_formats(own.into_iter().chain(others))).unwrap_or_default();
-            format_slip(Some((*format, *build)), arguments).map(|slip| Slip {
-                cause: format!("{}{holds}", slip.cause),
-                remedy: format!("{}{named}", slip.remedy),
-            })
+            format_slip(Some((*format, *build)), arguments)
+                .map(|slip| Slip {
+                    cause: format!("{}{holds}", slip.cause),
+                    remedy: format!("{}{named}", slip.remedy),
+                })
+                .map(no_build)
         }
         MappingsError::Instance if release => Slip::of(
             format!(
@@ -1555,7 +1616,7 @@ fn kernel_slip(fault: &KernelFault, arguments: &Arguments) -> Option<Slip> {
                      the present /boot/config-{running} released by its owner, once its \
                      dataplane has stopped; then restore that file to the \
                      configuration the binding was made under and run this release again with \
-                     the same --state-dir and --other-state-dir arguments, with every other \
+                     the same arguments, with every other \
                      bind, release and client start kept off the directory until it takes its \
                      lock; where such a binding cannot be released or the file cannot be \
                      restored, escalate with this output to the owner of the host's bindings, \
@@ -1688,7 +1749,7 @@ fn loaded_slip(name: &str, arguments: &Arguments, manifest: Option<&WcManifest>)
              from the approving deployment's files, whose SHA-256 and srcversion match their \
              lines, each in place of a loaded one of another srcversion, unload every other of \
              vfio, vfio_pci_core and vfio_pci, and run this release again with the same \
-             --state-dir and --other-state-dir arguments, with every other bind, release and \
+             arguments, with every other bind, release and \
              client start kept off the directory until it takes its lock; where another binding \
              cannot be released, as where its dataplane runs or its own release refuses, where \
              that hold cannot be kept, or where the modules cannot be returned to the ones that \
@@ -2368,10 +2429,18 @@ fn reported(
     status
 }
 
+/// Every release of the tool passes through `released_line`. A release that names a volume is
+/// [`Binder::release_expecting`]: it compares the volume with the record's or refuses, and a state directory
+/// that holds no record is the refusal of its read. A release that names none is [`Binder::release_found`],
+/// which answers `None` for such a directory, and that answer is the line `nothing to release`.
 fn released_line(
     binder: &Binder<SysfsKernel>,
     arguments: &Arguments,
 ) -> (Result<String, BindError>, Vec<KeptStaging>) {
+    if let Some(volume) = &arguments.volume {
+        let (released, kept) = binder.release_expecting(&arguments.others, volume);
+        return (released.map(verdict), kept);
+    }
     let (found, kept) = binder.release_found(&arguments.others);
     let line = found.map(|found| match found {
         Some(released) => verdict(released),
@@ -3037,7 +3106,7 @@ mod tests {
         };
         let release_one = Given {
             release: true,
-            volume: true,
+            kind: true,
             ..Given::default()
         };
         let no_action = Given {
@@ -3058,7 +3127,7 @@ mod tests {
             peers: true,
             ..Given::default()
         };
-        let first = "kestrike-bind: choose one action; give --wc-manifest <file> with --volume <id> [--kind <ebs|nvme|hdd>] [--serial <text>], --eni <id> --peer <ipv4>..., or both, [--allow-no-iommu] [--earlier-boot]; or --release; or --move-kept with --state-dir <dir>; and optionally --state-dir <dir> and --other-state-dir <dir>...";
+        let first = "kestrike-bind: choose one action; give --wc-manifest <file> with --volume <id> [--kind <ebs|nvme|hdd>] [--serial <text>], --eni <id> --peer <ipv4>..., or both, [--allow-no-iommu] [--earlier-boot]; or --release [--volume <id>]; or --move-kept with --state-dir <dir>; and optionally --state-dir <dir> and --other-state-dir <dir>...";
         let cases: [(&Given, &[&str], &[&str]); 6] = [
             (
                 &release,
@@ -3067,8 +3136,8 @@ mod tests {
             ),
             (
                 &release_one,
-                &["--release came with --volume, an option of a bind"],
-                &["drop --volume from the release"],
+                &["--release came with --kind, an option of a bind"],
+                &["drop --kind from the release"],
             ),
             (
                 &no_action,
@@ -3124,15 +3193,20 @@ mod tests {
             let bind_option =
                 given.allow_no_iommu || given.manifest || given.peers || given.earlier_boot;
             let stated = given.kind || given.serial;
-            let peers_fit = given.eni != !given.peers;
             let alone = !(given.release || binding || bind_option || stated || given.others);
+            let bind_only = given.eni
+                || given.peers
+                || given.manifest
+                || given.allow_no_iommu
+                || given.earlier_boot
+                || given.kind
+                || given.serial;
             let refused = match given.move_kept {
                 true => !(alone && given.state_dir),
-                false => {
-                    given.release == binding
-                        || (given.release && (bind_option || stated))
-                        || (binding && !peers_fit)
-                }
+                false => match given.release {
+                    true => bind_only,
+                    false => !(given.volume || given.eni) || given.eni != given.peers,
+                },
             };
             let slip = choose_one(&given);
             assert_eq!(slip.is_some(), refused, "{bits:012b}");
@@ -3142,6 +3216,34 @@ mod tests {
                     "{bits:012b}"
                 );
             }
+        }
+    }
+
+    /// A release reads `--volume` as the volume it expects its record to name, in either form of the
+    /// ID, and takes no other option of a bind beside it. Each refusal is the reader's: a value that
+    /// is missing, outside the grammar or given twice, and each option that only a bind takes.
+    #[test]
+    fn a_release_reads_an_expected_volume_and_refuses_each_other_option_of_a_bind_beside_it() {
+        for volume in [VOLUME, "vol0123456789abcdef0"] {
+            let parsed = release_request(&["--volume", volume]);
+            assert!(matches!(parsed.action, Action::Release), "{volume}");
+            assert_eq!(parsed.volume.as_deref(), Some(volume));
+        }
+        assert_eq!(release_request(&[]).volume, None);
+        let refused: [&[&str]; 8] = [
+            &["--volume"],
+            &["--volume", "volume-1"],
+            &["--volume", VOLUME, "--volume", VOLUME],
+            &["--volume", VOLUME, "--kind", "ebs"],
+            &["--volume", VOLUME, "--serial", "AWS1"],
+            &["--volume", VOLUME, "--allow-no-iommu"],
+            &["--volume", VOLUME, "--earlier-boot"],
+            &["--volume", VOLUME, "--wc-manifest", MANIFEST],
+        ];
+        for extra in refused {
+            let words = [&["--release", "--state-dir", STATE][..], extra].concat();
+            let read = arguments(words.iter().map(OsString::from));
+            assert!(read.is_err(), "{extra:?}");
         }
     }
 
@@ -4045,7 +4147,7 @@ mod tests {
                 &["is ab12", "the record /run/kb/mappings holds is cd34"],
                 &[
                     "first have each other binding of this host whose release passes under the present /boot/config-6.1.0-wc released by its owner, once its dataplane has stopped; then restore that file to the configuration the binding was made under",
-                    "run this release again with the same --state-dir and --other-state-dir arguments, with every other bind, release and client start kept off the directory until it takes its lock",
+                    "run this release again with the same arguments, with every other bind, release and client start kept off the directory until it takes its lock",
                     "where such a binding cannot be released or the file cannot be restored, escalate with this output",
                     "leave the record /run/kb/mappings in place",
                 ],
@@ -4291,7 +4393,7 @@ mod tests {
                 "where the record's wc.modules line names no vfio_pci, change no module and escalate with this output to the owner of the host's bindings",
                 "otherwise first have every other binding of this host released by its owner, once its dataplane has stopped, and keep every bind and client start off this host until the modules that manifest approves stand, then load those modules from the approving deployment's files",
                 "each in place of a loaded one of another srcversion",
-                "run this release again with the same --state-dir and --other-state-dir arguments, with every other bind, release and client start kept off the directory until it takes its lock",
+                "run this release again with the same arguments, with every other bind, release and client start kept off the directory until it takes its lock",
                 "where another binding cannot be released, as where its dataplane runs or its own release refuses, where that hold cannot be kept, or where the modules cannot be returned to the ones that manifest approves, escalate",
                 "leave the record /run/kb/mappings in place",
             ],
@@ -4646,6 +4748,119 @@ mod tests {
         assert_eq!(bind_lines(&denied, &release_request(&[]), None).len(), 1);
     }
 
+    /// A release that names its volume and meets a record of another format could not compare a
+    /// volume from that record, its own or another owner's behind a compare that passed.
+    /// Its remedy leaves each record in place and escalates, with and without other directories,
+    /// since either directory's record can raise the refusal. It sends nobody to another build's
+    /// release: that build knows no expected volume, so its release would restore or clear a
+    /// record that no request compared. The row of a record whose one format line names another
+    /// format is the one whose remedy names that build's release where the release named no
+    /// volume, so a remedy chosen on `Version` alone fails it. Over that record the cause keeps
+    /// both formats and the record's first line.
+    #[test]
+    fn a_named_release_over_a_record_of_another_format_is_sent_to_no_other_build_s_release() {
+        let other = BindError::Mappings(MappingsError::OtherVersion {
+            record: 3,
+            build: 4,
+        });
+        let rows = [
+            (
+                &BindError::Mappings(MappingsError::Version),
+                "kestrike-bind: Mappings(Version)",
+                "holds no format= line of the format this build writes",
+            ),
+            (
+                &other,
+                "kestrike-bind: Mappings(OtherVersion { record: 3, build: 4 })",
+                "holds mappings format 3 in its format= line, and this build reads and writes \
+                 format 4 alone",
+            ),
+        ];
+        let alone = ["--volume", VOLUME];
+        let beside = ["--volume", VOLUME, "--other-state-dir", "/run/b"];
+        for (refused, first, cause) in rows {
+            for extra in [&alone[..], &beside[..]] {
+                let lines = bind_lines(refused, &release_request(extra), None);
+                assert_slip(
+                    &lines,
+                    first,
+                    &[cause],
+                    &[
+                        "this build could not compare a volume from the record whose format it refused",
+                        "leave each record in place, run no release of it with this build or with another",
+                        "escalate with this output to the owner of the host's bindings",
+                    ],
+                );
+                for word in ["that build", "kestrike-bind --release"] {
+                    assert!(
+                        !lines[2].contains(word),
+                        "{first}, {extra:?}, {word:?}: {}",
+                        lines[2]
+                    );
+                }
+            }
+        }
+        let base = std::env::var_os("TMPDIR").map_or_else(std::env::temp_dir, PathBuf::from);
+        let state = base.join(format!(
+            "kestrike-bind-named-release-{}",
+            std::process::id()
+        ));
+        std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700)
+            .create(&state)
+            .expect("premise: a fresh directory of this case");
+        let record = state.join("mappings");
+        std::fs::write(&record, "format=3\ninstance=i-0\n").unwrap();
+        let state_dir = state.to_str().unwrap();
+        let named = request(&["--release", "--volume", VOLUME, "--state-dir", state_dir]);
+        let lines = bind_lines(&other, &named, None);
+        std::fs::remove_dir_all(&state).unwrap();
+        let record = record.display();
+        assert_eq!(
+            lines[1],
+            format!(
+                "kestrike-bind: cause: the record {record} holds mappings format 3 in its format= \
+                 line, and this build reads and writes format 4 alone: the first line of {record} \
+                 states format 3, and this build writes format 4"
+            )
+        );
+    }
+
+    /// A bind with `--earlier-boot` reads the record as a release does, and it names a volume, the
+    /// one it binds. Behind a record of another format its remedy is the bind's own, with and
+    /// without other directories: it holds none of the words of the remedy of a release that named
+    /// its volume. A remedy chosen by "the command reads the record and names a volume"
+    /// prints those words for this bind.
+    #[test]
+    fn a_bind_over_an_earlier_boot_s_record_of_another_format_is_not_told_a_release_compared_no_volume()
+     {
+        let rows = [
+            (
+                BindError::Mappings(MappingsError::Version),
+                "make no release and no bind over it with any build",
+            ),
+            (
+                BindError::Mappings(MappingsError::OtherVersion {
+                    record: 3,
+                    build: 4,
+                }),
+                "state what wrote it",
+            ),
+        ];
+        let alone = ["--earlier-boot"];
+        let beside = ["--earlier-boot", "--other-state-dir", "/run/b"];
+        for (refused, own) in &rows {
+            for extra in [&alone[..], &beside[..]] {
+                let lines = bind_lines(refused, &bind_request(extra), None);
+                assert_eq!(lines.len(), 3, "{refused}, {extra:?}: {lines:#?}");
+                assert!(
+                    lines[2].contains(own) && !lines[2].contains("could not compare a volume"),
+                    "{refused}, {extra:?}: {}",
+                    lines[2]
+                );
+            }
+        }
+    }
+
     #[test]
     fn a_record_of_another_format_instance_or_boot_names_the_record_and_leaves_it_in_place() {
         let others = ["--other-state-dir", "/run/b", "--other-state-dir", "/run/c"];
@@ -4890,6 +5105,44 @@ mod tests {
         }
     }
 
+    /// A release that named a volume and read a record of another volume, or of none, prints both
+    /// volumes in its first line and its cause, and its remedy leaves the record in place: it names
+    /// another `--state-dir` or the escalation, and no volume to name in its place.
+    #[test]
+    fn a_release_whose_record_names_another_volume_or_none_names_both_and_leaves_the_record_in_place()
+     {
+        let release = release_request(&["--volume", VOLUME]);
+        let remedy = [
+            "where the binding meant belongs to another directory, give that one as --state-dir",
+            "otherwise escalate with this output to the owner of the host's bindings, and leave the \
+             record /run/kb/mappings in place",
+        ];
+        let rows = [
+            (
+                Some("vol-0fedcba9876543210"),
+                "kestrike-bind: OtherVolume { expected: \"vol-0123456789abcdef0\", recorded: \
+                 Some(\"vol-0fedcba9876543210\") }",
+                "the record /run/kb/mappings names the volume vol-0fedcba9876543210, and --volume \
+                 gave vol-0123456789abcdef0",
+            ),
+            (
+                None,
+                "kestrike-bind: OtherVolume { expected: \"vol-0123456789abcdef0\", recorded: None }",
+                "the record /run/kb/mappings names no volume, as the record of an ENI alone does, \
+                 and --volume gave vol-0123456789abcdef0",
+            ),
+        ];
+        for (recorded, first, cause) in rows {
+            let refused = BindError::OtherVolume {
+                expected: VOLUME.into(),
+                recorded: recorded.map(str::to_owned),
+            };
+            let lines = bind_lines(&refused, &release, None);
+            assert_slip(&lines, first, &[cause], &remedy);
+            assert!(!lines[2].contains("--volume"), "{lines:#?}");
+        }
+    }
+
     #[test]
     fn a_record_of_another_format_names_its_format_this_build_s_and_the_answer_of_a_build_that_writes_it()
      {
@@ -5101,6 +5354,7 @@ mod tests {
                     "give the --kind whose rows name that model",
                     "ebs \"Amazon Elastic Block Store\"",
                     "nvme \"Amazon EC2 NVMe Instance Storage\"",
+                    "or the --serial of the controller meant",
                 ],
             ),
             (
@@ -5153,6 +5407,93 @@ mod tests {
         assert_eq!(
             bind_lines(&BindError::Identity(unread), &stated, None),
             ["kestrike-bind: identity: kind-model kind=nvme model=unreadable"]
+        );
+        // Resolution answers `kind-pci` only for a controller whose model a row of the kind names. Where no row of
+        // any kind names the pair it read, no other `--kind` is the remedy: the remedy names the rows of the
+        // stated kind alone, both of them under `hdd`, orders the escalation, and keeps the selector of the
+        // controller meant for a command that named another: `--volume`, or `--serial` where one is stated.
+        let unlisted = |kind, device, arguments: &Arguments| {
+            let error = IdentityError::KindPci {
+                kind,
+                read: Some((0x1d0f, device)),
+            };
+            bind_lines(&BindError::Identity(error), arguments, None)
+        };
+        assert_eq!(
+            unlisted(DeviceKind::Ebs, 0x0065, &bind),
+            [
+                "kestrike-bind: identity: kind-pci kind=ebs pci=1d0f:0065",
+                "kestrike-bind: cause: the controller's PCI pair 1d0f:0065 is no pair of --kind ebs",
+                "kestrike-bind: remedy: stop, and escalate with this output to the owner of the host's \
+                 bindings: the controller's model is a model of --kind ebs, and under --kind ebs this \
+                 build binds a controller of such a model on the PCI pair its row names alone, of \
+                 these: ebs \"Amazon Elastic Block Store\" 1d0f:8061; no row of any kind names the pair \
+                 read, and no option changes that; where the --volume names another controller than \
+                 the one meant, give the --volume of the controller meant",
+            ]
+        );
+        assert_eq!(
+            unlisted(DeviceKind::Hdd, 0x0061, &stated),
+            [
+                "kestrike-bind: identity: kind-pci kind=hdd pci=1d0f:0061",
+                "kestrike-bind: cause: the controller's PCI pair 1d0f:0061 is no pair of --kind hdd",
+                "kestrike-bind: remedy: stop, and escalate with this output to the owner of the host's \
+                 bindings: the controller's model is a model of --kind hdd, and under --kind hdd this \
+                 build binds a controller of such a model on the PCI pair its row names alone, of \
+                 these: hdd \"Amazon Elastic Block Store\" 1d0f:8061, hdd \"Amazon EC2 NVMe Instance \
+                 Storage\" 1d0f:cd02; no row of any kind names the pair read, and no option changes \
+                 that; where the --serial names another controller than the one meant, give the \
+                 --serial of the controller meant",
+            ]
+        );
+        // Resolution answers `kind-model` where no row of the stated kind names the model it read. Where no row of
+        // any kind names that model, no `--kind` is the remedy either: the remedy orders the escalation, lists each
+        // row's model, and keeps the selector of the controller meant, `--volume`, or `--serial` where one is
+        // stated. A model that a row of another kind names keeps the remedy that gives the `--kind` whose rows
+        // name it.
+        let modelled = |kind, model: &str, arguments: &Arguments| {
+            let error = IdentityError::KindModel {
+                kind,
+                read: Some(model.to_owned()),
+            };
+            bind_lines(&BindError::Identity(error), arguments, None)
+        };
+        assert_eq!(
+            modelled(DeviceKind::Ebs, "Another model", &bind),
+            [
+                "kestrike-bind: identity: kind-model kind=ebs model=\"Another model\"",
+                "kestrike-bind: cause: the controller's model \"Another model\" is no model of --kind ebs",
+                "kestrike-bind: remedy: stop, and escalate with this output to the owner of the host's \
+                 bindings: this build binds a controller of a model its rows name alone, of these: ebs \
+                 \"Amazon Elastic Block Store\", nvme \"Amazon EC2 NVMe Instance Storage\", hdd \"Amazon \
+                 Elastic Block Store\", hdd \"Amazon EC2 NVMe Instance Storage\"; no row of any kind names \
+                 the model read, and no option changes that; where the --volume names another controller \
+                 than the one meant, give the --volume of the controller meant",
+            ]
+        );
+        assert_eq!(
+            modelled(DeviceKind::Nvme, "Another model", &stated),
+            [
+                "kestrike-bind: identity: kind-model kind=nvme model=\"Another model\"",
+                "kestrike-bind: cause: the controller's model \"Another model\" is no model of --kind nvme",
+                "kestrike-bind: remedy: stop, and escalate with this output to the owner of the host's \
+                 bindings: this build binds a controller of a model its rows name alone, of these: ebs \
+                 \"Amazon Elastic Block Store\", nvme \"Amazon EC2 NVMe Instance Storage\", hdd \"Amazon \
+                 Elastic Block Store\", hdd \"Amazon EC2 NVMe Instance Storage\"; no row of any kind names \
+                 the model read, and no option changes that; where the --serial names another controller \
+                 than the one meant, give the --serial of the controller meant",
+            ]
+        );
+        assert_eq!(
+            modelled(DeviceKind::Ebs, "Amazon EC2 NVMe Instance Storage", &bind),
+            [
+                "kestrike-bind: identity: kind-model kind=ebs model=\"Amazon EC2 NVMe Instance Storage\"",
+                "kestrike-bind: cause: the controller's model \"Amazon EC2 NVMe Instance Storage\" is no model \
+                 of --kind ebs",
+                "kestrike-bind: remedy: give the --kind whose rows name that model, of these: ebs \"Amazon \
+                 Elastic Block Store\", nvme \"Amazon EC2 NVMe Instance Storage\", hdd \"Amazon Elastic Block \
+                 Store\", hdd \"Amazon EC2 NVMe Instance Storage\"; or the --volume of the controller meant",
+            ]
         );
     }
 
@@ -5431,7 +5772,8 @@ mod tests {
             ("text", "opens with no index"),
             (
                 "tables",
-                "no route with no encapsulation that lists a table",
+                "or that holds none while the kernel's own listing of its IPv6 routes holds a route or \
+                 could not be read, show no route with no encapsulation that lists a table",
             ),
             (
                 "network",
@@ -5749,7 +6091,7 @@ mod tests {
         }
     }
 
-    const NAMED: [(&str, &str); 50] = [
+    const NAMED: [(&str, &str); 51] = [
         ("`Lock(", "Lock("),
         ("`OtherOwner {", "OtherOwner { bdf: "),
         ("`RecordChanged {", "RecordChanged { state_dir: "),
@@ -5821,6 +6163,7 @@ mod tests {
             "`Mappings(OtherVersion { record: <n>, build: <m> })`",
             "Mappings(OtherVersion { record: ",
         ),
+        ("`OtherVolume {", "OtherVolume { expected: "),
     ];
 
     const fn named(error: &BindError) -> Result<usize, &'static str> {
@@ -5888,6 +6231,7 @@ mod tests {
             BindError::VfioGroup(_) => Ok(45),
             BindError::Step { .. } => Ok(46),
             BindError::EarlierRecord(_) => Ok(48),
+            BindError::OtherVolume { .. } => Ok(50),
         }
     }
 
@@ -5903,6 +6247,9 @@ mod tests {
         let runbook = std::fs::read_to_string(runbook).expect("premise: the bind runbook");
         let step = runbook.split_once("\n### Step 3: Bind\n");
         let step = step.expect("premise: the bind runbook's step 3").1;
+        let step = step
+            .split_once("\n### Step ")
+            .map_or(step, |(step, _)| step);
         (words(HELP), words(step))
     }
 
@@ -6019,6 +6366,10 @@ mod tests {
         .chain([
             BindError::EarlierBoot(EarlierBoot::BootId),
             BindError::EarlierRecord(EarlierRecord::Devices),
+            BindError::OtherVolume {
+                expected: VOLUME.into(),
+                recorded: None,
+            },
         ]);
         let mut covered = std::collections::BTreeSet::new();
         let mut elsewhere = 0;
@@ -7367,6 +7718,72 @@ mod tests {
         assert!(
             first.is_some_and(|line| line.starts_with("kestrike-bind: Mappings(Io(")),
             "the refusal's first line names the record's read"
+        );
+    }
+
+    /// A release that names a volume, over a state directory that holds no record, compared no volume. The
+    /// tool's release refuses it at exit status 1 with the line of the record's read, its cause and its
+    /// remedy, prints no `nothing to release` line and leaves the lock file as the directory's one entry.
+    /// The case above is its control: the release of such a directory with no `--volume` ends at 0 with
+    /// that line. A tool whose named release took the path of a release that names none would end this
+    /// case at 0 with the control's line.
+    #[test]
+    fn a_named_release_of_a_directory_that_holds_no_record_is_refused_at_1_and_says_nothing_to_release_nowhere()
+     {
+        if let Some(dir) = std::env::var_os(REPORT_CHILD) {
+            let state_dir = dir.to_str().unwrap();
+            let arguments = request(&["--release", "--volume", VOLUME, "--state-dir", state_dir]);
+            let binder = Binder {
+                host: Host::system(),
+                kernel: SysfsKernel,
+                state_dir: arguments.state_dir.clone(),
+            };
+            let (result, kept) = released_line(&binder, &arguments);
+            let report = located(&kept, &arguments.state_dir);
+            let classes = EniClasses::default();
+            std::process::exit(i32::from(reported(
+                result,
+                report,
+                vec![],
+                &arguments,
+                None,
+                &classes,
+            )))
+        }
+        let id = "tests::a_named_release_of_a_directory_that_holds_no_record_is_refused_at_1_and_says_nothing_to_release_nowhere";
+        let dir = state_scratch("named-nothing");
+        let state = dir.join("kb");
+        std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700)
+            .create(&state)
+            .expect("premise: a fresh state directory");
+        let (reader, writer) = pipe();
+        let (status, stdout) = child(id, state.to_str().unwrap(), writer);
+        let mut errors = String::new();
+        std::io::Read::read_to_string(&mut std::fs::File::from(reader), &mut errors).unwrap();
+        let left = entries(&state);
+        std::fs::remove_dir_all(&dir).unwrap();
+        let lines: Vec<&str> = errors.lines().collect();
+        assert_eq!(
+            (status.code(), stdout.contains("nothing to release"), left),
+            (Some(1), false, vec!["bind.lock".to_owned()]),
+            "(status, standard output holds the line of a directory with no record, the directory's \
+             entries) of a release that names a volume: {stdout:?}, {lines:#?}"
+        );
+        assert_eq!(lines.len(), 3, "{lines:#?}");
+        assert!(
+            lines[0].starts_with("kestrike-bind: Mappings(Io(") && lines[0].contains("NotFound"),
+            "the refusal's first line names the record's read: {lines:#?}"
+        );
+        assert_eq!(
+            lines[1..],
+            [
+                format!(
+                    "kestrike-bind: cause: the state directory {} holds no record named mappings",
+                    state.display()
+                ),
+                "kestrike-bind: remedy: give --state-dir the directory the bind was made with"
+                    .to_owned(),
+            ]
         );
     }
 

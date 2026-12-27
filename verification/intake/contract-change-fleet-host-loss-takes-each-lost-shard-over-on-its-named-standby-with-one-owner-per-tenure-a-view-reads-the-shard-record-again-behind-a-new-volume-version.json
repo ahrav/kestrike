@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-fleet-host-loss-takes-each-lost-shard-over-on-its-named-standby-with-one-owner-per-tenure-a-view-reads-the-shard-record-again-behind-a-new-volume-version",
+  "kind": "contract-change",
+  "changed": "The invariant of fleet-host-loss-takes-each-lost-shard-over-on-its-named-standby-with-one-owner-per-tenure in verification/obligations.json, one clause, with the rule text of its control in the same record and in fleet-world-restarts-every-owner-warm-and-judges-six-fleet-checks and stall-on-a-host-with-other-shards-exempts-them-and-moves-each-shard-once. A serving owner's record view sends its volume-record read and its shard-record read in one store call, and reads the shard record once more where the volume read returns another version than the owner's store client holds (Client::read_view). The clause read that an untouched shard takes no store request beyond its serving duties' record views, one volume-record and one shard-record read a view period. It now adds one shard-record read more behind each new version of the volume record. The fleet's check judges it on per-key totals (Views::exact): the volume-record reads lie between the views due and the views possible, the shard-record reads are no fewer than the volume-record reads, and they exceed them by at most the count of volume-record reads that returned another version than the duties' volume-record read before them. A watch whose volume record no writer changed is held to equal counts, as before.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "fleet-host-loss-takes-each-lost-shard-over-on-its-named-standby-with-one-owner-per-tenure",
+    "reason": "The record's invariant states the store requests an untouched shard's serving duties make, and a view behind a new version of the volume record makes one more."
+  }
+}

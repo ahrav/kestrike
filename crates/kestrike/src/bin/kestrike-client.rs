@@ -58,7 +58,9 @@
 //! begins there once the record reads or is gone.
 //! A `ready` record alone, an `end` record that reads as
 //! none and a whole staged `end.tmp` are no cause of either refusal,
-//! whatever they name: a start goes on to its removal over them, where an
+//! whatever they name: a start goes on to its removal over them where no
+//! mark of the boot refuses it, which the kill that leaves a `ready`
+//! record alone behind a served start leaves as well, and an
 //! entry `end` that is a directory still ends it. The lock file of `<dir>`, and of
 //! `<bind dir>`, is its directory's owner's, with mode 0600. A step opens
 //! the lock file and makes none: where none stands, only a step that runs
@@ -99,6 +101,26 @@
 //! with exit 1, where the holder keeps it. The lock of a `<bind dir>` that
 //! is another directory than `<dir>` is not waited for: no `check` and no
 //! `stop` takes it, and a start that finds it held is refused at once.
+//!
+//! A start reads the mark of the boot in `<bind dir>`, its entry
+//! `cell-unstopped`, under both locks, behind its read of the `end`
+//! record and ahead of its removal of the records. The mark
+//! holds the ID of a boot in which a start over that directory kept
+//! memory its network device may still reach: a start that parked, was
+//! killed, unwound or ended with its release held. A start in that boot
+//! is refused with exit 1 and a line that names the reboot, whatever
+//! `<dir>` it names: it removes no record, reads no count and calls no
+//! stage. No word lifts the mark: the host is rebooted. A mark that holds
+//! no boot's ID refuses the same way, and so does any mark on a host
+//! whose boot ID does not read. A start removes the mark of another boot,
+//! lays its own ahead of its arena's stage, on every host, whatever
+//! `--no-iommu` reads, and lifts it only behind a release that ran to its
+//! end with its network function out of reach. A start that cannot lay
+//! its mark, or cannot lift it, exits 1. Where the lift failed, the `end`
+//! record holds no word of the mark, so `stop` and `check` answer from
+//! that record as they do behind a lifted mark, and the start's own line
+//! names the reboot. Keep no other file in
+//! `<bind dir>` under that name or under a name that opens with it.
 //!
 //! `--shard <number>`, required, is the shard number the client's one slot
 //! declares: the shard of the owner at `--peer`. The hosted configuration's
@@ -415,7 +437,8 @@
 //!   of the stop, the second count is lower than the first, the
 //!   third stands between the first less the `end` record's own share and
 //!   the first at each of the first count's page sizes,
-//!   and the `end` record stands with its verdict of `ok`; the code names
+//!   and the `end` record stands with its verdict of `ok` and the start's
+//!   mark of the boot was lifted; the code names
 //!   the first that fails,
 //!   `prepared`, `put`, `get`, `sent`, `held`, `freed` or `end`. The
 //!   environment keeps up to its share of pages to the process's exit, so
@@ -478,7 +501,9 @@
 //! start's identity, which no other start has), `first`, `second`,
 //! `start_us` and `us.<Stage>` for each stage, in microseconds. `start_us`
 //! runs from behind the first count to the last stage's end and holds the
-//! start's checks of its configuration and the start of its polling thread
+//! start's checks of its configuration, the start of its polling thread and
+//! that thread's claim of the network function and its read and lay of the
+//! mark of the boot, with the lay's two syncs, which no `us.<Stage>` holds,
 //! ahead of the first stage, and the
 //! two count reads behind the arena's and the environment's stages; each
 //! `us.<Stage>` is the time since the stage before it, or since the end of
@@ -570,8 +595,8 @@
 //! answer. A start that proved its port's stop, and one that did not
 //! enter its environment's native initialization, ask nothing of the
 //! function. Where the release of such a start held, it ends at 1 and
-//! `held` names the stage; else its word's own criterion and the record's
-//! publication decide its status.
+//! `held` names the stage; else its word's own criterion, the record's
+//! publication and the lift of its mark of the boot decide its status.
 //!
 //! The process runs as root on a host with the hugepages its words size
 //! reserved, and `serve` as a unit with unlimited locked memory. The unit's
@@ -624,7 +649,9 @@
 //! pending requests, then waits out the device's own admin timeout and, where
 //! a reset of the port is pending, the reset's register-read timeouts, and
 //! the pools' release, none under a deadline of the program; the
-//! `--teardown-ms` deadline, which is armed only behind those; the arena's
+//! `--teardown-ms` deadline, which is armed only behind those; up to two
+//! seconds, behind that deadline's disarm, for the native libraries'
+//! queued log lines; the arena's
 //! release, the third count, the `end` record and up to two seconds for
 //! the last lines, with a
 //! margin. None of these bounds how long a stop takes: each waits on the

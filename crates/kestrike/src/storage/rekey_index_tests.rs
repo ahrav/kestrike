@@ -11,7 +11,7 @@ fn pair() -> KeyPair {
 }
 
 fn two_shards() -> Storage<TestPlatform> {
-    let index = super::publish_tests::index_config(&[4, 4], (1, 1), 1);
+    let index = super::publish_tests::index_config(&[8, 8], (1, 1), 1);
     let page = super::publish_tests::PAGE;
     let storage = storage_from(&storage_config(8), &index, TestPlatform::heap(page));
     storage.platform.ticks(&[Some(1)]);

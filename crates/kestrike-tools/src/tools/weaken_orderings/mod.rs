@@ -36,7 +36,7 @@ mod runner;
 #[cfg(target_os = "linux")]
 pub use command::run;
 #[cfg(target_os = "linux")]
-pub(crate) use pins::{TERM, scalars};
+pub(crate) use pins::{NATIVE, TERM, scalars};
 #[cfg(target_os = "linux")]
 pub(crate) use runner::loom_entries;
 

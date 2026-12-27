@@ -18,10 +18,10 @@ struct Input {
 /// The inputs that changed behind the seal of the kind `io2`, each with the SHA-256 of its present bytes. The list
 /// `workload-io2.json` keeps the digests of the sealed commit while a run of that seal is counted there. Each such file
 /// passes the case below at the digest that this table states, and at no other.
-const LATER: [(&str, &str); 10] = [
+const LATER: [(&str, &str); 14] = [
     (
         "crates/kestrike-tools/src/measure/fio.rs",
-        "d146825f216e5e1b05a75cb7d19eeb0f816379d2551ca0fd886cce0494613415",
+        "d20b9053847c2a6ed280e6bc93ceb8095ad9020e020c29fff2f2bcae79590111",
     ),
     (
         "crates/kestrike-tools/src/measure/input.rs",
@@ -36,8 +36,24 @@ const LATER: [(&str, &str); 10] = [
         "9a2581b304ae0a936803b4476af32102f3dbe2b107e118c93d8c26d1f16e3889",
     ),
     (
+        "crates/kestrike-tools/src/tools/baseline_executor/compiled.rs",
+        "8106431686ebeb2393bcddeff7b8c3eca22655063397152b00a02c6803f3df38",
+    ),
+    (
+        "crates/kestrike-tools/src/tools/baseline_executor/environment.rs",
+        "23b409cc9c9baa078e02fa4d0e02028e93571780ea7ba8443b6c336628f4c967",
+    ),
+    (
+        "crates/kestrike-tools/src/tools/baseline_executor/executor.rs",
+        "f248724a56df03eabc0d4befab10f12da7101ae0edbea7478f787c1a72b50658",
+    ),
+    (
+        "crates/kestrike-tools/src/tools/baseline_executor/mod.rs",
+        "f43fea246ba7a0145d5ae5d12c8084007b78c6efe7f350d4581dbd9e0b89d26f",
+    ),
+    (
         "crates/kestrike-tools/src/tools/measure_judge.rs",
-        "eaf924a9cfd0f275d92a9b07e2083012e2970fbaee4894a7f3318a8bf8ecd42d",
+        "760becefa3f7ed2a0348204afcbb31f2a2f7d8ef6ea8e4fca51d3d99a8591fd8",
     ),
     (
         "crates/kestrike-tools/src/tools/measure_tape.rs",
@@ -45,7 +61,7 @@ const LATER: [(&str, &str); 10] = [
     ),
     (
         "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/start-commit-recipe-io2.md",
-        "2f085bc0cd25ba1803cf8ec49a233dfa98581071b3e57b125eaeffcba6b1c720",
+        "d8fac90e672e3a84ab3a09e313d5fba3ba1328322a002dbb2250964cf48bdcd7",
     ),
     (
         "crates/kestrike/src/storage/device/spdk/hardware_tests/io2/characterize.rs",

@@ -4,7 +4,9 @@
 //!
 //! The entry of a case in a credited detail line is `<case>: <declared outcome>`: `ok` or
 //! `violation`, and for a case that TLC checks that word, a space and the case's property,
-//! which is the text the catalog holds a control's violation to. The entry is formatted from
+//! which is the text the catalog holds the violation of a control of such a case to. For a
+//! control whose case TLC does not check, the catalog's text is that word, a space and the
+//! case's property, or `None` where it names none, and the entry holds the word alone. The entry is formatted from
 //! the one case that the listing of the command's own image holds under the name, and the arm
 //! reads no file of expected outcomes. That outcome is the one the lane pins for the case
 //! where the live judgment credited the record: a credited judgment is what holds the
@@ -49,7 +51,11 @@
 //! A stored run states the commit it was made at in the `results.json` that the lane's runner
 //! writes at its end, and the lane's judge holds a run of every ending to the judged commit by
 //! that file: a run of one job by its own, and a join by each one that stands under its
-//! `shards`, ahead of an incomplete ending and of a mismatch. A run that was stopped ahead of
+//! `shards`, ahead of an incomplete ending and of a mismatch. A shard's results state the
+//! run and the attempt they were made in as well, and the judge holds each shard's to the
+//! join's, a shard that failed, one that was interrupted and one that the judgment did not
+//! reach among them: a join's ending that earns a receipt rests on no results of another
+//! attempt. A run that was stopped ahead of
 //! it states no revision, and the judge ends it as incomplete at any commit whose bound files
 //! are the run's, so the arm refuses such a run, a join one of whose shards holds no results
 //! and a join whose `shards` lists no shard among them: no receipt of a row names a commit
@@ -58,7 +64,9 @@
 //!
 //! When a first-shard mismatch ends a join, the receipt omits shard tool provenance, and
 //! `credit` reports `missing-provenance` ahead of the record's case. [`Arm::passed_over`]
-//! returns `true` for that refusal, so the row reports the mismatch.
+//! returns `true` for that refusal, so the row reports the mismatch. Under `--mutant` that
+//! mismatch is a tool failure, as every live mismatch is there: the mutant's verdict stands
+//! behind a credited judgment alone.
 //!
 //! The lane's own run is the mutant's run: a control of a Quint record whose case declares
 //! replacements is run by the lane on a copy of its model with those replacements made, and
@@ -79,7 +87,7 @@
 //! outcome the row expects of its mutant, and the expected text chooses among no controls.
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use super::admit::{CATALOG, Checkout};
 use super::checker::{Checker, QUINT};
@@ -236,42 +244,63 @@ impl Arm for Quint {
 
     /// A stored run of the lane states its revision in the `results.json` of its evidence, one
     /// for a run of one job and one in each shard's directory of a join. The arm reads none of
-    /// it: the lane's judge compares it with the judged commit wherever it stands.
+    /// it: the lane's judge compares it with the judged commit wherever it stands. Evidence
+    /// whose `shards` is no directory is a run of one job, as the lane's judge reads it. Of a
+    /// join, each entry of `shards` is tested as the directory lists it and the listing is
+    /// not kept: an entry that is a regular file is no shard's directory and is left to the
+    /// lane's judge, which takes no join whose entries are not its two shards, and of the
+    /// entries with no results the least name alone is kept, so the refusal names the same
+    /// shard in whatever order a file system lists them. The command holds the evidence to
+    /// its structural check ahead of this reading, so no entry is a link and the listing is
+    /// within that check's count.
     ///
     /// # Errors
     ///
-    /// The evidence, or a shard's directory below its `shards`, holds no regular file
-    /// `results.json`: the run was stopped ahead of its results and states no revision. A
-    /// `shards` that lists no entry is a join with no shard's results, which states none
+    /// The evidence, or an entry of its `shards` other than a regular file, holds no regular
+    /// file `results.json`: the run states no revision there, as a run that was stopped ahead
+    /// of its results does. A
+    /// `shards` that lists no such entry is a join with no shard's results, which states none
     /// either, and a `shards` that cannot be listed is refused as well.
     fn bound(&self, _commit: &str, evidence: &Path) -> Result<Option<String>, Fault> {
-        let shards = evidence.join(SHARDS);
-        let runs: Vec<(String, PathBuf)> = match shards.is_dir() {
-            false => vec![(String::new(), evidence.to_owned())],
-            true => {
-                let unlisted = |error| {
-                    refusal(format!(
-                        "the shards of the stored lane run cannot be listed: {error}"
-                    ))
-                };
-                let mut runs = Vec::new();
-                for entry in fs::read_dir(&shards).map_err(unlisted)? {
-                    let entry = entry.map_err(unlisted)?;
-                    let name = entry.file_name().to_string_lossy().into_owned();
-                    runs.push((format!(" in its shard {name}"), entry.path()));
-                }
-                runs
-            }
+        let unstated = |place: &str| {
+            refusal(format!(
+                "the stored lane run states no revision{place}: it holds no regular file {RESULTS} there, in which the lane's runner states its revision at its end, so no receipt names a commit for it; a run that was stopped ahead of its results leaves none"
+            ))
         };
-        if runs.is_empty() {
-            return Err(refusal(format!(
-                "the stored lane run states no revision: its {SHARDS} lists no directory of a shard, so no {RESULTS} of the join states one and no receipt names a commit for it"
-            )));
+        let shards = evidence.join(SHARDS);
+        if !shards.is_dir() {
+            return match evidence.join(RESULTS).is_file() {
+                true => Ok(None),
+                false => Err(unstated("")),
+            };
         }
-        match runs.iter().find(|(_, run)| !run.join(RESULTS).is_file()) {
-            None => Ok(None),
-            Some((place, _)) => Err(refusal(format!(
-                "the stored lane run states no revision{place}: it holds no {RESULTS} there, which the lane's runner writes at its end, so the run was stopped ahead of it and no receipt names a commit for it"
+        let unlisted = |error| {
+            refusal(format!(
+                "the shards of the stored lane run cannot be listed: {error}"
+            ))
+        };
+        let (mut listed, mut least) = (false, None);
+        for entry in fs::read_dir(&shards).map_err(unlisted)? {
+            let entry = entry.map_err(unlisted)?;
+            if entry.file_type().map_err(unlisted)?.is_file() {
+                continue;
+            }
+            listed = true;
+            let name = entry.file_name();
+            if !entry.path().join(RESULTS).is_file()
+                && least.as_ref().is_none_or(|least| name < *least)
+            {
+                least = Some(name);
+            }
+        }
+        match (listed, least) {
+            (false, _) => Err(refusal(format!(
+                "the stored lane run states no revision: its {SHARDS} lists no directory of a shard, so no {RESULTS} of the join states one and no receipt names a commit for it"
+            ))),
+            (true, None) => Ok(None),
+            (true, Some(name)) => Err(unstated(&format!(
+                " in its shard {}",
+                name.to_string_lossy()
             ))),
         }
     }
@@ -305,7 +334,9 @@ impl Arm for Quint {
     }
 
     /// The arm runs no recipe: the Quint lane's run needs the lane's pinned tools, and no row
-    /// is judged by a clean-tree run of it.
+    /// is judged by a clean-tree run of it. The command refuses a row with no stored lane run
+    /// by [`Arm::unstored`], ahead of the scratch copy, so no run of the command reaches this
+    /// method; it refuses in the same words.
     ///
     /// # Errors
     ///
