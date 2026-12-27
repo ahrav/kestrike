@@ -1,5 +1,7 @@
 #![cfg(target_os = "linux")]
-//! These tests compare native suffix CLI runs with recorded Python results for the lane roster and refusals.
+//! These tests compare native suffix CLI runs with recorded rows for the lane roster and refusals. The rows hold the
+//! Python runner's results, apart from the parts that the header's `again` names, which come from the native tool's
+//! case listing and from the lengths of the recipes.
 //! The row `reach-short-trace` holds the native refusal of a reach twin's two-state trace.
 
 use std::collections::BTreeMap;

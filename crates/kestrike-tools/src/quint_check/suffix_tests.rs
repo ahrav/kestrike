@@ -155,7 +155,9 @@ fn the_cases_follow_the_recorded_cases_in_order_and_each_run_s_twin_departs_by_i
 }
 
 /// The SHA-256 of the instance text that the retired Python runner rendered for a mutant of the 13 actions
-/// that `suffix-mutant-installs-the-other-set` follows. A mutant's instance text names no property.
+/// that `suffix-mutant-installs-the-other-set` follows: the `inputs.case` of the rows `suffix-mutant-skip-holes`
+/// and `suffix-mutant-blind-skip` that `suffix_recorded.json` held at commit
+/// `4e1feadb7e8bd91d120c44066c8e3f72aa2bc846`. A mutant's instance text names no property.
 const THIRTEEN_ACTIONS: &str = "8e9c7d3db8d1a63d64a60f6a25351fffbe778e8dcba11c48ba409adb3c1e364b";
 
 /// Each suffix case of `added_cases.json` is a recorded case with the parts changed that this test names. Its
@@ -176,6 +178,7 @@ fn each_added_case_holds_a_recorded_case_s_fields_argv_and_texts_but_for_the_par
         )
     };
     let model = crate::quint_check::sweep_tests::source_text(&source(), "suffix.qnt");
+    let model = crate::text::newlines(model);
 
     let (mut search, mut search_argv, search_text) = recorded("suffix-ColdOpenIsEmpty");
     search.name = format!("suffix-{RULE}");
@@ -199,11 +202,8 @@ fn each_added_case_holds_a_recorded_case_s_fields_argv_and_texts_but_for_the_par
     mutant.mutations = vec![("not(damaged)".into(), "true".into())];
     let property = mutant_argv.iter_mut().find(|word| *word == "runSafety");
     *property.unwrap() = RULE.into();
-    let unguarded = model.replacen(
-        ".contains(phase), not(damaged),",
-        ".contains(phase), true,",
-        1,
-    );
+    let (guard, dropped) = &mutant.mutations[0];
+    let unguarded = model.replacen(guard.as_str(), dropped, 1);
     assert_ne!(unguarded, model);
 
     let instance = |text: &str| hexdigest(text.as_bytes());
@@ -223,13 +223,10 @@ fn each_added_case_holds_a_recorded_case_s_fields_argv_and_texts_but_for_the_par
         assert_eq!(case.fields(), wanted, "{name}");
         assert_eq!(&argv(case).unwrap(), words, "{name}");
         let given = DISPATCH.inputs(case, &source()).unwrap();
-        let given: Vec<_> = given
-            .iter()
-            .map(|(file, text)| (file.as_str(), text))
-            .collect();
-        assert_eq!(given[0], ("suffix.qnt", *copy), "{name}");
-        assert_eq!((given.len(), given[1].0), (2, "case.qnt"), "{name}");
-        assert_eq!(&instance(given[1].1), digest, "{name}");
+        assert_eq!(given.len(), 2, "{name}");
+        assert_eq!((&*given[0].0, &given[0].1), ("suffix.qnt", *copy), "{name}");
+        assert_eq!(given[1].0, "case.qnt", "{name}");
+        assert_eq!(&instance(&given[1].1), digest, "{name}");
     }
 }
 
@@ -740,7 +737,7 @@ fn every_prefixed_violation_declares_the_states_its_trace_may_hold() {
                 f.trace.clone(),
             )
         })
-        .filter(|row| !added(row.1))
+        .filter(|row| row.0 == FAMILY || !added(row.1))
         .collect();
     for family in ["detect", "tenure", "suffix"] {
         assert!(

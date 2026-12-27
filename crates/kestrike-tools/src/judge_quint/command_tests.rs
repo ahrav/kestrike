@@ -128,6 +128,26 @@ fn properties_reads_the_admitted_cases_alone() {
     assert_eq!(listed(without), 0);
 }
 
+/// The family's own case of the property would list its name for a `safety` that lost the conjunct, so each search
+/// is read with no other case admitted.
+#[test]
+fn each_safety_search_of_the_suffix_model_checks_the_damage_rule() {
+    for search in [
+        "suffix-safety",
+        "suffix-fallback-safety",
+        "suffix-handoff-safety",
+    ] {
+        let admits = |name: &str| name == search;
+        let declared = Declared::new(&admits, top());
+        let (code, out, err) = started(top(), declared, &["properties", "suffix.qnt"]);
+        assert_eq!((code, err.as_str()), (0, ""), "{search}");
+        assert!(
+            out.contains("\"InstalledFollowsDamageRule\""),
+            "{search}: {out}"
+        );
+    }
+}
+
 #[test]
 fn derive_binds_the_declared_registry_where_its_first_turn_reads_none() {
     let derived = |registry: &Path| {
