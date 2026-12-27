@@ -267,7 +267,7 @@ const FILLS: usize = 4;
 /// Shards of the index.
 const SHARDS: usize = 1;
 /// The most visible entries the shards admit in all at a depth of one overflow link.
-const ONE_LINK: usize = 14_336;
+const ONE_LINK: usize = 7_168;
 /// Buffers of the packet receive pool, which bound the port's receive ring, and the buffers of it that the
 /// view keeps from data use.
 const RECEIVE: (u32, u32) = (1024, 600);
@@ -591,11 +591,12 @@ fn watermarked(
 
 /// `limit` counts visible entries per shard. The return value counts overflow links per chain.
 ///
-/// The sizing model assumes `B = next_power_of_two(ceil(N / 7))` base buckets for `N` visible entries per shard,
-/// `14 * (1 + D)` pairs per chain of depth `D`, and `N` keys placed independently and uniformly, so that one base
-/// bucket receives `Bin(N, 1 / B)` keys. Under that model `B * P(Bin(N, 1 / B) > 14 * (1 + D))` bounds the
-/// probability that some chain of a full shard receives more keys than it has pairs: `8.8e-7` at depth 1 for
-/// `N = 14336`, `1.8e-6` at depth 1 for `N = 28672`, and `1.1e-14` at depth 2 for `N = 1835008`.
+/// The sizing model assumes `B = next_power_of_two(ceil(2 * N / 15))` base buckets for `N` visible entries per
+/// shard, the load of [`index`], `14 * (1 + D)` pairs per chain of depth `D`, and `N` keys placed independently and
+/// uniformly, so that one base bucket receives `Bin(N, 1 / B)` keys. Under that model
+/// `B * P(Bin(N, 1 / B) > 14 * (1 + D))` bounds the probability that some chain of a full shard receives more keys
+/// than it has pairs. A shard is fullest at `N = 7.5 * B`: the bound is `9.6e-7` at depth 1 for `N = 3840`, the
+/// largest such `N` under [`ONE_LINK`], and `1.3e-13` at depth 2 for `N = 1966080`.
 fn links(limit: usize) -> usize {
     if limit.saturating_mul(SHARDS) > ONE_LINK {
         2
@@ -608,18 +609,29 @@ fn links(limit: usize) -> usize {
 /// each as `storage` holds object slots, with [`FILLS`] fill records. A tenure bounds the history a later load
 /// replays by its slots, so an index of fewer entries would refuse a load that its own layout admits; with the
 /// two counts equal, no plan a layout fits refuses a load for its index's limit of visible entries.
+///
+/// The load admits 7.5 visible entries for each base bucket of fourteen pairs, and the overflow reserve is one
+/// bucket for each 42 visible entries. An overflow bucket stays linked only while it holds a pair, and a key is
+/// placed in one only where its base bucket is full when it arrives. Under the sizing model of [`links`] a key
+/// that arrives beside at most `N - 1` others finds fourteen or more in its chain with probability
+/// `P(Bin(N - 1, 1 / B) >= 14)`, at most 0.0216 at the load's ceiling, whatever order the publications and
+/// removals take while that order does not depend on the keyed hash. So the keys outside their base buckets,
+/// and with them the linked overflow buckets, number at most 2.16 percent of `N` in expectation, under the
+/// reserve's 2.38 percent. A fill that reserved a pair in an overflow bucket and was cancelled leaves that
+/// bucket linked and empty until a publication and a removal pass through it, and such a bucket takes from the
+/// same reserve.
 fn index(storage: &ValidatedConfig) -> Result<ValidatedIndex, String> {
     let room = shard_room(storage.volume().slot_count, SHARDS);
     let (limits, fills) = ([room; SHARDS], [FILLS; SHARDS]);
     let index = IndexConfig {
         shards: ShardLimits::Explicit(&limits),
         load: Ratio {
-            numerator: 1,
-            denominator: 2,
+            numerator: 15,
+            denominator: 28,
         },
         overflow: Ratio {
             numerator: 1,
-            denominator: 1,
+            denominator: 3,
         },
         depth: links(room),
         batch_max: 4,
