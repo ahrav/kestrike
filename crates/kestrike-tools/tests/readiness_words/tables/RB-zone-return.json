@@ -930,5 +930,8 @@
   {"case": "a_committed_return_reads_every_owner_entry_before_the_hold_clears",
    "document": "docs/runbooks/failover/RB-zone-return.md",
    "region": [{"step": "3", "field": "Deviation"}],
-   "in": ["A stopped return that is shown not to have relied on an inherited hold or whose step 1 Evidence, read then, records no abandonment of this run (step 1 of RB-zone-hold) continues once the shard's owner entry reads `entries.recovery.outcome` `completed` and `entries.serving` `serving`, or once RB-blocker ends with the shard served by the host its record names."]}
+   "in": ["A stopped return that is shown not to have relied on an inherited hold or whose step 1 Evidence, read then, records no abandonment of this run (step 1 of RB-zone-hold) continues once the shard's owner entry reads `entries.recovery.outcome` `completed` and `entries.serving` `serving`, or once RB-blocker ends with the shard served by the host its record names."],
+   "out": ["A stopped return continues once"],
+   "order": ["records no abandonment of this run",
+             "Then repeat step 2, and verify by step 4 the hosts of the stopped batch"]}
 ]}
