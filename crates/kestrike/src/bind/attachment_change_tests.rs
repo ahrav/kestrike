@@ -10,6 +10,7 @@ use std::cell::Cell;
 use std::collections::{BTreeMap, VecDeque};
 use std::fs;
 use std::io;
+use std::os::unix::fs::symlink;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
@@ -17,7 +18,8 @@ use std::time::Duration;
 use super::binder::{BindError, BindRequest, Binder, mappings_path};
 use super::binder_tests::{ALLOWLISTED, ENI_REPLAY, bind_eni, observed};
 use super::fixture::{
-    BDF, ENI_BDF, FakeKernel, FakeMetadata, Fixture, VOLUME, answered, group_of, listened,
+    BDF, ENI_BDF, ENI_MAC, ENI_NETDEV, FakeKernel, FakeMetadata, Fixture, VOLUME, answered,
+    group_of, listened,
 };
 use super::identity::{ControllerIdentity, IdentityError};
 use super::kind::DeviceRequest;
@@ -30,6 +32,7 @@ const V1: &str = VOLUME;
 pub(super) const V2: &str = "vol-0fedcba9876543210";
 pub(super) const X: &str = BDF;
 const Z: &str = "0000:00:1d.0";
+const OTHER_MAC: &str = "0a:11:22:33:44:66";
 
 pub(super) const ROOT: &str = "/dev/nvme0n1p1 / xfs rw 0 0\n";
 pub(super) const SYSFS: &str = "sysfs /sys sysfs rw 0 0\n";
@@ -269,6 +272,16 @@ impl World {
         let mut world = Self::with_eni();
         world.leave(X);
         world
+    }
+
+    fn interface_on_ena(&self, mac: &str) {
+        let driver = self.fixture.host.pci(ENI_BDF).join("driver");
+        fs::remove_file(&driver).unwrap();
+        symlink(self.fixture.host.sys.join("bus/pci/drivers/ena"), driver).unwrap();
+        let function = format!("sys/bus/pci/devices/{ENI_BDF}");
+        (self.fixture).file(&format!("{function}/driver_override"), "(null)\n");
+        let address = format!("sys/class/net/{ENI_NETDEV}/address");
+        self.fixture.file(&address, &format!("{mac}\n"));
     }
 }
 
@@ -714,4 +727,51 @@ fn a_release_keeps_the_record_where_the_recorded_eni_left() {
     let before = world.bytes(Owner::A);
     let outcome = world.release(Owner::A, true);
     kept(&world, &before, &outcome, ENI_BDF, "an ENI that left");
+}
+
+/// `release` checks the recorded MAC when `ena` owns the function at the recorded PCI address. A different
+/// MAC yields `Network` and leaves the driver state, command log, and `Owner::A`'s record unchanged.
+#[test]
+fn a_release_writes_nothing_where_another_interface_stands_on_ena_at_the_recorded_eni_s_address() {
+    let world = World::with_eni();
+    world.interface_on_ena(OTHER_MAC);
+    let before = world.state();
+    world.refuses(Op::Release(Owner::A), true, "Network");
+    assert!(world.state() == before, "{:?}", world.state());
+    world.interface_on_ena(ENI_MAC);
+    let outcome = world.release(Owner::A, true);
+    assert_eq!(
+        (
+            outcome.answer.as_str(),
+            outcome.commands,
+            world.gone(Owner::A)
+        ),
+        ("ok", ENI_REPLAY.map(str::to_owned).to_vec(), true),
+        "the same release over the interface of the recorded MAC"
+    );
+    assert_eq!(world.driver(X).as_deref(), Some("nvme"));
+}
+
+/// The ENI's network device becomes visible in `class/net` after `release` binds the ENI to `ena`. `release`
+/// then finds the device and replays its network state.
+#[test]
+fn a_release_finds_the_network_device_of_an_eni_on_vfio_pci_behind_its_bind_to_ena() {
+    let world = World::with_eni();
+    let device = world.fixture.host.sys.join("class/net").join(ENI_NETDEV);
+    let aside = world.fixture.root.join("unregistered");
+    fs::rename(&device, &aside).unwrap();
+    let binder = world.tool(Owner::A);
+    let registers = Box::new(move || fs::rename(&aside, &device).unwrap());
+    (binder.kernel.after_write).replace(Some(("ena/bind", registers)));
+    let outcome = world.run(&binder, Op::Release(Owner::A), true);
+    assert_eq!(
+        (
+            outcome.answer.as_str(),
+            outcome.commands,
+            world.gone(Owner::A)
+        ),
+        ("ok", ENI_REPLAY.map(str::to_owned).to_vec(), true),
+        "{:?}",
+        outcome.writes
+    );
 }
