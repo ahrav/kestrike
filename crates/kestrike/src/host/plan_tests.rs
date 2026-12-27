@@ -816,7 +816,8 @@ fn a_sizing_value_its_constructor_refuses_is_refused_with_the_sizing_keys() {
     // payload's limit is 2^23 words less one, 2^29 less 64 units: that payload is admitted with the whole limit
     // as the recovery's input, 67,108,864 bytes, and one unit more takes a word more and is refused. A guard
     // rounded over the sum of the two counts would hold 2^23 words there and admit it.
-    let guard = |payload| super::recovery(cpus(), 12, payload).map(|limits| limits.input_bytes);
+    let guard =
+        |payload| super::recovery(cpus(), 12, payload, 262_144).map(|limits| limits.input_bytes);
     assert_eq!(guard((1 << 29) - 64), Ok(67_108_864));
     let past = guard((1 << 29) - 63).expect_err("a word past the limit");
     let words = "the warm load's guard for 12 object slots and 536870849 payload units passes its limit of \
@@ -1183,6 +1184,8 @@ struct Round<'r, 'm> {
     /// for a cold start.
     installed: u64,
     write_room: usize,
+    /// The read commands the device answered ahead of the tenure's first poll.
+    reads: usize,
 }
 
 /// The rounds a tenure of the cases may run: two time ceilings of the plan's capture policy and the rounds of
@@ -1448,6 +1451,7 @@ fn served<D: Disk>(
     assert_eq!(owner.readiness(), Readiness::Live);
     let write_room = owner.volume_write_room();
     let installed = owner.recovery_report().warm.installed;
+    let reads = control.delivered(Operation::Read);
     for client in &mut clients {
         client.session(live * ROUND_US);
     }
@@ -1517,6 +1521,7 @@ fn served<D: Disk>(
                     stop: &stop,
                     installed,
                     write_room,
+                    reads,
                 });
                 for net in &nets {
                     net.borrow_mut().advance(turn.get());
@@ -2073,6 +2078,10 @@ fn a_power_cut_behind_an_acknowledged_put_on_a_fresh_volume_restarts_warm_on_the
 /// checkpoint, which the plan's capture policy starts for the publication the suffix asks: a pass over eight
 /// members under the plan's headroom. Behind that checkpoint the tenure takes a PUT, inside a thousand rounds
 /// of its GETs.
+///
+/// The restart's load reads the region's 1,027 blocks of 4 KiB in windows of the plan's maintenance buffer. A
+/// buffer of the attach shape's 256 KiB takes 17 reads for them, and one of 16 KiB takes 257; the bring-up reads
+/// a few blocks more for the volume's roots and the slot.
 #[test]
 fn a_tenure_at_its_journals_bound_refuses_puts_and_restarts_warm_on_its_objects() {
     const KEYS: u64 = 8;
@@ -2150,7 +2159,9 @@ fn a_tenure_at_its_journals_bound_refuses_puts_and_restarts_warm_on_its_objects(
 
     let (mut fetch, mut served) = (None, Vec::new());
     let (mut upload, mut taken, mut rounds) = (None, false, 0_u64);
+    let mut reads = 0;
     let script = &mut |round: &mut Round<'_, '_>| {
+        reads = round.reads;
         if (served.len() as u64) < KEYS {
             let key = object_key(served.len() as u8 + 1);
             served.extend(get(&mut round.clients[0], &mut fetch, key, round.now));
@@ -2174,6 +2185,7 @@ fn a_tenure_at_its_journals_bound_refuses_puts_and_restarts_warm_on_its_objects(
     let restart = (Role::Restart, &cut);
     let (exit, warm) = tenure(&plan, config.volume_bytes, restart, (1, true), script);
     assert_eq!((exit, warm), (Exit::Stopped, true));
+    assert!(reads < 64, "{reads} reads");
     // Of 1,027 PUTs over eight keys the first three keys end at version 128 and the other five at 127.
     let last = |key: u64| {
         (
@@ -3116,7 +3128,7 @@ fn an_owner_from_a_plan_of_eight_keys_keeps_six_of_ten_objects_at_rest() {
 /// bound for the entries the engine budget admits, so no sizing of that many entries or fewer reaches the sum.
 ///
 /// - The slot decode and the replay: the storage's own estimate, which the warm attach charges, for a slot whose
-///   every unit is written, read in the plan's windows of 16 KiB into one destination, and a suffix of the
+///   every unit is written, read in the plan's window of 256 KiB into one destination, and a suffix of the
 ///   region's every block behind the record's cut. Its limits hold the sizing's slots and, for the guard it
 ///   counts, the most payload units the plan's guard limit admits beside them: 2^23 words less the 28,672 of
 ///   the slots, at 64 units a word.
@@ -3166,16 +3178,20 @@ fn a_full_journal_at_the_ceiling_fits_the_starts_budget_beside_the_warm_attachs_
         end: blocks,
     };
     let manifest = (named, 0, &[full][..]);
-    // The estimate reads in windows of the plan's maintenance buffer, which the plan's arena holds at 16 KiB.
+    // The estimate reads in windows of the plan's maintenance buffer, which has the attach shape's length.
     let arena = plan.dataplane().arena.validate();
     let window = arena
         .expect("the arena validates")
         .pool(PoolKind::Maintenance);
-    assert_eq!(window.buffer_len, 16_384);
-    // The plan budgets two 16 KiB input windows at 24 output bytes per input byte.
-    let funds = super::recovery(cpus(), 12, 0).expect("the smallest guard");
-    assert_eq!((funds.input_bytes, funds.output_bytes), (32_768, 786_432));
-    let read = SlotReader::estimate(&layout, manifest, (&limits, 1), (16_384, 2));
+    assert_eq!((window.count, window.buffer_len), (1, 262_144));
+    // The plan budgets one input window of 256 KiB at 24 output bytes per input byte, and the warm attach
+    // estimates the decode at as many.
+    let funds = super::recovery(cpus(), 12, 0, 262_144).expect("the smallest guard");
+    assert_eq!(
+        (funds.input_bytes, funds.output_bytes),
+        (262_144, 6_291_456)
+    );
+    let read = SlotReader::estimate(&layout, manifest, (&limits, 1), (262_144, 1));
     let read = read.expect("an estimate inside its type");
     // The warm attach's own estimate at 136 bytes an entry, and two guards more of the plan's limit.
     let warm = 1_835_008 * 136 + 2 * (1 << 26);
@@ -3618,7 +3634,7 @@ fn one_owner_s_plan_admits_the_table_s_keys_at_one_tib_and_no_payload_past_the_g
             assert!(!plans, "{object}: {keys} keys and {more} more plan");
         }
     }
-    let guard = |payload| super::recovery(cpus(), 1, payload).is_ok();
+    let guard = |payload| super::recovery(cpus(), 1, payload, 262_144).is_ok();
     assert!(guard(GUARD_PAYLOAD_UNITS) && !guard(GUARD_PAYLOAD_UNITS + 1));
     assert_eq!((GUARD_PAYLOAD_UNITS * IO_UNIT) as u64, 2 * TIB - 256 * KIB);
     for keys in (3..=4096).chain((13..29).map(|step| 1 << step)) {
@@ -3672,9 +3688,9 @@ fn the_start_s_budget_holds_a_coverage_of_the_stated_entries_beside_a_plan_at_th
             end: blocks,
         };
         let read =
-            SlotReader::estimate(&layout, (named, 0, &[full][..]), (&limits, 1), (16_384, 2));
+            SlotReader::estimate(&layout, (named, 0, &[full][..]), (&limits, 1), (262_144, 1));
         let read = read.expect("an estimate inside its type");
-        let guard = super::recovery(cpus(), entries, limits.payload_end as usize);
+        let guard = super::recovery(cpus(), entries, limits.payload_end as usize, 262_144);
         let guard = guard.expect("the plan's own guard").input_bytes;
         let mut side = EngineBudget::new(BUDGET);
         CapturePolicy::new(plan.capture, 0, &mut side).expect("the plan's side list alone");
