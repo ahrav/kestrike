@@ -15,7 +15,7 @@ change. Each path that names no directory of the repository's top stands under
 
 | Row | File | What changes |
 | --- | --- | --- |
-| 1 | `main.rs`, `tools/reach_measure/` | `hold` of the tool `reach-measure` adopts two descriptors and was a safe function behind the tool's entry. It is an `unsafe` function whose caller passes sole ownership of both, the binary's `main` is its one caller, and the tool's entry refuses the word `hold` with exit 2 |
+| 1 | `main.rs`, `tools/mod.rs`, `tools/reach_measure/` | `hold` of the tool `reach-measure` adopts two descriptors and was a safe function behind the tool's entry. It is an `unsafe` function whose caller passes sole ownership of both, the binary's `main` is its one caller, and the tool's entry refuses the word `hold` with exit 2 |
 | 2 | `chaos_judges/core/judge.rs`, `chaos_judges/core/evidence.rs` | A judge refuses an `--evidence` path that names no entry, with one line on standard error, exit 2 and no receipt, where it wrote a receipt of the verdict `incomplete`. A directory that stands and holds no `run.json` keeps that verdict and its receipt |
 | 3 | `chaos_harness/sweep.rs`, `chaos_harness/run.rs` | `status_refusal` and `error` of `run.json` take the record's path replacements and the redaction of `unhosted` on their whole text and are cut behind them, as the copy of a refused sweep is. Both were cut first |
 | 4 | `chaos_contract/entry.rs` | Where `--check-claim` names a claim and another finding stands, the contract check prints one more finding, `claim: claim-not-compared`, and still exits 1. It printed nothing of the claim there |
@@ -45,7 +45,7 @@ receipt changes.
 
 Among the files the change edits, the build script's `CHAOS_DIRECTORIES` names
 `src/chaos_contract`, `src/chaos_harness` and `src/chaos_judges`, and `CHAOS_FILES` names
-`src/main.rs`, `src/process.rs`, `src/git.rs` and `src/fixtures/quint.rs`. Each chaos
+`src/main.rs`, `src/tools/mod.rs`, `src/process.rs`, `src/git.rs` and `src/fixtures/quint.rs`. Each chaos
 judge's and the harness's build digest covers them, so on a tree that holds the change
 every run receipt reads `stale-receipt`: the 34 receipts of the fifteen runs.
 

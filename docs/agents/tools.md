@@ -4071,7 +4071,8 @@ own, and it waits in `builtin read` on the status end, with `IFS` empty, for the
 first line there that is not empty. The tool takes ownership of the two descriptors, and it closes the
 status end. `hold` of `crates/kestrike-tools/src/tools/reach_measure/hold.rs` is therefore an
 `unsafe` function whose caller passes it sole ownership of both, and the binary's `main` is its one
-caller: it calls `hold` with the words behind `TOP reach-measure hold` ahead of every tool's entry,
+caller: it calls `hold` of the tools' table, `crates/kestrike-tools/src/tools/mod.rs`, an `unsafe`
+function of the same contract that passes the words behind `TOP reach-measure hold` on, ahead of every tool's entry,
 where each descriptor above 2 is one the process inherited. The tool's entry `run`, which any
 caller in a process reaches through `tools::entry`, refuses the word `hold` with exit 2 and
 `reach-measure: hold starts from the main function of the tool's own process alone`, so a call of
