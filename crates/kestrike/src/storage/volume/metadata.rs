@@ -477,7 +477,7 @@ pub(super) enum Phase {
     /// A warm bootstrap reads a named slot, with its state in `Metadata::reading`, then installs the load and commits
     /// readiness, with its state in `Metadata::warm`.
     Warm,
-    /// Both slots decode invalid; [`Volume::format`] moves to `Clear`, or to `Reset` on a volume that holds no delta region.
+    /// Both slots decode invalid; [`Volume::format`] moves to `Survey`, or to `Reset` on a volume that holds no delta region.
     Unformatted,
     Look {
         block: u64,
