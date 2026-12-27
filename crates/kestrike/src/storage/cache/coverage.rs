@@ -181,19 +181,21 @@ impl Interval {
     }
 }
 
-/// `joined` returns the union of `interval` with every interval of `others` that the union [meets](Interval::meets).
-/// The union holds exactly the versions of `interval` and of the intervals it took in.
-fn joined(interval: Interval, others: impl Iterator<Item = Interval> + Clone) -> Interval {
+/// `joined` returns the union of `interval` with every interval of `others` that the union [meets](Interval::meets),
+/// and the count of `others` outside that union. The union holds exactly the versions of `interval` and of the
+/// intervals it took in.
+fn joined(interval: Interval, others: impl Iterator<Item = Interval> + Clone) -> (Interval, usize) {
     let mut union = interval;
     loop {
-        let before = union;
+        let (before, mut kept) = (union, 0);
         for other in others.clone() {
             if union.meets(other) {
                 union = union.hull(other);
             }
+            kept += usize::from(!other.within(union));
         }
         if union == before {
-            return union;
+            return (union, kept);
         }
     }
 }
@@ -537,10 +539,15 @@ fn merge(draft: &mut Draft<'_>, entry: Entry, limits: Limits, held: Held<'_>) ->
     let keyed =
         |chunk: &[u8; ENTRY_LEN]| key_head(entry_key(chunk)) == head && entry_key(chunk) == &key;
     let (mut blocked, mut count, mut hull) = (false, 0, interval);
+    let (mut union, mut kept) = (interval, 0);
     let mut meet = |other: Interval| {
         count += 1;
         blocked |= interval.within(other);
         hull = hull.hull(other);
+        if union.meets(other) {
+            union = union.hull(other);
+        }
+        kept += usize::from(!other.within(union));
     };
     let (stated, reads) = match held {
         Held::None => (&[][..], false),
@@ -563,9 +570,12 @@ fn merge(draft: &mut Draft<'_>, entry: Entry, limits: Limits, held: Held<'_>) ->
     if draft.saturated || blocked {
         return Change::Entry;
     }
-    let others = (stated.iter().map(|&(_, other)| other)).chain(appended.iter().copied());
-    let union = joined(interval, others.clone());
-    let kept = others.filter(|other| !other.within(union)).count();
+    // The pass in which the union grew judged earlier intervals against a smaller union, so `joined` judges them
+    // all against the grown one.
+    if union != interval {
+        let others = (stated.iter().map(|&(_, other)| other)).chain(appended.iter().copied());
+        (union, kept) = joined(union, others);
+    }
     let hulled = kept + 1 > limits.intervals;
     let removed = if hulled { count } else { count - kept };
     let entries = draft.count() - removed + 1;
