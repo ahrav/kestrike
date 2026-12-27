@@ -6,7 +6,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::super::cell::binding::Host;
 use super::super::cell::boundary::{self, BOUNDARY, Last, Record, Silent, celled, instant};
-use super::super::cell::channel::{Call, outcome};
+use super::super::cell::channel::{Call, Replied, outcome};
 use super::super::cell::commands::{
     self, Var, answering, last_open, outside_state, own_euid, roomed, stated_as, told,
 };
@@ -319,49 +319,75 @@ pub(super) fn probing<C: Call>(
             "the ledger holds no fill at or below the boundary to ask the former owner for",
         );
     };
-    let heard = listening(dir);
-    let asked = match &heard {
-        Ok(true) => asked(connect(&exercise, &pattern, &opening), &pattern, key),
-        Ok(false) => Ok((Vec::new(), true)),
-        Err(why) => Err(why.clone()),
-    };
-    let silent = asked.and_then(|(replies, silent)| {
-        let silent = match silent {
-            false => None,
-            true if listening(dir)? => Some(Silent::Unanswered),
-            true => Some(Silent::Ended),
-        };
-        // The former's end is read only where nobody listened at either look, so it is the end of an owner
-        // that this probe asked nothing.
-        let former_end = match (&heard, silent) {
-            (Ok(false), Some(Silent::Ended)) => former_end(dir, last, base)?,
-            _ => None,
-        };
-        Ok((replies, silent, former_end))
-    });
-    let (replies, silent, former_end) = match silent {
-        Ok(asked) => asked,
-        Err(why) => return failed(&why),
-    };
+    // `ledger` holds the ledger lock until the final publication, so the length and digest read here match the
+    // ledger file at every publication.
     let closed = match boundary::closed(&dir.join(LEDGER)) {
         Ok(closed) => closed,
         Err(error) => return failed(&format!("the ledger: {:?}", error.kind())),
     };
-    let record = Record {
-        ledger: Some(closed),
-        successor: (record.successor.0, Some(session)),
-        replies,
-        silent,
-        former_end,
-        ..record
+    let name = record_name(KIND, last);
+    let publish = |replies, silent, former_end| {
+        let probed = Record {
+            ledger: Some(closed.clone()),
+            successor: (record.successor.0.clone(), Some(session)),
+            replies,
+            silent,
+            former_end,
+            ..record.clone()
+        };
+        let line = probed.line();
+        let publish = || state::publish(dir, &name, line.as_bytes());
+        let published = publish().or_else(|_| publish());
+        published
+            .map(|()| line)
+            .map_err(|error| format!("{name}: {:?}", error.kind()))
     };
-    let (name, line) = (record_name(KIND, last), record.line());
-    let publish = || state::publish(dir, &name, line.as_bytes());
-    let published = publish().or_else(|_| publish());
+    let heard = listening(dir);
+    let call = match &heard {
+        Ok(true) => match connect(&exercise, &pattern, &opening) {
+            Ok(call) => Ok(Some(call)),
+            Err(why) if unanswered(&why) => Ok(None),
+            Err(why) => Err(why),
+        },
+        Ok(false) => Ok(None),
+        Err(why) => Err(why.clone()),
+    };
+    let pending = matches!(call, Ok(Some(_)));
+    let asked = call.and_then(|call| match call {
+        Some(call) => publish(Vec::new(), Some(Silent::Unanswered), None)
+            .and_then(|_| asked(call, &pattern, key)),
+        None => Ok((Vec::new(), true)),
+    });
+    let (replies, silent) = match asked {
+        Ok(asked) => asked,
+        Err(why) => return failed(&why),
+    };
+    let looked = silent.then(|| listening(dir));
+    // When the second look fails after the pending publication, the final record keeps `Silent::Unanswered` and
+    // includes the received replies. `probing` reports the look's failure if `publish` succeeds and the
+    // publication failure otherwise.
+    let (silent, unseen) = match looked {
+        None => (None, None),
+        Some(Ok(true)) => (Some(Silent::Unanswered), None),
+        Some(Ok(false)) => (Some(Silent::Ended), None),
+        Some(Err(why)) if pending => (Some(Silent::Unanswered), Some(why)),
+        Some(Err(why)) => return failed(&why),
+    };
+    // The former's end is read only where nobody listened at either look, so it is the end of an owner
+    // that this probe asked nothing.
+    let former_end = match (&heard, silent) {
+        (Ok(false), Some(Silent::Ended)) => former_end(dir, last, base),
+        _ => Ok(None),
+    };
+    let former_end = match former_end {
+        Ok(former_end) => former_end,
+        Err(why) => return failed(&why),
+    };
+    let published = publish(replies, silent, former_end);
     drop((ledger, admitted, hold));
-    match published {
-        Ok(()) => printed(out, &line),
-        Err(error) => failed(&format!("{name}: {:?}", error.kind())),
+    match (published, unseen) {
+        (Ok(line), None) => printed(out, &line),
+        (Ok(_), Some(why)) | (Err(why), _) => failed(&why),
     }
 }
 
@@ -386,20 +412,28 @@ fn unanswered(error: &str) -> bool {
     texts.contains(&error) || error.starts_with("the channel: ")
 }
 
+fn recorded(op: Op, replied: &Replied) -> Outcome {
+    match (op, replied) {
+        (Op::Get, Replied::Acked) => Outcome::Acked,
+        (
+            Op::Fill,
+            Replied::Hit {
+                judged_error: false,
+                ..
+            },
+        ) => Outcome::Hit,
+        (Op::Fill, Replied::Hit { .. } | Replied::Mismatched) => Outcome::Mismatched,
+        (Op::Fill, Replied::Miss) => Outcome::Miss,
+        _ => outcome(op, replied),
+    }
+}
+
 fn asked<C: Call>(
-    connected: Result<C, String>,
+    mut call: C,
     pattern: &Pattern,
     (key, version): (u64, u64),
 ) -> Result<(Vec<(Op, Outcome)>, bool), String> {
     let mut replies = Vec::new();
-    let silent = |why: String, replies: Vec<(Op, Outcome)>| match unanswered(&why) {
-        false if replies.is_empty() => Err(why),
-        _ => Ok((replies, true)),
-    };
-    let mut call = match connected {
-        Ok(call) => call,
-        Err(why) => return silent(why, replies),
-    };
     for (op, version) in [(Op::Fill, version), (Op::Get, 0)] {
         let request = Request {
             op,
@@ -408,8 +442,9 @@ fn asked<C: Call>(
             class: pattern.class(key),
         };
         match call.call(request) {
-            Ok(reply) => replies.push((op, outcome(op, &reply.replied))),
-            Err(why) => return silent(why, replies),
+            Ok(reply) => replies.push((op, recorded(op, &reply.replied))),
+            Err(why) if replies.is_empty() && !unanswered(&why) => return Err(why),
+            Err(_) => return Ok((replies, true)),
         }
     }
     Ok((replies, false))
