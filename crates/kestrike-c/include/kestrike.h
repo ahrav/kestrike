@@ -30,10 +30,14 @@
  * thread uses it meanwhile: the library's lock guards its tokens, not a
  * caller's memory. The library writes to the process's error stream from its
  * polling thread (the native log of the port driver's re-initialization, in
- * a port's recovery; the start does not replay the log it captured of the
- * environment's initialization, which is no promise of silence there: the
- * capture takes the environment's log stream and no other sink, and where
- * it cannot be set up the initialization runs with that stream as it stood)
+ * a port's recovery; one line of the native library where a start's read of
+ * VFIO's no-IOMMU parameter does not open, other than as absent, or gives
+ * no byte, a read the start makes ahead of its arena and again at its
+ * registration, each outside the capture; the start does not replay the log
+ * it captured of the environment's initialization, which is no promise of
+ * silence there: the capture takes the environment's log stream and no
+ * other sink, and where it cannot be set up the initialization runs with
+ * that stream as it stood)
  * and from the thread of a call that panics (the panic's report, ahead of
  * the guard's return). On AArch64 the load of the library writes one line
  * there and ends the process with status 126 where the CPU lacks a feature

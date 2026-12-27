@@ -196,9 +196,12 @@ pub(crate) trait DmaPort {
 /// [`vfio_no_iommu`](DmaPort::vfio_no_iommu) is DPDK's read of one byte of
 /// VFIO's module parameter `enable_unsafe_noiommu_mode`: where the
 /// parameter does not open, other than as absent, or gives no byte, DPDK
-/// writes one line to its log, which ahead of the environment is the
-/// process's standard error. The other calls into DPDK and SPDK need the
-/// initialized environment.
+/// writes one line to its log stream. That stream is the process's
+/// standard error unless another was set, and neither the start's read
+/// ahead of its environment nor the registration's stands inside the
+/// environment's capture: the line is in no kept log, and where the
+/// stream is a pipe that is full its write waits for the pipe's reader.
+/// The other calls into DPDK and SPDK need the initialized environment.
 pub(crate) struct NativeDma;
 
 /// A DPDK result: zero, or -1 with the error number in `rte_errno`.
