@@ -11329,6 +11329,80 @@ fn a_page_write_acknowledges_the_entries_it_carried_and_leaves_the_rest_of_its_p
     });
 }
 
+fn pairs_of_one_page_behind_its_saturated_write() -> (usize, usize, [usize; 2], usize) {
+    use crate::storage::page_coverage::page_of;
+    use crate::storage::store::Key;
+    use crate::storage::store_tests::{PAGE_CAP, page, record, shard};
+    let bound = super::owner::INVALIDATIONS;
+    PAGE_CAP.with(|cap| cap.set(2_048));
+    let mut read = None;
+    scene(&PRINCIPALS, |mut scene| {
+        let store = crate::storage::store_tests::seeded_under(scene.owner.tenure());
+        let (fencing, mut client) = fenced_coverage(&store, scene.owner.tenure());
+        scene.owner.install_coverage(fencing).unwrap();
+        let pages = record().pages;
+        let mut on_page_0 = (2..=u16::MAX).filter(|n| page_of(&wide_key(*n), pages) == 0);
+        let shared = on_page_0.next().expect("half of the names are on page 0");
+        let shared = u8::try_from(shared).expect("the first name on page 0 is below 256");
+        for name in on_page_0.take(bound - 2) {
+            let mut budget = WorkBudget::new(1 << 12);
+            (scene.owner)
+                .invalidate_interval(&wide_key(name), versions(1, 1), 4, &mut budget)
+                .unwrap();
+        }
+        for peer in [0, 1] {
+            let frame = scene.frame(peer, Kind::Invalidate, request(1, 1), shared, |header| {
+                header.allocation = 3;
+                header.offset = 5;
+            });
+            scene.inject(peer, &frame);
+        }
+        scene.turns(4);
+        assert_eq!(scene.owner.held_invalidations(), bound);
+        let commits = || store.0.borrow().commit_count(&Key::Page(shard(), 0));
+        let fenced = commits();
+        let mut acknowledged = Vec::new();
+        (scene.owner)
+            .cover_pending(&mut client, &mut acknowledged, 0)
+            .unwrap();
+        assert!(page(&store, 0).saturated, "the first write passes the cap");
+        let first = (acknowledged.len(), scene.owner.held_invalidations());
+        scene.turns(4);
+        let sent = [0, 1].map(|peer| scene.sent_of(peer, Kind::Invalidated).len());
+        while scene.owner.cover_waits() {
+            (scene.owner)
+                .cover_pending(&mut client, &mut acknowledged, 0)
+                .unwrap();
+        }
+        assert_eq!(acknowledged.len(), bound - 1, "the two peers' entry once");
+        read = Some((first.0, first.1, sent, commits() - fenced));
+    });
+    read.expect("the scene ran")
+}
+
+#[test]
+fn a_page_written_saturated_answers_every_pair_held_on_it_with_that_one_write() {
+    assert_eq!(
+        pairs_of_one_page_behind_its_saturated_write(),
+        (4095, 0, [1, 1], 1),
+        "a saturated page blocks every key on it, so the committed page covers each pair acknowledged: \
+         entries acknowledged and pairs held behind the first write, INVALIDATED sent to each peer, page commits"
+    );
+}
+
+#[test]
+fn control_an_owner_that_holds_the_rows_of_a_saturated_page_writes_the_page_64_times() {
+    use super::owner_drain_tests::{Plant, with_plant};
+    assert_eq!(
+        with_plant(
+            Plant::SaturatedRowsHeld,
+            pairs_of_one_page_behind_its_saturated_write
+        ),
+        (64, 4032, [0, 0], 64),
+        "entries acknowledged and pairs held behind the first write, INVALIDATED sent to each peer, page commits"
+    );
+}
+
 #[test]
 fn invalidates_of_one_entry_from_two_peers_acknowledge_it_once() {
     scene(&PRINCIPALS, |mut scene| {
@@ -11367,10 +11441,6 @@ fn invalidates_of_one_entry_from_two_peers_acknowledge_it_once() {
     });
 }
 
-/// One page write acknowledges every entry it carried once, in the order the entries were held, and leaves the
-/// other page's entries held: 58 entries of page 0 held around two of page 1, one of them also held by two peers,
-/// are acknowledged by page 0's write, and the next call acknowledges page 1's two. The 58 keys include pairs that
-/// share a class of the filter the owner tests an entry against before it searches the entries it acknowledged.
 #[test]
 fn a_page_write_acknowledges_each_carried_entry_once_in_held_order() {
     use crate::storage::page_coverage::page_of;
