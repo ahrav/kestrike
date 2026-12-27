@@ -56,8 +56,10 @@ use std::time::{Duration, Instant};
 use super::binder::{BindError, BindRequest, Binder, EniRequest, mappings_path};
 use super::binder_tests::{ALLOWLISTED, PEERS, bind_eni, new_binder, observed};
 use super::eni::EniError;
+use super::eni_classes_tests::{COMPLETE6, DERIVED6, ROUTES6};
 use super::fixture::{
-    ENI, ENI_BDF, ENS6_LOCAL, FakeKernel, FakeMetadata, Fixture, ROUTE_READ, spawn_quiet,
+    ENI, ENI_BDF, ENS6_LOCAL, FakeKernel, FakeMetadata, Fixture, LOOPBACK6_LOCAL, ROUTE_READ,
+    spawn_quiet,
 };
 use super::host::{Fed, Kernel, Started, SysfsKernel, compared, run_once_finished};
 use super::replay_control::lists;
@@ -89,15 +91,15 @@ const STAND_IN: &str = "cat; [ -z \"$1\" ] || printf '%s\\n' \"$1\" >&2";
 /// its third; a route that a run printed and the later runs lack fails the
 /// read. `not-second` tears every run but the second. Where the third
 /// argument starts with
-/// `ticking`, each run prints the fixture's lifetimes of 3000 seconds one
-/// second lower than the run before it, as `ip` prints a lifetime one
-/// second later; `ticking-odd` tears the runs `odd` tears as well, and
+/// `ticking`, each run prints an expiry of 3000 seconds one second lower
+/// than the run before it, as `ip` prints a route's expiry one second
+/// later; `ticking-odd` tears the runs `odd` tears as well, and
 /// `ticking-first` the first run. For `linkdown` the first run alone
 /// prints the word `linkdown` behind each route of metric 1003, as `ip`
 /// prints a route whose device has no carrier.
 const TORN: &str = "runs=0; [ -f \"$1\" ] && runs=$(wc -l < \"$1\"); echo run >> \"$1\"; \
      moved() { case \"$1:$runs\" in \
-     ticking*) sed \"s/_lft 3000sec/_lft $((3000 - runs))sec/g\" ;; \
+     ticking*) sed \"s/expires 3000sec/expires $((3000 - runs))sec/g\" ;; \
      linkdown:0) sed 's/ metric 1003 $/ metric 1003 linkdown /' ;; \
      *) cat ;; esac; }; \
      case \"$3:$((runs % 2)):$runs\" in \
@@ -1232,6 +1234,43 @@ fn bound_beside_a_held_route(runs: &'static str) -> (Bound, Vec<usize>) {
     })
 }
 
+/// A route of another device in the host's IPv6 main table that expires,
+/// as the complete IPv6 listing prints one that a router advertisement
+/// made, 3000 seconds ahead of its expiry.
+const EXPIRING6: &str = "2001:db8:5::/64 dev ens5 proto ra metric 100 expires 3000sec pref medium";
+
+/// A route that the complete IPv6 listing names under the fixture's ENI
+/// and that is none of the kernel's own entries for it: a capture that
+/// lists it refuses the bind with `"routes"`.
+const HELD6: &str = "2001:db8:50::/64 dev ens6 metric 1024 pref medium";
+
+/// Binds the fixture's ENI on a host with IPv6 whose complete IPv6 listing
+/// holds [`EXPIRING6`] from the start, and [`HELD6`] behind it where
+/// `held` is set, with each IPv6 listing run of a capture going through a
+/// [`TORN`] stand-in that leaves [`HELD6`] out on the runs `runs` names.
+/// The ENI holds its one link-local address and the kernel's own entries
+/// for it, which a capture admits.
+fn bound_beside_an_expiring_route(held: bool, runs: &'static str) -> (Bound, Vec<usize>) {
+    bound_beside(Vec::new(), |fixture, kernel| {
+        fixture.file(
+            "proc/thread-self/net/if_inet6",
+            "fe80000000000000081122fffe334455 03 40 20 80     ens6\n",
+        );
+        let mut outputs = kernel.outputs.borrow_mut();
+        outputs.insert(ROUTES6.to_owned(), Some(DERIVED6.to_owned()));
+        let held = if held {
+            format!("{HELD6}\n")
+        } else {
+            String::new()
+        };
+        let complete = format!("{EXPIRING6}\n{held}{LOOPBACK6_LOCAL}");
+        outputs.insert(COMPLETE6.to_owned(), Some(complete));
+        let rules = "0:\tfrom all lookup local\n32766:\tfrom all lookup main\n";
+        outputs.insert("ip -6 -o rule show".to_owned(), Some(rules.to_owned()));
+        Some(Torn::of(fixture, Read::Capture6, HELD6, runs))
+    })
+}
+
 /// A capture judges the routes its listings show, and a listing the kernel
 /// answered in several replies can lack a route that stood throughout. A
 /// route of another device whose preferred source is the ENI's address
@@ -1505,21 +1544,20 @@ fn a_release_whose_route_read_lists_another_device_s_route_on_its_first_run_alon
     });
 }
 
-/// Two runs agree though a countdown moved between them. The fixture's
-/// address holds lifetimes, which `ip` prints as counts of seconds, and
-/// each run of the capture's IPv4 program prints them one second lower
-/// than the run before it: no two runs print the same bytes, and nothing
-/// of the table changed. Each capture of the bind settles on its first two
-/// runs and the bind succeeds. A read that compared the bytes would find
-/// no two runs that agree and refuse the bind with `"ip"` behind six runs.
+/// Two runs agree though a countdown moved between them. The host's IPv6
+/// table holds a route of another device that expires, and `ip` prints
+/// its expiry as a count of seconds: each run of the capture's IPv6
+/// program prints it one second lower than the run before it, so no two
+/// runs print the same bytes, and nothing of the table changed. Each
+/// capture of the bind settles on its first two runs and the bind
+/// succeeds. A read that compared the bytes would find no two runs that
+/// agree and refuse the bind with `"ip"` behind six runs.
 #[test]
 fn a_bind_whose_capture_prints_a_lifetime_one_second_lower_on_each_run_settles_in_two_runs() {
     let id = "bind::interrupted_listing_tests::\
               a_bind_whose_capture_prints_a_lifetime_one_second_lower_on_each_run_settles_in_two_runs";
     exact_child::run(id, ALONE, || {
-        let (seen, ran) = bound_beside(Vec::new(), |fixture, _| {
-            Some(Torn::of(fixture, Read::Capture, HELD, "ticking"))
-        });
+        let (seen, ran) = bound_beside_an_expiring_route(false, "ticking");
         assert_eq!(
             (
                 seen.answer,
@@ -1530,16 +1568,16 @@ fn a_bind_whose_capture_prints_a_lifetime_one_second_lower_on_each_run_settles_i
             ),
             (Ok(()), true, true, Some("vfio-pci"), vec![2, 2]),
             "(the answer, a driver write, a record, the ENI's driver, the stand-in's runs for each \
-             IPv4 listing run of a capture)"
+             IPv6 listing run of a capture)"
         );
     });
 }
 
 /// The compare leaves out a countdown's count and no line of a route. Each run
-/// of the capture's IPv4 program prints the lifetimes one second lower
-/// than the run before it, and the odd runs also leave out the route of
-/// another device whose preferred source is the ENI's address. No two runs
-/// in a row agree, so the bind is refused with `"ip"` behind six runs,
+/// of the capture's IPv6 program prints the expiry of another device's
+/// route one second lower than the run before it, and the odd runs also
+/// leave out a route that the complete listing names under the ENI. No two
+/// runs in a row agree, so the bind is refused with `"ip"` behind six runs,
 /// before any driver write and with no record. A compare that passed over
 /// more than the counts would take two runs of which one lacks the route.
 #[test]
@@ -1548,10 +1586,10 @@ fn a_bind_whose_capture_drops_a_route_on_odd_runs_beside_a_moving_lifetime_is_re
     let id = "bind::interrupted_listing_tests::\
               a_bind_whose_capture_drops_a_route_on_odd_runs_beside_a_moving_lifetime_is_refused_at_the_bound";
     exact_child::run(id, ALONE, || {
-        let (seen, ran) = bound_beside_a_held_route("ticking-odd");
+        let (seen, ran) = bound_beside_an_expiring_route(true, "ticking-odd");
         assert_eq!(
             seen.ended,
-            [(Read::Capture, Ended::Unsettled)],
+            [(Read::Capture6, Ended::Unsettled)],
             "{}",
             settled(&seen.ended)
         );
@@ -1565,7 +1603,7 @@ fn a_bind_whose_capture_drops_a_route_on_odd_runs_beside_a_moving_lifetime_is_re
             ),
             (unverifiable("ip"), false, false, Some("ena"), vec![6]),
             "(the answer, a driver write, a record, the ENI's driver, the stand-in's runs for each \
-             IPv4 listing run of a capture)"
+             IPv6 listing run of a capture)"
         );
     });
 }
@@ -1765,20 +1803,20 @@ fn a_bind_whose_capture_lists_a_held_route_on_its_second_run_alone_is_refused_at
 }
 
 /// A torn first run and a moving lifetime do not add up to a refusal. The
-/// first run of the capture's IPv4 program lacks the route of another
-/// device whose preferred source is the ENI's address, every later run
-/// prints it, and each run prints the lifetimes one second lower than the
+/// first run of the capture's IPv6 program lacks a route that the complete
+/// listing names under the ENI, every later run prints it, and each run
+/// prints the expiry of another device's route one second lower than the
 /// run before it. The second and the third run agree, and they hold each
 /// line of the first under the same compare: the capture judges the whole
 /// listing and refuses the bind with `"routes"` behind three runs. A read
-/// that held the first run's lines by their bytes would find its address
-/// line in no later run and refuse with `"ip"` behind six.
+/// that held the first run's lines by their bytes would find its expiring
+/// route's line in no later run and refuse with `"ip"` behind six.
 #[test]
 fn a_bind_whose_capture_s_first_run_is_torn_beside_a_moving_lifetime_is_judged_behind_three_runs() {
     let id = "bind::interrupted_listing_tests::\
               a_bind_whose_capture_s_first_run_is_torn_beside_a_moving_lifetime_is_judged_behind_three_runs";
     exact_child::run(id, ALONE, || {
-        let (seen, ran) = bound_beside_a_held_route("ticking-first");
+        let (seen, ran) = bound_beside_an_expiring_route(true, "ticking-first");
         assert_eq!(
             (
                 seen.answer,
@@ -1789,7 +1827,7 @@ fn a_bind_whose_capture_s_first_run_is_torn_beside_a_moving_lifetime_is_judged_b
             ),
             (unverifiable("routes"), false, false, Some("ena"), vec![3]),
             "(the answer, a driver write, a record, the ENI's driver, the stand-in's runs for each \
-             IPv4 listing run of a capture)"
+             IPv6 listing run of a capture)"
         );
     });
 }
