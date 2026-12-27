@@ -1,9 +1,12 @@
 //! What a program's word `format-set` owes, for the case of each program beside the inspector that has the
 //! word. A test target includes this file by path and gives [`printed_set`] the program it built.
+//! The helper creates directories under `scratch::temp_base()`. The test target defines `scratch` and
+//! `local_fs` at its crate root.
 
 use std::ffi::OsStr;
 use std::fs::{self, File};
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{ErrorKind, Read, Seek, SeekFrom};
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
@@ -29,12 +32,12 @@ pub fn declared_rows() -> String {
         .collect()
 }
 
-/// The SHA-256 of the file at `path` as the host's `sha256sum` gives it for its standard input: 64 lowercase
-/// hexadecimal digits. The program is no code of this workspace, so the digest a program prints is held to
-/// another implementation than the one that made it.
-fn hashed(path: &Path) -> String {
+/// `hashed` returns the host `sha256sum` digest of `file` from its current offset through EOF as 64
+/// lowercase hexadecimal digits. The program is no code of this workspace, so the digest a program prints is
+/// held to another implementation than the one that made it.
+fn hashed(file: File) -> String {
     let output = Command::new("sha256sum")
-        .stdin(File::open(path).unwrap())
+        .stdin(file)
         .output()
         .unwrap_or_else(|error| panic!("premise: sha256sum starts: {error}"));
     assert!(output.status.success(), "premise: {output:?}");
@@ -42,52 +45,65 @@ fn hashed(path: &Path) -> String {
     line.split(' ').next().unwrap().to_owned()
 }
 
-/// A new, empty directory of the helper's own, closed to other users, under the directory for temporary files,
-/// by a name `mkdtemp` chooses, so no reading of a clock and no count names it.
+/// A new, empty directory of the helper's own, closed to other users, under the scratch base that
+/// `crate::scratch` checks for the case's effective user: each directory above it is root's or that user's.
 fn working_directory() -> PathBuf {
-    use std::os::unix::ffi::OsStringExt;
-    let template = std::env::temp_dir().join("format-set-word-XXXXXX");
-    let mut template = template.into_os_string().into_vec();
-    template.push(0);
-    // SAFETY: `template` is this function's own buffer and ends with a NUL byte; `mkdtemp` writes the chosen
-    // name over its last six letters and keeps its length.
-    let made = unsafe { libc::mkdtemp(template.as_mut_ptr().cast()) };
+    // SAFETY: `geteuid` has no caller-side safety preconditions.
+    let owner = unsafe { libc::geteuid() };
+    crate::scratch::own_dir(&crate::scratch::temp_base(owner), "format-set-word", 0o700)
+}
+
+/// Prints `not run: ` and `reason` on standard error for a case whose premise fails.
+///
+/// # Panics
+///
+/// When `KESTRIKE_REQUIRE_BODY` is set.
+pub fn not_run(reason: &str) {
     assert!(
-        !made.is_null(),
-        "premise: a new directory under the directory for temporary files: {}",
-        std::io::Error::last_os_error()
+        std::env::var_os("KESTRIKE_REQUIRE_BODY").is_none(),
+        "not run where KESTRIKE_REQUIRE_BODY requires the case's body: {reason}"
     );
-    template.pop();
-    std::ffi::OsString::from_vec(template).into()
+    eprintln!("not run: {reason}");
 }
 
 /// Starts `program` with the word on a standard output that is a regular file under a file size limit of
 /// `blocks` blocks, and returns the run, the bytes its file holds behind it, and the limit in bytes. A shell
 /// sets that limit, `ulimit -f` with `blocks`, and becomes the program. Each file has no name, in the
-/// directory for temporary files, so the run leaves no entry. The premise runs `write`, a shell command that
-/// writes more than the limit takes, under the same limit to a file of its own, and shows that the write ends
-/// a process that keeps the limit's signal at its default disposition, as the shell itself does: a case whose
-/// own process ignored the signal would hand that to its children, and a word that never took the signal as
-/// an error would pass there. The bytes the premise's file holds are the limit: none under a limit of zero,
-/// and one block of the shell's under a limit of one.
-fn at_the_file_size_limit(program: &Path, blocks: u32, write: &str) -> (Output, Vec<u8>, u64) {
+/// directory `dir`. The spawned child restores the default `SIGXFSZ` disposition before executing `/bin/sh`,
+/// so the shell starts with that disposition even when the test runner ignores `SIGXFSZ`. `write` supplies a
+/// shell command that attempts to exceed the file size limit on a control file. That file's length gives the
+/// effective limit in bytes: zero for `blocks = 0` and the shell's block size for `blocks = 1`.
+fn at_the_file_size_limit(
+    dir: &Path,
+    program: &Path,
+    blocks: u32,
+    write: &str,
+) -> (Output, Vec<u8>, u64) {
     let nameless = || {
         fs::OpenOptions::new()
             .read(true)
             .write(true)
             .custom_flags(libc::O_TMPFILE)
-            .open(std::env::temp_dir())
+            .open(dir)
             .unwrap()
     };
     let limited = |file: &File, script: &str, words: &[&OsStr]| -> Output {
-        Command::new("/bin/sh")
+        let mut shell = Command::new("/bin/sh");
+        shell
             .env_clear()
             .args(["-c", script, "sh"])
             .args(words)
             .stdin(Stdio::null())
-            .stdout(file.try_clone().unwrap())
-            .output()
-            .unwrap()
+            .stdout(file.try_clone().unwrap());
+        // SAFETY: `signal` is async-signal-safe between `fork` and `exec`; the error path captures `errno`
+        // without allocating.
+        unsafe {
+            shell.pre_exec(|| match libc::signal(libc::SIGXFSZ, libc::SIG_DFL) {
+                libc::SIG_ERR => Err(std::io::Error::last_os_error()),
+                _ => Ok(()),
+            });
+        }
+        shell.output().unwrap()
     };
     let (probe, mut file) = (nameless(), nameless());
     let premise = limited(&probe, &format!("ulimit -f {blocks}; {write}"), &[]);
@@ -143,8 +159,8 @@ pub fn printed_set(program: &Path, name: &str) -> String {
     let unwritten = run(Some(File::open(program).unwrap()));
     let full = fs::OpenOptions::new().write(true).open("/dev/full");
     let full = run(Some(full.unwrap()));
-    let (limited, taken, _) = at_the_file_size_limit(program, 0, "echo line");
-    let (short, prefix, room) = at_the_file_size_limit(program, 1, "printf '%02000d' 0");
+    let (limited, taken, _) = at_the_file_size_limit(&dir, program, 0, "echo line");
+    let (short, prefix, room) = at_the_file_size_limit(&dir, program, 1, "printf '%02000d' 0");
     let output = run(None);
     let left: Vec<_> = (fs::read_dir(&dir).unwrap())
         .map(|entry| entry.unwrap().file_name())
@@ -196,7 +212,7 @@ pub fn printed_set(program: &Path, name: &str) -> String {
     assert_eq!(output.status.code(), Some(0), "{program:?}: {stderr}");
     assert_eq!(stderr, "", "{program:?}");
     let set = String::from_utf8(output.stdout).unwrap();
-    let digest = hashed(program);
+    let digest = hashed(File::open(program).unwrap());
     let expected = format!(
         "format-set=1\nexecutable-sha256={digest}\n{}",
         declared_rows()
@@ -281,28 +297,71 @@ pub fn an_unread_executable_prints_no_set(program: &Path, name: &str) {
             .stdin(Stdio::null())
             .output();
         match started {
-            Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+            Err(error) if error.kind() == ErrorKind::PermissionDenied => {
                 Err("the copy's directory starts no program")
             }
             ran => Ok(ran.unwrap()),
         }
     };
-    fs::remove_dir_all(&dir).unwrap();
+    fs::remove_file(&copy).unwrap();
+    fs::remove_dir(&dir).unwrap();
     let output = match ran {
         Ok(output) => output,
-        Err(reason) => {
-            assert!(
-                std::env::var_os("KESTRIKE_REQUIRE_BODY").is_none(),
-                "not run where KESTRIKE_REQUIRE_BODY requires the case's body: {reason}"
-            );
-            eprintln!("not run: {reason}");
-            return;
-        }
+        Err(reason) => return not_run(reason),
     };
     assert_eq!(output.status.code(), Some(2), "{output:?}");
     assert_eq!(String::from_utf8_lossy(&output.stdout), "", "{name}");
     assert_eq!(
         String::from_utf8_lossy(&output.stderr),
         format!("{name}: format-set: reading /proc/self/exe failed: no set\n")
+    );
+}
+
+/// A copy of `program`, opened, its name unlinked and its directory removed, is started from the held
+/// descriptor with the word `format-set`: it ends 0 with nothing on standard error, and the digest it prints
+/// is the `sha256sum` digest of the bytes the held descriptor gives. After the unlink
+/// `std::env::current_exe()` reports a path that names no file, while `/proc/self/exe` still refers to the
+/// running executable, so a word that resolved the kernel's link to a path and opened that path again
+/// prints no set here. Where the start is refused with `PermissionDenied` or `NotFound` the helper calls
+/// [`not_run`].
+#[allow(
+    dead_code,
+    reason = "one target holds the read through the kernel's link, for the one function every program's word calls"
+)]
+pub fn an_unlinked_executable_prints_its_own_digest(program: &Path) {
+    let dir = working_directory();
+    let copy = dir.join("copy");
+    let copied = Command::new("/bin/cp").arg(program).arg(&copy).status();
+    assert!(copied.unwrap().success(), "the copy of the program");
+    let held = File::open(&copy).unwrap();
+    fs::remove_file(&copy).unwrap();
+    fs::remove_dir(&dir).unwrap();
+    // `/proc/self/fd` gives `Command` an executable path backed by the open descriptor after unlinking.
+    let started = Command::new(format!("/proc/self/fd/{}", held.as_raw_fd()))
+        .arg0(CALLED)
+        .env_clear()
+        .arg("format-set")
+        .stdin(Stdio::null())
+        .output();
+    let output = match started {
+        Err(error) if error.kind() == ErrorKind::PermissionDenied => {
+            return not_run("the copy's directory starts no program");
+        }
+        Err(error) if error.kind() == ErrorKind::NotFound => {
+            return not_run("/proc names no descriptor of the starting process");
+        }
+        ran => ran.unwrap(),
+    };
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(0), "{program:?}: {stderr}");
+    assert_eq!(stderr, "", "{program:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        format!(
+            "format-set=1\nexecutable-sha256={}\n{}",
+            hashed(held),
+            declared_rows()
+        ),
+        "{program:?}"
     );
 }

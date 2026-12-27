@@ -362,6 +362,7 @@
             "format_set"
           ],
           "tests": [
+            "format_set::format_set_of_an_unlinked_binder_prints_the_digest_of_the_file_the_kernel_started",
             "format_set::format_set_prints_the_binder_s_set_with_no_privilege_and_refuses_a_word_behind_it"
           ]
         },
