@@ -1,0 +1,9 @@
+dispose
+--state
+{state}
+--finding
+{finding}
+--disposition
+resolved
+--evidence
+the assignment moved to build {build}

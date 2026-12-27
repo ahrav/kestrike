@@ -11,7 +11,7 @@
 //! - Success requires START, every DATA fragment and COMPLETE. An ERROR, a deadline, a cancel or exhausted retries after any fragment was handed out ends the request `Incomplete`; before that, the status decides between miss, pressure and failure. A failed request returns its untaken fragments to their pool when it ends.
 //! - A fragment held above the base means the base's fragment is missing, and the request is in a gap. A gap that outlasts [`GAP_WAIT_US`] queues a gap ACK carrying the receipt mask of the fragments held above the base, and one more after each further [`GAP_ACK_US`], outside the retry count; every other ACK carries an empty mask. Fragments the network reorders within the wait fill their gap before any ACK names it, a lost fragment is named within the wait and filled a round trip later, and the deadline and the retry count bound a gap the owner never fills.
 //! - GET retries before START and ACK retries after it run on an interval that starts at `retry_us` and doubles with each retry the count holds, up to [`RETRY_DOUBLINGS`](super::RETRY_DOUBLINGS) times, from a clock that restarts on each retry, on START, on a grant advance and on each DATA fragment the window holds, and a finite count, each GET carrying the request's immutable fingerprint and the remaining duration; the count restarts when START binds the manifest or the receipt base or the grant advances, and pauses while every granted fragment has arrived and awaits the application's release, and a resent fragment below the base queues the ACK again.
-//! - A request ends `OwnerUnavailable`, decided by its own wait, when a retry falls due after `attempts` retries in a row drew no answer: the wait behind the last of them is part of the ladder. The count is of retries that fell due, whether or not the transport took each one's frame. Progress is an answer. Before START the owner's PARKED frame is one too: a PARKED frame that names an undecided request with no manifest bound, by its session, wire ID and key, restarts the count of retries without an answer and changes nothing else. The retry interval keeps the length the request's retries doubled it to, so from its fourth retry on a parked request's retry falls due once at most in each `retry_us × 2^RETRY_DOUBLINGS`, and the deadline stands. A request whose owner answers each GET frame therefore waits up to its deadline. One whose owner stops answering ends `attempts` retries and one wait behind the last retry that fell due before its last answer arrived, a sum of scheduled waits of at most `retry_us × 2^RETRY_DOUBLINGS × (attempts + 1)`. That sum and the ladder's hold where each due retry is polled at its time: a late poll adds its lateness to every wait behind it. A PARKED frame that names another request, key or session, or a decided or started request, changes nothing. [`parked`](super::parked) states how a parked request ends on the owner.
+//! - A request ends `OwnerUnavailable`, decided by its own wait, when a retry falls due after `attempts` retries in a row drew no answer: the wait behind the last of them is part of the ladder. The count is of retries that fell due, whether or not the transport took each one's frame. Progress is an answer. The owner's PARKED frame is one too: a PARKED frame that names an undecided request, by its session, wire ID and key, restarts the count of retries without an answer and changes nothing else. The retry interval keeps the length the request's retries doubled it to, so from its fourth retry on a parked request's retry falls due once at most in each `retry_us × 2^RETRY_DOUBLINGS`, and the deadline stands. A request whose owner answers each GET frame therefore waits up to its deadline. One whose owner stops answering ends `attempts` retries and one wait behind the last retry that fell due before its last answer arrived, a sum of scheduled waits of at most `retry_us × 2^RETRY_DOUBLINGS × (attempts + 1)`. That sum and the ladder's hold where each due retry is polled at its time: a late poll adds its lateness to every wait behind it. A PARKED frame that names another request, key or session, or a decided request, changes nothing. [`parked`](super::parked) states how a parked request ends on the owner.
 //! - Application releases raise the grant the next ACK carries. The request tracks the owner's burst, the most fragments received beyond the last acknowledged base; a grant-only ACK becomes due when the grant exceeds the advertised one, fragments remain owed and the advertised grant admits at most a burst beyond the highest fragment received, whether the release or the fragment that ran the credit low came last, so an owner at its credit limit learns of released credit at once, while one held by its own buffers reads the grant from its next receipt ACK.
 //! - Each table slot carries its request's timer: the deadline while every granted fragment awaits the application's release, otherwise the earlier of the deadline and the retry; a free slot or a decided request carries none. Every change to a request's progress, retry count, grant, base, manifest or outcome rewrites its timer, so `deadline`, the earliest timer `tick` acts on, is the least timer, and `tick` visits only the slots whose timer has come. `due` holds exactly when the next `poll` sends a frame; a request with a frame to send is marked by the core, or by the release board when the frame carries released credit, so `due` reads only the marked slots. `cancel_all` and `end_session` end every undecided request they cover, and `unsend` puts back a frame the transport refused so it stays due.
 //! - A fragment's window entry follows from the base's entry by one offset and one conditional subtraction. `tick` returns at once before the timers' floor, which is at most the least timer: a lower timer becomes the floor, raising the timer at the floor recomputes the bounds on its path, at once for the first raise after a read and at the next `deadline` otherwise, and a scan folds once after its retries. `poll` goes round robin from its cursor, visiting only the slots the core marks as having a frame to send and the slots the release board marks as having a release to fold. It hands the GET frames of one poll to `send` with no other frame between them: the slot of an ACK or CANCEL it selects after a GET waits until the scan ends, and its frame, of the kind selected, is built then. A lease that `send` releases for a waiting request marks its slot on the release board, and the scan folds that release when it reaches the slot again, so a waiting ACK carries the raised grant. Each visit clears the core's mark of its slot, so a slot that reaches a visit with that mark clear and with a CANCEL or an ACK already due is a waiting one, and it keeps its one place. A request's GET is selected ahead of its ACK and never after its CANCEL, so each request's frames reach `send` in the order of their selection.
@@ -20,7 +20,7 @@ use std::cell::Cell;
 
 use crate::storage::{EngineBudget, EngineBudgetExceeded};
 
-use super::client_namespace::{ClientRequest, ClientRequests, IdentityPressure};
+use super::client_namespace::{ClientRequest, ClientRequests, IdentityPressure, Left};
 use super::datagram::{HEADER_LEN, MAX_PACKED_GETS, PeerId};
 use super::frame::{Header, Kind, MAX_WINDOW, RETRY_DOUBLINGS, Status, retry_wait};
 use super::geometry::FRAGMENT_LEN;
@@ -39,12 +39,12 @@ pub const GAP_ACK_US: u64 = 1_000;
 
 /// Timing of the client's retries and its window.
 ///
-/// `retry_us` and `attempts` are the fetch ladder: an unanswered request resends after waits of `retry_us × 2^min(i, RETRY_DOUBLINGS)` for `i` from 0, `attempts` times, and ends once the wait behind its last resend passed, `retry_us × Σ(i = 0..attempts) 2^min(i, RETRY_DOUBLINGS)` after its admission where each due retry is polled at its time. [`new`](FetchCore::new) and [`Client::initialize`](super::Client::initialize) take any two values: neither calls [`check_ladder`](Self::check_ladder), which holds the two to their low ends for the start that calls it.
+/// `retry_us` and `attempts` are the fetch ladder: an unanswered request resends after waits of `retry_us × 2^min(i, RETRY_DOUBLINGS)` for `i` from 0, `attempts` times, and ends once the wait behind its last resend passed, `retry_us × Σ(i = 0..attempts) 2^min(i, RETRY_DOUBLINGS)` after its admission where each due retry is polled at its time. [`new`](FetchCore::new) takes any two values, and [`Client::initialize`](super::Client::initialize) any but a retry time of zero: neither calls [`check_ladder`](Self::check_ladder), which holds the two to their low ends for the start that calls it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FetchConfig {
-    /// Microseconds before the first GET retry before START, or ACK retry after it; each retry since the last progress doubles the wait, up to [`RETRY_DOUBLINGS`](super::RETRY_DOUBLINGS) times.
+    /// Microseconds before the first GET retry before START, or ACK retry after it; each retry since the last progress doubles the wait, up to [`RETRY_DOUBLINGS`](super::RETRY_DOUBLINGS) times. At least 1: [`Client::initialize`](super::Client::initialize) refuses zero, under which a retry falls due again at each poll with no time passed.
     pub retry_us: u64,
-    /// Retries in a row without an answer before a silent request ends: progress and, before START, the owner's PARKED answer restart the count.
+    /// `attempts` limits consecutive unanswered retries. The owner's PARKED answer resets the count for the request it names.
     pub attempts: u32,
     /// Fragments each request's window holds: the receive slots charged per request, clamped to `1..=4096`.
     pub window: u32,
@@ -192,7 +192,7 @@ const CLOSED: u64 = u64::MAX;
 impl Releases {
     /// Bytes a board of `slots` request slots charges: each slot's count and its mark bit.
     pub fn charge(slots: u32) -> usize {
-        slots as usize * size_of::<Cell<(u64, u32)>>() + Marks::charge(slots)
+        slots as usize * size_of::<Cell<(u64, u32)>>() + Marks::charge(slots.saturating_add(1))
     }
 
     /// A board for `slots` request slots issuing wire generations below [`GENERATION_LIMIT`], charging [`charge`](Self::charge) bytes.
@@ -213,7 +213,7 @@ impl Releases {
         budget.charge(Self::charge(slots))?;
         Ok(Self {
             counts: (0..slots).map(|_| Cell::new((CLOSED, 0))).collect(),
-            marks: Marks::new(slots),
+            marks: Marks::new(slots.saturating_add(1)),
             orphans: Cell::new(0),
             core: Cell::new(0),
             in_use: Cell::new(false),
@@ -252,6 +252,10 @@ impl Releases {
 
     pub(super) fn detach(&self) {
         self.in_use.set(false);
+    }
+
+    pub(super) fn mark_left(&self, slots: u32) {
+        self.marks.set_at(slots);
     }
 
     /// The number of the [`ClientRequests`] attached now, which a core records to pair with it.
@@ -464,7 +468,7 @@ pub struct Fetch {
     /// `outcome` is `None`.
     decided_us: u64,
     decided_by: Decider,
-    /// `admitted` counts the START and DATA frames that pass the session, shard-route and request-name checks while `outcome` is `None`. START frames count before manifest handling; DATA frames count before window handling.
+    /// `admitted` counts the START and DATA frames that pass the session, shard-route and request-name checks while `outcome` is `None`. START frames count before manifest handling; DATA frames count before window handling. The client drops a wanted DATA frame that fails its body checksum ahead of the count.
     #[cfg(test)]
     admitted: u32,
 }
@@ -602,7 +606,7 @@ pub struct FetchReport {
     pub ack_retries: u64,
     /// Gap ACKs queued: one when a gap outlasts the wait, and one per interval it outlasts after that.
     pub gap_acks: u64,
-    /// PARKED frames that restarted a request's count of retries without an answer: each named an undecided request with no manifest bound, by its session, wire ID and key.
+    /// PARKED frames that restarted a request's count of retries without an answer: each named an undecided request by its session, wire ID and key.
     pub parked_answers: u64,
     /// Fragments held after a higher fragment of their request: the network delivered them out of order.
     pub reordered: u64,
@@ -759,7 +763,7 @@ impl<'p> FetchCore<'p> {
         (config.window.clamp(1, MAX_WINDOW) as usize)
             .checked_mul(slots as usize)?
             .checked_mul(size_of::<Option<Held<'p>>>())?
-            .checked_add(Marks::charge(slots))?
+            .checked_add(Marks::charge(slots.saturating_add(1)))?
             .checked_add(Timers::charge(slots))?
             .checked_add(slots as usize * size_of::<u16>())
     }
@@ -797,7 +801,7 @@ impl<'p> FetchCore<'p> {
                 .collect(),
             releases,
             board: releases.board(),
-            marked: Marks::new(slots),
+            marked: Marks::new(slots + 1),
             promised: 0,
             timers: Timers::new(slots),
             cursor: 0,
@@ -944,10 +948,14 @@ impl<'p> FetchCore<'p> {
         self.check_pair(requests);
         self.begin(now_us);
         let Some((id, fetch)) = named(requests, session, header) else {
+            requests.answer(session, header);
             return;
         };
         let manifest = manifest_of(header);
         if fetch.outcome.is_some() {
+            if fetch.cancel_due.is_none() {
+                requests.answer(session, header);
+            }
             return;
         }
         #[cfg(test)]
@@ -1057,6 +1065,7 @@ impl<'p> FetchCore<'p> {
         };
         let Some((id, fetch)) = routed else {
             self.report.dropped += 1;
+            requests.answer(session, header);
             return;
         };
         #[cfg(test)]
@@ -1079,6 +1088,8 @@ impl<'p> FetchCore<'p> {
                 if header.index < fetch.base && fetch.outcome.is_none() {
                     fetch.ack_due = true;
                     self.marked.set(id.slot());
+                } else if fetch.outcome.is_some() && fetch.cancel_due.is_none() {
+                    requests.answer(session, header);
                 }
                 return;
             }
@@ -1144,10 +1155,13 @@ impl<'p> FetchCore<'p> {
             return;
         };
         let status = Status::from_wire(header.status).unwrap_or(Status::InvalidRequest);
+        if status == Status::RequestPressure {
+            requests.mark_refused(session.peer, header.request);
+        }
         self.finish(requests, id, status, Decider::Owner);
     }
 
-    /// Takes an admitted PARKED: the owner holds the request it names parked behind a fill. A frame that names an undecided request with no manifest bound, by its session, wire ID and key, restarts that request's count of retries without an answer and changes nothing else: the request's retry wait keeps its doubled length, its timer and its deadline stand, and no frame becomes due. A frame that names another request, key or session, or a decided or started request, changes nothing.
+    /// PARKED means the owner holds the named request. A PARKED frame counts as an answer and resets the unanswered-retry count for the undecided request matching its session, wire ID and key.
     pub fn parked(
         &mut self,
         requests: &mut ClientRequests<'p>,
@@ -1162,7 +1176,13 @@ impl<'p> FetchCore<'p> {
         let Some((_, fetch)) = named(requests, session, header) else {
             return;
         };
-        if fetch.outcome.is_none() && fetch.manifest.is_none() {
+        #[cfg(test)]
+        if fetch.manifest.is_some()
+            && super::parked::planted(super::parked::Plant::StartedUncounted)
+        {
+            return;
+        }
+        if fetch.outcome.is_none() {
             fetch.silent = 0;
             self.report.parked_answers += 1;
         }
@@ -1200,6 +1220,15 @@ impl<'p> FetchCore<'p> {
             if cancel.is_some() {
                 self.marked.set(id.slot());
             }
+            let left = cancel.map(|status| Left {
+                peer: fetch.peer,
+                epoch: fetch.epoch,
+                wire: fetch.wire,
+                key: fetch.key,
+                serial: 0,
+                status,
+                operation: Operation::Get,
+            });
             fetch.get_due = false;
             fetch.ack_due = false;
             if fetch.filled > fetch.handed {
@@ -1208,6 +1237,9 @@ impl<'p> FetchCore<'p> {
             }
             // A decided request waits on no timer.
             self.timers.set(usize::from(id.slot()), None);
+            if let Some(left) = left {
+                requests.leave(left);
+            }
         }
     }
 
@@ -1423,7 +1455,7 @@ impl<'p> FetchCore<'p> {
     /// Whether the request in table slot `slot` has a frame for the next `poll`: a decided request its CANCEL, an undecided one its GET or ACK, or a grant above the advertised one while fragments remain owed and the advertised credit is within a burst of the highest fragment received.
     fn has_frame(&self, requests: &ClientRequests<'_>, slot: u32) -> bool {
         let Some(id) = requests.table().live_id(slot) else {
-            return false;
+            return slot == requests.table().slots() && requests.left_due();
         };
         let Some(fetch) = requests.fetch(id) else {
             return false;
@@ -1448,6 +1480,8 @@ impl<'p> FetchCore<'p> {
                 self.finish(requests, id, status, Decider::Session);
             }
         }
+        requests.forget_refused();
+        requests.forget_left();
     }
 
     /// Ends every undecided request with `Cancelled` and queues its CANCEL `Cancelled`; a decided request keeps its outcome and any CANCEL it queued.
@@ -1483,6 +1517,9 @@ impl<'p> FetchCore<'p> {
     pub(super) fn unsend(&mut self, requests: &mut ClientRequests<'p>, frame: Asked) {
         self.check_pair(requests);
         let Some(fetch) = frame.fetch_mut(requests) else {
+            if matches!(frame.kind, Kind::Cancel | Kind::PutCancel) {
+                requests.unsend_left(frame.request);
+            }
             return;
         };
         match frame.kind {
@@ -1499,6 +1536,7 @@ impl<'p> FetchCore<'p> {
     }
 
     /// Sends up to `budget` frames at `now_us` through `send`, which returns false once the transport takes no more: each request's CANCEL, GET or ACK, after folding in the grant its released leases add.
+    /// The CANCELs due for requests the client ended reach `send` ahead of the scan, so each leaves ahead of a GET the same poll sends on its wire slot.
     /// The scan selects frames in request-table slot order from the cursor, wrapping. A frame reaches `send` when the scan selects it, except an ACK or CANCEL selected after a GET reached `send`: its slot waits in `behind`, and its frame is built and reaches `send` once the scan has ended, in selection order. The GET frames of one poll therefore reach `send` with no other frame between them. A lease that `send` releases for a request whose frame waits marks the slot on the release board. A scan that reaches the slot again folds the release and keeps the slot's one entry in `behind`, so a waiting ACK carries the raised grant and each waiting frame counts once in `budget`.
     /// Returns how many were sent.
     pub fn poll(
@@ -1510,6 +1548,15 @@ impl<'p> FetchCore<'p> {
     ) -> usize {
         self.check_pair(requests);
         let slots = requests.table().slots();
+        let span = slots + 1;
+        let mut sent = 0;
+        if requests.left_due() {
+            let (left, open) = send_left(requests, budget, &mut send);
+            if !open {
+                return left;
+            }
+            sent = left;
+        }
         let Self {
             config,
             held,
@@ -1522,7 +1569,7 @@ impl<'p> FetchCore<'p> {
         } = self;
         let marked = &*marked;
         debug_assert!(behind.is_empty());
-        let (mut sent, mut idle, mut slot) = (0, 0, *cursor);
+        let (mut idle, mut slot) = (0, *cursor);
         let mut get_sent = false;
         // While `scanning`, each turn of the loop takes the next frame the scan selects; afterwards, the frame of the slot at `behind[waiting]`.
         let (mut scanning, mut waiting) = (true, 0);
@@ -1540,17 +1587,17 @@ impl<'p> FetchCore<'p> {
                 idle += if next >= slot {
                     next - slot
                 } else {
-                    next + slots - slot
+                    next + span - slot
                 };
-                if idle >= slots {
+                if idle >= span {
                     scanning = false;
                     continue;
                 }
                 idle += 1;
-                slot = if next + 1 < slots { next + 1 } else { 0 };
-                let was_marked = marked.remove(next as u16);
+                slot = if next + 1 < span { next + 1 } else { 0 };
+                let was_marked = marked.remove_at(next);
                 // Only a release sets the board's mark, so an unmarked slot has no release to fold.
-                let folds = releases.marks.remove(next as u16);
+                let folds = releases.marks.remove_at(next);
                 let Some((id, fetch)) = requests.live_fetch_mut(next) else {
                     continue;
                 };
@@ -1685,6 +1732,7 @@ impl FetchCore<'_> {
                     && fetch.grant(self.releases.released(id)) > fetch.advertised);
             earliest = Some(earliest.map_or(at, |earliest: u64| earliest.min(at)));
         }
+        due |= requests.left_due();
         assert_eq!(
             self.wake(requests),
             Wake {
@@ -1729,6 +1777,40 @@ fn named<'t>(
     let id = requests.route(session.peer, header.request, Operation::Get)?;
     let fetch = requests.fetch_mut(id)?;
     fetch.names(session, header).then_some((id, fetch))
+}
+
+#[cold]
+#[inline(never)]
+fn send_left(
+    requests: &mut ClientRequests<'_>,
+    room: usize,
+    send: &mut impl FnMut(Ask) -> bool,
+) -> (usize, bool) {
+    let mut sent = 0;
+    while sent < room
+        && let Some(left) = requests.take_left()
+    {
+        let kind = match left.operation {
+            Operation::Get => Kind::Cancel,
+            Operation::Put => Kind::PutCancel,
+        };
+        let ask = Ask {
+            peer: left.peer,
+            slot: 0,
+            epoch: left.epoch,
+            header: Header {
+                allocation: left.serial,
+                status: left.status as u16,
+                ..header(kind, left.wire, left.key)
+            },
+        };
+        if !send(ask) {
+            requests.unsend_left(left.wire);
+            return (sent, false);
+        }
+        sent += 1;
+    }
+    (sent, true)
 }
 
 /// The planted reader's rule: a PARKED frame restarts the count of every undecided request of `session` with no manifest bound, whichever request it names.

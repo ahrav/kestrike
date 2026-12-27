@@ -1,3 +1,4 @@
+use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, Seek};
 use std::os::unix::fs::MetadataExt;
@@ -5,10 +6,14 @@ use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
-use super::{MAPPINGS_BYTES, VOLUME_ID_BINDINGS, contents, fill, read_closing, record, version};
+use super::{
+    MAPPINGS_BYTES, VOLUME_ID_BINDINGS, contents, facts, fields, fill, mapped_facts, read_closing,
+    record, version,
+};
 use crate::fixtures::close;
-use crate::json::{self, Value};
+use crate::json::{self, Object, Value};
 use crate::rust_text::code;
+use crate::text::Text;
 
 fn scratch() -> PathBuf {
     let parent = std::env::var_os("TMPDIR").map_or_else(|| PathBuf::from("/tmp"), PathBuf::from);
@@ -429,6 +434,61 @@ fn two_reads_that_differ_under_equal_metadata_are_refused() {
     fs::remove_dir_all(&scratch).expect("the scratch directory goes");
 }
 
+/// The launch's facts are of bytes that two passes over the descriptor gave alike. `contents` is
+/// the read that `mapped_facts` makes of its descriptor, and the record rule and `facts` are what
+/// it makes of the bytes. Two eligible records that differ in one byte, each of exactly the size
+/// both metadata reads report, give no bytes and so no facts, in either order. The same record at
+/// both passes gives facts with the contract's volume, and `mapped_facts` gives those facts for
+/// the file itself.
+#[test]
+fn two_passes_that_differ_give_no_facts() {
+    let scratch = scratch();
+    let path = scratch.join("mappings");
+    fs::write(&path, EBS).expect("the mappings file is written");
+    let other = String::from_utf8_lossy(EBS)
+        .replace("format=4", "format=5")
+        .into_bytes();
+    assert_eq!(other.len(), EBS.len(), "each record is of the file's size");
+    for eligible in [EBS, other.as_slice()] {
+        assert_eq!(
+            record(eligible).map(|volume| volume.to_string()),
+            Ok(VOLUME.to_owned()),
+            "each record is eligible"
+        );
+    }
+    let facts_of = |passes: &[&[u8]]| -> Result<Object, String> {
+        let data = read_passes(&path, passes)?;
+        record(&data).map_err(|refused| refused.to_string())?;
+        Ok(facts(path.as_os_str(), &data))
+    };
+    let changed = Err(format!(
+        "[Errno 16] changed while it was read: {}",
+        Text::from_os(path.as_os_str()).repr()
+    ));
+    assert_eq!(
+        facts_of(&[EBS, &other]),
+        changed,
+        "the second pass differs in one byte"
+    );
+    assert_eq!(
+        facts_of(&[&other, EBS]),
+        changed,
+        "the first pass differs in one byte"
+    );
+    let given = facts_of(&[EBS, EBS]).expect("equal passes give facts");
+    assert_eq!(
+        given.get("volume"),
+        Some(&Value::String(Text::from(VOLUME))),
+        "the facts of equal passes name the record's volume"
+    );
+    assert_eq!(
+        mapped_facts(Some(path.as_os_str())).map_err(|refused| refused.to_string()),
+        Ok(given),
+        "the launch's reader gives the facts of the file's own bytes"
+    );
+    fs::remove_dir_all(&scratch).expect("the scratch directory goes");
+}
+
 /// `contents` propagates `EIO` from either pass even after that pass has supplied a complete
 /// eligible record.
 #[test]
@@ -513,6 +573,113 @@ impl io::Read for Chunks {
 const EBS: &[u8] =
     b"format=4\nnvme.volume=vol-0123456789abcdef0\nnvme.kind=ebs\nnvme.pci=1d0f:8061\n";
 
+/// The volume of [`EBS`] and of the target check's rows.
+const VOLUME: &str = "vol-0123456789abcdef0";
+
+/// [`fields`] ends a line at LF and at CRLF alone. For each of the nine other line boundaries, a
+/// value that holds the boundary and the text `nvme.volume=W` behind it is one field with its whole
+/// value, and the CRLF behind that value ends the line and leaves no CR in it.
+#[test]
+fn every_other_line_boundary_stays_inside_its_field() {
+    for boundary in [
+        '\r', '\u{b}', '\u{c}', '\u{1c}', '\u{1d}', '\u{1e}', '\u{85}', '\u{2028}', '\u{2029}',
+    ] {
+        let value = format!("x{boundary}nvme.volume=W");
+        let text = format!("wc.patch={value}\r\nnvme.volume=V\n");
+        assert_eq!(
+            fields(&text).collect::<Vec<_>>(),
+            [("wc.patch", value.as_str()), ("nvme.volume", "V")],
+            "U+{:04X}",
+            u32::from(boundary)
+        );
+    }
+}
+
+/// The rows of the fault controller's cases. A `validate` row holds the target check's answer in
+/// `want`, and some of those rows hold a mappings text.
+const ROWS: &str = include_str!("../../tests/fis_controller/rows.json");
+
+/// The check's record rule and the launch identity's facts take one volume from every `validate`
+/// row that holds a mappings text. The row's `want` says which: an eligible row maps the
+/// contract's volume; a row refused as `unexpected targets` maps the string its `mapped` member
+/// records, which was worked by hand from the row's text and the rule [`fields`] states, and which
+/// is not the contract's volume; every other refusal is the record rule's own sentence, and such
+/// a record gives the launch no facts. The rule's volume and the facts' `volume` are each
+/// compared with the recorded string, neither with the other.
+#[test]
+fn the_check_and_the_facts_take_one_volume_from_every_row() {
+    let Ok(Value::Array(rows)) = json::parse(ROWS) else {
+        panic!("the rows are a JSON array");
+    };
+    let text = |value: Option<&Value>| match value {
+        Some(Value::String(text)) => Some(text.to_str().expect("a row's text is UTF-8").to_owned()),
+        _ => None,
+    };
+    let (mut eligible, mut unexpected, mut refused) = (0, 0, 0);
+    for (at, row) in rows.iter().enumerate() {
+        let Value::Object(row) = row else {
+            panic!("row {at} is an object");
+        };
+        if text(row.get("fn")).as_deref() != Some("validate") {
+            continue;
+        }
+        let Some(mappings) = text(row.get("mappings")) else {
+            continue;
+        };
+        if ["<unset>", "<absent>"].contains(&mappings.as_str()) {
+            continue;
+        }
+        let Some(Value::Object(want)) = row.get("want") else {
+            panic!("row {at} holds its value");
+        };
+        let checked = record(mappings.as_bytes())
+            .map(|volume| volume.to_string())
+            .map_err(|refusal| refusal.to_string());
+        let (answer, sentence) = (text(want.get("answer")), text(want.get("sentence")));
+        let mapped = match (answer.as_deref(), sentence.as_deref()) {
+            (Some("eligible"), None) => {
+                eligible += 1;
+                VOLUME.to_owned()
+            }
+            (Some("refused"), Some("unexpected targets ['vol-0123456789abcdef0']")) => {
+                unexpected += 1;
+                let mapped = text(row.get("mapped"))
+                    .unwrap_or_else(|| panic!("row {at} records the string it maps"));
+                assert_ne!(
+                    mapped, VOLUME,
+                    "row {at}: the contract holds another volume"
+                );
+                mapped
+            }
+            (Some("refused"), Some(sentence)) if sentence.starts_with("the mappings record ") => {
+                refused += 1;
+                assert_eq!(
+                    checked,
+                    Err(sentence.to_owned()),
+                    "row {at}: the record rule's refusal"
+                );
+                continue;
+            }
+            other => panic!("row {at}: {other:?} is no answer for a mappings text"),
+        };
+        assert_eq!(
+            checked,
+            Ok(mapped.clone()),
+            "row {at}: the record rule's volume"
+        );
+        assert_eq!(
+            facts(OsStr::new("mappings"), mappings.as_bytes()).get("volume"),
+            Some(&Value::String(Text::from(mapped.as_str()))),
+            "row {at}: the facts' volume"
+        );
+    }
+    assert_eq!(
+        (eligible, unexpected, refused),
+        (15, 12, 28),
+        "the rows that map the contract's volume, another string and no volume the rule passes"
+    );
+}
+
 #[test]
 fn a_record_split_across_short_reads_is_judged_whole() {
     let split = EBS.len() / 2;
@@ -562,6 +729,20 @@ fn the_read_stops_one_byte_past_the_bound() {
         Err(format!(
             "the mappings file is larger than {MAPPINGS_BYTES} bytes"
         ))
+    );
+}
+
+/// A reader of one byte gives a buffer whose capacity is below [`MAPPINGS_BYTES`]: the limit caps
+/// the bytes read and is not the size of the first allocation.
+#[test]
+fn a_reader_of_one_byte_gives_a_buffer_below_the_limit() {
+    let mut reader: &[u8] = b"x";
+    let data = fill(&mut reader).expect("the byte reads");
+    assert_eq!(data, b"x");
+    assert!(
+        data.capacity() < MAPPINGS_BYTES,
+        "one byte read into a buffer of {} bytes",
+        data.capacity()
     );
 }
 

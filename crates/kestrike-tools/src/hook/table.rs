@@ -505,7 +505,7 @@ const TLA_CHECK_OWN: [&str; 10] = [
 
 /// The TLC tests read these declarations, modules and configurations from the working tree. The
 /// verifier's cases also start the receipt verifier, whose sources [`VERIFIER_PREFIXES`] names.
-const TLA_CHECK_READS: [&str; 15] = [
+const TLA_CHECK_READS: [&str; 18] = [
     "tla/Device.cfg",
     "tla/Device.tla",
     "tla/DeviceMC.tla",
@@ -515,6 +515,9 @@ const TLA_CHECK_READS: [&str; 15] = [
     "tla/Lifecycle.cfg",
     "tla/Lifecycle.tla",
     "tla/LifecycleMC.tla",
+    "tla/LossFence.cfg",
+    "tla/LossFence.tla",
+    "tla/LossFenceMC.tla",
     "tla/Recovery.cfg",
     "tla/Recovery.tla",
     "tla/RecoveryMC.tla",
@@ -569,6 +572,7 @@ pub(super) fn suite_input(path: &str) -> bool {
     SUITE_READS.contains(&path)
 }
 
+/// A change at or under this directory runs the cell start scan's cases at any tip.
 const CELL_STARTS_OWN: [&str; 1] = ["crates/kestrike-tools/tests/cell_start_scan/"];
 
 const CELL_STARTS_SOURCES: [&str; 1] =
@@ -576,6 +580,7 @@ const CELL_STARTS_SOURCES: [&str; 1] =
 
 const CELL_STARTS_SPAWNER: &str = "crates/kestrike/src/exact_child.rs";
 
+/// When `cell_starts_own` holds for a changed path, the cell start scan's cases run at any tip.
 pub(super) fn cell_starts_own(path: &str) -> bool {
     at_or_under(&CELL_STARTS_OWN, path)
 }

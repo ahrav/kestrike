@@ -42,20 +42,21 @@ use std::thread::{Scope, ScopedJoinHandle};
 use super::gate::HostGate;
 use crate::failover::attachments::{ControlPlane, Unlisted};
 use crate::failover::evidence::Pair;
-use crate::failover::flip::{VolumeMismatch, volume_state};
-use crate::failover::reconcile::StandbyGate;
-use crate::failover::records::{Host, ShardRecord, VolumeId, VolumeRecord};
+use crate::failover::flip::volume_state;
+use crate::failover::loss::Receipt;
+use crate::failover::reconcile::{StandbyGate, flip_pends};
+use crate::failover::records::{Host, ShardRecord, VolumeId, VolumeRecord, VolumeState};
 use crate::failover::retire::{Stale, Target};
 use crate::net::ownership::Shard;
 use crate::storage::checkpoint::{
-    self, CaptureEpoch, CutIntact, PossiblyNamed, StagedCheckpoint, SuffixBounds, SuffixDue,
-    WriteRefused,
+    self, CaptureEpoch, CutIntact, LostTries, PossiblyNamed, StagedCheckpoint, SuffixBounds,
+    SuffixDue, WriteRefused,
 };
 use crate::storage::page_coverage::{PageReply, PageRequest};
 use crate::storage::store::{
     Alarm, Client, Key, Outgoing, Read, Store, StoreError, Tally, Transferred, WatermarkLog,
 };
-use crate::storage::{CpuSet, Platform, Storage, contain};
+use crate::storage::{CpuSet, LoadedEnds, Platform, Storage, contain};
 
 /// The most jobs outstanding at once.
 pub const DEPTH: usize = 4;
@@ -79,15 +80,14 @@ pub enum Job {
         read: Read<ShardRecord>,
         own: Target,
     },
-    /// Opens the tenure's suffix over `read` ([`checkpoint::open_suffix`]), first certifying each `(session, certified
-    /// end)` of `ends`, the predecessor suffix ends the warm load established. The lane passes `ends` on unchecked.
+    /// `ends` identifies the predecessor suffix ends the load certified for the owner's attach.
     /// Over a storage that returns `None` for its block-write verdict the job sends no store request and returns the
     /// read with `false`.
     Open {
         possible: PossiblyNamed,
         read: Read<ShardRecord>,
         own: Target,
-        ends: Vec<(u64, u64)>,
+        ends: LoadedEnds,
         bounds: SuffixBounds,
     },
     /// Lists the attachments of `volume` through `plane`; `sent_at` is the owner's turn time at the submit.
@@ -96,9 +96,8 @@ pub enum Job {
         volume: VolumeId,
         sent_at: u64,
     },
-    Page {
-        request: PageRequest,
-    },
+    /// Each request represents an in-flight write to a distinct page.
+    Page { requests: Vec<PageRequest> },
     /// Runs one store step of the tenure's open suffix over `read`, which shows `own`, under `bounds`.
     Step {
         possible: PossiblyNamed,
@@ -124,8 +123,8 @@ pub enum Job {
     /// ENDED-GRANTS-NOTHING: the job reads the volume record of `read`'s active volume after the shard read whose
     /// version the write conditions on, and issues the write only when that record enrolls a pair for `target`'s live
     /// attach. A target whose entry reads ended, gone or unenrolled refuses `Stale(Target)`, and a failed read returns
-    /// its error, each with no write. The volume read and the shard write are two requests: an attach end that commits
-    /// between them is the outcome the target's own restart checks read.
+    /// its error. Each error ends the job before the shard write. An attach end can commit between the volume read and
+    /// the shard write.
     ///
     /// HOLD-UNDER-NAMED-SHARD (`failover::flip`): a shard's step acts on no volume that another shard's record
     /// owns, so the job judges the volume record that read returned under `read` by [`volume_state`] and refuses
@@ -188,10 +187,12 @@ pub enum Done {
     /// `spent` is the opening's decision that the read record leaves no LSN for a suffix of the tenure. The opening
     /// takes it behind its ownership, layout and manifest checks and ahead of its certification write, so it stands
     /// beside a refused or unanswered certification as beside `WriteRefused::Spent`.
+    /// `lost` holds the open's tries of the capture mutex that found it held.
     Open {
         possible: PossiblyNamed,
         opened: Result<(Read<ShardRecord>, bool), WriteRefused>,
         spent: bool,
+        lost: LostTries,
     },
     Listing {
         plane: Plane,
@@ -199,15 +200,17 @@ pub enum Done {
         sent_at: u64,
     },
     Page {
-        reply: PageReply,
+        replies: Vec<PageReply>,
     },
     /// The step's set, its last committed read or first refusal, and the signals the log raised before its writes.
-    /// `due` is `None` if the step fails to acquire the capture mutex on its single try, the storage or opened log
-    /// belongs to a different pair than the set, or the set does not hold the read under `own`.
+    /// `due` is `None` if the step's sample finds the storage in finalization or fails its one try of the capture
+    /// mutex, the storage or opened log belongs to a different pair than the set, or the set does not hold the read
+    /// under `own`. `lost` holds the step's tries of the capture mutex that found it held.
     Step {
         possible: PossiblyNamed,
         stepped: Result<Read<ShardRecord>, WriteRefused>,
         due: Option<SuffixDue>,
+        lost: LostTries,
     },
     /// The Publish's set and stage, and the committed read or the refusal.
     Publish {
@@ -280,17 +283,20 @@ fn ran<S: Store, L: WatermarkLog, P: Platform>(
             ends,
             bounds,
         } => {
+            let mut lost = LostTries::default();
             let (opened, spent) = checkpoint::open_suffix(
                 client,
                 &mut possible,
                 (read, own),
                 (storage, &ends),
                 bounds,
+                &mut lost,
             );
             Done::Open {
                 possible,
                 opened,
                 spent,
+                lost,
             }
         }
         Job::Listing {
@@ -305,8 +311,8 @@ fn ran<S: Store, L: WatermarkLog, P: Platform>(
                 sent_at,
             }
         }
-        Job::Page { request } => Done::Page {
-            reply: request.run(client),
+        Job::Page { requests } => Done::Page {
+            replies: PageRequest::run_all(requests, client),
         },
         Job::Step {
             mut possible,
@@ -314,12 +320,20 @@ fn ran<S: Store, L: WatermarkLog, P: Platform>(
             own,
             bounds,
         } => {
-            let (stepped, due) =
-                checkpoint::suffix_step(client, &mut possible, (read, own), storage, bounds);
+            let mut lost = LostTries::default();
+            let (stepped, due) = checkpoint::suffix_step(
+                client,
+                &mut possible,
+                (read, own),
+                storage,
+                bounds,
+                &mut lost,
+            );
             Done::Step {
                 possible,
                 stepped,
                 due,
+                lost,
             }
         }
         Job::Publish(publish) => {
@@ -384,15 +398,7 @@ fn ran<S: Store, L: WatermarkLog, P: Platform>(
             let skips = false;
             let enrolled = match skips {
                 true => Ok(()),
-                false => (client.read::<VolumeRecord>(Key::Volume(read.value().active))).and_then(
-                    |volume| {
-                        let foreign = volume_state(read.value(), volume.value())
-                            == Err(VolumeMismatch::ForeignShard);
-                        (!foreign && volume.value().enrolled(target).is_some())
-                            .then_some(())
-                            .ok_or(StoreError::Stale(Stale::Target))
-                    },
-                ),
+                false => admits_transfer(client, read.value(), target),
             };
             let transferred =
                 enrolled.and_then(|()| client.transfer(&gate, &read, &outgoing, target));
@@ -416,6 +422,37 @@ fn ran<S: Store, L: WatermarkLog, P: Platform>(
         Job::Mark => Done::Marked,
     };
     contain(run).unwrap_or(Done::Panicked)
+}
+
+pub(crate) fn transferable(record: &ShardRecord, held: &VolumeRecord, target: Host) -> bool {
+    let active = volume_state(record, held) == Ok(VolumeState::Active);
+    let unmodified = held.modification.is_none();
+    let mut owned = (held.pairs.iter()).filter(|recorded| recorded.host == record.owner);
+    active
+        && unmodified
+        && held.enrolled(target).is_some()
+        && owned.any(|recorded| held.preemptable(recorded))
+}
+
+pub(crate) fn admits_transfer<S: Store, L: WatermarkLog>(
+    client: &mut Client<S, L>,
+    record: &ShardRecord,
+    target: Host,
+) -> Result<(), StoreError> {
+    let refused = StoreError::Stale(Stale::Target);
+    let volume = client.read::<VolumeRecord>(Key::Volume(record.active))?;
+    if !transferable(record, volume.value(), target) {
+        return Err(refused);
+    }
+    if record.spare.is_none() {
+        return Ok(());
+    }
+    match client.read::<Receipt>(Key::Replacement(record.shard)) {
+        Err(StoreError::Absent) => Ok(()),
+        Ok(receipt) if !flip_pends(record, receipt.value()) => Ok(()),
+        Ok(_) => Err(refused),
+        Err(error) => Err(error),
+    }
 }
 
 /// [`Job::Publish`] carries the inputs for [`checkpoint::publish`] to the lane thread.

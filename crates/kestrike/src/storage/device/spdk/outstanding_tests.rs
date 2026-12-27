@@ -1014,3 +1014,8 @@ pub(crate) fn scripted_attached(address: &str) -> bool {
 pub(crate) fn scripted_connect_host_id() -> Option<[u8; 16]> {
     SCRIPT.with_borrow(|script| script.connected.as_ref().map(|(id, _)| *id))
 }
+
+/// The accessor returns the `io_queue_requests` option from the scripted driver's last qpair allocation.
+pub(crate) fn scripted_qpair_requests() -> Option<u32> {
+    SCRIPT.with_borrow(|script| script.allocated.map(|(_, requests, _)| requests))
+}

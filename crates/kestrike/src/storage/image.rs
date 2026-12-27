@@ -425,6 +425,12 @@ impl PoolDescriptor {
         )?;
         super::device::DeviceRange::new(start, len).ok()
     }
+
+    /// `start` must be at or past the end of the metadata prefix. Byte offsets within the same payload unit map to the same index.
+    #[inline]
+    pub(crate) fn payload_unit(&self, start: u64) -> u64 {
+        start / super::IO_UNIT as u64 - self.geometry.metadata_units()
+    }
 }
 
 #[derive(Debug)]
@@ -453,6 +459,9 @@ pub(crate) struct PoolImage {
     /// The retired allowance `T`, or `u64::MAX` for a storage without
     /// watermarks, which no retired charge reaches.
     pub retired_limit: u64,
+    pub apart_limit: u64,
+    pub read_limit: u64,
+    pub holder_rights: usize,
 }
 
 impl PoolImage {
@@ -486,6 +495,14 @@ impl PoolImage {
             retired_limit: volume
                 .maintenance
                 .map_or(u64::MAX, |marks| marks.retired_units),
+            apart_limit: volume
+                .maintenance
+                .map_or(u64::MAX, |marks| marks.apart_units),
+            read_limit: volume
+                .maintenance
+                .map_or(u64::MAX, |marks| marks.read_units),
+            holder_rights: config.object_rights()
+                - volume.maintenance.map_or(0, |marks| marks.spare_rights),
         })
     }
 

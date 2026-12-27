@@ -65,8 +65,9 @@ impl Exit {
         }
     }
 
-    /// What this end owes standard error, without the program's prefix: `the boot clock: <error>` for a boot
-    /// clock that failed to read, and nothing for a read that was made, complete or incomplete.
+    /// What this method gives for standard error, without the program's prefix: `the boot clock: <error>` for a
+    /// boot clock that failed to read, and nothing for a read that was made, complete or incomplete. Behind an
+    /// incomplete read the caller prints the first failure its listing names, where it names one.
     pub fn diagnostic(&self) -> Option<String> {
         match self {
             Self::Complete | Self::Incomplete => None,

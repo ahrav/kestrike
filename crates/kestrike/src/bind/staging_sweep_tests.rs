@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use super::held_directory::HeldDirectory;
 use super::lock::{OWNER_RECORDS, OwnerLock};
 use super::mappings::{KeptStaging, Mappings, swept};
-use super::mappings_tests::{eni, sample};
+use super::mappings_tests::{eni, replaced_once, sample};
 use super::record_step::{RecordStep, SCRIPT, Script, Scripted};
 use crate::failover::assignment_tests::record;
 
@@ -49,26 +49,20 @@ fn mappings_bytes() -> Vec<u8> {
     bytes
 }
 
-/// The encoder's bytes of a record with an ENI and one next hop. Under `group` the text of that next hop's MAC
-/// has its group bit set, `0b` for `0a`, and no other byte differs: the record's proof refuses a file that is
-/// whole otherwise.
-fn eni_bytes(group: bool) -> Vec<u8> {
+/// The encoder's bytes of a record with an ENI and one next hop. Under `edit` the one text of the record that
+/// reads as its first word is replaced by its second, and no other byte differs: the record's proof refuses a
+/// file that is whole otherwise.
+fn eni_bytes(edit: Option<(&str, &str)>) -> Vec<u8> {
     let dir = scratch("encoded-eni");
     let mut owner = sample(None);
     owner.eni = Some(eni(1));
     owner.write(&dir.join("mappings")).unwrap();
     let text = fs::read_to_string(dir.join("mappings")).unwrap();
     fs::remove_dir_all(dir).unwrap();
-    let (written, refused) = ("@0a:00:00:00:01:00", "@0b:00:00:00:01:00");
-    assert_eq!(
-        text.matches(written).count(),
-        1,
-        "premise: the record holds its one next hop: {text}"
-    );
-    match group {
-        true => text.replace(written, refused).into_bytes(),
-        false => text.into_bytes(),
-    }
+    let Some((written, refused)) = edit else {
+        return text.into_bytes();
+    };
+    replaced_once(&text, written, refused).into_bytes()
 }
 
 fn listed(dir: &Path) -> Vec<String> {
@@ -94,7 +88,7 @@ enum Swept {
 
 type Plant = fn(&Path);
 
-const ROWS: [(&str, Plant, Swept); 29] = [
+const ROWS: [(&str, Plant, Swept); 32] = [
     ("mappings.tmp", |at| private(at, b""), Swept::Removed),
     (
         "mappings.tmp",
@@ -108,12 +102,45 @@ const ROWS: [(&str, Plant, Swept); 29] = [
     ),
     (
         "mappings.tmp",
-        |at| private(at, &eni_bytes(false)),
+        |at| private(at, &eni_bytes(None)),
         Swept::Removed,
     ),
+    // The next hop's MAC with its group bit set, `0b` for `0a`.
     (
         "mappings.tmp",
-        |at| private(at, &eni_bytes(true)),
+        |at| {
+            private(
+                at,
+                &eni_bytes(Some(("@0a:00:00:00:01:00", "@0b:00:00:00:01:00"))),
+            )
+        },
+        Swept::Kept(PROOF),
+    ),
+    // The ENI's address outside the subnet the record holds, `10.0.1.0/24`.
+    (
+        "mappings.tmp",
+        |at| {
+            let edit = ("eni.ipv4=10.0.1.5\n", "eni.ipv4=10.0.2.5\n");
+            private(at, &eni_bytes(Some(edit)))
+        },
+        Swept::Kept(PROOF),
+    ),
+    // The ENI's address inside its subnet, beside the one saved address, which is another.
+    (
+        "mappings.tmp",
+        |at| {
+            let edit = ("eni.ipv4=10.0.1.5\n", "eni.ipv4=10.0.1.6\n");
+            private(at, &eni_bytes(Some(edit)))
+        },
+        Swept::Kept(PROOF),
+    ),
+    // The ENI's own MAC with its group bit set, `0b` for `0a`.
+    (
+        "mappings.tmp",
+        |at| {
+            let edit = ("eni.mac=0a:11:22:33:44:55\n", "eni.mac=0b:11:22:33:44:55\n");
+            private(at, &eni_bytes(Some(edit)))
+        },
         Swept::Kept(PROOF),
     ),
     (
@@ -143,7 +170,7 @@ const ROWS: [(&str, Plant, Swept); 29] = [
     ),
     (
         "authority.tmp",
-        |at| drop(std::os::unix::net::UnixListener::bind(at).unwrap()),
+        |at| super::fixture::make_socket(at),
         Swept::Kept("a socket"),
     ),
     (
@@ -844,4 +871,129 @@ fn the_sweep_keeps_a_staging_file_whose_read_open_fails_and_reports_the_open() {
     );
     assert_eq!(left, mappings_bytes());
     assert_eq!(reached, [], "no unlink and no directory sync");
+}
+
+/// A family of the record `record` whose proof accepts every file, so its sweep removes each whole file of
+/// the owner that it takes for a staging entry of `record`.
+const ACCEPTED: super::mappings::Family<'static> = super::mappings::Family {
+    names: &|name| name == b"record",
+    bound: 64,
+    whole: &|_, _| Ok(true),
+};
+
+/// A record's displaced name is no staging name. A whole file of the owner with one link stands under each
+/// spelling of `record.displaced` that the staging match would fold, behind a sweep of the record's family
+/// whose proof accepts every file, through `sweep_at` and through `swept`: the sweep reports no entry and
+/// makes one unlink, that of the same bytes under `record.tmp`, which it removes.
+#[test]
+fn the_sweep_leaves_a_whole_file_at_a_record_s_displaced_name_and_reports_nothing() {
+    use std::os::fd::AsFd;
+    let owner = fs::metadata("/proc/self").unwrap().uid();
+    let displaced = [
+        "record.displaced",
+        "record.DISPLACED",
+        "record.displaced.",
+        "record.dis\u{ad}placed",
+    ];
+    for sweep in ["sweep_at", "swept"] {
+        let dir = scratch("displaced");
+        for name in displaced {
+            private(&dir.join(name), b"a whole record");
+        }
+        private(&dir.join("record.tmp"), b"a whole record");
+        SCRIPT.set(Some(Script {
+            outcomes: Vec::new(),
+            reached: Vec::new(),
+            observe: Box::new(|_| {}),
+        }));
+        let kept = match sweep {
+            "sweep_at" => {
+                let opened = fs::File::open(&dir).unwrap();
+                super::mappings::sweep_at(opened.as_fd(), &[ACCEPTED])
+            }
+            _ => swept(&HeldDirectory::open(&dir).unwrap(), owner, &[ACCEPTED]),
+        };
+        let reached = SCRIPT.take().unwrap().reached;
+        let names = listed(&dir);
+        let left = displaced.map(|name| fs::read(dir.join(name)).unwrap());
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(reports(&kept), [""; 0], "{sweep}: no entry is reported");
+        let mut stands = displaced.to_vec();
+        stands.sort_unstable();
+        assert_eq!(names, stands, "{sweep}: the staging file alone is removed");
+        assert_eq!(left, [b"a whole record"; 4], "{sweep}");
+        let removal = [
+            (RecordStep::Unlink, None),
+            (RecordStep::DirectoryOpen, None),
+            (RecordStep::DirectorySync, None),
+        ];
+        assert_eq!(reached, removal, "{sweep}: one unlink, the staging file's");
+    }
+}
+
+thread_local! {
+    static PROVED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+const COUNTED: super::mappings::Family<'static> = super::mappings::Family {
+    names: &|name| name == b"record",
+    bound: 64,
+    whole: &|_, _| {
+        PROVED.set(PROVED.get() + 1);
+        Ok(true)
+    },
+};
+
+/// If the mount comparison fails, the sweep preserves the staging entry's bytes whether the entry is empty or
+/// whole. The sweep marks the entry as misplaced, reports the mount-read error, and stops processing the entry
+/// before the family's proof, unlink, or directory sync.
+#[test]
+fn the_sweep_keeps_a_staging_file_whose_mount_comparison_fails_ahead_of_its_proof_and_its_unlink() {
+    let owner = fs::metadata("/proc/self").unwrap().uid();
+    let unread = "kept the staging entry \"record.tmp\": its open failed: the mount of the file record.tmp or of \
+                  its directory could not be read: Too many open files (os error 24)";
+    for (case, bytes, proofs) in [("empty", &b""[..], 0), ("whole", &b"a whole record"[..], 1)] {
+        let dir = scratch("unplaced");
+        private(&dir.join("record.tmp"), bytes);
+        let held = HeldDirectory::open(&dir).unwrap();
+        let sweep = || {
+            SCRIPT.set(Some(Script {
+                outcomes: Vec::new(),
+                reached: Vec::new(),
+                observe: Box::new(|_| {}),
+            }));
+            PROVED.set(0);
+            let kept = swept(&held, owner, &[COUNTED]);
+            let reached = SCRIPT.take().unwrap().reached;
+            let misplaced: Vec<bool> = kept.iter().map(KeptStaging::misplaced).collect();
+            let left = fs::read(dir.join("record.tmp")).ok();
+            (reports(&kept), misplaced, PROVED.get(), reached.len(), left)
+        };
+        super::UNREAD.set(Some(libc::EMFILE));
+        let refused = sweep();
+        let compared = super::UNREAD.take().is_none();
+        let control = sweep();
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(
+            (refused, compared),
+            (
+                (
+                    vec![unread.to_owned()],
+                    vec![true],
+                    0,
+                    0,
+                    Some(bytes.to_vec())
+                ),
+                true
+            ),
+            "{case}: ((the report, the entry reads as misplaced, the proof's calls, the steps reached, the \
+             entry's bytes), the sweep's pin of the entry took the fault)"
+        );
+        assert_eq!(
+            control,
+            (Vec::new(), Vec::new(), proofs, 3, None),
+            "{case}: with the mount read, the sweep removes the entry: an unlink, the directory's open and \
+             its sync"
+        );
+    }
 }

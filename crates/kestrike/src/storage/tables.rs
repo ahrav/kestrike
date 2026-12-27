@@ -54,7 +54,7 @@ use super::blocks::{ArenaLists, BIT_WORDS, BlockArena, ROOT_WORDS};
 use super::config::ValidatedConfig;
 use super::control::{ControlLayout, ControlLayoutOverflow, Field};
 use super::extent::{
-    ExtentAllocator, ExtentLocator, ExtentRoot, HeldPhase, RunNode, index_capacity,
+    ExtentAllocator, ExtentLocator, ExtentRoot, HeldPhase, HoldFloor, RunNode, index_capacity,
     index_table_nodes, space_words,
 };
 use super::free::{self, FreeSlots};
@@ -63,7 +63,7 @@ use super::held::Held;
 use super::layout::IO_UNIT;
 use super::ledger::SlotPartition;
 use super::mapping::Mapping;
-use super::policy::{Domain, POLICY_NONE, PendingMark, Queue};
+use super::policy::{Domain, POLICY_APART, POLICY_NONE, PendingMark, Queue};
 use super::portable::PortableExpiry;
 use super::prefetch::{LINE, hint, hint_read};
 use super::recovery::{JournalHold, JournalWords, NO_RECORD};
@@ -97,6 +97,21 @@ pub(crate) fn release_extent(
         panic!("{EXTENT_REFUSED}");
     }
     extents.visits()
+}
+
+#[inline(always)]
+pub(crate) fn hold_extent(
+    extents: &mut ExtentAllocator<'_>,
+    locator: ExtentLocator,
+    phase: HeldPhase,
+    payload: usize,
+    floor: HoldFloor,
+) -> Option<usize> {
+    match extents.hold(locator, phase, payload, floor) {
+        Ok(true) => Some(extents.visits()),
+        Ok(false) => None,
+        Err(_) => panic!("{EXTENT_REFUSED}"),
+    }
 }
 
 /// Units of `block`'s held prefix, kept out of line so the direct-extent
@@ -744,6 +759,47 @@ impl Tables<'_> {
         self.retired[word] &= !(1 << (slot % 64));
         if self.retired[word] == 0 {
             self.retired_summary[word / 64] &= !(1 << (word % 64));
+        }
+    }
+
+    #[inline(always)]
+    pub(crate) fn is_apart(&self, slot: usize) -> bool {
+        self.policy_next[slot] == POLICY_APART
+    }
+
+    /// Whether `apart_units + units <= limit`. A sum past `u64::MAX` reads
+    /// as past the limit.
+    #[inline(always)]
+    pub(crate) fn apart_fits(&self, units: u64, limit: u64) -> bool {
+        (self.domain.apart_units)
+            .checked_add(units)
+            .is_some_and(|charged| charged <= limit)
+    }
+
+    #[inline(always)]
+    pub(crate) fn charge_apart(&mut self, slot: usize, units: u32) {
+        debug_assert!(!self.is_apart(slot), "a slot charged apart twice");
+        self.policy_next[slot] = POLICY_APART;
+        self.domain.apart_units += u64::from(units);
+    }
+
+    /// # Panics
+    ///
+    /// If the count holds fewer than `units`. The caller holds the gate, so
+    /// the panic poisons it.
+    #[inline(always)]
+    pub(crate) fn uncharge(&mut self, slot: usize, units: u32, last: bool) {
+        let apart = self.is_apart(slot);
+        let charge = if apart {
+            &mut self.domain.apart_units
+        } else {
+            &mut self.domain.retired_units
+        };
+        *charge = charge
+            .checked_sub(u64::from(units))
+            .expect("a retired slot's charge holds every unit of its extents");
+        if apart && last {
+            self.policy_next[slot] = POLICY_NONE;
         }
     }
 

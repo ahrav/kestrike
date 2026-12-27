@@ -9,12 +9,21 @@
 //! - The scan reads through [`Image`], whose only operation is a read, so it
 //!   leaves the image's bytes unchanged.
 //! - A candidate is a unit-aligned offset whose bytes start with the record
-//!   magic. The scan verifies its header against the header's own lengths, the
-//!   identity it names and the extent index and offset it records, then
+//!   magic. The scan verifies its header against the header's own lengths,
+//!   recorded identity and extent index, compares the stored payload offset
+//!   with the start `extent_span` gives that index, then
 //!   verifies each chunk against the header's table. The read predicate
 //!   compares a header against an index entry and a reader's session and runs
 //!   on a volume read alone, so a volume read can refuse a record the scan
 //!   reports valid.
+//! - Each candidate verifies under the chunk length its own header states,
+//!   which the header crc covers. A volume holds records of more than one
+//!   chunk length: its objects under the volume's configured length, and the
+//!   checkpoint units and delta blocks of its metadata area under one I/O
+//!   unit. A stated length that is zero or no multiple of the I/O unit is no
+//!   chunk length of a record. Its candidate is checked under one I/O unit
+//!   and fails: at the chunk parameters, which name the stated length, or at
+//!   an earlier check.
 //! - A finding is an observation of bytes. A record that verifies is
 //!   reported valid with the identity it names; whether it is live or
 //!   recoverable needs the recovery owner's separate authority.
@@ -22,12 +31,15 @@
 use std::io;
 use std::os::unix::fs::FileExt;
 
+use super::super::geometry::extent_span;
 use super::super::layout::IO_UNIT;
+use super::super::recovery::{ROOT_AREA, Roots, checkpoint, delta, roots};
 use super::crc32c::Crc32c;
+use super::header::{CHUNK_LEN, EXTENT_INDEX, OFFSET};
 use super::header::{
-    HEADER_MAGIC, HeaderMismatch, RecordIdentity, claim_header, claimed_extent, claimed_lengths,
+    HEADER_MAGIC, HEADER_VERSION, HeaderMismatch, RecordIdentity, claim_header, claimed_lengths,
 };
-use super::layout::{CHUNK_TABLE, ValidRecordConfig};
+use super::layout::{CHUNK_TABLE, RecordConfig, ValidRecordConfig};
 use crate::bind::RELEASE_SCOPE;
 
 const UNIT: u64 = IO_UNIT as u64;
@@ -102,6 +114,10 @@ pub enum Verdict {
     /// Chunk `index` holds bytes whose crc32c differs from the header's table.
     Chunk {
         index: u32,
+        /// The image offset of the chunk's first byte.
+        start: u64,
+        /// The image offset one past the chunk's last byte.
+        end: u64,
         stored: u32,
         computed: u32,
     },
@@ -117,6 +133,8 @@ pub struct Finding {
     pub identity: Option<RecordIdentity>,
     /// The metadata and body lengths the fixed fields claim, when the window holds them.
     pub lengths: Option<(u32, u32)>,
+    /// The chunk length the fixed fields state, when the window holds them.
+    pub chunk_len: Option<u32>,
     /// The record's bytes from header start to its last payload byte, once its header verified.
     pub record_len: Option<u64>,
     /// The header crc32c a verified header stores.
@@ -126,21 +144,39 @@ pub struct Finding {
 }
 
 /// A scan's totals over its window; each finding goes to the scan's sink.
+///
+/// The crate alone sets the totals, so a report a caller holds keeps `valid <= candidates`:
+///
+/// ```compile_fail,E0616
+/// use kestrike::storage::{Crc32c, Window, inspect};
+/// let image: &[u8] = &[];
+/// let window = Window::new(0, 0, 0).unwrap();
+/// let mut report = inspect(image, window, Crc32c::detect(), |_| Ok(())).unwrap();
+/// report.valid = 1;
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Report {
-    pub window: Window,
+    pub(crate) window: Window,
     /// Unit-aligned offsets the scan examined.
-    pub units: u64,
+    pub(crate) units: u64,
     /// Candidates the scan passed to its sink.
-    pub candidates: u64,
+    pub(crate) candidates: u64,
     /// Candidates whose verdict is [`Verdict::Valid`].
-    pub valid: u64,
+    pub(crate) valid: u64,
+    /// `Some` when the scan read the root area.
+    pub(crate) roots: Option<Roots>,
 }
 
 impl Report {
     /// Whether every candidate verified.
     pub fn verified(&self) -> bool {
         self.valid == self.candidates
+    }
+
+    /// Whether the scan found a candidate, every candidate verified and, where the scan read the root slots, one
+    /// of them holds a whole block.
+    pub fn whole(&self) -> bool {
+        self.candidates > 0 && self.verified() && self.roots.is_none_or(|roots| roots.whole())
     }
 }
 
@@ -159,7 +195,6 @@ pub fn inspect<I: Image + ?Sized>(
     image: &I,
     window: Window,
     crc: Crc32c,
-    config: &ValidRecordConfig,
     mut sink: impl FnMut(Finding) -> io::Result<()>,
 ) -> io::Result<Report> {
     let mut report = Report {
@@ -167,6 +202,7 @@ pub fn inspect<I: Image + ?Sized>(
         units: 0,
         candidates: 0,
         valid: 0,
+        roots: None,
     };
     let Some(mut offset) = window.start.checked_next_multiple_of(UNIT) else {
         return Ok(report);
@@ -183,7 +219,7 @@ pub fn inspect<I: Image + ?Sized>(
             offset = next;
             continue;
         }
-        let finding = candidate(image, offset, room, &fixed, crc, config)?;
+        let finding = candidate(image, offset, room, fixed, crc)?;
         let advance = match (finding.verdict, finding.record_len) {
             (Verdict::Valid, Some(len)) => len.div_ceil(UNIT) * UNIT,
             _ => UNIT,
@@ -196,34 +232,65 @@ pub fn inspect<I: Image + ?Sized>(
         };
         offset = next;
     }
+    if window.start == 0 && window.end >= ROOT_AREA as u64 {
+        let mut area = [0; ROOT_AREA];
+        image.read_into(&mut area, 0)?;
+        report.roots = Some(roots(crc, &area));
+    }
     Ok(report)
 }
 
-/// Verifies the candidate at `offset`, whose first bytes `fixed` holds and
+/// The chunk length the fixed fields at the start of `fixed` state, or `None`
+/// when `fixed` ends before the fixed fields.
+fn stated_chunk_len(fixed: &[u8]) -> Option<u32> {
+    let field = fixed.get(..CHUNK_TABLE)?[CHUNK_LEN..].first_chunk::<4>()?;
+    Some(u32::from_le_bytes(*field))
+}
+
+/// The configuration a candidate that states `stated` verifies under: the
+/// stated chunk length where it is a chunk length of a record, else one I/O
+/// unit.
+fn stated_config(stated: Option<u32>) -> ValidRecordConfig {
+    let admitted = |chunk_len| RecordConfig { chunk_len }.validate().ok();
+    stated
+        .and_then(admitted)
+        .or_else(|| admitted(IO_UNIT as u32))
+        .expect("one I/O unit is a chunk length of a record")
+}
+
+/// Verifies the candidate at `offset`, whose first bytes `header` holds and
 /// after which the window has `room` bytes.
 fn candidate<I: Image + ?Sized>(
     image: &I,
     offset: u64,
     room: u64,
-    fixed: &[u8],
+    mut header: Vec<u8>,
     crc: Crc32c,
-    config: &ValidRecordConfig,
 ) -> io::Result<Finding> {
-    let lengths = claimed_lengths(fixed);
+    let lengths = claimed_lengths(&header);
+    let chunk_len = stated_chunk_len(&header);
+    let config = &stated_config(chunk_len);
     let mut finding = Finding {
         offset,
         verdict: Verdict::Valid,
         identity: None,
         lengths,
+        chunk_len,
         record_len: None,
         header_crc: None,
         chunk_crcs: Vec::new(),
     };
-    let header_len = claimed_extent(config, fixed)
-        .map_or(fixed.len() as u64, |layout| layout.header_bytes() as u64);
-    let mut header = vec![0; header_len.min(room) as usize];
-    image.read_into(&mut header, offset)?;
-    let claimed = match claim_header(crc, config, &header) {
+    // The finding and its header verdict use the same fixed-field bytes from the first read.
+    let mut claim = claim_header(crc, config, &header);
+    if let Err(HeaderMismatch::Truncated { needed, .. }) = claim {
+        let len = (needed as u64).min(room) as usize;
+        if header.len() == CHUNK_TABLE && len > CHUNK_TABLE {
+            header.resize(len, 0);
+            image.read_into(&mut header[CHUNK_TABLE..], offset + CHUNK_TABLE as u64)?;
+            claim = claim_header(crc, config, &header);
+        }
+    }
+    let claimed = match claim {
         Ok(claimed) => claimed,
         Err(mismatch) => {
             finding.verdict = Verdict::Header(mismatch);
@@ -234,6 +301,10 @@ fn candidate<I: Image + ?Sized>(
     finding.identity = Some(claimed.identity);
     finding.header_crc = Some(claimed.header_crc);
     finding.record_len = Some(layout.record_len());
+    if let Some(mismatch) = misplaced(&header) {
+        finding.verdict = Verdict::Header(mismatch);
+        return Ok(finding);
+    }
     if layout.record_len() > room {
         finding.verdict = Verdict::Truncated {
             end: offset.saturating_add(layout.record_len()),
@@ -253,6 +324,8 @@ fn candidate<I: Image + ?Sized>(
         if stored != computed {
             finding.verdict = Verdict::Chunk {
                 index,
+                start: payload + range.start,
+                end: payload + range.end,
                 stored,
                 computed,
             };
@@ -262,9 +335,128 @@ fn candidate<I: Image + ?Sized>(
     Ok(finding)
 }
 
+/// `misplaced` returns `Offset` when the stored payload offset differs from the `extent_span` start for the
+/// recorded extent index. `header` has passed `claim_header`, which bounds the index by the lengths' extent
+/// count.
+fn misplaced(header: &[u8]) -> Option<HeaderMismatch> {
+    let fields = || {
+        let (metadata_len, body_len) = claimed_lengths(header)?;
+        let index = u32::from_le_bytes(*header[EXTENT_INDEX..].first_chunk()?);
+        let found = u64::from_le_bytes(*header[OFFSET..].first_chunk()?);
+        Some((u64::from(metadata_len) + u64::from(body_len), index, found))
+    };
+    let Some((len, index, found)) = fields() else {
+        return Some(HeaderMismatch::Truncated {
+            len: header.len(),
+            needed: CHUNK_TABLE,
+        });
+    };
+    let (expected, _) = extent_span(len, u64::from(index));
+    (found != expected).then_some(HeaderMismatch::Offset { expected, found })
+}
+
 /// The authority the report's findings carry, printed with every report.
 pub(super) const AUTHORITY: &str = "findings are observations of these bytes; a valid record has no live or \
 recoverable status, which only the recovery owner's separate authority grants";
+
+pub(super) const UNSEEN: &str = "the scan reads headers at unit boundaries and no index, and steps over \
+the units of a record that reads valid: a record whose first unit lost its header is not found; a write \
+that landed wrong leaves no header at its place, or a whole older record that reads valid; a valid record \
+can be one the cache replaced or freed; a valid record was checked under the chunk length its line prints, \
+and a volume read holds an object to the volume's own length; hold this report against an earlier one of \
+the volume at rest";
+
+pub(super) const FAILED: &str = "a record the cache freed keeps its bytes until its units are written \
+again, so it can fail behind a fill that ended early; the scan cannot tell it from a damaged record in \
+service; a volume read checks every record it serves; a line with `header version` is of a record under \
+another header version than this inspector reads, as another build's format writes it: the scan checked \
+none of that record's bytes, so it shows no damage there and rules none out, and an inspector's --version \
+prints the version it reads behind family=RecordHeader";
+
+fn kind(key: &[u8; 32]) -> &'static str {
+    let shaped = key[8..12] != [0; 4] && key[12..].iter().all(|&byte| byte == 0);
+    let named =
+        |prefixes: &[[u8; 8]; 2]| shaped && prefixes.iter().any(|prefix| key.starts_with(prefix));
+    if named(&checkpoint::KEY_PREFIXES) {
+        "checkpoint-unit"
+    } else if named(&delta::KEY_PREFIXES) {
+        "delta-block"
+    } else {
+        "object"
+    }
+}
+
+impl std::fmt::Display for Verdict {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        use HeaderMismatch as H;
+        let mismatch = match *self {
+            Self::Valid => return f.write_str("valid"),
+            Self::Truncated { end } => return write!(f, "failed truncated record-end {end}"),
+            Self::Chunk {
+                index,
+                start,
+                end,
+                stored,
+                computed,
+            } => {
+                return write!(
+                    f,
+                    "failed chunk {index} bytes [{start}, {end}) stored-crc {stored:08x} computed-crc {computed:08x}"
+                );
+            }
+            Self::Header(mismatch) => mismatch,
+        };
+        f.write_str("failed header ")?;
+        match mismatch {
+            H::Truncated { len, needed } => write!(f, "truncated len {len} needed {needed}"),
+            H::Magic { found } => write!(f, "magic found {found:016x}"),
+            H::Version { found } => write!(f, "version expected {HEADER_VERSION} found {found}"),
+            H::Lengths {
+                metadata_len,
+                body_len,
+            } => write!(f, "lengths metadata-len {metadata_len} body-len {body_len}"),
+            H::ExtentLength { expected, found } => {
+                write!(f, "extent-length expected {expected} found {found}")
+            }
+            H::ChunkParameters {
+                chunk_len,
+                chunk_count,
+            } => write!(
+                f,
+                "chunk-parameters chunk-len {chunk_len} chunk-count {chunk_count}"
+            ),
+            H::HeaderCrc { stored, computed } => {
+                write!(
+                    f,
+                    "header-crc stored-crc {stored:08x} computed-crc {computed:08x}"
+                )
+            }
+            H::Key => f.write_str("key"),
+            H::Allocation { expected, found } => {
+                write!(f, "allocation expected {expected} found {found}")
+            }
+            H::Session { expected, found } => {
+                write!(f, "session expected {expected} found {found}")
+            }
+            H::CacheVersion { expected, found } => {
+                write!(f, "cache-version expected {expected} found {found}")
+            }
+            H::ForeignSession { found, reader } => {
+                write!(f, "foreign-session found {found} reader {reader}")
+            }
+            H::ExtentIndex { expected, found } => {
+                write!(f, "extent-index expected {expected} found {found}")
+            }
+            H::Offset { expected, found } => write!(f, "offset expected {expected} found {found}"),
+            H::ContextCrc { stored, computed } => {
+                write!(
+                    f,
+                    "context-crc stored-crc {stored:08x} computed-crc {computed:08x}"
+                )
+            }
+        }
+    }
+}
 
 impl std::fmt::Display for Finding {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -272,11 +464,14 @@ impl std::fmt::Display for Finding {
         if let Some((metadata, body)) = self.lengths {
             write!(f, " metadata {metadata} body {body}")?;
         }
+        if let Some(chunk_len) = self.chunk_len {
+            write!(f, " chunk-len {chunk_len}")?;
+        }
         if let Some(len) = self.record_len {
             write!(f, " len {len}")?;
         }
         if let Some(identity) = self.identity {
-            f.write_str(" key ")?;
+            write!(f, " kind {} key ", kind(&identity.key))?;
             for byte in identity.key {
                 write!(f, "{byte:02x}")?;
             }
@@ -298,10 +493,7 @@ impl std::fmt::Display for Finding {
             write!(f, "{gap}{crc:08x}")?;
         }
         f.write_str("]")?;
-        match self.verdict {
-            Verdict::Valid => f.write_str(" valid"),
-            verdict => write!(f, " failed {verdict:?}"),
-        }
+        write!(f, " {}", self.verdict)
     }
 }
 
@@ -309,9 +501,25 @@ impl std::fmt::Display for Report {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         writeln!(
             f,
-            "scanned [{}, {}) read-only: {} units, {} of {} candidates verified",
-            self.window.start, self.window.end, self.units, self.valid, self.candidates,
+            "scanned [{}, {}) read-only: {} units, {} records found, {} valid, {} failed",
+            self.window.start,
+            self.window.end,
+            self.units,
+            self.candidates,
+            self.valid,
+            self.candidates - self.valid,
         )?;
+        match self.roots {
+            Some(roots) => writeln!(f, "roots: {roots}")?,
+            None => writeln!(
+                f,
+                "roots: not read: the window leaves out bytes of [0, {ROOT_AREA})"
+            )?,
+        }
+        writeln!(f, "unseen: {UNSEEN}")?;
+        if self.valid < self.candidates {
+            writeln!(f, "failed: {FAILED}")?;
+        }
         writeln!(f, "authority: {AUTHORITY}")?;
         write!(f, "mapper: {RELEASE_SCOPE}")
     }

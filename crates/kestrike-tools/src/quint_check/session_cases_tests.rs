@@ -1,7 +1,6 @@
 //! The family's reach cases against the least traces recorded from one-worker runs of the pinned checker,
 //! and the refusals of a model whose witness declarations and the table's names differ.
 
-use std::fs;
 use std::path::Path;
 
 use super::cases;
@@ -13,8 +12,8 @@ use crate::quint_check::{Case, DISPATCH, Refused, SessionModel, judge};
 use crate::red_green::tree::blob_id;
 
 fn model() -> String {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../quint/session.qnt");
-    fs::read_to_string(path).unwrap()
+    let quint = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../quint");
+    crate::quint_check::sweep_tests::source_text(&quint, "session.qnt")
 }
 
 /// `model` with `line` as the last line of its module, ahead of the closing brace.
@@ -35,10 +34,14 @@ fn reach<'c>(listed: &'c [Case], witness: &str) -> &'c Case {
 /// The judgment of `witness`'s reach case on a violation's log of `states` states labelled 1 to `states`:
 /// the trace it credits, or the sentence of its mismatch.
 fn judged(listed: &[Case], witness: &str, states: usize) -> Result<usize, String> {
+    traced(listed, witness, &violation(states))
+}
+
+fn traced(listed: &[Case], witness: &str, log: &str) -> Result<usize, String> {
     let case = reach(listed, witness);
     let status = Value::Integer(Integer::from(1u64));
     let session = SessionModel::no_session();
-    match judge(&DISPATCH, case, &violation(states), &status, &session) {
+    match judge(&DISPATCH, case, log, &status, &session) {
         Ok(facts) => {
             let trace = count(facts.get("trace").unwrap()).unwrap();
             Ok(trace.to_string().parse().unwrap())
@@ -146,4 +149,89 @@ fn a_least_trace_whose_witness_the_model_lacks_is_refused_by_name() {
             format!("session.qnt: the least trace of {witness} names no witness of the model")
         );
     }
+}
+
+#[test]
+fn a_reach_case_holds_the_action_of_its_trace_s_last_event_to_its_witness_s() {
+    let listed = cases(Some(&model())).unwrap();
+    let record = json::parse_unique(include_str!("session_reach_recorded.json")).unwrap();
+    let head = object(object(&record).get("recorded").unwrap());
+    let blobs = object(head.get("blobs").unwrap());
+    assert_eq!(
+        text(blobs.get("quint/session.qnt").unwrap()),
+        blob_id::<sha1::Sha1>(model().as_bytes()),
+        "quint/session.qnt changed: record the two logs again"
+    );
+    let logs = object(object(&record).get("logs").unwrap());
+    let log = |witness: &str| text(logs.get(witness).unwrap());
+    let foreign = |witness: &str, shown: &str, action: &str| {
+        Err(format!(
+            "reach-{witness}: the event of the violation's last state names {shown}, and the case's \
+             witness {witness} names the action {action}"
+        ))
+    };
+    for (witness, action, other, acted) in [
+        ("witnessReboot", "reboot", "witnessRekey", "rekey"),
+        ("witnessRekey", "rekey", "witnessReboot", "reboot"),
+    ] {
+        assert_eq!(traced(&listed, witness, log(witness)), Ok(2), "{witness}");
+        assert_eq!(
+            traced(&listed, witness, log(other)),
+            foreign(witness, &format!("the action '{acted}'"), action),
+            "{witness}"
+        );
+    }
+
+    let rekey = log("witnessRekey");
+    let first = "[ act |-> \"init\",\n";
+    assert_eq!(rekey.matches(first).count(), 1);
+    let earlier = rekey.replace(first, "[ act |-> \"reboot\",\n");
+    assert_eq!(
+        traced(&listed, "witnessReboot", &earlier),
+        foreign("witnessReboot", "the action 'rekey'", "reboot")
+    );
+
+    let reboot = log("witnessReboot");
+    let named = "/\\ q1case_session_last = [ act |-> \"reboot\",\n";
+    assert_eq!(reboot.matches(named).count(), 1);
+    let judged = |opening: &str| traced(&listed, "witnessReboot", &reboot.replace(named, opening));
+    for (opening, shown) in [
+        ("[ act |-> \"rekey\",\n", "the action 'rekey'"),
+        (
+            "[ act |-> \"rekey\", act |-> \"reboot\",\n",
+            "the action 'rekey'",
+        ),
+        ("[ act |-> \"reboots\",\n", "the action 'reboots'"),
+        ("[ xact |-> \"reboot\",\n", "no action"),
+        ("[ act |-> \"reboot\" and more,\n", "no action"),
+        ("[ frame |-> [act |-> \"reboot\"],\n", "no action"),
+        ("act |-> \"reboot\",\n", "no action"),
+    ] {
+        let opening = format!("/\\ q1case_session_last = {opening}");
+        assert_eq!(
+            judged(&opening),
+            foreign("witnessReboot", shown, "reboot"),
+            "{opening}"
+        );
+    }
+    for opening in [
+        "/\\ session_last = [ act |-> \"reboot\",\n",
+        "/\\ q1case_session_last = [ changed |-> FALSE, act |-> \"reboot\",\n",
+        "/\\ q1case_session_seen = [ act |-> \"rekey\",\n",
+    ] {
+        assert_eq!(judged(opening), Ok(2), "{opening}");
+    }
+}
+
+#[test]
+fn the_action_of_each_reach_witness_is_the_one_its_declaration_names() {
+    let model = model();
+    let named = |line| {
+        let (name, definition) = str::strip_prefix(line, "  val ")?.split_once(" = ")?;
+        let (_, behind) = definition.split_once("last.act == \"")?;
+        Some((name, behind.split_once('"')?.0))
+    };
+    let declared: Vec<(&str, &str)> = model.lines().filter_map(named).collect();
+    assert_eq!(declared.len(), 9);
+    assert_eq!(super::ACTS, declared);
 }

@@ -7,7 +7,7 @@
 //! tree's revision. [`named`] finds that file and digests the bytes of one [`read`]. The lane's judge
 //! calls [`read`] at the scored path and compares the resulting SHA-256 with the scored digest.
 
-use std::fs::{self, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
@@ -54,13 +54,7 @@ impl ProofLog {
 /// `bounded` returns an error if opening `path` or reading its metadata fails, the opened file is not
 /// a regular file, the read fails, or the file holds more than `bound` bytes.
 pub(super) fn bounded(path: &Path, flags: libc::c_int, bound: u64) -> io::Result<Vec<u8>> {
-    let file = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY | flags)
-        .open(path)?;
-    if !file.metadata()?.is_file() {
-        return Err(io::Error::other("it is no regular file"));
-    }
+    let file = regular(path, flags)?.ok_or_else(|| io::Error::other("it is no regular file"))?;
     let mut bytes = Vec::new();
     file.take(bound.saturating_add(1)).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > bound {
@@ -69,6 +63,17 @@ pub(super) fn bounded(path: &Path, flags: libc::c_int, bound: u64) -> io::Result
         )));
     }
     Ok(bytes)
+}
+
+/// `regular` checks and returns the same open file, so replacing `path` after the open cannot change which
+/// file the caller receives.
+pub(super) fn regular(path: &Path, flags: libc::c_int) -> io::Result<Option<File>> {
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY | flags)
+        .open(path)?;
+    let regular = file.metadata()?.is_file();
+    Ok(regular.then_some(file))
 }
 
 /// `read` is [`bounded`] by [`LOG_BOUND`] with `O_NOFOLLOW`, which rejects a symlink at the final

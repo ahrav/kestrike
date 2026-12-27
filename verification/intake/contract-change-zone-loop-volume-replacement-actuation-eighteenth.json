@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-zone-loop-volume-replacement-actuation-eighteenth",
+  "kind": "contract-change",
+  "changed": "The invariant of zone-loop-volume-replacement-actuation states the barrier of a loop that holds no standing fence of the shard and waits ahead of the fence (SIGHTED-BARRIER): where the survey's records name a spare, the pending receipt records it as created and the survey row or a sighting of the tick lists an instance on the active volume, the step reads a witness of the flip for the barrier alone and writes the shard record and the receipt back over it where that witness binds a listed instance, keeping its own wait and every fence and bound as they stood. The record had a loop that holds no fence of the shard holding no witness to bar.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "zone-loop-volume-replacement-actuation",
+    "reason": "The invariant states the change in the clause \"a Replace step of a loop that holds no standing fence of the shard, returning ahead of the fence\". failover::zone_loop::tests::replace::barrier::a_loop_waiting_ahead_of_the_fence_with_no_fence_writes_the_barrier_over_a_relisting_it_lists runs a second loop over the zone that reads the named spare in warning while the first loop's flip commit stands parked and the displaced owner lists again: the second loop waits Unhealthy, keeps no fence, writes the shard record back once, and the parked commit reads NotCommitted(Condition) at its release; with the barrier taken out the commit lands as Committed(Version(9)) with the owner attached."
+  }
+}
