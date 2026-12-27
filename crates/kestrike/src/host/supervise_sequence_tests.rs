@@ -108,9 +108,15 @@ impl Model {
                     self.stop = Stop::Done;
                     return Some(Output::Exit);
                 }
-                self.failures = match served || planned {
-                    true => 0,
-                    false => self.failures + 1,
+                let past_the_start =
+                    now_us > started_us && now_us - started_us > self.terms.start_us;
+                let cleared = served || planned || past_the_start;
+                let first_move = matches!(label, Some(Ended::RoleChanged))
+                    && !matches!(self.ended, Some(Ended::RoleChanged));
+                self.failures = match (cleared, first_move) {
+                    (true, _) => 0,
+                    (false, true) => self.failures,
+                    (false, false) => self.failures + 1,
                 };
                 match label {
                     Some(Ended::RoleChanged) => (self.sent, self.unknown) = (false, false),
@@ -311,6 +317,7 @@ struct Reached {
     backdated: u32,
     /// The planned ends of a running child that had published no `Serving` status.
     planned: u32,
+    moved: u32,
     /// The runs whose core was built behind a last incarnation.
     behind_a_last: u32,
 }
@@ -348,6 +355,21 @@ fn runs(plant: Option<Plant>) -> Result<Reached, (&'static str, u64, u64)> {
                     State::Running { incarnation: running, served: false, .. },
                     Event::End { incarnation, planned: true, .. },
                 ) if running == incarnation
+            ));
+            let first = run.core().ended() != Some(Ended::RoleChanged);
+            let start_us = policy().terms().start_us;
+            reached.moved += u32::from(matches!(
+                (before, event),
+                (
+                    State::Running { incarnation: running, started_us, served: false },
+                    Event::End {
+                        incarnation,
+                        now_us,
+                        label: Some(Ended::RoleChanged),
+                        planned: false,
+                        ..
+                    },
+                ) if running == incarnation && first && now_us.saturating_sub(started_us) <= start_us
             ));
             if let (State::Backoff { .. }, Event::Tick { now_us }, Some(due_us)) =
                 (before, event, due_us)
@@ -391,7 +413,14 @@ fn generated_runs_keep_the_six_rules_and_agree_with_the_reference_model_at_every
     ];
     assert!(counts.iter().all(|count| *count >= 200), "{counts:?}");
     let [short, on, past] = reached.around_the_end;
-    let drawn = [short, on, past, reached.backdated, reached.planned];
+    let drawn = [
+        short,
+        on,
+        past,
+        reached.backdated,
+        reached.planned,
+        reached.moved,
+    ];
     assert!(drawn.iter().all(|count| *count >= 200), "{drawn:?}");
     assert_eq!(u64::from(reached.behind_a_last), SEEDS / 2);
 }

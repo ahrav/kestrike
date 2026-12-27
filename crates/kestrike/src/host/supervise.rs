@@ -593,7 +593,6 @@ impl Core {
         self.last
     }
 
-    /// The count of ends since the last planned end or end of an incarnation that published `Serving`.
     pub const fn streak(&self) -> u32 {
         self.streak
     }
@@ -695,8 +694,6 @@ impl Core {
 
     /// Ends the child the state holds, where the end names it; an end that names another incarnation is a late
     /// one (STALE-DROPPED). Behind a forwarded stop request the core exits (STOP-IS-FINAL). Otherwise it records
-    /// the exit label, resets the streak on a planned end or the end of an incarnation that published
-    /// `Serving` and counts each other end,
     /// and sets the backoff's end from the end's time, or from the tick that started the incarnation where the
     /// end reads earlier (EVERY-END-RESTARTS, BACKOFF-FIRST). A final status the child returned unpublished gets
     /// its first publish try (HAND-OVER-FIRST); one that carries another incarnation is not handed over
@@ -721,8 +718,12 @@ impl Core {
                 return None;
             }
         };
-        self.streak = if served || planned {
+        let held = now_us.saturating_sub(started_us) > self.policy.terms.start_us;
+        let moved = label == Some(Ended::RoleChanged) && self.ended != Some(Ended::RoleChanged);
+        self.streak = if served || planned || held {
             0
+        } else if moved {
+            self.streak
         } else {
             self.streak.saturating_add(1)
         };

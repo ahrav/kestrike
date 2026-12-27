@@ -27,7 +27,11 @@ enum Ends {
     Planned,
     RerunOfAnotherKind,
     Fault,
+    RoleChanged,
 }
+
+const START_US: u64 = 10 * S;
+const HOUR_US: u64 = 3_600 * S;
 
 fn started(run: &mut Run, now_us: u64) -> u64 {
     match run.step(tick(now_us)) {
@@ -37,16 +41,22 @@ fn started(run: &mut Run, now_us: u64) -> u64 {
 }
 
 fn seconds_waited_and_streak_behind_each_end(script: &[Ends], ran_us: u64) -> Vec<(u64, u32)> {
+    let script: Vec<(Ends, u64)> = script.iter().map(|ends| (*ends, ran_us)).collect();
+    waited_behind(&script)
+}
+
+fn waited_behind(script: &[(Ends, u64)]) -> Vec<(u64, u32)> {
     let mut run = Run::under(policy(), None, None);
     let mut now_us = S;
     let mut child = started(&mut run, now_us);
     let mut waited = Vec::new();
-    for ends in script {
+    for (ends, ran_us) in script {
         now_us += ran_us;
         let event = match ends {
             Ends::Planned => planned_end(child, now_us),
             Ends::RerunOfAnotherKind => end(child, now_us, Some(Ended::Rerun), None),
             Ends::Fault => end(child, now_us, Some(Ended::Fault), None),
+            Ends::RoleChanged => end(child, now_us, Some(Ended::RoleChanged), None),
         };
         let Ok(Some(Output::Wake { at_us })) = run.step(event) else {
             panic!("the end of the running child starts a backoff");
@@ -69,11 +79,11 @@ fn a_fault_between_two_planned_ends_starts_the_streak_at_one() {
     use Ends::{Fault, Planned};
     let waited = seconds_waited_and_streak_behind_each_end;
     assert_eq!(
-        waited(&[Planned, Fault, Planned], 75 * S),
+        waited(&[Planned, Fault, Planned], 5 * S),
         [(1, 0), (1, 1), (1, 0)]
     );
     assert_eq!(
-        waited(&[Planned, Fault, Fault, Fault, Planned], 75 * S),
+        waited(&[Planned, Fault, Fault, Fault, Planned], 5 * S),
         [(1, 0), (1, 1), (2, 2), (4, 3), (1, 0)]
     );
 }
@@ -82,15 +92,111 @@ fn a_fault_between_two_planned_ends_starts_the_streak_at_one() {
 fn a_planned_end_behind_three_faults_waits_one_second() {
     use Ends::{Fault, Planned};
     let script = [Fault, Fault, Fault, Planned, Fault, Fault];
-    let waited = seconds_waited_and_streak_behind_each_end(&script, 75 * S);
+    let waited = seconds_waited_and_streak_behind_each_end(&script, 5 * S);
     assert_eq!(waited, [(1, 1), (2, 2), (4, 3), (1, 0), (1, 1), (2, 2)]);
 }
 
 #[test]
 fn a_rerun_of_another_kind_than_the_planned_end_counts_in_the_streak() {
     let script = [Ends::RerunOfAnotherKind; 5];
-    let waited = seconds_waited_and_streak_behind_each_end(&script, 75 * S);
+    let waited = seconds_waited_and_streak_behind_each_end(&script, 5 * S);
     assert_eq!(waited, [(1, 1), (2, 2), (4, 3), (8, 4), (8, 5)]);
+}
+
+#[test]
+fn the_end_that_changes_the_role_behind_three_ends_of_an_hour_s_wait_each_waits_one_second() {
+    use Ends::{RerunOfAnotherKind, RoleChanged};
+    let row = [
+        (RerunOfAnotherKind, HOUR_US),
+        (RerunOfAnotherKind, HOUR_US),
+        (RerunOfAnotherKind, HOUR_US),
+        (RoleChanged, HOUR_US),
+    ];
+    assert_eq!(waited_behind(&row), [(1, 0); 4]);
+    for earlier in 0..=5 {
+        let mut script = vec![(RerunOfAnotherKind, HOUR_US); earlier];
+        script.push((RoleChanged, HOUR_US));
+        assert_eq!(waited_behind(&script), vec![(1, 0); earlier + 1]);
+    }
+}
+
+#[test]
+fn a_child_that_ends_inside_the_start_bound_again_and_again_climbs_to_the_cap() {
+    let climbs = [(1, 1), (2, 2), (4, 3), (8, 4), (8, 5), (8, 6)];
+    for ends in [Ends::Fault, Ends::RerunOfAnotherKind] {
+        for ran_us in [0, 1, S, START_US] {
+            let waited = seconds_waited_and_streak_behind_each_end(&[ends; 6], ran_us);
+            assert_eq!(waited, climbs, "{ends:?} behind runs of {ran_us} us");
+        }
+    }
+}
+
+#[test]
+fn a_run_one_microsecond_past_the_start_bound_held_and_its_end_waits_one_second() {
+    for ends in [Ends::Fault, Ends::RerunOfAnotherKind] {
+        for ran_us in [START_US + 1, 75 * S, HOUR_US] {
+            let waited = seconds_waited_and_streak_behind_each_end(&[ends; 6], ran_us);
+            assert_eq!(waited, [(1, 0); 6], "{ends:?} behind runs of {ran_us} us");
+        }
+    }
+    let mixed = [
+        (Ends::Fault, 0),
+        (Ends::Fault, START_US),
+        (Ends::Fault, 0),
+        (Ends::Fault, START_US + 1),
+        (Ends::Fault, 0),
+        (Ends::Fault, 0),
+    ];
+    let waited = waited_behind(&mixed);
+    assert_eq!(waited, [(1, 1), (2, 2), (4, 3), (1, 0), (1, 1), (2, 2)]);
+}
+
+#[test]
+fn an_end_that_changes_the_role_leaves_the_streak_as_it_stood() {
+    use Ends::{Fault, RoleChanged};
+    let waited = seconds_waited_and_streak_behind_each_end;
+    assert_eq!(waited(&[RoleChanged, Fault], 0), [(1, 0), (1, 1)]);
+    assert_eq!(
+        waited(&[Fault, Fault, Fault, RoleChanged, Fault, Fault], 0),
+        [(1, 1), (2, 2), (4, 3), (4, 3), (8, 4), (8, 5)]
+    );
+}
+
+#[test]
+fn a_process_that_loops_between_two_roles_climbs_to_the_cap() {
+    use Ends::{Fault, RoleChanged};
+    let waited = seconds_waited_and_streak_behind_each_end;
+    for ran_us in [0, START_US] {
+        assert_eq!(
+            waited(&[RoleChanged; 7], ran_us),
+            [(1, 0), (1, 1), (2, 2), (4, 3), (8, 4), (8, 5), (8, 6)]
+        );
+    }
+    let by_turns = [
+        RoleChanged,
+        Fault,
+        RoleChanged,
+        Fault,
+        RoleChanged,
+        Fault,
+        RoleChanged,
+        Fault,
+        RoleChanged,
+    ];
+    assert_eq!(
+        waited(&by_turns, 0),
+        [
+            (1, 0),
+            (1, 1),
+            (1, 1),
+            (2, 2),
+            (2, 2),
+            (4, 3),
+            (4, 3),
+            (8, 4),
+            (8, 4)
+        ]
+    );
 }
 
 #[test]
