@@ -17,7 +17,7 @@ use crate::failover::sim::{FOREIGN, Plane};
 use crate::storage::DeviceStatus;
 use crate::storage::activation::{Activation, Damage};
 use crate::storage::gate_fixture::{bounds_of, encode_report, foreign, limits};
-use crate::storage::store::sim::{Arm, MemLog, Shared};
+use crate::storage::store::sim::{Arm, AsProvisioner, MemLog, Shared};
 use crate::storage::store_tests::{SPARE, client, record as shard_of, shard};
 
 pub(crate) type Log = Rc<RefCell<Vec<&'static str>>>;
@@ -110,8 +110,12 @@ pub(crate) fn shard_now(store: &Shared) -> ShardRecord {
 }
 
 pub(crate) fn plane() -> Plane {
+    plane_of(&holder())
+}
+
+pub(crate) fn plane_of(holder: &Holder) -> Plane {
     Plane {
-        listed: BTreeMap::from([(volume_id(), vec![holder().instance.as_str().to_owned()])]),
+        listed: BTreeMap::from([(holder.volume, vec![holder.instance.as_str().to_owned()])]),
         down: 0,
     }
 }
@@ -879,6 +883,8 @@ fn a_restart_after_a_retained_refusal_retires_the_spare_and_after_a_failed_reten
 fn fresh_activation_preserves_inherited_coverage_and_saturation() {
     use crate::storage::CacheVersion;
     use crate::storage::page_coverage::{Interval, encode_entries};
+    // An inherited page holds an activated predecessor's session: the first attempt of the generation before.
+    let inherited = crate::storage::session_at(2, 0).get();
     for saturated in [false, true] {
         let store = store(shard_record(0), volume_record());
         let mut originals = Vec::new();
@@ -886,7 +892,7 @@ fn fresh_activation_preserves_inherited_coverage_and_saturation() {
             let mut key = [0; 32];
             key[..8].copy_from_slice(&u64::from(page).to_le_bytes());
             let original = CoveragePage {
-                fence: 1,
+                fence: inherited,
                 saturated: saturated && page == 1,
                 entries: if saturated && page == 1 {
                     Vec::new()
@@ -2784,6 +2790,7 @@ fn a_persisted_record_bound_to_another_instance_refuses_local_binding_ahead_of_t
         down: 0,
     };
     let store = store(shard_record(0), unactivated_record());
+    let received = store.0.borrow().received();
     let log = Log::default();
     let mut local = records(&log);
     let mut traced = fresh_client(&store, &mut local);
@@ -2811,9 +2818,9 @@ fn a_persisted_record_bound_to_another_instance_refuses_local_binding_ahead_of_t
     assert!(!local.refused, "the refusal retains no marker");
     assert_eq!(shard_now(&store).attempts, 0);
     assert_eq!(
-        store.0.borrow().commit_count(&Key::Volume(volume_id())),
-        1,
-        "no enrollment write"
+        store.0.borrow().received(),
+        received,
+        "no enrollment write: the store received no write behind its seeding"
     );
     assert_eq!(
         monitor,
@@ -3326,15 +3333,62 @@ fn created() -> ShardRecord {
 /// attach. `one_host` also returns the next shard's record, which names the same owner and active volume.
 fn one_host() -> (Shared, ShardRecord) {
     let store = Shared::new();
-    let mut reconciler = Reconciler::new(client(&store));
-    let first = reconciler.provision_first(shard(), volume_id(), volume_record().layout);
-    reconciler.create_shard(&first.unwrap(), created()).unwrap();
-    reconciler.record_attach(volume_id(), host(), ERA).unwrap();
+    let made = provisioner(&store).create_first(created(), volume_record().layout, ERA);
+    assert_eq!(made.map(|read| *read.value()), Ok(created()));
     let theirs = ShardRecord {
         shard: Shard::new(shard().get() + 1).unwrap(),
         ..created()
     };
     (store, theirs)
+}
+
+fn provisioner(store: &Shared) -> Reconciler<AsProvisioner<Shared>, MemLog> {
+    Reconciler::new(Client::open(AsProvisioner(store.clone()), MemLog::default()).unwrap())
+}
+
+#[test]
+fn a_second_shard_s_act_over_a_volume_that_serves_writes_nothing_and_the_owner_s_poll_continues() {
+    use crate::failover::poll::{Reads, Verdict, poll};
+    let (store, theirs) = one_host();
+    let log = Log::default();
+    let (mut local, mut card) = (records(&log), Card::new(&log));
+    let activated = run(&store, &mut plane(), &mut local, &mut card).expect("shard 7 serves");
+    let held = || {
+        let sim = store.0.borrow();
+        let item = |key: &Key| (*key, sim.current(key).cloned());
+        sim.keys().map(item).collect::<Vec<_>>()
+    };
+    let before = held();
+    let refused = provisioner(&store).create_first(theirs, volume_record().layout, ERA);
+    assert_eq!(
+        refused.map(drop),
+        Err(ReconcileError::VolumeRecorded(volume_id()))
+    );
+    assert_eq!(held(), before, "no record of either shard takes a write");
+    let tenure = shard_now(&store);
+    let volume = client(&store).read::<VolumeRecord>(Key::Volume(volume_id()));
+    let volume = volume.unwrap();
+    let listed = vec![holder().instance.as_str().to_owned()];
+    let reads = Reads {
+        shard: Some(&tenure),
+        volume: Some(volume.value()),
+        listed: Some(&listed),
+        peers: &[],
+    };
+    let entries = [registrant(own(), 1, true)];
+    let report = crate::failover::poll_tests::report_of(&entries);
+    let target = activated.session().target();
+    let bounds = bounds_of(limits());
+    let verdict = poll(
+        &holder(),
+        (shard(), target),
+        own(),
+        Some(0),
+        Ok(&report),
+        &reads,
+        &bounds,
+    );
+    assert_eq!(verdict, Verdict::Continue);
 }
 
 #[test]
@@ -3344,6 +3398,8 @@ fn a_second_shard_of_one_host_takes_no_tenure_on_the_volume_its_first_shard_was_
         theirs.shard,
         theirs.active,
         volume_record().layout,
+        theirs.owner,
+        ERA,
     );
     assert_eq!(over.map(drop), Err(ReconcileError::Conflict));
     let absent = client(&store).read::<ShardRecord>(Key::Shard(theirs.shard));

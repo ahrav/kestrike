@@ -902,6 +902,7 @@ enum Step {
     Reads(Reading),
     Sample(u64),
     Get(u8),
+    Periodic,
 }
 
 type Fill = (u8, (u64, u32), (u64, u32));
@@ -979,6 +980,10 @@ fn run_steps(stage: &mut Stage<'_>, steps: &[Step]) -> Ran {
                 }
                 Some(Step::Sample(ns)) => {
                     set_clock(storage, &[Some(ns)]);
+                    true
+                }
+                Some(Step::Periodic) => {
+                    duties.period_only = true;
                     true
                 }
                 Some(Step::Get(_)) | None => false,
@@ -1288,6 +1293,7 @@ const LATER_SAMPLE: u64 = 2_000_001;
 
 fn present_tail() -> (Opened, Suffix, u64) {
     let steps = [
+        Step::Periodic,
         Step::Reads(UNTRUSTED),
         Step::Fill(12),
         Step::Invalidate(12),
@@ -4488,6 +4494,39 @@ fn a_publish_conditions_on_a_newer_view_of_the_tenure() {
         assert_eq!((capture.refused, capture.abandoned), (0, 0));
         assert!(duties.here().quarantined().is_empty(), "no slot was spent");
         assert_eq!(shard_record(&stage.store).spare, Some(spare));
+    });
+}
+
+#[test]
+fn a_publish_that_loses_its_condition_to_a_write_back_is_followed_by_one_that_commits() {
+    staged_over(warm_volume_certified(0), |mut stage| {
+        let mut duties = capture_duties(&stage);
+        let store = stage.store.clone();
+        let mut written = false;
+        let mut refused = None;
+        let ended = Cell::new(false);
+        let (served, _) = stage.serve_until(
+            |_, _, stop| {
+                if ended.get() {
+                    stop.store(true, Ordering::Release);
+                }
+            },
+            |owner, now| {
+                let exit = duties.turn(owner, now);
+                let capture = duties.capture.as_ref().unwrap();
+                if !written && matches!(capture.pass, Pass::Proving { .. }) {
+                    replaced_record(&store, |_| {});
+                    written = true;
+                }
+                refused = refused.or(capture.refusal);
+                ended.set(capture.published == 1 && matches!(capture.pass, Pass::Idle));
+                exit
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+        let condition = StoreError::Refused(Refusal::Condition);
+        assert_eq!(refused, Some(WriteRefused::Store(condition)));
+        assert_eq!(duties.open, Open::Opened, "the owner serves on");
     });
 }
 

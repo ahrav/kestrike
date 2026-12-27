@@ -29,12 +29,12 @@ use super::composed::{Composed, Pooled};
 use super::gate_fixture::{self, Reserving};
 use super::warm::Sourced;
 use super::warm_sim::{
-    FILLS, SHARDS, config_changed, driven, index_over, layout, prefix, storage, storage_changed,
-    storage_over, tenure_a_with,
+    FILLS, SHARDS, cold, config_changed, driven, fill_beside, index_over, layout, object_key,
+    prefix, storage, storage_changed, storage_over, tenure_a_with,
 };
 use super::{
-    AttachError, ChainMember, ChainShort, NextStart, PlanMember, PlanShort, RecordShort,
-    ServingClock, StartRefusal, TickConfig, Volume,
+    AttachError, ChainMember, ChainShort, Counted, MemberCount, NextStart, PlanMember, PlanShort,
+    RecordShort, ServingClock, StartRefusal, TickConfig, Volume,
 };
 use crate::bind::DeviceKind;
 use crate::failover::records::{Layout, NamedCheckpoint, ShardRecord};
@@ -180,6 +180,7 @@ impl Composition {
             bounds: gate_fixture::bounds_of(self.limits.unwrap_or(gate_fixture::limits())),
             intervals: self.intervals,
             reading: self.reading,
+            counted: None,
         }
     }
 
@@ -1293,60 +1294,161 @@ pub(crate) fn capped(config: &mut StorageConfig, metadata: usize, body: usize) {
     config.volume.alloc_search_words = super::super::work_bound(65, 64, 64);
 }
 
-fn largest_units(metadata: usize, body: usize) -> u64 {
-    let config = config_changed(|config| capped(config, metadata, body));
-    let config = config.validate().expect("a valid storage configuration");
-    config.largest_geometry().units(0)
+struct Asked {
+    uncounted: Result<(), StartRefusal>,
+    counted: Result<(), StartRefusal>,
+    calls: usize,
 }
 
-/// Each pair is the metadata cap and the body cap.
-fn lowered(serving: (usize, usize), next: (usize, usize)) -> Result<(), StartRefusal> {
+fn asked(serving: (usize, usize), bodies: &[usize], next: (usize, usize)) -> Asked {
     let written = written();
     let storage = storage_changed(|config| capped(config, serving.0, serving.1));
     let arena = super::super::volume_fixture::arena_with(POOLS.0, POOLS.1);
-    let (volume, _control) = self::serving(&storage, &arena, &written);
+    let mut dev = cold(&storage, &arena);
+    for (at, body) in bodies.iter().enumerate() {
+        let filled = published(&storage, &mut dev, (at as u8 + 1, *body));
+        assert_eq!(filled, Ok(()), "member {at}");
+    }
     let composition = Composition::fixture(POOLS, BUDGET)
         .changed(|composition| capped(&mut composition.storage, next.0, next.1));
     let layout = layout();
-    volume.admit_start(&composition.start(), Some(sourced(&written, &layout)))
+    let source = Some(sourced(&written, &layout));
+    let uncounted = dev.volume.admit_start(&composition.start(), source);
+    let Err(StartRefusal::Uncounted { next_units }) = uncounted else {
+        return Asked {
+            uncounted,
+            counted: uncounted,
+            calls: 0,
+        };
+    };
+    let mut count = MemberCount::over(next_units);
+    let mut calls = 1;
+    while dev.volume.count_members(&mut count) == Counted::More {
+        calls += 1;
+    }
+    let start = NextStart {
+        counted: Some(count),
+        ..composition.start()
+    };
+    Asked {
+        uncounted,
+        counted: dev.volume.admit_start(&start, source),
+        calls,
+    }
+}
+
+fn record_short(members: u64, largest: (u64, u64), next: (u64, u64)) -> Result<(), StartRefusal> {
+    Err(StartRefusal::Record(RecordShort {
+        members,
+        largest_units: largest.0,
+        largest_bytes: Some(largest.1),
+        next_units: next.0,
+        next_bytes: next.1,
+    }))
 }
 
 #[test]
-fn a_cap_that_lowers_the_largest_record_by_one_unit_is_refused_with_both_figures() {
-    let (metadata, body) = (16, 3 * super::super::IO_UNIT);
-    let units = largest_units(metadata, body);
-    let edge = (1..=body)
-        .rev()
-        .find(|&lower| largest_units(metadata, lower - 1) < units)
-        .expect("a body cap of one unit fewer");
-    assert_eq!(lowered((metadata, body), (metadata, edge)), Ok(()));
-    let refused = StartRefusal::Record(RecordShort {
-        serving_units: units,
-        next_units: units - 1,
-        serving_bytes: (metadata + body) as u64,
-        next_bytes: (metadata + edge - 1) as u64,
-    });
-    assert_eq!(
-        lowered((metadata, body), (metadata, edge - 1)),
-        Err(refused)
-    );
-    assert_eq!(refused.stage(), "record");
+fn a_body_cap_one_unit_below_a_member_is_refused_with_the_count_and_both_figures_and_the_cap_at_its_edge_is_admitted()
+ {
+    let serving = (16, 3 * super::super::IO_UNIT);
+    let bodies = [40, 5000, 9000];
+    let unchanged = asked(serving, &bodies, serving);
+    assert_eq!((unchanged.uncounted, unchanged.calls), (Ok(()), 0));
 
-    let (metadata, body) = (2 * super::super::IO_UNIT, 200);
-    let units = largest_units(metadata, body);
-    let edge = (1..=metadata)
-        .rev()
-        .find(|&lower| largest_units(lower - 1, body) < units)
-        .expect("a metadata cap of one unit fewer");
-    assert_eq!(lowered((metadata, body), (edge, body)), Ok(()));
-    let refused = StartRefusal::Record(RecordShort {
-        serving_units: units,
-        next_units: units - 1,
-        serving_bytes: (metadata + body) as u64,
-        next_bytes: (edge - 1 + body) as u64,
-    });
-    assert_eq!(lowered((metadata, body), (edge - 1, body)), Err(refused));
-    assert_eq!(lowered((16, 200), (metadata, body)), Ok(()), "raised caps");
+    let edge = asked(serving, &bodies, (16, 8061));
+    let uncounted = StartRefusal::Uncounted { next_units: 3 };
+    assert_eq!(edge.uncounted, Err(uncounted));
+    assert_eq!(uncounted.stage(), "record");
+    assert_eq!((edge.counted, edge.calls), (Ok(()), 4));
+    let below = asked(serving, &bodies, (16, 8060));
+    assert_eq!(below.counted, record_short(1, (3, 9004), (2, 8076)));
+    assert_eq!(below.counted.unwrap_err().stage(), "record");
+
+    let edge = asked(serving, &bodies, (16, 3965));
+    assert_eq!(edge.counted, record_short(1, (3, 9004), (2, 3981)));
+    let below = asked(serving, &bodies, (16, 3964));
+    assert_eq!(below.counted, record_short(2, (3, 9004), (1, 3980)));
+    assert_eq!(below.calls, 4);
+}
+
+#[test]
+fn a_metadata_cap_one_unit_below_a_member_is_refused_with_the_count_and_both_figures_and_the_cap_at_its_edge_is_admitted()
+ {
+    let serving = (5000, 3977);
+    let bodies = [40, 3977];
+    let edge = asked(serving, &bodies, (4, 3977));
+    assert_eq!(
+        edge.uncounted,
+        Err(StartRefusal::Uncounted { next_units: 2 })
+    );
+    assert_eq!((edge.counted, edge.calls), (Ok(()), 4));
+    let below = asked(serving, &bodies, (3, 3977));
+    assert_eq!(
+        below.uncounted,
+        Err(StartRefusal::Uncounted { next_units: 1 })
+    );
+    assert_eq!(below.counted, record_short(1, (2, 3981), (1, 3980)));
+}
+
+fn published<'s>(
+    storage: &'s Storage<TestPlatform>,
+    dev: &mut super::super::volume_fixture::Device<'s, '_>,
+    (n, body): (u8, usize),
+) -> Result<(), super::warm_sim::FillRefused> {
+    let (key, body) = (object_key(n), vec![0x5a; body]);
+    fill_beside(storage, &mut dev.volume, &dev.control, &key, (&key, &body)).1
+}
+
+#[test]
+fn a_member_published_behind_a_count_s_first_call_leaves_the_count_whole_and_not_current() {
+    let written = written();
+    let serving = (16, 3 * super::super::IO_UNIT);
+    let storage = storage_changed(|config| capped(config, serving.0, serving.1));
+    let arena = super::super::volume_fixture::arena_with(POOLS.0, POOLS.1);
+    let mut dev = cold(&storage, &arena);
+    assert_eq!(published(&storage, &mut dev, (1, 40)), Ok(()));
+    let composition = Composition::fixture(POOLS, BUDGET)
+        .changed(|composition| capped(&mut composition.storage, 16, 3964));
+    let layout = layout();
+    let source = Some(sourced(&written, &layout));
+    let uncounted = Err(StartRefusal::Uncounted { next_units: 1 });
+    let admit = |volume: &TestVolume<'_, '_>, counted| {
+        let start = NextStart {
+            counted,
+            ..composition.start()
+        };
+        volume.admit_start(&start, source)
+    };
+
+    let mut first = MemberCount::over(1);
+    assert_eq!(dev.volume.count_members(&mut first), Counted::More);
+    assert_eq!(admit(&dev.volume, Some(first)), uncounted, "unfinished");
+    assert_eq!(published(&storage, &mut dev, (2, 5000)), Ok(()));
+    let mut ended = Counted::More;
+    while ended == Counted::More {
+        ended = dev.volume.count_members(&mut first);
+    }
+    assert_eq!(ended, Counted::Whole { current: false });
+
+    let mut second = MemberCount::over(1);
+    let mut ended = Counted::More;
+    while ended == Counted::More {
+        ended = dev.volume.count_members(&mut second);
+    }
+    assert_eq!(ended, Counted::Whole { current: true });
+    assert_eq!(
+        admit(&dev.volume, Some(second)),
+        record_short(1, (2, 5004), (1, 3980))
+    );
+    let mut other = MemberCount::over(2);
+    while dev.volume.count_members(&mut other) == Counted::More {}
+    assert_eq!(admit(&dev.volume, Some(other)), uncounted, "other units");
+    assert_eq!(admit(&dev.volume, None), uncounted);
+
+    super::super::owner_fixture::poison_pool(&storage);
+    let mut poisoned = MemberCount::over(1);
+    assert_eq!(dev.volume.count_members(&mut poisoned), Counted::Ended);
+    assert_eq!(admit(&dev.volume, Some(poisoned)), uncounted, "ended");
 }
 
 #[test]

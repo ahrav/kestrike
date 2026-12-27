@@ -2897,21 +2897,16 @@ fn a_binding_of_a_namespace_or_a_geometry_no_attach_accepts_refuses_before_the_s
     assert_eq!(epochs, (2, 4), "the bump is the usable binding's alone");
 }
 
-/// The reach check rejects single-reach `nvme` and `hdd` bindings with their
-/// reach code, and the attach check rejects crossed mappings: `nvme` on the
-/// EBS PCI pair and `ebs` on either instance-store PCI pair. Both checks
-/// precede the session and preserve the soak store's presence and contents,
-/// so the two `ebs` runs receive sessions 2 and 4.
+/// For each `hdd` binding, the reach check returns `unruled(reach)`.
+/// The attach check rejects crossed mappings: `nvme` on the EBS PCI pair and `ebs` on either instance-store PCI pair.
+/// Both checks preserve the soak store's presence and contents.
 #[test]
 fn a_binding_of_a_kind_the_driver_does_not_attach_refuses_before_the_soak_store() {
-    use super::policy::Refused;
-    use super::policy::tests::mapped;
+    use super::policy::tests::{mapped, unruled};
     use crate::bind::authority_tests::Setup;
     use crate::failover::records::Reach;
-    use crate::failover::single_reach::SingleReachCheck;
-    use crate::storage::OpenReason;
+    let _assumed = crate::storage::device::assume_label(DeviceKind::Hdd);
     let unattachable = [
-        (DeviceKind::Nvme, 0xcd01, Some(Reach::Instance)),
         (DeviceKind::Hdd, 0xcd02, Some(Reach::Instance)),
         (DeviceKind::Hdd, 0x8061, Some(Reach::Attached)),
         (DeviceKind::Nvme, 0x8061, None),
@@ -2939,11 +2934,7 @@ fn a_binding_of_a_kind_the_driver_does_not_attach_refuses_before_the_soak_store(
             mapped(setup, kind, (0x1d0f, device));
             let refused: Result<u32, String> = open(setup);
             let expected = match reach {
-                Some(reach) => Refused {
-                    kind: kind.name(),
-                    code: OpenReason::SingleReach(SingleReachCheck::Reach(reach)),
-                }
-                .to_string(),
+                Some(reach) => unruled(reach).to_owned(),
                 None => {
                     format!("the mappings record kind {kind}, which the driver does not attach")
                 }
@@ -2959,13 +2950,16 @@ fn a_binding_of_a_kind_the_driver_does_not_attach_refuses_before_the_soak_store(
         },
     );
     assert_eq!(wrong, Vec::<String>::new());
-    assert_eq!(epochs, (2, 4));
+    assert_eq!(
+        epochs,
+        (2, 4),
+        "both checks precede the session, so the two `ebs` runs receive sessions 2 and 4"
+    );
 }
 
 #[test]
 fn a_second_single_reach_soak_of_one_mapping_ends_at_the_device_lock_ahead_of_its_shard_bump() {
-    let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
-    use super::policy::tests::{mapped, simulated};
+    use super::policy::tests::mapped;
     use crate::bind::authority_tests::Setup;
     use crate::storage::device::DeviceClaim;
     let first = Setup::new();
@@ -2978,10 +2972,8 @@ fn a_second_single_reach_soak_of_one_mapping_ends_at_the_device_lock_ahead_of_it
         SpdkAttachError::DeviceLock(std::io::ErrorKind::WouldBlock)
     );
     let open = |setup: &mut Setup| {
-        simulated(setup, |setup| {
-            store_opened(&host, &mut setup.lock)
-                .map(|(_, _, opened, claim)| (opened.read.read().value().attempts, claim))
-        })
+        store_opened(&host, &mut setup.lock)
+            .map(|(_, _, opened, claim)| (opened.read.read().value().attempts, claim))
     };
     let owner = DeviceClaim::acquire(&host, &nvme).unwrap();
     let refused = open(&mut second).map(|(attempts, _)| attempts);
@@ -3055,20 +3047,17 @@ fn the_run_s_claim_holds_the_live_pci_pair_to_the_recorded_one_ahead_of_its_envi
     );
 }
 
-/// `receipted` must return the single-reach refusal before the callback can truncate an existing receipt.
-fn each_single_reach_row_ends_by_its_reach_code(
+/// `receipted` must return the `hdd` refusal before the callback can truncate an existing receipt.
+fn each_hdd_row_ends_by_its_reach(
     context: &str,
     prepare: impl Fn(&crate::bind::authority_tests::Setup) -> crate::bind::Host,
 ) {
     use super::bound::receipted;
-    use super::policy::Refused;
-    use super::policy::tests::mapped;
+    use super::policy::tests::{mapped, unruled};
     use crate::bind::authority_tests::Setup;
     use crate::failover::records::Reach;
-    use crate::failover::single_reach::SingleReachCheck;
-    use crate::storage::OpenReason;
+    let _assumed = crate::storage::device::assume_label(DeviceKind::Hdd);
     let rows = [
-        (DeviceKind::Nvme, 0xcd01, Reach::Instance),
         (DeviceKind::Hdd, 0xcd02, Reach::Instance),
         (DeviceKind::Hdd, 0x8061, Reach::Attached),
     ];
@@ -3085,12 +3074,8 @@ fn each_single_reach_row_ends_by_its_reach_code(
                 .map(drop)
                 .map_err(|error| error.to_string())
         });
-        let expected = Refused {
-            kind: kind.name(),
-            code: OpenReason::SingleReach(SingleReachCheck::Reach(reach)),
-        };
         let at = format!("{kind} on {device:04x}{context}");
-        assert_eq!(ended.map(drop), Err(expected.to_string()), "{at}");
+        assert_eq!(ended.map(drop), Err(unruled(reach).to_owned()), "{at}");
         assert!(!called.get(), "{at}: the callback is unreached");
         assert_eq!(
             fs::read(&receipt).unwrap(),
@@ -3187,12 +3172,12 @@ fn the_remedy_of_a_record_of_another_boot_names_its_directory_as_one_shell_word_
 }
 
 #[test]
-fn a_single_reach_mapping_ends_by_its_reach_code_ahead_of_the_receipt_s_callback() {
-    each_single_reach_row_ends_by_its_reach_code("", |setup| setup.host().clone());
+fn an_hdd_mapping_ends_by_its_reach_ahead_of_the_receipt_s_callback() {
+    each_hdd_row_ends_by_its_reach("", |setup| setup.host().clone());
 }
 
 #[test]
-fn a_single_reach_mapping_of_another_boot_or_instance_ends_by_its_reach_code_with_no_receipt() {
+fn an_hdd_mapping_of_another_boot_or_instance_ends_by_its_reach_with_no_receipt() {
     use super::bound::receipted;
     use super::policy::tests::mapped;
     use crate::bind::authority_tests::Setup;
@@ -3205,7 +3190,7 @@ fn a_single_reach_mapping_of_another_boot_or_instance_ends_by_its_reach_code_wit
         mappings.write(&setup.state.join("mappings")).unwrap();
     };
     for boot in [true, false] {
-        each_single_reach_row_ends_by_its_reach_code(&format!(", boot={boot}"), |setup| {
+        each_hdd_row_ends_by_its_reach(&format!(", boot={boot}"), |setup| {
             moved(setup, boot);
             setup.host().clone()
         });
@@ -3232,8 +3217,7 @@ fn a_single_reach_mapping_of_another_boot_or_instance_ends_by_its_reach_code_wit
 }
 
 #[test]
-fn a_single_reach_mapping_on_a_host_with_neither_identifier_ends_by_its_reach_code_with_no_receipt()
-{
+fn an_hdd_mapping_on_a_host_with_neither_identifier_ends_by_its_reach_with_no_receipt() {
     use super::bound::receipted;
     use super::policy::tests::mapped;
     use crate::bind::authority_tests::Setup;
@@ -3248,7 +3232,7 @@ fn a_single_reach_mapping_on_a_host_with_neither_identifier_ends_by_its_reach_co
         );
         host
     };
-    each_single_reach_row_ends_by_its_reach_code("", unidentified);
+    each_hdd_row_ends_by_its_reach("", unidentified);
     let mut setup = Setup::new();
     mapped(&setup, DeviceKind::Ebs, (0x1d0f, 0x8061));
     let host = unidentified(&setup);
@@ -3443,43 +3427,55 @@ fn a_mappings_file_changed_inside_the_receipt_s_callback_leaves_the_store_on_the
 }
 
 #[test]
-fn a_shared_mapping_reaches_the_receipt_s_callback_ahead_of_its_store_and_of_a_mappings_error() {
+fn an_admitted_mapping_reaches_the_receipt_s_callback_ahead_of_its_store_and_of_a_mappings_error() {
     use super::bound::receipted;
     use super::policy::tests::mapped;
     use crate::bind::authority_tests::Setup;
     use crate::failover::records::Reach;
-    let mut setup = Setup::new();
-    let host = setup.host().clone();
-    mapped(&setup, DeviceKind::Ebs, (0x1d0f, 0x8061));
-    let state = setup.state.clone();
-    let (stored, _, (_, reach, ..)) = receipted(&host, &mut setup.lock, |locked| {
-        assert_eq!(locked.state_dir(), state);
-        Ok(store_files(&state))
-    })
-    .unwrap();
-    assert_eq!(stored, None, "the callback runs ahead of the store's open");
-    assert_eq!(reach, Reach::Shared);
-    assert!(
-        store_files(&setup.state).is_some(),
-        "the run opened its store"
-    );
+    let rows = [
+        (DeviceKind::Ebs, 0x8061, Reach::Shared),
+        (DeviceKind::Nvme, 0xcd01, Reach::Instance),
+    ];
+    for (kind, device, expected) in rows {
+        let mut setup = Setup::new();
+        let host = setup.host().clone();
+        mapped(&setup, kind, (0x1d0f, device));
+        let state = setup.state.clone();
+        let (stored, _, (_, reach, ..)) = receipted(&host, &mut setup.lock, |locked| {
+            assert_eq!(locked.state_dir(), state);
+            Ok(store_files(&state))
+        })
+        .unwrap();
+        assert_eq!(
+            stored, None,
+            "{kind}: the callback runs ahead of the store's open"
+        );
+        assert_eq!(reach, expected, "{kind}");
+        assert!(
+            store_files(&setup.state).is_some(),
+            "{kind}: the run opened its store"
+        );
 
-    let before = store_files(&setup.state);
-    fs::remove_file(setup.state.join("mappings")).unwrap();
-    let mut refused = |receipt: Result<(), String>| {
-        let called = Cell::new(false);
-        let ended = receipted(&host, &mut setup.lock, |_| {
-            called.set(true);
-            receipt
-        });
-        (ended.map(drop), called.get())
-    };
-    let (ended, called) = refused(Err("the receipt".to_owned()));
-    assert_eq!((ended, called), (Err("the receipt".to_owned()), true));
-    let (ended, called) = refused(Ok(()));
-    assert!(called, "a mappings error follows the receipt's callback");
-    assert!(ended.unwrap_err().starts_with("mappings: "));
-    assert_eq!(store_files(&setup.state), before);
+        let before = store_files(&setup.state);
+        fs::remove_file(setup.state.join("mappings")).unwrap();
+        let mut refused = |receipt: Result<(), String>| {
+            let called = Cell::new(false);
+            let ended = receipted(&host, &mut setup.lock, |_| {
+                called.set(true);
+                receipt
+            });
+            (ended.map(drop), called.get())
+        };
+        let (ended, called) = refused(Err("the receipt".to_owned()));
+        assert_eq!((ended, called), (Err("the receipt".to_owned()), true));
+        let (ended, called) = refused(Ok(()));
+        assert!(
+            called,
+            "{kind}: a mappings error follows the receipt's callback"
+        );
+        assert!(ended.unwrap_err().starts_with("mappings: "));
+        assert_eq!(store_files(&setup.state), before, "{kind}");
+    }
 }
 
 #[test]
@@ -4447,6 +4443,7 @@ struct Steps {
     renumbered: Option<u32>,
     refused: Option<usize>,
     fatal: Option<usize>,
+    mistranslated: Option<usize>,
     watched: bool,
     seen: Seen,
     lease_first: bool,
@@ -4490,6 +4487,7 @@ impl Steps {
             renumbered: None,
             refused: None,
             fatal: None,
+            mistranslated: None,
             watched: false,
             seen: Seen::default(),
             lease_first: false,
@@ -4513,7 +4511,10 @@ impl Attaching<'static, TestPlatform, crate::storage::device::Scripted> for Step
         env: &'a Environment,
         arena: &'a BufferArena<TestPlatform>,
     ) -> Result<ArenaRegistration<'a>, String> {
-        let mut registration = registration_tests::registered(env, arena);
+        let mut registration = match self.mistranslated == Some(self.requests.len()) {
+            true => registration_tests::mistranslated(env, arena),
+            false => registration_tests::registered(env, arena),
+        };
         if self.lease_first && self.requests.is_empty() {
             self.leases.push(registration.device_attached());
         }
@@ -5481,7 +5482,7 @@ fn a_run_refused_at_an_attach_or_its_identity_comparison_spends_no_attempt_and_o
             let serial = facts_for(1 << 30, 131_072).identity.serial;
             type Differ = fn(&mut Steps);
             let shape = selected(131_072);
-            let rows: [(&str, Differ, _, u32, Option<u64>); 6] = [
+            let rows: [(&str, Differ, _, u32, Option<u64>); 7] = [
                 (
                     "the first attach refuses",
                     |steps| steps.refused = Some(0),
@@ -5512,6 +5513,16 @@ fn a_run_refused_at_an_attach_or_its_identity_comparison_spends_no_attempt_and_o
                     |steps| steps.fatal = Some(1),
                     Ok(Err(
                         "controller: not ready, or it reports a fatal status".to_owned()
+                    )),
+                    1,
+                    None,
+                ),
+                (
+                    "the last attach's registration fails its verification",
+                    |steps| steps.mistranslated = Some(1),
+                    Ok(Err(
+                        "verify: RegistrationError { step: Verify, code: None, page: Some(0), retained: false }"
+                            .to_owned(),
                     )),
                     1,
                     None,

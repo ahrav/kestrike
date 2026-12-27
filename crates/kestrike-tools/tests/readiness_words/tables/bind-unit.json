@@ -28,7 +28,10 @@
     "a later start of this unit queues it again only where a\n# drop-in of this unit names it in Wants=.",
     "only the units that name it in Requisite= open that namespace and no\n# hosted client starts.",
     "\n# The deployment holds the volume's type and its Multi-Attach setting fixed while this unit is enabled.\n",
-    "Exit 126 is the CPU check's refusal of this build on this host's processor."
+    "Exit 126 is the CPU check's refusal of this build on this host's processor.",
+    "The restart that Restart= makes behind exit 1 stops such a unit as well, where it is active then.",
+    "for a name it lacks, the command takes the value that the service\n# manager's own environment holds for that name",
+    "A run that exits 0 inside TimeoutStopSec= leaves its bind\n# beside a unit that reads failed"
    ]
   },
   {
@@ -80,7 +83,16 @@
     "The unit starts again behind every exit 1, a refusal for such a holder among them, and four starts is the bound",
     "So write no `\"`, no `'` and no backslash into a value, no space into a path of `KESTRIKE_BIND_OPTIONS`, and no comment behind a value",
     "an approved module file or a directory that `KESTRIKE_BIND_OPTIONS` names as `--other-state-dir` stands under another mount",
-    "set `TimeoutStartSec=` to `{bind_wait}` or more under `[Service]` in the same drop-in",
+    "this bound ends a run by a kill, so `{bind_wait}` is the bound's floor and not its size",
+    "set `TimeoutStartSec=` under `[Service]` in the same drop-in to the longest time that a run on `{bind_host}` is left to wait in its readings and for the route-step lock before a kill is the better end, at `{bind_wait}` or more",
+    "the restart that the service manager makes behind a run that exited 1 stops each unit that names this one in `Requisite=` and is active then",
+    "Write each path of the file as an absolute path, each `--other-state-dir` among them",
+    "for a name that the file lacks, the command takes the value that the service manager's own environment holds for it",
+    "a run whose write of the earlier boot's record failed ahead of that write's rename and behind the bind's own record",
+    "where it prints a job of the unit, its start still waits behind the network or a mount, and this item holds only once that job has ended",
+    "A run that exited 0 inside those 90 seconds was not killed",
+    "the mount that holds `{bind_state_dir}` came behind the run, where no `RequiresMountsFor=` names it",
+    "No act that this runbook gives ends those starts ahead of the unit's last run",
     "`systemctl cat kestrike-bind.service` prints the unit as installed and its drop-ins, with one `ExecStart=` and one `EnvironmentFile=`",
     "it is up to four binds",
     "Only where `systemctl show kestrike-bind.service -p ActiveState` prints `active`, `failed` or `inactive`",
@@ -125,6 +137,8 @@
     "a run that passes its 1,800 seconds (`TimeoutStartSec=1800`)",
     "take no restart (`RestartPreventExitStatus=2 126`)",
     "The unit refuses a stop and a restart by hand (`RefuseManualStop=yes`)",
+    "takes the host's `{bind_wait}` as the floor of `TimeoutStartSec=` in a drop-in",
+    "The restart that the service manager makes behind a run that exited 1 stops such a unit as well, where it is active then",
     "names it in `Requisite=` and `After=` and holds `WantedBy=kestrike-bind.service`",
     "the unit under the system's service manager bound at its first start, 9.6 seconds into the boot",
     "so the operator names it in `Wants=` in a drop-in of the bind unit"
