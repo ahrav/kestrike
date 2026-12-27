@@ -6311,5 +6311,13 @@
              "prefix": "RB-",
              "suffix": ".md",
              "table": "docs/runbooks/failover/README.md",
-             "region": [{"after": "| Parameter | What it is | Kept |\n"}, {"before": "\n## "}]}}
+             "region": [{"after": "| Parameter | What it is | Kept |\n"}, {"before": "\n## "}]}},
+  {"case": "the_committed_readme_names_the_wait_on_the_evidence_store_and_the_properties_its_operator_file_states",
+   "document": "docs/runbooks/failover/README.md",
+   "region": [{"section": "## Parameters"}],
+   "in": ["controller commands each runbook names, among the waits `{evidence_store_wait}`, a time the operator file gives, which bounds in sum the operations in `{evidence_store}` that one step makes under `{directory_lock}`."]},
+  {"case": "the_committed_readme_names_the_wait_on_the_evidence_store_and_the_properties_its_operator_file_states",
+   "document": "docs/runbooks/failover/README.md",
+   "region": [{"section": "## Parameters"}],
+   "in": ["A runbook that asks the operator file to state a property of `{evidence_store}` says what follows where the file does not state it."]}
 ]}
