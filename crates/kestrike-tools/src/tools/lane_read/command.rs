@@ -12,6 +12,7 @@ use super::declared::{
 };
 #[cfg(target_os = "linux")]
 use super::evidence::evidence;
+use super::exact::exact_names;
 use super::killed::killed;
 use super::listed::other_features;
 use super::unheld::{kept, unheld};
@@ -34,7 +35,8 @@ usage: lane-read loom-modules | miri-controls
        lane-read evidence run|join PATH SHARD [NAME ...]
        lane-read artifact-rows ARTIFACT ROWS SHA256
        lane-read provisioned-apart EVIDENCE INPUTS ARTIFACT KERNEL INITRD QEMU
-       lane-read measured-rows ROWS SHA256";
+       lane-read measured-rows ROWS SHA256
+       lane-read exact-names TOP";
 
 /// The standard output of `lane-read` for `args`, with `inventory` as the inventory's path.
 ///
@@ -87,6 +89,7 @@ pub fn answer(args: &[OsString], inventory: &OsStr) -> Result<String, Stop> {
             provisioned_apart(evidence, [inputs, artifact, kernel, initrd, qemu])
         }
         ("measured-rows", [rows, measured]) => measured_rows(rows, measured),
+        ("exact-names", [top]) => exact_names(Path::new(top)),
         _ => Err(Stop::exit(2, USAGE)),
     }
 }

@@ -174,7 +174,7 @@ fn a_resume_on_the_gate_of_a_reopen_clears_the_carried_halt_and_only_an_engaged_
         let carried = tick(&mut bare, &mut world, Vec::new());
         assert_eq!((carried.state, carried.reason), halt);
         world.later(1);
-        let resumed = tick(&mut bare, &mut world, vec![Command::Resume]);
+        let resumed = tick(&mut bare, &mut world, vec![resumption()]);
         assert_eq!(resumed.decisions, [Decision::Accepted], "{reason:?}");
         assert_eq!((resumed.state, resumed.reason), idle, "{reason:?}");
         assert_eq!(bare.halt(), None, "{reason:?}");
@@ -182,12 +182,13 @@ fn a_resume_on_the_gate_of_a_reopen_clears_the_carried_halt_and_only_an_engaged_
         let mut engaged = Gate::succeeding(bounds(), &earlier);
         assert_eq!(engaged.rebuild([row], [], None, world.now_us), Ok(()));
         world.later(1);
-        let again = tick(&mut engaged, &mut world, vec![Command::Resume]);
+        let again = tick(&mut engaged, &mut world, vec![resumption()]);
         assert_eq!(again.decisions, [Decision::Accepted], "{reason:?}");
         assert_eq!((again.state, again.reason), halt, "{reason:?}");
         assert_eq!(engaged.halt(), Some(reason), "{reason:?}");
 
         world.later(1);
+        resumed_in_place(&mut world, &row, cancel_identity(row.id));
         let installed = tick(&mut bare, &mut world, vec![start(A, release(1, NEW))]);
         assert_eq!(installed.decisions, [Decision::Accepted], "{reason:?}");
         let caught = reason == Reason::StoreRegression;
