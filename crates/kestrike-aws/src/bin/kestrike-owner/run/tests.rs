@@ -2099,8 +2099,9 @@ fn answered_over_a_pipe(line: &[OsString]) -> (Option<u8>, String) {
     (answer, heard(said))
 }
 
-/// A lab build's answers, as `main` gives them, in a child whose standard error is a pipe for each call but
-/// the last, which goes over the full device. For a first word that is none of the five lab words, with a
+/// A lab build's answers, as `main` gives them, in a child whose standard error is a pipe that the child
+/// reads for each call but the last two, which go over the full device and over a pipe whose reader has
+/// gone. For a first word that is none of the five lab words, with a
 /// lab word behind it, for no word, and for a first word that is no text, the bytes of `run` and one byte
 /// that no UTF-8 text holds, with `reset` behind it, the answer is the status of a refused command line
 /// and two lines,
@@ -2114,8 +2115,9 @@ fn answered_over_a_pipe(line: &[OsString]) -> (Option<u8>, String) {
 /// five, which then print. The lab line is put
 /// together here from the entry's own words and the pair of the build's digests, since the closed-gates
 /// rule lets no source outside its list state the lab cfg's name; the lane's start of the built program
-/// holds that line's words and the pair's form. With `/dev/full` in standard error's place, which takes
-/// no byte of either line, the answer to no word is still that status: a refusal that its stream refuses
+/// holds that line's words and the pair's form. With `/dev/full` in standard error's place, and then with
+/// a pipe whose reading end is closed, neither of which takes a byte of either line, the answer to no word
+/// is still that status: a refusal that its stream refuses
 /// changes no status and ends no process.
 fn unanswered() {
     let pair = crate::lab::pair(kestrike::native::PATCHES);
@@ -2154,11 +2156,19 @@ fn unanswered() {
     }
     let full = std::fs::OpenOptions::new().write(true).open("/dev/full");
     let full = full.expect("the full device");
-    let unwritten = {
-        let _full = swapped(full.as_fd(), io::stderr().as_fd());
-        crate::answered(&words(&[]))
-    };
-    assert_eq!(unwritten, Some(2), "no word, over the full device");
+    let (gone, unread) = io::pipe().expect("a pipe");
+    drop(gone);
+    let refusing = [
+        (full.as_fd(), "the full device"),
+        (unread.as_fd(), "a pipe whose reader has gone"),
+    ];
+    for (stream, named) in refusing {
+        let answer = {
+            let _refusing = swapped(stream, io::stderr().as_fd());
+            crate::answered(&[])
+        };
+        assert_eq!(answer, Some(2), "no word, over {named}");
+    }
 }
 
 /// Starts a child of this target while no case holds an owner lock.
