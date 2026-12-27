@@ -466,6 +466,16 @@ pub fn shell_word(path: &Path) -> Option<String> {
 /// that the caller's user namespace leaves unmapped as the overflow user ID
 /// of `/proc/sys/kernel/overflowuid`, so the check rejects an owner that
 /// reads as that ID even when the ID equals root or `owner`.
+///
+/// Each of those entries must also stand on a file system of a type that
+/// [`PathFault::FileSystem`] lists, read through the entry's own descriptor.
+/// A link is judged by the file system of the directory that holds it.
+///
+/// # Errors
+///
+/// Returns the path of the entry that fails the check, and `state_dir`
+/// itself where its resolution cannot be completed or the overflow user ID
+/// cannot be read.
 pub fn private_state_dir(state_dir: &Path, owner: u32) -> Result<(), PathBuf> {
     private_canonical(state_dir, owner).map(drop)
 }
