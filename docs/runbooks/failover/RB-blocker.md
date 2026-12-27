@@ -1117,7 +1117,9 @@ of that incarnation reads `unloadable`, and the refusal stays with the bring-up'
 composition of the crate's test build alone calls
 the fallback (the production gates stay closed), so a deployed owner holds as the sections above and below state.
 The change that opens a gate for a composition that drops states the order of builds first: every store client
-that can hold a checkpoint as adopted runs the admission of the cleared record before any composition drops
+that can hold a checkpoint as adopted runs the admission of the cleared record before any composition drops,
+and every build that can start warm on a shard of the zone orders the refusals of a warm load's conversion,
+so that a pair the clock withholds holds the load whatever else the conversion refuses
 ([RB-rollback](RB-rollback.md)).
 [RB-activation](RB-activation.md#step-9-serving-duties-hold-a-capture-policy-a-roll-cap-and-the-request-intake)
 step 9 holds that change to this order and to the other conditions of a composition that drops.

@@ -3155,7 +3155,7 @@ fn a_checkpoint_row_that_no_writer_makes_is_omitted_as_a_sound_row_is_or_refused
     assert_eq!(
         row_ended((narrow, &store), whole(&absent), &[], true),
         open(0, 2),
-        "under a refused clock a load of absent pairs opens also where a row is of the incarnation 0"
+        "control of the stage: under a refused clock a load of absent pairs opens also where a row is of the incarnation 0"
     );
     let (crowded, three, _) = self::written(3);
     let mut kept = three.clone();
