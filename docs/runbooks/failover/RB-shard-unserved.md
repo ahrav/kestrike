@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 17 |
+| Revision | 18 |
 | Status | DRAFT |
 | Outcome | Each shard past the unserved bound has the runbook of its cause open, or is escalated with its records retained. This procedure changes nothing. |
 | Applies to / excludes | A shard whose record stands and whose owner has served nothing for longer than the bound, whatever its class. Excludes a shard whose clock stands still. Six inputs stop it: a warm-up (`warm-up-unended`), a directory that the loop did not admit (`sources-unread`), a zone with no fresh host report (`host-silent`), an unread record (`store-unread`), which is the zone's census for every shard of the zone and for one shard its own record, its active volume's, its spare's, its replacement receipt or that receipt's volume, a failed read of its owner's report, and a refused report of its owner (`report-forged` for its tag, `report-schema` for its schema). No other row names two of them: a failed read of the owner's report while the last report is still fresh, and a report refused for another reason than those two. |
@@ -54,6 +54,27 @@ behind the move holds no session, and each of its requests ends `OwnerUnavailabl
 the client process is started toward
 the new owner, a second client process stood ready toward it, or the shard returns
 ([RB-handoff](RB-handoff.md) step C1).
+
+A restart through a store outage can move a shard whose host has no fault. A host whose owner process serves nothing
+across its restarts reports itself unhealthy, and the standby of each of its shards nominates on that declared reading
+(HOST-HEALTH in `crates/kestrike/src/host/agent.rs`). A standby's agent that is built with a sync period holds such a
+nomination while its own record syncs fail, and for 60 s (`RESTART_GRACE_US`) behind the first sync it accepts again.
+An owner that serves inside those 60 s keeps its shard.
+The agent takes its syncs from its caller, which hands it the records of one read that returned every record it asked
+for and no sync for a read that failed, also for one record (`Inputs::sync`); a caller that hands a short or an old
+slice ends the gap. No program of this tree builds an agent, so the change that ships one states its sync period
+(`WatchBounds::sync`) and keeps that rule.
+The hold has five limits.
+An owner whose recovery ends later than 60 s behind the standby's first accepted sync can still lose its shard.
+Behind a store that fails again and again the hold ends 120 s behind the first sync that the standby accepted behind
+its first gap, and the standby then takes the shard over.
+While the standby's syncs fail the hold has no bound of its own: that standby takes over no host that declares itself
+failed for as long as its own reads fail, and it still takes over a host that falls silent.
+An agent whose own reads fail for 37 minutes or more beside a process that can write makes a second change that the
+loop counts as a first: the loop's count of a shard's moves returns to zero 3,600 s behind the last one
+(`MOVE_WINDOW_US`).
+The restarting host reports itself unhealthy with the hold as without it, so the loop can name another standby for
+each shard that host stands by for (the state `StandbyUnhealthy`).
 
 The shard can be served at the moment you read the page. The page then stands for outages that added up, or for one
 that has just ended, and the shard can go down again. Its row reads `unserved_past` false, and `unserved_us` keeps the
