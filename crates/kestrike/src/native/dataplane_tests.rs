@@ -654,7 +654,7 @@ fn mounted(host: &Host, table: &str) {
     std::fs::write(host.proc.join("thread-self/mountinfo"), records).unwrap();
 }
 
-/// A state of [`UNSHOWN`] by its name, with whether every record of the state's table parses, and the step that takes a scratch host there from its plain table. A hosted start's check of its paths holds the table to that reading record by record ([`Host::proc_mounts`]), ahead of the host's check.
+/// A state of [`UNSHOWN`] by its name, with whether the state's table stands and each of its records parses, which is what a hosted start's check of its paths asks of the table ([`Host::proc_mounts`]) ahead of the host's check, and the step that takes a scratch host there from its plain table.
 type Unshown = (&'static str, bool, fn(&Host));
 
 /// Three states of a scratch host in which its two ID files read as [`host`] wrote them and the bind module's reading shows no instance and boot IDs: no mount table; the plain table ahead of a record that is cut ahead of its ` - ` separator, at a place beside both files, which the table's check rejects; and the plain table ahead of [`SHARED_ID`], whose records all parse and which the check rejects. The first state rejects a check that takes the files as they stand where the mount table cannot be read, the second one that takes them where a record does not parse, and the third one that takes them where every record parses and the table fails its check, as a reading of the table record by record does. A mount over an ID's file, under which a host shows no IDs as well, is a row of [`COVERS`].
@@ -884,7 +884,7 @@ fn a_claimed_function_is_written_only_where_a_port_holds_it() {
     let _ = std::fs::remove_dir_all(root);
 }
 
-/// The port attaches only from an inventory of this instance and boot that records an ENI, and only on a host that shows its instance and boot IDs. Under each mount of [`COVERS`] and each state of [`UNSHOWN`] the two files read as the inventory records them and the host's check refuses the inventory that attached. Each state's table parses record by record exactly where the state says so, which tells a table that fails its check from one that holds a cut record.
+/// The port attaches only from an inventory of this instance and boot that records an ENI, and only on a host that shows its instance and boot IDs. Under each mount of [`COVERS`] and each state of [`UNSHOWN`] the two files read as the inventory records them and the host's check refuses the inventory that attached. Each state's table reads record by record exactly where the state says so, which tells a table that fails its check from one that is gone or holds a cut record.
 #[test]
 fn only_a_current_inventory_with_an_eni_attaches() {
     let (host, root) = host();
@@ -938,7 +938,10 @@ fn only_a_current_inventory_with_an_eni_attaches() {
         enter(&host);
         assert_eq!(host.instance_and_boot(), recorded, "premise: {state}");
         let records = host.proc_mounts().is_ok();
-        assert_eq!(records, parsed, "premise: {state}: each record parses");
+        assert_eq!(
+            records, parsed,
+            "premise: {state}: the table reads record by record"
+        );
         assert_eq!(current_eni(&host, &current).err(), unshown, "{state}");
         mounted(&host, TABLE);
     }
