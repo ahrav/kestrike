@@ -10647,7 +10647,7 @@ fn an_evidence_read_opens_for_data_no_file_its_judgment_refuses() {
     });
     assert_eq!(
         (kept, read, opened),
-        (Err(io::ErrorKind::InvalidInput), None, false),
+        (Err(io::ErrorKind::InvalidData), None, false),
         "a FIFO under the boot ID's name: refused as no regular file, with no open for data"
     );
 }

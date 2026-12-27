@@ -2736,20 +2736,20 @@ impl Host {
     /// `InvalidInput` for an entry below neither base. The error of either
     /// lookup: `ELOOP` for a link it does not follow, `NotFound` for an
     /// absent name. The error of the read of the file's type on its
-    /// descriptor, and `InvalidInput` where that read shows a file that is
-    /// not regular. A
+    /// descriptor, and `InvalidData` where that read shows a file that is
+    /// not regular, the kind the bind module's reopen of a pin gives for
+    /// one. A
     /// `NotFound` from here comes ahead of every verdict: it is no verdict
     /// that the name is absent from the kernel's own tree. Both lookups
     /// need `openat2`, Linux 5.6: on a host whose kernel or system call
     /// policy refuses the call the entry is not kept, and its read gives
     /// nothing.
     pub(super) fn keep<'a>(&self, entry: &'a Path) -> io::Result<Kept<'a>> {
-        let unkept = || io::Error::from(io::ErrorKind::InvalidInput);
         let under = match entry.starts_with(&self.proc) {
             true => &self.proc,
             false => &self.sys,
         };
-        let below = entry.strip_prefix(under).map_err(|_| unkept())?;
+        let below = (entry.strip_prefix(under)).map_err(|_| io::ErrorKind::InvalidInput)?;
         let path = libc::O_PATH | libc::O_CLOEXEC;
         let directory = path | libc::O_DIRECTORY;
         let base = opened(None, under, directory, libc::RESOLVE_NO_MAGICLINKS)?;
@@ -2758,7 +2758,7 @@ impl Host {
         if pin.metadata()?.is_file() {
             Ok(Kept { entry, base, pin })
         } else {
-            Err(unkept())
+            Err(io::ErrorKind::InvalidData.into())
         }
     }
 
