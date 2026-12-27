@@ -35,7 +35,7 @@ use super::super::record::Crc32c;
 use super::super::word;
 use super::attach::{Owner, Volume, map_token};
 
-pub(super) const HOLD_WRITES: u32 = 4;
+pub(super) const HOLD_WRITES: u32 = 2;
 
 /// A live write set: a slot in the volume's write-set array and the generation that slot had when the set began.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
