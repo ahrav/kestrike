@@ -9478,7 +9478,8 @@ fn a_base_outside_a_fixture_is_held_to_the_mount_id_statx_reports_for_it() {
 /// under the whole `proc` alone. The same links with no record for the `tmpfs` read under both. A base spelled
 /// by a name that is not absolute is walked from the working directory: the same link read through it is
 /// refused with the record and reads without it. A link on the way that stands beside the base, in a directory
-/// of the root file system, is no place below the base and refuses nothing.
+/// of the root file system, is no place below the base and refuses nothing, also where a mount below the base
+/// stands at the link's own name: a place of the base's walk under no name of the base joins no judgment.
 #[test]
 fn a_mount_that_holds_a_name_looked_up_while_the_base_resolves_covers_every_entry_below_it() {
     super::fixture::in_own_working_directory(|| {
@@ -9563,7 +9564,13 @@ fn a_mount_that_holds_a_name_looked_up_while_the_base_resolves_covers_every_entr
         }
         fs::remove_file(&host.proc).unwrap();
         symlink(fixture.root.join("via"), &host.proc).unwrap();
-        for rows in [format!("{whole}{on_the_way}"), format!("{whole}{bind}")] {
+        fs::create_dir(held.join("via")).unwrap();
+        let named_alike = "25 22 0:41 / /p/via rw - tmpfs tmpfs rw\n";
+        for rows in [
+            format!("{whole}{on_the_way}"),
+            format!("{whole}{bind}"),
+            format!("{whole}{named_alike}"),
+        ] {
             table(&rows);
             assert_eq!(
                 host.kernel_text(&boot).as_deref(),
