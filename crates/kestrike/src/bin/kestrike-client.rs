@@ -605,7 +605,7 @@
 //! a write of a line or of a record that meets the process's file size
 //! limit fails as a write, and the start ends by its exit status. The
 //! threads that write the lines of a start behind its guard, its `READY`
-//! line and its last lines, block SIGXFSZ, SIGPIPE and SIGTTOU on
+//! line, its last lines and the native log of a start asked to contain, block SIGXFSZ, SIGPIPE and SIGTTOU on
 //! themselves ahead of what they write: such a line to a pipe whose
 //! reader closed fails as a write, and such a line of a start that runs
 //! as a background job goes to its terminal under the terminal's

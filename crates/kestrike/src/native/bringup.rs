@@ -882,9 +882,12 @@ pub(crate) struct Native {
 
 impl Native {
     /// The native calls for a start that writes the environment's native
-    /// log itself, behind its release, and takes it through
-    /// [`Stages::native_log`]: its environment stage waits on no reader of
-    /// standard error while the start holds its arena and its locks.
+    /// log itself: its environment stage waits on no reader of
+    /// standard error while the start holds its arena and its locks. The
+    /// log stands in one slot ([`KeptLog`]) and goes to one of two
+    /// takers: the start, which takes it behind its release through
+    /// [`Stages::native_log`], or a supervisor that shares the slot
+    /// ([`kept_log`](Self::kept_log)) and takes it ahead of a park.
     pub(crate) fn keeping_log() -> Self {
         Self {
             log: Some(KeptLog::default()),

@@ -276,8 +276,8 @@
 //!   ignores SIGXFSZ from ahead of its streams and locks, so a write of a
 //!   line or a record that meets the process's file size limit fails as
 //!   a write and ends no start by a signal. The helper threads that write
-//!   the lines of a start behind its guard, its ready line and its last
-//!   lines, block SIGXFSZ, SIGPIPE and SIGTTOU on themselves ahead of
+//!   the lines of a start behind its guard, its ready line, its last
+//!   lines and the kept native log of a start asked to contain, block SIGXFSZ, SIGPIPE and SIGTTOU on themselves ahead of
 //!   their first write and for their lives, whatever dispositions the
 //!   process has: such a line to a pipe whose reader closed fails as a
 //!   write, and such a line of a background job goes to its terminal
@@ -453,7 +453,11 @@ const TURN: Duration = Duration::from_millis(50);
 const TOLD: Duration = Duration::from_secs(2);
 /// How long a start waits, behind its end record's publication, on the
 /// streams that take its last lines, and how long a step whose words are
-/// refused waits on the error stream that takes its usage.
+/// refused waits on the error stream that takes its usage. For a start
+/// asked to contain it is both bounds of the write of the kept native log
+/// ahead of the park ([`Logged::write_log`]): how long the asking thread
+/// waits on that write, and the point past which the write begins no
+/// further line; a line begun inside it can still go out later.
 const SAID: Duration = Duration::from_secs(2);
 /// The program's name, which opens each of its lines on the error stream.
 const PROGRAM: &str = "kestrike-client";
