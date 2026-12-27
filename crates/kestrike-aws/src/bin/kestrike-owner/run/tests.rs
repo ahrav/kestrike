@@ -409,7 +409,9 @@ const UNSTARTED: &str = "kestrike-owner: run: the assignment: ";
 /// holds a key for one of the configuration's two clients alone, a second configuration of the same host
 /// whose `put` line grants a principal that is no client of it, a configuration that stands under a record's
 /// staging name in its own state directory, and a configuration whose port the wire's constructor refuses
-/// each end the run with status 2 and one line, the refusal. The grant and the place are refused by the
+/// each end the run with status 2 and one line, the refusal. A configuration that does not load is refused by
+/// its path and the loader's words, so a line that names no file, or holds the loader's debug form, fails
+/// here. The grant and the place are refused by the
 /// admission the lab's other words pass (`lab_provision`), in its words. Each refused run stands with no
 /// owner lock held and no lock file in the state directory and leaves every entry of the two directories as
 /// it stood, so a run that takes the lock ahead of a refusal, the plan's among them, leaves the lock's file
@@ -422,9 +424,12 @@ fn a_refused_configuration_key_file_or_port_ends_with_status_2_ahead_of_the_owne
     let (files, state, config) = lab_host("run-front", None);
     let dirs = [files.as_path(), state.as_path()];
     let absent = files.join("absent.conf");
-    let unloaded = "kestrike-owner: run: the configuration is refused: File(Open)\n";
+    let unloaded = format!(
+        "kestrike-owner: run: the configuration is refused: {}: the file cannot be opened\n",
+        absent.display()
+    );
     let refused = kept(dirs, &line(&absent, "1", "none"));
-    assert_eq!(refused, (2, unloaded.to_owned()));
+    assert_eq!(refused, (2, unloaded));
     let unkeyed = "kestrike-owner: run: the key file is refused: File(Open)\n";
     let refused = kept(dirs, &line(&config, "1", "none"));
     assert_eq!(refused, (2, unkeyed.to_owned()));

@@ -439,8 +439,26 @@ fn rows() -> Vec<Row> {
 }
 
 /// Loads each row's text through `load` from a private file and requires the row's refusal, a refusal that holds
-/// none of the row's planted text, and a directory that holds the file alone, as written.
+/// none of the row's planted text, and a directory that holds the file alone, as written. The refusal's words
+/// for an operator hold none of the planted text either, and name what the refusal names: the line by its
+/// number, and each key as the file spells it.
 fn refuses_each_row(load: impl Fn(&Path) -> Result<Config, ConfigError>) {
+    let spelled = |key: &Key| match key {
+        Key::Field(name) => (*name).to_owned(),
+        Key::Client(number) => format!("client.{number}"),
+    };
+    let named = |error: &ConfigError| match error {
+        ConfigError::Line(line) | ConfigError::Unknown(line) => vec![format!("line {line} ")],
+        ConfigError::Clients(key)
+        | ConfigError::Repeated(key)
+        | ConfigError::Missing(key)
+        | ConfigError::Value(key) => vec![spelled(key)],
+        ConfigError::Limits(keys, _)
+        | ConfigError::Bounds(keys, _)
+        | ConfigError::Periods(keys, _) => keys.iter().map(spelled).collect(),
+        ConfigError::Disagree(keys) => keys.iter().map(spelled).collect(),
+        ConfigError::File(_) | ConfigError::Format => Vec::new(),
+    };
     let scratch = Scratch::new("owner-config");
     for row in rows() {
         let path = scratch.file("owner.conf", row.text.as_bytes(), 0o600);
@@ -459,6 +477,20 @@ fn refuses_each_row(load: impl Fn(&Path) -> Result<Config, ConfigError>) {
             row.name,
             row.planted
         );
+        let said = row.error.to_string();
+        assert!(
+            row.planted.is_empty() || !said.contains(row.planted),
+            "{}: the words {said:?} hold the file's text {:?}",
+            row.name,
+            row.planted
+        );
+        for name in named(&row.error) {
+            assert!(
+                said.contains(&name),
+                "{}: the words {said:?} do not name {name:?}",
+                row.name
+            );
+        }
         assert_eq!(scratch.entries(), written, "{}", row.name);
         fs::remove_file(&path).unwrap();
     }
@@ -982,6 +1014,25 @@ fn the_file_rules_refuse_each_with_its_own_error() {
     // A file of exactly the bound is read: the refusal is of its text, an empty line.
     let full = scratch.file("full.conf", &filler(FILE_BYTES), 0o600);
     assert_eq!(load(&full), Err(ConfigError::Line(26)));
+    // Each rule in the words an operator reads, which name no path: the caller names the file.
+    let words = [
+        (FileError::Relative, "the path is not absolute"),
+        (
+            FileError::Link,
+            "the path's last component is a symbolic link",
+        ),
+        (FileError::Open, "the file cannot be opened"),
+        (FileError::Kind, "the path names no regular file"),
+        (
+            FileError::Mode,
+            "the file's mode grants access to its group or to others",
+        ),
+        (FileError::Size, "the file holds more than 65536 bytes"),
+    ];
+    for (error, said) in words {
+        assert_eq!(ConfigError::File(error).to_string(), said);
+    }
+    assert_eq!(ConfigError::Line(26).to_string(), "line 26 holds no `=`");
 }
 
 /// The first line is judged alone and every later line by itself, from the file's bytes: a file of another

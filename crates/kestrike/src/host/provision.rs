@@ -1201,11 +1201,13 @@ pub struct LabProvision(Provision);
 ///
 /// # Errors
 ///
-/// The loader's refusal of the configuration, then the refusal of its places or of its clients' keys, each
+/// The loader's refusal of the configuration, in its words behind the path it was given, with each byte of
+/// that path outside printable ASCII escaped, then the refusal of its places or of its clients' keys, each
 /// as the text its caller prints to its operator: a refused configuration, ahead of the owner lock.
 #[cfg(kestrike_lab)]
 pub fn lab_provision(path: &Path, host: &Host) -> Result<(LabProvision, Config), String> {
-    let config = Config::load(path).map_err(|refusal| format!("{refusal:?}"))?;
+    let config = Config::load(path)
+        .map_err(|refusal| format!("{}: {refusal}", crate::bind::escaped_path(path)))?;
     let provision =
         Provision::admitted(path, &config, host).map_err(|refused| refused.to_string())?;
     Ok((LabProvision(provision), config))
