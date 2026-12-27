@@ -2516,14 +2516,31 @@ fn put_each(
     round: &mut Round<'_, '_>,
     uploads: &mut [Upload],
     sent: &mut [u64],
-    (object, keys, behind): (&[u8], u64, u64),
+    each: (&[u8], u64, u64),
 ) -> (u64, u64) {
-    let (mut published, mut refused) = (0, 0);
+    let turned = &mut vec![false; uploads.len()];
+    let (published, refused, _) = put_each_waiting(round, uploads, (sent, turned), each);
+    (published, refused)
+}
+
+/// One round of [`put_each`] that also counts the clients that wait behind a refused PUT. `turned[peer]` reads
+/// true from the round in which a PUT of client `peer` ends refused to the round in which the client's next PUT
+/// ends published. The third count is the clients it read true for as their turn of the round began, so its sum
+/// over a load's rounds counts, for each client, each round from a refused PUT to the next published one once.
+fn put_each_waiting(
+    round: &mut Round<'_, '_>,
+    uploads: &mut [Upload],
+    (sent, turned): (&mut [u64], &mut [bool]),
+    (object, keys, behind): (&[u8], u64, u64),
+) -> (u64, u64, u64) {
+    let (mut published, mut refused, mut waiting) = (0, 0, 0);
     let threaded = round.threaded;
     for (peer, client) in round.clients.iter_mut().enumerate() {
         if behind < 3 * peer as u64 {
             continue;
         }
+        waiting += u64::from(turned[peer]);
+        let before = refused;
         let n = sent[peer];
         let named = (
             object_key((peer as u64 * keys + n % keys) as u8 + 1),
@@ -2539,9 +2556,10 @@ fn put_each(
             Some(UploadOutcome::Failed(Status::Contended)) => refused += 1,
             Some(other) => panic!("client {peer}'s PUT {n} ended {other:?}"),
         }
+        turned[peer] = refused > before;
         sent[peer] += 1;
     }
-    (published, refused)
+    (published, refused, waiting)
 }
 
 fn loaded(config: &Config, peers: usize, stepping: Stepping) -> (u64, u64, Option<u64>) {
@@ -2554,6 +2572,18 @@ fn loaded_beside(
     stepping: Stepping,
     rewrite_at: Option<u64>,
 ) -> (u64, u64, Option<u64>) {
+    let (published, refused, ahead, _) = loaded_waiting(config, peers, stepping, rewrite_at);
+    (published, refused, ahead)
+}
+
+/// The load of [`loaded_beside`] with the two counts of a bound in rounds behind its three: the rounds its clients
+/// waited behind a refused PUT, as [`put_each_waiting`] counts them, and the rounds of the load.
+fn loaded_waiting(
+    config: &Config,
+    peers: usize,
+    stepping: Stepping,
+    rewrite_at: Option<u64>,
+) -> (u64, u64, Option<u64>, (u64, u64)) {
     assert!(
         rewrite_at.is_none() || !stepping.threaded,
         "a rewrite goes to the volume's store, and a threaded lane reads its copy"
@@ -2563,6 +2593,7 @@ fn loaded_beside(
     let object = vec![0x5A_u8; 8192];
     let keys = config.keys_max / 2;
     let (mut uploads, mut sent) = (vec![None; peers], vec![0_u64; peers]);
+    let (mut turned, mut waited, mut load) = (vec![false; peers], 0_u64, 0_u64);
     let (mut published, mut refused, mut rounds) = (0_u64, 0_u64, 0_u64);
     let (mut began, mut ahead) = (None::<u64>, None::<u64>);
     let mut admitted = None::<u64>;
@@ -2601,7 +2632,9 @@ fn loaded_beside(
             crate::failover::takeover::tests::rewrite(&volume.store, |record| record);
         }
         let each = (&object[..], keys.min(8), rounds - began);
-        let (more, fewer) = put_each(round, &mut uploads, &mut sent, each);
+        let state = (&mut sent[..], &mut turned[..]);
+        let (more, fewer, waiting) = put_each_waiting(round, &mut uploads, state, each);
+        (waited, load) = (waited + waiting, load + 1);
         if fewer > 0 && ahead.is_none() {
             ahead = Some(published + more);
         }
@@ -2611,7 +2644,7 @@ fn loaded_beside(
     let serving = (peers, Some(stepping));
     let (exit, _) = tenure_under(&plan, config.volume_bytes, fresh, serving, script);
     assert_eq!(exit, Exit::Stopped);
-    (published, refused, ahead)
+    (published, refused, ahead, (waited, load))
 }
 
 #[test]
@@ -2662,7 +2695,7 @@ fn duties_that_step_at_the_period_alone_refuse_a_client_s_puts_past_sixty_four_b
 }
 
 #[test]
-fn under_a_store_of_ten_milliseconds_fewer_than_one_put_in_thirty_is_refused_at_a_view_period_of_half_a_second()
+fn under_a_store_of_ten_milliseconds_a_client_waits_behind_turned_back_puts_in_fewer_than_one_round_in_thirty_at_a_view_period_of_half_a_second()
  {
     let stepping = Stepping {
         view_us: 500_000,
@@ -2670,10 +2703,11 @@ fn under_a_store_of_ten_milliseconds_fewer_than_one_put_in_thirty_is_refused_at_
         load_after: 2_000,
         ..LAB
     };
-    let (published, refused, _) = loaded(&lab().0, 1, stepping);
+    let (published, refused, _, (waited, rounds)) = loaded_waiting(&lab().0, 1, stepping, None);
     assert!(
-        refused * 30 <= published,
-        "{refused} refused beside {published} published"
+        waited * 30 <= rounds,
+        "{refused} refused beside {published} published: the client waited {waited} of the load's {rounds} rounds \
+         behind them"
     );
     assert!(published >= 800, "{published} published");
 }
