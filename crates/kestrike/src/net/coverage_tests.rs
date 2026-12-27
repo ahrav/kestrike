@@ -724,7 +724,7 @@ fn start(derived: &Derived) -> Result<Served, String> {
     let (volume, control) =
         attach_shaped(&storage, &arena, table_depth(derived), derived.span as u32)
             .map_err(|error| format!("attach: {error:?}"))?;
-    // Headroom counts free runs in whole charges of the largest object's
+    // The empty volume's placeable units count whole charges of the largest object's
     // first extent, which is `record_units` since every row's largest object
     // spans one extent. The object leaves the target rounded up to whole
     // charges free in one run, so maintenance keeps it resident through the

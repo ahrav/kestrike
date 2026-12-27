@@ -265,7 +265,10 @@
 //!   starter's thread publishes both records, and the release and the end
 //!   record's publication stand inside a bound that no reader of the
 //!   start's two output streams can extend: each wait of the starter on a
-//!   stream is bounded.
+//!   stream is bounded, and so is the one wait on the error stream that a
+//!   refused environment stage, or else the release's finish, makes for
+//!   the native libraries' queued lines: at most `SAID`, where the polling
+//!   thread polls no port.
 //!   Between its first stage and its end record's
 //!   publication a start writes no line on the error stream, and its one
 //!   line on the output stream there, the ready line of a `serve`, goes
@@ -285,9 +288,8 @@
 //!   holds the process and its locks no longer than that. The
 //!   environment's native log of its initialization goes out there too,
 //!   ahead of the start's own lines: the start has its environment stage
-//!   keep that log in place of the stage's write of it to the error
-//!   stream, which waits on its reader without bound while the start
-//!   holds its arena and its locks. A start whose supervisor is asked to
+//!   keep that log in place of the stage's echo of it, so that it stands
+//!   with the start's own lines, behind the end record. A start whose supervisor is asked to
 //!   contain publishes no end record and none of the lines behind it, so
 //!   a contained start writes none of that log. A start that ends at or
 //!   behind its environment's native initialization with no stop of its
@@ -303,8 +305,12 @@
 //!   process hands back at its exit. It writes none
 //!   of the lines behind the record either, and keeps its memory and its
 //!   locks, so a `check` beside it reads `check:running`. These bounds
-//!   cover the lines this module writes for a start under its guard, and
-//!   nothing the native libraries write to the process's streams. A start
+//!   cover the lines this module writes for a start under its guard. A
+//!   log line of a native library is no line of this module: it goes to
+//!   the environment's destination for those lines, which takes it
+//!   without a wait and writes it on a thread of its own, so no thread of
+//!   a start waits on the error stream's reader for it beyond the one
+//!   bounded wait named above. A start
 //!   ignores SIGXFSZ from ahead of its streams and locks, so a write of a
 //!   line or a record that meets the process's file size limit fails as
 //!   a write and ends no start by a signal. The helper threads write
@@ -498,8 +504,10 @@ const TURN: Duration = Duration::from_millis(50);
 const TOLD: Duration = Duration::from_secs(2);
 /// How long a start waits, behind its end record's publication, on the
 /// streams that take its last lines, and how long a step whose words are
-/// refused waits on the error stream that takes its usage.
-const SAID: Duration = Duration::from_secs(2);
+/// refused waits on the error stream that takes its usage: the time the
+/// environment gives the native libraries' last lines as well, and one
+/// value for all three.
+const SAID: Duration = super::log::LAST_LINES;
 /// The program's name, which opens each of its lines on the error stream.
 const PROGRAM: &str = "kestrike-client";
 /// How long a start waits for the state directory's lock while another
@@ -2093,7 +2101,7 @@ fn stale(words: &Start, refused: &StartError) -> Option<String> {
     }
     told("host").then(|| {
         format!(
-            "the host: its instance and boot identities could not be read as `kestrike-bind` reads them: the board asset tag's file or the boot ID's is unreadable or stands under a mount, or the mount table is unreadable; the mappings {file:?} were held against no identity: "
+            "the host: its instance and boot identities could not be read as `kestrike-bind` reads them: the board asset tag's file or the boot ID's is unreadable or stands under a mount, or the mount table is unreadable or fails its check; the mappings {file:?} were held against no identity: "
         )
     })
 }

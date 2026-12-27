@@ -2609,12 +2609,18 @@
      "path": "crates/kestrike/src/failover/report/observed.rs",
      "symbol": "pub fn absent_pairs",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/plan.rs",
+     "symbol": "const CAPTURE_CEILING_NS",
+     "sha256": null
     }
    ],
    "alarms": [
     "absent-pair",
     "capture-side-list",
     "chain-at-cap",
+    "checkpoint-stale",
     "first-hit-slow",
     "load-refused",
     "load-refused-clock",

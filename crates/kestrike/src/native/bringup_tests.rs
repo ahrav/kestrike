@@ -1590,6 +1590,16 @@ pub(super) fn hosted_start(
     latch: &'static AtomicBool,
     prepare: impl FnOnce(&Script) -> Box<dyn FnMut(u64)> + Send + 'static,
 ) -> Result<hosted::Runtime, hosted::StartError> {
+    hosted_start_observed(config, latch, prepare, || Box::new(()))
+}
+
+/// [`hosted_start`] under the observer `observer` gives on the polling thread, where a case watches the start as a caller in this crate does.
+pub(super) fn hosted_start_observed(
+    config: hosted::Config,
+    latch: &'static AtomicBool,
+    prepare: impl FnOnce(&Script) -> Box<dyn FnMut(u64)> + Send + 'static,
+    observer: impl FnOnce() -> Box<dyn hosted::runtime::Observer> + Send + 'static,
+) -> Result<hosted::Runtime, hosted::StartError> {
     let reserve = move || Reservation::of(latch);
     hosted::runtime::start_over(config, reserve, move |_| {
         let process = Process::under(latch);
@@ -1602,7 +1612,7 @@ pub(super) fn hosted_start(
             guard: None,
             // The scripted stages' port has no device behind it, and a service of it calls into native libraries that never started.
             wire: hosted::runtime::Wire::Silent,
-            observer: Box::new(()),
+            observer: observer(),
             hold: None,
             between,
             crossed: Box::new(|_, _| {}),
@@ -2365,7 +2375,8 @@ fn a_start_that_overlaps_another_is_refused_and_reaches_no_stage() {
 /// the process's one environment is not reserved, so a start with this
 /// boot's inventory runs behind a stale inventory's refusal. A host shows
 /// no IDs where the boot ID's file cannot be read and, with both files
-/// reading as the inventory records them, under each state of [`UNSHOWN`].
+/// reading as the inventory records them, under each mount of [`COVERS`]
+/// and each state of [`UNSHOWN`].
 /// Under a check that passes one of those states, the start runs its
 /// stages over an inventory that is not shown to be this boot's.
 #[cfg_attr(
@@ -2429,7 +2440,7 @@ fn a_stale_inventory_refuses_the_start_ahead_of_every_stage() {
     assert!(!process.latched(), "the start reserved nothing");
     let recorded = mappings(false);
     let recorded = Some((recorded.instance, recorded.boot));
-    for (state, enter) in UNSHOWN {
+    for (state, _, enter) in UNSHOWN {
         let mut process = Process::new();
         enter(&process.stages.host.0);
         let files = process.stages.host.0.instance_and_boot();

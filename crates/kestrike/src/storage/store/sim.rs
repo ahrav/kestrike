@@ -441,6 +441,10 @@ pub(crate) trait Armed: Store {
 
     /// Removes the arm [`Armed::arm_next`] scheduled when no request took it, given the count that call returned.
     fn disarm(&mut self, before: usize);
+
+    /// A wrapper that forwards individual reads from [`Store::read_all`] calls `batch(true)` before the first read
+    /// and `batch(false)` after the last.
+    fn batch(&mut self, _open: bool) {}
 }
 
 #[cfg(test)]
@@ -716,6 +720,13 @@ impl<S: Armed> Faulted<S> {
 impl<S: Armed> Store for Faulted<S> {
     fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
         self.reach((key, false), Err(Unavailable), |inner| inner.read(key))
+    }
+
+    fn read_all(&mut self, keys: &[Key]) -> Vec<Result<Option<Item>, Unavailable>> {
+        self.inner.batch(true);
+        let reads = keys.iter().map(|key| self.read(key)).collect();
+        self.inner.batch(false);
+        reads
     }
 
     fn write(&mut self, key: &Key, write: &Write) -> Outcome {

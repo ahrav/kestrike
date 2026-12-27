@@ -357,6 +357,7 @@ pub struct AttachRecorded {
 pub struct FirstProvisioned {
     shard: Shard,
     volume: VolumeId,
+    reach: Reach,
 }
 
 /// The volume record of the shard's active volume held `host`'s live attach event when the witness was made.
@@ -1377,7 +1378,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         record: ShardRecord,
     ) -> Result<Read<ShardRecord>, ReconcileError> {
         clean(&record)?;
-        if (first.shard, first.volume) != (record.shard, record.active) {
+        if (first.shard, first.volume, first.reach) != (record.shard, record.active, record.reach) {
             return Err(ReconcileError::Conflict);
         }
         let key = Key::Shard(record.shard);
@@ -1399,9 +1400,11 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         record: ShardRecord,
         layout: Layout,
         era: u32,
+        instance: Option<InstanceId>,
     ) -> Result<Read<ShardRecord>, ReconcileError> {
         clean(&record)?;
         creatable(&layout, era)?;
+        first_instance(record.reach, instance)?;
         self.client.check_shard(&record)?;
         match self.client.read::<ShardRecord>(Key::Shard(record.shard)) {
             Err(StoreError::Absent) => {}
@@ -1409,7 +1412,14 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         }
         let volume = record.active;
         let first = self
-            .provision_first(record.shard, volume, layout, record.owner, era)
+            .provision_first(
+                record.shard,
+                volume,
+                layout,
+                (record.owner, era),
+                record.reach,
+                instance,
+            )
             .map_err(|error| match error {
                 ReconcileError::Conflict => ReconcileError::VolumeRecorded(volume),
                 error => error,
@@ -1425,6 +1435,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         let first = FirstProvisioned {
             shard: record.shard,
             volume: record.active,
+            reach: record.reach,
         };
         self.create_shard(&first, record)
     }
@@ -1434,21 +1445,27 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         shard: Shard,
         volume: VolumeId,
         layout: Layout,
-        host: Host,
-        era: u32,
+        (host, era): (Host, u32),
+        reach: Reach,
+        instance: Option<InstanceId>,
     ) -> Result<FirstProvisioned, ReconcileError> {
         layout.check_floor().map_err(ReconcileError::Layout)?;
+        first_instance(reach, instance)?;
         let record = VolumeRecord {
             state: VolumeState::Fresh,
             next: 1,
-            events: Vec::from([first_attach(host, era, None)]),
+            events: Vec::from([first_attach(host, era, instance)]),
             ..provisioning(shard, volume, layout)
         };
         match self.client.create(Key::Volume(volume), record) {
             Err(StoreError::Refused(Refusal::Condition)) => Err(ReconcileError::Conflict),
             created => {
                 created?;
-                Ok(FirstProvisioned { shard, volume })
+                Ok(FirstProvisioned {
+                    shard,
+                    volume,
+                    reach,
+                })
             }
         }
     }
@@ -2725,9 +2742,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         let Some(named) = held.shard.filter(|&named| named != shard) else {
             return Ok(());
         };
-        let paired = held.pairs.iter().any(|recorded| recorded.host == host);
-        let binds = |(_, entry): (u32, &AttachmentEvent)| entry.instance.is_some();
-        if paired || !held.latest_entry(host).is_some_and(binds) {
+        if exit_entry(held, host).is_none() {
             return Err(ReconcileError::ForeignVolume);
         }
         let census = match self.client.read_census(Key::Standbys(zone), &self.census) {
@@ -2849,7 +2864,8 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// and holds another `(g, owner, E)` than the entry's, and the entry's host is the owner, is shown lost by
     /// `lost`, the caller's evidence that a host is gone or that its attach failed for good, or holds no live attach
     /// in the record of the active volume read after the shard record (CENSUS-COVERS), and returns whether the census
-    /// lists the shard afterwards.
+    /// lists the shard afterwards. While [`exit_awaits`] returns `true` for the entry's host, `release` keeps the
+    /// entry for every `lost`.
     /// The entry is eligible for release only while it matches `held`, the entry the caller evaluated. A census that
     /// lists another entry for the shard keeps it, and the call returns after its census read.
     ///
@@ -2880,7 +2896,9 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             .client
             .read::<VolumeRecord>(Key::Volume(record.value().active))?;
         let live = |host| {
-            !lost(record.value(), volume.value(), host) && volume.value().live(host).is_some()
+            exit_awaits(volume.value(), shard, host)
+                || (!lost(record.value(), volume.value(), host)
+                    && volume.value().live(host).is_some())
         };
         let (kept, listed) = match census.value().released(record.value(), live) {
             Some(next) => (self.client.replace(&census, next)?, false),
@@ -4539,11 +4557,7 @@ fn created(
 /// Whether `held` keeps the state the cache's provisioning path wrote, lineage and modification included, with its
 /// whole attachment history, no recorded pair, a zero fence and a layout [`Layout::check_floor`] admits.
 fn provisioned(held: &VolumeRecord) -> bool {
-    unfenced(held) && held.pairs.is_empty()
-}
-
-fn unfenced(held: &VolumeRecord) -> bool {
-    held.uncompacted() && held.fence == 0 && origin_intact(held)
+    held.pairs.is_empty() && held.uncompacted() && held.fence == 0 && origin_intact(held)
 }
 
 /// NAMED-AT-CREATE: a volume record created by `provisioning` names its shard from its first version.
@@ -4572,6 +4586,12 @@ fn first_attach(host: Host, era: u32, instance: Option<InstanceId>) -> Attachmen
         era,
         instance,
     }
+}
+
+fn first_instance(reach: Reach, instance: Option<InstanceId>) -> Result<(), ReconcileError> {
+    (reach == Reach::Shared || instance.is_some())
+        .then_some(())
+        .ok_or(ReconcileError::Conflict)
 }
 
 fn clean(record: &ShardRecord) -> Result<(), ReconcileError> {
@@ -5417,6 +5437,18 @@ fn names(record: &ShardRecord, host: Host) -> bool {
 pub(crate) fn exit_slot(census: &Census, shard: Shard, named: Shard, host: Host) -> bool {
     let slot = |of: Shard| census.slot(of).map(|slot| slot.host);
     slot(shard) == Some(host) && slot(named) != Some(host)
+}
+
+pub(crate) fn exit_entry(held: &VolumeRecord, host: Host) -> Option<&AttachmentEvent> {
+    let paired = held.pairs.iter().any(|recorded| recorded.host == host);
+    let (_, entry) = held.latest_entry(host).filter(|_| !paired)?;
+    entry.instance.is_some().then_some(entry)
+}
+
+pub(crate) fn exit_awaits(held: &VolumeRecord, shard: Shard, host: Host) -> bool {
+    let ahead =
+        |entry: &AttachmentEvent| matches!(entry.kind, EventKind::Attach | EventKind::Ended);
+    foreign(held, shard) && exit_entry(held, host).is_some_and(ahead)
 }
 
 /// The record test of that exit: `other`, the record of the shard the volume's record names, names `host` in no

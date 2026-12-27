@@ -875,9 +875,21 @@ fn a_fill_whose_write_the_device_changed_under_a_reported_success_fails_the_clos
     let (storage, arena) = fixture();
     let (mut soak, control) = soak(&storage, &arena, CONFIG);
     settled_publications(&mut soak);
-    let n = (0..CONFIG.keys.get())
-        .find(|&n| !soak.is_published(n))
-        .expect("premise: a key with no publication");
+    let unpublished =
+        |soak: &SimSoak<'_, '_>| (0..CONFIG.keys.get()).find(|&n| !soak.is_published(n));
+    let healing = unpublished(&soak).expect("premise: a key with no publication");
+    soak.fill(healing).unwrap();
+    for _ in 0..2_000 {
+        if soak.is_published(healing) && soak.unsettled() == 0 {
+            break;
+        }
+        soak.poll();
+    }
+    assert!(
+        soak.is_published(healing) && soak.unsettled() == 0,
+        "premise: a fill ahead of the last heals a pressure the run left, and its read settles"
+    );
+    let n = unpublished(&soak).expect("premise: a second key with no publication");
     let mut seen: std::collections::HashSet<_> =
         writes_from(&control, PAYLOAD_START).into_iter().collect();
     soak.fill(n).unwrap();
