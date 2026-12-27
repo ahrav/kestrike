@@ -25,7 +25,7 @@ use super::super::cell::sim::Sim;
 use super::super::cell::state;
 use super::super::cell::tools::children_awaited;
 use super::given::given;
-use super::given_tests::{Inputs, on_a_thread, pair};
+use super::given_tests::{Inputs, held_refusal, on_a_thread, pair};
 use super::judged_tests::{self, opened};
 use super::measure::{Closing, REFUSAL, admitted, bound, measured, recorded, sealed};
 use super::record;
@@ -686,8 +686,8 @@ fn an_input_at_the_claim_mark_s_name_in_the_locked_directory_is_refused_ahead_of
             REFUSAL.set(None);
             let ended = admitted(&given, own_euid(), device_read(&read, step));
             assert_eq!(ended.err(), Some(2), "{row}: the command's status");
-            let named = format!("KESTRIKE_CELL_{short}");
-            assert_eq!(REFUSAL.take(), Some(named), "{row}: the refusal");
+            let named = held_refusal(short, &input).err();
+            assert_eq!(REFUSAL.take(), named, "{row}: the refusal");
             assert_eq!(read.get(), 0, "{row}: the device is not read");
             assert_eq!(entry_of(&mark), stood, "{row}: the entry stays");
         }

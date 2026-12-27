@@ -7479,6 +7479,7 @@ fn replaced_behind_the_bind(
     let host = Host::rooted(&scratch.path().join("host"), mappings.pair().0, BOOT);
     let binder = Told {
         host: &host,
+        swapped: None,
         held: Ok(None),
     };
     let of = Tenures {
@@ -7574,6 +7575,7 @@ fn a_tenure_settles_its_custody_mark_under_its_own_lock_and_keeps_that_lock_behi
         let host = Host::rooted(&scratch.path().join("host"), mappings.pair().0, BOOT);
         let binder = Told {
             host: &host,
+            swapped: None,
             held: Ok(None),
         };
         let of = Tenures {
@@ -7633,19 +7635,26 @@ fn a_tenure_refused_behind_its_bind_ends_its_environment_once_through_the_end_it
     let state = scratch.path().join("state");
     super::owner_tests::private(&state);
     let host = Host::rooted(&scratch.path().join("host"), mappings.pair().0, BOOT);
-    let binder = Told {
-        host: &host,
-        held: Ok(None),
+    let (other, aside) = (scratch.path().join("other"), scratch.path().join("aside"));
+    super::owner_tests::private(&other);
+    let swapped = || {
+        std::fs::rename(&state, &aside).unwrap();
+        std::fs::rename(&other, &state).unwrap();
+        state.clone()
     };
-    let locked = super::owner::dir_identity(&state).unwrap();
-    let another = (locked.0, locked.1.wrapping_add(1));
     let elsewhere =
         "state-directory: the tenure's owner lock holds another directory than the admitted one";
     let rows = [
-        ("another admitted directory", another, false),
-        ("a mark of this boot", locked, true),
+        ("another locked directory", false),
+        ("a mark of this boot", true),
     ];
-    for (what, admitted, marked) in rows {
+    for (what, marked) in rows {
+        let admitted = super::owner::dir_identity(&state).unwrap();
+        let binder = Told {
+            host: &host,
+            swapped: (!marked).then_some(&swapped as &dyn Fn() -> PathBuf),
+            held: Ok(None),
+        };
         if marked {
             mark(&state, BOOT).unwrap();
         }
@@ -8140,6 +8149,7 @@ fn the_measure_command_checks_the_kind_word_through_the_binder_ahead_of_any_writ
 
 struct Told<'h> {
     host: &'h Host,
+    swapped: Option<&'h dyn Fn() -> PathBuf>,
     held: Result<Option<(super::binding::Recorded, bool)>, String>,
 }
 
@@ -8186,7 +8196,9 @@ impl super::measure::Steps for Told<'_> {
         _: &str,
         _: Option<super::owner::Cpus>,
     ) -> Result<(OwnerLock, crate::native::Environment), Untenured> {
-        let lock = OwnerLock::acquire(state).map_err(|_| Untenured::refused("lock".to_owned()))?;
+        let at = self.swapped.map(|swapped| swapped());
+        let at = at.as_deref().unwrap_or(state);
+        let lock = OwnerLock::acquire(at).map_err(|_| Untenured::refused("lock".to_owned()))?;
         Ok((lock, crate::native::Environment::detached()))
     }
 
@@ -8223,7 +8235,11 @@ fn the_probe_and_the_settle_step_read_through_the_kind_they_are_given() {
         .join("driver");
     symlink("../../../../bus/pci/drivers/nvme", &driver).unwrap();
     mappings.write(&scratch.held_at(&state));
-    let told = |held| Told { host: &host, held };
+    let told = |held| Told {
+        host: &host,
+        swapped: None,
+        held,
+    };
 
     let lock = OwnerLock::acquire(&state).unwrap();
     let probe = |kind: &dyn super::measure::Reads| {

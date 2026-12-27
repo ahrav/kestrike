@@ -509,7 +509,7 @@ fn input(inputs: &Inputs, index: usize) -> (&'static str, PathBuf) {
 }
 
 /// The second gate reports the rejected input as `KESTRIKE_CELL_{short}: {path}: {rule}`.
-fn held_refusal(short: &str, path: &Path) -> Result<(), String> {
+pub(super) fn held_refusal(short: &str, path: &Path) -> Result<(), String> {
     let rule = "a path that leads to the file the input check opened, by no entry the state directory keeps";
     Err(format!("KESTRIKE_CELL_{short}: {}: {rule}", path.display()))
 }
