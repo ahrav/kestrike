@@ -289,6 +289,8 @@
 //!   still write all or part of the usage if its reader accepts it before
 //!   process exit. The step keeps its exit status in either case. A `stop` that runs keeps the disposition and
 //!   the mask it was started with, which its words inherit.
+//!   `complained` sends pre-guard start refusals and `check` reasons to a helper thread. The step waits at most `SAID` for the helper.
+//!   In test builds, `complained` calls `complain` on the calling thread for each line, including usage.
 //!
 //! A start is a hosted client's start: `serve` and `start-fail` call the
 //! runtime's start over the native stages and hold its [`Runtime`], a
@@ -1677,6 +1679,8 @@ impl Supervisor for Parked {
 /// first to the case's listener where it set one. A start under its guard
 /// writes no line this way: SIGNAL gives its lines to a helper thread, as
 /// it gives the usage of refused words.
+/// [`complained`] sends pre-guard start refusals and `check` reasons to a helper thread.
+/// In test builds, [`complained`] calls `complain` for each line on the calling thread.
 fn complain(line: impl Display) {
     #[cfg(test)]
     {
@@ -2997,6 +3001,8 @@ pub(crate) fn checked(
 /// `check`, a request word, a `check requests` and a call with refused
 /// words leave SIGXFSZ blocked on the
 /// calling thread.
+/// `complained` sends pre-guard start refusals and `check` reasons to a helper thread. The call waits at most `SAID` for the helper.
+/// In test builds, `complained` calls `complain` on the calling thread for each line, including usage.
 ///
 /// This is a process's entry point: a start that reaches the bring-up keeps
 /// the locks of its two directories until the process exits, whatever the
