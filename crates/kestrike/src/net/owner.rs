@@ -1909,6 +1909,10 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.serve.report()
     }
 
+    pub fn service_times(&self) -> &super::ServiceTimes {
+        self.serve.service_times()
+    }
+
     pub fn volume_report(&self) -> crate::storage::VolumeReport {
         self.volume.report()
     }

@@ -19,6 +19,7 @@
 //! - A PARKED answer identifies only its frame's wire request, key and session in the peer's reply ring. [`ServeCore::queue_parked`] queues one when its caller took a GET frame for a request it holds parked, unless the peer's ring still queues that request's answer, which then answers the frame too: a ring queues one answer at most for a request. [`ServeCore::answer_read`] queues one for a request that waits on its read. The core starts none on a timer. It stages under its peer's pacer and the egress shaper, and binds no manifest: sending it, dropping it at a full ring with the count, or emptying it at a matching CANCEL, at the request's end or wake, at the chunk or read end that ends its wait on its read, or at the session's retirement changes no request.
 //! - A cached terminal answers duplicates with a matching session and fingerprint while `now_us < max(deadline_us, end_us) + linger_us`, with the expiry addition saturating. Fresh admission clears the row and advances the watermark; session retirement clears both.
 //! - Bounded idle work: every request with a frame to send has its ready bit set; each unended request's due time is at most its deadline and, while it waits on receipt, its retry time, an ended request's due time is `u64::MAX`, and `tick_due_us` is at most every due time; a slot's ended bit is set exactly while it holds an ended request; a reply round runs only while a ring entry is queued, and a peer's busy bit is set exactly while its ring queues an entry, so a round jumps from an empty ring to the next peer whose ring queues one. A poll with no ready bit set reads only the ready count, a poll whose ready requests have nothing to send clears each of their bits once, and a data round visits a request whose peer is out of pacing tokens at most once per poll; a tick before its bound returns at once, and otherwise visits only requests whose due time has passed, which includes every request whose deadline or retry is due; a drain release visits only ended requests whose holding bit is clear, since an ended request keeps a chunk exactly while its holding bit is set; a reap visits only requests whose holding bit is set, which every request keeping a passed or ended chunk a device reads has, and a reap with no holding bit set reads only the holder count.
+//! - The core counts one service time for each GET whose COMPLETE a send consumed, the microseconds from the GET's admission to that settle, in the bins [`ServeCore::service_times`] returns; a GET that ends any other way counts none, and a replayed COMPLETE counts none.
 
 use std::ops::Range;
 
@@ -37,6 +38,7 @@ use super::pace::{Pacer, Shaper};
 use super::put::next_set;
 use super::requests::{RequestId, RequestPressure};
 use super::served::{Outcome, Request, Requests};
+use super::service_times::ServiceTimes;
 use super::session::Admitted;
 
 /// Retained chunks one request may hold: the [`BUFFERS_PER_READ`] backing buffers one fragment may span, and one more for each of up to [`MAX_READ_AHEAD`] commands ahead.
@@ -323,6 +325,8 @@ pub struct Serve<C> {
     request: u64,
     fingerprint: Fingerprint,
     deadline_us: u64,
+    /// When the core admitted the request.
+    arrived_us: u64,
     manifest: Option<Manifest>,
     /// Retained chunks in payload order, the earlier first, filled from the first slot and compacted toward it, so a later slot holds a chunk only while every earlier slot does; a chunk the receipt passed, or of an ended request, stays while a device still reads it.
     chunks: [Option<Held<C>>; HELD_CHUNKS],
@@ -626,6 +630,8 @@ pub struct ServeCore {
     /// The current poll's batch; its capacity, the batch size, caps a poll's budget.
     staged: Vec<Staged>,
     report: ServeReport,
+    /// The service time of each GET whose COMPLETE a send consumed: the microseconds from its admission to that settle.
+    service: ServiceTimes,
     /// Read commands one request may have outstanding or granted: one, plus the commands its volume reads ahead.
     commands: u8,
     /// The live GET records, active and draining: [`get`](Self::get) raises it at an admission and [`release_drained`](Self::release_drained) lowers it at a release.
@@ -786,6 +792,7 @@ impl ServeCore {
             holders: 0,
             staged: Vec::with_capacity(batch as usize),
             report: ServeReport::default(),
+            service: ServiceTimes::default(),
             commands: 1 + read_ahead.min(MAX_READ_AHEAD),
             gets: 0,
             read_backed,
@@ -817,6 +824,11 @@ impl ServeCore {
     #[cfg(test)]
     pub(super) fn lift_get_bound(&mut self) {
         self.read_backed = u32::MAX;
+    }
+
+    /// The service times of the GETs the core completed; a GET that ended any other way has none.
+    pub fn service_times(&self) -> &ServiceTimes {
+        &self.service
     }
 
     /// When the egress shaper's next control step is due.
@@ -1043,6 +1055,7 @@ impl ServeCore {
                 request: header.request,
                 fingerprint,
                 deadline_us,
+                arrived_us: now_us,
                 manifest: None,
                 chunks: [const { None }; HELD_CHUNKS],
                 held: 0,
@@ -2221,7 +2234,11 @@ impl ServeCore {
             match frame.source {
                 Source::Complete(id) => {
                     self.report.completed += 1;
-                    if let Some(manifest) = requests.serve(id).and_then(|serve| serve.manifest) {
+                    let serve = requests.serve(id);
+                    if let Some(serve) = serve {
+                        self.service.record(now_us.saturating_sub(serve.arrived_us));
+                    }
+                    if let Some(manifest) = serve.and_then(|serve| serve.manifest) {
                         self.end_silently(requests, id, Terminal::Complete(manifest), now_us);
                     }
                     unbind_sent(requests, id);
@@ -2562,6 +2579,7 @@ impl Clone for ServeCore {
             holders,
             staged,
             report,
+            service,
             commands,
             gets,
             read_backed,
@@ -2602,6 +2620,7 @@ impl Clone for ServeCore {
             holders: *holders,
             staged: copy,
             report: *report,
+            service: service.clone(),
             commands: *commands,
             gets: *gets,
             read_backed: *read_backed,
@@ -2646,6 +2665,7 @@ impl std::fmt::Debug for ServeCore {
             holders,
             staged,
             report,
+            service,
             commands,
             gets,
             read_backed,
@@ -2684,6 +2704,7 @@ impl std::fmt::Debug for ServeCore {
             .field("staged", staged)
             .field("batch", &staged.capacity())
             .field("report", report)
+            .field("service", service)
             .field("commands", commands)
             .field("gets", gets)
             .field("read_backed", read_backed)

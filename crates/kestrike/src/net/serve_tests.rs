@@ -988,7 +988,7 @@ fn a_window_of_4096_sends_every_fragment_without_waiting() {
     assert_eq!(sent.len(), 41);
 }
 
-/// A lost START and lost DATA are resent from the base after the retry interval; a lost COMPLETE is recovered when the client's repeated final ACK replays the cached COMPLETE; exhausting the attempts ends the request with one ERROR.
+/// A lost START and lost DATA are resent from the base after the retry interval; a lost COMPLETE is recovered when the client's repeated final ACK replays the cached COMPLETE; exhausting the attempts ends the request with one ERROR. The core counts one service time, the completed request's from its admission to the first settle of its COMPLETE: the replayed COMPLETE and the request that timed out add none.
 #[test]
 fn lost_frames_recover_by_retries_and_exhaustion_ends_once() {
     let mut core = core();
@@ -1050,6 +1050,9 @@ fn lost_frames_recover_by_retries_and_exhaustion_ends_once() {
     }
     assert_eq!(errors, 1, "exactly one terminal");
     assert!(core.is_ended(other));
+    // The first request was admitted at 0 and its COMPLETE settled at 2,200, in the bin of 2,192 to 2,207.
+    let times = core.serve.service_times();
+    assert_eq!((times.total(), times.quantile(1, 2)), (1, Some(2_207)));
 }
 
 /// A receipt mask resends exactly the holes below the highest held fragment, once per guard interval: a repeated mask within the interval resends nothing, a mask after it resends the holes still open, a mask naming an unsent fragment is stale, and the base passing a hole drops it. The slow retry still restarts from the base and clears the queued holes.

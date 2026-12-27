@@ -427,6 +427,7 @@ mod serve_search_tests;
 #[cfg(test)]
 mod serve_unsent_fragment_tests;
 mod served;
+mod service_times;
 pub(crate) mod serving;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod serving_sigterm_tests;
@@ -592,6 +593,7 @@ pub use serve::{
     Serve, ServeConfig, ServeCore, ServeReport,
 };
 pub use served::{Outcome as OwnerOutcome, Request as OwnerRequest, Requests as OwnerRequests};
+pub use service_times::ServiceTimes;
 pub use session::{
     Activation, Admitted, Bootstrap, CONFIRM_REPEATS, Caps, RekeyError, Replaced, Role,
     SessionReject, SessionReport, Sessions,
