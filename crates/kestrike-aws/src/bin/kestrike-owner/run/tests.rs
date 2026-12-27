@@ -702,10 +702,11 @@ fn a_run_holds_its_host_s_available_memory_to_the_plan_s_budgets_ahead_of_its_ha
 /// host its configuration lists as one that may run without an IOMMU, since it can lay no mark, and on an
 /// unlisted one, since its mappings are held to no boot. So ends a run on a host whose boot is another than
 /// the one the mappings name. Behind a start that ended ahead of its dataplane the listed run leaves no mark.
-/// A run that reads no mark, one that reads the mark's name alone, one that starts a listed host with no boot
-/// id, and one that goes on, on an
-/// unlisted host, over a boot id it could not read or over another boot's mappings each fail it: the line of
-/// the assignment's read would stand where the start's does.
+/// A run that reads no mark, one that reads the mark's name alone, and one that goes on, on an unlisted
+/// host, over a boot id it could not read or over another boot's mappings each fail it: the line of the
+/// assignment's read would stand where the start's does. So does one that starts a listed host with no boot
+/// id: where it still holds the mappings to the boot, the line of the mappings held to no boot would stand
+/// where the line of the mark that is not laid does.
 #[test]
 fn a_run_reads_the_mark_of_the_boot_under_the_owner_lock_ahead_of_the_bring_up() {
     let _locks = locking();
