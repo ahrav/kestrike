@@ -23,7 +23,9 @@
 //!
 //! Each window prints one `ENG` line with the engine's own counts: the
 //! victims of `maintain_totals` and the free, placeable and longest-run
-//! units of `domain_report`. The runs are `#[ignore]`d: they measure, they
+//! units of `domain_report`. A run measures only in a process that holds
+//! `KESTRIKE_RECLAIM_EXPLORE=1` and returns at once in any other, so the
+//! suites that hold these tests measure nothing; the runs
 //! judge nothing.
 
 use super::budget::WorkBudget;
@@ -420,11 +422,19 @@ fn run(shape: Shape, seed: u64) -> Vec<String> {
     lines
 }
 
+/// Whether this process was asked to measure.
+fn asked() -> bool {
+    std::env::var("KESTRIKE_RECLAIM_EXPLORE").is_ok_and(|value| value == "1")
+}
+
 /// Runs `shape` on eight seeds under the engine's rule, under the
 /// prototype's with every neighbour taken, and under the prototype's with
 /// sixteen victims of cold neighbours first, one thread a run, and prints
 /// the lines in that order.
 fn table(shape: Shape) {
+    if !asked() {
+        return;
+    }
     let lines = std::thread::scope(|scope| {
         let runs: Vec<_> = [(false, 0), (true, 0), (true, 16)]
             .into_iter()
@@ -484,7 +494,6 @@ fn large(share: f64) -> Shape {
 }
 
 #[test]
-#[ignore = "a measurement of the engine with short objects alone"]
 fn reclaim_engine_short_alone() {
     table(small(0.0));
 }
@@ -492,7 +501,6 @@ fn reclaim_engine_short_alone() {
 /// The control of the charge: the same short objects on a volume that
 /// admits nothing longer, so its charge is four units.
 #[test]
-#[ignore = "a measurement of the engine with short objects alone"]
 fn reclaim_engine_short_alone_short_charge() {
     table(Shape {
         body_cap: SHORT[1],
@@ -501,31 +509,26 @@ fn reclaim_engine_short_alone_short_charge() {
 }
 
 #[test]
-#[ignore = "a measurement of the engine under a change of mix"]
 fn reclaim_engine_shift_rare() {
     table(small(0.02));
 }
 
 #[test]
-#[ignore = "a measurement of the engine under a change of mix"]
 fn reclaim_engine_shift_quarter() {
     table(small(0.25));
 }
 
 #[test]
-#[ignore = "a measurement of the engine with short objects alone"]
 fn reclaim_engine_large_short_alone() {
     table(large(0.0));
 }
 
 #[test]
-#[ignore = "a measurement of the engine under a change of mix"]
 fn reclaim_engine_large_shift_rare() {
     table(large(0.02));
 }
 
 #[test]
-#[ignore = "a measurement of the engine under a change of mix"]
 fn reclaim_engine_large_shift_quarter() {
     table(large(0.25));
 }

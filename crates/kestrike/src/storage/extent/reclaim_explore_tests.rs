@@ -27,7 +27,9 @@
 //! A stationary run prints one `ROW` line. A run with a change of mix, a
 //! cache warmed on short objects and then asked for long ones in a share of
 //! its requests, prints one `WIN` line a window. Every run takes each
-//! [`Policy`] on each seed. The runs are `#[ignore]`d: they measure, they
+//! [`Policy`] on each seed. A run measures only in a process that holds
+//! `KESTRIKE_RECLAIM_EXPLORE=1` and returns at once in any other, so the
+//! suites that hold these tests measure nothing; the runs
 //! judge nothing.
 
 use std::time::Instant;
@@ -855,9 +857,17 @@ const POLICIES: [Policy; 15] = [
     },
 ];
 
+/// Whether this process was asked to measure.
+fn asked() -> bool {
+    std::env::var("KESTRIKE_RECLAIM_EXPLORE").is_ok_and(|value| value == "1")
+}
+
 /// Runs `one` for every policy on every seed, one thread a run, and prints
 /// the lines policy by policy.
 fn table(one: impl Fn(Policy, u64) -> Vec<String> + Sync) {
+    if !asked() {
+        return;
+    }
     let one = &one;
     let lines = std::thread::scope(|scope| {
         let runs: Vec<_> = POLICIES
@@ -904,35 +914,30 @@ fn change(share: f64, slots: usize, warm: u64) -> Shift {
 }
 
 #[test]
-#[ignore = "a measurement of the reclaim prototype"]
 fn reclaim_house() {
     let shape = volume(Sizes::House, 1 << 19, 3_000_000, 6_000_000);
     table(|policy, seed| vec![run(shape, policy, seed)]);
 }
 
 #[test]
-#[ignore = "a measurement of the reclaim prototype"]
 fn reclaim_wide() {
     let shape = volume(Sizes::Wide, 1 << 16, 600_000, 1_200_000);
     table(|policy, seed| vec![run(shape, policy, seed)]);
 }
 
 #[test]
-#[ignore = "a measurement of the reclaim prototype"]
 fn reclaim_small() {
     let shape = volume(Sizes::Small, 1 << 18, 1_500_000, 3_000_000);
     table(|policy, seed| vec![run(shape, policy, seed)]);
 }
 
 #[test]
-#[ignore = "a measurement of the reclaim prototype"]
 fn reclaim_tiny() {
     let shape = volume(Sizes::Tiny, 1 << 21, 6_000_000, 12_000_000);
     table(|policy, seed| vec![run(shape, policy, seed)]);
 }
 
 #[test]
-#[ignore = "a measurement of the reclaim prototype"]
 fn reclaim_shift_quarter() {
     table(|policy, seed| shift(change(0.25, 1 << 19, 4_000_000), policy, seed));
 }
@@ -940,20 +945,17 @@ fn reclaim_shift_quarter() {
 /// The same change with a run index that holds every free run the volume
 /// can have, so the index drops none.
 #[test]
-#[ignore = "a measurement of the reclaim prototype"]
 fn reclaim_shift_quarter_whole_index() {
     table(|policy, seed| shift(change(0.25, 1 << 23, 4_000_000), policy, seed));
 }
 
 /// The control of the change: the mixed requests from an empty volume.
 #[test]
-#[ignore = "a measurement of the reclaim prototype"]
 fn reclaim_shift_quarter_from_empty() {
     table(|policy, seed| shift(change(0.25, 1 << 19, 0), policy, seed));
 }
 
 #[test]
-#[ignore = "a measurement of the reclaim prototype"]
 fn reclaim_shift_rare() {
     table(|policy, seed| shift(change(0.02, 1 << 19, 4_000_000), policy, seed));
 }
@@ -961,7 +963,6 @@ fn reclaim_shift_rare() {
 /// The control with no change: short objects alone throughout, on a volume
 /// whose charge is a long object's.
 #[test]
-#[ignore = "a measurement of the reclaim prototype"]
 fn reclaim_short_alone() {
     table(|policy, seed| shift(change(0.0, 1 << 19, 4_000_000), policy, seed));
 }
@@ -983,13 +984,11 @@ fn engine_scale(share: f64) -> Shift {
 }
 
 #[test]
-#[ignore = "a measurement of the reclaim prototype"]
 fn reclaim_shift_quarter_engine_scale() {
     table(|policy, seed| shift(engine_scale(0.25), policy, seed));
 }
 
 #[test]
-#[ignore = "a measurement of the reclaim prototype"]
 fn reclaim_short_alone_engine_scale() {
     table(|policy, seed| shift(engine_scale(0.0), policy, seed));
 }
