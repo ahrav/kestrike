@@ -8,12 +8,15 @@ macro_rules! unit_test {
 }
 
 use super::super::area_listing::assert_on_every_area;
+use super::super::finalize::Finalization;
 use super::super::init::{InitError, InitPhase};
 use super::super::ledger::{EngineBudget, EngineBudgetExceeded};
 use super::super::mapping::{Region, RetainedMapping};
 use super::super::os::{HugepageSize, LinuxPlatform, OsCode, Platform};
-use super::super::placement::{NodeMask, PlacementError};
-use super::super::test_platform::{Call, Fail, Log, Op, TestPlatform};
+use super::super::owner::Storage;
+use super::super::placement::{NodeMask, PlacementConfig, PlacementError};
+use super::super::publish_tests::{index_config, storage_config};
+use super::super::test_platform::{Call, Fail, Log, Op, TestPlatform, finalize};
 use super::{ArenaFailure, BufferArena, BufferConfig, PoolKind, PoolSpec, Pools, Released};
 
 const MIB: usize = 1 << 20;
@@ -884,11 +887,30 @@ fn native_hugepage_arena_initializes_reports_placement_and_releases() {
         &host,
     );
     let node = node.unwrap().0;
+    let base_page = LinuxPlatform.page_size().unwrap();
+    // An owner's indexed storage ahead of its arena, as the product initializes the two, at the runtime's
+    // page size and on the node the arena takes. It records on a platform of its own, since the arena
+    // platform's whole log is compared with the bring-up sequence below.
+    let mut owner_config = storage_config(8);
+    owner_config.page_size = base_page;
+    owner_config.volume.nodes = node_mask(&[node]);
+    let owner_config = owner_config.validate().unwrap();
+    let index = index_config(&[8], (1, 1), 1)
+        .validate(&owner_config)
+        .unwrap();
+    let storage_platform = TestPlatform::linux();
+    let storage_log = storage_platform.log();
+    let mut storage = Storage::initialize_indexed(
+        &owner_config,
+        index,
+        &PlacementConfig { control_home: node },
+        storage_platform,
+    )
+    .unwrap();
     let pools = native_pools(2);
     let validated = native_config(node_mask(&[node]), &pools)
         .validate()
         .unwrap();
-    let base_page = LinuxPlatform.page_size().unwrap();
     let platform = TestPlatform::linux();
     let log = platform.log();
     let mut budget = EngineBudget::new(usize::MAX);
@@ -914,11 +936,19 @@ fn native_hugepage_arena_initializes_reports_placement_and_releases() {
     };
     assert_eq!(result, 0);
     assert!(status.iter().all(|byte| byte & 1 == 1));
-    // The kernel's listing of the backing: each area over it is a hugetlb area (`ht`) and carries
-    // `VM_DONTDUMP` (`dd`), which the mapping call's advice set on the hugepage mapping.
+    // The kernel's listing while the owner's four mappings are live. Each area over the storage's root,
+    // control and index, three ordinary anonymous mappings, and each area over the arena's backing carries
+    // `VM_DONTDUMP` (`dd`), which the mapping call's advice set. The areas over the backing are hugetlb
+    // areas (`ht`) as well.
+    let ordinary = storage_log.ranges(Op::Map);
+    assert_eq!(ordinary.len(), 3, "the root, the control and the index");
+    for (name, range) in ["root", "control", "index"].into_iter().zip(ordinary) {
+        assert_on_every_area(name, range, &["dd"]);
+    }
     assert_on_every_area("arena", (base, 2 * TWO_MIB), &["dd", "ht"]);
     assert_eq!(arena.release().unwrap(), Released::Complete);
     assert_eq!(log.ranges(Op::Unmap), [(base, 2 * TWO_MIB)]);
+    assert_eq!(finalize(&mut storage), Ok(Finalization::Drained));
 }
 
 #[test]
