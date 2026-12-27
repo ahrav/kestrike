@@ -34,18 +34,24 @@
 //! ([`Running::listing`](super::tool::Running::listing)), so the text read
 //! here is the tool's bytes as it wrote them.
 //!
-//! [`DEPTH`] is the deepest listing the tool prints under `-json
-//! -details` without `-statistics`, at both ends of that range of
-//! releases: the array of devices, a device, its `xdp` object, that
-//! object's `attached` array, an element of it and the element's `prog`
-//! object. A VLAN's priority map, a CAN device's `tdc` block and a virtual
-//! function's `vlan_list` reach the same depth, and nothing reaches a
-//! seventh. An address listing holds its device's object as a link
+//! [`DEPTH`] is the depth of the deepest listing the form takes, which the
+//! tool prints under `-json -details` without `-statistics` at both ends of
+//! that range of releases: the array of devices, a device, its `xdp`
+//! object, that object's `attached` array, an element of it and the
+//! element's `prog` object. A VLAN's priority map, a CAN device's `tdc`
+//! block under `data_bittiming` and a virtual function's `vlan_list` reach
+//! the same depth. One listing reaches a seventh, and the form refuses it:
+//! for a CAN FD device whose driver gives TDC constants the tool prints,
+//! inside `linkinfo` and `info_data`, the object `data_bittiming_const`,
+//! its `tdc` object and inside that an object for each of `tdcv`, `tdco`
+//! and `tdcf`. A release on a host with such a device fails its `network`
+//! step at the first listing, with the record kept, while the device
+//! stands. An address listing holds its device's object as a link
 //! listing prints it, with `addr_info` beside the other members: the
 //! array of addresses stands third and an address fourth, under the
 //! bound.
 //!
-//! One text the tool prints for a valid host stands outside the form: a
+//! One more text the tool prints for a valid host stands outside the form: a
 //! control byte in a string of a device,
 //! as its name or its alias, other than the five the tool escapes, which
 //! the tool prints raw. While it stands, a release on that host fails its

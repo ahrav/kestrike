@@ -14,6 +14,11 @@
 //!   baseline: the host's first accepted report, or the start of tracking until one arrives. A host the directory
 //!   adds and a host whose first report arrives late each get the whole silent window; a stale first read
 //!   postpones a loss by up to one silent window. The loop stamps each advance with its own time at intake.
+//! - REPORT-GAP: [`ReportMemory::gap_us`] measures elapsed loop time between a host's two most recent advances
+//!   when the host's report source answered every intervening read. [`ReportMemory::over_us`] measures how far
+//!   the loop tick ahead of the later advance ran past one tick period. Where the report source serves each
+//!   sealed report on the first read after sealing, the gap bounds the seal's age at intake.
+//!   `zone_loop::plan` dates a nomination by both values.
 //! - The memory keeps each host's boots in the slots the `report::Reader` keeps them in, each with the highest
 //!   sequence the memory recorded from it, and takes each report with the [`BootAdmission`] that
 //!   `Reader::accept_boot` returned for it. After the host's first accepted report, an advance is a higher sequence
@@ -70,11 +75,14 @@ use std::sync::Arc;
 
 use crate::failover::attachments::{InstanceId, Unlisted};
 use crate::failover::loss::Health;
-use crate::failover::records::{Host, VolumeId};
-use crate::failover::report::{BOOTS, BootAdmission, HostReport, Phase, RecordedRole, VolumeEntry};
+use crate::failover::records::{Host, Reach, VolumeId};
+use crate::failover::report::{
+    BOOTS, BootAdmission, Health as HostHealth, HostReport, Phase, RecordedRole, VolumeEntry,
+};
 use crate::failover::zone_loop::config::ZoneBounds;
 use crate::failover::zone_loop::directory::{Directory, DirectoryState, HostEntry};
 use crate::net::ownership::Shard;
+use crate::storage::Readiness;
 
 /// Dwells and error runs continue across complete listings at most `LISTING_GAP_TICKS` numbered ticks and at most
 /// `LISTING_GAP_TICKS` tick periods of loop time apart, the later listing at no lower tick number or loop time.
@@ -389,13 +397,40 @@ fn listing_gap_us(bounds: &ZoneBounds) -> u64 {
     bounds.config().tick_us.saturating_mul(LISTING_GAP_TICKS)
 }
 
+pub(crate) fn blind(entry: &VolumeEntry) -> bool {
+    entry.phase == Some(Phase::Standby) && entry.readiness == Some(Readiness::Detached)
+}
+
 pub(crate) fn waits(entry: &VolumeEntry) -> bool {
-    entry.phase == Some(Phase::Standby) && entry.role == Some(RecordedRole::Standby)
+    entry.phase == Some(Phase::Standby)
+        && entry.role == Some(RecordedRole::Standby)
+        && !blind(entry)
+}
+
+pub(crate) fn blind_on(report: Option<&Arc<HostReport>>, shard: Shard, volume: VolumeId) -> bool {
+    let stated =
+        |entry: &VolumeEntry| blind(entry) && (entry.shard, entry.volume) == (shard, volume);
+    report.is_some_and(|report| report.entries.iter().any(stated))
+}
+
+pub(crate) fn waits_on(report: Option<&Arc<HostReport>>, shard: Shard, volume: VolumeId) -> bool {
+    let wait = |entry: &VolumeEntry| waits(entry) && (entry.shard, entry.volume) == (shard, volume);
+    report.is_some_and(|report| report.entries.iter().any(wait))
 }
 
 #[derive(Debug, Clone, Default)]
 pub struct ReportMemory {
     hosts: BTreeMap<Host, Seen>,
+    // [`ReportMemory::ran_over`] records the preceding tick's overrun here.
+    over_us: u64,
+    carried: BTreeMap<Host, Carried>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Carried {
+    instance: InstanceId,
+    held_us: u64,
+    read_us: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -407,15 +442,24 @@ struct Seen {
     // The slot of the current boot: each higher sequence of it stamps an advance.
     current: Option<usize>,
     latest: Option<Arc<HostReport>>,
+    // `unhealthy` counts consecutive promoted reports with unhealthy status from the same boot, ending at `latest`.
+    unhealthy: u32,
+    held_us: Option<u64>,
     // WAITS-SEEN: per shard and volume, the loop time of the last report taken that holds their wait entry.
     waits: Vec<(Shard, VolumeId, u64)>,
     // WAITS-SEEN: the loop time of the last report recorded.
     taken_us: Option<u64>,
     advanced_us: Option<u64>,
     unanswered_us: Option<u64>,
+    // [`ReportMemory::restart`] sets this lower bound on the start of the answered window.
+    restarted_us: Option<u64>,
     gap_us: Option<u64>,
+    // Each host advance captures the preceding tick's overrun.
+    over_us: u64,
     // The loop time of the last answered read of the host's report source.
     read_us: Option<u64>,
+    // The loop time of the last read of the host's report source that returned bytes the reader refused.
+    refused_us: Option<u64>,
     // The value of `read_us` ahead of the last stamped advance.
     preceded_us: Option<u64>,
 }
@@ -430,6 +474,12 @@ struct Boot {
     rose: bool,
 }
 
+impl Seen {
+    fn aged_us(&self) -> Option<u64> {
+        self.read_us.max(self.refused_us)
+    }
+}
+
 impl ReportMemory {
     pub fn track<P>(&mut self, directory: &Directory<P>, now_us: u64) {
         let mut kept = std::mem::take(&mut self.hosts);
@@ -442,26 +492,35 @@ impl ReportMemory {
                 boots: [None; BOOTS],
                 current: None,
                 latest: None,
+                unhealthy: 0,
+                held_us: None,
                 waits: Vec::new(),
                 taken_us: None,
                 advanced_us: None,
                 unanswered_us: None,
+                restarted_us: None,
                 gap_us: None,
+                over_us: 0,
                 read_us: None,
+                refused_us: None,
                 preceded_us: None,
             };
             (entry.host, kept.unwrap_or_else(untracked))
         };
         self.hosts = directory.zone_hosts().map(&mut seen).collect();
+        let hosts = &self.hosts;
+        self.carried.retain(|host, _| hosts.contains_key(host));
     }
 
     /// Records `report`, which a `report::Reader` accepted with `admission`. The caller tracks the report's host
     /// with [`ReportMemory::track`] before the reader admits the report: the reader records the report's sequence in
     /// any case, and the memory records nothing of a report of an untracked host.
     pub fn accepted(&mut self, report: HostReport, admission: BootAdmission, now_us: u64) {
+        let over_us = self.over_us;
         let Some(seen) = self.hosts.get_mut(&report.writer.host) else {
             return;
         };
+        let host = report.writer.host;
         let boots = seen.boots;
         let promoted = Self::advance(seen, &report, admission, now_us);
         // WAITS-SEEN: `advance` records a report by its slot of `boots`, also where it promotes no boot.
@@ -471,9 +530,46 @@ impl ReportMemory {
         Self::keep_waits(&mut seen.waits, &report, now_us);
         seen.taken_us = Some(now_us);
         if promoted {
+            let held = seen.latest.as_ref().map(|held| held.writer.boot);
+            let run = match held == Some(report.writer.boot) {
+                true => seen.unhealthy,
+                false => 0,
+            };
+            seen.unhealthy = match report.host.health {
+                Some(HostHealth::Unhealthy) => run.saturating_add(1),
+                Some(HostHealth::Healthy) | None => 0,
+            };
             seen.latest = Some(Arc::new(report));
+            seen.over_us = over_us;
+            seen.held_us = Some(now_us);
+            self.carried.remove(&host);
         }
         seen.read_us = Some(now_us);
+    }
+
+    /// Returns the count of consecutive promoted reports for `host`, ending at [`ReportMemory::latest`], whose
+    /// `health` reads unhealthy. The count starts at 0 with each boot, and an untracked host reads 0.
+    pub(crate) fn unhealthy(&self, host: Host) -> u32 {
+        self.hosts.get(&host).map_or(0, |seen| seen.unhealthy)
+    }
+
+    pub(crate) fn stated(&self, host: Host, now_us: u64, fresh_us: u64) -> Option<InstanceId> {
+        let within = |from: u64, to: u64| to.saturating_sub(from) <= fresh_us;
+        let seen = self.hosts.get(&host)?;
+        if let Some(held) = &seen.latest {
+            let (held_us, read_us) = seen.held_us.zip(seen.aged_us())?;
+            return held.host.instance.filter(|_| within(held_us, read_us));
+        }
+        let carried = self.carried.get(&host)?;
+        let stands = within(carried.held_us, carried.read_us) && within(carried.read_us, now_us);
+        stands.then_some(carried.instance)
+    }
+
+    pub(crate) fn last_stated(&self, host: Host) -> Option<InstanceId> {
+        match &self.hosts.get(&host)?.latest {
+            Some(held) => held.host.instance,
+            None => self.carried.get(&host).map(|carried| carried.instance),
+        }
     }
 
     /// WAITS-SEEN: stamps `now_us` for the shard and volume of each wait entry `report` holds.
@@ -493,6 +589,12 @@ impl ReportMemory {
         for seen in self.hosts.values_mut() {
             let taken_us = seen.taken_us.unwrap_or(0);
             (seen.waits).retain(|&(.., at_us)| taken_us.saturating_sub(at_us) <= bound_us);
+        }
+    }
+
+    pub(crate) fn retain_waits(&mut self, kept: impl Fn(Host, Shard, VolumeId) -> bool) {
+        for (host, seen) in &mut self.hosts {
+            (seen.waits).retain(|&(shard, volume, _)| kept(*host, shard, volume));
         }
     }
 
@@ -531,12 +633,63 @@ impl ReportMemory {
         }
     }
 
+    /// `unmeasured` clears `gap_us` for `host`'s held report and preserves the host's answered window.
+    pub fn unmeasured(&mut self, host: Host) {
+        if let Some(seen) = self.hosts.get_mut(&host) {
+            seen.gap_us = None;
+        }
+    }
+
+    /// For a tracked `host`, `restart` sets `now_us` as a lower bound on the start of the answered window. The held
+    /// report keeps its [`ReportMemory::gap_us`], and the host's next advance measures its gap.
+    pub fn restart(&mut self, host: Host, now_us: u64) {
+        if let Some(seen) = self.hosts.get_mut(&host) {
+            seen.restarted_us = Some(now_us);
+        }
+    }
+
+    /// `ran_over` records `over_us`, the time by which the loop's preceding tick ran past one tick period. Each
+    /// advance stamped before the next `ran_over` call keeps `over_us` beside its gap ([`ReportMemory::over_us`]).
+    pub fn ran_over(&mut self, over_us: u64) {
+        self.over_us = over_us;
+    }
+
+    /// `over_us` returns the tick overrun captured by `host`'s last advance, or zero for an untracked host.
+    pub(crate) fn over_us(&self, host: Host) -> u64 {
+        self.hosts.get(&host).map_or(0, |seen| seen.over_us)
+    }
+
+    /// Records a read of `host`'s report source at `now_us` that returned bytes the reader refused. The read
+    /// ages the statement of the held report as an answered read does ([`ReportMemory::stated`]).
+    pub fn refused(&mut self, host: Host, now_us: u64) {
+        if let Some(seen) = self.hosts.get_mut(&host) {
+            seen.refused_us = Some(now_us);
+        }
+    }
+
+    pub(crate) fn read_at(&self, host: Host, now_us: u64) -> bool {
+        (self.hosts.get(&host)).is_none_or(|seen| seen.read_us == Some(now_us))
+    }
+
     pub(crate) fn preceded_us(&self, host: Host) -> Option<u64> {
         self.hosts.get(&host)?.preceded_us
     }
 
+    /// On a report-key change, `forget` drops the record for `host` and carries the statement of its held
+    /// report for [`ReportMemory::stated`]. A host with no held report keeps the statement already carried for it.
     pub fn forget(&mut self, host: Host) {
-        self.hosts.remove(&host);
+        let carried = self.hosts.remove(&host).and_then(|seen| {
+            let instance = seen.latest.as_ref()?.host.instance?;
+            let (held_us, read_us) = seen.held_us.zip(seen.aged_us())?;
+            Some(Carried {
+                instance,
+                held_us,
+                read_us,
+            })
+        });
+        if let Some(carried) = carried {
+            self.carried.insert(host, carried);
+        }
     }
 
     /// The loop time from the host's previous advance, or its baseline before the first advance, to the held
@@ -554,7 +707,8 @@ impl ReportMemory {
             return 0;
         };
         let since = seen.advanced_us.unwrap_or(seen.baseline_us);
-        now_us.saturating_sub(since.max(seen.unanswered_us.unwrap_or(0)))
+        let marked = seen.unanswered_us.max(seen.restarted_us).unwrap_or(0);
+        now_us.saturating_sub(since.max(marked))
     }
 
     /// Records `report` in the slot of its boot and returns whether it took the host's baseline or stamped an
@@ -647,6 +801,7 @@ pub struct InstanceMemory {
     /// The tick of the last complete listing, which a failed listing keeps.
     counted: Option<u64>,
     dwelt_us: u64,
+    late: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -703,11 +858,18 @@ impl InstanceMemory {
             last: None,
             counted: None,
             dwelt_us: 0,
+            late: false,
         }
     }
 
+    /// Marking the last complete listing late gives the next listing zero microseconds of dwell credit.
+    pub fn late(&mut self) {
+        self.late = self.last.is_some();
+    }
+
     /// Keeps the first `ended_us` reported for the tick of the last complete listing. [`gap_origin`] then returns
-    /// the start of the next read's freshness window.
+    /// the start of the next read's freshness window. Each complete listing starts with no end, so a second
+    /// complete listing of one numbered tick takes the first end reported after it.
     pub fn ended(&mut self, tick: u64, ended_us: u64) {
         if let Some(last) = &mut self.last
             && last.tick == tick
@@ -724,6 +886,7 @@ impl InstanceMemory {
         tick: u64,
         now_us: u64,
     ) -> Result<(), Unlisted> {
+        let late = std::mem::take(&mut self.late);
         let Ok(listed) = listing.and_then(|rows| tracked_rows(directory, rows)) else {
             self.hosts.clear();
             self.last = None;
@@ -735,7 +898,10 @@ impl InstanceMemory {
         let mut kept = std::mem::take(&mut self.hosts);
         match last {
             Some(last) => {
-                let credit_us = now_us.saturating_sub(last.at_us).min(gap_us);
+                let credit_us = match late {
+                    true => 0,
+                    false => now_us.saturating_sub(last.at_us).min(gap_us),
+                };
                 self.dwelt_us = self.dwelt_us.saturating_add(credit_us);
             }
             None => {
@@ -786,6 +952,23 @@ impl InstanceMemory {
     }
 }
 
+pub(crate) fn terminated(rows: &[Instance]) -> Vec<InstanceId> {
+    let over = |row: &Instance| {
+        let ended = row.state == InstanceState::Terminated;
+        #[cfg(test)]
+        let ended = ended
+            || (crate::failover::loss::tests::planted(
+                crate::failover::loss::tests::Plant::ReadsStoppedAsEnded,
+            ) && row.state == InstanceState::Stopped);
+        ended
+    };
+    let ids = |ended: bool| -> BTreeSet<InstanceId> {
+        let rows = rows.iter().filter(|row| over(row) == ended);
+        rows.map(|row| row.instance).collect()
+    };
+    ids(true).difference(&ids(false)).copied().collect()
+}
+
 fn tracked_rows<P>(
     directory: &Directory<P>,
     rows: &[Instance],
@@ -810,6 +993,7 @@ pub struct VolumeMemory {
     tick_us: u64,
     gap_us: u64,
     volumes: BTreeMap<VolumeId, (VolumeCondition, u32)>,
+    failed: BTreeMap<VolumeId, u32>,
     last: Option<Sample>,
     /// The tick of the last complete listing, which a failed listing keeps.
     counted: Option<u64>,
@@ -927,13 +1111,15 @@ impl VolumeMemory {
             tick_us: bounds.config().tick_us,
             gap_us: listing_gap_us(bounds),
             volumes: BTreeMap::new(),
+            failed: BTreeMap::new(),
             last: None,
             counted: None,
         }
     }
 
     /// Keeps the first `ended_us` reported for the tick of the last complete listing. [`gap_origin`] then returns
-    /// the start of the next read's freshness window.
+    /// the start of the next read's freshness window. Each complete listing starts with no end, so a second
+    /// complete listing of one numbered tick takes the first end reported after it.
     pub fn ended(&mut self, tick: u64, ended_us: u64) {
         if let Some(last) = &mut self.last
             && last.tick == tick
@@ -953,9 +1139,11 @@ impl VolumeMemory {
         let last = (self.last).filter(|last| last.continued_by(tick, now_us, tick_us, gap_us));
         let repeat = self.counted == Some(tick);
         let mut prior = std::mem::take(&mut self.volumes);
+        let mut failed = std::mem::take(&mut self.failed);
         self.last = None;
         if last.is_none() {
             prior.clear();
+            failed.clear();
         }
         let mut next: BTreeMap<VolumeId, (VolumeCondition, u32)> = BTreeMap::new();
         for &(volume, condition) in listing? {
@@ -967,6 +1155,13 @@ impl VolumeMemory {
                 }
             }
         }
+        self.failed = (next.iter())
+            .filter(|(_, (condition, _))| condition.state == ListedVolumeState::Error)
+            .map(|(volume, _)| {
+                let before = failed.get(volume).copied().unwrap_or(0);
+                (*volume, before.saturating_add(u32::from(!repeat)))
+            })
+            .collect();
         self.volumes = next;
         self.last = Some(Sample {
             tick,
@@ -1000,6 +1195,12 @@ impl VolumeMemory {
         entry.is_some_and(|&(_, errors)| errors > 0)
     }
 
+    pub(crate) fn error_views(&self, volume: VolumeId, tick: u64) -> Option<u32> {
+        self.current(tick)?;
+        let views = |run: &u32| (*run).max(1);
+        Some(self.failed.get(&volume).map_or(0, views))
+    }
+
     /// `errored` yields IDs from the complete listing for `tick` when `state` is `ListedVolumeState::Error`, for
     /// every `status` value.
     pub fn errored(&self, tick: u64) -> impl Iterator<Item = VolumeId> + '_ {
@@ -1025,12 +1226,12 @@ impl VolumeMemory {
         tick: u64,
     ) -> VolumeJudgement {
         let own = BTreeSet::from([volume]);
-        self.judge_each(&[(volume, own)], named, tick)[0]
+        self.judge_each(&[(volume, own, Reach::Shared)], named, tick)[0]
     }
 
     pub fn judge_each(
         &self,
-        subjects: &[(VolumeId, BTreeSet<VolumeId>)],
+        subjects: &[(VolumeId, BTreeSet<VolumeId>, Reach)],
         named: &BTreeSet<VolumeId>,
         tick: u64,
     ) -> Vec<VolumeJudgement> {
@@ -1047,14 +1248,22 @@ impl VolumeMemory {
             })
         };
         let (impaired_total, missing_total) = count(&mut health.values().copied());
+        let failed: BTreeSet<VolumeId> = (health.iter())
+            .filter(|(other, seen)| seen.is_none() && self.error_views(**other, tick) > Some(0))
+            .map(|(&other, _)| other)
+            .collect();
         let current = self.current(tick).is_some();
-        let judged = |(volume, own): &(VolumeId, BTreeSet<VolumeId>)| {
+        let judged = |(volume, own, reach): &(VolumeId, BTreeSet<VolumeId>, Reach)| {
+            let beside = match reach {
+                Reach::Attached => failed.difference(own).count(),
+                Reach::Shared | Reach::Instance => 0,
+            };
             let mut own_health = own.iter().filter_map(|other| health.get(other).copied());
             let (own_impaired, own_missing) = count(&mut own_health);
             VolumeJudgement {
                 health: self.health(*volume, tick),
-                others: impaired_total - own_impaired,
-                complete: current && missing_total == own_missing,
+                others: impaired_total - own_impaired + beside,
+                complete: current && missing_total == own_missing + beside,
                 streak: 0,
                 confirmed: false,
             }

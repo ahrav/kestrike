@@ -3,11 +3,12 @@
 use super::gate::{solo, tick};
 use super::*;
 use Decision::{Accepted, Refused};
-use Sent::{Expired, First, Foreign, Formatless, Later, Other, Renewed, Retargeted};
+use Sent::{Again, Expired, First, Foreign, Formatless, Later, Other, Renewed, Retargeted};
 use State::{Admitting, Done, Halted, Held, Idle, Verifying};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Sent {
+    Again,
     First,
     Renewed,
     Later,
@@ -18,13 +19,13 @@ enum Sent {
     Formatless,
 }
 
-const SENDS: [Sent; 8] = [
-    First, Renewed, Later, Other, Expired, Foreign, Retargeted, Formatless,
+const SENDS: [Sent; 9] = [
+    Again, First, Renewed, Later, Other, Expired, Foreign, Retargeted, Formatless,
 ];
 
 fn grant(send: Sent) -> (Release, Authorization) {
     let (id, target, color, until_us) = match send {
-        First => (1, NEW, A, 1_000_000_000),
+        Again | First => (1, NEW, A, 1_000_000_000),
         Renewed => (1, NEW, A, 2_000_000_000),
         Later => (1, NEW, B, 1_000_000_000),
         Other => (2, NEW, A, 1_000_000_000),
@@ -47,10 +48,12 @@ fn command(send: Sent, rollback: bool) -> Command {
     let (release, authorization) = grant(send);
     match rollback {
         true => Command::Rollback {
+            order: mint(),
             release,
             authorization,
         },
         false => Command::Start {
+            order: mint(),
             release,
             authorization,
         },
@@ -58,14 +61,14 @@ fn command(send: Sent, rollback: bool) -> Command {
 }
 
 /// `None` selects a fresh gate before rebuild; `Some(state)` selects a gate whose last tick reported `state`.
-fn stand(at: Option<State>, rollback: bool) -> (Gate, World) {
+fn stand(at: Option<State>, rollback: bool) -> (Gate, World, Option<Command>) {
     let (mut gate, mut world) = (Gate::new(bounds()), solo());
     let Some(state) = at else {
-        return (gate, world);
+        return (gate, world, None);
     };
-    gate.rebuild([], [], [], None, 0).unwrap();
-    let installs = Vec::from_iter((state != Idle).then(|| command(First, rollback)));
-    let mut read = tick(&mut gate, &mut world, installs);
+    gate.rebuild([], [], None, 0).unwrap();
+    let installed = (state != Idle).then(|| command(First, rollback));
+    let mut read = tick(&mut gate, &mut world, Vec::from_iter(installed.clone()));
     let mut admitted = read.admitted.clone();
     for _ in 0..20 {
         if read.state == state {
@@ -88,7 +91,7 @@ fn stand(at: Option<State>, rollback: bool) -> (Gate, World) {
         read = tick(&mut gate, &mut world, Vec::new());
     }
     assert_eq!(read.state, state);
-    (gate, world)
+    (gate, world, installed)
 }
 
 fn waved(at: Option<State>) -> bool {
@@ -105,11 +108,11 @@ fn open(at: Option<State>, rollback: bool) -> bool {
 
 fn installs(at: Option<State>, rollback: bool, send: Sent) -> bool {
     let installed = match send {
-        First | Retargeted => at == Some(Idle),
-        Renewed => true,
+        Retargeted => at == Some(Idle),
+        First | Renewed => true,
         Later => at == Some(Done),
         Other => matches!(at, Some(Idle | Halted | Done)),
-        Expired | Foreign | Formatless => false,
+        Again | Expired | Foreign | Formatless => false,
     };
     open(at, rollback) && installed
 }
@@ -120,10 +123,10 @@ type Governs = fn(Option<State>, bool, Sent) -> bool;
 type Entry = (Decision, bool, Governs);
 
 const TABLE: [Entry; 9] = [
-    (Accepted, false, |at, _, send| waved(at) && send == First),
+    (Accepted, false, |at, _, send| waved(at) && send == Again),
     (Refused(Reason::Rebuilding), false, |at, _, _| at.is_none()),
     (Refused(Reason::Halted), false, |at, back, send| {
-        halted(at, back) && send != First
+        halted(at, back) && send != Again
     }),
     (Refused(Reason::Authorization), false, |at, back, send| {
         open(at, back) && (matches!(send, Expired | Foreign) || (send == Retargeted && waved(at)))
@@ -155,7 +158,8 @@ fn brief(wave: &Option<(Release, Authorization)>) -> Option<(u64, Color, u64)> {
 fn walk(table: &[Entry]) -> Vec<String> {
     let mut failures = Vec::new();
     let stands = std::iter::once(None).chain(State::ALL.map(Some));
-    for (at, send) in stands.flat_map(|at| SENDS.map(|send| (at, send))) {
+    let sends = stands.flat_map(|at| SENDS.map(|send| (at, send)));
+    for (at, send) in sends.filter(|&(at, send)| send != Again || waved(at)) {
         for (back, behind) in [(false, false), (true, false), (false, true), (true, true)] {
             let pair = format!("{at:?} rollback={back} behind a rollback={behind} {send:?}");
             let governs = |entry: &&Entry| (entry.2)(at, back, send);
@@ -164,10 +168,14 @@ fn walk(table: &[Entry]) -> Vec<String> {
                 failures.push(format!("{pair}: {} entries govern", governing.len()));
                 continue;
             };
-            let (mut gate, mut world) = stand(at, behind);
+            let (mut gate, mut world, installed) = stand(at, behind);
             world.later(1);
             let ahead = held(&gate);
-            let decided = tick(&mut gate, &mut world, vec![command(send, back)]).decisions;
+            let sent = match (send, installed) {
+                (Again, Some(installed)) => installed,
+                _ => command(send, back),
+            };
+            let decided = tick(&mut gate, &mut world, vec![sent]).decisions;
             let latched = gate.halt().is_some();
             if decided != [*decision] || latched != (at == Some(Halted) && !installs) {
                 let stated = format!("the entry states {decision:?}, the gate {decided:?}");
@@ -201,7 +209,7 @@ fn control_a_missing_entry_a_pair_under_two_entries_another_decision_and_an_idle
     assert!(
         short
             .iter()
-            .all(|line| line.ends_with("First: 0 entries govern"))
+            .all(|line| line.ends_with("Again: 0 entries govern"))
     );
     let mut doubled = TABLE.to_vec();
     doubled.push((Accepted, true, |at, _, send| {
@@ -217,7 +225,7 @@ fn control_a_missing_entry_a_pair_under_two_entries_another_decision_and_an_idle
     let mut busy = TABLE;
     busy[2].0 = Refused(Reason::Busy);
     let other = walk(&busy);
-    assert_eq!(other.len(), 14, "{other:?}");
+    assert_eq!(other.len(), 16, "{other:?}");
     let stated = "the entry states Refused(Busy), the gate [Refused(Halted)]";
     assert!(other.iter().all(|line| line.contains(stated)));
     let mut unflagged = TABLE.to_vec();

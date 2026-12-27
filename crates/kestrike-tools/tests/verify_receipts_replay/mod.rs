@@ -25,6 +25,7 @@ use kestrike_tools::{git, json, python};
 
 use crate::pre_push_checks::push::{BINARY, Tool, finished};
 
+mod catalog;
 mod declaration;
 mod pointer;
 mod row;

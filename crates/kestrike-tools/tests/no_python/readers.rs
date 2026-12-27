@@ -9,7 +9,7 @@ use std::time::{Duration, Instant, SystemTime};
 #[cfg(target_pointer_width = "64")]
 use kestrike_tools::tools::no_python::LEFT_PATH;
 use kestrike_tools::tools::no_python::{
-    FOUND, NAME, Tree, WHOLE, output_within, ranged, read_within, tips,
+    FOUND, NAME, Tree, WHOLE, chain, output_within, ranged, read_within, tips,
 };
 
 use super::entries::{
@@ -110,7 +110,7 @@ fn a_listing_that_repeats_a_path_or_breaks_git_s_order_has_no_verdict() {
     let head = repo.git(&["rev-parse", "HEAD"]);
     let listed = repo
         .command("git")
-        .args(["ls-tree", "-r", "-z", "--full-tree", "HEAD"])
+        .args(["ls-tree", "-r", "-t", "-z", "--full-tree", "HEAD"])
         .output()
         .expect("git starts");
     let ends = listed.stdout.len() - 1;
@@ -124,6 +124,56 @@ fn a_listing_that_repeats_a_path_or_breaks_git_s_order_has_no_verdict() {
     let run = answered(&repo, &["--commit", &head], "ls-tree", &twice, 0);
     assert_eq!((run.code, run.stdout.as_str()), (Some(2), ""));
     assert!(run.stderr.contains(order), "{}", run.stderr);
+}
+
+#[test]
+fn a_commit_tree_that_holds_a_file_and_a_directory_of_one_name_has_no_verdict() {
+    let repo = passing("no-python-file-and-directory");
+    let note = repo.git(&["rev-parse", "HEAD:notes.txt"]);
+    let below = repo.tree(&[("100644", b"inner.txt", note.as_str())]);
+    let both: [(&str, &[u8], &str); 2] = [
+        ("100644", b"notes", note.as_str()),
+        ("40000", b"notes", below.as_str()),
+    ];
+    let root = repo.tree(&both);
+    let commit = repo.git(&["commit-tree", "-m", "a tree", root.as_str()]);
+    let checked = repo
+        .command("git")
+        .args(["fsck", "--no-dangling"])
+        .output()
+        .expect("git starts");
+    let said = String::from_utf8_lossy(&checked.stderr);
+    let refused = format!("error in tree {root}: duplicateEntries");
+    assert!(!checked.status.success(), "{said}");
+    assert!(said.contains(&refused), "{said}");
+    let line = format!(
+        "{NAME}: git ls-tree -r -t -z --full-tree {commit}: the record of the path notes repeats \
+         a path or breaks Git's order\n"
+    );
+    let run = tool(&repo, &["--commit", &commit], "");
+    assert_eq!(read(run), (Some(2), String::new(), line));
+}
+
+#[test]
+fn a_commit_tree_with_an_entry_whose_name_holds_a_slash_has_no_verdict() {
+    let repo = passing("no-python-slash");
+    let note = repo.git(&["rev-parse", "HEAD:notes.txt"]);
+    let root = repo.tree(&[("100644", b"notes/inner.txt", note.as_str())]);
+    let commit = repo.git(&["commit-tree", "-m", "a tree", root.as_str()]);
+    let checked = repo
+        .command("git")
+        .args(["fsck", "--no-dangling"])
+        .output()
+        .expect("git starts");
+    let said = String::from_utf8_lossy(&checked.stderr);
+    let warned = format!("warning in tree {root}: fullPathname");
+    assert!(said.contains(&warned), "{said}");
+    let line = format!(
+        "{NAME}: git ls-tree -r -t -z --full-tree {commit}: the record of the path \
+         notes/inner.txt repeats a path or breaks Git's order\n"
+    );
+    let run = tool(&repo, &["--commit", &commit], "");
+    assert_eq!(read(run), (Some(2), String::new(), line));
 }
 
 #[test]
@@ -430,7 +480,7 @@ fn a_git_that_ignores_the_lazy_fetch_variable_fetches_no_object_of_a_partial_clo
     let repo = passing("no-python-partial");
     repo.git(&["config", "uploadpack.allowFilter", "true"]);
     let clone = repo.temp.join("clone");
-    let url = format!("file://{}", repo.repo.display());
+    let source = repo.repo.to_str().expect("the scratch path is UTF-8");
     let git = |directory: &Path, args: &[&str]| {
         let mut git = repo.command("git");
         let done = git.current_dir(directory).args(args).output();
@@ -439,9 +489,10 @@ fn a_git_that_ignores_the_lazy_fetch_variable_fetches_no_object_of_a_partial_clo
     let cloned = [
         "clone",
         "-q",
+        "--no-local",
         "--filter=blob:none",
         "--no-checkout",
-        &url,
+        source,
         "clone",
     ];
     assert!(git(&repo.temp, &cloned));
@@ -618,7 +669,7 @@ fn a_record_with_a_long_run_of_spaces_is_refused_within_the_tool_s_memory() {
     assert!(
         run.stderr.starts_with(&shown),
         "{}",
-        &run.stderr[..200.min(run.stderr.len())]
+        String::from_utf8_lossy(&run.stderr.as_bytes()[..200.min(run.stderr.len())])
     );
     let more = line.len() - 1 - 1024;
     assert!(run.stderr.ends_with(&format!("' and {more} more bytes\n")));
@@ -951,7 +1002,9 @@ fn a_kept_parent_s_rows_are_charged_ahead_of_the_lists_of_the_commit_above_it() 
 /// line, and so does `true` beside the empty list, in which no commit shows where the base's
 /// history ends. A range that takes each reply but `true` for a whole history gives the
 /// second its verdict, and one that reads the empty list as a history with no cut gives the
-/// third its verdict.
+/// third its verdict. A reply of `false` with an empty line behind it is neither word as
+/// well: a range that takes every white space off the reply reads it for a whole history
+/// and gives the verdict.
 #[test]
 fn a_range_has_no_verdict_behind_a_reply_that_shows_neither_a_whole_history_nor_its_ends() {
     let repo = passing("no-python-range-reply");
@@ -974,11 +1027,335 @@ fn a_range_has_no_verdict_behind_a_reply_that_shows_neither_a_whole_history_nor_
     let neither = "git rev-parse --is-shallow-repository: the reply is neither `true` nor \
                    `false`, so the range has no verdict";
     assert_eq!(since("--is-shallow-repository"), Err(neither.to_owned()));
+    assert_eq!(since("false\n"), Err(neither.to_owned()));
     let endless = format!(
         "git rev-list --max-parents=0: the reply names no commit at which the history of the \
          base {base} ends, so the range has no verdict"
     );
     assert_eq!(since("true"), Err(endless));
+}
+
+/// A reply of Git that lost its lines gives a range no verdict. The range here holds two
+/// commits that change a note and the tip, a merge whose second parent brings the file
+/// `a.py`: with Git itself its verdict is the tip's line, written by hand, where a reader
+/// that compares another parent of a merge than its first gives none. Each stand-in is Git
+/// for every question but those its arms name. The first gives the listing of the range
+/// without its last line, at status 0: the range has no verdict, in the line that names the
+/// tip, where a reader that checks each line's form alone judges the two older commits,
+/// which pass. The second gives it without its second line, where a reader that holds the
+/// list's end to the tip and compares no first parent judges the range without that commit.
+/// The third gives it without its first line, a shorter chain that ends at the tip: the
+/// first parent of the commit it opens with stands in the range, by Git's own count, and
+/// the range has no verdict, where a reader that asks nothing about that parent judges the
+/// range without its oldest commit. With a reply of nothing to that count the range has
+/// none either, where a reader that takes such a reply for a count of `0` gives the
+/// verdict. The stand-in tells the two counts apart by their third word, so each reply of
+/// nothing reaches one count and Git answers the other.
+/// The fourth gives an empty listing: Git does not confirm that the base reaches the tip,
+/// where a reader that takes each empty list for such a base judges the tip's tree alone.
+/// The fifth answers that the repository is shallow and names the base, whose header names
+/// a parent, as the commit at which the base's history ends: the oldest commit descends from
+/// it, by Git's own count, and the range has its verdict. With a reply of nothing to that
+/// count the range has none, where a reader that takes such a reply for descent gives the
+/// verdict.
+#[test]
+fn a_range_has_no_verdict_behind_a_listing_or_a_count_that_lost_its_lines() {
+    let repo = passing("no-python-range-whole");
+    let base = repo.git(&["rev-parse", "HEAD"]);
+    repo.git(&["checkout", "-q", "-b", "side"]);
+    repo.commit(&[("a.py", "x = 1\n")]);
+    repo.git(&["checkout", "-q", "main"]);
+    let first = repo.commit(&[("notes.txt", "m\n")]);
+    let second = repo.commit(&[("notes.txt", "o\n")]);
+    repo.git(&["merge", "-q", "--no-ff", "-m", "join", "side"]);
+    let tip = repo.git(&["rev-parse", "HEAD"]);
+    let started = Cell::new(0);
+    let since = |arms: &str| {
+        let script = format!("case \"$1 $2\" in\n{arms}\n*) exec git \"$@\";;\nesac");
+        let start = scripted(&repo, &script, &started);
+        ranged(&start, &tip, &base, usize::MAX, &mut { FOUND })
+    };
+    let named = "a.py: the file's name is a Python file's".to_owned();
+    let clean = |commit: String| (commit, Vec::new());
+    let judged = Ok(vec![
+        clean(first.clone()),
+        clean(second),
+        (tip.clone(), vec![named]),
+    ]);
+    assert_eq!(since(""), judged);
+    let cut = format!(
+        "git rev-list --first-parent --parents: the list is no first-parent chain that ends \
+         at {tip}, so the range has no verdict"
+    );
+    let listing = r#""rev-list --first-parent")"#;
+    for lost in ["$d", "2d"] {
+        let arm = format!(r#"{listing} git "$@" | sed '{lost}';;"#);
+        assert_eq!(since(&arm), Err(cut.clone()), "{lost}");
+    }
+    let short = format!(
+        "git rev-list --first-parent --parents: the list lacks {first}, the first parent of \
+         its oldest commit, which the base {base} does not reach, so the range has no verdict"
+    );
+    let arm = format!(r#"{listing} git "$@" | sed '1d';;"#);
+    assert_eq!(since(&arm), Err(short));
+    let uncounted = "git rev-list --count: the reply is no count, so the range has no verdict";
+    let silent = |parent: &str, descent: &str| {
+        format!(
+            "\"rev-list --count\") case \"$3\" in --first-parent) {parent};; *) {descent};; esac;;"
+        )
+    };
+    let (git, nothing) = (r#"exec git "$@""#, "exit 0");
+    assert_eq!(since(&silent(nothing, git)), Err(uncounted.to_owned()));
+    let unconfirmed = format!(
+        "Git lists no commit of the range and does not confirm that the base {base} reaches \
+         {tip}, so the range has no verdict: git merge-base --is-ancestor {tip} {base}: exit \
+         status: 1:"
+    );
+    assert_eq!(since(&format!("{listing} exit 0;;")), Err(unconfirmed));
+    let ends = format!(
+        r#""rev-parse --is-shallow-repository") echo true;;
+"rev-list --max-parents=0") echo {base};;"#
+    );
+    assert_eq!(since(&ends), judged);
+    assert_eq!(
+        since(&format!("{ends}\n{}", silent(git, nothing))),
+        Err(uncounted.to_owned())
+    );
+}
+
+/// A file of the working directory takes no verdict from a range by its name. The tip and
+/// the base here are two children of one commit, so the count about the first parent of the
+/// oldest listed commit names that commit, which no other question of the range names, and
+/// a file of its name stands in the working directory. The range has the tip's verdict,
+/// which passes. Git refuses a revision that is a file's name as well where no `--` ends the
+/// revisions, so a count without it gives the range no verdict.
+#[test]
+fn a_file_named_as_the_first_parent_of_the_oldest_commit_takes_no_verdict_from_a_range() {
+    let repo = passing("no-python-range-named");
+    let fork = repo.git(&["rev-parse", "HEAD"]);
+    let base = repo.commit(&[("notes.txt", "m\n")]);
+    repo.git(&["checkout", "-q", "--detach", &fork]);
+    let tip = repo.commit(&[("notes.txt", "o\n")]);
+    repo.write(fork.as_bytes(), b"a file\n");
+    let started = Cell::new(0);
+    let start = scripted(&repo, r#"exec git "$@""#, &started);
+    assert_eq!(
+        ranged(&start, &tip, &base, usize::MAX, &mut { FOUND }),
+        Ok(vec![(tip.clone(), Vec::new())])
+    );
+}
+
+/// A fetch may deepen the history while a range is read. The clone here holds the tip's
+/// history whole and the base at depth one, the graph of a base that is cut from its
+/// history: Git lists the first commit, which holds `old.py`, in the tip's range. The
+/// stand-in answers the question of a shallow repository as the clone stands, with `true`,
+/// and completes the history behind that answer, ahead of the read of the commits at which
+/// the base's history ends. The second listing then holds the tip alone and differs from
+/// the first, and the range has no verdict, in the line that says the list changed. A
+/// `chain` that judges the first listing finds no cut behind it and reports `old.py`, a
+/// file of a commit below the old cut, as a fault of this range, and one that judges the
+/// second gives the range a verdict from a run that saw two histories. A second run, on the
+/// history as it then stands, has the verdict of the whole history: the tip alone, which
+/// passes.
+#[test]
+fn a_history_that_deepens_between_the_two_listings_of_a_range_gives_it_no_verdict() {
+    let repo = passing("no-python-range-deepens");
+    repo.git(&["checkout", "-q", "--orphan", "whole"]);
+    repo.commit(&[("old.py", "x = 1\n")]);
+    repo.git(&["checkout", "-q", "-b", "base"]);
+    let base = repo.commit(&[("notes.txt", "m\n")]);
+    repo.git(&["checkout", "-q", "whole"]);
+    repo.git(&["rm", "-q", "old.py"]);
+    repo.git(&["commit", "-q", "-m", "change"]);
+    let tip = repo.git(&["rev-parse", "HEAD"]);
+    let clone = repo.temp.join("deepens");
+    let path = clone.to_str().expect("the scratch path is UTF-8");
+    let source = repo.repo.to_str().expect("the scratch path is UTF-8");
+    repo.git(&["clone", "-q", "--no-local", source, path]);
+    let depth = ["fetch", "-q", "--depth", "1", "origin", "base:base"];
+    repo.git(&[&["-C", path], &depth[..]].concat());
+    let script = r#"cd ../deepens || exit 2
+    case "$1 $2" in
+        "rev-parse --is-shallow-repository")
+            git "$@" && git -c maintenance.auto=false fetch -q --unshallow origin;;
+        *) exec git "$@";;
+    esac"#;
+    let started = Cell::new(0);
+    let start = scripted(&repo, script, &started);
+    let changed = format!(
+        "git rev-list --first-parent --parents: the list of the range {base}..{tip} changed \
+         while the history of its base was read, so the range has no verdict: run again"
+    );
+    assert_eq!(
+        ranged(&start, &tip, &base, usize::MAX, &mut { FOUND }),
+        Err(changed)
+    );
+    let settled = r#"cd ../deepens && exec git "$@""#;
+    let start = scripted(&repo, settled, &started);
+    assert_eq!(
+        ranged(&start, &tip, &base, usize::MAX, &mut { FOUND }),
+        Ok(vec![(tip.clone(), Vec::new())])
+    );
+}
+
+const ENDLESS_GIT: &str = r#"#!/bin/sh
+PATH=$STAND_PATH
+export PATH
+for word in "$@"; do
+  case "$word" in
+    --is-shallow-repository) echo true; exit 0;;
+    --max-parents=0)
+      for last in "$@"; do [ "$last" = -- ] || base=$last; done
+      printf '%s\n' "$base"
+      head -c 33554432 /dev/zero | tr '\0' '\n'
+      exit 0;;
+  esac
+done
+exec git "$@"
+"#;
+
+/// A reply that names the commits at which a shallow base's history ends is held whole and
+/// then checked line by line, so a long reply of another form keeps no id behind its first
+/// such line.
+/// The stand-in answers that the repository is shallow and names the base and, behind it,
+/// 32 MiB of empty lines. Under a limit of 400,000 KiB of memory the tool ends at exit 2
+/// with the line on the reply's form. A reader that gathers every line ahead of the check
+/// asks for 16 bytes a line, more than the limit holds, and is ended with no such line.
+#[test]
+fn a_long_reply_of_another_form_on_a_shallow_base_s_ends_is_refused_within_the_tool_s_memory() {
+    let repo = passing("no-python-range-endless");
+    let base = repo.git(&["rev-parse", "HEAD"]);
+    let tip = repo.commit(&[("notes.txt", "m\n")]);
+    let mut command = limited(&repo, "400000");
+    command.args(["--commit", &tip, "--since", &base]);
+    stood(&mut command, &repo, ENDLESS_GIT);
+    let run = finished(spawn_with_input(&mut command, ""));
+    assert_eq!(
+        (run.code, run.stdout.as_str()),
+        (Some(2), ""),
+        "{}",
+        String::from_utf8_lossy(&run.stderr.as_bytes()[..200.min(run.stderr.len())])
+    );
+    let form = "no-python: git rev-list --max-parents=0: a line has another form\n";
+    assert_eq!(run.stderr, form);
+}
+
+/// The commits at which a shallow base's history ends are read as Git lists them and as the
+/// repository stores them. The stand-in answers that the repository is shallow and names
+/// the base, whose header names a parent, as the one such commit: the tip descends from it,
+/// and the range is listed. With a line of another form behind the base's the range has no
+/// verdict, where a reader that passes such a line by lists the range. With a commit of no
+/// bytes for the batch's reply it has none either, in the line that names the base, where a
+/// reader that takes a commit with no whole header for a root finds no cut.
+#[test]
+fn an_end_of_a_shallow_base_that_is_not_read_whole_gives_the_range_no_verdict() {
+    let repo = passing("no-python-range-ends");
+    let base = repo.git(&["rev-parse", "HEAD"]);
+    let tip = repo.commit(&[("notes.txt", "m\n")]);
+    let started = Cell::new(0);
+    let listed = |ends: &str, batch: &str| {
+        let script = format!(
+            r#"case "$1 $2" in
+        "rev-parse --is-shallow-repository") echo true;;
+        "rev-list --max-parents=0") printf '%s\n' {ends};;
+        "cat-file --batch") {batch};;
+        *) exec git "$@";;
+    esac"#
+        );
+        chain(&scripted(&repo, &script, &started), &tip, &base)
+    };
+    let git = r#"exec git "$@""#;
+    let range = vec![(tip.clone(), Some(base.clone()))];
+    assert_eq!(listed(&base, git), Ok(range));
+    let form = "git rev-list --max-parents=0: a line has another form";
+    let cut = format!("{base} {}", &base[..39]);
+    assert_eq!(listed(&cut, git), Err(form.to_owned()));
+    let headless = format!(
+        "the commit {base} is stored with no whole header, which shows no parent and no root, \
+         so the range has no verdict"
+    );
+    let empty = r#"read -r id; printf '%s commit 0\n\n' "$id""#;
+    assert_eq!(listed(&base, empty), Err(headless));
+}
+
+/// One child reads the commits of a shallow base's history that Git gives no parent. The
+/// base here joins two branches of one commit each, and the clone holds the tip at depth
+/// three, so it cuts both branches below their commits and Git names two commits without
+/// a parent for the base. The tip stands above both cuts, so its range is listed, and
+/// `chain` starts one `git cat-file` for the two. A reader that starts a child for each
+/// such commit starts two.
+#[test]
+fn the_parentless_commits_of_a_shallow_base_are_read_by_one_child() {
+    let repo = passing("no-python-range-base-ends");
+    repo.git(&["checkout", "-q", "-b", "side"]);
+    repo.commit(&[("side.txt", "s\n")]);
+    repo.git(&["checkout", "-q", "main"]);
+    repo.commit(&[("notes.txt", "m\n")]);
+    repo.git(&["merge", "-q", "--no-ff", "-m", "join", "side"]);
+    let base = repo.git(&["rev-parse", "HEAD"]);
+    let tip = repo.commit(&[("notes.txt", "o\n")]);
+    let clone = repo.temp.join("ends");
+    let path = clone.to_str().expect("the scratch path is UTF-8");
+    let source = repo.repo.to_str().expect("the scratch path is UTF-8");
+    repo.git(&["clone", "-q", "--no-local", "--depth", "3", source, path]);
+    let ends = repo.git(&["-C", path, "rev-list", "--max-parents=0", &base]);
+    assert_eq!(ends.lines().count(), 2, "{ends}");
+    let batches = Cell::new(0);
+    let start = |args: &[&str], piped: bool| {
+        batches.set(batches.get() + u32::from(args[0] == "cat-file"));
+        let mut git = repo.command("git");
+        git.current_dir(&clone)
+            .args(args)
+            .stdin(if piped { Stdio::piped() } else { Stdio::null() })
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        git.spawn()
+    };
+    assert_eq!(
+        chain(&start, &tip, &base),
+        Ok(vec![(tip.clone(), Some(base.clone()))])
+    );
+    assert_eq!(batches.get(), 1);
+}
+
+/// A commit of a range to which Git gives no parent is a root only where its stored header
+/// is whole. The commit here is a root, which the range lists with Git itself. The first
+/// stand-in answers the batch that reads the commit with a commit of no bytes: the range has
+/// no verdict, in the line that names the commit, where a `chain` that takes a commit with
+/// no whole header for a root lists it. The second answers with the header of a root and
+/// ends short of the bytes that its reply names: the range ends with the batch's own line
+/// for such a reply, where a reader that takes what it has read of a reply that ends early
+/// lists the commit.
+#[test]
+fn a_commit_that_the_batch_gives_with_no_whole_header_is_no_root_of_a_range() {
+    let repo = passing("no-python-range-header");
+    let head = repo.git(&["rev-parse", "HEAD"]);
+    let tree = repo.git(&["rev-parse", "HEAD^{tree}"]);
+    let root = repo.git(&["commit-tree", "-m", "root", &tree]);
+    let started = Cell::new(0);
+    let listed = |batch: &str| {
+        let script = format!(
+            r#"case "$1 $2" in
+        "cat-file --batch") {batch};;
+        *) exec git "$@";;
+    esac"#
+        );
+        chain(&scripted(&repo, &script, &started), &root, &head)
+    };
+    assert_eq!(listed(r#"exec git "$@""#), Ok(vec![(root.clone(), None)]));
+    let headless = format!(
+        "the commit {root} is stored with no whole header, which shows no parent and no root, \
+         so the range has no verdict"
+    );
+    let empty = r#"read -r id; printf '%s commit 0\n\n' "$id""#;
+    assert_eq!(listed(empty), Err(headless));
+    let short = format!(
+        "git cat-file --batch: the reply for the object {root} is {:?}, which is not that \
+         commit's header and bytes",
+        format!("{root} commit 100\n")
+    );
+    let cut = r#"read -r id; printf '%s commit 100\ntree %s\n\n' "$id" "$id""#;
+    assert_eq!(listed(cut), Err(short));
 }
 
 /// The fault lines of a range are charged to one room across its commits. Each of the two
@@ -1005,6 +1382,33 @@ fn the_fault_lines_of_a_range_are_charged_to_one_room_across_its_commits() {
     assert_eq!(since(2 * charge), (Ok(judged), 0));
     let full = "the faults of the trees read take more than the 134217728 bytes the rule holds";
     assert_eq!(since(2 * charge - 1).0, Err(full.to_owned()));
+}
+
+/// One room holds the fault lines of every tree that a run reads, each with the words that
+/// name its tree. Each of the two commits here holds a file of 500,000 starting lines. On a
+/// 64-bit host one such fault takes 44 bytes of text, 56 for its `String` and 14 for its
+/// path, 114 in all, so the tip alone has its 500,000 lines at exit 1, and the 1,000,000
+/// lines of the range take 114,000,000 of the room's 134,217,728 bytes. The tool writes each
+/// line behind its own name and the commit's id, 54 bytes more, which the room holds for
+/// 374,402 lines: the run has no verdict, in the one line that names the bound. A run that
+/// charges the words that name a tree to nothing writes the million lines at exit 1.
+#[cfg(target_pointer_width = "64")]
+#[test]
+fn the_fault_lines_of_a_run_are_charged_with_the_words_that_name_their_trees() {
+    let repo = passing("no-python-run-room");
+    let base = repo.git(&["rev-parse", "HEAD"]);
+    repo.commit(&[("scripts/many", "python\n".repeat(500_000))]);
+    repo.commit(&[("notes.txt", "m\n")]);
+    let alone = tool(&repo, &["--commit", "HEAD"], "");
+    assert_eq!(
+        (alone.code, alone.stderr.lines().count()),
+        (Some(1), 500_000)
+    );
+    let sentence = format!(
+        "no-python: the faults of the trees read take more than the {FOUND} bytes the rule holds\n"
+    );
+    let run = tool(&repo, &["--commit", "HEAD", "--since", &base], "");
+    assert_eq!(read(run), (Some(2), String::new(), sentence));
 }
 
 /// The tool ends on the dense source of the rule's cases with no verdict in one line that

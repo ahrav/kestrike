@@ -173,7 +173,7 @@ fn a_crash_of_a_parked_restart_s_host_ends_its_park_and_the_return_restarts_on_t
         .map(|attempt| (attempt.shard, attempt.host))
         .collect();
     assert_eq!(taken, [(S6, H4)]);
-    let activated = &report.shards[HANDOFF_CELL].activated;
+    let activated = report.activated_at(HANDOFF_CELL);
     let hosts: Vec<u64> = activated.iter().map(|(_, host)| host.get()).collect();
     assert_eq!(hosts, [H4, H4], "the parked target activates no tenure");
 }

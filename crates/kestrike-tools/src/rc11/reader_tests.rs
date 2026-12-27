@@ -356,7 +356,7 @@ fn an_aarch64_table_reads_as_one_thread_a_column_with_its_empty_cells_left_out()
     );
     assert_eq!(
         base.condition,
-        "exists((1:X5=2/\\1:X8=2/\\~(1:X6=0/\\1:X7=0))\\/(1:X5=4/\\1:X8=4/\\~(1:X6=1/\\1:X7=1)))"
+        "exists(1:X5=2/\\1:X8=2/\\not(1:X6=0/\\1:X7=0)\\/1:X5=4/\\1:X8=4/\\not(1:X6=1/\\1:X7=1))"
     );
     assert_eq!(
         fence_lines(&base),
@@ -487,7 +487,7 @@ fn the_test_with_two_updates_holds_both_updates_and_a_case_for_each_of_three_gen
     );
     assert_eq!(
         read.condition,
-        "exists((1:X5=2/\\1:X8=2/\\~(1:X6=0))\\/(1:X5=4/\\1:X8=4/\\~(1:X6=1))\\/(1:X5=6/\\1:X8=6/\\~(1:X6=2)))"
+        "exists(1:X5=2/\\1:X8=2/\\not(1:X6=0)\\/1:X5=4/\\1:X8=4/\\not(1:X6=1)\\/1:X5=6/\\1:X8=6/\\not(1:X6=2))"
     );
 }
 

@@ -512,6 +512,13 @@ fn stopped_report(evidence: &Evidence) -> Option<&Value> {
     })
 }
 
+pub(super) fn stop_request(evidence: &Evidence) -> Option<&Value> {
+    let instance = checked_field(checked_member(evidence.package(), "target"), "instance");
+    evidence
+        .file("injection/stop.json")
+        .filter(|stop| checked_field(stop, "instance") == instance)
+}
+
 pub(super) fn role<'v>(evidence: &'v Evidence, shard: &Text) -> &'v Value {
     let roles = roles(evidence);
     let shard = shard.to_str().expect("a shard's name is ASCII");
@@ -703,7 +710,7 @@ pub fn reach(evidence: &Evidence) -> Reach {
     let stop = evidence.file("injection/stop.json");
     let read = checked_field(roles, "time");
     let mut unshown = Vec::new();
-    match stop.filter(|stop| checked_field(stop, "instance") == instance) {
+    match stop_request(evidence) {
         None => unshown.push(said!(
             "no stop request of the target's instance ",
             str_of(instance),

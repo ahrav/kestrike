@@ -8,6 +8,7 @@
 //!
 //! `bash scripts/tool.sh extent_fixtures --quint QUINT --output DIR` writes the traces with `quint run --mbt`: four directed recipes and six traces of twenty-four steps of the model's own `step` under pinned seeds. Each trace names the model's sha256, and a trace of another model text fails before any state replays.
 //! An empty recipe identifies a `step` trace; a nonempty recipe identifies a recipe trace. For `reserve` and `release`, `mbt::actionTaken` names the wrapper (`someReserve` or `someRelease`) in a `step` trace and the action itself in a recipe trace. Replay rejects the other trace type's label and, in a `step` trace, values outside the wrapper's draw.
+//! In a recipe trace, the recipe holds one entry for each step, and each entry matches its state's event: `reserve(len)` uses the recorded length, and `release(start, len)` uses the recorded start and length. `replay` rejects a recipe with another count of entries as `fixture recipe length`, and an entry that differs at its state.
 //! The replay is evidence for exactly the schedules these traces record.
 //!
 //! `plain` takes each number of a trace as a `u64`, from a single-member `#bigint` object whose text parses as a `u64` or from a JSON integer a `u64` represents; every other number makes `replay` fail as `fixture number` before any state replays.
@@ -97,6 +98,14 @@ fn free_runs(model: &Value) -> Result<Vec<(u64, u64)>, String> {
     Ok(runs)
 }
 
+fn entry(act: &str, start: u64, len: u64) -> String {
+    match act {
+        "reserve" => format!("reserve({len})"),
+        "release" => format!("release({start}, {len})"),
+        _ => act.to_owned(),
+    }
+}
+
 /// Replays one trace and returns the `(action, outcome)` of every state, `init` first.
 ///
 /// # Errors
@@ -110,6 +119,7 @@ fn free_runs(model: &Value) -> Result<Vec<(u64, u64)>, String> {
 ///
 /// `replay` requires `#meta.extent.recipe` to be an array.
 /// An empty `#meta.extent.recipe` array identifies a `step` trace; a nonempty array identifies a recipe trace.
+/// `replay` returns `fixture recipe length` if a nonempty recipe's entry count differs from the trace's step count. At each step, `replay` rejects a recipe entry that differs from the string [`entry`] produces for the state's event.
 /// For `reserve` and `release`, `replay` requires `someReserve` and `someRelease`, respectively, in a `step` trace and the event's action name in a recipe trace.
 ///
 /// `someReserve` and `someRelease` draw lengths from `1..=3`, and `someRelease` draws starts from `0..=8`; for a step of the model's own `step` with a value outside its draw, `replay` reports the state index and the value.
@@ -126,10 +136,11 @@ fn free_runs(model: &Value) -> Result<Vec<(u64, u64)>, String> {
 fn replay(json: &str, driver: Driver) -> Result<Vec<(String, String)>, String> {
     let Trace { states, meta } = replay_trace::opened::<u64>(json, MODEL, "extent")?;
     // An empty recipe marks a trace of the model's own `step`.
-    let seeded = meta["recipe"]
-        .as_array()
-        .ok_or("fixture recipe")?
-        .is_empty();
+    let recipe = meta["recipe"].as_array().ok_or("fixture recipe")?;
+    let seeded = recipe.is_empty();
+    if !seeded && recipe.len() + 1 != states.len() {
+        return Err("fixture recipe length".into());
+    }
     let mut root = ExtentRoot::default();
     let mut space = vec![u64::MAX; space_words(UNITS)];
     let mut nodes = vec![RunNode::default(); index_nodes(CAPACITY)];
@@ -163,9 +174,6 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<(String, String)>, String> {
             other => other,
         };
         let taken = state["mbt::actionTaken"].as_str().ok_or("action taken")?;
-        if taken != act && taken != wrapper {
-            return Err(format!("action {i}: the event names another action"));
-        }
         let (run, label) = if seeded {
             ("the model's step", wrapper)
         } else {
@@ -177,6 +185,13 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<(String, String)>, String> {
             ));
         }
         let (start, len) = (n::<u64>(ev, "start"), n::<u64>(ev, "len"));
+        let recorded = entry(act, start, len);
+        if !seeded && i > 0 && recipe[i - 1] != recorded.as_str() {
+            return Err(format!(
+                "action {i}: the recipe names {}, not {recorded}",
+                recipe[i - 1]
+            ));
+        }
         let length = u32::try_from(len)
             .map_err(|_| format!("{act} at {i}: length {len} does not fit a locator"))?;
         if seeded {
@@ -365,7 +380,7 @@ fn negative_control_an_altered_extent_trace_fails_at_the_altered_state() {
     );
     assert_eq!(
         altered(3, &|state| state["mbt::actionTaken"] = "release".into()),
-        "action 3: the event names another action"
+        "action 3: a trace of a recipe labels this action reserve, not release"
     );
     let stale = json.replacen(r#""model_sha256":""#, r#""model_sha256":"0"#, 1);
     assert_eq!(
@@ -379,15 +394,20 @@ fn negative_control_an_altered_extent_trace_fails_at_the_altered_state() {
         "fixture length"
     );
     // Both edited lengths truncate to 1 in 32 bits.
+    // Each state's recipe entry must match the edited length so replay can test the length.
+    let lengthened = |at: usize, entry: &str| {
+        edited("fullIndexDrop", Driver::Faithful, |trace| {
+            trace["states"][at][STATE]["ev"]["len"] = number((1 << 32) + 1);
+            trace["#meta"]["extent"]["recipe"][at - 1] = entry.into();
+        })
+    };
     assert_eq!(
-        altered(2, &|state| state[STATE]["ev"]["len"] =
-            number((1 << 32) + 1)),
-        "reserve at 2: length 4294967297 does not fit a locator"
+        lengthened(2, "reserve(4294967297)"),
+        Err("reserve at 2: length 4294967297 does not fit a locator".into())
     );
     assert_eq!(
-        altered(8, &|state| state[STATE]["ev"]["len"] =
-            number((1 << 32) + 1)),
-        "release at 8: length 4294967297 does not fit a locator"
+        lengthened(8, "release(1, 4294967297)"),
+        Err("release at 8: length 4294967297 does not fit a locator".into())
     );
     for steps in [Some(u64::MAX.into()), Some(Value::Null), None] {
         let mut trace: Value = serde_json::from_str(json).unwrap();
@@ -423,8 +443,9 @@ fn edited(
 /// `fullIndexDrop` ends with two-unit free runs at 0, 3 and 6, and its index holds the runs at 3 and 6.
 #[test]
 fn a_first_fit_reservation_that_leaves_a_remainder_replays_with_its_return() {
-    /// An appended state's action, outcome, start and length, its free units, and its indexed runs as `(start, length)`.
+    /// An appended state's recipe entry, action, outcome, start and length, its free units, and its indexed runs as `(start, length)`.
     type Appended = (
+        &'static str,
         &'static str,
         &'static str,
         u64,
@@ -433,17 +454,35 @@ fn a_first_fit_reservation_that_leaves_a_remainder_replays_with_its_return() {
         &'static [(u64, u64)],
     );
     let rows: [Appended; 4] = [
-        ("reserve", "Indexed", 3, 2, &[0, 1, 6, 7], &[(6, 2)]),
-        ("reserve", "Indexed", 6, 2, &[0, 1], &[]),
-        ("reserve", "Fallback", 0, 1, &[1], &[(1, 1)]),
-        ("release", "Joined", 0, 1, &[0, 1], &[(0, 2)]),
+        (
+            "reserve(2)",
+            "reserve",
+            "Indexed",
+            3,
+            2,
+            &[0, 1, 6, 7],
+            &[(6, 2)],
+        ),
+        ("reserve(2)", "reserve", "Indexed", 6, 2, &[0, 1], &[]),
+        ("reserve(1)", "reserve", "Fallback", 0, 1, &[1], &[(1, 1)]),
+        (
+            "release(0, 1)",
+            "release",
+            "Joined",
+            0,
+            1,
+            &[0, 1],
+            &[(0, 2)],
+        ),
     ];
     let extended = edited("fullIndexDrop", Driver::Faithful, |trace| {
         let number = |value: u64| serde_json::json!({ "#bigint": value.to_string() });
         let last = trace["states"][10].clone();
         assert_eq!(last[STATE]["drops"], number(2));
+        let recipe = trace["#meta"]["extent"]["recipe"].as_array_mut().unwrap();
+        recipe.extend(rows.map(|row| Value::from(row.0)));
         let states = trace["states"].as_array_mut().unwrap();
-        for (act, res, start, len, free, index) in rows {
+        for (_, act, res, start, len, free, index) in rows {
             let mut state = last.clone();
             state["mbt::actionTaken"] = act.into();
             let model = &mut state[STATE];
@@ -462,7 +501,7 @@ fn a_first_fit_reservation_that_leaves_a_remainder_replays_with_its_return() {
         .iter()
         .map(|(act, res)| (act.as_str(), res.as_str()))
         .collect();
-    assert_eq!(appended, rows.map(|(act, res, ..)| (act, res)));
+    assert_eq!(appended, rows.map(|(_, act, res, ..)| (act, res)));
 }
 
 #[test]
@@ -473,6 +512,7 @@ fn negative_control_a_release_no_locator_can_hold_fails_at_its_state() {
             let ev = &mut trace["states"][8][STATE]["ev"];
             ev["start"] = serde_json::json!({ "#bigint": start.to_string() });
             ev["len"] = serde_json::json!({ "#bigint": len.to_string() });
+            trace["#meta"]["extent"]["recipe"][7] = format!("release({start}, {len})").into();
         })
     };
     let start = LocatorError::Start {
@@ -501,7 +541,9 @@ fn negative_control_a_trace_that_starts_past_init_fails_at_its_first_state() {
         let states = trace["states"].as_array_mut().unwrap();
         states.remove(0);
         let steps = states.len() - 1;
-        trace["#meta"]["extent"]["steps"] = steps.into();
+        let meta = &mut trace["#meta"]["extent"];
+        meta["steps"] = steps.into();
+        meta["recipe"].as_array_mut().unwrap().remove(0);
     });
     assert_eq!(
         cut,
@@ -530,6 +572,7 @@ fn negative_control_a_grown_reservation_of_the_longest_length_fails_at_the_alloc
     let grown = edited("fullIndexDrop", Driver::ReservationGrown, |trace| {
         trace["states"][1][STATE]["ev"]["len"] =
             serde_json::json!({ "#bigint": u32::MAX.to_string() });
+        trace["#meta"]["extent"]["recipe"][0] = format!("reserve({})", u32::MAX).into();
     });
     let refusal = ExtentRefusal::Length {
         units: u32::MAX,
@@ -565,7 +608,10 @@ fn negative_control_a_seeded_reservation_under_another_spelling_of_its_label_fai
     });
     assert_eq!(
         relabelled,
-        Err("action 6: the event names another action".into())
+        Err(
+            "action 6: a trace of the model's step labels this action someReserve, not someRESERVE"
+                .into()
+        )
     );
 }
 
@@ -641,7 +687,10 @@ fn negative_control_a_trace_under_the_other_runs_recipe_fails_at_its_first_step(
         )
     );
     let named = edited("step_a", Driver::Faithful, |trace| {
-        trace["#meta"]["extent"]["recipe"] = serde_json::json!(["release(1, 2)"]);
+        trace["states"].as_array_mut().unwrap().truncate(2);
+        let meta = &mut trace["#meta"]["extent"];
+        meta["steps"] = 1.into();
+        meta["recipe"] = serde_json::json!(["release(1, 2)"]);
     });
     assert_eq!(
         named,
@@ -661,6 +710,37 @@ fn negative_control_a_trace_whose_recipe_is_another_value_than_an_array_fails_th
         })
     });
     assert_eq!(replayed, [(); 3].map(|()| Err("fixture recipe".to_owned())));
+}
+
+#[test]
+fn negative_control_a_recipe_that_departs_from_its_states_fails_the_trace_or_at_its_state() {
+    let recipe = |edit: &dyn Fn(&mut Vec<Value>)| {
+        edited("fullIndexDrop", Driver::Faithful, |trace| {
+            edit(trace["#meta"]["extent"]["recipe"].as_array_mut().unwrap());
+        })
+    };
+    assert_eq!(
+        recipe(&|entries| entries.push("reserve(1)".into())),
+        Err("fixture recipe length".into())
+    );
+    assert_eq!(
+        recipe(&|entries| entries.truncate(9)),
+        Err("fixture recipe length".into())
+    );
+    for (at, entry, recorded) in [
+        (3, "reserve(2)", "reserve(1)"),
+        (3, "release(2, 1)", "reserve(1)"),
+        (8, "release(1, 2)", "release(1, 1)"),
+        (8, "release(0, 1)", "release(1, 1)"),
+        (8, "reserve(1)", "release(1, 1)"),
+    ] {
+        assert_eq!(
+            recipe(&|entries| entries[at - 1] = entry.into()),
+            Err(format!(
+                "action {at}: the recipe names \"{entry}\", not {recorded}"
+            ))
+        );
+    }
 }
 
 #[test]
@@ -709,6 +789,7 @@ fn negative_control_a_return_of_an_extent_the_replay_never_reserved_fails_at_its
         state["free"]["#set"] = [0, 1, 3, 4, 5, 6, 7].map(number).into_iter().collect();
         state["index"]["#set"] = serde_json::json!([run(0, 2), run(3, 5)]);
         state["drops"] = number(1);
+        trace["#meta"]["extent"]["recipe"][9] = "release(4, 2)".into();
     });
     assert_eq!(
         spanning,

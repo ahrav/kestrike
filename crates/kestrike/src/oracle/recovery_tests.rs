@@ -1234,7 +1234,8 @@ fn recovered_and_read(
 
 /// The positive-preservation judgment counts a member served only by a hit
 /// with a complete delivery at or above the activated tenure and after the
-/// activation, excuses an unserved member only by damage on its own row or
+/// activation. In a history with no load refusal it excuses an unserved
+/// member only by damage on its own row or
 /// payload unit recorded after its capture, at or below the tenure and
 /// before the key's first lookup, and fails a member that is neither, which
 /// `check` passes as a legal miss. A failure of `check` is its verdict, and

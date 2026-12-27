@@ -21,7 +21,12 @@ impl<C: Clocks> Lane<'_, C> {
     /// group completes the close; otherwise containment follows the stop proof. The grace starts
     /// with a 1 ms pause and doubles each pause up to the smaller of [`POLL`] and the remaining
     /// grace. `grace` records the
-    /// outcome or reason for skipping SIGTERM. `close_requested` dates the request. A case that
+    /// outcome or reason for skipping SIGTERM. `exited within grace` means that the last
+    /// observation of the grace saw the leader ended; where the grace ran out, that observation
+    /// begins behind the clock reading that finds it spent. The word gives no time of the exit,
+    /// so a leader that ends just behind its grace can read as inside it. `alive after grace`
+    /// comes only from an observation begun behind that reading.
+    /// `close_requested` dates the request. A case that
     /// still stands behind its grace leaves `device_stop` in `entry`: the sentence that names the
     /// stop of its device functions as unproven, with the port and the PCI functions that the
     /// entry's `mappings` holds. The custody text of its group, held or left killed, carries
@@ -99,7 +104,7 @@ impl<C: Clocks> Lane<'_, C> {
     /// stripped answer `contained <case id>` within `seconds` authorize SIGKILL.
     ///
     /// The receipt records `stopped` and `containment`. `Ok(())` also covers an expired stop proof,
-    /// an unanswered request and members still present ten seconds after SIGKILL. The caller passes
+    /// an unanswered request and members still present twenty seconds after SIGKILL. The caller passes
     /// the original checked declaration and its unmodified entry. A failure after `claim_close`
     /// succeeds consumes the shared attempt. The caller then uses [`Lane::end`] for custody or reap.
     ///
@@ -305,6 +310,20 @@ fn status(pid: u32) -> Result<Option<i32>, Error> {
     }
 }
 
+/// `wait` calls `observed` until it returns a result or the lane clock finds `seconds` spent since
+/// the reading at its start, with a pause between two calls that starts at `interval` and doubles
+/// up to [`POLL`], cut to the time left. Where a reading finds the time spent, `wait` calls
+/// `observed` once more and returns that call's result, with no pause between the two. So
+/// `Ok(None)`, the timeout, comes only from an observation begun behind the clock reading that
+/// found the time spent, and a result that appeared between the last observation ahead of that
+/// reading and the reading is returned. The last observation shows the state it saw and not when
+/// that state came about: a result that appears just behind the expiry reads as one inside the
+/// time.
+///
+/// # Errors
+///
+/// `wait` returns the error of `observed`, the last call's included, of a failed clock reading
+/// and of a sleep.
 fn wait<T>(
     clocks: &mut impl Clocks,
     seconds: f64,
@@ -321,7 +340,7 @@ fn wait<T>(
         let now = clocks.monotonic_ns().map_err(Error::Clock)?;
         let left = seconds - Duration::from_nanos(now.saturating_sub(start)).as_secs_f64();
         if left <= 0.0 {
-            return Ok(None);
+            return observed();
         }
         let pause = Duration::from_secs_f64(left.min(interval.as_secs_f64()));
         interval = (pause * 2).min(POLL);

@@ -5,8 +5,12 @@
 //! `[intended_us, attempted_us, admitted_us, end_us, record, stratum, source]` a GET, each ended
 //! by a line feed and, behind the header, of at most [`LINE_MAX_BYTES`] bytes. [`read`] refuses
 //! the file unless the header's `workload` is
-//! `request-weighted`; its `records` are the workload file's body and metadata sizes, class by
-//! class, and its `weights` the workload file's; its `rate` is `requests_per_second`; its
+//! `request-weighted` or `large-object`, the two workloads the cell runs; its `records` are the
+//! workload file's body and metadata sizes, class by
+//! class, and its `weights` the workload file's, under either name: the reader ties no name to
+//! weights, so the file of a run of the large-object workload, whose header states the weights
+//! 0, 0, 1 and 0, is taken beside a workload file of those weights alone; its
+//! `rate` is `requests_per_second`; its
 //! `requests` is `rate * steady_s` and at most [`MAX_REQUESTS`], the most one run of the cell
 //! plans; its `seed` is one of the workload's; its `slots`, `source`
 //! and `started_unix_ms` are whole numbers, as the judge holds them; its `previous` is the
@@ -20,7 +24,11 @@
 //! flight, so the pass that first tries the run's first GET admits it, and a client that
 //! refused that GET would refuse it at every pass and its cell would write no file; line `i` is
 //! first tried and admitted at or behind line `i - 1`, since the cell tries its requests and
-//! admits them in request order; no earlier line is first tried or admitted at or behind line
+//! admits them in request order; a line admitted behind its first attempt is admitted at or
+//! behind an earlier line's end, since the cell's client refuses a GET for pressure alone, and
+//! pressure clears where a GET retires, behind its end, a rule that does not ask that the slots
+//! were full at the first attempt, which receive pressure leaves undecidable from the stamps;
+//! no earlier line is first tried or admitted at or behind line
 //! `i`'s intended send and ahead of its first attempt, since the cell reads its clock once a
 //! pass, gives that reading as the first attempt to every GET whose intended send has come
 //! and as the admission to every GET the pass admits, so each `attempted_us` and each
@@ -31,15 +39,17 @@
 //! behind its first attempts and admissions and the turn gives its one end to every GET it
 //! decides, so the later of two ends that differ is the end of a later pass's turn, and that
 //! pass, at or behind the earlier end, first tries every GET whose intended send has come;
-//! where an earlier line ended in an error ahead of line `i`'s first attempt, the two ends
+//! where an earlier line ended in an error ahead of the later of two such ends, the two
 //! are held only where the earlier of them stands at or behind the second of two passes,
 //! first attempts or admissions of earlier lines at two instants, that stand behind the
 //! greatest such end, since a GET that
 //! ended in an error can hold a CANCEL due, and the cell runs further turns inside one pass
 //! until that GET retires, in the pass whose turn decided it or in the next, so up to the
 //! second pass behind such an end two ends that differ prove no pass between them, while
-//! each of those turns ends at or behind that GET's end, so an error that ended at or behind
-//! line `i`'s first attempt ran no turn ahead of it; and
+//! each of those turns ends at or behind that GET's end, so the first turn that ended at the
+//! later of two ends is such a further turn only of an error that ended below that end; each
+//! two ends that differ are held so, and the two earliest stand for every pair, since no pass
+//! stands among the instants at which line `i` was due and not tried; and
 //! no more GETs stand between `admitted_us` and `end_us` at one instant than the header's
 //! `slots`, the request slots of the cell's client, which admits a GET only into a free slot
 //! and frees the slot behind the GET's end.
@@ -70,6 +80,11 @@ use crate::json::Value;
 use crate::measure::samples::{LINE_MAX_BYTES, Outcome};
 use crate::measure::workload::Workload;
 use crate::text::Text;
+
+/// The name of the cell's second workload, the large object alone. The hit gate's library holds
+/// this name in the support of its cases alone, so the reader states it here, and a case holds
+/// it and [`NOMINAL`] to the cell's own table of workloads.
+const LARGE: &str = "large-object";
 
 fn whole(value: &Value) -> Option<u64> {
     match value {
@@ -169,8 +184,9 @@ fn headed(head: &[u8], workload: &Workload) -> Result<Header, String> {
     {
         return differs("previous is neither none nor a SHA-256");
     }
-    if !matches!(header.get("workload"), Some(Value::String(name)) if *name == NOMINAL) {
-        return differs("workload is not request-weighted");
+    let named = header.get("workload");
+    if !matches!(named, Some(Value::String(name)) if *name == NOMINAL || *name == LARGE) {
+        return differs("workload is neither request-weighted nor large-object");
     }
     if records.as_ref() != Some(&sizes) {
         return differs("records are not the workload file's body and metadata sizes");
@@ -273,6 +289,8 @@ pub(super) fn read(bytes: Vec<u8>, workload: &Workload) -> Result<Run, String> {
     // row of the first admission at or behind the line's intended send: the rows' admissions
     // stand in order, as the intended sends do, so that place only moves forward.
     let (mut before, mut passed) = (None::<(u64, u64)>, 0);
+    // The earliest end of the lines read so far, none ahead of line 0.
+    let mut freed = None::<u64>;
     // The ends of the rows admitted ahead of the line's intended send that stand at or behind
     // it, the GETs in flight just ahead of that send; and the ends of the lines that ended in
     // an error, whose retirement can run further turns inside one pass.
@@ -317,9 +335,17 @@ pub(super) fn read(bytes: Vec<u8>, workload: &Workload) -> Result<Run, String> {
             }
             _ => {}
         }
+        // The cell's client refuses a GET for pressure alone, and pressure clears where a GET
+        // retires, behind its end: a GET that waited is admitted at or behind an earlier end.
+        if order.0 < order.1 && freed.is_none_or(|freed| order.1 < freed) {
+            return Err(refuse(
+                "is admitted behind its first attempt and ahead of every earlier sample's end",
+            ));
+        }
         // The instants at which the GET was due and not yet tried. The earlier first attempts
-        // stand in order, so the line before's is the last of them, and where another lies
-        // among these instants and that one does not, a line between the two was refused.
+        // stand in order, so the line before's is the last of them. Where another of them lies
+        // among these instants and the line before's does not, a line behind that other one
+        // was refused already, the line before itself where the two are neighbours.
         let due = sample.intended()..sample.attempted();
         let rows = &run.requests;
         while let Some(row) = rows.get(passed).filter(|row| row.start_us < due.start) {
@@ -337,20 +363,29 @@ pub(super) fn read(bytes: Vec<u8>, workload: &Workload) -> Result<Run, String> {
         // An earlier line that ends among those instants was admitted ahead of them, or its
         // admission stands among them and refused this line above, so `ends` holds its end.
         // Every further turn of an error's retirement ends at or behind that error's end, so
-        // only an error that ended ahead of this line's first attempt ran a turn among those
-        // instants: behind the greatest such end the two ends count from the second pass on.
-        let differ = turned(&mut ends, &due);
-        let held = |pass: u64| pass < due.end && ends.range(pass..due.end).nth(1).is_some();
-        let failed = errors.range(..due.end).next_back();
-        if differ && failed.is_none_or(|failed| second_pass(rows, *failed).is_some_and(held)) {
-            return Err(refuse(
-                "is first tried behind two ends of earlier samples that differ, at which it \
-                 was due",
-            ));
+        // the first turn that ended at the later of two ends is such a turn only of an error
+        // that ended below it: behind the greatest such end the two ends count from the
+        // second pass on. The two earliest ends stand for every pair: no pass stands among
+        // those instants, so a later pair is held against the same error and the same passes,
+        // or against an error that ended among those instants, whose second pass stands
+        // behind every end among them.
+        if turned(&mut ends, &due) {
+            let mut among = ends.iter().copied();
+            if let (Some(earlier), Some(later)) = (among.next(), among.next()) {
+                let held = |pass: u64| pass <= earlier;
+                let failed = errors.range(..later).next_back();
+                if failed.is_none_or(|failed| second_pass(rows, *failed).is_some_and(held)) {
+                    return Err(refuse(
+                        "is first tried behind two ends of earlier samples that differ, at \
+                         which it was due",
+                    ));
+                }
+            }
         }
         if sample.stratum() == Stratum::Error {
             errors.insert(sample.end());
         }
+        freed = Some(freed.map_or(sample.end(), |freed| freed.min(sample.end())));
         before = Some(order);
         run.requests.push(Request {
             stage: Stage::Steady,

@@ -1,4 +1,4 @@
-use super::super::tests::reported;
+use super::super::tests::{judged, reported};
 use super::*;
 
 const OVERREAD: &str = "AddressSanitizer: heap-buffer-overflow on address 0xfc1f86414499 at pc \
@@ -249,6 +249,18 @@ fn a_report_pairs_with_the_line_that_names_its_input() {
 }
 
 #[test]
+fn a_claim_belongs_to_the_report_directly_behind_its_two_lines() {
+    let claim = "faulted: complete violation fired=03 required=03, identity 0201";
+    let judged = judged(claim, "/fuzz/runs/0/merge/first-failure.bundle", "crash-a");
+    let unjudged = reported(OVERREAD, &[READ, "in kestrike::a::first /src/a.rs:606:22"]);
+    let output = format!("{judged}MERGE-OUTER: attempt 2\n{unjudged}");
+    let read: Vec<String> = paired(&output).into_keys().collect();
+    assert_eq!(read, ["crash-a", "crash-b567"]);
+    let claims = [("crash-a".to_owned(), claim.to_owned())];
+    assert_eq!(claimed(&output), claims.into());
+}
+
+#[test]
 fn a_function_ends_at_a_relative_source_position() {
     let first = Some("kestrike::a::first".to_owned());
     for position in ["src/a.rs:606:22", "../src/a.rs:606", "./a.rs:606:22"] {
@@ -271,6 +283,110 @@ fn a_function_ends_at_a_relative_source_position() {
     ] {
         let frame = format!("in {kept}");
         assert_eq!(placed(&[READ, &frame]).as_deref(), Some(kept));
+    }
+}
+
+#[test]
+fn a_method_of_a_pointer_a_slice_or_a_primitive_is_keyed_at_its_caller() {
+    let one_input = "in kestrike::sim::fuzz::one_input /src/sim/fuzz.rs:313:19";
+    let caller = Some("kestrike::a::first".to_owned());
+    let copied = [
+        "in __asan_memcpy (/worker+0x1c38f84) (BuildId: 5131c6ac)",
+        "in core::ptr::copy_nonoverlapping::<u8> /rustc/library/core/src/ptr/mod.rs:554:14",
+        "in <*const u8>::copy_to_nonoverlapping /rustc/library/core/src/ptr/const_ptr.rs:1234:18",
+        "in <u8 as <[_]>::to_vec_in::ConvertVec>::to_vec::<alloc::alloc::Global> \
+         /rustc/library/alloc/src/slice.rs:454:36",
+        "in <[u8]>::to_vec_in::<alloc::alloc::Global> /rustc/library/alloc/src/slice.rs:400:16",
+        "in <[u8]>::to_vec /rustc/library/alloc/src/slice.rs:376:14",
+        "in kestrike::a::first /src/a.rs:261:64",
+        one_input,
+    ];
+    assert_eq!(placed(&copied), caller, "a copy inside `<[u8]>::to_vec`");
+    let written = [
+        "in core::ptr::write::<u8> /rustc/library/core/src/ptr/mod.rs:1944:41",
+        "in <*mut u8>::write /rustc/library/core/src/ptr/mut_ptr.rs:1402:18",
+        "in kestrike::a::first /src/a.rs:307:41",
+        one_input,
+    ];
+    assert_eq!(
+        placed(&written),
+        caller,
+        "a write through `<*mut u8>::write`"
+    );
+    let added = [
+        "in <usize>::overflowing_add /rustc/library/core/src/num/uint_macros.rs:2522:26",
+        "in kestrike::a::first /src/a.rs:12:9",
+        one_input,
+    ];
+    assert_eq!(placed(&added), caller, "a method of a primitive type");
+    let dropped = [
+        "in <*mut [[kestrike::net::fetch::Releases; 2]]>::drop_in_place \
+         /rustc/library/core/src/ptr/mod.rs:804:1",
+        "in kestrike::a::first /src/a.rs:40:1",
+        one_input,
+    ];
+    assert_eq!(placed(&dropped), caller, "the drop glue of a slice");
+    let traced = [
+        "in void fuzzer::TracePC::HandleCmp<unsigned long>(unsigned long, unsigned long, unsigned \
+         long) /cargo/libfuzzer/FuzzerTracePC.cpp:397:3",
+        "in __sanitizer_cov_trace_const_cmp8 /cargo/libfuzzer/FuzzerTracePC.cpp:545:15",
+        "in kestrike::a::first /src/a.rs:77:13",
+        one_input,
+    ];
+    assert_eq!(placed(&traced), caller, "a template function of libFuzzer");
+    let inherent = [
+        "in <kestrike::net::auth::KeyRing>::tag /src/net/auth.rs:583:9",
+        one_input,
+    ];
+    assert_eq!(
+        placed(&inherent),
+        Some("<kestrike::net::auth::KeyRing>::tag".to_owned()),
+        "a method of the worker's own type stays the place"
+    );
+}
+
+#[test]
+fn a_trait_path_inside_a_library_method_s_types_and_a_hash_table_frame_are_passed() {
+    let one_input = "in kestrike::sim::fuzz::one_input /src/sim/fuzz.rs:313:19";
+    for caller in ["kestrike::a::first", "kestrike::b::second"] {
+        let called = format!("in {caller} /src/a.rs:40:1");
+        let argued = [
+            "in <[u8]>::sort_by_key::<u8, <kestrike::S as kestrike::H>::key> \
+             /rustc/library/alloc/src/slice.rs:290:9",
+            &called,
+            one_input,
+        ];
+        let nested = [
+            "in <*mut <kestrike::S as kestrike::H>::handle::{closure#0}>::drop_in_place \
+             /rustc/library/core/src/ptr/mod.rs:804:1",
+            &called,
+            one_input,
+        ];
+        let pointed = [
+            "in <[fn(u8) -> u8]>::len /rustc/library/core/src/slice/mod.rs:137:5",
+            &called,
+            one_input,
+        ];
+        let hashed = [
+            "in __rustc::__rust_alloc /src/instrument.rs:182:16",
+            "in <hashbrown::raw::RawTableInner>::new_uninitialized::<alloc::alloc::Global> \
+             /cargo/hashbrown/src/raw/mod.rs:1500:38",
+            "in <u8 as hashbrown::Equivalent<u8>>::equivalent /cargo/hashbrown/src/lib.rs:170:9",
+            "in <std::collections::hash::map::HashMap<u8, u8>>::insert \
+             /rustc/library/std/src/collections/hash/map.rs:1203:9",
+            &called,
+            one_input,
+        ];
+        for frames in [&argued[..], &nested, &pointed, &hashed] {
+            assert_eq!(placed(frames).as_deref(), Some(caller), "{}", frames[0]);
+        }
+    }
+    for own in [
+        "<[f32] as kestrike::c::Third>::third",
+        "<kestrike::Key as hashbrown::Equivalent<kestrike::Key>>::equivalent",
+    ] {
+        let frame = format!("in {own} /src/c.rs:5:5");
+        assert_eq!(placed(&[&frame, one_input]).as_deref(), Some(own));
     }
 }
 

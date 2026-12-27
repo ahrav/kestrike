@@ -30,7 +30,9 @@ use crate::storage::store::{Client, Item, Key, Outcome, Store, Unavailable, Wate
 use crate::storage::store_tests::{client as store_client, shard};
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::warm_sim::{object_key, storage as test_storage};
-use crate::storage::{CacheVersion, CpuSet, FillPublishError, Storage, WorkBudget, WritableFill};
+use crate::storage::{
+    CacheVersion, CpuSet, Disk, FillPublishError, LoadedEnds, Storage, WorkBudget, WritableFill,
+};
 
 const VIEW_US: u64 = TEST_VIEW_US;
 
@@ -39,6 +41,11 @@ pub(crate) const TEST_VIEW_US: u64 = 2_500;
 pub(crate) fn periods() -> Periods {
     let bounds = bounds_of(limits());
     Periods::new(&bounds, TEST_VIEW_US, 50 * TEST_VIEW_US, (500, 1_000)).unwrap()
+}
+
+pub(crate) fn brisk_periods() -> Periods {
+    let bounds = bounds_of(limits());
+    Periods::new(&bounds, 500, 50 * TEST_VIEW_US, (100, 200)).unwrap()
 }
 
 fn instance(host: Host) -> Option<InstanceId> {
@@ -185,7 +192,7 @@ fn delta_blocks(store: &Shared) -> u64 {
     required_history(&shard_now(store), &volume.value().layout).1
 }
 
-fn unnamed_volume() -> (Shared, Media) {
+pub(super) fn unnamed_volume() -> (Shared, Media) {
     let (store, media) = warm_volume_certified(1);
     rewrite::<ShardRecord>(&store, Key::Shard(shard()), |record| ShardRecord {
         checkpoint: None,
@@ -228,8 +235,8 @@ impl Gets {
 
 pub(crate) type Filling<'w> = Option<(WritableFill<'w, 'w, TestPlatform>, usize)>;
 
-pub(super) fn fill_step<'w>(
-    owner: &mut TestOwner<'w>,
+pub(crate) fn fill_step<'w, D: Disk>(
+    owner: &mut TestOwner<'w, D>,
     storage: &'w Storage<TestPlatform>,
     filling: &mut Filling<'w>,
     n: u8,
@@ -239,8 +246,8 @@ pub(super) fn fill_step<'w>(
 
 /// One turn of a local FILL of object `n` with `payload`, four metadata bytes and the body after them, as
 /// [`fill_step`] runs it.
-pub(super) fn fill_bytes_until<'w>(
-    owner: &mut TestOwner<'w>,
+pub(super) fn fill_bytes_until<'w, D: Disk>(
+    owner: &mut TestOwner<'w, D>,
     storage: &'w Storage<TestPlatform>,
     filling: &mut Filling<'w>,
     (n, payload): (u8, &[u8]),
@@ -337,8 +344,8 @@ fn the_tenure_open_confirms_certifies_and_reserves_before_a_fill_publishes() {
             "READ-ORDER: the View reads the volume record first"
         );
         assert_eq!(
-            duties.ends,
-            [(recorded.session, recorded.end)],
+            duties.ends.as_ref().map(LoadedEnds::as_slice),
+            Some(&[(recorded.session, recorded.end)][..]),
             "the warm load read the predecessor's one block whole"
         );
         assert_eq!(
@@ -397,6 +404,8 @@ fn a_warm_tenures_wire_purge_draws_no_invalidated_and_its_wire_put_is_refused_un
         let mut hit: Option<(u64, Fetched)> = None;
         // Each INVALIDATE the transport took, as its round, its request field and the ordinal the link gave its datagram.
         let mut purges: Vec<(u64, u64, u64)> = Vec::new();
+        // The epoch of the session that sent the last of them.
+        let mut sent_under = 0;
         // Whether the link had delivered each INVALIDATE to the owner when the held rounds ended.
         let mut delivered: Option<Vec<bool>> = None;
         let mut answers: Vec<Invalidated> = Vec::new();
@@ -426,10 +435,11 @@ fn a_warm_tenures_wire_purge_draws_no_invalidated_and_its_wire_put_is_refused_un
                 };
                 let ordinal = rounds.carried();
                 if due
-                    && let Ok(request) =
-                        client.invalidate(object_key(PURGED), interval.0, interval.1)
+                    && let Ok(sent) =
+                        client.invalidate_under(object_key(PURGED), interval.0, interval.1)
                 {
-                    purges.push((since, request, ordinal));
+                    purges.push((since, sent.request, ordinal));
+                    sent_under = sent.epoch;
                 }
                 while let Some(invalidated) = client.take_invalidated() {
                     answers.push(invalidated);
@@ -517,6 +527,7 @@ fn a_warm_tenures_wire_purge_draws_no_invalidated_and_its_wire_put_is_refused_un
             key: object_key(PURGED),
             low: interval.0,
             high: interval.1,
+            epoch: sent_under,
         };
         assert_eq!(
             answers,
@@ -886,6 +897,43 @@ fn suffix_bounds_that_admit_no_log_stop_the_open_before_any_write() {
 }
 
 #[test]
+fn a_stored_layout_of_five_delta_blocks_stops_the_open_before_any_write_and_one_of_seven_opens() {
+    for (blocks, opens) in [(5, false), (7, true)] {
+        let case = format!("{blocks} delta blocks");
+        let _region = crate::storage::warm_sim::regioned(blocks);
+        staged(|mut stage| {
+            let under = SuffixBounds {
+                step: 6,
+                margin: 5,
+                ..bounds()
+            };
+            assert_eq!(under.admitted(), Ok(()), "{case}: premise");
+            assert_eq!(delta_blocks(&stage.store), blocks, "{case}: premise");
+            let before = shard_now(&stage.store);
+            let (mut duties, calls) = duties_with(&stage, MemLog::default(), volume_id(), under);
+            let mut session = 0;
+            let exit = serve_turns(&mut stage, 100, |owner, now| {
+                session = owner.tenure().get();
+                duties.turn(owner, now)
+            });
+            assert_eq!(exit, Exit::Stopped, "{case}");
+            let after = shard_now(&stage.store);
+            let own = after.ancestry.as_slice().last().copied();
+            let own = own.filter(|last| last.session == session);
+            if opens {
+                assert_eq!(duties.open, Open::Opened, "{case}");
+                let reserved = own.map(|own| own.end - own.start);
+                assert_eq!(reserved, Some(6), "{case}: {after:?}");
+                return;
+            }
+            assert_eq!(duties.open, Open::Stopped, "{case}");
+            assert!(writes(&calls).is_empty(), "{case}: {:?}", calls.borrow());
+            assert_eq!((after, own), (before, None), "{case}");
+        });
+    }
+}
+
+#[test]
 fn a_reservation_the_chain_refuses_stops_the_open() {
     staged_over(warm_volume_certified(0), |mut stage| {
         let mut past = bounds();
@@ -1168,25 +1216,15 @@ fn a_lane_over_other_storage_stops_the_open_before_any_request() {
 }
 
 #[test]
-fn a_stopped_open_leaves_the_certified_ends_with_the_owner() {
+fn an_open_under_bounds_with_no_queue_stops_with_no_write() {
     staged_over(warm_volume_certified(0), |mut stage| {
         let mut unbounded = bounds();
         unbounded.limits.queue_blocks = 0;
         let (mut duties, calls) = duties_with(&stage, MemLog::default(), volume_id(), unbounded);
-        let mut ends = None;
-        let exit = serve_turns(&mut stage, 50, |owner, now| {
-            let exit = duties.turn(owner, now);
-            if duties.open == Open::Stopped && ends.is_none() {
-                ends = Some(owner.certified());
-            }
-            exit
-        });
+        let exit = serve_turns(&mut stage, 50, |owner, now| duties.turn(owner, now));
         assert_eq!(exit, Exit::Stopped);
+        assert_eq!(duties.open, Open::Stopped);
         assert!(writes(&calls).is_empty());
-        let ends = ends
-            .flatten()
-            .expect("the owner keeps the warm load's ends");
-        assert_eq!(ends.len(), 1);
     });
 }
 
@@ -1397,23 +1435,163 @@ fn a_first_view_with_another_layout_than_the_warm_load_read_stops_the_open() {
         });
         let commits = shard_commits(&store);
         let (mut duties, calls) = duties_with(&stage, MemLog::default(), volume_id(), bounds());
-        let mut ends = None;
-        let exit = serve_turns(&mut stage, 100, |owner, now| {
-            let exit = duties.turn(owner, now);
-            if duties.open == Open::Stopped && ends.is_none() {
-                ends = Some(owner.certified());
-            }
-            exit
-        });
+        let exit = serve_turns(&mut stage, 100, |owner, now| duties.turn(owner, now));
         assert_eq!(exit, Exit::Stopped);
         assert_eq!(duties.open, Open::Stopped);
         assert_eq!(writes(&calls), [], "the View's reads alone");
         assert_eq!(shard_commits(&store), commits);
         assert!(!log_open(storage), "no log opens over the other layout");
+    });
+}
+
+/// LOAD-BEFORE-CHAIN: a tenure that attached cold, over a record that named no checkpoint, builds no set when its
+/// first View shows a record that names one. The record then names the warm fixture's checkpoint and holds its
+/// predecessor suffix, whose certified end no load of this tenure wrote: the open stops with no write, no log
+/// opens, and the record keeps that suffix as its last with its certified end unchanged. In the sibling arm the
+/// record stays unnamed and the same cold tenure confirms its View, so the stop is the named checkpoint's.
+#[test]
+fn a_cold_tenures_first_view_of_a_record_that_names_a_checkpoint_builds_no_set() {
+    for names in [true, false] {
+        let (store, media) = warm_volume_certified(1);
+        let named = shard_now(&store);
         assert!(
-            ends.flatten().is_some(),
-            "the owner keeps the warm load's ends"
+            named.checkpoint.is_some() && named.ancestry.as_slice().len() == 1,
+            "premise: the fixture's record names a checkpoint and one predecessor suffix"
         );
+        rewrite::<ShardRecord>(&store, Key::Shard(shard()), |record| ShardRecord {
+            checkpoint: None,
+            cut: 0,
+            ancestry: Ancestry::new(&[]).unwrap(),
+            ..record
+        });
+        staged_over((store, media), |mut stage| {
+            let (store, storage) = (stage.store.clone(), stage.storage);
+            if names {
+                rewrite::<ShardRecord>(&store, Key::Shard(shard()), |record| ShardRecord {
+                    checkpoint: named.checkpoint,
+                    cut: named.cut,
+                    ancestry: named.ancestry,
+                    ..record
+                });
+            }
+            let commits = shard_commits(&store);
+            let (mut duties, calls) = duties_with(&stage, MemLog::default(), volume_id(), bounds());
+            let mut cold = None;
+            let exit = serve_turns(&mut stage, 100, |owner, now| {
+                cold.get_or_insert(owner.warm_layout().is_none());
+                duties.turn(owner, now)
+            });
+            assert_eq!(cold, Some(true), "premise: the tenure attached cold");
+            assert_eq!(exit, Exit::Stopped, "names {names}");
+            let record = shard_now(&store);
+            if names {
+                assert_eq!(
+                    duties.open,
+                    Open::Stopped,
+                    "the named checkpoint stops the open"
+                );
+                assert!(writes(&calls).is_empty(), "the View's reads alone");
+                assert_eq!(shard_commits(&store), commits);
+                assert_eq!(
+                    record.ancestry.as_slice(),
+                    named.ancestry.as_slice(),
+                    "no suffix of the tenure follows the predecessor's, whose certified end stands"
+                );
+            } else {
+                assert_eq!(
+                    duties.open,
+                    Open::Opened,
+                    "the unnamed record's View is confirmed"
+                );
+                assert_eq!(writes(&calls), [Key::Shard(shard())], "the Confirm alone");
+                assert!(record.ancestry.as_slice().is_empty());
+            }
+            assert!(!log_open(storage), "names {names}: no log opens");
+        });
+    }
+}
+
+/// LOAD-BEFORE-CHAIN on a later View: a tenure that attached cold builds its set over an unnamed record, its
+/// Confirm meets a store error, and the open returns to its View. The record that View shows names a checkpoint
+/// this tenure never published, stated under the tenure's own session, behind a predecessor suffix whose certified
+/// end no load of this tenure wrote. The open stops there: no Confirm and no reservation of a suffix follow the
+/// failed Confirm, no log opens, and the record keeps the predecessor's suffix as its last.
+#[test]
+fn a_cold_tenures_retry_view_of_a_record_that_names_a_checkpoint_it_never_published_stops_the_open()
+{
+    let (store, media) = warm_volume_certified(1);
+    let named = shard_now(&store);
+    let foreign = named
+        .checkpoint
+        .expect("premise: the fixture's record names a checkpoint");
+    assert_eq!(
+        named.ancestry.as_slice().len(),
+        1,
+        "premise: the fixture's record holds one predecessor suffix"
+    );
+    rewrite::<ShardRecord>(&store, Key::Shard(shard()), |record| ShardRecord {
+        checkpoint: None,
+        cut: 0,
+        ancestry: Ancestry::new(&[]).unwrap(),
+        ..record
+    });
+    staged_over((store, media), |mut stage| {
+        let (store, storage) = (stage.store.clone(), stage.storage);
+        let (mut duties, calls) = duties_with(&stage, MemLog::default(), volume_id(), bounds());
+        store.schedule(Arm::Pass);
+        store.schedule(Arm::Pass);
+        store.schedule(Arm::Unavailable);
+        let mut cold = None;
+        let mut shown = None;
+        let mut was = Open::Due;
+        let exit = serve_turns(&mut stage, 300, |owner, now| {
+            cold.get_or_insert(owner.warm_layout().is_none());
+            let session = owner.tenure().get();
+            let exit = duties.turn(owner, now);
+            let returned = was == Open::Confirming && duties.open == Open::Viewing;
+            was = duties.open;
+            if shown.is_none() && returned {
+                let unpublished = crate::failover::records::NamedCheckpoint { session, ..foreign };
+                rewrite::<ShardRecord>(&store, Key::Shard(shard()), |record| ShardRecord {
+                    checkpoint: Some(unpublished),
+                    cut: named.cut,
+                    ancestry: named.ancestry,
+                    ..record
+                });
+                shown = Some((unpublished, shard_commits(&store)));
+            }
+            exit
+        });
+        assert_eq!(cold, Some(true), "premise: the tenure attached cold");
+        let (unpublished, commits) =
+            shown.expect("premise: the Confirm failed and the open returned to its View");
+        assert_ne!(
+            unpublished, foreign,
+            "premise: the record states the tenure's own session for a checkpoint it never published"
+        );
+        assert_eq!(exit, Exit::Stopped);
+        assert_eq!(
+            duties.open,
+            Open::Stopped,
+            "the retry View's named checkpoint stops the open"
+        );
+        assert_eq!(
+            writes(&calls),
+            [Key::Shard(shard())],
+            "the failed Confirm alone: no Confirm and no reservation follow the retry View"
+        );
+        assert_eq!(
+            shard_commits(&store),
+            commits,
+            "no write of the tenure commits"
+        );
+        let record = shard_now(&store);
+        assert_eq!(
+            (record.checkpoint, record.ancestry.as_slice()),
+            (Some(unpublished), named.ancestry.as_slice()),
+            "no suffix of the tenure follows the predecessor's, whose certified end stands"
+        );
+        assert!(!log_open(storage), "no log opens");
     });
 }
 

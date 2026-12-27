@@ -1994,6 +1994,7 @@ pub(crate) fn capabilities_list_the_verified_worker_contract() {
         archive().0.as_os_str(),
     ])));
     let record = ended.class(0, "counts");
+    assert_eq!(ended.stderr, "");
     assert_eq!(case.calls(), ["capabilities"]);
     assert_eq!(
         record.archive_path.as_ref().expect("a path").as_str(),
@@ -2008,6 +2009,31 @@ pub(crate) fn capabilities_list_the_verified_worker_contract() {
         "{}",
         ended.reason()
     );
+}
+
+/// The launcher refuses an archive directory with mode 0755 before it
+/// starts a worker. The refusal's reason is on standard error and in the
+/// JSON line, so a caller can read it when it redirects standard output.
+pub(crate) fn a_refused_archive_states_its_reason_on_standard_error_too() {
+    let case = Case::new("capability-refused");
+    let shared = case.dir.join("archive");
+    copy_tree(&archive().0, &shared);
+    let shared_mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+    fs::set_permissions(&shared, shared_mode).expect("a shared archive");
+    let ended = case.ended(self::output(case.command(&[
+        OsStr::new("capabilities"),
+        OsStr::new("--archive"),
+        shared.as_os_str(),
+    ])));
+    ended.class(2, "rejected");
+    assert!(case.calls().is_empty(), "{:?}", case.calls());
+    let lines: Vec<&str> = ended.stdout.lines().collect();
+    assert_eq!(lines.len(), 1, "{}", ended.stdout);
+    let line: serde_json::Value = serde_json::from_str(lines[0]).expect("JSON");
+    let reason = line["reason"].as_str().expect("a reason");
+    assert_eq!(reason, ended.reason());
+    assert_eq!(line["class"].as_str(), Some("rejected"));
+    assert_eq!(ended.stderr, format!("campaign sim: {reason}\n"));
 }
 
 /// `capabilities --profile` applies the sweep's profile rule to each name
@@ -2033,6 +2059,7 @@ pub(crate) fn capabilities_refuse_the_first_profile_a_sweep_cannot_freeze() {
     };
     let taken = run("profiles-taken", "upload,planted,upload", None);
     taken.class(0, "counts");
+    assert_eq!(taken.stderr, "");
     let line: serde_json::Value = serde_json::from_str(taken.stdout.trim()).expect("JSON");
     assert_eq!(line["capabilities"].as_str(), Some(LISTING));
     assert!(
@@ -2071,7 +2098,11 @@ pub(crate) fn capabilities_refuse_the_first_profile_a_sweep_cannot_freeze() {
         let refused = run(name, profiles, listing);
         refused.class(2, "rejected");
         assert_eq!(refused.reason(), reason, "{name}");
-        assert_eq!(refused.stderr, "", "{name}");
+        assert_eq!(
+            refused.stderr,
+            format!("campaign sim: {reason}\n"),
+            "{name}"
+        );
         let lines: Vec<&str> = refused.stdout.lines().collect();
         assert_eq!(lines.len(), 1, "{name}: {}", refused.stdout);
         let line: serde_json::Value = serde_json::from_str(lines[0]).expect("JSON");

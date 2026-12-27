@@ -13,7 +13,7 @@ use crate::classes;
 use crate::paths;
 use crate::python;
 use crate::quint_check::case::property_repr;
-use crate::quint_check::dispatch::read_opened;
+use crate::quint_check::dispatch::{no_room, read_opened};
 use crate::quint_check::forms::mutated;
 use crate::quint_check::{Case, Command, FIXTURE_LIMIT, Refusal};
 use crate::text::strip_str;
@@ -35,6 +35,9 @@ static QUOTED: LazyLock<Regex> =
     LazyLock::new(|| classes::compiled(r#"(?s)"[^"]*"|//[^\n]*|/\*.*?\*/|"|/\*"#));
 
 const PRUNABLE: [&str; 4] = ["action", "def", "val", "pure def"];
+
+/// [`items`] splits a model of at most `LINES` lines, so its line table holds at most `LINES` slices.
+const LINES: usize = 1 << 18;
 
 #[derive(Debug)]
 pub(in crate::quint_check) struct Item<'t> {
@@ -84,7 +87,13 @@ pub(in crate::quint_check) fn entries(case: &Case, own_init: Option<&str>) -> BT
 /// `bare` blanks strings and comments while preserving byte offsets and line breaks. It refuses an
 /// unterminated span or a nonblank continuation line that starts with fewer than three spaces.
 fn bare(text: &str, lines: &[&str], case: &str) -> Result<String, Refusal> {
-    let mut out = String::with_capacity(text.len());
+    let mut out = String::new();
+    if out.try_reserve_exact(text.len()).is_err() {
+        no_room();
+        return Err(Refusal(format!(
+            "{case}: out of memory for the model's text"
+        )));
+    }
     let (mut end, mut counted, mut at) = (0, 0, 0);
     for m in QUOTED.find_iter(text) {
         let span = m.as_str();
@@ -115,8 +124,36 @@ fn bare(text: &str, lines: &[&str], case: &str) -> Result<String, Refusal> {
     Ok(out)
 }
 
+/// `table` counts empty input as one line and a trailing `\n` as a final empty line.
+///
+/// # Errors
+///
+/// `table` returns `<case>: the model holds more than <LINES> lines` for a `text` of more than [`LINES`] lines,
+/// before storing the first excess slice. It returns `<case>: out of memory for the model's lines`
+/// if the line table cannot reserve space for another slice.
+fn table<'t>(text: &'t str, case: &str) -> Result<Vec<&'t str>, Refusal> {
+    let filled = || {
+        let mut lines = Vec::new();
+        for line in text.split('\n') {
+            if lines.len() == LINES {
+                return Err(true);
+            }
+            lines.try_reserve(1).map_err(|_| false)?;
+            lines.push(line);
+        }
+        Ok(lines)
+    };
+    filled().map_err(|long| {
+        if long {
+            return Refusal(format!("{case}: the model holds more than {LINES} lines"));
+        }
+        no_room();
+        Refusal(format!("{case}: out of memory for the model's lines"))
+    })
+}
+
 pub(in crate::quint_check) fn items<'t>(text: &'t str, case: &str) -> Result<Items<'t>, Refusal> {
-    let lines: Vec<&str> = text.split('\n').collect();
+    let lines = table(text, case)?;
     let bared = bare(text, &lines, case)?;
     let missing = |what: &str| Refusal(format!("{case}: the model holds no line that {what}"));
     let last = lines

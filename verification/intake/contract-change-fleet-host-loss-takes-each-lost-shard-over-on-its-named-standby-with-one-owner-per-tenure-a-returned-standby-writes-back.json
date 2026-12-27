@@ -1,0 +1,10 @@
+{
+  "id": "contract-change-fleet-host-loss-takes-each-lost-shard-over-on-its-named-standby-with-one-owner-per-tenure-a-returned-standby-writes-back",
+  "kind": "contract-change",
+  "changed": "One clause of the invariant of fleet-host-loss-takes-each-lost-shard-over-on-its-named-standby-with-one-owner-per-tenure. It read: \"and their own standby's wait, at most two record reads a view period, and no write and serve\" It reads: \"and their own standby's wait, at most two record reads a view period and no write beside the one read and the one write of the shard record that a standby whose host went down and returned makes in the first view period of its wait, and serve\"  A process that starts to wait over its enrolled pair writes the shard record back once (START-WRITES-BACK in the record zone-loop-volume-replacement-actuation). The fleet makes that write where a standby's host went down and returned, and the untouched-shard rule judges that view period less the one read and the one write (Cell::judged_waits). Every other view period is held to two reads and no write as before, and a period of a returned standby that made a second write or a fourth read fails the rule.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "fleet-host-loss-takes-each-lost-shard-over-on-its-named-standby-with-one-owner-per-tenure"
+  }
+}

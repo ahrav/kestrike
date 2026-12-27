@@ -16,7 +16,8 @@
 //!   joinable fill with any count at its cap ends `RequestPressure`, the
 //!   status of every request-accounting cap the client retries after, and
 //!   the report counts the cap. A GET whose lookup misses with no joinable fill
-//!   ends `Missing`.
+//!   ends `Missing`, and so does one whose join runs out of the lookup work
+//!   behind the proved miss, which the report counts apart from the caps.
 //! - A parked GET's deadline is its request's, `min(remaining, max_wait)`
 //!   from admission; a duplicate only tightens it, and the deadline, a
 //!   cancellation or a session retirement ends the request with its own
@@ -73,8 +74,7 @@
 //!   its request's answer still queued is answered by that one. A full
 //!   ring drops an answer with the count. A sent, a shared and a dropped
 //!   answer alike change neither the request, its deadline nor its
-//!   follower. A GET frame of a request that is bound to a read, ended or
-//!   refused draws none, and so does one taken at or past the deadline. A
+//!   follower. A
 //!   request's wake or end empties its queued answer, so no stale answer
 //!   spends a pacing token ahead of its START or ERROR. Each GET frame the
 //!   owner takes for a request it holds parked ahead of its deadline counts
@@ -98,7 +98,8 @@
 //!   parked while it stands can find the ring full. Start leaves that
 //!   unchecked, and with it the wider relation, the room for the other
 //!   replies beside those answers. A peer's parked
-//!   GETs that were admitted in one turn resend in one turn. While the
+//!   GETs whose first GET frames the reader handed to its transport in one
+//!   turn resend in one turn. While the
 //!   reader's poll and the owner's receive step cover them and the reader
 //!   sends no other request's frame from a slot between theirs, they
 //!   resend in the same order and the owner takes their frames in one
@@ -143,8 +144,8 @@
 //!   follows finds a joinable fill of the key. While it is parked it holds
 //!   one place in each of the three follower counts, which a wake that
 //!   acquires its read or a visit that detaches its ended request's
-//!   follower releases. Its request-table entry, its slot of the session's
-//!   wire slots and one request of its peer's share last until the request
+//!   follower releases. Its request-table entry and one request of its
+//!   peer's share last until the request
 //!   drains, so a peer whose parked GETs fill its share has its next GET or
 //!   PUT refused `RequestPressure` until one of them has ended and drained.
 //!   An ended request drains once the ERROR it ends with, if any, has left
@@ -279,11 +280,15 @@ pub struct ParkedReport {
     pub peer_saturated: u64,
     /// GETs refused `RequestPressure` at their fill's cap.
     pub fill_saturated: u64,
+    /// GETs answered `Missing` whose join ran out of the lookup work behind
+    /// the proved miss, before any follower cap refused it. Start refuses a
+    /// lookup work below the least that funds a miss and a join
+    /// (`OwnerError::LookupWork`), and `OwnerConfig::lookup_work` lists what
+    /// can still end a join on its budget at or above it.
+    pub work_exhausted: u64,
     /// The most GETs parked at once.
     pub high_water: u32,
-    /// PARKED answers the reply rings took: one for each GET frame the owner
-    /// took for a request it held parked ahead of its deadline, less the
-    /// shared and the dropped ones.
+    /// PARKED answers the reply rings took.
     pub answers: u64,
     /// GET frames of a parked request that found the request's PARKED answer
     /// still queued on the ring, which answers them too.
@@ -449,6 +454,11 @@ impl<'s, P: Platform> Parked<'s, P> {
             Cap::Peer => self.report.peer_saturated += 1,
             Cap::Fill => self.report.fill_saturated += 1,
         }
+    }
+
+    /// Counts a GET whose join ran out of the lookup work.
+    pub(super) fn exhausted(&mut self) {
+        self.report.work_exhausted += 1;
     }
 
     /// Whether no GET is parked.
@@ -996,13 +1006,15 @@ pub(super) enum Plant {
     /// The owner leaves a GET frame that found its request's answer queued
     /// out of its counts.
     SharedUncounted,
-    /// The owner answers every duplicate GET of a live request with PARKED,
-    /// whether or not it holds the request parked.
     AnswerEvery,
     /// A PARKED frame restarts the count of unanswered resends of every
     /// undecided GET of its session that has no manifest, whichever request
     /// it names.
     AnswerRestartsAll,
+    StartedUncounted,
+    AnswerUnspaced,
+    RingUnchecked,
+    MaintenanceUnchecked,
 }
 
 #[cfg(test)]

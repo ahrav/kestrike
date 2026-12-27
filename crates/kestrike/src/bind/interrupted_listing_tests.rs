@@ -35,6 +35,7 @@ use std::cell::RefCell;
 use std::fs::File;
 use std::io;
 use std::net::Ipv4Addr;
+use std::os::fd::BorrowedFd;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -267,6 +268,16 @@ impl Kernel for StoodIn {
         stdout: usize,
     ) -> io::Result<String> {
         self.inner.run_within(program, args, input, stdout)
+    }
+
+    fn run_holding(
+        &self,
+        program: &str,
+        args: &[&str],
+        input: &str,
+        held: BorrowedFd<'_>,
+    ) -> io::Result<String> {
+        self.inner.run_holding(program, args, input, held)
     }
 
     /// Every listing run of the binder comes through here, the one

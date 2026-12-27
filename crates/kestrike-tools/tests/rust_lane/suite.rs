@@ -853,6 +853,8 @@ impl Suite {
                 "standing",
                 "unheld_case",
                 "peak_bound",
+                "commit_changes",
+                "commit_check",
             ],
         );
         let case = first(DECLARED, &script)[0].to_owned();
@@ -862,7 +864,7 @@ impl Suite {
              STABLE_CARGO=(cargo \"+$STABLE\")\nLIBRARY_PEAK_MIB={bound}\n\
              LIBRARY_TREE_PEAK_MIB={TREE_BOUND}\n\
              UNIT_TEST_PROCESSES=({LIBRARY_PROCESS})\n{case}\n\
-             CHILD= STARTING= LAUNCHER=$PWD/scripts/tool.sh record=/deps/kestrike-0123abcd.d\n{cut}trap on_signal TERM INT\n\
+             CHILD= STARTING= LANE_COMMIT= LAUNCHER=$PWD/scripts/tool.sh record=/deps/kestrike-0123abcd.d\n{cut}trap on_signal TERM INT\n\
              started() {{\n{judged}}}\n{suite}started {watchdog}\ncp \"$EVIDENCE/run.txt\" {read}\n\
              [ -z \"${{WEAKEN_BUILD_RECORD+set}}\" ]\npeak_bound\n"
         )

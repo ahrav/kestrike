@@ -220,7 +220,7 @@ pub(crate) const CAUSES: [Cause; 34] = [
     drawn_row(
         "failing call",
         Device::Link,
-        "the ENA transport refuses a send with `EIO` while a chain it may have kept after a failed native post is quarantined, and a send or a receive with `ESTALE` while the shared registration is unverified",
+        "the ENA transport refuses a send or a receive with `ESTALE` while the shared registration is unverified. A send while a chain it may have kept after a failed native post is quarantined is no failing call: the transport answers it `DatagramError::RecoveryDue`, takes nothing and fails nothing",
         "the `native::burst` module documentation",
     ),
     drawn_row(
@@ -405,6 +405,7 @@ fn drawn_kinds(shapes: &[Shape]) -> BTreeMap<&'static str, Device> {
             first_version: _,
             compact: _,
             uploads: _,
+            attach: _,
         } = *shape;
         let Faults {
             loss,

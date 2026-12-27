@@ -329,10 +329,10 @@ pub fn judge_test(
             ),
         ));
     }
-    if outcome == "Sometimes" && states == zero {
+    if outcome == "Sometimes" && states < Integer::from(2u64) {
         return Err(refused(
             Code::Mismatch,
-            format!("{name} Sometimes needs a final state, not States {states}"),
+            format!("{name} Sometimes needs two final states, not States {states}"),
         ));
     }
     if outcome == "Never"
@@ -513,6 +513,10 @@ pub(super) fn linked(path: &Path) -> Failure {
         "{} is a symbolic link",
         Text::from_os(path.as_os_str())
     ))
+}
+
+pub(super) fn over_pins(bound: String) -> Failure {
+    tool_failure(format!("pins.txt holds {bound}"))
 }
 
 fn exit_code(bytes: &[u8]) -> Result<Integer, String> {

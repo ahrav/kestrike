@@ -659,6 +659,7 @@ fn cell_result() -> Value {
     let scratch = Scratch::new();
     let pattern = Pattern::new(7, 4, shape(8).classes, &[1, 1, 1]).unwrap();
     let header = Header::new(RUN, CYCLE, 7, 4);
+    let _live = crate::bind::fixture::Live::enter();
     let mut book = Book::create(scratch.path(), &header).unwrap();
     let ledger = Ledger {
         header,
@@ -674,6 +675,7 @@ fn cell_result() -> Value {
         cycle: CYCLE,
         format_version: crate::storage::recovery::BLOCK_VERSION,
         composition: Composition::Fixture,
+        clock: super::super::cell::rules::Clock::Scripted,
     };
     let scene = Scene {
         pattern: &pattern,
@@ -684,6 +686,24 @@ fn cell_result() -> Value {
         start_us: None,
     };
     check(&scene, (ledger, &mut book), None, &mut || None).unwrap()
+}
+
+#[test]
+fn the_cell_s_result_holds_one_spawn_guard_membership_while_its_ledger_is_locked() {
+    let id = concat!(
+        "storage::device::spdk::hardware_tests::batch::judged_tests::",
+        "the_cell_s_result_holds_one_spawn_guard_membership_while_its_ledger_is_locked",
+    );
+    crate::exact_child::run(id, std::time::Duration::from_secs(60), || {
+        use super::super::cell::ledger::WRITTEN;
+        use crate::bind::fixture::memberships;
+        let locked = std::rc::Rc::new(std::cell::Cell::new(None));
+        let seen = std::rc::Rc::clone(&locked);
+        WRITTEN.set(Some(Box::new(move || seen.set(Some(memberships())))));
+        let before = memberships();
+        cell_result();
+        assert_eq!((before, locked.get(), memberships()), (0, Some(1), 0));
+    });
 }
 
 /// `RESULT` holds the members of the cell's own `check`, the six that the cell's result line states, and prints them in the order the cell's line prints them.

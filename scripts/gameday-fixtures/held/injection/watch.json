@@ -1,0 +1,8 @@
+{
+ "instance": "i-h1",
+ "state": "stopped",
+ "from": 112,
+ "to": 400,
+ "reads": 2,
+ "launch": -3600
+}

@@ -46,9 +46,7 @@ const COPIED: [&str; 9] = [
 
 const GENMC_RECORD: &str = "crates/kestrike-tools/src/tools/genmc_record/record.rs";
 
-/// The file a build of the compiled packages includes from outside them: the Kani judge refuses a
-/// top whose listing lacks it.
-const KANI_INCLUDED: &str = kestrike_tools::kani::INCLUDED[0];
+const KANI_INCLUDED: &str = "crates/kestrike-tools/src/measure/sha256.rs";
 
 const KANI_PACKAGES: [&str; 3] = kestrike_tools::kani::PACKAGES;
 
@@ -292,10 +290,23 @@ fn private_top(lane: &Lane) -> PathBuf {
         let relative = Path::new(OsStr::from_bytes(name));
         let to = root.join(relative);
         made(to.parent().expect("a tracked file has a directory"));
-        fs::copy(top().join(relative), &to)
-            .unwrap_or_else(|error| panic!("{}: {error}", relative.display()));
+        copied(&top().join(relative), &to);
     }
     root
+}
+
+/// Writing the bytes to `to` populates its page cache for subsequent reads.
+///
+/// # Panics
+///
+/// `copied` panics if reading the contents or metadata of `from`, writing `to`, or setting its
+/// permissions fails.
+#[track_caller]
+fn copied(from: &Path, to: &Path) {
+    fs::read(from)
+        .and_then(|bytes| fs::write(to, bytes))
+        .and_then(|()| fs::set_permissions(to, fs::metadata(from)?.permissions()))
+        .unwrap_or_else(|error| panic!("{}: {error}", from.display()));
 }
 
 fn planted_config() -> String {

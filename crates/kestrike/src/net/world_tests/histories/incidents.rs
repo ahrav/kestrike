@@ -5068,6 +5068,97 @@ fn i9_wait_us() -> u64 {
     second_retransmission + retry_us
 }
 
+const WITHHELD: u64 = 1 << 40;
+
+const CANCEL_WITHHELD: &str = "the link withheld the cancelled GET's CANCEL";
+const CANCEL_DELIVERED: &str = "the withheld CANCEL reached the owner behind the refusal";
+const CANCEL_FREED: &str = "the CANCEL freed the slot with its read held";
+
+fn in_flight(world: &Mixed<'_, '_, '_>, kind: Kind, wire: RequestId) -> usize {
+    let crc = crate::storage::Crc32c::detect();
+    let mut found = 0;
+    world.scene.nets[1]
+        .borrow_mut()
+        .retain(OWNER_SIDE, |bytes| {
+            if let Ok(frame) = crate::net::frame::parse(crc, bytes, false)
+                && frame.header().kind == kind
+                && frame.header().request == wire.wire()
+            {
+                found += 1;
+            }
+            true
+        });
+    found
+}
+
+fn redeliver(world: &Mixed<'_, '_, '_>, kind: Kind, wire: RequestId) -> bool {
+    let crc = crate::storage::Crc32c::detect();
+    let mut taken = None;
+    let mut net = world.scene.nets[1].borrow_mut();
+    net.retain(OWNER_SIDE, |bytes| {
+        let Ok(frame) = crate::net::frame::parse(crc, bytes, false) else {
+            return true;
+        };
+        if frame.header().request != wire.wire() {
+            return true;
+        }
+        if frame.header().kind == kind && taken.is_none() {
+            taken = Some(bytes.to_vec());
+        }
+        false
+    });
+    let Some(bytes) = taken else {
+        return false;
+    };
+    net.inject(OWNER_SIDE, &bytes);
+    true
+}
+
+fn i9_cancel(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    let old = world.gets[1].as_ref().expect("the old GET").id;
+    let cancel = Selector::All(vec![
+        Selector::Kind(Kind::Cancel),
+        Selector::Request(attempt(world, 1, old)),
+        Selector::Toward(OWNER_SIDE),
+    ]);
+    i7_rules_on(world, 1, vec![Rule::new(cancel, Effect::Delay(WITHHELD))]);
+    cancel_old(world, now)
+}
+
+fn i9_cancel_in_flight(world: &Mixed<'_, '_, '_>, _: u64) -> bool {
+    let old = world.gets[1].as_ref().expect("the old GET").id;
+    kept_wire(world, 1, old)
+        .is_some_and(|wire| in_flight(world, Kind::Cancel, RequestId::from_wire(wire)) >= 1)
+}
+
+fn i9_cancel_withheld(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    let serving = !cancel_ended(world);
+    premised(world, serving, CANCEL_WITHHELD)
+}
+
+fn i9_deliver_cancel(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    let (old, _) = i9_wires(world);
+    let delivered = redeliver(world, Kind::Cancel, old);
+    premised(world, delivered, CANCEL_DELIVERED)
+}
+
+fn i9_cancel_landed(world: &Mixed<'_, '_, '_>, _: u64) -> bool {
+    cancel_ended(world)
+}
+
+fn i9_cancel_freed(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    let (_, new) = i9_wires(world);
+    let row = world
+        .scene
+        .owner
+        .request_slot(PeerId(1), new.slot())
+        .unwrap_or_default();
+    let freed = row.active.is_none()
+        && row.watermark == Some(new.generation())
+        && world.scene.control.outstanding() > 0;
+    premised(world, freed, CANCEL_FREED)
+}
+
 /// The successor GET on the cancelled GET's wire slot, issued while the
 /// slot's row still binds the cancelled GET at its generation, over a link
 /// that drops the first `lost` of the successor's ERRORs; `None` drops none.
@@ -5276,14 +5367,16 @@ fn i9_row(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     )
 }
 
-const I9_LOST: [Step; 13] = [
+const I9_LOST: [Step; 15] = [
     step("hold-reads", i9_refresh_ended, i7_hold_reads),
     step("old-get", active_get, old_get),
     step("old-read-held", read_held, mark_read_held),
-    step("cancel", always, cancel_old),
-    step("cancel-kept", cancel_received, cancel_kept),
+    step("cancel", always, i9_cancel),
+    step("cancel-withheld", i9_cancel_in_flight, i9_cancel_withheld),
     step("successor-get", active_get, i9_successor_lost),
     step("refused", i9_refusal_lost, i9_mark_lost),
+    step("deliver-cancel", always, i9_deliver_cancel),
+    step("cancel-freed", i9_cancel_landed, i9_cancel_freed),
     step("release-old-read", always, release_reads),
     step("drained", drained, mark_drained),
     step("healed", always, i9_healed_unanswered),
@@ -5292,7 +5385,7 @@ const I9_LOST: [Step; 13] = [
     JUDGE,
 ];
 
-const I9_DELIVERED: [Step; 13] = replaced(
+const I9_DELIVERED: [Step; 15] = replaced(
     replaced(
         replaced(
             replaced(
@@ -5313,12 +5406,13 @@ const I9_DELIVERED: [Step; 13] = replaced(
 const I9_LOST_WITNESSES: &[&str] = &[
     "old read held",
     "held read cancelled",
-    "the owner ended the cancelled request",
-    "cancel kept custody",
+    CANCEL_WITHHELD,
     "successor reused the slot at a higher generation",
     "the cancelled GET kept its wire slot bound",
     "the link lost the successor's first ERROR",
     "the bound slot refused the successor's generation",
+    CANCEL_DELIVERED,
+    CANCEL_FREED,
     "the cancelled request drained after its terminal",
     "the successor was unanswered when its slot freed",
     "the cancelled GET drained and freed its wire slot",
@@ -5330,12 +5424,13 @@ const I9_LOST_WITNESSES: &[&str] = &[
 const I9_DELIVERED_WITNESSES: &[&str] = &[
     "old read held",
     "held read cancelled",
-    "the owner ended the cancelled request",
-    "cancel kept custody",
+    CANCEL_WITHHELD,
     "successor reused the slot at a higher generation",
     "the cancelled GET kept its wire slot bound",
     "the link delivered the successor's ERROR",
     "the bound slot refused the successor's generation",
+    CANCEL_DELIVERED,
+    CANCEL_FREED,
     "the cancelled request drained after its terminal",
     "the cancelled GET drained and freed its wire slot",
     "the refused successor ended unadmitted",

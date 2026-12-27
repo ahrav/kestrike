@@ -530,6 +530,43 @@ fn a_segment_longer_than_the_join_is_submitted_alone_at_once() {
     assert_eq!(volume.report().write_members, 1);
 }
 
+/// The set's extent starts on the volume's last payload unit and spans three, so its segment of at most the join ends past the volume.
+/// The refusal returns the caller's buffer and preserves the slot reference count, the set's write progress, the open-run count, and the device's accepted writes.
+#[test]
+fn a_joining_segment_that_ends_past_the_volume_is_refused_out_of_capacity_with_its_buffer() {
+    use super::volume_tests::{ATTEMPT, ATTEMPT_SERIAL};
+    let storage = joined_storage(JOIN);
+    let arena = arena_with(4, 8);
+    let (mut volume, control) = attach(&storage, &arena, TICK);
+    let (reservation, inside) = write_set(&storage, &mut volume, 3);
+    volume.end_fill(inside);
+    let last = storage.pool().descriptor().geometry.payload_units() - 1;
+    let past = super::super::extent::ExtentLocator::new(last, 3).expect("a locator");
+    let set = volume
+        .begin_fill(reservation.id(), past, 3, &ATTEMPT, ATTEMPT_SERIAL)
+        .expect("a set");
+    control.clear_capture();
+    let standing = |volume: &TestVolume<'_, '_>| {
+        (
+            volume.write_progress(set),
+            volume.open_runs.len(),
+            accepted_writes(&control),
+            slot_refs(&storage, &reservation),
+        )
+    };
+    let before = standing(&volume);
+
+    let buffer = arena.acquire(PoolKind::ReceiveWrite).expect("free");
+    let index = buffer.index();
+    let refused = volume
+        .write_at(set, buffer, 0)
+        .map_err(|(buffer, refusal)| (buffer.index(), refusal));
+    assert_eq!(refused, Err((index, Refusal::OutOfCapacity)));
+    assert_eq!(standing(&volume), before);
+    volume.end_fill(set);
+    drop(reservation);
+}
+
 /// `write_at` at a nonzero join returns `ForeignArena` for another arena's buffer and preserves the set's command and unit counts and its slot right.
 #[test]
 fn a_segment_the_table_would_refuse_is_refused_before_its_right_is_installed() {
@@ -4424,6 +4461,9 @@ fn a_joined_run_past_a_131_072_grant_leaves_as_two_commands_and_a_join_above_the
         );
     }
 }
+
+#[path = "write_claim_tests.rs"]
+mod claims;
 
 #[path = "write_mark_tests.rs"]
 mod marks;

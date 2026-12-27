@@ -114,7 +114,9 @@ fn bytes(section: &[usize], rows: usize) -> u64 {
 /// holds both operations with no rate, its reads and hits with the large object's counts, median and p99, and
 /// each operation of either file with each class's counts, median, p90 and p99: the device's and the
 /// transport's, the wire's medians being the ones the latency lines add. A rate
-/// part holds its one operation with its rate: every rate row of the fixture lasts half its gap, and each part
+/// part holds its one operation with its rate: every rate row of the wire's fixture lasts half its gap, and
+/// every row of a batch of the volume's half of the batch's rows' gaps, the four gaps of a part at depth 4,
+/// so a read of that part lasts 2,000 microseconds and a write 5,000. Each part
 /// carries its rows' body bytes in one second, at depth 1 and at depth 4, on both files. A write that ends
 /// behind its part's second counts for no rate.
 #[test]
@@ -231,17 +233,17 @@ fn the_record_holds_both_headers_and_each_part_s_figures() {
     };
     let (saturation, load) = (&taped.saturation, &taped.load);
     let names = |which: Which| which.parts().map(|name| Value::Text(name.to_owned()));
-    for (file, which, rows) in [
-        (device, Which::Volume, [250, 1000, 250, 400]),
-        (transport, Which::Wire, [250, 500, 250, 800]),
+    for (file, which, rows, batch) in [
+        (device, Which::Volume, [250, 1000, 250, 400], 4),
+        (transport, Which::Wire, [250, 500, 250, 800], 1),
     ] {
         let [below, above] = which.ops();
         let failed = which.failed();
         let expected = [
             (below, rated(rows[0], 2000, saturation)),
-            (below, rated(rows[1], 500_000 / rows[1], saturation)),
+            (below, rated(rows[1], batch * 500_000 / rows[1], saturation)),
             (above, rated(rows[2], 2000, load)),
-            (above, rated(rows[3], 500_000 / rows[3], load)),
+            (above, rated(rows[3], batch * 500_000 / rows[3], load)),
         ];
         for (at, (op, expected)) in expected.into_iter().enumerate() {
             let part = at + 1;

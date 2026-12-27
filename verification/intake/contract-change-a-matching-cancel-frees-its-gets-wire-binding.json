@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-a-matching-cancel-frees-its-gets-wire-binding",
+  "kind": "contract-change",
+  "changed": "Two items of crates/kestrike/src/net/serve.rs that verification/models/links.json cites. ServeCore::cancel, cited for the action End of tla/Identity.tla, frees the wire binding of the GET that a CANCEL of its session and key ends, through unbind_sent, where the binding stood until the record's release or until a replay of the retained terminal was sent. The record keeps its table slot and its place in the peer's share until its read drains, the CANCEL's status stays the retained row and no terminal frame is sent, as before. unbind_sent, cited for the action Unbind, is called from that place as well, and the words of its assertion say that a request frees its binding once it ended. The rows of End and Unbind record the items' new digests, the row of Unbind gains ServeCore::cancel as an anchor, and both notes state the call. No invariant of verification/obligations.json changes, and no rule text and no model changes.",
+  "property_action": {
+    "action": "none",
+    "reason": "The models hold the step already. Unbind of tla/Identity.tla and unbind of quint/settle.qnt free the binding of an ended request whose row the slot retains, and a GET that a matching CANCEL ends is such a request: end_silently retains the CANCEL's status as its row before the binding frees. The TLA model reaches that state behind a RESULT that its End sends and that the cancelled GET never sends, a difference the note of End states and that this change leaves as it was. The namespace's functions are unchanged: the freed slot admits a later generation on the room of the share and the table alone, a frame of the ended generation routes to the retained row or as older, and the release of the unbound record leaves a successor's binding."
+  }
+}

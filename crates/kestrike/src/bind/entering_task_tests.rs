@@ -38,8 +38,10 @@
 
 use std::fs;
 use std::io::Write;
+use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
@@ -125,11 +127,15 @@ pub(super) fn played<R>(steps: Vec<Step<'_>>, check: impl FnOnce() -> R) -> (R, 
             }
             made
         });
-        let checked = check();
+        let checked = panic::catch_unwind(AssertUnwindSafe(check));
         // A step still waiting for its read opens here and stays unmade.
         ended.store(true, Ordering::SeqCst);
         let _readers: Vec<_> = paths.iter().filter_map(|path| release(path)).collect();
-        (checked, writer.join().unwrap())
+        let made = writer.join().unwrap();
+        match checked {
+            Ok(checked) => (checked, made),
+            Err(raised) => panic::resume_unwind(raised),
+        }
     })
 }
 
@@ -404,4 +410,26 @@ fn a_check_over_a_host_that_enters_a_task_in_every_window_of_the_walk_refuses_as
 )]
 fn a_history_whose_check_ends_before_its_last_step_fails_at_its_premise() {
     history(Entry::Process, 2, |_, _| ());
+}
+
+#[test]
+fn a_check_that_panics_beside_a_step_it_never_read_ends_the_play_with_its_panic() {
+    let fixture = Fixture::new(4096);
+    let unread = fixture.root.join("unread");
+    let (sent, ended) = mpsc::channel();
+    let play = thread::spawn(move || {
+        let steps = vec![Step::at(&unread, "text\n", || ())];
+        let raised = panic::catch_unwind(AssertUnwindSafe(|| {
+            played(steps, || panic!("the check's panic"));
+        }));
+        let message = raised
+            .err()
+            .and_then(|raised| raised.downcast_ref::<&str>().copied());
+        let _ = sent.send(message);
+    });
+    let message = ended
+        .recv_timeout(CHILD_DEADLINE)
+        .expect("the play ends with its check, and holds no thread behind a read that never came");
+    play.join().unwrap();
+    assert_eq!(message, Some("the check's panic"));
 }

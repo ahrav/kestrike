@@ -8,6 +8,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+use kestrike_tools::measure::judge;
+use kestrike_tools::measure::samples::Samples;
+use kestrike_tools::measure::workload::Workload;
 use kestrike_tools::python::hexdigest;
 use kestrike_tools::tools::measure_composed::USAGE;
 use kestrike_tools::tools::measure_composed::member::split;
@@ -108,8 +111,20 @@ fn judge_prints_the_lines_measure_judge_prints_for_the_run_s_samples_under_the_f
         "--samples",
         named(&restated),
     ];
-    let (code, lines, notes) = ran("measure-judge", &present);
-    assert_eq!(code, Some(0), "{notes}");
+    let untaped = format!(
+        "measure-judge: {restated:?}: phase steady: row 0 of the tape's open section, of key 0, \
+         is missing\n"
+    );
+    assert_eq!(
+        ran("measure-judge", &present),
+        (Some(1), String::new(), untaped)
+    );
+    let inner_workload = Workload::read(cut.as_bytes()).expect("the plain file reads");
+    let restated_samples = Samples::read(text(&restated).as_bytes()).expect("the samples read");
+    let verdict = judge::judge(&inner_workload, &restated_samples).expect("the rows are judged");
+    let lines = verdict.text();
+    let noted = |note: &String| format!("measure-judge: {note}\n");
+    let notes: String = verdict.notes().iter().map(noted).collect();
     assert!(
         lines.contains("\"target\": \"made-composed.first-recovered-hit\""),
         "{lines}"
@@ -132,7 +147,9 @@ fn judge_prints_the_lines_measure_judge_prints_for_the_run_s_samples_under_the_f
         ran("measure-composed", &files)
     };
     let renamed = notes.replace("measure-judge: ", "measure-composed: ");
-    assert_eq!(judge(&composed), (Some(0), lines, renamed));
+    let not_full = "measure-composed: the run is no run of a full volume and enters no row: load, steady and saturation evicted nothing\n";
+    let noted = format!("{not_full}{renamed}");
+    assert_eq!(judge(&composed), (Some(0), lines, noted));
 
     let other = scratch.0.join("composed.jsonl");
     let sealed = text(&composed);
@@ -154,6 +171,55 @@ fn judge_prints_the_lines_measure_judge_prints_for_the_run_s_samples_under_the_f
     assert!(
         said.starts_with(&format!("measure-composed: {absent:?}: ")),
         "{said}"
+    );
+}
+
+#[test]
+fn both_words_exit_3_with_one_line_where_standard_output_takes_no_byte() {
+    let (workload, samples) = (golden("workload.json"), golden("samples.jsonl"));
+    let composed = golden("composed-sealed.jsonl");
+    let unwritable = |args: &[&str]| {
+        let full = fs::OpenOptions::new()
+            .write(true)
+            .open("/dev/full")
+            .expect("/dev/full opens");
+        let output = Command::new("timeout")
+            .args(["-k", "5", "300", BINARY])
+            .arg(top())
+            .arg("measure-composed")
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(full)
+            .output()
+            .expect("the tools binary starts");
+        (
+            output.status.code(),
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+        )
+    };
+    let unwritten = "No space left on device (os error 28)";
+    let tape = unwritable(&["tape", "--workload", named(&workload), "--seed", "34"]);
+    let said = format!("measure-composed: the tape is not written whole: {unwritten}\n");
+    assert_eq!(tape, (Some(3), said));
+    let judge = [
+        "judge",
+        "--workload",
+        named(&workload),
+        "--samples",
+        named(&samples),
+        "--composed",
+        named(&composed),
+    ];
+    let (code, notes) = match ran("measure-composed", &judge) {
+        (code, lines, notes) if !lines.is_empty() => (code, notes),
+        written => panic!("the judgment prints no line: {written:?}"),
+    };
+    assert_eq!(code, Some(0), "{notes}");
+    let said = format!("{notes}measure-composed: the text is not written whole: {unwritten}\n");
+    assert_eq!(
+        unwritable(&judge),
+        (Some(3), said),
+        "the judgment's notes stand ahead of the line on the write"
     );
 }
 

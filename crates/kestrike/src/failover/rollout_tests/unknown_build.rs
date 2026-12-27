@@ -240,11 +240,15 @@ fn admissions_a_retry_and_a_rebuild_of_the_gate_s_own_log_leave_one_unreleased_r
     assert_eq!(unreleased, [other, retry]);
     let mut rebuilt = gate_with(2, 1);
     rebuilt
-        .rebuild([parent, other, retry], [], [], None, world.now_us)
+        .rebuild([parent, other, retry], [], None, world.now_us)
         .unwrap();
     assert_eq!(restarts(&rebuilt), one_each);
     let restored: Vec<Action> = rebuilt.unreleased().copied().collect();
-    assert_eq!(restored, [other, retry]);
+    let at_rebuild = [other, retry].map(|row| Action {
+        admitted_us: world.now_us,
+        ..row
+    });
+    assert_eq!(restored, at_rebuild);
 }
 
 /// A log that holds two unreleased restarts of one host restores both, and each exempts the host for the other's
@@ -265,8 +269,7 @@ fn two_restored_restarts_of_one_host_are_each_refused_for_the_other_and_neither_
         let live = second.admitted[0];
         world.put(shard_record(6, 1, Some(3)));
         let restored = logged(&world, 9, 6);
-        gate.rebuild([restored], [], [], None, world.now_us)
-            .unwrap();
+        gate.rebuild([restored], [], None, world.now_us).unwrap();
         assert_eq!(restarts(&gate), BTreeMap::from([(1, 2)]));
         world.hosts.get_mut(&host(1)).unwrap().digest = digest;
         for id in [live.id, restored.id] {
@@ -276,6 +279,7 @@ fn two_restored_restarts_of_one_host_are_each_refused_for_the_other_and_neither_
                 "{digest:?}"
             );
         }
+        resumed_in_place(&mut world, &restored, restored.id);
         let abandoned = tick(
             &mut gate,
             &mut world,
@@ -300,8 +304,8 @@ fn restored_beside_a_host_with_no_build(hosts: u32) -> (World, Gate, [Action; 2]
     let mut world = World::new();
     world.hosts.get_mut(&host(1)).unwrap().digest = None;
     let rows = [logged(&world, 8, 2), logged(&world, 7, 1)];
-    let mut gate = Gate::new(Bounds::new(hosts, 1, 10, 10_000, 5_000, 100, 0).unwrap());
-    gate.rebuild(rows, [], [], None, world.now_us).unwrap();
+    let mut gate = Gate::new(Bounds::new(hosts, 1, 10, 10_000, 5_000, 100, 0, u64::MAX).unwrap());
+    gate.rebuild(rows, [], None, world.now_us).unwrap();
     let started = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
     assert_eq!(started.decisions, [Decision::Accepted]);
     (world, gate, rows)
@@ -315,7 +319,7 @@ fn restored_beside_a_host_with_no_build(hosts: u32) -> (World, Gate, [Action; 2]
 /// long as the row: once host 1's row is abandoned, host 2's row is refused `Stale` for host 1's build.
 #[test]
 fn a_rebuilt_gate_s_restored_rows_exempt_their_hosts_within_the_host_cap_and_the_progress_bound() {
-    let (mut world, gate, [other, unverified]) = restored_beside_a_host_with_no_build(1);
+    let (mut world, mut gate, [other, unverified]) = restored_beside_a_host_with_no_build(1);
     let answers = [other, unverified].map(|row| gate.deliverable(row.id, &world.observation()));
     assert_eq!(answers, [Err(Reason::HostCap), Err(Reason::Stale)]);
 
@@ -353,10 +357,6 @@ fn a_rebuilt_gate_s_restored_rows_exempt_their_hosts_within_the_host_cap_and_the
     );
 }
 
-/// An unreleased transfer exempts neither of its hosts, since a transfer replaces no process on its outgoing owner
-/// and the gate reads no report of its target for a build. With every host naming its build the wave's restart
-/// beside the transfer is deliverable and the next candidate, the transfer's outgoing owner, waits `Busy`. With the
-/// outgoing owner or the target naming none, the delivery is refused `Stale` and the wave holds `Stale`.
 #[test]
 fn an_unreleased_transfer_exempts_neither_its_outgoing_owner_nor_its_target() {
     for silent in [None, Some(2), Some(4)] {

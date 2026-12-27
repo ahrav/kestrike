@@ -9,8 +9,9 @@ use crate::failover::records::Host;
 use crate::failover::records::{ERA, NamedCheckpoint, ShardRecord, VolumeId};
 use crate::failover::report::tests::{bare, unavailable_headroom, unobserved};
 use crate::failover::report::{
-    BuildIdentity, Exit, ExitOperation, ExitStatus, Gauge, Headroom, HostReport, RecordedRole,
-    Recovery, RecoveryKind, RecoveryOutcome, Resume, Retention, VolumeEntry, Withdrawal, WriterId,
+    BuildIdentity, Exit, ExitOperation, ExitStatus, Gauge, Headroom, Health, HostReport, HostState,
+    Metadata, Phase, RecordedRole, Recovery, RecoveryKind, RecoveryOutcome, Resume, Retention,
+    VolumeEntry, Withdrawal, WriterId,
 };
 use crate::failover::serving::State as Serving;
 use crate::failover::sim::{host, instance_of_host};
@@ -22,24 +23,46 @@ use crate::failover::zone_loop::sources::ListedVolume;
 use crate::failover::zone_loop::status::{Blocker, EnrollPhase, ShardState};
 use crate::net::ownership::{ActivatedEpoch, Shard, session_of};
 
+mod abandoned;
 mod baseline;
 mod changed;
 mod complete;
+mod debt;
 mod detail;
+mod ended;
+mod ends;
 mod gate;
 mod handed;
 mod handover;
+mod histories;
 mod host_move;
 mod landed;
+mod left;
+mod moved;
+mod moves;
+mod names;
+mod operator_hold;
+mod order;
+mod own_build;
+mod parked;
+mod presumed;
+mod readings;
 mod refused;
+mod release;
 mod reopen;
 mod rules;
 mod send;
+mod stood;
+mod succession;
+mod sweep;
+mod unhealthy;
 mod unknown_build;
 mod wait;
+mod ways_on;
 mod wide;
 
-pub(crate) use self::gate::{admitted_pairs, solo, tick};
+pub(crate) use self::gate::{admitted_pairs, solo, tick, with_row};
+pub(crate) use self::own_build::{reads_above, writes_above};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Plant {
@@ -71,11 +94,66 @@ pub(crate) enum Plant {
     /// The admission checks pass every host the volume listing leaves attached to a volume of a shard the view
     /// omits, where the host's own report lists none.
     ListingUnread,
+    DisplacedUnread,
+    OwnBuildUnread,
+    /// The gate skips this family's row when comparing its own build.
+    OwnRowOut(Family),
+    SavedUnread,
+    EndsUncompared,
+    NamesByCheck,
 }
 
 thread_local! {
     static PLANTED: Cell<Option<Plant>> = const { Cell::new(None) };
     static CHANGED: Cell<bool> = const { Cell::new(false) };
+    static ORDERS: Cell<u32> = const { Cell::new(0) };
+    static WALKS: Cell<usize> = const { Cell::new(0) };
+    static LISTINGS: Cell<usize> = const { Cell::new(0) };
+}
+
+pub(crate) const RUN_S: u32 = 1_000;
+
+pub(crate) fn mint() -> Order {
+    ORDERS.with(|minted| {
+        minted.set(minted.get() + 1);
+        Order::of(RUN_S, minted.get())
+    })
+}
+
+pub(crate) fn resumption() -> Command {
+    Command::Resume { order: mint() }
+}
+
+pub(crate) fn anew(command: Command) -> Command {
+    at(mint(), command)
+}
+
+pub(crate) const EARLY: Order = Order::of(RUN_S - 1, 1);
+
+pub(crate) fn at(to: Order, mut command: Command) -> Command {
+    if let Command::Start { order, .. }
+    | Command::Rollback { order, .. }
+    | Command::Resume { order } = &mut command
+    {
+        *order = to;
+    }
+    command
+}
+
+pub(super) fn walked() {
+    WALKS.with(|cell| cell.set(cell.get() + 1));
+}
+
+pub(crate) fn walks() -> usize {
+    WALKS.with(|cell| cell.replace(0))
+}
+
+pub(super) fn listing_read() {
+    LISTINGS.with(|cell| cell.set(cell.get() + 1));
+}
+
+pub(crate) fn listing_reads() -> usize {
+    LISTINGS.with(|cell| cell.replace(0))
 }
 
 pub(super) fn planted(plant: Plant) -> bool {
@@ -136,6 +214,7 @@ pub(crate) struct Hosted {
     pub(crate) fresh: bool,
     pub(crate) reported: bool,
     pub(crate) recovery: Gauge,
+    pub(crate) schema: u16,
 }
 
 #[derive(Debug, Clone)]
@@ -152,7 +231,11 @@ pub(crate) struct World {
     pub(crate) misplaced: Vec<Shard>,
     /// Shards whose standby's entry reads this value for `named`, where the standby's wait publishes `Some(true)`.
     pub(crate) unnamed: Vec<(Shard, Option<bool>)>,
+    pub(crate) detached: Vec<Shard>,
+    /// Shards whose standby's entry reads the phase `Parked`, where the standby's wait publishes `Standby`.
+    pub(crate) parked: Vec<Shard>,
     pub(crate) unread: Vec<Shard>,
+    pub(crate) capped: Vec<Shard>,
     /// Entries a host keeps reporting for a shard it no longer owns: a transfer's outgoing owner and its exit.
     pub(crate) departed: Vec<(Host, VolumeEntry)>,
     /// Hosts still report volumes for these shards when the directory omits them from the view.
@@ -165,6 +248,8 @@ pub(crate) struct World {
     pub(crate) unreported: Vec<Shard>,
     /// The directory revision the view carries.
     pub(crate) directory: u64,
+    /// Hosts whose report states the health bit `Unhealthy`.
+    pub(crate) unhealthy: Vec<Host>,
     reports: Vec<HostReport>,
     listed: Option<Vec<ListedVolume>>,
 }
@@ -219,6 +304,9 @@ pub(crate) fn serving_entry(record: &ShardRecord) -> VolumeEntry {
         )),
         serving: Some(Serving::Serving),
         served: Some(10),
+        read_defects: Some(0),
+        metadata: Some(Metadata::Open),
+        retention: kept(),
         recovery: Recovery {
             outcome: Some(RecoveryOutcome::Completed),
             ..Recovery::UNAVAILABLE
@@ -227,13 +315,14 @@ pub(crate) fn serving_entry(record: &ShardRecord) -> VolumeEntry {
     }
 }
 
-/// The entry a waiting standby publishes for `record`: the standby role on the record's active volume, named by
-/// the record.
+/// The entry a waiting standby publishes for `record`: phase `Standby` and the standby role on the record's active
+/// volume, named by the record.
 pub(crate) fn standby_entry(record: &ShardRecord) -> VolumeEntry {
     VolumeEntry {
         volume: record.active,
         shard: record.shard,
         named: Some(true),
+        phase: Some(Phase::Standby),
         ..bare("vol-0a", RecordedRole::Standby)
     }
 }
@@ -251,6 +340,7 @@ impl World {
                     fresh: true,
                     reported: true,
                     recovery: Gauge::known(0, 1),
+                    schema: crate::failover::report::READS.0,
                 };
                 (host(number), hosted)
             })
@@ -271,13 +361,17 @@ impl World {
             unlisted: Vec::new(),
             misplaced: Vec::new(),
             unnamed: Vec::new(),
+            detached: Vec::new(),
+            parked: Vec::new(),
             unread: Vec::new(),
+            capped: Vec::new(),
             departed: Vec::new(),
             omitted: Vec::new(),
             relist: Some,
             retired: Vec::new(),
             unreported: Vec::new(),
             directory: 1,
+            unhealthy: Vec::new(),
             reports: Vec::new(),
             listed: None,
         };
@@ -319,6 +413,12 @@ impl World {
                 if let Some((_, named)) = self.unnamed.iter().find(|(of, _)| *of == record.shard) {
                     entry.named = *named;
                 }
+                if self.parked.contains(&record.shard) {
+                    entry.phase = Some(Phase::Parked);
+                }
+                if self.detached.contains(&record.shard) {
+                    entry.readiness = Some(crate::storage::Readiness::Detached);
+                }
                 entry
             });
         let departed = (self.departed.iter())
@@ -326,13 +426,17 @@ impl World {
             .map(|(_, entry)| *entry);
         let entries = owned.chain(standing).chain(departed).collect();
         HostReport {
+            schema: hosted.schema,
             writer: WriterId {
                 host: number,
                 boot: [hosted.boot; 16],
             },
             sequence: hosted.sequence,
             sealed_at_us: self.now_us,
-            host: unobserved(build, headroom),
+            host: HostState {
+                health: (self.unhealthy.contains(&number)).then_some(Health::Unhealthy),
+                ..unobserved(build, headroom)
+            },
             entries,
         }
     }
@@ -388,6 +492,7 @@ impl World {
                     state,
                     blocker,
                     enrolled: !self.unenrolled.contains(&record.shard),
+                    capped: self.capped.contains(&record.shard),
                 }
             })
             .collect();
@@ -401,6 +506,7 @@ impl World {
             retired: (self.reports.iter())
                 .filter(|report| self.retired.contains(&report.writer.host))
                 .collect(),
+            retirees: self.retired.clone(),
             inputs: self.inputs,
         }
     }
@@ -430,7 +536,11 @@ impl World {
         let mut entry = serving_entry(&record);
         entry.recovery.kind = kind;
         self.entries.insert(at, entry);
+        let reported = self.hosts[&serving].digest;
         self.renew(serving);
+        if matches!(action.kind, ActionKind::Transfer { .. }) {
+            self.hosts.get_mut(&serving).unwrap().digest = reported;
+        }
     }
 
     pub(crate) fn renew(&mut self, number: Host) {
@@ -453,7 +563,7 @@ impl World {
 }
 
 pub(crate) fn bounds() -> Bounds {
-    Bounds::new(1, 1, 10, 10_000, 5_000, 100, 0).unwrap()
+    Bounds::new(1, 1, 10, 10_000, 5_000, 100, 0, u64::MAX).unwrap()
 }
 
 pub(crate) fn release(id: u64, target: [u8; 32]) -> Release {
@@ -470,6 +580,7 @@ pub(crate) fn release(id: u64, target: [u8; 32]) -> Release {
 
 pub(crate) fn start(color: Color, release: Release) -> Command {
     Command::Start {
+        order: mint(),
         authorization: Authorization {
             wave: Wave { zone: ZONE, color },
             target: release.target,
@@ -479,9 +590,21 @@ pub(crate) fn start(color: Color, release: Release) -> Command {
     }
 }
 
+pub(crate) fn renewal(color: Color, release: Release, by: u64) -> Command {
+    Command::Start {
+        order: mint(),
+        authorization: Authorization {
+            wave: Wave { zone: ZONE, color },
+            target: release.target,
+            until_us: 1_000_000_000 + by,
+        },
+        release,
+    }
+}
+
 pub(crate) fn gate() -> Gate {
     let mut gate = Gate::new(bounds());
-    gate.rebuild([], [], [], None, 0).unwrap();
+    gate.rebuild([], [], None, 0).unwrap();
     gate
 }
 
@@ -508,11 +631,31 @@ pub(crate) fn departed(owned: VolumeEntry, id: ExitOperation) -> VolumeEntry {
     }
 }
 
+pub(crate) fn resumed_in_place(world: &mut World, action: &Action, operation: ExitOperation) {
+    let (at, generation, attempts) = action.shard;
+    let mark = exit(operation, resumed());
+    let owned = world.records.contains_key(&at);
+    match world.entries.get_mut(&at).filter(|_| owned) {
+        Some(entry) => entry.exit = mark,
+        None => {
+            let entry = VolumeEntry {
+                volume: action.volume,
+                shard: at,
+                tenure: Some((generation, ActivatedEpoch::new(attempts * 2).unwrap())),
+                exit: mark,
+                ..bare("vol-0a", RecordedRole::Owner)
+            };
+            world.departed.push((action.host, entry));
+        }
+    }
+}
+
 pub(crate) fn damaged() -> Option<Retention> {
     Some(Retention {
         first_damage: Some(crate::failover::report::Damage::Chunk),
-        installed: 1,
-        omitted: 0,
+        installed: Some(1),
+        omitted: Some(0),
+        expired: None,
         held_units: 0,
         failed_units: 0,
         unread_units: 0,
@@ -522,6 +665,13 @@ pub(crate) fn damaged() -> Option<Retention> {
         suffix_unread: 0,
         slot_superseded: 0,
         slot_withheld: 0,
+    })
+}
+
+pub(crate) fn kept() -> Option<Retention> {
+    damaged().map(|account| Retention {
+        first_damage: None,
+        ..account
     })
 }
 

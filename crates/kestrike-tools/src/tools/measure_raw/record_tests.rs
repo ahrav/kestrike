@@ -36,6 +36,7 @@ fn receipt(output: &str) -> String {
 
 fn held<'h>(workload: &'h Workload, job: &'h str) -> Held<'h> {
     Held {
+        opened: Opened::Block { rdev: 66305 },
         workload,
         job_sha256: job,
         device: DEVICE,
@@ -574,4 +575,38 @@ fn samples_whose_global_file_name_does_not_read_leave_the_receipt_unbound() {
     );
     let cut = "{\"fio version\" : \"fio-3.32\", \"global options\" : {\"filename\" : \"/dev/nvme";
     assert_eq!(unbound(cut, "the samples are unreadable: byte "), None);
+}
+
+#[test]
+fn a_receipt_of_another_file_than_the_admission_opened_is_refused() {
+    let samples_sha256 = sha256::hex(SAMPLES);
+    let (workload, job) = (golden(), digits("c"));
+    let block = held(&workload, &job);
+    let good = receipt(&samples_sha256);
+    assert!(bound(good.as_bytes(), &samples_sha256, &block).is_ok());
+    let regular = good.replacen("\"type\": \"block\"", "\"type\": \"regular\"", 1);
+    assert_ne!(regular, good);
+    let file = Held {
+        opened: Opened::Regular { dev: 5, ino: 77 },
+        ..block
+    };
+    assert!(bound(regular.as_bytes(), &samples_sha256, &file).is_ok());
+    let another = Err(
+        "the receipt is of another file than the one the admission opened at KESTRIKE_CELL_DEVICE"
+            .to_owned(),
+    );
+    for (receipt, opened) in [
+        (&good, Opened::Block { rdev: 66306 }),
+        (&good, Opened::Regular { dev: 5, ino: 77 }),
+        (&regular, Opened::Block { rdev: 66305 }),
+        (&regular, Opened::Regular { dev: 6, ino: 77 }),
+        (&regular, Opened::Regular { dev: 5, ino: 78 }),
+    ] {
+        let held = Held { opened, ..block };
+        assert_eq!(
+            bound(receipt.as_bytes(), &samples_sha256, &held),
+            another,
+            "{opened:?}"
+        );
+    }
 }

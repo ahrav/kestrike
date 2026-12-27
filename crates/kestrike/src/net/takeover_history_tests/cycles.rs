@@ -725,6 +725,7 @@ pub(super) fn readmit(world: &mut World, host: Host) {
     use crate::failover::attachments::Peer;
     use crate::failover::reconcile::{Binding, Listing, Settle, StandbyGate, enroll_standby};
     use crate::failover::records::ERA;
+    use crate::failover::standbys::Zone;
     use crate::failover::takeover::tests::{instance_of, successor_record};
     let (_, local) = world.host(host);
     let local = local.0.expect("the returning host's local record");
@@ -738,7 +739,7 @@ pub(super) fn readmit(world: &mut World, host: Host) {
     let (gate, volume_id) = (StandbyGate::qualified(), restart_tests::volume_id());
     let tenure = record_now(world);
     let mut reconciler = Reconciling::new(store_client(&world.records));
-    let witness = reconciler.detachable(&tenure, volume_id, host, &[]);
+    let witness = reconciler.detachable(Zone(1), &tenure, volume_id, host, &[], &[]);
     let witness = witness.expect("the fenced entry's detach witness");
     let held = volume_now(world);
     let listed: Vec<String> = (held.live_hosts())
@@ -753,7 +754,7 @@ pub(super) fn readmit(world: &mut World, host: Host) {
         settle: SETTLE_US,
     };
     let released =
-        reconciler.release_attach(&gate, &tenure, &witness, &settled, window, &[], || {
+        reconciler.release_attach(&gate, &tenure, &witness, &settled, window, &[], &[], || {
             Err(crate::failover::attachments::Unlisted)
         });
     released.expect("the fenced entry is recorded gone");
@@ -770,6 +771,7 @@ pub(super) fn readmit(world: &mut World, host: Host) {
         instance: instance_of(host),
         unbound: &unbound,
         listing: Some(&listed),
+        stated: &[],
     };
     let bounds = crate::storage::gate_fixture::bounds_of(crate::storage::gate_fixture::limits());
     let recorded =
@@ -812,7 +814,7 @@ fn designated_as(world: &World, host: Host) -> Result<(), String> {
             crate::storage::store_tests::target_now(&world.records, shard()),
             &roomy(host),
             |_| None,
-            |other| other != host,
+            |_, _, other| other != host,
         )
         .map_err(|refusal| format!("reserve: {refusal:?}"))?;
     reconciler
@@ -1649,6 +1651,7 @@ fn ended_stays(
             instance: probe,
             unbound: &[],
             listing: Some(&listed),
+            stated: &[],
         };
         let limits = crate::storage::gate_fixture::limits();
         let bounds = crate::storage::gate_fixture::bounds_of(limits);
@@ -1705,6 +1708,7 @@ fn attached(
         instance: instance_of(host),
         unbound: &unbound,
         listing: Some(&listed),
+        stated: &[],
     };
     let bounds = crate::storage::gate_fixture::bounds_of(crate::storage::gate_fixture::limits());
     let volume_id = restart_tests::volume_id();
@@ -1833,13 +1837,14 @@ fn released(
 ) -> bool {
     use crate::failover::reconcile::{Listing, ReconcileError, Settle, StandbyGate};
     use crate::failover::records::EventKind;
+    use crate::failover::standbys::Zone;
     let volume_id = restart_tests::volume_id();
     let tenure = record_now(world);
     let bound = volume_now(world)
         .event(seq)
         .and_then(|entry| entry.instance);
     let unreleased = "the replaced host was not detached and released";
-    let witness = match reconciler.detachable(&tenure, volume_id, replaced, &[]) {
+    let witness = match reconciler.detachable(Zone(1), &tenure, volume_id, replaced, &[], &[]) {
         Ok(witness) => witness,
         Err(error) => {
             let at = format!("{at}: detachable: {error:?}");
@@ -1878,6 +1883,7 @@ fn released(
             &settled(&shown),
             window,
             &[],
+            &[],
             || Err(crate::failover::attachments::Unlisted),
         );
         if refused != Err(ReconcileError::Conflict) || !still_ended(world) {
@@ -1907,6 +1913,7 @@ fn released(
                     &early,
                     window,
                     &[],
+                    &[],
                     || Err(crate::failover::attachments::Unlisted),
                 );
                 refused &= released == Err(ReconcileError::Conflict);
@@ -1928,6 +1935,7 @@ fn released(
         &witness,
         &settled(&listed),
         window,
+        &[],
         &[],
         || Err(crate::failover::attachments::Unlisted),
     );
@@ -2355,8 +2363,10 @@ fn tenure(
         fail(&mut run.safety, rule, at(&entry));
     }
     let restored = resident.len() as u64;
-    let ends = serving.owner.certified().unwrap_or_default();
-    let suffix = serving.open_certifying(&world.records, &ends);
+    let suffix = match run.planted(Plant::SwappedClass) {
+        true => serving.open_suffix_of_a_planted_cold_start(&world.records),
+        false => serving.open_suffix(&world.records),
+    };
     let chain = record_now(world).ancestry.as_slice().len();
     if suffix {
         run.suffixes += 1;
@@ -2810,6 +2820,11 @@ fn sampled(
 /// tenure's own events. The oracle admits at most `MAX_KEYS` keys and a bounded number of rows a history, so a run
 /// is judged one tenure and one group at a time: an earlier tenure's activation, restores and reads are left out,
 /// and its effects stay as effects below the judged tenure, which is how the retained set reads them.
+///
+/// # Panics
+///
+/// When a drop row or a refusal row stands ahead of the window's end: the window leaves out the activation that
+/// qualifies it and the uses of the cut by other groups' objects.
 fn windowed(
     world: &World,
     group: &[u8],
@@ -2820,27 +2835,29 @@ fn windowed(
         if event.object().is_some_and(|n| !group.contains(&n)) {
             continue;
         }
-        assert!(!matches!(event, Event::Dropped { .. }), "{UNWINDOWED_DROP}");
+        let left = matches!(event, Event::Dropped { .. } | Event::LoadRefused { .. });
+        assert!(!left, "{UNWINDOWED}");
         if at >= window.start {
-            event.record(&mut script, true);
+            event.record(&mut script);
             continue;
         }
         match *event {
             Event::Read { .. } | Event::Activate { .. } | Event::Restore { .. } => {}
             Event::Publish { n, label, .. } => {
                 let tenure = None;
-                Event::Publish { n, label, tenure }.record(&mut script, true);
+                Event::Publish { n, label, tenure }.record(&mut script);
             }
             Event::Invalidate { n, .. } => {
-                Event::Invalidate { n, tenure: None }.record(&mut script, true)
+                Event::Invalidate { n, tenure: None }.record(&mut script)
             }
-            _ => event.record(&mut script, true),
+            _ => event.record(&mut script),
         }
     }
     script.finish()
 }
 
-const UNWINDOWED_DROP: &str = "a seeded cycle's world records no checkpoint drop";
+const UNWINDOWED: &str =
+    "a seeded cycle's world records no checkpoint drop and no load refused on a journal block";
 
 /// The oracle's judgment of a run.
 struct Judgment {

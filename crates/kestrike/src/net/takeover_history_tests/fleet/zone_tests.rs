@@ -205,7 +205,7 @@ fn keeps_its_volumes_and_returns_fenced_and_warm(report: &Report) {
     }
     assert_eq!((report.takeovers, report.hosts.nominations), (0, 0));
     assert_eq!((report.crashes, report.hosts.host_losses), (6, 6));
-    assert_eq!(report.evidence.losses.hosts, DOWN);
+    assert_eq!(report.evidence.losses.host_shards(), DOWN);
     assert_eq!(report.verdicts.keeps_volume, Verdict::Pass);
     provisions_nothing(report);
     other_zone_untouched(report, 4..=4);
@@ -275,8 +275,8 @@ fn a_returning_host_whose_record_names_another_owner_waits_unnamed_and_serves_no
     assert_eq!(report.takeovers, 1);
     let activations = report.evidence.activations.iter();
     let by_h3: Vec<Tenure> = activations
-        .filter(|(shard, _, host)| shard.get() == 4 && host.get() == H3)
-        .map(|(_, tenure, _)| *tenure)
+        .filter(|(shard, _, host, _)| shard.get() == 4 && host.get() == H3)
+        .map(|(_, tenure, _, _)| *tenure)
         .collect();
     assert_eq!(
         by_h3,
@@ -305,11 +305,13 @@ fn a_returning_host_whose_record_names_another_owner_waits_unnamed_and_serves_no
         })
         .collect();
     let shards: BTreeSet<u32> = released.iter().map(|(shard, _)| *shard).collect();
+    let inside = released.iter().filter(|(_, round)| *round == stopped);
     assert!(
-        zones.down_releases == 0
+        zones.down_releases == inside.count()
             && shards == BTreeSet::from([1, 2, 4])
-            && released.iter().all(|(_, round)| *round < stopped),
-        "the loop releases H3's ended attaches on its three shards before the zone stops at round {stopped}: H0's \
+            && released.iter().all(|(_, round)| *round <= stopped),
+        "the loop releases H3's ended attaches on its three shards by the round of the zone's stop, and the outage \
+         counts the ones of that round alone: it opens at round {stopped}: H0's \
          takeover of s3 waits for the fence's mark of H3's entry, and the zone stops once H0 recovered s3: \
          {released:?}"
     );

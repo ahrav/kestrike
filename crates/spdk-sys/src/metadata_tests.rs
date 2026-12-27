@@ -19,8 +19,9 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::vec::Vec;
 
 use crate::metadata::{
-    Answers, LinkPlan, QUERIES, SPDK_VERSION, answers, check_archive_members, check_env_init_log,
-    check_spdk_version, link_plan, modules_link_from,
+    Answers, LinkPlan, QUERIES, SPDK_VERSION, answers, check_archive_members,
+    check_doorbell_request, check_ena_queue_release, check_env_init_log, check_kept_controllers,
+    check_sigbus_chain, check_spdk_version, link_plan, modules_link_from,
 };
 use crate::select::{digest_words, include_root, sanitizer};
 use crate::select_tests::JOINED;
@@ -635,6 +636,352 @@ fn an_environment_archive_that_names_err_print_errors_fp_is_refused() {
     assert_eq!(
         check_env_init_log(archive, &std::format!("{env}{undefined}")),
         Err("/opt/spdk/lib/libspdk_env_dpdk.a defines no spdk_env_init".to_string())
+    );
+}
+
+/// The fixtures use `nm --format=posix` output for `libspdk_env_dpdk.a`.
+#[test]
+fn an_environment_archive_that_defines_no_sigbus_range_add_is_refused_by_its_patch_and_prefix() {
+    let archive = Path::new("/opt/spdk/lib/libspdk_env_dpdk.a");
+    let member =
+        |name: &str, records: &str| std::format!("{}[{name}]:\n{records}", archive.display());
+    let handler = |records: &str| member("sigbus_handler.o", records);
+    let pci = member(
+        "pci.o",
+        "sigbus_range_add U         \nspdk_pci_device_map_bar T 0 1c0\n",
+    );
+    let patched = handler(
+        "sigbus_fault_sighandler t 0 204\nsigbus_range_add T 204 c4\nsigbus_range_remove T 2c8 74\n",
+    );
+    for admitted in [
+        std::format!("{pci}{patched}"),
+        std::format!("{patched}{pci}"),
+        patched.clone(),
+    ] {
+        assert_eq!(
+            check_sigbus_chain(archive, b"/opt/spdk\n", &admitted),
+            Ok(()),
+            "{admitted}"
+        );
+    }
+    let named = "/opt/spdk/lib/libspdk_env_dpdk.a defines no sigbus_range_add, so the install \
+                 under /opt/spdk lacks \
+                 crates/spdk-sys/native/patches/0005-env-dpdk-chain-sigbus-outside-mapped-bars.patch \
+                 and its SIGBUS handler returns to a fault outside every mapped BAR; rebuild it \
+                 with crates/spdk-sys/native/install.sh build /opt/spdk, which takes an absent or \
+                 empty prefix";
+    let unpatched = handler("g_sigbus_handler d 0 10\nsigbus_fault_sighandler t 0 54\n");
+    for refused in [
+        String::new(),
+        unpatched.clone(),
+        std::format!("{pci}{unpatched}"),
+        handler("sigbus_range_add t 204 c4\n"),
+        handler("sigbus_range_add D 204 c4\n"),
+        handler("sigbus_range_add U         \n"),
+        handler("sigbus_range_add_all T 204 c4\n"),
+        handler("a_sigbus_range_add T 204 c4\n"),
+        handler("sigbus_range_remove T 2c8 74\n"),
+        handler("T sigbus_range_add 204 c4\n"),
+    ] {
+        assert_eq!(
+            check_sigbus_chain(archive, b"/opt/spdk\n", &refused),
+            Err(named.to_string()),
+            "{refused}"
+        );
+    }
+    let reason = |prefix: &[u8]| check_sigbus_chain(archive, prefix, &unpatched).unwrap_err();
+    assert_eq!(reason(b"/opt/spdk"), named);
+    assert_eq!(reason(b"/opt/spdk\n\n"), named);
+    let lossy = reason(b"/opt/sp\xffdk\n");
+    assert!(
+        lossy.contains("the install under /opt/sp\u{fffd}dk lacks ")
+            && lossy.contains("install.sh build /opt/sp\u{fffd}dk, which"),
+        "{lossy}"
+    );
+}
+
+/// The fixtures use `nm --format=posix` output for `libspdk_nvme.a`.
+#[test]
+fn an_nvme_archive_that_calls_the_doorbell_buffer_config_sender_is_refused_by_its_patch_and_prefix()
+{
+    let archive = Path::new("/opt/spdk/lib/libspdk_nvme.a");
+    let member =
+        |name: &str, records: &str| std::format!("{}[{name}]:\n{records}", archive.display());
+    let sender = member(
+        "nvme_ctrlr_cmd.o",
+        "nvme_ctrlr_cmd_doorbell_buffer_config T 10c0 134\nnvme_allocate_request_null U         \n",
+    );
+    let caller = |records: &str| member("nvme_ctrlr.o", records);
+    let patched = caller("nvme_ctrlr_process_init T 5a10 9f4\nspdk_zmalloc U         \n");
+    for admitted in [
+        std::format!("{patched}{sender}"),
+        std::format!("{sender}{patched}"),
+        sender.clone(),
+        std::format!(
+            "{sender}{}",
+            caller("nvme_ctrlr_cmd_doorbell_buffer_config t 0 134\n")
+        ),
+        std::format!(
+            "{sender}{}",
+            caller("nvme_ctrlr_cmd_doorbell_buffer_config_done U \n")
+        ),
+        std::format!(
+            "{sender}{}",
+            caller("a_nvme_ctrlr_cmd_doorbell_buffer_config U \n")
+        ),
+        std::format!(
+            "{sender}{}",
+            caller("U nvme_ctrlr_cmd_doorbell_buffer_config\n")
+        ),
+    ] {
+        assert_eq!(
+            check_doorbell_request(archive, b"/opt/spdk\n", &admitted),
+            Ok(()),
+            "{admitted}"
+        );
+    }
+    let named = "/opt/spdk/lib/libspdk_nvme.a calls nvme_ctrlr_cmd_doorbell_buffer_config, so the \
+                 install under /opt/spdk lacks \
+                 crates/spdk-sys/native/patches/0006-nvme-ask-for-no-doorbell-buffers.patch and \
+                 its attach gives a controller that offers Doorbell Buffer Config two pages that a \
+                 disconnect or a detach frees while the controller is enabled; rebuild it with \
+                 crates/spdk-sys/native/install.sh build /opt/spdk, which takes an absent or empty \
+                 prefix";
+    let unpatched = caller(
+        "nvme_ctrlr_cmd_doorbell_buffer_config U         \n\
+         nvme_ctrlr_set_doorbell_buffer_config_done t 1300 c0\n",
+    );
+    for refused in [
+        std::format!("{sender}{unpatched}"),
+        std::format!("{unpatched}{sender}"),
+        std::format!("{patched}{sender}{unpatched}"),
+        unpatched.clone(),
+    ] {
+        assert_eq!(
+            check_doorbell_request(archive, b"/opt/spdk\n", &refused),
+            Err(named.to_string()),
+            "{refused}"
+        );
+    }
+    let merged = member(
+        "nvme.o",
+        "nvme_ctrlr_cmd_doorbell_buffer_config T 10c0 134\n\
+         nvme_ctrlr_set_doorbell_buffer_config_done t 1300 c0\n",
+    );
+    let callback = named.replacen(
+        "calls nvme_ctrlr_cmd_doorbell_buffer_config",
+        "defines nvme_ctrlr_set_doorbell_buffer_config_done",
+        1,
+    );
+    assert_eq!(
+        check_doorbell_request(archive, b"/opt/spdk\n", &merged),
+        Err(callback),
+        "{merged}"
+    );
+    let undefined = "/opt/spdk/lib/libspdk_nvme.a defines no nvme_ctrlr_cmd_doorbell_buffer_config";
+    for refused in [
+        String::new(),
+        patched.clone(),
+        caller("nvme_ctrlr_cmd_doorbell_buffer_config t 10c0 134\n"),
+        caller("nvme_ctrlr_cmd_doorbell_buffer_config_all T 10c0 134\n"),
+        caller("T nvme_ctrlr_cmd_doorbell_buffer_config 10c0 134\n"),
+    ] {
+        assert_eq!(
+            check_doorbell_request(archive, b"/opt/spdk\n", &refused),
+            Err(undefined.to_string()),
+            "{refused}"
+        );
+    }
+    let listing = std::format!("{sender}{unpatched}");
+    let reason = |prefix: &[u8]| check_doorbell_request(archive, prefix, &listing).unwrap_err();
+    assert_eq!(reason(b"/opt/spdk"), named);
+    assert_eq!(reason(b"/opt/spdk\n\n"), named);
+    let lossy = reason(b"/opt/sp\xffdk\n");
+    assert!(
+        lossy.contains("the install under /opt/sp\u{fffd}dk lacks ")
+            && lossy.contains("install.sh build /opt/sp\u{fffd}dk, which"),
+        "{lossy}"
+    );
+}
+
+#[test]
+fn an_nvme_archive_that_defines_no_kept_controller_count_is_refused_by_its_patch_and_prefix() {
+    let archive = Path::new("/opt/spdk/lib/libspdk_nvme.a");
+    let member =
+        |name: &str, records: &str| std::format!("{}[{name}]:\n{records}", archive.display());
+    let controller = |records: &str| member("nvme_ctrlr.o", records);
+    let patched = controller(
+        "g_nvme_kept_ctrlrs b 0 8\nspdk_nvme_kept_ctrlr_count T 3aa8 10\n\
+         nvme_ctrlr_destruct_poll_async T 3b00 1a4\n",
+    );
+    let other = member("nvme.o", "spdk_nvme_connect T 1f00 14c\n");
+    for admitted in [
+        std::format!("{other}{patched}"),
+        std::format!("{patched}{other}"),
+        patched.clone(),
+    ] {
+        assert_eq!(
+            check_kept_controllers(archive, b"/opt/spdk\n", &admitted),
+            Ok(()),
+            "{admitted}"
+        );
+    }
+    let named = "/opt/spdk/lib/libspdk_nvme.a defines no spdk_nvme_kept_ctrlr_count, so the install \
+                 under /opt/spdk lacks \
+                 crates/spdk-sys/native/patches/0007-nvme-keep-what-a-controller-holds.patch and a \
+                 connect that fails frees its admin queue rings while the controller is enabled; \
+                 rebuild it with crates/spdk-sys/native/install.sh build /opt/spdk, which takes an \
+                 absent or empty prefix";
+    let unpatched = controller("nvme_ctrlr_destruct_poll_async T 3a40 138\n");
+    for refused in [
+        String::new(),
+        unpatched.clone(),
+        std::format!("{other}{unpatched}"),
+        controller("spdk_nvme_kept_ctrlr_count t 3aa8 10\n"),
+        controller("spdk_nvme_kept_ctrlr_count D 3aa8 10\n"),
+        controller("spdk_nvme_kept_ctrlr_count U         \n"),
+        controller("spdk_nvme_kept_ctrlr_count_all T 3aa8 10\n"),
+        controller("a_spdk_nvme_kept_ctrlr_count T 3aa8 10\n"),
+        controller("g_nvme_kept_ctrlrs b 0 8\n"),
+        controller("T spdk_nvme_kept_ctrlr_count 3aa8 10\n"),
+    ] {
+        assert_eq!(
+            check_kept_controllers(archive, b"/opt/spdk\n", &refused),
+            Err(named.to_string()),
+            "{refused}"
+        );
+    }
+    let reason = |prefix: &[u8]| check_kept_controllers(archive, prefix, &unpatched).unwrap_err();
+    assert_eq!(reason(b"/opt/spdk"), named);
+    assert_eq!(reason(b"/opt/spdk\n\n"), named);
+    let lossy = reason(b"/opt/sp\xffdk\n");
+    assert!(
+        lossy.contains("the install under /opt/sp\u{fffd}dk lacks ")
+            && lossy.contains("install.sh build /opt/sp\u{fffd}dk, which"),
+        "{lossy}"
+    );
+}
+
+fn disassembled(function: &str, test: &[&str]) -> String {
+    let mut body =
+        std::format!("0000000000000000 <{function}>:\n   0:\tldr\tx19, [x0, x1, lsl #3]\n");
+    for (at, instruction) in test.iter().enumerate() {
+        body.push_str(&std::format!("{:4x}:\t{instruction}\n", 4 + 4 * at));
+    }
+    body.push_str("  40:\tret\n\n");
+    body
+}
+
+/// The fixtures use `objdump --disassemble --no-show-raw-insn` instruction lines for AArch64
+/// and, in AT&T syntax, for x86-64.
+#[test]
+fn an_ena_archive_whose_queue_release_holds_no_branch_on_a_64_bit_zero_test_is_refused() {
+    let archive = Path::new("/opt/spdk/lib/librte_net_ena.a");
+    let (rx, tx) = ("ena_rx_queue_release", "ena_tx_queue_release");
+    let header = "\nena_ethdev.c.o:     file format elf64-littleaarch64\n\n\n\
+                  Disassembly of section .text:\n\n";
+    let guards: [&[&str]; 7] = [
+        &["cbz\tx19, 74 <ena_tx_queue_release+0x74>"],
+        &["cbnz\tx0, 20 <ena_rx_queue_release+0x20>"],
+        &[
+            "cmp\tx0, #0x0",
+            "b.ne\t40 <ena_rx_queue_release+0x40>  // b.any",
+        ],
+        &[
+            "cmp\tx0, #0x0",
+            "b.eq\t40 <ena_rx_queue_release+0x40>  // b.none",
+        ],
+        &["test   %rbx,%rbx", "je     7e <ena_rx_queue_release+0x7e>"],
+        &["cmp    $0x0,%rax", "jne    37 <ena_rx_queue_release+0x37>"],
+        &[
+            "cmpq   $0x0,-0x18(%rbp)",
+            "jne    37 <ena_rx_queue_release+0x37>",
+        ],
+    ];
+    let unguarded: [&[&str]; 13] = [
+        &["ldr\tx0, [x19, #216]", "bl\t0 <rte_free>"],
+        &["cbz\tw19, 74 <ena_tx_queue_release+0x74>"],
+        &["cbnz\tw0, 20 <ena_rx_queue_release+0x20>"],
+        &[
+            "cmp\tw0, #0x0",
+            "b.ne\t40 <ena_rx_queue_release+0x40>  // b.any",
+        ],
+        &[
+            "cmp\tx0, #0x1",
+            "b.ne\t40 <ena_rx_queue_release+0x40>  // b.any",
+        ],
+        &["cmp\tx0, #0x0", "cset\tw0, eq  // eq = none"],
+        &["test   %ebx,%ebx", "je     7e <ena_rx_queue_release+0x7e>"],
+        &["test   %rbx,%rax", "je     7e <ena_rx_queue_release+0x7e>"],
+        &["test   %rbx,%rbx", "mov    0x28(%rbx),%rdi"],
+        &["cmp    $0x1,%rax", "jne    37 <ena_rx_queue_release+0x37>"],
+        &["cmp    $0x0,%eax", "jne    37 <ena_rx_queue_release+0x37>"],
+        &[
+            "cmpq   $0x1,-0x18(%rbp)",
+            "jne    37 <ena_rx_queue_release+0x37>",
+        ],
+        &["cmpq   $0x0,-0x18(%rbp)", "mov    0x28(%rbx),%rdi"],
+    ];
+    let both = |first: (&str, &[&str]), second: (&str, &[&str])| {
+        std::format!(
+            "{header}{}{}",
+            disassembled(first.0, first.1),
+            disassembled(second.0, second.1)
+        )
+    };
+    for guard in guards {
+        let listing = both((tx, guard), (rx, guard));
+        assert_eq!(
+            check_ena_queue_release(archive, &listing),
+            Ok(()),
+            "{listing}"
+        );
+    }
+    let refusal = |function: &str| {
+        std::format!(
+            "/opt/spdk/lib/librte_net_ena.a's {function} holds no branch on a 64-bit zero test, \
+             the null test of a queue slot that 0002-ena-skip-null-queue-release.patch adds, so \
+             the close of a port that holds a null slot reads through a null pointer; rebuild \
+             with crates/spdk-sys/native/install.sh"
+        )
+    };
+    for plain in unguarded {
+        for (function, listing) in [
+            (rx, both((tx, guards[0]), (rx, plain))),
+            (tx, both((tx, plain), (rx, guards[0]))),
+            (rx, both((rx, plain), (tx, plain))),
+        ] {
+            assert_eq!(
+                check_ena_queue_release(archive, &listing),
+                Err(refusal(function)),
+                "{listing}"
+            );
+        }
+    }
+    // `check_ena_queue_release` requires each matching function body to contain its own guard,
+    // even when the listing repeats the function or `ena_queue_start` contains a guard.
+    let other = disassembled("ena_queue_start", guards[0]);
+    let split = std::format!(
+        "{other}{}{}",
+        both((rx, guards[0]), (tx, guards[0])),
+        disassembled(tx, unguarded[0])
+    );
+    assert_eq!(check_ena_queue_release(archive, &split), Err(refusal(tx)));
+    for (function, defined) in [(rx, tx), (tx, rx)] {
+        let listing = std::format!("{header}{other}{}", disassembled(defined, guards[0]));
+        assert_eq!(
+            check_ena_queue_release(archive, &listing),
+            Err(std::format!(
+                "/opt/spdk/lib/librte_net_ena.a defines no {function}"
+            ))
+        );
+    }
+    let suffixed = both(("eth_ena_rx_queue_release", guards[0]), (tx, guards[0]));
+    assert_eq!(
+        check_ena_queue_release(archive, &suffixed),
+        Err(std::format!(
+            "/opt/spdk/lib/librte_net_ena.a defines no {rx}"
+        ))
     );
 }
 

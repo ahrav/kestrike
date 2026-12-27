@@ -573,6 +573,45 @@ fn the_provenance_is_the_stripped_text_s_lines_or_none() {
     }
 }
 
+#[test]
+fn a_pins_txt_past_its_lines_or_its_bytes_is_a_tool_failure_with_a_report_and_a_receipt() {
+    let at_bound = "- pin\n".repeat(4096);
+    let over = [
+        (format!("{at_bound}- pin\n"), "more than 4096 lines"),
+        ("\u{1}".repeat((1 << 20) + 1), "more than 1048576 bytes"),
+    ];
+    let judged = |name: &str, pins: &str| {
+        let placed = placed(row(name));
+        fs::write(placed.evidence().join("pins.txt"), pins).expect("written");
+        let Derived { report, receipt } = derived(&placed, &Environ::new());
+        let code = json::line(at(members(&report), "code"));
+        let reason = json::line(at(members(&report), "reason"));
+        let completion = json::line(at(members(&receipt), "completion"));
+        let tool = at(members(&receipt), "tool");
+        let provenance = texts(at(members(tool), "provenance")).len();
+        (code, reason, completion, provenance)
+    };
+    let credited = judged("credit-complete-run", &at_bound);
+    assert_eq!(credited.0, "0");
+    assert_eq!(credited.3, 4096);
+    let refused = judged("results-exit-1", &at_bound);
+    assert_eq!((refused.0.as_str(), refused.3), ("1", 4096));
+    for (pins, bound) in &over {
+        let reason = format!("\"pins.txt holds {bound}\"");
+        assert_eq!(
+            judged("credit-complete-run", pins),
+            ("2".to_owned(), reason, "\"tool failure\"".to_owned(), 0),
+            "{bound}"
+        );
+        let kept = judged("results-exit-1", pins);
+        assert_eq!(
+            (kept.0, kept.1, kept.2, kept.3),
+            (refused.0.clone(), refused.1.clone(), refused.2.clone(), 0),
+            "{bound}"
+        );
+    }
+}
+
 /// `judge` writes `report.json` and `receipt.json` as indented JSON with sorted keys, the receipt's
 /// `inputs` holding the digest of the written report, prints the report as one line with sorted keys,
 /// and for a refusal prints `judge-verus: <reason>` on standard error and exits with the report's code.

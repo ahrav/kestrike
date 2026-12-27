@@ -737,6 +737,43 @@ fn a_sequence_at_or_below_the_high_water_mark_refuses() {
 }
 
 #[test]
+fn a_second_copy_under_a_new_sequence_repeats_an_accepted_first_and_is_accepted_behind_a_refused_one()
+ {
+    let session = tenure();
+    let (first, second) = (
+        bound(restart(), &session),
+        at(bound(restart(), &session), 9),
+    );
+    assert_eq!(second.operation, first.operation);
+    assert!(second.sequence > first.sequence);
+    let mut accepted = Ledger::new(&session);
+    let binding = accepted.admit(&authenticated(first), State::Serving);
+    assert_eq!(binding, Binding::Accept);
+    let binding = accepted.admit(&authenticated(second), State::Serving);
+    assert_eq!(binding, Binding::Repeat);
+    assert_eq!(accepted.running(), Some(first.operation));
+    for (state, refusal) in [
+        (State::Recovering, Binding::NotServing),
+        (State::Serving, Binding::Busy),
+    ] {
+        let mut refused = Ledger::new(&session);
+        if refusal == Binding::Busy {
+            let other = at(bound(transfer(), &session), 1);
+            assert_eq!(
+                refused.admit(&authenticated(other), State::Serving),
+                Binding::Accept
+            );
+        }
+        let binding = refused.admit(&authenticated(first), state);
+        assert_eq!(binding, refusal);
+        refused.resumed(operation(1));
+        let binding = refused.admit(&authenticated(second), State::Serving);
+        assert_eq!(binding, Binding::Accept, "behind {refusal:?}");
+        assert_eq!(refused.running(), Some(first.operation));
+    }
+}
+
+#[test]
 fn a_busy_refusal_raises_the_mark_and_the_mark_never_lowers() {
     let session = tenure();
     let first = bound(transfer(), &session);

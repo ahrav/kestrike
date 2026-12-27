@@ -52,7 +52,7 @@ fn read_at(instant: Option<u64>) -> [Option<u64>; 7] {
     read
 }
 
-/// The snapshot of a runtime over the simulated link which was given no request, behind nine turns under `quiet`, with the receives the driver's transport failed in them. The start awaits no session, so the case waits until the owner's READY came in; it then holds the polling thread at the gate, lets `quiet` change the gate, steps the thread nine turns and takes the snapshot with the gate shut, so the nine turns are the only ones under `quiet`. Neither the start nor the wait submits a request, so the engine's two reports hold what a session's opening leaves.
+/// The snapshot of a runtime over the simulated link which was given no request, behind nine turns under `quiet`, with the receives the driver's transport failed in them. The start awaits no session, so the case waits until the owner's READY came in; it then holds the polling thread at the gate, lets `quiet` change the gate, steps the thread nine turns and takes the snapshot with the gate shut, so the nine turns are the only ones under `quiet`. Neither the start nor the wait submits a request, so the engine's fetch report and the driver's counts of refused gets hold what a session's opening leaves.
 fn quiet_link(quiet: impl FnOnce(&Gate)) -> (Counters, usize) {
     let gate: Arc<Gate> = Arc::default();
     let (runtime, _) = link_heard(link_config(), &gate);
@@ -376,7 +376,7 @@ fn a_recovery_that_leaves_the_link_down_or_lost_counts_as_begun_alone_and_each_l
     }
 }
 
-/// A post that may have left a frame with the device begins a recovery behind the turn of its send, and the post itself fails no poll; a send the port then takes none of, with no error, changes nothing. Over the mock port the ring takes no frame and the first post is uncertain: the port keeps the client's opening frame and reports it not taken. The snapshot behind the turn of that send reads one recovery begun, which left the link up, and no failed poll, since that send is short with no error. The client sends its opening frame again, the ring takes none of it, and all four stay as they stood. The burst's report tells that those later sends reached the ring: one frame set aside behind the uncertain post, none taken, and each later frame counted as one the full ring left with the client.
+/// A post that may have left a frame with the device begins a recovery behind the turn of its send, and the post itself fails no poll; a send the port then takes none of, with no error, changes nothing. Over the mock port the ring takes no frame and the first post is uncertain: the port accepts no frame and reports the opening frame as one it may hold. The snapshot behind the turn of that send reads one recovery begun, which left the link up, and no failed poll, since that send returns its count with no error. The client sends its opening frame again, the ring takes none of it, and all four stay as they stood. The burst's report tells that those later sends reached the ring: one frame set aside behind the uncertain post, none accepted by the device, and each later frame counted as one the full ring left with the client.
 ///
 /// The case rejects a count of failed polls that takes the uncertain post or the full ring for a failure, and a recovery that shows a turn behind the post that began it.
 #[cfg_attr(

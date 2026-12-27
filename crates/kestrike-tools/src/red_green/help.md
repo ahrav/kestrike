@@ -86,15 +86,15 @@ Framing covers the lines libtest and the panic hook print around a failure,
 the test ID's own lines and should_panic's echo of its expected text among
 them. A line that opens with `test ID ... ` or `test ID - should panic ... `
 is framing where nothing follows the opening or where libtest's record of the
-outcome does: `ok`, `FAILED`, `FAILED (time limit exceeded)`, `ignored`,
-`ignored, REASON` or `bench: SAMPLES`, each with or without the time
-` <SECONDS>` of `--report-time`. It is framing too where the text behind the
+outcome does: `ok`, `FAILED` or `FAILED (time limit exceeded)`, each with or
+without the time ` <SECONDS>` of `--report-time`, or `ignored`,
+`ignored, REASON` or `bench: SAMPLES`. It is framing too where the text behind the
 opening is itself a framing line or is `stack backtrace:` whole, and a header
 behind the opening opens its block. Any other text behind the opening stays
 searchable, as a test that runs uncaptured on one test thread prints its
 first line there, and the opening bounds a match. Where that text ends in
-`ok`, `FAILED`, `FAILED (time limit exceeded)` or a benchmark's samples, with
-or without the time, the ending is left out of the search: libtest appends
+`ok`, `FAILED` or `FAILED (time limit exceeded)`, with or without the time,
+or in a benchmark's samples, the ending is left out of the search: libtest appends
 its outcome to a print that ends in no line break, and the two read alike.
 The ending is left out behind the opening alone: an outcome that libtest
 appends to a later line of such a print stays searchable with that line.

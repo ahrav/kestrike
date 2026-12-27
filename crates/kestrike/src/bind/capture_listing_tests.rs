@@ -95,7 +95,7 @@ fn a_rule_spelled_behind_an_alias_s_newline_is_no_rule_of_the_host() {
     let kernel = FakeKernel::new(&fixture.host);
     let link = fake_links::ens6().alias("x\n7: from all lookup ens6");
     fake_links::script_addresses(&kernel, &link, &[fake_links::ens6_address()]);
-    let (state, kept) = fixture.host.net_state_listed(&kernel, None, "ens6");
+    let (state, kept) = fixture.host.net_state_listed(&kernel, None, "ens6", None);
     assert_eq!(state.map(drop), Ok(()));
     let rules = kept.classes().rules;
     assert!(rules.whole && rules.listed.is_empty(), "{rules:?}");
