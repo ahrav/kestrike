@@ -1209,7 +1209,7 @@ fn addressable(named: &NamedCheckpoint, layout: &Layout) -> bool {
 /// which its completion fences and reads the warm source from (LAST-READ-JUDGED); the sequence drops the record
 /// that its shard read ahead of the preempt returns and checks that read's tenure and active volume alone. The
 /// host's park behind a restart that ended refused `Check::Named` or the page cap's `Check::Coverage` judges each
-/// of its reads of the restart role by them, and ends once one passes both (`host::incarnation`'s ONE-EXIT).
+/// of its reads of the restart role by this function, and ends once one passes it (`host::incarnation`'s ONE-EXIT).
 pub(crate) fn completable(shard: &ShardRecord, layout: &Layout) -> Result<(), Check> {
     shard.within_limit().map_err(Check::PastLimit)?;
     #[cfg(test)]

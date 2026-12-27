@@ -3,7 +3,7 @@
 //! the warm volume,
 //! whose shard record names a standby on another host. The cases of the host's health turn this host's agent in
 //! each call of the park over the status the link's cell holds; that agent also waits as the standby of a second
-//! shard whose owner falls silent, so its turns show whether the host can still be named for that shard. The
+//! shard whose owner falls silent, so its turns show the nomination for that shard beside the health bit. The
 //! cases of the park's status, of its wake and of another shard's name beside it read the cell in each call of
 //! the park, and the report an agent seals of what the cell held.
 
@@ -142,8 +142,9 @@ type Turns = Rc<RefCell<Vec<(Vec<Status>, bool, bool)>>>;
 /// shard that names host 13 owner and this host standby, whose waiting process reports in the first turn, and
 /// host 13 sends no heartbeat. The turns follow the windows of the detector: the first at time zero with the
 /// sync, one at each of the next three window closes, a second at the third close with the SILENT votes of
-/// probers 21 and 22 on every open probe round, and one a window later with their votes again, where a healthy
-/// observer nominates its waiting process. Each turn takes the status the link's cell holds.
+/// probers 21 and 22 on every open probe round, and one a window later with their votes again, where the
+/// observer nominates its waiting process, whatever its own health bit reads. Each turn takes the status the
+/// link's cell holds.
 fn observing(link: &Link, owned: ShardRecord) -> (impl FnMut(), Turns) {
     let (own, h) = (owned.owner, watch_bounds().detect.h);
     let mut agent = Agent::new(
@@ -218,10 +219,11 @@ fn read_of(read: &Turns) -> ([bool; 6], bool) {
 /// A restart parked ahead of a served tenure on a record that no host can complete on is a refusal its host
 /// knows, and no failure of the host. On each of the two grounds the restart refuses and parks with a standby
 /// named on another host, and the agent turns in each call of the park, past its restart grace from the fourth
-/// turn on. The host reads healthy behind every turn, and the agent nominates its waiting process for the second
-/// shard, whose owner fell silent: the nomination is not declined for the observer's health. A park that
-/// published nothing behind its `Starting` status would read silent past the grace, the host unhealthy, and the
-/// nomination declined.
+/// turn on. The park's status reaches the agent in each call of the park, so the host reads healthy behind every
+/// turn, and the agent nominates its waiting process for the second
+/// shard, whose owner fell silent. A park that
+/// published nothing behind its `Starting` status would read silent past the grace and its host unhealthy, as the
+/// control below reads; the nomination goes out either way, since the observer's own health bit bars none.
 #[test]
 fn a_restart_parked_on_a_record_no_host_can_complete_on_leaves_its_host_healthy_and_nameable_past_the_grace()
  {

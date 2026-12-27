@@ -45,12 +45,13 @@
 //!   (`recover::uncompletable_status`). That park publishes from its start, under another shard's name too, and
 //!   judges no role read for such a name: it keeps the status of its refusal where the name comes and goes. It
 //!   ends [`Rerun::RoleChanged`] at its first role read, the park's first among them, that returns the restart
-//!   role over a shard record that passes both checks (`restart::completable`): it clears its parked status at
+//!   role over a shard record that passes the checks of `restart::completable`: it clears its parked status at
 //!   that end, and the next incarnation runs the restart. A pair that carries another shard's name reads as a
 //!   retired role, which keeps the park, so the park ends on no read of such a pair. A restart refused for want
 //!   of a holder parks on the status of its refusal as well (`recover::unheld_status`). Every other park that a
-//!   restart's refusal leaves with no served tenure keeps the rules above and publishes nothing as it begins,
-//!   the park on a record that names suffixes alone and the park behind a host-local refusal among them. A
+//!   shared-reach restart's refusal leaves with no served tenure keeps the rules above and publishes nothing as
+//!   it begins, the park on a record that names suffixes alone and the park behind a host-local refusal among
+//!   them. A
 //!   standby's wait that
 //!   ends ahead
 //!   of a tenure ends
@@ -392,7 +393,8 @@ pub struct Unbegun<'a, D: Disk> {
     pub foreign: bool,
     /// The parked status of a shared-reach restart that refused a shard record that no host can complete on
     /// (`recover::uncompletable_status`), which the park behind this end publishes from its start, under another
-    /// shard's name too, until a read of the restart role returns a record that passes both checks (ONE-EXIT).
+    /// shard's name too, until a read of the restart role returns a record that passes the checks of
+    /// `restart::completable` (ONE-EXIT).
     /// `None` for every other end.
     pub unrepaired: Option<Status>,
     /// The final status of this end where its hand-over failed on every try: the [`held_status`] of a restart
@@ -2317,8 +2319,9 @@ impl<'s, 'a, 'm, 'l, P: Platform, D: Disk, T, S, L> Unstopped<'s, 'a, 'm, 'l, P,
 /// A park behind a shared-reach restart's refusal of a shard record that no host can complete on (`repairable`,
 /// ONE-EXIT) begins with `status`, the status of that refusal, and with no `named`: it judges no role read for
 /// another shard's name and keeps its status where such a name comes and goes. It ends [`Rerun::RoleChanged`] at
-/// its first role read, the park's first among them, that returns `role` over a shard record that passes both
-/// checks of [`restart::completable`], and clears its parked status at that end, as the end on a name that left
+/// its first role read, the park's first among them, that returns `role` over a shard record that passes the
+/// checks of [`restart::completable`], the writer's LSN bound and the two grounds of the refusal, and clears its
+/// parked status at that end, as the end on a name that left
 /// does. A pair that carries another shard's name reads as a retired role (`recover::classify`), which keeps the
 /// park, so the park ends on no read of such a pair.
 ///
@@ -2363,7 +2366,7 @@ fn parked<S: Store, L: WatermarkLog>(
     let mut took = status.get().is_some() && named.take().is_some();
     let seen = |read: &Surveyed| {
         // The wake of a park on a record that no host can complete on: a read of the park's role over a record
-        // that passes both of the restart's last record checks ends the park, which hands back no parked status,
+        // that passes the checks of `restart::completable` ends the park, which hands back no parked status,
         // as the end on a name that left does below.
         let repaired = repairable
             && matches!(read, Ok((read, volume, record))
