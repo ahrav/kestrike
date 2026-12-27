@@ -44,10 +44,11 @@ const LANDED: &[Row] = &[
     ("AttachmentEra", (2, u32::MAX), (2, 2)),
     ("TakeoverFence", (2, u32::MAX), (2, 2)),
     ("WaveGrade", (1, u32::MAX), (1, 1)),
+    ("GenerationWait", (1, 1), (1, 1)),
 ];
 
 /// `ENTERED` records the initial row for each family introduced in this build.
-const ENTERED: &[Row] = &[("GenerationWait", (1, 1), (1, 1))];
+const ENTERED: &[Row] = &[];
 
 /// `TABLE` is this build's `FormatSet::current()` written as rows, one for each family.
 const TABLE: &[Row] = &[
@@ -73,7 +74,7 @@ const TABLE: &[Row] = &[
     ("Probe", (1, 1), (1, 1)),
     ("AttachmentEra", (2, u32::MAX), (2, 2)),
     ("TakeoverFence", (2, u32::MAX), (2, 2)),
-    ("WaveGrade", (1, u32::MAX), (1, 1)),
+    ("WaveGrade", (2, u32::MAX), (2, 2)),
     ("GenerationWait", (1, 1), (1, 1)),
 ];
 
@@ -149,7 +150,12 @@ no reconciler executable that a zone's deployment can start seals it and \
 the evaluator has read each status sealed in it or that status is discarded on record \
 (the section on the sealed status's schema in docs/agents/reconciler.md and the status paragraph of RB-rollback)";
 
-const BREAKS: [Break; 28] = [
+const GRADE_ROAD: &str = "\
+ahead of the first Start of a release whose target keeps the later wave grade, the zone's reconciler runs that \
+target's build or a later one, by step 1 of RB-wave: the gate of a reconciler that keeps the earlier grade \
+refuses that Start and holds such a release that a Start installed, and it admits a Rollback of another release";
+
+const BREAKS: [Break; 29] = [
     Break {
         family: "Mappings",
         change: "bind-by-kind",
@@ -403,6 +409,21 @@ const BREAKS: [Break; 28] = [
                 writes: (0, 2),
             },
             work: "format-step-migrations",
+        },
+    },
+    Break {
+        family: "WaveGrade",
+        change: "parked-entry-is-no-standby",
+        migration: Migration::Crossing {
+            before: Versions {
+                reads: (1, u32::MAX),
+                writes: (1, 1),
+            },
+            after: Versions {
+                reads: (2, u32::MAX),
+                writes: (2, 2),
+            },
+            road: GRADE_ROAD,
         },
     },
 ];
@@ -883,10 +904,19 @@ fn a_rule_number_that_moved_with_no_recorded_break_is_reported() {
         ["TakeoverFence 1 to 2 is refused with no break that holds its two rows"]
     );
     assert_eq!(
-        unrecorded(&moved("WaveGrade", 2), &BREAKS),
-        ["WaveGrade 2 to 1 is refused with no break that holds its two rows"]
+        unrecorded(&moved("WaveGrade", 3), &BREAKS),
+        ["WaveGrade 3 to 2 is refused with no break that holds its two rows"]
     );
-    for (name, version) in [("TakeoverFence", 2), ("WaveGrade", 1)] {
+    let landed = (LANDED.iter()).find(|row| row.0 == "WaveGrade");
+    assert_eq!(landed.map(versions), Some(rule(1)), "the landed grade");
+    let without: Vec<Break> = (BREAKS.into_iter())
+        .filter(|each| each.family != "WaveGrade")
+        .collect();
+    assert_eq!(
+        unrecorded(LANDED, &without),
+        ["WaveGrade 1 to 2 is refused with no break that holds its two rows"]
+    );
+    for (name, version) in [("TakeoverFence", 2), ("WaveGrade", 2)] {
         assert_eq!(
             unrecorded(&moved(name, version), &BREAKS),
             [""; 0],

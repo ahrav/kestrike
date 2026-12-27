@@ -461,8 +461,8 @@ fn unhealthy_rows() -> Vec<(&'static str, Arrange, Grade)> {
 fn the_wave_grade_s_answers_stand_beside_its_version() {
     assert_eq!(
         grade::VERSION,
-        1,
-        "the tables hold the answers of wave grade 1: write the answers of the version this build keeps"
+        2,
+        "the tables hold the answers of wave grade 2: write the answers of the version this build keeps"
     );
     let saved: Vec<(&'static str, Arrange, Grade)> = vec![
         ("a checkpoint named at the admission", |_, _| {}, FULL),
@@ -484,12 +484,12 @@ fn the_wave_grade_s_answers_stand_beside_its_version() {
         .filter_map(|(saved, (name, arrange, expected))| {
             let read = graded_behind(saved, arrange);
             (read != expected)
-                .then(|| format!("{name}: {read:?}, where grade 1 reads {expected:?}"))
+                .then(|| format!("{name}: {read:?}, where grade 2 reads {expected:?}"))
         })
         .collect();
     assert!(
         changed.is_empty(),
-        "the grade's rule changed under `grade::VERSION` 1: raise `VERSION` in `failover/rollout/grade.rs` \
+        "the grade's rule changed under `grade::VERSION` 2: raise `VERSION` in `failover/rollout/grade.rs` \
          where a healthy grade requires more or a halt reads a further field, and write the new answers: \
          {changed:#?}"
     );
