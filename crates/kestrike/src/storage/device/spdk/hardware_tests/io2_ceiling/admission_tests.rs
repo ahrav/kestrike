@@ -302,11 +302,16 @@ fn a_refused_path_is_stated_with_its_variable_its_value_and_its_rule() {
 fn an_input_that_the_lock_s_acquisition_can_remove_is_refused_ahead_of_it() {
     use std::os::unix::fs::MetadataExt;
     let _live = crate::bind::fixture::Live::enter();
-    // The entry `name` of a fresh state directory as the manifest or as fio's program, handed to the guard and the lock: what they gave, and whether the entry stands behind them.
+    // The entry `name` of a fresh state directory as the manifest or as fio's program, handed to the guard and the lock: what they gave, and whether the same entry stands behind them.
     let entered = |name: &str, manifest: bool| {
         let (state, beside) = (Dir::new(), Dir::new());
         let (entry, apart) = (state.path().join(name), beside.path().join("apart"));
         std::fs::write(&entry, "").unwrap();
+        let numbers = || {
+            let found = std::fs::symlink_metadata(&entry).ok();
+            found.map(|found| (found.dev(), found.ino(), found.len()))
+        };
+        let made = numbers();
         let (given, fio) = match manifest {
             true => (&entry, &apart),
             false => (&apart, &entry),
@@ -319,7 +324,8 @@ fn an_input_that_the_lock_s_acquisition_can_remove_is_refused_ahead_of_it() {
         let unlocked = |held: &Path| unlocked(&var, &inputs, held, fio);
         let device = beside.path().join("device");
         let taken = guarded_lock_beside(state.path(), owner, &device, unlocked, OwnerLock::acquire);
-        (taken.map(drop), entry.exists(), entry.display().to_string())
+        let stands = made.is_some() && numbers() == made;
+        (taken.map(drop), stands, entry.display().to_string())
     };
     let digest = "0123456789abcdef".repeat(4);
     for name in [
