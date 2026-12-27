@@ -201,6 +201,14 @@ line:
 A parked client ignores SIGINT, SIGHUP and SIGQUIT, so the terminal's interrupt, hangup and
 quit end no park, and neither does SIGTERM, which its guard holds.
 
+A start that its registration or its port's attach refuses has its network
+function shown stopped ahead of everything its release gives back. Where
+that stop is not shown, the start parks with its arena mapped and its
+registration standing where one was made, and its `end` record names
+`PortStop` as held where the record was published: the reading of the two
+records below then refuses a later start in that state directory until the
+record is removed.
+
 A client's stop is unresolved where it parked, where its process is gone
 with neither an `END` line of its run nor a refusal ahead of its first stage
 in that boot's journal, where its `END` line or its `end` record names a
