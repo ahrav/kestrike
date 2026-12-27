@@ -2167,6 +2167,7 @@ fn one_row(handle: &Handle) -> PeerRow {
             activations: u64::MAX,
             active: None,
         },
+        other_version: None,
     };
     let mut rows = [stood; 2];
     assert_eq!(

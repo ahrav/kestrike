@@ -1603,5 +1603,8 @@ mod progress_tests;
 #[path = "serve_record_tests.rs"]
 pub(crate) mod record_tests;
 #[cfg(test)]
+#[path = "serve_suspend_tests.rs"]
+mod suspend_tests;
+#[cfg(test)]
 #[path = "serve_tests.rs"]
 pub(crate) mod tests;
