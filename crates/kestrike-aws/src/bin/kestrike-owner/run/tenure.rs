@@ -70,8 +70,8 @@
 //!   status period at the most for the relay's take of its `Starting` status, so that status is on its way
 //!   to the supervisor ahead of the role read. The relay places itself on the recovery CPUs ahead of its
 //!   first take: a thread the owner's thread starts inherits the owner's one CPU, where a relay would wake
-//!   beside the owner's poll. A relay whose placement fails relays nothing, and the body says so once,
-//!   ahead of the incarnation. The incarnation
+//!   beside the owner's poll. A relay whose start or placement fails relays nothing, and the body says so
+//!   once, ahead of the incarnation. The incarnation
 //!   holds a sender for as long as it runs, and the relay ends when that sender drops, at the
 //!   incarnation's return and where it unwinds. Each status the cell still holds and the final status the
 //!   incarnation returned unpublished are then written from the body's thread, so the run's last frame
@@ -510,7 +510,7 @@ where
         if let Some(mut pipe) = status {
             let cell = &link.status;
             let (placed, placement) = mpsc::sync_channel(1);
-            threads.spawn(move || {
+            let started = std::thread::Builder::new().spawn_scoped(threads, move || {
                 let applied = cpus.apply_current();
                 let relays = applied.is_ok();
                 let _ = placed.send(applied);
@@ -518,14 +518,20 @@ where
                     frames::relay(cell, &mut pipe, published);
                 }
             });
-            // The handoff is this thread's own, so this thread says what the relay's placement refused.
-            if let Ok(Err(error)) = placement.recv() {
-                said(
+            // The handoff is this thread's own, so this thread says what the relay's start or its placement
+            // refused.
+            match started.map(|_| placement.recv()) {
+                Err(error) => said(
+                    err,
+                    format_args!("the status relay did not start and relays nothing: {error}"),
+                ),
+                Ok(Ok(Err(error))) => said(
                     err,
                     format_args!(
                         "the status relay is not placed on the recovery CPUs and relays nothing: {error}"
                     ),
-                );
+                ),
+                Ok(_) => {}
             }
         }
         let _publishing = publishing;
