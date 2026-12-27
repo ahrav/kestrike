@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 84 |
+| Revision | 85 |
 | Status | DRAFT |
 | Outcome | The operator knows what the recovery alarm means and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `recovery` and whose `runbook` is this guide. The rows `hold-no-holder`, `suffix-only`, `recovery-stuck`, `shard-blocked`, `shard-recovering`, `fresh-refused`, `owner-stalled`, `owner-ended-fault`, `metadata-unsupported`, `first-format-held`, `replacement-held` and `volume-unnamed` name their procedures directly. An owner entry that reads `entries.metadata` `unsupported`, `foreign-format`, `format-mismatch` or `slot-unreadable` fires no row of this guide; [the section below](#an-owner-entry-that-reads-entriesmetadata-unsupported) routes it. An owner entry that reads `other-device` or `blank-device` fires no row either; [its section below](#an-owner-entry-that-reads-entriesmetadata-other-device-or-blank-device) routes it. An owner entry with `entries.metadata` `unloadable` that RB-blocker's step 3 sends to the row `load-refused` enters at that row. |
@@ -362,7 +362,8 @@ decoded row of the checkpoint, also one that a later stage would omit. Where tho
 entries is judged behind the clock's verdict and behind the conversion: a load whose restored entries pass the
 capacity and that may hold a present pair reads `unrestorable` with the cause `clock` under an untrusted clock and
 is held where no earlier refusal stands. Under a trusted reading the conversion can still refuse a pair
-`unrestorable` with the cause `clock` or `saved`; behind it the restored entries read `units` while they pass the
+`unrestorable` with the cause `clock` or `saved`, and a kept row of the incarnation 0 `unrestorable` with the cause
+`saved` for its incarnation; behind it the restored entries read `units` while they pass the
 capacity, and a set within the capacity still meets the load's later checks. That `units` carries the cause
 `limit` where the restored units pass the capacity also once the entries are left out that the load's reading
 keeps as expired members, and no cause where they fit it then: the storage is sound and the load holds. Where
@@ -418,7 +419,10 @@ cold fallback covers the refusal
 ([RB-blocker](RB-blocker.md#the-cold-fallback-behind-an-unloadable-warm-load)): where the owner's composition
 calls it and each further condition of that section holds, the refusing tenure clears the named checkpoint and
 the next incarnation opens cold; where the composition does not call it, a condition is unmet or the clear does
-not commit, the checkpoint stays named and each next start loads warm and is refused the same way. No step
+not commit, the checkpoint stays named and each next start loads warm and judges it again. That start is refused
+the same way while what decided the refusal stands. Where a kept entry decided it, as a row of the incarnation 0
+does under `saved`, a start whose trusted reading omits that entry as expired is not refused for it and opens
+where its other checks pass. No step
 deletes, formats or detaches saved state:
 [RB-blocker](RB-blocker.md#a-volume-whose-stored-format-this-build-refuses) states the rule against formatting,
 detaching or deleting a refused volume by hand. The link names that rule alone: an `unrestorable` label is no
