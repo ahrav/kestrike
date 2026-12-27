@@ -1034,11 +1034,16 @@ fn the_bound_run_takes_its_handle_on_single_reach_and_its_reservation_limits_on_
                 assert_eq!(kept, Some(limits), "{name}");
             }
             Reach::Instance | Reach::Attached => {
-                let records = records.expect("a single-reach run holds a handle");
+                let mut records = records.expect("a single-reach run holds a handle");
                 let enrolled = records.enrolled().map(|read| *read.value());
                 assert!(
                     enrolled == Some(persisted),
                     "{name}: the handle's enrolled read is the persisted bump"
+                );
+                assert_eq!(
+                    records.enrolled_own(&session),
+                    Ok(crate::host::renewal::Own::Matched),
+                    "{name}: the handle's enrolled read carries the version the store holds the bump at"
                 );
                 assert_eq!(kept, None, "{name}");
             }
@@ -1091,10 +1096,15 @@ fn tenancies_drawn_ahead_take_their_sessions_in_the_order_they_open() {
     for (at, draw) in draws.into_iter().enumerate() {
         let tenancy = draw.take(&setup.lock).unwrap();
         let record = shard_now(&setup.lock);
-        let records = tenancy.records.expect("a single-reach store handle");
+        let mut records = tenancy.records.expect("a single-reach store handle");
         let read = records.enrolled().expect("the bump's read");
         assert_eq!(record.attempts as usize, at + 1);
         assert_eq!(read.value(), &record, "draw {at} holds the current record");
+        assert_eq!(
+            records.enrolled_own(tenancy.authority.session()),
+            Ok(crate::host::renewal::Own::Matched),
+            "draw {at} holds the current record at the version the store holds it at"
+        );
         assert_eq!(
             tenancy.authority.session().target().attempts,
             record.attempts,

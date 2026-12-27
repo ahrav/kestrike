@@ -3158,28 +3158,26 @@ fn an_unwind_inside_a_wait_reaches_the_caller_behind_the_separate_drop_of_each_l
 }
 
 #[test]
-fn a_fresh_single_reach_acquisition_refused_at_its_admission_on_every_start_fires_fresh_refused_alone()
+fn a_fresh_single_reach_acquisition_refused_at_its_admission_on_every_start_fires_fresh_refused_alone_among_the_entry_rows()
  {
-    use crate::failover::admission::AdmissionError;
+    use super::recover::fresh_rerun_status;
     use crate::failover::report::alarm_tests::{
         catalog, entry_rows, fired_on_entries, row, window_of,
     };
-    use crate::failover::report::{
-        Ended, Phase, RecordedRole, RecoveryOutcome, RecoveryStatus, VolumeEntry,
-    };
+    use crate::failover::report::{RecoveryOutcome, RecoveryStatus};
     use crate::storage::SpdkAttachError;
-    let refusal = SpdkAttachError::Authority(AdmissionError::Unattached);
+    let refusal = SpdkAttachError::KernelBinding;
     for reach in reaches() {
         let record = single(fresh_tests::shard_record(0), reach);
         let store = fresh_store(record);
         let arena = arena_with(16, 9);
         let gate = HostGate::qualified();
         let own = fresh_tests::own();
-        let start = || {
+        let log = fresh_tests::Log::default();
+        let mut local = fresh_tests::records(&log);
+        let mut start = || {
             let device = media(MEDIA);
             let (disk, control) = disk_over(&device, Some(reach), own);
-            let log = fresh_tests::Log::default();
-            let mut local = fresh_tests::records(&log);
             let refused = refusal.clone();
             let fencer = single_fencer(
                 &gate,
@@ -3209,14 +3207,19 @@ fn a_fresh_single_reach_acquisition_refused_at_its_admission_on_every_start_fire
             let exit = ended(recovery);
             assert_eq!(medium(&control), 0, "{reach:?}: no medium command");
             assert_eq!(shard_now(&store), record, "{reach:?}: E stays 0");
-            (exit, status.recovery(0))
+            (exit, status)
         };
-        let (exit, part) = start();
+        let (exit, status) = start();
         assert_eq!(
             start(),
-            (exit.clone(), part),
-            "{reach:?}: the next start refuses alike"
+            (exit.clone(), status),
+            "{reach:?}: the next start, over the host-local records the first start left, refuses alike"
         );
+        assert!(
+            !local.refused,
+            "{reach:?}: the refused admission retains no refusal marker in the host-local records"
+        );
+        let part = status.recovery(0);
         assert_eq!(
             (exit.clone(), part.kind, part.outcome, part.check, part.next),
             (
@@ -3228,13 +3231,14 @@ fn a_fresh_single_reach_acquisition_refused_at_its_admission_on_every_start_fire
             ),
             "{reach:?}: the refused admission reruns and reads driver with next stop"
         );
-        let entry = VolumeEntry {
-            role: Some(RecordedRole::Owner),
-            recovery: part,
-            phase: Some(Phase::Starting),
-            ended: Some(Ended::from(&exit)),
-            ..VolumeEntry::unobserved(fresh_tests::holder().volume, shard())
-        };
+        let key = (
+            &fresh_tests::holder(),
+            shard(),
+            crate::host::link::tests::run(7),
+        );
+        let handed = fresh_rerun_status(key, &exit, &status, 0);
+        let entry = handed.and_then(|status| status.entry);
+        let entry = entry.expect("the rerun's final status holds an entry");
         let (counted, timed) = entry_rows();
         let longest = counted.iter().map(|id| window_of(id)).max();
         let longest = longest.expect("a counted row");
@@ -3246,7 +3250,7 @@ fn a_fresh_single_reach_acquisition_refused_at_its_admission_on_every_start_fire
         assert_eq!(
             fired,
             [("fresh-refused", 1)],
-            "{reach:?}: the rows that count reports, over {} reports of the refusal",
+            "{reach:?}: the entry-scoped rows that count reports, over {} reports of the entry the rerun's final status holds",
             longest + 1
         );
         let timed: Vec<(&str, &str)> = (timed.iter())
@@ -3255,7 +3259,7 @@ fn a_fresh_single_reach_acquisition_refused_at_its_admission_on_every_start_fire
         assert_eq!(
             timed,
             [("store-unknown-rate", "entries.store.unknown")],
-            "{reach:?}: the one timed row reads a store count, which the entry holds unchanged"
+            "{reach:?}: the one timed entry-scoped row reads a store count, which the entry holds unchanged"
         );
         assert_eq!(
             row(&catalog(), "fresh-refused")["runbook"],

@@ -799,6 +799,7 @@ fn an_unenrolled_labeled_start_holds_ahead_of_an_issued_facade_and_of_a_refused_
             enrolled.exit
         );
         held_ahead_of(state, (Handle::Fresh, Read::Absent), behind);
+        held_ahead_of(state, (Handle::Absent, Read::Named), behind);
     }
 }
 
