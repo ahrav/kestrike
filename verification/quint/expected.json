@@ -2185,7 +2185,7 @@
     "suffix-run-crossLevelDamage-reached": {"outcome": "violation unreached"},
     "suffix-run-exhaustedSuccessor": {"outcome": "ok runSafety", "distinct": 20},
     "suffix-run-exhaustedSuccessor-reached": {"outcome": "violation unreached"},
-    "suffix-run-fallBackUnnames": {"outcome": "ok runSafety", "distinct": 11},
+    "suffix-run-fallBackUnnames": {"outcome": "ok runSafety", "distinct": 17},
     "suffix-run-fallBackUnnames-reached": {"outcome": "violation unreached"},
     "suffix-run-frontierBehindHole": {"outcome": "ok runSafety", "distinct": 12},
     "suffix-run-frontierBehindHole-reached": {"outcome": "violation unreached"},

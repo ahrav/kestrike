@@ -820,12 +820,11 @@ laid this way under five recordings: the 44 input rows of `coverage_recorded.jso
 of its copy of the model from the tool's `quint-check cases` at that commit, the two command rows the
 copy's byte length as well, and each keeps every other part of its first record.
 The suffix model whose recovery takes no step over a history damaged from the cut to a certified end was laid
-this way under four recordings: 17 case rows and one row of `prefixed_violations` of `suffix_recorded.json`,
-which keeps its other rows and the blob
-they were taken over, every row of `suffix_run_recorded.json`, the model's pin and 13 rows of `join_recorded.json`
-and 29 rows of `join_cli_recorded.json`. The twelve cases that left the family with that change are out of the
-first two: their case rows of `suffix_recorded.json`, and their entries of the roster row of
-`suffix_run_recorded.json`.
+this way under four recordings: 20 case rows and one row of `prefixed_violations` of `suffix_recorded.json`,
+which keeps its other rows and the blob they were taken over, every row of `suffix_run_recorded.json`, the
+model's pin and 13 rows of `join_recorded.json` and 29 rows of `join_cli_recorded.json`. The twelve cases that
+left the family with that change are out of the first two: their case rows of `suffix_recorded.json`, and their
+entries of the roster row of `suffix_run_recorded.json`.
 Each of these recordings states in `again.command` how the tool gave the rows. The tool
 `tenure-fixtures` wrote the 21 traces at the commit that `traces_recorded.json` names, and its own
 recording is `quint_check/tenure/writer_recorded.json`. The eighteen cases of the resume stand in
