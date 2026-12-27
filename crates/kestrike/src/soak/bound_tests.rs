@@ -27,7 +27,7 @@ use crate::storage::Phase;
 use crate::storage::device::connect::HELD;
 use crate::storage::device::sim::{SimConfig, SimControl, SimDisk};
 use crate::storage::device::{
-    Call, ReservationLimits, SpdkAttachError, calls, cell_cpus_of, scripted_attached,
+    Call, Operation, ReservationLimits, SpdkAttachError, calls, cell_cpus_of, scripted_attached,
     scripted_device_commanded, scripted_registers, scripted_silent, scripted_silent_over,
 };
 use crate::storage::gate_fixture::{self, Reserving, gate_log, reserving};
@@ -1634,6 +1634,84 @@ fn four_polls_retire_a_read_on_every_read_command_of_the_shape_eight_a_poll() {
         assert!(matches!(ended.closed, Closed::Drained(_)));
     }
     assert_eq!(drain(&mut storage), Ok(()));
+}
+
+/// What a close records whose read-back reads nine keys back while the device holds every read. Nine keys are
+/// published, and the read-back issues one single-command read for each. The device holds all nine; as the
+/// read-back's patience passes at a pass's head, it releases the first `released` of them and keeps the rest.
+/// Returns the close's failure and whether it drained.
+fn closed_over_nine_held_read_back_reads(released: usize) -> (Option<SoakFailure>, bool) {
+    const KEYS: u8 = 9;
+    let storage = soak_storage(&SMALL_BODIES, TestPlatform::heap(4096));
+    let arena = sim_arena();
+    let patience = Duration::from_millis(200);
+    let config = SoakConfig {
+        patience,
+        ..SMALL_BODIES
+    };
+    let (mut soak, control, _registry) = reserved_soak(&storage, &arena, config);
+    for key in 0..KEYS {
+        publish(&mut soak, key);
+    }
+    assert!(
+        soak.witnesses.served,
+        "premise: the volume served, so the close reads its keys back"
+    );
+    let held = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let (holds, device) = (Rc::clone(&held), control.clone());
+    super::AT_READ_BACK.set(Some(Box::new(move || {
+        for command in device.held() {
+            let read = command.operation == Operation::Read && !command.posted;
+            if read
+                && !holds.borrow().contains(&command.token)
+                && device.try_hold(command.token).is_ok()
+            {
+                holds.borrow_mut().push(command.token);
+            }
+        }
+    })));
+    let passed = Rc::new(Cell::new(false));
+    let (holds, passes, device) = (Rc::clone(&held), Rc::clone(&passed), control.clone());
+    super::AT_EXPIRY.set(Some(Box::new(move |head| {
+        if head && !passes.get() && holds.borrow().len() == usize::from(KEYS) {
+            for token in holds.borrow().iter().take(released) {
+                device.release(*token);
+            }
+            std::thread::sleep(patience);
+            passes.set(true);
+        }
+    })));
+    let ended = soak.close();
+    super::AT_READ_BACK.take();
+    super::AT_EXPIRY.take();
+    assert!(
+        passed.get(),
+        "premise: the device held nine read-back reads, and the patience passed at a pass's head"
+    );
+    (ended.failure, matches!(ended.closed, Closed::Drained(_)))
+}
+
+/// The read-back's deadline credits every read whose completion stands ready at the device. The device releases
+/// nine read-back reads as the patience passes, so nine completions stand ready at the deadline's poll, one more
+/// than the 8 terminals a poll applies, and the close ends with no failure and drains. A read-back that sweeps
+/// its deadline behind one poll marks the ninth read Stalled.
+#[test]
+fn nine_reads_whose_completions_stand_ready_at_the_read_back_s_deadline_are_each_credited() {
+    assert_eq!(closed_over_nine_held_read_back_reads(9), (None, true));
+}
+
+/// The read-back's deadline waits for no completion that has not come. The device releases eight of nine
+/// read-back reads as the patience passes and keeps the ninth, whose completion never stands ready, and the close
+/// ends Stalled. A read-back that polls until its ledger holds no read never ends here, and one that credits
+/// every read of its ledger at the deadline ends with no failure.
+#[test]
+fn a_read_the_device_keeps_beside_eight_ready_ones_at_the_read_back_s_deadline_ends_the_close_stalled()
+ {
+    let (failure, _drained) = closed_over_nine_held_read_back_reads(8);
+    assert!(
+        matches!(failure, Some(SoakFailure::Stalled { .. })),
+        "{failure:?}"
+    );
 }
 
 #[test]
