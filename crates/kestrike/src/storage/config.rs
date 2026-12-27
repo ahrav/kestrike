@@ -239,8 +239,7 @@ pub enum ConfigError {
     /// `low_units` lies outside `reserve_units + Cmax ..= P - P mod c`, where
     /// `Cmax` is the largest object's charged units, `P` the payload units
     /// and `c` the units of the largest object's first extent. The upper
-    /// bound is the empty volume's placeable units, the most headroom any
-    /// volume holds.
+    /// bound is the empty volume's placeable units.
     LowUnitsOutOfRange {
         low_units: u64,
     },
@@ -637,27 +636,21 @@ impl ValidatedConfig {
 
     /// An empty volume's placeable units, `P - P mod c`, with `P` the
     /// payload units and `c` the units of the largest object's first
-    /// extent. Headroom counts each maximal free run's whole charges of `c`
-    /// units, and the empty volume maximizes their total across allocation
-    /// states.
+    /// extent.
     #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
     #[inline]
     pub fn placeable_ceiling(&self) -> u64 {
         super::extent::empty_placeable(self.geometry.payload_units(), self.largest.units(0))
     }
 
-    /// The most placeable units of a volume that holds one object of `c` units, `c` the units of the largest
-    /// object's first extent: `f(P - c)`, with `P` the payload units and `f` the count of
-    /// [`placeable_ceiling`](Self::placeable_ceiling). The free units of such a volume are at most `P - c`, and
-    /// `f` of the free units bounds the placeable units in every allocation state: one free run attains the
-    /// bound, and separate free runs each lose a remainder of their own. Under a `low_units` above this count
-    /// a volume that holds such an object reads short of units while no eviction is in flight.
+    /// The free units of a volume that holds one object of `c` units, `c` the units of the largest object's
+    /// first extent: `P - c`, with `P` the payload units. Under a `low_units` above this count a volume that
+    /// holds such an object reads short of units while no eviction is in flight.
     #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
     #[inline]
-    pub fn placeable_beside_largest(&self) -> u64 {
+    pub fn free_beside_largest(&self) -> u64 {
         let charge = self.largest.units(0);
-        let free = self.geometry.payload_units().saturating_sub(charge);
-        super::extent::empty_placeable(free, charge)
+        self.geometry.payload_units().saturating_sub(charge)
     }
 
     /// The structural floor of `low_units` for an owner admitting `promises`
