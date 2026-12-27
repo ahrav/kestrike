@@ -78,6 +78,13 @@ The first word names the kind, and `io2` is the one kind the tool holds. `tree` 
 start tree, as a worktree of the checkout that holds the launcher, and names no entry. It stands below
 no directory that holds a Cargo configuration file, `.cargo/config.toml` or `.cargo/config`: the
 checkout holds one, so a `tree` inside the checkout, under its `target` directory among them, is refused.
+An operator whose clone stands below a directory that holds such a file, and who names a `tree` below
+that directory, reads `baseline-executor: <file> is a Cargo configuration file outside the start tree`
+behind exit 1, with nothing written. He leaves the file and the clone where they are and names a `tree`
+below another directory, above which no such file stands: Cargo starts the executor's build in the start
+tree and reads the configuration files of that tree, of the directories above it and of its home, so a
+file that stands above the clone alone reaches the launcher's build of the tools' binary and not the
+executor's.
 `into` is the
 directory that receives the copy, one directory for each build. Both are absolute paths, and `into` holds
 no character but the letters `A` to `Z` and `a` to `z`, the digits, `/`, `.`, `_` and `-`, so the copy's
@@ -105,6 +112,8 @@ in this file or beside it.
   is: it refuses an `into` that holds a character outside `A-Z a-z 0-9 / . _ -` ahead of any write, so the
   line stays one line and holds no white space inside the path, and two builds of the same two commits
   made into two directories print two lines that differ, also where their bytes and digests are equal.
+  The executor's bytes hold the absolute path of its start tree, so a comparison of two builds by their
+  digests takes one `tree` path for both.
   The digest is the staged file's, and the copy is that file under its published name. Whoever starts a
   measured run records beside the run the line of the copy that run launches; a run counts where its
   `RECORD`'s `executable_sha256` equals the printed digest and its `warm.install_run` reads 1048576.

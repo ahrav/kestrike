@@ -2055,6 +2055,44 @@ fn a_start_tree_below_a_checkout_that_holds_a_cargo_configuration_is_refused() {
 }
 
 #[test]
+fn a_cargo_configuration_above_the_clone_is_refused_by_name_and_a_tree_elsewhere_builds() {
+    let mut fixture = Fixture::new();
+    let file = fixture.root.join(".cargo/config.toml");
+    let settings = "[profile.release]\nopt-level = 1\n";
+    fs::create_dir(fixture.root.join(".cargo")).unwrap();
+    fs::write(&file, settings).unwrap();
+    assert!(
+        fixture.top.starts_with(&fixture.root) && fixture.tree.starts_with(&fixture.root),
+        "premise: the file stands above the clone and above the first tree"
+    );
+    fixture.unwritten(&format!(
+        "{} is a Cargo configuration file outside the start tree",
+        file.display()
+    ));
+
+    let other = Scratch::new("baseline-executor-elsewhere");
+    let elsewhere = fs::canonicalize(&other.0).expect("the second scratch directory resolves");
+    assert!(
+        !elsewhere.starts_with(&fixture.root),
+        "premise: the second tree stands below another directory"
+    );
+    fixture.tree = elsewhere.join("tree");
+    fixture.stand(&Stand::default());
+    let (result, said) = fixture.run();
+    let published = format!("{} sha256 ", fixture.copy().display());
+    assert!(
+        matches!(&result, Ok(line) if line.starts_with(&published)),
+        "{result:?}"
+    );
+    assert_eq!(said, "");
+    assert_eq!(
+        fs::read_to_string(&file).unwrap(),
+        settings,
+        "the file above the clone stays as the operator wrote it"
+    );
+}
+
+#[test]
 fn a_run_names_the_build_s_log_on_its_caller_s_standard_error_once_it_starts_the_build() {
     let fixture = Fixture::new();
     let kind = fixture.kind();
