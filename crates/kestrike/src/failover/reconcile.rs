@@ -2164,7 +2164,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     ///
     /// `leftover` propagates store errors other than `StoreError::Absent`. It returns [`ReconcileError::Conflict`]
     /// if `held.state < VolumeState::Active`, `held.shard` is `None`, or the shared shard lists `volume` as active or
-    /// spare. It returns [`ReconcileError::SingleReach`] for `Instance` or `Attached` reach.
+    /// spare.
     pub fn leftover(
         &mut self,
         _gate: &StandbyGate,
@@ -2184,6 +2184,9 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             Err(StoreError::Absent) => return Ok(Leftovers::Witnessed(Vec::new())),
             read => *read?.value(),
         };
+        if record.reach != Reach::Shared {
+            return Ok(Leftovers::Witnessed(Vec::new()));
+        }
         shared(&record)?;
         let spare = record.spare.is_some_and(|(spare, _)| spare == volume);
         if record.active == volume || spare {
@@ -3853,13 +3856,16 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         &mut self,
         _gate: &StandbyGate,
         shard: Shard,
+        volume: VolumeId,
     ) -> Result<Flipped, ReconcileError> {
         let (record, receipt) = self.marked(shard)?;
         let current = receipt.value();
         if current.held {
             return Err(ReconcileError::Held);
         }
-        let volume = current.phase.volume().ok_or(ReconcileError::Stale)?;
+        if current.phase != Phase::Created(volume) {
+            return Err(ReconcileError::Stale);
+        }
         let read = self.created_volume(record.value().reach, current, volume)?;
         let held = read.value();
         let attach = (held.events.first())
@@ -4689,7 +4695,7 @@ fn drives(receipt: &Receipt, tenure: &ShardRecord) -> Result<(), ReconcileError>
     }
 }
 
-fn marks(receipt: &Receipt, tenure: &ShardRecord) -> Result<(), ReconcileError> {
+pub(crate) fn marks(receipt: &Receipt, tenure: &ShardRecord) -> Result<(), ReconcileError> {
     single(tenure)?;
     let judged = receipt.judged == Some(JudgedTenure::of(tenure));
     (judged && next_generation(tenure, receipt.request))
