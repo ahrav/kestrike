@@ -1,4 +1,4 @@
-//! The completion table's cases: each refusal and what it leaves, one request from its submit to its entry's next generation, the terminals a take, a stop and an unstarted deadline write, a cancel in each state, and a buffer that moves and is never copied. One case holds the refusals to their order, one the dropped results to the count of the late ones, and one the calls to the allocation count read after `Table::new`.
+//! The completion table's cases: each refusal and what it leaves, one request from its submit to its entry's next generation, the terminals a take, a stop, a containment and an unstarted deadline write, a cancel in each state, and a buffer that moves and is never copied. One case holds the refusals to their order, one the dropped results to the count of the late ones, and one the calls to the allocation count read after `Table::new`.
 
 use super::operation::{Limits, Object, Outcome, Refusal, Request, Submit, Terminal};
 use super::table::{Counters, Done, Started, Table, Taken, Ticket, Work};
@@ -923,6 +923,147 @@ fn a_dropped_stopped_publication_is_no_late_result() {
     table.release(read);
     assert!(table.retired(started));
     assert_eq!(table.counters(), counters(0, 0, 0));
+}
+
+/// The first `contain` closes admission and ends pending requests as `Contained` at the containment timestamp, preserving reported admission times; a queued put ends `Contained` too, where `stop` writes `NotStarted`. It preserves published terminals and discards pending cancels. Repeated `contain` calls preserve the original timestamps. After containment, the table discards both `Contained` and `Complete` publications. Only `Complete` increments `late_results`: it represents the owner's reply, while `Contained` represents the runtime's own ending. The table refuses a later get, and a put through a buffer lent before the containment, with `Refusal::Contained`.
+#[test]
+fn a_containment_ends_every_pending_request_contained_and_keeps_what_was_written() {
+    let mut table = Table::new(7, LIMITS);
+    let lent = table.lend(5).unwrap();
+    let published = get(&mut table, 1, 10, 100).unwrap();
+    let (started, terminal) = start(&mut table, 11, Outcome::Missing);
+    assert_eq!(table.publish(started, terminal, 12), Ok(true));
+    let driven = get(&mut table, 2, 13, 100).unwrap();
+    let (held, result) = start(&mut table, 14, Outcome::Complete);
+    table.admitted(held, 14);
+    let silent = get(&mut table, 3, 15, 100).unwrap();
+    let (unanswered, ending) = start(&mut table, 16, Outcome::Contained);
+    let cancelled = get(&mut table, 4, 17, 100).unwrap();
+    let _unread = begin(&mut table, 18);
+    assert!(table.cancel(cancelled));
+    let queued = get(&mut table, 5, 19, 100).unwrap();
+    let unstarted = queue_put(&mut table, 20, 100);
+
+    table.contain(50);
+    assert!(table.closed());
+    assert!(
+        table.next(51).is_none(),
+        "the containment hands out neither a queued request nor the pending cancel"
+    );
+    table.contain(60);
+    assert_eq!(
+        done(table.take(published, 61)).terminal().outcome,
+        Outcome::Missing
+    );
+    assert_eq!(table.publish(unanswered, ending, 62), Ok(false));
+    assert_eq!(
+        table.counters().late_results,
+        0,
+        "the runtime's own ending is dropped uncounted"
+    );
+    assert_eq!(
+        table.publish(held, result, 63),
+        Ok(false),
+        "the result behind the containment is dropped"
+    );
+    assert_eq!(table.counters().late_results, 1, "the owner's reply");
+    let ended = [
+        (driven, Some(14)),
+        (silent, None),
+        (queued, None),
+        (unstarted, None),
+    ];
+    for (ticket, admitted_us) in ended {
+        let contained = done(table.take(ticket, 400));
+        assert_eq!(
+            stamps(&contained),
+            (Outcome::Contained, 50, 50, admitted_us),
+            "the first containment's time, read past the deadline"
+        );
+        assert!(matches!(table.take(ticket, 401), Taken::Gone));
+    }
+    assert!(matches!(table.take(cancelled, 402), Taken::Gone));
+    assert_eq!(
+        table.put(lent, KEY, Request::Get, 5, 900, 70),
+        Err(Refusal::Contained),
+        "a buffer lent ahead of the containment stays valid and its put is refused"
+    );
+    assert_eq!(get(&mut table, 6, 71, 100), Err(Refusal::Contained));
+}
+
+/// `Refusal::Contained` takes precedence over capacity and request-shape errors for lend, submit, and put, including put through an earlier loan. These refusals leave the `Busy` count unchanged. `closed_by` returns `None` while admission is open, `Some(Refusal::Stopped)` after `close`, and `Some(Refusal::Contained)` after a subsequent `contain`.
+#[test]
+fn a_contained_table_refuses_contained_ahead_of_busy_also_behind_a_close() {
+    let mut table = Table::new(2, LIMITS);
+    assert_eq!(table.closed_by(), None);
+    let held = [table.lend(10).unwrap(), table.lend(11).unwrap()];
+    table.close();
+    assert_eq!(table.closed_by(), Some(Refusal::Stopped));
+    assert_eq!(get(&mut table, 1, 12, 100), Err(Refusal::Stopped));
+
+    table.contain(20);
+    assert_eq!(table.closed_by(), Some(Refusal::Contained));
+    assert_eq!(table.lend(21).unwrap_err(), Refusal::Contained);
+    assert_eq!(get(&mut table, 2, 22, 100), Err(Refusal::Contained));
+    assert_eq!(
+        table.submit(KEY, put(1, 1, 1), 1, 100, 23),
+        Err(Refusal::Contained),
+        "a put through `submit`, ahead of its shape"
+    );
+    let [valid, unshaped] = held;
+    assert_eq!(
+        table.put(valid, KEY, put(1, 1, 1), 1, 100, 24),
+        Err(Refusal::Contained)
+    );
+    assert_eq!(
+        table.put(unshaped, KEY, put(5, 1, 1), 1, 100, 25),
+        Err(Refusal::Contained)
+    );
+    assert_eq!(
+        table.counters(),
+        counters(0, 0, 0),
+        "each refused put returned its entry, and the busy count stays zero"
+    );
+}
+
+/// The driven get and queued put retain the first call's timestamp and outcomes: `Contained` for both if `contain` runs first; `Stopped` for the get and `NotStarted` for the put if `stop` runs first. After both calls, the table refuses a later get with `Refusal::Contained`.
+#[test]
+fn a_stop_and_a_containment_keep_each_other_s_terminals_and_the_refusals_read_contained() {
+    let pending = |table: &mut Table| {
+        let driven = get(table, 1, 10, 90).unwrap();
+        let _held = begin(table, 11);
+        (driven, queue_put(table, 12, 88))
+    };
+    let mut table = Table::new(2, LIMITS);
+    let (driven, queued) = pending(&mut table);
+    table.contain(50);
+    table.stop(60);
+    for ticket in [driven, queued] {
+        let ended = done(table.take(ticket, 61));
+        assert_eq!(stamps(&ended), (Outcome::Contained, 50, 50, None));
+        table.release(ended);
+    }
+    assert_eq!(
+        get(&mut table, 2, 62, 90),
+        Err(Refusal::Contained),
+        "the stop keeps the containment's cause"
+    );
+
+    let mut table = Table::new(2, LIMITS);
+    let (driven, queued) = pending(&mut table);
+    table.stop(50);
+    assert_eq!(table.closed_by(), Some(Refusal::Stopped));
+    table.contain(60);
+    let stopped = done(table.take(driven, 61));
+    assert_eq!(stamps(&stopped), (Outcome::Stopped, 50, 50, None));
+    let waited = done(table.take(queued, 62));
+    assert_eq!(stamps(&waited), (Outcome::NotStarted, 50, 50, None));
+    table.release(waited);
+    assert_eq!(
+        get(&mut table, 2, 63, 90),
+        Err(Refusal::Contained),
+        "the containment replaces the stop's cause"
+    );
 }
 
 /// BOUNDED: the tested calls preserve the thread's allocation count measured after `Table::new`.

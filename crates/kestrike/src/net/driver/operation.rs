@@ -24,7 +24,7 @@ use super::stops::Room;
 #[cfg(test)]
 use crate::net::driver_tests::{Plant, planted};
 
-/// How an operation ended. Each number is part of the interface: a caller hands an outcome on as a `u8`, and no number changes or names another ending later. 12 is the stop's, which a caller around the driver writes and the driver itself never does; 13 stays free for the other ending such a caller adds, a containment.
+/// How an operation ended. Each number is part of the interface: a caller hands an outcome on as a `u8`, and no number changes or names another ending later. 12 is the stop's and 13 the containment's, which a caller around the driver writes and the driver itself never does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum Outcome {
@@ -52,6 +52,8 @@ pub enum Outcome {
     Cancelled = 11,
     /// A request that had no terminal when its runtime stopped; a put the engine admitted, or whose admission is not known, may be published, and an invalidate may have applied. The completion table of a hosted handle writes it in [`Table::stop`](super::table::Table::stop), which its caller calls behind a proven stop alone, and the driver writes it for no operation.
     Stopped = 12,
+    /// A request that had no terminal when its runtime was contained, a put that still waited in its entry among them; a put the engine admitted, or whose admission is not known, may be published, and an invalidate may have applied. The completion table of a hosted handle writes it in [`Table::contain`](super::table::Table::contain), and the driver writes it for no operation.
+    Contained = 13,
 }
 
 /// What an operation asks of the owner.
@@ -132,7 +134,7 @@ impl Limits {
     }
 }
 
-/// Why a submit was refused. Each number is part of the interface, as an [`Outcome`]'s is; 3 is the stop's, which a caller around the driver answers and the driver's own submit never does, and 4 stays free for the other cause such a caller adds, a containment.
+/// Why a submit was refused. Each number is part of the interface, as an [`Outcome`]'s is; 3 is the stop's and 4 the containment's, which a caller around the driver answers and the driver's own submit never does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum Refusal {
@@ -142,6 +144,8 @@ pub enum Refusal {
     Invalid = 2,
     /// Admission is closed: the runtime's stop began. The completion table of a hosted handle refuses so from its close on, while a request the polling side holds may still end as the engine decides it, and the driver's own submit never does.
     Stopped = 3,
+    /// The runtime is contained. The completion table of a hosted handle refuses so from its containment on, in the stop's place where a stop began ahead of it, and the driver's own submit never does.
+    Contained = 4,
 }
 
 /// A refused submit. Nothing changed, and the submit returns whole.

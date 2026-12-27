@@ -15,8 +15,8 @@ use std::os::unix::fs::FileExt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use super::bringup::{
@@ -120,6 +120,8 @@ pub(super) enum Plant {
     /// The teardown watchdog's deadline passes inside the environment's
     /// finish, behind its first finalizer.
     ExpireInFinish,
+    /// A watchdog of the start's own expires ahead of the undo and asks the supervisor, and the release is handed another, armed and not expired, in its place: a release that goes on behind the watchdog's expiry.
+    ExpiryUnheeded,
     /// The scripted clock reaches the teardown watchdog's deadline ahead of
     /// the release stage with the worker left in its wait, so no expiry is
     /// published: only a check that reads the clock finds the deadline.
@@ -225,10 +227,14 @@ const CLOSE_STATUS: i32 = -libc::EIO;
 pub(super) struct Steps {
     ups: AtomicUsize,
     downs: AtomicUsize,
+    /// The registrations the release undid: the calls of the registration's undo that returned unregistered.
+    undone: AtomicUsize,
     /// How often a start asked the stages to show the scripted function's bus mastering off, which it owes where it ends with no stop of a port proven.
     clears: AtomicUsize,
     /// The scripted function's command register where the stages dropped, beside [`LEFT`]; zero until then.
     left: AtomicU32,
+    /// The platform log of a hosted start's arena.
+    memory: OnceLock<Log>,
 }
 
 /// Marks a command register [`Steps`] holds, whose own value may be zero.
@@ -244,6 +250,16 @@ impl Steps {
     /// How often a start asked the stages to show the scripted function's bus mastering off.
     pub(super) fn clears(&self) -> usize {
         self.clears.load(Ordering::SeqCst)
+    }
+
+    /// The registrations the release undid.
+    pub(super) fn undone(&self) -> usize {
+        self.undone.load(Ordering::SeqCst)
+    }
+
+    /// The platform log of the hosted start's arena: its maps and unmaps, and the mappings that stand.
+    pub(super) fn memory(&self) -> &Log {
+        (self.memory.get()).expect("a hosted start built its platform")
     }
 
     /// The scripted function's command register as the stages left it where they dropped; `None` while they stand.
@@ -283,6 +299,8 @@ pub(super) struct Script {
     pub(super) unwritable: Cell<bool>,
     /// Whether the scripted host stands in the physical-address posture, where a case sets it: no IOMMU, with a physical address for every page. The registration's stage then expects the policy that admits that posture.
     pub(super) physical: Cell<bool>,
+    /// The supervisor a hosted start's rig gives the start, where a case sets one; else the start's recording supervisor.
+    pub(super) supervisor: RefCell<Option<Arc<dyn Supervisor>>>,
     /// The mount table the scripted claim writes over its own, where a case sets one: `Some(None)` removes the table.
     pub(super) table: RefCell<Option<Option<String>>>,
     log: RefCell<Vec<Step>>,
@@ -368,6 +386,8 @@ struct Scripted {
     custody: Custody,
     /// How often the start in hand read the port at the claimed address: the reading at the environment's stage is the first, the bring-up's reading ahead of the attach the second, and the attach's own the third.
     readings: u32,
+    /// The expired watchdog under [`Plant::ExpiryUnheeded`].
+    unheeded: Option<Watchdog>,
 }
 
 impl Scripted {
@@ -949,6 +969,12 @@ impl Stages<TestPlatform> for Scripted {
         self.armed += 1;
         match self.script.plant.get() {
             Some(Plant::NoWatchdog) => Err(std::io::ErrorKind::WouldBlock.into()),
+            Some(Plant::ExpiryUnheeded) => {
+                let (expired, clock) = scripted(Arc::clone(&supervisor));
+                assert!(clock.pass(), "the deadline passed ahead of the undo");
+                self.unheeded = Some(expired);
+                Watchdog::arm(deadline, supervisor)
+            }
             Some(
                 expiry @ (Plant::Expire(_)
                 | Plant::ExpireInFinish
@@ -978,6 +1004,8 @@ impl Stages<TestPlatform> for Scripted {
             self.fake.fail(Call::SpdkUnregister, libc::EIO);
         }
         let undone = registration.unregister(watchdog);
+        let unregistered = usize::from(undone.is_ok());
+        (self.script.counted.undone).fetch_add(unregistered, Ordering::SeqCst);
         self.script.late_in(ReleaseStage::Undo);
         self.expire_ahead_of(ReleaseStage::PortClose);
         self.cross_ahead_of(ReleaseStage::PortClose);
@@ -1276,6 +1304,7 @@ impl Process {
                 armed: 0,
                 custody: Custody::default(),
                 readings: 0,
+                unheeded: None,
             },
             caller: Caller {
                 script: Rc::clone(&script),
@@ -1432,7 +1461,7 @@ pub(super) fn hosted_started(
     prepare: impl FnOnce(&Process) -> Hooks + Send + 'static,
     counts: &Counts,
     at_ready: impl FnOnce(&Record, &hosted::Handle) -> Result<(), hosted::Unserved>,
-) -> Ran {
+) -> Option<Ran> {
     hosted_started_in(process_latch(), given, prepare, counts, at_ready)
 }
 
@@ -1443,7 +1472,7 @@ pub(super) fn hosted_started_in(
     prepare: impl FnOnce(&Process) -> Hooks + Send + 'static,
     counts: &Counts,
     at_ready: impl FnOnce(&Record, &hosted::Handle) -> Result<(), hosted::Unserved>,
-) -> Ran {
+) -> Option<Ran> {
     let reserve = move || Reservation::of(latch);
     hosted::started(given, reserve, bench(latch, prepare), counts, at_ready)
 }
@@ -1514,10 +1543,13 @@ pub(super) fn hosted_start(
     hosted::runtime::start_over(config, reserve, move |_| {
         let process = Process::under(latch);
         let between = prepare(&process.script);
+        let platform = TestPlatform::heap(4096);
+        let _ = process.script.counted.memory.set(platform.log());
+        let recording: Arc<dyn Supervisor> = process.supervisor;
         Ok(hosted::runtime::Rig {
             stages: process.stages,
-            platform: TestPlatform::heap(4096),
-            supervisor: process.supervisor,
+            platform,
+            supervisor: (process.script.supervisor.take()).unwrap_or(recording),
             mappings: process.inventory,
             guard: None,
             // The scripted stages' port has no device behind it, and a service of it calls into native libraries that never started.

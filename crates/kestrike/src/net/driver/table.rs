@@ -4,10 +4,10 @@
 //!
 //! - BOUNDED: the entries and their buffers are allocated at construction, and the free list, the inbox and the cancel list are threaded through the entries' own links, so no call allocates. A call that finds no free entry is refused `Busy` and changes nothing but the count of such refusals.
 //! - ONE BUFFER: an entry's buffer stands in exactly one place: in its entry, at home or with a queued request; with a [`Lent`]; with the polling side, from the start of its request to the terminal it publishes; in that unread terminal; or in a [`Done`] a take removed. It moves between them and no call copies a byte of it. It comes home only as the buffer that left: each call that brings one back holds it to the address and the length the table recorded when it left.
-//! - ONE TERMINAL: a request's terminal is written at most once, by whichever comes first of the polling side's [`Table::publish`], a [`Table::take`] at or after the deadline, the polling side's [`Table::next`] at or after the deadline of a request that waits in its entry while admission is open, and [`Table::stop`]. A put that still waits in its entry when one of the last three writes its terminal ends `NotStarted`: no send call was offered a frame of it. A terminal stays as written; a result the polling side publishes behind it is dropped, and counted as [`Counters::late_results`] states. A cancel writes none: it ends its request unread.
+//! - ONE TERMINAL: a request's terminal is written at most once, by whichever comes first of the polling side's [`Table::publish`], a [`Table::take`] at or after the deadline, the polling side's [`Table::next`] at or after the deadline of a request that waits in its entry while admission is open, [`Table::stop`] and [`Table::contain`]. A put that still waits in its entry when a take, a turn or the stop writes its terminal ends `NotStarted`: no send call was offered a frame of it. A containment writes `Contained` for every request it ends, such a put among them. A terminal stays as written; a result the polling side publishes behind it is dropped, and counted as [`Counters::late_results`] states. A cancel writes none: it ends its request unread.
 //! - GENERATIONS: a [`Ticket`] names an entry and the entry's generation at the submit. [`Table::new`] starts every entry at generation 1, so no ticket it issues is all zero: the ticket of entry 0 at generation 0 names no request, and a take of it reads `Gone` and a cancel of it false. An entry takes another request only once its buffer is home, no [`Lent`] or [`Done`] of it is out and the polling side owes nothing for it: a request it started is published and reported retired, or returned unstarted. Where a ticket named its generation, the generation then rises by one, and an entry whose last generation a ticket named takes no further request. So, where the polling side pairs each key with its own request's terminal, as "What the table trusts" states, no ticket reads the terminal of another request than its own.
 //!
-//! The handle's side calls [`Table::lend`], [`Table::put`], [`Table::submit`], [`Table::take`], [`Table::cancel`], [`Table::unlend`] and [`Table::release`]; the polling side calls [`Table::next`], [`Table::admitted`], [`Table::publish`], [`Table::retired`] and [`Table::unstarted`]; a stop calls [`Table::close`] and then [`Table::stop`]. The handle's lock reads [`Table::pending`] behind a call of either side that moved an entry into or out of a request with no terminal, and of every entry behind the stop.
+//! The handle's side calls [`Table::lend`], [`Table::put`], [`Table::submit`], [`Table::take`], [`Table::cancel`], [`Table::unlend`] and [`Table::release`]; the polling side calls [`Table::next`], [`Table::admitted`], [`Table::publish`], [`Table::retired`] and [`Table::unstarted`]; a stop calls [`Table::close`] and then [`Table::stop`], and a containment calls [`Table::contain`]. The handle's lock reads [`Table::pending`] behind a call of either side that moved an entry into or out of a request with no terminal, and of every entry behind the stop and behind a containment.
 //!
 //! # What the table trusts
 //!
@@ -121,7 +121,7 @@ pub struct Counters {
     pub entries_in_use: u32,
     /// Calls refused `Busy`.
     pub busy: u64,
-    /// Results the polling side published behind a terminal or a cancel, which were dropped, where a reply of the owner decided them. Three kinds of dropped result are not counted. One that reads `Expired`, `Cancelled`, `Stopped`, `NotStarted` or `OwnerUnavailable` is an ending that no reply of the owner decided: a deadline, a cancel, the runtime's stop, or an ending the driver wrote with no send call that reported a frame of the request taken. An `Unknown` put ended with no reply that told its outcome. A `Failed` get whose terminal names no deciding endpoint ended in the engine, by its wait, a cancel, its session's end, a route that stopped admitting its session, or its refusal of an object above the caps. Every other dropped result counts. A `Failed` sent invalidate is one of them, though its terminal names no endpoint: the activation of a later session decided it. For a sent invalidate the count tells a `Failed` publication from an `Expired` or a `Cancelled` one under the premise the module states, and says of none whether the invalidate applied.
+    /// Results the polling side published behind a terminal or a cancel, which were dropped, where a reply of the owner decided them. Three kinds of dropped result are not counted. One that reads `Expired`, `Cancelled`, `Stopped`, `Contained`, `NotStarted` or `OwnerUnavailable` is an ending that no reply of the owner decided: a deadline, a cancel, the runtime's stop, its containment, or an ending the driver wrote with no send call that reported a frame of the request taken. An `Unknown` put ended with no reply that told its outcome. A `Failed` get whose terminal names no deciding endpoint ended in the engine, by its wait, a cancel, its session's end, a route that stopped admitting its session, or its refusal of an object above the caps. Every other dropped result counts. A `Failed` sent invalidate is one of them, though its terminal names no endpoint: the activation of a later session decided it. For a sent invalidate the count tells a `Failed` publication from an `Expired` or a `Cancelled` one under the premise the module states, and says of none whether the invalidate applied.
     pub late_results: u64,
 }
 
@@ -255,7 +255,8 @@ pub struct Table {
     inbox: List,
     /// The entries whose driven request the caller cancelled, until the polling side takes the notice.
     cancels: List,
-    closed: bool,
+    /// The cause a lend, a put and a submit are refused with once admission is closed: `Stopped` behind a close or the stop, and `Contained` behind a containment, which takes the stop's place. `None` while admission is open.
+    closed: Option<Refusal>,
     in_use: u32,
     busy: u64,
     late_results: u64,
@@ -316,7 +317,7 @@ impl Table {
             free: List::EMPTY,
             inbox: List::EMPTY,
             cancels: List::EMPTY,
-            closed: false,
+            closed: None,
             in_use: 0,
             busy: 0,
             late_results: 0,
@@ -349,10 +350,10 @@ impl Table {
     ///
     /// # Errors
     ///
-    /// `Stopped` once admission is closed, then `Busy` for a table with no free entry, which the counters count. A refusal changes nothing else.
+    /// `Stopped` once admission is closed, or `Contained` where a containment closed it or came behind the close; then `Busy` for a table with no free entry, which the counters count. A refusal changes nothing else.
     pub fn lend(&mut self, now_us: u64) -> Result<Lent, Refusal> {
-        if self.closed {
-            return Err(Refusal::Stopped);
+        if let Some(cause) = self.closed_by() {
+            return Err(cause);
         }
         let Some(at) = self.free.pop(&mut self.entries) else {
             self.busy += 1;
@@ -386,7 +387,7 @@ impl Table {
     ///
     /// # Errors
     ///
-    /// `Stopped` once admission is closed, then `Invalid` as [`Limits::admits`] judges the request at `now_us`. A refusal returns the buffer to its entry, which is free again, last among the free ones, at the generation it had: no ticket names it.
+    /// `Stopped` once admission is closed, or `Contained` once the table is contained; then `Invalid` as [`Limits::admits`] judges the request at `now_us`. A refusal returns the buffer to its entry, which is free again, last among the free ones, at the generation it had: no ticket names it.
     ///
     /// # Panics
     ///
@@ -409,12 +410,9 @@ impl Table {
             deadline_us,
             buffer: lent.buffer,
         };
-        let refused = if self.closed {
-            Some(Refusal::Stopped)
-        } else if !self.limits.admits(&submit, now_us) {
-            Some(Refusal::Invalid)
-        } else {
-            None
+        let refused = match self.closed_by() {
+            None if !self.limits.admits(&submit, now_us) => Some(Refusal::Invalid),
+            closed => closed,
         };
         let entry = self.lent(at, &submit.buffer);
         (entry.buffer, entry.held) = (Some(submit.buffer), false);
@@ -439,7 +437,7 @@ impl Table {
     ///
     /// # Errors
     ///
-    /// As [`lend`](Self::lend) refuses, `Stopped` and then `Busy`; then `Invalid` for a put, and for a get or an invalidate as [`put`](Self::put) judges it. A refusal changes no request, no generation and no entry's place among the free ones; a `Busy` one is counted.
+    /// As [`lend`](Self::lend) refuses, `Stopped` or `Contained` and then `Busy`; then `Invalid` for a put, and for a get or an invalidate as [`put`](Self::put) judges it. A refusal changes no request, no generation and no entry's place among the free ones; a `Busy` one is counted.
     pub fn submit(
         &mut self,
         key: [u8; 32],
@@ -541,7 +539,7 @@ impl Table {
 
     /// Whether the polling side has something to take: a cancel, a queued request, or the close of admission.
     pub fn waiting(&self) -> bool {
-        self.closed || !self.cancels.is_empty() || !self.inbox.is_empty()
+        self.closed.is_some() || !self.cancels.is_empty() || !self.inbox.is_empty()
     }
 
     /// The next piece of work for the polling side's turn at `now_us`: each cancel, then the queued requests, each one that [`unstarted`](Self::unstarted) returned ahead of the others, the last returned first, and then each other in submit order. A request queued at or after its deadline never starts and gets its terminal here, stamped `now_us`: `Expired`, or `NotStarted` for a put. Once admission is closed it hands out cancels alone and writes no terminal: a queued request starts no more and ends at a take at or after its deadline, or at the stop.
@@ -558,7 +556,7 @@ impl Table {
         }
         let at = self.inbox.head;
         // Behind the close the stop ends what is queued, with each buffer in its entry.
-        if at == NONE || self.closed {
+        if at == NONE || self.closed.is_some() {
             return None;
         }
         let entry = &mut self.entries[at as usize];
@@ -623,11 +621,12 @@ impl Table {
             entry.terminal = Some(terminal);
             return Ok(true);
         }
-        // The result is dropped, and it counts as late only where a reply of the owner decided it. `Expired` and `Cancelled` are a deadline's and a cancel's ending; `Stopped` is the runtime's own ending; `NotStarted` and `OwnerUnavailable` are endings the driver wrote with no send call that reported a frame of the request taken; an `Unknown` put ended with no reply that told its outcome; and a `Failed` get with no deciding endpoint ended in the engine. A `Failed` invalidate names no endpoint and counts: a later session's activation decided it.
+        // The result is dropped, and it counts as late only where a reply of the owner decided it. `Expired` and `Cancelled` are a deadline's and a cancel's ending; `Stopped` and `Contained` are the runtime's own endings; `NotStarted` and `OwnerUnavailable` are endings the driver wrote with no send call that reported a frame of the request taken; an `Unknown` put ended with no reply that told its outcome; and a `Failed` get with no deciding endpoint ended in the engine. A `Failed` invalidate names no endpoint and counts: a later session's activation decided it.
         let undecided = match terminal.outcome {
             Outcome::Expired
             | Outcome::Cancelled
             | Outcome::Stopped
+            | Outcome::Contained
             | Outcome::NotStarted
             | Outcome::OwnerUnavailable
             | Outcome::Unknown => true,
@@ -655,7 +654,7 @@ impl Table {
         true
     }
 
-    /// Takes back the request [`next`](Self::next) handed out under `started`, which the polling side's driver did not take, with its buffer; the polling side owes nothing more for it. A request that is still pending waits in its entry again, first among the queued requests, also where it returns at or after its deadline. A turn of the open table ahead of its deadline starts it again. Where a terminal writer comes first, it ends as a request that never started: a take or a turn of the open table at or after its deadline writes `Expired`, the stop `Stopped`, and each `NotStarted` for a put. One that a take at the deadline, a cancel or the stop ended meanwhile stays ended.
+    /// Takes back the request [`next`](Self::next) handed out under `started`, which the polling side's driver did not take, with its buffer; the polling side owes nothing more for it. A request that is still pending waits in its entry again, first among the queued requests, also where it returns at or after its deadline. A turn of the open table ahead of its deadline starts it again. Where a terminal writer comes first, it ends as a request that never started: a take or a turn of the open table at or after its deadline writes `Expired`, the stop `Stopped`, and each `NotStarted` for a put, and a containment writes `Contained`. One that a take at the deadline, a cancel, the stop or a containment ended meanwhile stays ended.
     ///
     /// # Errors
     ///
@@ -688,19 +687,38 @@ impl Table {
         Ok(())
     }
 
-    /// Closes admission: every later lend, put and submit is refused `Stopped`. A request the polling side holds goes on; a queued one starts no more and ends at a take at or after its deadline, or at the stop.
+    /// Closes admission: every later lend, put and submit is refused `Stopped`, or `Contained` where the table is contained. A request the polling side holds goes on; a queued one starts no more and ends at a take at or after its deadline, or at the stop.
     pub fn close(&mut self) {
-        self.closed = true;
+        self.closed.get_or_insert(Refusal::Stopped);
     }
 
     /// Whether admission is closed.
     pub fn closed(&self) -> bool {
+        self.closed.is_some()
+    }
+
+    /// The cause a closed table refuses a lend, a put and a submit with: `Contained` once the table is contained, `Stopped` behind a close alone, and `None` while admission is open.
+    pub fn closed_by(&self) -> Option<Refusal> {
         self.closed
     }
 
     /// Closes admission and ends every request that has no terminal, stamped `now_us`: `Stopped`, the stop's outcome, or `NotStarted` for a put that still waits in its entry. Its caller calls it behind a proven stop alone: the table checks no proof. Written terminals stay readable, a [`Lent`] and a [`Done`] stay valid, and the polling side is handed no further work.
     pub fn stop(&mut self, now_us: u64) {
-        self.closed = true;
+        self.close();
+        self.end_pending(now_us, |entry| match entry.holds_unstarted_put() {
+            true => Outcome::NotStarted,
+            false => Outcome::Stopped,
+        });
+    }
+
+    /// Contains the table: closes admission, so that every later lend, put and submit is refused `Contained`, behind a close as well, and ends every request that has no terminal `Contained`, stamped `now_us`. A put that still waits in its entry ends so too: a containment says that the runtime is held, and names no request's own ending. Written terminals stay readable, a [`Lent`] and a [`Done`] stay valid, and the polling side is handed no further work. A second call finds no request to end.
+    pub fn contain(&mut self, now_us: u64) {
+        self.closed = Some(Refusal::Contained);
+        self.end_pending(now_us, |_| Outcome::Contained);
+    }
+
+    /// Drops each cancel the polling side has not taken and ends every request that has no terminal with the outcome `outcome` gives its entry, stamped `now_us`. Its caller has closed admission.
+    fn end_pending(&mut self, now_us: u64, outcome: impl Fn(&Entry) -> Outcome) {
         while let Some(at) = self.cancels.pop(&mut self.entries) {
             self.entries[at as usize].cancelled = false;
         }
@@ -709,10 +727,7 @@ impl Table {
             if !matches!(entry.phase, Phase::Queued | Phase::Driven) {
                 continue;
             }
-            let outcome = match entry.holds_unstarted_put() {
-                true => Outcome::NotStarted,
-                false => Outcome::Stopped,
-            };
+            let outcome = outcome(entry);
             self.end(at, outcome, now_us);
         }
     }

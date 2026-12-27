@@ -2,14 +2,14 @@
 //!
 //! Invariants owned by this module:
 //!
-//! - NO NATIVE MEMORY: a [`Handle`] shares the table and its heap buffers with the runtime and every other handle, and so does each [`Lent`] and each [`Completion`]: the whole table, with every entry's buffer, lives until the last of them all is gone, whatever the stop released. Completions, the clock, the counters and the endpoints' rows stay readable through a handle behind a stop.
+//! - NO NATIVE MEMORY: a [`Handle`] shares the table and its heap buffers with the runtime and every other handle, and so does each [`Lent`] and each [`Completion`]: the whole table, with every entry's buffer, lives until the last of them all is gone, whatever the stop released. Completions, the clock, the counters and the endpoints' rows stay readable through a handle behind a stop and behind a containment.
 //! - A CALL WAITS FOR THE TABLE'S LOCK ALONE, whose sections are bounded, but for two: [`Handle::counters`] waits beside it for the lock of the polling thread's last report, and [`Handle::peers`] waits for that lock alone. The polling thread holds it while it writes a report's words, a call of the counters while it builds its record and a call of the rows for one copy; [`Handle::wait`] alone blocks, and no longer than its request's deadline.
 //! - A NOTE WAKES NO THREAD: [`Handle::counters`] leaves a note for the polling thread and returns its snapshot without waiting for a read of the client's port. Where the runtime's transport has a port, the next turn of the polling thread to reach its pickup takes the note: a note left behind a turn's pickup waits for the next turn's. A close of admission that a turn sees at its drain prevents that turn's pickup, and a close behind the drain does not; a stop begins with that close, and behind a stop that has ended no turn takes a note. A service that never calls the counters causes no read of the port, and neither does the C boundary's call of the counters, which copies the snapshot and leaves no note, nor [`Handle::peers`], which copies the rows and leaves none.
 //! - NO ROW IS ALLOCATED BEHIND THE START: the rows of the endpoints stand in storage of one row an endpoint that [`Shell::new`] allocates, on the thread that starts the runtime. A turn's report writes its rows within that storage, under the lock of the report, and [`Handle::peers`] copies them into the caller's slice under the same lock, whole or not at all. Neither allocates.
 //! - ONE WRITE HOLDS ONE READ: the snapshot's seven members of the client's port, six counts and the instant of their read, change together, in one write under the lock of the turn's report, so no snapshot holds counts of two reads. That write carries the port's two counts of its recoveries as the same look found them, so the snapshot of the look that ends the seven counts the recovery that ended them.
 //! - A BUFFER MOVES: a [`Lent`] and a [`Completion`] each hold one entry's buffer and return it once, in their drop, a put by handing it on. No call copies an object byte under the lock: the caller writes a `Lent` and reads a `Completion` outside it.
 //! - THE WRITTEN BYTES ARE WHAT A PUT PUBLISHES: a [`Lent`] is written through [`Lent::write`] alone, which counts the bytes of this loan from zero, and it hands out no slice and no pointer. A put whose declared lengths, summed by a checked addition, differ from that count, above it or below it, is refused ahead of its queueing. So a put publishes exactly the bytes written on its loan: no byte an earlier loan left in the buffer leaves with a later put, and no object leaves cut short of what its caller wrote, as two numbers passed in each other's place would cut it.
-//! - A REFUSAL CHANGES NOTHING but the count of `Busy` refusals: it starts no request and issues no ticket, and a refused put returns its entry. Its cause is numbered as the contract numbers it: 1 `Busy`, 2 `Invalid`, 3 `Stopped`.
+//! - A REFUSAL CHANGES NOTHING but the count of `Busy` refusals: it starts no request and issues no ticket, and a refused put returns its entry. Its cause is numbered as the contract numbers it: 1 `Busy`, 2 `Invalid`, 3 `Stopped`, 4 `Contained`. A contained runtime answers `Contained` first, in the stop's place where a stop began ahead of the containment.
 //! - THE HANDLE IS THE TABLE'S ONE PUBLIC SURFACE: the completion table of `net::driver` is visible in the crate alone, and no caller outside the crate reaches its raw loan, whose buffer shows what an earlier request left. This module exports by name the items its signatures name, [`Ticket`], [`Submitted`], [`Refused`], [`Refusal`], [`Outcome`] and [`PeerRow`], and a service writes an entry's buffer through [`Lent::write`] alone and reads it through [`Completion::bytes`] alone.
 //!
 //! A [`Ticket`] is valid with the runtime that issued it alone, and nothing here enforces that: a handle tells no issuer and looks a ticket up by its entry and generation alone. A table's first generation is 1, so no ticket a runtime issues is all zero: the ticket of entry 0 at generation 0 names no request, reads [`Taken::Gone`] and cancels nothing. Every table starts at generation 1, so the first tickets of any two runs are equal pairs: a ticket carried from an earlier run, another runtime or another process matches a request of this one as a rule, not by chance. What then happens: [`Handle::take`] and [`Handle::wait`] hand the carried ticket that request's completion, another key's bytes among them, and the request's rightful ticket then reads [`Taken::Gone`]; [`Handle::cancel`] ends that request unread. The runtime neither detects nor refuses any of it, and [`Taken::Gone`] is certain only where the two generations differ. So a ticket stays inside the run that issued it: it is not restored behind a restart and not passed to another process, and a service that names its requests outside the owning process gives them names of its own, bound to its run, and keeps the ticket inside.
@@ -17,8 +17,10 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
+use super::super::bringup;
 use super::super::burst::PortCounts;
-use super::lock::{Monotonic, Shared};
+use super::lock::{Monotonic, Shared, Tell};
+use super::runtime::{StartError, Told};
 use crate::net::driver::{self, Request, table};
 use crate::net::{AdmissionRefusals, FetchReport};
 use crate::storage::{CacheVersion, serialize_before_sample};
@@ -33,6 +35,10 @@ pub(crate) struct Shell {
     turns: Mutex<Turns>,
     /// Whether a call of the counters came since a turn last took the note. A NOTE WAKES NO THREAD: the call sets it and returns, and the next turn to reach its pickup takes it where the runtime's transport has a port; over a transport with none it stands untaken. A turn that finds the table no work takes no lock of the table ahead of its pickup, though it can take one behind it, to publish; so no lock orders a posted note ahead of that pickup. The note's store, the pickup's read and the exchange behind it are sequentially consistent, and the promise stands by the exchange: the first exchange behind a call's store takes that call's note. It is the exchange of a pickup already under way where that pickup's read found an earlier note, since the read and the exchange are two steps, and else that of the first pickup whose read begins behind the call's store, which reads it on x86-64 and on AArch64: the call holds its store ahead of its snapshot and its return by the storage clock's barrier, [`serialize_before_sample`], directly behind the store, so the store is complete on every processor there, as far as that function's own text records for the target.
     noted: AtomicBool,
+    /// The one word the polling thread tells its starter, and behind it the notice of a containment, which whichever thread contains tells: a start and a stop each wait here on the polling thread, and each returns on the notice with no join.
+    pub(crate) tell: Arc<Tell<Told>>,
+    /// The bring-up's stages the start has completed, in the start's order: what a containment's notice names as held. The polling thread writes one behind each stage, and the thread that contains copies the list.
+    acquired: Mutex<Vec<bringup::Stage>>,
 }
 
 /// The client port's six counts as one read gave them, with the instant that dates that read: what the snapshot's seven members of the port hold. All seven are absent until a first read, and from the turn whose look at the port first finds a recovery of it begun or its link other than up.
@@ -104,7 +110,24 @@ impl Shell {
             lock: Shared::new(table, Monotonic::start()),
             turns: Mutex::new(turns),
             noted: AtomicBool::new(false),
+            tell: Arc::new(Tell::new()),
+            acquired: Mutex::new(Vec::new()),
         })
+    }
+
+    /// Notes a bring-up stage the start completed, behind the stages noted before it.
+    pub(crate) fn acquired(&self, stage: bringup::Stage) {
+        let mut acquired = self.acquired.lock().unwrap_or_else(PoisonError::into_inner);
+        acquired.push(stage);
+    }
+
+    /// Publishes a containment, from whichever thread contains. WAKE FIRST, THEN HOLD: the table is contained under its lock, which ends every request that has no terminal `Contained`, refuses every later lend, get, invalidate and put `Contained` and wakes every waiter and the polling thread; the notice is then told, naming the stages the start had completed, which wakes a start or a stop that waits on the polling thread. The call returns behind both, so its caller may hold its thread for good behind it. A second call ends no request and tells the notice again.
+    pub(crate) fn contain(&self) {
+        self.lock.contain();
+        let acquired = self.acquired.lock().unwrap_or_else(PoisonError::into_inner);
+        let held = acquired.clone();
+        drop(acquired);
+        self.tell.send(Err(StartError::Contained { held }));
     }
 
     /// Records a polling turn's report: the driver's counters as the turn left them, `rows`, the driver's row of each endpoint in endpoint order where the turn could have changed one and `None` where the driver's word said that none changed, and `refused`, a count of reports that the table refused, added to the count of the turns before it. The polling side calls it ahead of the turn's publication of its terminals, so no caller holds a completion of a turn whose counters it cannot read yet, and passes here the starts the table would not take back.
@@ -344,6 +367,11 @@ impl Handle {
         self.shell.left_behind()
     }
 
+    /// Whether the runtime is contained, read from the table under its lock: for the client program's request words, which answer a contained runtime with one error. The read submits nothing and counts nothing.
+    pub(crate) fn contained(&self) -> bool {
+        self.shell.lock.contained()
+    }
+
     /// The time on the runtime's one monotonic clock, in microseconds since the runtime's start.
     pub fn now_us(&self) -> u64 {
         self.shell.lock.now_us()
@@ -353,7 +381,7 @@ impl Handle {
     ///
     /// # Errors
     ///
-    /// `Stopped` behind a stop, `Busy` for a table with no free entry, and `Invalid` for a deadline not after the call. A refusal starts no request.
+    /// `Stopped` behind a stop, or `Contained` on a contained runtime; then `Busy` for a table with no free entry, and `Invalid` for a deadline not after the call. A refusal starts no request.
     pub fn get(
         &self,
         key: [u8; 32],
@@ -384,7 +412,7 @@ impl Handle {
     ///
     /// # Errors
     ///
-    /// `Stopped` behind a stop, and `Busy` for a table with no free entry.
+    /// `Stopped` behind a stop, or `Contained` on a contained runtime, and `Busy` for a table with no free entry.
     pub fn lend(&self) -> Result<Lent, Refused> {
         let lent = self.shell.lock.lend()?;
         Ok(Lent {
@@ -475,7 +503,7 @@ impl Handle {
     }
 }
 
-/// One entry's buffer, lent for writing ahead of a put. Dropped unused, it returns its entry; held across a stop it stays valid, and its put is then refused `Stopped`.
+/// One entry's buffer, lent for writing ahead of a put. Dropped unused, it returns its entry; held across a stop or a containment it stays valid, and its put is then refused `Stopped` or `Contained`.
 #[must_use = "a lent buffer holds its entry until its put or its drop"]
 pub struct Lent {
     shell: Arc<Shell>,
@@ -513,7 +541,7 @@ impl Lent {
     ///
     /// # Errors
     ///
-    /// `Stopped` behind a stop, also for a buffer lent ahead of it; else `Invalid` for declared lengths whose checked sum differs from the bytes written on this loan, above them or below them, a length above its cap, a zero time to live or a deadline not after the call. A refused put starts no request, its entry returns to the table, and the bytes written into the loan are gone with it.
+    /// `Stopped` behind a stop, or `Contained` on a contained runtime, also for a buffer lent ahead of either; else `Invalid` for declared lengths whose checked sum differs from the bytes written on this loan, above them or below them, a length above its cap, a zero time to live or a deadline not after the call. A refused put starts no request, its entry returns to the table, and the bytes written into the loan are gone with it.
     #[expect(
         clippy::too_many_arguments,
         reason = "the contract's put: the key, the version, both lengths, the time to live and both instants"
@@ -561,7 +589,7 @@ impl std::fmt::Debug for Lent {
     }
 }
 
-/// One request's completion. It holds its entry, and for a complete get the entry's buffer with the object's bytes, until it drops; held across a stop it stays valid. It is read once: the take that returned it removed it from the table.
+/// One request's completion. It holds its entry, and for a complete get the entry's buffer with the object's bytes, until it drops; held across a stop or a containment it stays valid. It is read once: the take that returned it removed it from the table.
 #[must_use = "a completion is its request's one answer and holds its entry until it drops: unread, its outcome and bytes are lost and the ticket reads `Gone`"]
 pub struct Completion {
     shell: Arc<Shell>,
@@ -627,12 +655,12 @@ impl Completion {
         self.done().terminal().admitted_us
     }
 
-    /// The time of the deciding turn, or the clock read of the wait, the take or the stop that wrote the terminal; never the deadline.
+    /// The time of the deciding turn, or the clock read of the wait, the take, the stop or the containment that wrote the terminal; never the deadline.
     pub fn decided_us(&self) -> u64 {
         self.done().terminal().decided_us
     }
 
-    /// The clock read behind the deciding turn; equal to [`decided_us`](Self::decided_us) where a wait, a take or the stop wrote the terminal.
+    /// The clock read behind the deciding turn; equal to [`decided_us`](Self::decided_us) where a wait, a take, the stop or a containment wrote the terminal.
     pub fn end_us(&self) -> u64 {
         self.done().end_us()
     }

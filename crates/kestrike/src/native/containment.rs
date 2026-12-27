@@ -49,6 +49,25 @@ pub enum EndpointError {
     Long,
 }
 
+/// Whether `id` is an endpoint id: a nonempty single line short enough for both frames. The supervisor's
+/// construction calls it, and so does a configuration that names a controller's endpoint ahead of building one.
+///
+/// # Errors
+///
+/// [`EndpointError`] when `id` is empty, holds a line break, or makes `contained <id>` overrun [`FRAME`].
+pub(crate) fn endpoint(id: &str) -> Result<(), EndpointError> {
+    if id.is_empty() {
+        return Err(EndpointError::Empty);
+    }
+    if id.contains(['\n', '\r']) {
+        return Err(EndpointError::LineBreak);
+    }
+    if ACKNOWLEDGEMENT.len() + id.len() + 1 > FRAME {
+        return Err(EndpointError::Long);
+    }
+    Ok(())
+}
+
 /// A [`Supervisor`] that asks an external controller to fence and contain
 /// the endpoint `id` names: it writes `contain <id>` and reads frames until
 /// `contained <id>`, the end of the stream, or an oversized frame. The
@@ -75,15 +94,7 @@ impl<W: Write + Send, R: BufRead + Send> ControllerSupervisor<W, R> {
         acknowledgements: R,
     ) -> Result<Self, EndpointError> {
         let id = id.into();
-        if id.is_empty() {
-            return Err(EndpointError::Empty);
-        }
-        if id.contains(['\n', '\r']) {
-            return Err(EndpointError::LineBreak);
-        }
-        if ACKNOWLEDGEMENT.len() + id.len() + 1 > FRAME {
-            return Err(EndpointError::Long);
-        }
+        endpoint(&id)?;
         Ok(Self {
             id,
             channel: Mutex::new((controller, acknowledgements)),

@@ -1,6 +1,6 @@
 //! The boundary's request calls, over a runtime with no dataplane behind it whose polling thread a case scripts: an owner in one map, the handle's loopback.
 //!
-//! A refused argument leaves its out-parameter as the case stood it and starts, lends and spends nothing; a loan is written, put once and released once, and a spent token names nothing again; each number of a request reaches the handle in its own place; a completion's record holds each value in the member of its name, with absence under its presence member; every call behind a stop answers the stop's cause or outcome, and what was taken or lent ahead of it stays readable; the all-zero ticket names no request; a wait blocks with the tables' lock released; and four threads' gets each reach a terminal or a refusal while a fifth stops the runtime.
+//! A refused argument leaves its out-parameter as the case stood it and starts, lends and spends nothing; a loan is written, put once and released once, and a spent token names nothing again; each number of a request reaches the handle in its own place; a completion's record holds each value in the member of its name, with absence under its presence member; every call behind a stop answers the stop's cause or outcome, and what was taken or lent ahead of it stays readable; every call on a contained runtime answers the containment's cause or outcome; the all-zero ticket names no request; a wait blocks with the tables' lock released; and four threads' gets each reach a terminal or a refusal while a fifth stops the runtime.
 //!
 //! No case writes the value of an enumerator: the header's numbers are held in the C interface's own test targets.
 
@@ -23,6 +23,7 @@ use super::calls_tests::{
     COUNTERS, PROMPT, Plain, counters, handle_of, now_us, proven, sentinel, started_over, stop,
 };
 use super::{requests, tables};
+use crate::native::bringup::ReleaseReport;
 use crate::net::Status;
 use crate::net::driver::table::Work;
 use crate::net::driver::{Object, Request, Submit, Terminal};
@@ -890,6 +891,63 @@ fn every_call_behind_a_stop_answers_stopped_and_what_was_taken_or_lent_stays_rea
     assert_eq!(requests::completion_release(handle, taken_ahead), REFUSED);
 }
 
+/// If release leaves the port stop unproven, `stop` contains the runtime and reports `Outcome::Contained`. Subsequent `get`, `invalidate`, `lend`, and `lent_put` calls return [`OK`] with `Refusal::Contained` and the corresponding presence flag set to `ABSENT`, even when `lent_put` uses a loan acquired before containment. `take` and `wait` report `Outcome::Contained` for requests pending at containment.
+#[test]
+fn every_call_on_a_contained_runtime_answers_the_containment_s_cause_or_outcome() {
+    let config = Config {
+        entries: 4,
+        ..config()
+    };
+    let unproven = Ok(ReleaseReport::default());
+    let runtime = started_over(&config, unproven, serving(owner()), || {});
+    let handle = handle_of(runtime);
+    let key = [5; 32];
+    let loan = lent(handle, b"mb");
+    let pending = [got(handle, &[HELD; 32]), got(handle, &[HELD; 32])];
+    let mut report = sentinel::<StopReport>();
+    assert_eq!(stop(runtime, &mut report), OK);
+    let contained = abi::outcome(Outcome::Contained);
+    assert_eq!(
+        (report.outcome_present, report.outcome),
+        (PRESENT, contained)
+    );
+
+    let refused = (ABSENT, abi::cause(Refusal::Contained));
+    let deadline_us = far(handle);
+    let mut result = sentinel::<SubmitResult>();
+    assert_eq!(get(handle, key.as_ptr(), deadline_us, &mut result), OK);
+    assert_eq!((result.ticket_present, result.cause), refused, "a get");
+    let mut result = sentinel::<SubmitResult>();
+    assert_eq!(
+        invalidate(handle, key.as_ptr(), deadline_us, &mut result),
+        OK
+    );
+    assert_eq!((result.ticket_present, result.cause), refused);
+    let mut lending = sentinel::<LendResult>();
+    assert_eq!(lend(handle, &mut lending), OK);
+    assert_eq!((lending.loan_present, lending.cause), refused, "a lend");
+    let put = stating(handle, &key, 1, 1);
+    let mut result = sentinel::<SubmitResult>();
+    assert_eq!(lent_put(handle, loan, &put, &mut result), OK);
+    assert_eq!((result.ticket_present, result.cause), refused, "a put");
+    assert_eq!(requests::lent_release(handle, loan), REFUSED);
+
+    let [polled, waited_for] = pending;
+    let mut taken = sentinel::<Taken>();
+    assert_eq!(take(handle, polled, &mut taken), OK);
+    let read = (taken.state, taken.completion.outcome);
+    assert_eq!(read, (TAKEN_DONE, contained), "a take");
+    let ended = waited(handle, waited_for);
+    assert_eq!(ended.outcome, contained, "a wait");
+    assert!(ended.bytes.is_null());
+    for ticket in pending {
+        assert_eq!(take(handle, ticket, &mut taken), OK);
+        assert_eq!(taken.state, TAKEN_GONE, "a terminal is read once");
+        assert_eq!(requests::completion_release(handle, ticket), OK);
+        assert_eq!(requests::completion_release(handle, ticket), REFUSED);
+    }
+}
+
 /// The record a take or a wait writes under `state`, a state that is not done, as the record's doc states it: the four presence members absent, no bytes, and zero in every other member.
 fn not_done(state: u32) -> Taken {
     let completion = Completion {
@@ -1095,6 +1153,7 @@ fn each_outcome_and_each_cause_has_a_number_of_its_own() {
         Outcome::Expired,
         Outcome::Cancelled,
         Outcome::Stopped,
+        Outcome::Contained,
     ];
     // Names every outcome with no catch-all arm, so a later outcome stops the cases' build until this match names it. The match holds the list above to nothing: whoever adds the arm adds the member to the list by hand.
     for outcome in outcomes {
@@ -1110,17 +1169,23 @@ fn each_outcome_and_each_cause_has_a_number_of_its_own() {
             | Outcome::OwnerUnavailable
             | Outcome::Expired
             | Outcome::Cancelled
-            | Outcome::Stopped => {}
+            | Outcome::Stopped
+            | Outcome::Contained => {}
         }
     }
     let numbers: BTreeSet<u8> = outcomes.into_iter().map(abi::outcome).collect();
     assert_eq!(numbers.len(), outcomes.len());
     assert!(!numbers.contains(&0), "zero numbers no outcome");
-    let causes = [Refusal::Busy, Refusal::Invalid, Refusal::Stopped];
+    let causes = [
+        Refusal::Busy,
+        Refusal::Invalid,
+        Refusal::Stopped,
+        Refusal::Contained,
+    ];
     // Names every cause with no catch-all arm, as the outcomes' match does.
     for cause in causes {
         match cause {
-            Refusal::Busy | Refusal::Invalid | Refusal::Stopped => {}
+            Refusal::Busy | Refusal::Invalid | Refusal::Stopped | Refusal::Contained => {}
         }
     }
     let numbers: BTreeSet<u8> = causes.into_iter().map(abi::cause).collect();

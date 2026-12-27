@@ -19,6 +19,8 @@ pub const OK: i32 = 0;
 pub const REFUSED: i32 = 1;
 /// A call whose body panicked, which the one guard caught.
 pub const PANICKED: i32 = 2;
+/// What a call returns where the hosted client answers with a value the header binds to no number: a contained start, whose error the header reserves the number 4 for and does not name, a stop that returned on a containment's notice, whose report has no member that says no release ran, and a configuration refused for its supervisor, which no record names. It is the library's one number for a failure inside it, [`PANICKED`], which tells its caller what a containment asks: the process stays alive until the host or the device is confirmed contained from outside. The call wrote nothing.
+pub(super) const UNBOUND: i32 = PANICKED;
 /// A start that found the process's one start taken: another start is under way, or an earlier one took it, whether it came up, was stopped since, or failed behind the point that spends it. It names no runtime and no token, and it is held for one loaded image of the library: a process that links the client directly and also loads this library is outside what the boundary promises. The number 4 is reserved and names no start error.
 pub const START_STARTED: i32 = 3;
 /// A start whose configuration record's head words differ from the library's own size and version: the configuration's start error, under a number no field of the handle's configuration holds.
@@ -154,7 +156,7 @@ pub struct StartResult {
     pub runtime: RuntimeToken,
 }
 
-/// What a stop left: `kestrike_stop_report`. `outcome` is the stop's outcome, under `outcome_present`: the one it gave each request that had no terminal, but for a put that still waited in its entry, which ends as not started; absent where the release shows no proven stop, and those requests end at their own deadlines. `held` is the release stage the release is held at, under `held_present`, and nothing is held only where that reads absent.
+/// What a stop left: `kestrike_stop_report`. `outcome` is the stop's outcome, under `outcome_present`, which reads present in every report: the stop's number behind the port's proven stop, the one the stop gave each request that had no terminal, but for a put that still waited in its entry, which ends as not started; and the containment's number where the release shows no proven stop, where the stop contained the runtime and those requests ended contained. `held` is the release stage the release is held at, under `held_present`, and nothing is held only where that reads absent.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StopReport {
@@ -278,12 +280,13 @@ pub struct Taken {
     pub state: u32,
 }
 
-/// The number `kestrike_start` returns for `error`: one for each kind, for a refused configuration one for each field name the handle gives, and for a refused stage the stage.
+/// The number `kestrike_start` returns for `error`: one for each kind, for a refused configuration one for each field name the handle gives, and for a refused stage the stage. A contained start is [`UNBOUND`].
 pub fn start_error(error: &StartError) -> i32 {
     match error {
         StartError::Config(refused) => config_error(refused),
         StartError::Started => START_STARTED,
         StartError::Stage(refusal) => stage(refusal.stage),
+        StartError::Contained { .. } => UNBOUND,
     }
 }
 
@@ -339,6 +342,8 @@ fn config_error(error: &ConfigError) -> i32 {
         Refused::Entries | Refused::EntryBytes(_) => START_CONFIG_ENTRIES, // `entries`
         Refused::EngineBytes { .. } => 123,          // `dataplane.engine_bytes`
         Refused::Slots => 124,                       // `slots`
+        // `supervisor`: the record has no member for it and the boundary's build names the parking one, so no start through the boundary is refused for a controller's endpoint.
+        Refused::Supervisor(_) => UNBOUND,
     }
 }
 
@@ -453,7 +458,7 @@ pub fn presence(present: bool) -> u32 {
     }
 }
 
-/// The number of an outcome: the one the contract gives it, which its own enumeration holds, 1 to 12 for the twelve the handle has. The match names every member and no catch-all arm, so a later one stops the build here until the match names it; 13 is reserved, and the header states it.
+/// The number of an outcome: the one the contract gives it, which its own enumeration holds, 1 to 13. The match names every member and no catch-all arm, so a later one stops the build here until the match names it. 13 is a containment's: a take or a wait writes it for a request a containment ended, and a stop for a runtime it contained.
 pub fn outcome(outcome: Outcome) -> u8 {
     match outcome {
         Outcome::Complete
@@ -467,14 +472,15 @@ pub fn outcome(outcome: Outcome) -> u8 {
         | Outcome::OwnerUnavailable
         | Outcome::Expired
         | Outcome::Cancelled
-        | Outcome::Stopped => outcome as u8,
+        | Outcome::Stopped
+        | Outcome::Contained => outcome as u8,
     }
 }
 
-/// The number of a refusal's cause: the one the contract gives it, which its own enumeration holds, 1 to 3 for the three the handle has. The match names every member and no catch-all arm, as [`outcome`]'s does; 4 stays free for a containment's, which the header states.
+/// The number of a refusal's cause: the one the contract gives it, which its own enumeration holds, 1 to 4. The match names every member and no catch-all arm, as [`outcome`]'s does. 4 is a contained runtime's, which a get, an invalidate, a lend and a put each write.
 pub fn cause(cause: Refusal) -> u8 {
     match cause {
-        Refusal::Busy | Refusal::Invalid | Refusal::Stopped => cause as u8,
+        Refusal::Busy | Refusal::Invalid | Refusal::Stopped | Refusal::Contained => cause as u8,
     }
 }
 

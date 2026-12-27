@@ -30,10 +30,10 @@ use super::dataplane_tests::{COVERS, MOUNTS, REFUSED_VALUES, mappings, written_w
 use super::ena::PortError;
 use super::hosted::runtime::HELD_IN_REACH;
 use super::hosted::{
-    ACCEPTS, Counts, Credential, Failure, Free, Given, HANDOFF, HELPERS, Kind, Locked,
-    PrincipalKey, START_WORDS, Slot, Start, StartError, Step, Stream, Streams, UNBLOCKED, Unserved,
-    answered, check, credential as credential_of, free_hugepages, native, native_stages, notified,
-    parse, printed, run_client, served_run, within,
+    ACCEPTS, Counts, Credential, Failure, Free, Given, HANDOFF, HELD_CONTAINED, HELPERS, Kind,
+    Locked, PrincipalKey, START_WORDS, Slot, Start, StartError, Step, Stream, Streams, UNBLOCKED,
+    Unserved, answered, check, credential as credential_of, free_hugepages, native, native_stages,
+    notified, parse, printed, run_client, served_run, within,
 };
 use crate::bind::fixture::{Live, StandInOverflow};
 use crate::bind::record_step::{RecordStep, SCRIPT, Script};
@@ -80,7 +80,10 @@ const UNSTOPPED_RETURNS: &str = "native::hosted_tests::a_failed_start_that_stopp
 const STOPPED: &str = "native::hosted_tests::a_start_that_proved_its_port_s_stop_or_probed_no_function_makes_no_clear_and_returns";
 const UNWOUND_COUNT: &str = "native::hosted_tests::a_start_in_reach_whose_starter_unwinds_at_its_last_count_still_parks_with_the_notice";
 const UNWOUND_READY: &str = "native::hosted_tests::a_served_start_in_reach_whose_ready_step_unwinds_its_starter_still_parks_with_the_notice";
+const UNWOUND_CONTAINED: &str = "native::hosted_tests::a_served_start_whose_ready_step_unwinds_behind_a_contained_stop_still_parks";
 const CONTAINED: &str = "native::hosted_tests::a_start_whose_port_s_driver_stop_fails_stays_where_its_supervisor_holds_it";
+const CONTAINED_GUARD: &str =
+    "native::hosted_tests::a_guarded_start_that_is_contained_parks_its_starter";
 const DEADLINE: Duration = Duration::from_secs(60);
 
 /// The time inside which a start that returned would have told its return, for a case that holds that none came behind a park.
@@ -307,6 +310,7 @@ struct Shown {
     function: Option<u16>,
     /// The containments the start asked its supervisor for.
     contained: u32,
+    ran_contained: bool,
 }
 
 /// What a case keeps of the scripted process its start's polling thread builds: the count of the steps its script records, and its supervisor; and what it gives that process: the command register its scripted network function reads from the environment's stage on, where the case sets one, whether that function's command register refuses its open where the start claims it, whether it has no `reset` entry by then, and whether the scripted environment holds no port at the recorded address; whether the access the start claims to that register takes no write, and whether the scripted host stands in the physical-address posture, which the start's words then admit; and whether the case's own ready step panics where a start that came up reports ready.
@@ -503,16 +507,18 @@ fn run_scene(
     });
     let (unread, reads) = std::mem::take(&mut *script.lock().unwrap());
     assert!(unread.is_empty(), "the start read every scripted count");
+    let ran_contained = ran.is_none();
     Shown {
-        ok: ran.ok,
+        ok: ran.as_ref().is_some_and(|ran| ran.ok),
         reported: ready_at.is_some(),
         ready_at,
         reads,
-        said: ran.unsaid,
+        said: ran.map(|ran| ran.unsaid).unwrap_or_default(),
         kept: scene.kept(),
         clears: scene.clears(),
         function: scene.left(),
         contained: scene.contained(),
+        ran_contained,
     }
 }
 
@@ -996,8 +1002,9 @@ fn started_over(
     let ended = ended.expect("the start parks or returns");
     match &ended {
         Ended::Parked(parked) => {
-            // The park is the runtime's own, for a function in reach, and not a containment's.
-            assert_eq!(parked.notice, HELD_IN_REACH, "the park's notice");
+            // The park is the starter's own: for a function in reach, or behind a containment whose notice its runtime's drop returned on.
+            let known = [HELD_IN_REACH, HELD_CONTAINED];
+            assert!(known.contains(&&*parked.notice), "the park's notice");
             assert!(!start.is_finished(), "the start ended behind its park");
             std::mem::forget(start);
         }
@@ -1173,17 +1180,7 @@ fn a_refused_start_whose_release_holds_ends_at_one_where_its_function_reads_stop
     });
 }
 
-/// A start whose port's driver stop fails behind a clear of bus mastering
-/// that read back stays contained: the port withholds its proof and asks
-/// its supervisor to contain inside the bring-up's release, the program's
-/// supervisor parks the polling thread there with its own notice, and the
-/// bring-up's call does not return. So the start publishes no end record,
-/// its starter waits on that thread for good, and the clear a start makes
-/// where the bring-up's call returns is not reached: the function is
-/// opened for none, though its command register reads bus mastering off.
-///
-/// The case rejects a start that the rule of the function's state lets
-/// return, or lets reach its end record, from under a containment.
+/// The start returns with `Ran::contained` set.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -1198,7 +1195,7 @@ fn a_start_whose_port_s_driver_stop_fails_stays_where_its_supervisor_holds_it() 
         let scene = Arc::new(Scene::default());
         let function = Arc::new(OnceLock::new());
         let (told, parked) = mpsc::channel();
-        let returns = told.clone();
+        let (returns, returned) = mpsc::channel();
         let prepare = {
             let (scene, function) = (Arc::clone(&scene), Arc::clone(&function));
             move |process: &Process| {
@@ -1208,7 +1205,7 @@ fn a_start_whose_port_s_driver_stop_fails_stays_where_its_supervisor_holds_it() 
                 let _ = function.set(process.function_dir());
                 // This closure runs on the polling thread, where the supervisor's park writes its notice.
                 crate::storage::device::connect::HELD.set(Some(Box::new(move |why: &str| {
-                    let _ = told.send(Some(why.to_owned()));
+                    let _ = told.send(why.to_owned());
                 })));
                 Hooks {
                     supervisor: Some(parking),
@@ -1216,11 +1213,12 @@ fn a_start_whose_port_s_driver_stop_fails_stays_where_its_supervisor_holds_it() 
                 }
             }
         };
-        // The first count, the two behind the arena's and the environment's stage, and the second where the release begins: the start reads no third.
+        // The script supplies 10 initially, 9 after each of the arena and environment stages, 6 at release entry, and 6 after the start returns.
         let counts = Arc::new(Mutex::new(VecDeque::from([
             free(10),
             free(9),
             free(9),
+            free(6),
             free(6),
         ])));
         let read = reader(move || counts.lock().unwrap().pop_front().expect("a count"));
@@ -1235,24 +1233,96 @@ fn a_start_whose_port_s_driver_stop_fails_stays_where_its_supervisor_holds_it() 
                 state: &directory,
                 mappings: &inventory,
             };
-            // A RETURN IS WITNESSED AS A RETURN: the start's result is bound, its return told, and only then dropped.
             let ran = hosted_started(given, prepare, &read, |_, _| Ok(()));
-            let _ = returns.send(None);
-            drop(ran);
+            let _ = returns.send(ran);
         });
+        let ran = returned.recv_timeout(DEADLINE);
+        let ran = ran.expect("a contained start returns");
+        start.join().expect("the start's thread ends");
+        assert!(ran.is_none(), "the caller is told to park");
+        assert!(!state.join("end").exists(), "a contained start has no end");
         let notice = parked.recv_timeout(DEADLINE);
         let contained = "a stop of the client's dataplane stayed unproven or passed its deadline";
-        let contained = Some(contained.to_owned());
-        assert_eq!(notice, Ok(contained), "the supervisor's park");
-        let returned = parked.recv_timeout(UNRETURNED);
-        let waiting = Err(mpsc::RecvTimeoutError::Timeout);
-        assert_eq!(returned, waiting, "the start returned from containment");
-        assert!(!state.join("end").exists(), "a contained start has no end");
+        assert_eq!(notice, Ok(contained.to_owned()), "the supervisor's park");
+        assert!(scene.kept(), "the parked polling thread keeps its stages");
         assert_eq!(scene.clears(), 0, "the bring-up's call has not returned");
         let function = function.get().expect("the stages stand");
         let command = super::pci_tests::command_at(function);
         assert_eq!(command, Some(QUIET), "the port's own clear read back");
-        // The start's thread waits on the parked polling thread for the life of this process.
+        let unended = check(Ok((&held(&state), trusted())), &mut || free(6)).0;
+        let unread = "RESULT {\"ok\": false, \"open\": null, \"reason_code\": \"check:record\", \"format_version\": null, \"first_hit_ms\": null, \"refill_s\": null}\n";
+        assert_eq!(unended, unread, "a check behind a contained start");
+    });
+}
+
+/// When the port driver refuses to stop, `serve` reports containment and leaves `ready` as the run's last published record.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_served_start_whose_stop_is_contained_publishes_no_end_record() {
+    let state = scratch("serve-contained");
+    // A contained stop reads no third count: the start publishes no end record to hold one.
+    let counts = &no_share(free(10), free(6), None)[..4];
+    let driver_stop = (None, Some(Plant::Refuse(ReleaseStage::PortStop)));
+    let shown = run_start("serve", &state, ROUTED, driver_stop, counts, true);
+    assert!(shown.reported && !shown.ok, "the start came up");
+    assert!(shown.ran_contained, "the stop returned on the notice");
+    assert_eq!(shown.said, Vec::<String>::new());
+    assert_eq!(value(&record(&state, "ready"), "run"), RUN);
+    assert!(!state.join("end").exists(), "a contained stop has no end");
+    let _ = std::fs::remove_dir_all(&state);
+}
+
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_guarded_start_that_is_contained_parks_its_starter() {
+    run_in_scratch(CONTAINED_GUARD, DEADLINE, || {
+        let state = scratch("contained-guard");
+        let (told, parked) = mpsc::channel();
+        let served = state.clone();
+        let start = std::thread::spawn(move || {
+            let (kind, words) = start_of("start-fail", &served, UNROUTED);
+            let locked = Locked {
+                kind,
+                words: &words,
+                credential: &credential(),
+                run: RUN,
+                mappings: &mappings(false),
+                locks: (OwnerLock::acquire(&served).unwrap(), None),
+            };
+            let parking = super::hosted::native_bench(u32::MAX).supervisor;
+            let starter = told.clone();
+            // This closure runs on the starter's thread, where `guarded` parks.
+            crate::storage::device::connect::HELD.set(Some(Box::new(move |why: &str| {
+                let _ = starter.send(Some(why.to_owned()));
+            })));
+            let prepare = move |process: &Process| {
+                let driver_stop = Plant::Refuse(ReleaseStage::PortStop);
+                process.script.plant.set(Some(driver_stop));
+                Hooks {
+                    supervisor: Some(parking),
+                    ..Hooks::default()
+                }
+            };
+            let mut counts = VecDeque::from([free(10), free(9), free(9), free(6), free(6)]);
+            let read = reader(move || counts.pop_front().expect("a count"));
+            let ((out, _), (err, _)) = (Kept::over(&served), Kept::over(&served));
+            let _status = hosted_guarded(locked, prepare, &read, None, Streams { out, err });
+            let _ = told.send(None);
+        });
+        let notice = parked.recv_timeout(DEADLINE);
+        let contained = "the client is contained: a stop of its dataplane stayed unproven or passed its deadline, and its release is not known to have run";
+        let contained = Some(contained.to_owned());
+        assert_eq!(notice, Ok(contained), "the starter's park");
+        let returned = parked.recv_timeout(UNRETURNED);
+        let waiting = Err(mpsc::RecvTimeoutError::Timeout);
+        assert_eq!(returned, waiting, "the contained start's starter returned");
+        assert!(!state.join("end").exists(), "a contained start has no end");
         std::mem::forget(start);
     });
 }
@@ -1728,6 +1798,34 @@ fn a_served_start_in_reach_whose_ready_step_unwinds_its_starter_still_parks_with
         assert_eq!(parked.notice, HELD_IN_REACH);
         assert_eq!(parked.clears, 1, "one attempt at the clear");
         assert_eq!(parked.command, Some(QUIET), "the port's own clear");
+        assert!(!parked.stood, "the unwind passes the end record by");
+        let _ = std::fs::remove_dir_all(&state);
+    });
+}
+
+/// A served start whose stop is contained holds its process also where its starter unwinds out of its ready step. The start comes up; its ready step is entered and panics, and the unwind drops the runtime, whose release leaves the port's stop unproven: the port asks the supervisor, the runtime tells the containment, and the supervisor parks the polling thread. The runtime's drop returns on that notice with no join, so nothing of the runtime holds the starter: it parks where its frames drop, with the contained notice and no end record.
+///
+/// A hold that is paid only on the starter's straight line fails here: the unwind passes that line by, the starter's thread ends, and the process goes on to hand back memory behind an unproven stop.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_served_start_whose_ready_step_unwinds_behind_a_contained_stop_still_parks() {
+    crate::exact_child::run(UNWOUND_CONTAINED, DEADLINE, || {
+        let state = scratch("unwound-contained");
+        let counts = no_share(free(10), free(6), free(10));
+        let panics = Scene {
+            ready_panics: true,
+            ..Scene::default()
+        };
+        let unproven = (None, Some(Plant::Refuse(ReleaseStage::PortStop)));
+        let ended = started_over(panics, false, "serve", &state, ROUTED, unproven, &counts);
+        let Ended::Parked(parked) = ended else {
+            panic!("a ready step that unwinds behind a contained stop: the start returned");
+        };
+        assert!(parked.readied, "the ready step was entered");
+        assert_eq!(parked.notice, HELD_CONTAINED);
         assert!(!parked.stood, "the unwind passes the end record by");
         let _ = std::fs::remove_dir_all(&state);
     });
@@ -5295,6 +5393,7 @@ fn a_served_start_sends_and_receives_nothing_from_ready_to_its_end_record() {
         }
         Ok(())
     });
+    let ran = ran.expect("the start returned its release");
     assert!(ran.ok, "{:?}", ran.unsaid);
     let (port, silent) = crossed.lock().unwrap().take().expect("the body ended");
     assert_eq!(

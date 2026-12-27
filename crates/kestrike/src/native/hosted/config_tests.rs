@@ -1,19 +1,27 @@
 //! The configuration's checks: a value the scripted stages start from passes them, each bound is refused by its field's name ahead of any other step, a refused row that is let through reaches the engine's own refusal, and the closed set's one key function places a key by its number modulo the slot count.
 
 use std::ffi::OsString;
+use std::fs::File;
+use std::io::{Read as _, Write as _};
+use std::os::fd::OwnedFd;
 use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::thread;
+use std::time::{Duration, Instant};
 
 use super::super::bringup_tests;
 use super::super::burst::Burst;
+use super::super::containment::{EndpointError, FRAME};
 use super::super::dataplane::SOURCE_PORTS;
 use super::super::ena::EnaPort;
 use super::super::env::EnvError;
 use super::super::env::init_tests::scripted;
+use super::super::watchdog::Supervisor as _;
 use super::super::wire::{Station, Wire, WireError};
 use super::config::{
-    Charged, Config, ConfigError, Dataplane, KeyFunction, PrincipalKey, RESERVE_UNJUDGED, Slot,
-    Valid,
+    Charged, Config, ConfigError, Controller, Dataplane, KeyFunction, PrincipalKey,
+    RESERVE_UNJUDGED, Slot, Supervision, Valid,
 };
 use super::lock::{Monotonic, Shared, WAITER_BYTES};
 use crate::net::driver::INVALIDATED_INBOX;
@@ -93,6 +101,7 @@ pub(super) fn config() -> Config {
         // The session policy the driver's build admits for [`client`]: four opening times, and the larger retry interval of its fetch and its upload.
         backoff_ceiling_us: 4 * open_us(&client()),
         silence_floor_us: retry_us(&client()),
+        supervisor: Supervision::Parking,
     }
 }
 
@@ -202,6 +211,21 @@ pub(super) const ROWS: &[Row] = &[
         bound: "a path that names no mappings file",
         field: "mappings",
         change: |config| config.mappings = PathBuf::from("/var/lib/kestrike/bind/"),
+    },
+    Row {
+        bound: "a controller's endpoint of no byte",
+        field: "supervisor",
+        change: |config| config.supervisor = controlled(""),
+    },
+    Row {
+        bound: "a controller's endpoint of two lines",
+        field: "supervisor",
+        change: |config| config.supervisor = controlled("a\ncontain b"),
+    },
+    Row {
+        bound: "a controller's endpoint one byte past the longest its acknowledgement frames",
+        field: "supervisor",
+        change: |config| config.supervisor = controlled(&"x".repeat(LONGEST_ENDPOINT + 1)),
     },
     Row {
         bound: "no client",
@@ -386,6 +410,21 @@ const PAST_LAST_PORT: u16 = u16::MAX - (SOURCE_PORTS - 1) + 1;
 const NUL_INSIDE: &str = "/dev/huge\0pages";
 /// A hugepage directory that names no root.
 const RELATIVE: &str = "dev/hugepages";
+
+/// The longest endpoint id of the containment channel: its acknowledgement, `contained <id>` with one line feed, fills a frame.
+const LONGEST_ENDPOINT: usize = FRAME - "contained ".len() - 1;
+
+fn controlled(endpoint: &str) -> Supervision {
+    let end = || {
+        let null = File::options().read(true).write(true).open("/dev/null");
+        Arc::new(null.expect("the null device opens"))
+    };
+    Supervision::Controller(Controller {
+        endpoint: endpoint.to_owned(),
+        requests: end(),
+        acknowledgements: end(),
+    })
+}
 
 /// An absolute hugepage directory whose bytes are no UTF-8.
 fn not_utf8() -> PathBuf {
@@ -711,6 +750,78 @@ fn each_refusal_carries_the_validator_s_own_error() {
     least.entries = least.clients[0].caps.slots;
     let refused = least.validate().err();
     assert_eq!(refused, None, "entries equal to the request slots pass");
+    assert_eq!(
+        refusal(|config| config.supervisor = controlled("")),
+        ConfigError::Supervisor(EndpointError::Empty)
+    );
+    assert_eq!(
+        refusal(|config| config.supervisor = controlled("a\rcontain b")),
+        ConfigError::Supervisor(EndpointError::LineBreak)
+    );
+    assert_eq!(
+        refusal(|config| config.supervisor = controlled(&"x".repeat(LONGEST_ENDPOINT + 1))),
+        ConfigError::Supervisor(EndpointError::Long)
+    );
+    let mut longest = config();
+    longest.supervisor = controlled(&"x".repeat(LONGEST_ENDPOINT));
+    let refused = longest.validate().err();
+    assert_eq!(refused, None, "the longest endpoint id passes");
+    assert_eq!(
+        refusal(|config| {
+            config.supervisor = controlled("");
+            config.clients.clear();
+        }),
+        ConfigError::Supervisor(EndpointError::Empty),
+        "the endpoint is refused ahead of the client count"
+    );
+    let behind = refusal(|config| {
+        config.supervisor = controlled("");
+        config.mappings = PathBuf::from("bind/mappings");
+    });
+    assert!(
+        matches!(behind, ConfigError::Mappings(_)),
+        "the mappings path's form is refused ahead of the endpoint: {behind:?}"
+    );
+}
+
+/// `contain` writes `contain <endpoint>` to `requests` and waits for `contained <endpoint>` on `acknowledgements`, skipping frames for other endpoints.
+#[test]
+fn a_controller_s_channel_builds_the_supervisor_that_asks_over_its_two_files() {
+    let parking = matches!(Supervision::default(), Supervision::Parking);
+    assert!(
+        parking,
+        "a service that names no controller gets the parking one"
+    );
+    let (mut asked, requests) = std::io::pipe().expect("a pipe");
+    let (acknowledgements, mut controller) = std::io::pipe().expect("a pipe");
+    let supervision = Supervision::Controller(Controller {
+        endpoint: "endpoint-7".to_owned(),
+        requests: Arc::new(File::from(OwnedFd::from(requests))),
+        acknowledgements: Arc::new(File::from(OwnedFd::from(acknowledgements))),
+    });
+    let supervisor = supervision.supervisor().expect("the endpoint's id frames");
+    assert!(!supervisor.verified(), "no acknowledgement was read");
+    let frames = b"contained endpoint-70\ncontained endpoint-7\n";
+    controller
+        .write_all(frames)
+        .expect("the pipe takes two frames");
+    let caller = {
+        let supervisor = Arc::clone(&supervisor);
+        thread::spawn(move || supervisor.contain())
+    };
+    let began = Instant::now();
+    while !caller.is_finished() {
+        let prompt = began.elapsed() < Duration::from_secs(30);
+        assert!(prompt, "the acknowledgement releases the caller");
+        thread::yield_now();
+    }
+    caller.join().expect("the released caller returned");
+    assert!(supervisor.verified(), "the acknowledgement was read");
+    // Dropping both holders closes the write end of the requests' pipe, so `read_to_string` returns at the supervisor's last byte.
+    drop((supervisor, supervision));
+    let mut written = String::new();
+    (asked.read_to_string(&mut written)).expect("the requests are read");
+    assert_eq!(written, "contain endpoint-7\n");
 }
 
 /// A session window outside the range the engine negotiates is refused as the caps' own kind, which names the client's caps, with every other bound met, and both ends of the range pass. The ends are the engine's constants, 1 and `MAX_WINDOW`, and the refusal is the engine's own range check, called behind the endpoint's validator: a slot cap that validator refuses keeps the validator's error, whatever the window.

@@ -12,7 +12,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use super::super::{Config, Dataplane, KeyFunction, PrincipalKey, Slot};
+use super::super::{Config, Dataplane, KeyFunction, PrincipalKey, Slot, Supervision};
 use super::abi::{self, LIST_CAP, PATH_CAP};
 use super::reads::{key, list};
 use crate::native::dma::DmaPolicy;
@@ -128,5 +128,7 @@ pub(super) unsafe fn build(record: &abi::Config) -> Option<Config> {
         idle_sleep_us: record.idle_sleep_us,
         backoff_ceiling_us: record.backoff_ceiling_us,
         silence_floor_us: record.silence_floor_us,
+        // The record has no member for the supervisor: every start through the boundary names the parking one, the supervisor a start through it had before the configuration named one.
+        supervisor: Supervision::Parking,
     })
 }

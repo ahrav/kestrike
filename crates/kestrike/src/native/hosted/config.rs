@@ -11,17 +11,22 @@
 //!
 //! Some refusals are not this module's. Three are made on the polling thread, at the start's driver stage behind the bring-up's stages, with the process's one start spent; a value that passes this module's check of the caps is promised neither of the first two. The first is the engine client's alone, made inside its own construction, and needs the transport, which a start acquires: a control reserve below the transport's effective receive ring plus the client's batch. The second has no check that a start can call ahead of its receive view: `fetch.boxes` below the fetch window as the fetch core clamps it, which the engine client refuses inside its own construction, or above the receive pool's data capacity, which the request driver's build refuses ahead of that construction. The third is the engine client's as well, the first check of its own construction: an upload retry interval of zero, which the client's rule on its two retry intervals, [`ClientConfig::check_retry_intervals`], names by its field. This module's one read of the upload interval is the session policy's bound, which holds the silence floor at or above it and so passes an upload interval of zero; a fetch interval of zero is refused here, by the ladder's check, ahead of that rule. The hugepage directory is judged here by its form alone: whether the directory exists and is a hugepage mount is the environment's initialization's to find, behind the reservation. The bring-up's payload pool refuses a zero descriptor count at its own stage, its burst a batch of zero, and its view stage a reserve the receive pool's count does not exceed, which this module's call of the endpoint's validator refuses first. So a configuration meets `ring + batch <= reserve < receive count`: the right half is refused here, ahead of any native step, and the left half at the start's driver stage, behind the ordered release of what the start acquired.
 
+use std::fs::File;
+use std::io::BufReader;
 use std::net::Ipv4Addr;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 use super::super::bringup::DataplaneConfig;
 use super::super::burst::Burst;
+use super::super::containment::{self, ControllerSupervisor, EndpointError};
 use super::super::dataplane::SOURCE_PORTS;
 use super::super::dma::DmaPolicy;
 use super::super::ena::{EnaPort, holds_frame};
 use super::super::env::hugedir;
 use super::super::mempool::mbuf_room;
+use super::super::watchdog::Supervisor;
 use super::super::wire::ports_in_range;
 use super::lock::WAITER_BYTES;
 use crate::net::driver::table::{RECORD_BYTES, Table};
@@ -213,6 +218,49 @@ pub struct Config {
     ///
     /// A floor below the client's fetch ladder is taken. With it, one request's silence can open a session again sooner than a get in flight would itself have given up, so a put admitted into a short pause of the owner can cost the gets beside it. A service that wants its gets to ride out such a pause sets the floor at or above its fetch ladder; one that wants the session opened again sooner shortens the ladder with the floor. The floor counts from the admission of the oldest request that ended in silence and from no other get's, so a get admitted later than that request can still lose its session ahead of its own ladder's end. The ladder's length follows from the client's `fetch.retry_us` and `fetch.attempts` as the engine's fetch configuration states it: the wait before each resend, doubled up to the engine's cap of doublings, with one more wait behind the last resend. At the engine's two defaults it lasts 693 milliseconds.
     pub silence_floor_us: u64,
+    /// The supervisor the runtime asks to contain where a stop of the port stays unproven or a watched step passes its deadline: the parking one, or the controller one with its channel. The runtime ends every request and wakes every caller ahead of asking it.
+    pub supervisor: Supervision,
+}
+
+/// The supervisor a start asks to contain, from a closed set of two. A containment is asked where a stop of the port stays unproven, where a watched step of the release passes the teardown deadline, and where a recovery of the port in place passes its own. The runtime first ends every request that has no terminal `Contained` and wakes every caller, and then asks this supervisor on the thread that found the fault. Neither member releases memory or ends the process: no acknowledgement means hold.
+#[derive(Debug, Clone, Default)]
+pub enum Supervision {
+    /// The parking supervisor: it holds the asking thread for the life of the process, with the memory the start acquired. It is the default, the value of a service that names no controller.
+    #[default]
+    Parking,
+    /// The controller supervisor over its channel: the first containment writes one request to the external controller, and each asking thread is held until the controller's acknowledgement is read, and for good where none comes or the channel is lost.
+    Controller(Controller),
+}
+
+/// The channel to the external controller that fences and contains this endpoint, in the containment channel's line framing: frames of at most [`FRAME`](super::super::FRAME) bytes, each ended by one line feed.
+#[derive(Debug, Clone)]
+pub struct Controller {
+    /// The endpoint's id, which the request `contain <endpoint>` and the acknowledgement `contained <endpoint>` name: a nonempty single line short enough for both frames.
+    pub endpoint: String,
+    /// Where the one request is written and flushed.
+    pub requests: Arc<File>,
+    /// Where frames are read until the acknowledgement.
+    pub acknowledgements: Arc<File>,
+}
+
+impl Supervision {
+    /// The supervisor this value names, built on the polling thread: the parking one, or the controller one over clones of the channel's two handles.
+    ///
+    /// # Errors
+    ///
+    /// The controller supervisor's own refusal of the endpoint's id, which the configuration's checks refuse ahead of it.
+    pub(crate) fn supervisor(&self) -> Result<Arc<dyn Supervisor>, EndpointError> {
+        match self {
+            Self::Parking => Ok(Arc::new(super::Parked)),
+            Self::Controller(controller) => {
+                let acknowledgements = BufReader::new(Arc::clone(&controller.acknowledgements));
+                let requests = Arc::clone(&controller.requests);
+                let endpoint = controller.endpoint.clone();
+                let supervisor = ControllerSupervisor::new(endpoint, requests, acknowledgements)?;
+                Ok(Arc::new(supervisor))
+            }
+        }
+    }
 }
 
 /// The key stays out of every printed form.
@@ -232,6 +280,7 @@ impl std::fmt::Debug for Config {
             .field("idle_sleep_us", &self.idle_sleep_us)
             .field("backoff_ceiling_us", &self.backoff_ceiling_us)
             .field("silence_floor_us", &self.silence_floor_us)
+            .field("supervisor", &self.supervisor)
             .finish_non_exhaustive()
     }
 }
@@ -255,6 +304,8 @@ pub enum ConfigError {
     DataplaneBatch,
     /// The mappings path is relative or names no `mappings` file; or, at the start, its directory, a directory above it or the file is one that another user than root and the starting thread's user owns or can write, its path reads an entry of a proc file system, the lock of its directory could not be taken, the directory's path led to another directory once the lock was held, the file's entry as pinned under the lock stands on a proc file system or on one whose kind cannot be read, the file could not be read (as where its `eni.next_hops` names a next hop under an all-zero or a group MAC or two MACs for one hop address, its `eni.ipv4` names no one station, lies outside the subnet its `eni.cidr` records or is none of the addresses its `eni.addresses` saves, or its `eni.mac` is all zeros or a group address), it is no client's inventory, recording a storage controller or no network interface, the host's instance or boot ID could not be read or stands under a mount, it records another host's or another boot's devices, or the network interface it records does not stand on `vfio-pci`, shows another device than an ENA by its PCI id or refuses the open of its `config`, as the text says.
     Mappings(String),
+    /// The controller's endpoint id is no id of the containment channel: empty, of more than one line, or too long for the channel's frames, by the controller supervisor's own rule, which its construction runs again.
+    Supervisor(EndpointError),
     /// The client list does not hold exactly one client: this runtime serves one owner endpoint.
     Clients,
     /// The dataplane's peer list does not hold exactly one peer, the one owner endpoint the runtime's one client serves.
@@ -309,6 +360,7 @@ impl ConfigError {
             Self::HugepageDir => "dataplane.hugepage_dir",
             Self::DataplaneBatch => "dataplane.batch",
             Self::Mappings(_) => "mappings",
+            Self::Supervisor(_) => "supervisor",
             Self::Clients => "clients",
             Self::Peers => "dataplane.peers",
             Self::Slots => "slots",
@@ -453,6 +505,10 @@ impl Config {
                 self.mappings
             );
             return Err(ConfigError::Mappings(refusal));
+        }
+        // CALLED, NOT COPIED: the controller supervisor's own rule judges its endpoint's id, which its construction runs again on the polling thread.
+        if let Supervision::Controller(controller) = &self.supervisor {
+            containment::endpoint(&controller.endpoint).map_err(ConfigError::Supervisor)?;
         }
         let [client] = self.clients[..] else {
             return Err(ConfigError::Clients);

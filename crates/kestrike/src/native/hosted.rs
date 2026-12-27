@@ -211,7 +211,12 @@
 //!   stream, which waits on its reader without bound while the start
 //!   holds its arena and its locks. A start whose supervisor is asked to
 //!   contain publishes no end record and none of the lines behind it, so
-//!   a contained start writes none of that log. A start that ends at or
+//!   a contained start writes none of that log: the runtime tells the
+//!   containment ahead of the supervisor's hold, the start or the stop
+//!   returns contained, with no release, and the starter answers a loaded
+//!   stop with the contained reply and parks for good in place of ending,
+//!   with the process's memory and its locks; a starter that unwinds
+//!   behind the containment parks as well, with no reply. A start that ends at or
 //!   behind its environment's native initialization with no stop of its
 //!   port proven, a served start's stop and a refused start alike, has
 //!   its function's bus mastering shown off on its polling thread:
@@ -269,8 +274,10 @@
 //! `start-fail` takes the same words, reads the same key file and builds
 //! the same client, and fails at its stations ahead of any session, so it
 //! sends nothing and listens on no socket. Asked to contain,
-//! the start's supervisor parks the asking thread, the polling thread,
-//! with the process's memory held, and the starter waits on it for good;
+//! the start's supervisor parks the asking thread, the polling thread or
+//! a watchdog's own, with the process's memory held. The runtime tells the
+//! containment ahead of that park, so the starter's start or stop returns
+//! contained, and the starter then parks for good, with no end record;
 //! a start that ended with no stop of its port proven and whose network
 //! function's bus mastering was not shown off parks its starter
 //! the same way, behind its attempt at its end record, whether or not
@@ -321,6 +328,7 @@ pub mod boundary;
 mod config;
 #[cfg(all(test, not(loom)))]
 mod config_tests;
+mod contained;
 mod handle;
 #[cfg(all(test, not(loom)))]
 mod handle_tests;
@@ -335,7 +343,9 @@ mod words;
 #[cfg(test)]
 pub(crate) use words::ACCEPTS;
 
-pub use config::{Config, ConfigError, Dataplane, KeyFunction, PrincipalKey, Slot};
+pub use config::{
+    Config, ConfigError, Controller, Dataplane, KeyFunction, PrincipalKey, Slot, Supervision,
+};
 pub use handle::{
     Completion, Counters, Handle, Lent, Outcome, PeerRow, Refusal, Refused, Submitted, Taken,
     Ticket,
@@ -690,6 +700,8 @@ impl Start {
             idle_sleep_us: self.idle_sleep_us,
             backoff_ceiling_us: BACKOFF_CEILING_US,
             silence_floor_us: SILENCE_FLOOR_US,
+            // The program has no word for a controller, and its rig names the parking supervisor.
+            supervisor: Supervision::Parking,
         }
     }
 }
@@ -1576,7 +1588,8 @@ impl Observer for Probe {
 /// stop, by a recovery of the transport or by the teardown watchdog, it
 /// parks the asking thread for good: the process keeps its memory held,
 /// publishes no end record and writes none of the environment's native log,
-/// which the start keeps for the lines behind that record.
+/// which the start keeps for the lines behind that record. The runtime
+/// tells the containment to every caller ahead of this park.
 struct Parked;
 
 impl Supervisor for Parked {
@@ -1845,15 +1858,36 @@ pub(crate) struct Bench<S, P> {
     pub(crate) crossed: Box<dyn FnMut(super::burst::BurstReport, Option<runtime::Tally>)>,
 }
 
-/// What one start showed: its end record, whether that record is
-/// published and reads `ok`, the start's lines for the error stream, in
-/// the order its caller writes them, and the environment's native log
-/// where the stages kept it.
+/// What one start that returned its release showed: its end record,
+/// whether that record is published and reads `ok`, the start's lines for
+/// the error stream, in the order its caller writes them, and the
+/// environment's native log where the stages kept it.
 pub(crate) struct Ran {
     pub(crate) end: Record,
     pub(crate) ok: bool,
     pub(crate) unsaid: Vec<String>,
     pub(crate) native: Option<String>,
+}
+
+/// The notice of a starter that parks behind a contained start or stop.
+pub(crate) const HELD_CONTAINED: &str = "the client is contained: a stop of its dataplane stayed unproven or passed its deadline, and its release is not known to have run";
+
+/// The starter's hold of a contained start on an unwind. [`guarded`] parks the starter of a contained start on its straight line, behind a loaded stop's reply. An unwind of the starter passes that line by, and the runtime's drop returns on a containment's notice with no join, so nothing else holds the process there. Where this drops in an unwind and the start is contained, by the start's own answer or by its runtime's handle, the thread parks for good with [`HELD_CONTAINED`]. It errs to holding: a runtime that its drop contained behind a joined release, whose network function reads stopped, parks too.
+#[derive(Default)]
+struct ContainedHold {
+    /// Whether the start itself returned contained.
+    start: bool,
+    /// The handle of a start that came up, which reads a containment told behind it.
+    handle: Option<Handle>,
+}
+
+impl Drop for ContainedHold {
+    fn drop(&mut self) {
+        let contained = || self.start || self.handle.as_ref().is_some_and(Handle::contained);
+        if std::thread::panicking() && contained() {
+            hold(HELD_CONTAINED);
+        }
+    }
 }
 
 /// The value an end record's `failed` holds for a served start that came up and whose service then failed.
@@ -1870,12 +1904,14 @@ pub(crate) enum Unserved {
 /// The value an end record's `failed` holds for a start `refused`: the
 /// bring-up's stage, by its name; `Thread`, `Memory` or `Driver` for a
 /// stage the hosted start adds around the bring-up's; and `unstarted` for
-/// a start that reached no stage.
+/// a start that reached no stage. A contained start publishes no end
+/// record, so no record holds the word this gives it.
 fn failed_at(refused: &StartError) -> String {
     match refused {
         // An invalid arena belongs to the arena's stage, though it is refused ahead of that stage's call, as the bring-up itself names it.
         StartError::Config(ConfigError::Arena(_)) => format!("{:?}", bringup::Stage::Arena),
         StartError::Config(_) | StartError::Started => "unstarted".to_owned(),
+        StartError::Contained { .. } => "contained".to_owned(),
         StartError::Stage(refusal) => match (&refusal.stage, &refusal.cause) {
             (Stage::Dataplane(stage), _) => format!("{stage:?}"),
             // A refusal of the bring-up that belongs to none of its stages, an unreadable core, reached no stage.
@@ -1977,8 +2013,12 @@ fn unmapped(words: &Start, refused: &bringup::StartError<Infallible>) -> Option<
 /// port's stop is proven, and one whose function's bus mastering was
 /// shown off, by a clear that read back or by a read where the start
 /// wrote nothing. A supervisor asked to contain, by the port or by the
-/// teardown watchdog at its deadline, keeps that call from returning;
-/// such a start reaches neither this rule nor its end record. Where a
+/// teardown watchdog at its deadline, may hold the polling thread for
+/// good; the runtime tells the containment first, so the start or the
+/// stop returns contained, with no release. Such a start reaches neither
+/// this rule nor its end record: the answer is `None`, which tells its
+/// caller to park in place of ending, and an unwind of this thread
+/// behind the containment parks it here. Where a
 /// start that returns held its release it
 /// ends with the hold: the record names the held stage and reads no
 /// release that ran to its end.
@@ -1988,7 +2028,7 @@ pub(crate) fn started<P: Platform, S: Stages<P>>(
     bench: impl FnOnce() -> Bench<S, P> + Send + 'static,
     counts: &Counts,
     at_ready: impl FnOnce(&Record, &Handle) -> Result<(), Unserved>,
-) -> Ran {
+) -> Option<Ran> {
     let Given {
         kind,
         words,
@@ -2007,7 +2047,8 @@ pub(crate) fn started<P: Platform, S: Stages<P>>(
     };
     // RECORDS: the program holds its locks itself, to its process's exit, so the rig gets the mappings read under them and no lock.
     let mappings = mappings.clone();
-    // THE HOLD OUTLIVES AN UNWIND: this thread pays the hold of a start that ends with its network function in reach, and its half of that hold stands ahead of the runtime's start, so it drops behind the runtime on every way out of this call, an unwind among them. The runtime's stop, and its drop in an unwind, join the polling thread, which arms the hold.
+    // THE HOLD OUTLIVES AN UNWIND: this thread pays the hold of a start that ends with its network function in reach, and its half of that hold stands ahead of the runtime's start, so it drops behind the runtime on every way out of this call, an unwind among them. A stop of the runtime, and its drop in an unwind, that join the polling thread return behind the arming of the hold. One that returns on a containment's notice joins nothing: this thread then pays the contained hold, in [`guarded`] on its straight line and where `unwound` drops in an unwind.
+    let mut unwound = ContainedHold::default();
     let (owed, pays) = runtime::starter_hold();
     let rig = move |_: &Config| {
         let bench = bench();
@@ -2031,6 +2072,7 @@ pub(crate) fn started<P: Platform, S: Stages<P>>(
     let config = words.hosted(credential);
     let (ready, refused, release, times) = match runtime::start_over(config, reserve, rig) {
         Ok(runtime) => {
+            unwound.handle = Some(runtime.handle());
             // COUNTS: every start that came up reads its second count here, behind the start's return, with no release step run.
             let second = counted(second_count(&seen, counts).as_ref());
             let times = runtime.stages().to_vec();
@@ -2053,20 +2095,29 @@ pub(crate) fn started<P: Platform, S: Stages<P>>(
                 unserved = ended.err();
                 ready
             };
-            // The stop returns behind the release, which its polling thread runs.
+            // The stop returns behind the release, which its polling thread runs, or on a containment's notice, with no release.
             (ready, None, runtime.stop().release, times)
         }
         Err(refused) => {
             let (release, times) = match &refused {
-                StartError::Stage(refusal) => (refusal.release.clone(), refusal.times.clone()),
+                StartError::Stage(refusal) => {
+                    (Some(refusal.release.clone()), refusal.times.clone())
+                }
                 // A start refused ahead of every stage acquired nothing.
                 StartError::Config(_) | StartError::Started => {
-                    (Ok(ReleaseReport::default()), Vec::new())
+                    (Some(Ok(ReleaseReport::default())), Vec::new())
+                }
+                // A contained start returned on the containment's notice: no release is known to have run.
+                StartError::Contained { .. } => {
+                    unwound.start = true;
+                    (None, Vec::new())
                 }
             };
             (false, Some(refused), release, times)
         }
     };
+    // RECORDS: a start or a stop that returned on a containment's notice, with no release, reads no third count and publishes no end record and none of the lines behind it, as a start whose supervisor held its starter published none.
+    let release = release?;
     let third = count(counts);
     let holds = |held: &Held<Infallible>| format!("{:?}", held.stage);
     let seen = std::mem::take(&mut *shared(&seen));
@@ -2121,12 +2172,12 @@ pub(crate) fn started<P: Platform, S: Stages<P>>(
     if let Some(unmet) = end.unmet() {
         unsaid.push(format!("the start ended otherwise than at 0: {unmet}"));
     }
-    Ran {
+    Some(Ran {
         end: record,
         ok: published.is_ok() && end.ok(),
         unsaid,
         native: seen.native,
-    }
+    })
 }
 
 /// Tells the service manager's notify socket `socket` that the unit is
@@ -2282,13 +2333,21 @@ pub(crate) fn guarded<P: Platform, S: Stages<P>>(
             ))),
         }
     };
-    let Ran {
+    let ran = started(given, reserve, bench, counts, at_ready);
+    // A CONTAINED START STAYS ALIVE: a start or a stop that returned on a containment's notice left its polling thread, or the watchdog's thread that thread waits on, held with what the start acquired, and no release is known to have run. The process is ended only once the host or the device is contained from outside, so this thread answers a loaded stop with the contained reply and then parks for good, with the process's memory and its locks, and writes no end record and none of the lines behind it.
+    let Some(Ran {
         end,
         ok,
         unsaid,
         native,
-    } = started(given, reserve, bench, counts, at_ready);
-    // A LOADED STOP REPLIES BEHIND THE END RECORD: the release ran and the record is published, or `ok` is false; the reply's write is bounded.
+    }) = ran
+    else {
+        if let Some((_, asker)) = loaded {
+            let _ = words::told(&asker, &words::contained());
+        }
+        hold(HELD_CONTAINED)
+    };
+    // A LOADED STOP REPLIES BEHIND THE END RECORD: the release ran and the record is published, or `ok` is false; the reply's write is bounded. A contained runtime's reply is the contained one, whatever the record reads.
     if let Some((loaded, asker)) = loaded {
         let _ = words::told(&asker, &loaded.reply(&end, ok));
     }

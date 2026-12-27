@@ -1,4 +1,4 @@
-//! The request words over a loopback and over scripted lines: the objects a seed gives, each word's line, the steps through the public handle beside an owner on the simulated link, the check over a status this file forms itself, the loaded stop behind a proven stop, and the channel over a socket of a private directory.
+//! The request words over a loopback and over scripted lines: the objects a seed gives, each word's line, the steps through the public handle beside an owner on the simulated link, the check over a status this file forms itself, the loaded stop behind a proven stop, the one reply of a contained runtime, and the channel over a socket of a private directory.
 //!
 //! Every expected reading is formed here from the content generator and SHA-256 directly, and from none of the module's own functions.
 
@@ -410,7 +410,7 @@ fn the_steps_pass_over_a_loopback_and_a_planted_wrong_read_fails_the_get_and_the
     assert!(reply.starts_with("failed code=check:get "), "{reply}");
     let told = step(&mut service, &handle, "status");
     assert_eq!(check(Some(&told), SEED, CYCLE, (4, 100)), Some("check:get"));
-    assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
+    assert_eq!(runtime.stop().outcome, Outcome::Stopped);
 }
 
 /// WHAT A STEP PASSES ON: an ending the owner did not decide passes no step. Over a runtime whose owner goes silent, a `miss` ends by the engine's wait or at its limit as `failed` with `check:miss` and a fact that is no `Missing`, a `put` as `failed` with `check:put` and no `Published`, and the check of that status fails at its first fact.
@@ -502,7 +502,7 @@ fn loaded() -> Loaded {
     }
     gate.open();
     let report = stopper.join().expect("the stop returns");
-    assert_eq!(report.outcome, Some(Outcome::Stopped), "a proven stop");
+    assert_eq!(report.outcome, Outcome::Stopped, "a proven stop");
     loaded
 }
 
@@ -591,7 +591,7 @@ fn negative_control_a_load_the_stop_met_ahead_of_its_first_turn_fails_the_reply(
         thread::yield_now();
     }
     gate.open();
-    assert_eq!(stopper.join().unwrap().outcome, Some(Outcome::Stopped));
+    assert_eq!(stopper.join().unwrap().outcome, Outcome::Stopped);
     let reply = unturned.reply(&counts(8, 3, 8, 0), true);
     let expected = "failed code=check:put prepared=Published put=NotStarted:unadmitted gets=Stopped:unadmitted first=2048kB:8 second=2048kB:3 third=2048kB:8";
     assert_eq!(reply, expected);
@@ -666,7 +666,7 @@ fn a_word_s_line_reaches_the_service_over_the_socket_and_its_reply_comes_back() 
         let Served::Loaded(loaded, stream) = ended else {
             panic!("the loaded stop ends the service");
         };
-        assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
+        assert_eq!(runtime.stop().outcome, Outcome::Stopped);
         told(&stream, &loaded.reply(&counts(8, 3, 8, 0), true)).unwrap();
         let reply = asker.join().unwrap().expect("the reply reaches its asker");
         let pairs = pairs(&reply);
@@ -969,7 +969,7 @@ fn a_put_behind_a_history_that_fills_the_frame_is_refused_ahead_of_its_submit() 
     assert_eq!((service.facts["put"].len(), service.published.len()), kept);
     assert_eq!(read(), Outcome::Missing, "the refused put was not sent");
     assert_eq!(framed(step(&mut service, &handle, "status")), refused);
-    assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
+    assert_eq!(runtime.stop().outcome, Outcome::Stopped);
 }
 
 /// A step whose asker left is not run: a word's line that stands queued ahead of the service's first accept, from an asker that closed its end, is read and skipped, so the status behind it holds no fact of that step. The case rejects a service that runs the step of a word that has already ended at 1 for want of its reply.
@@ -1143,7 +1143,7 @@ fn a_load_whose_get_the_transport_never_took_fails_the_reply_beside_its_admissio
         thread::yield_now();
     }
     gate.open();
-    assert_eq!(stopper.join().unwrap().outcome, Some(Outcome::Stopped));
+    assert_eq!(stopper.join().unwrap().outcome, Outcome::Stopped);
     let reply = unsent.reply(&counts(8, 3, 8, 0), true);
     let expected = "failed code=check:sent prepared=Published put=Stopped:admitted gets=Stopped:admitted first=2048kB:8 second=2048kB:3 third=2048kB:8";
     assert_eq!(reply, expected);
@@ -1185,7 +1185,7 @@ fn a_worker_the_system_refuses_a_thread_fails_the_step_and_the_service_answers_o
     }
     let whole = step(&mut service, &handle, line);
     assert!(whole.starts_with("ok concurrent=4/8;"), "{whole}");
-    assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
+    assert_eq!(runtime.stop().outcome, Outcome::Stopped);
 }
 
 /// ONE LINE EACH WAY bounds a request's frame from its accept: a peer that sends one byte each 200 ms and no line feed gets no reply, and the service takes the next connection about [`TOLD`] behind that accept, though each of its reads met a byte in time.
@@ -1514,4 +1514,49 @@ fn the_socket_s_bind_removes_nothing_through_a_staging_name_it_did_not_make() {
     );
     assert_eq!(std::fs::read(&staging).unwrap(), b"a file");
     assert!(!state.join(SOCKET).exists(), "no socket was bound");
+}
+
+/// Before containment, `status` reports the expired `miss` as `ok miss=255.7:Expired`. After `shell.contain()`, every step, including `status`, returns `failed code=check:contained`. `Loaded::reply` returns the same error even when `Loaded::put` holds a pending ticket from `handle.get`.
+#[cfg_attr(
+    miri,
+    ignore = "derives the fill set's megabytes byte by byte, which the interpreter runs for minutes"
+)]
+#[test]
+fn every_step_of_a_contained_runtime_replies_the_one_contained_error() {
+    let limits = crate::net::driver::Limits {
+        metadata_cap: METADATA,
+        body_cap: BODY_CAP,
+    };
+    let table = crate::net::driver::table::Table::new(4, limits);
+    let shell = super::super::handle::Shell::new(table, 1);
+    let (handle, mut service) = (shell.handle(), Service::default());
+    let own = step(&mut service, &handle, "miss --seed 7 --limit-ms 50");
+    let expired = "failed code=check:miss miss=255.7:Expired us=";
+    assert!(own.starts_with(expired), "{own}");
+    let told = step(&mut service, &handle, "status");
+    assert_eq!(told, "ok miss=255.7:Expired");
+    let pending = handle.get([9; 32], 0, handle.now_us() + 30_000_000);
+    let pending = pending.expect("a free entry takes the get").ticket;
+
+    shell.contain();
+    let contained = "failed code=check:contained";
+    let steps = [
+        "fill --seed 7 --limit-ms 30000",
+        "put --seed 7 --cycle 3 --place 0 --limit-ms 30000",
+        "get --seed 7 --limit-ms 30000",
+        "miss --seed 7 --limit-ms 30000",
+        "concurrent-gets --seed 7 --threads 4 --gets 100 --limit-ms 30000",
+        "status",
+    ];
+    for line in steps {
+        assert_eq!(step(&mut service, &handle, line), contained, "{line}");
+    }
+    let loaded = Loaded {
+        handle: handle.clone(),
+        prepared: "Published".to_owned(),
+        put: Ok(pending),
+        gets: vec![Err(Refusal::Contained)],
+        sent: true,
+    };
+    assert_eq!(loaded.reply(&counts(8, 3, 8, 0), true), contained);
 }

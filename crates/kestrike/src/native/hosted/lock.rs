@@ -9,7 +9,8 @@
 //! - THE DEADLINE IS THE CALLER'S: [`Shared::wait`] returns at its request's deadline on the timer's clock whether or not the polling thread runs, and writes `Expired` there unless a terminal stands.
 //! - INSTANTS: a call reads its `attempted_us` at its entry, ahead of the lock. The polling thread's turn time is read inside the section that takes the turn's work, so it is at or after the `attempted_us` of every request that turn starts; a turn that reads the word false on both sides of its time's read starts none, and reads that time with no lock: ahead of the release of every close's and every stop's section whose store of the word stands behind the one its second read took, on x86-64 and, by the barrier those two sections hold behind their store, on AArch64; and ahead of the release of every other such section on x86-64, where on AArch64 the rule claims no order against the clock. A terminal's `end_us`, and both instants of a terminal that a wait, a take or the stop writes, are read under the lock, so each is at or after every instant published before it. A take that answers `Pending` from its entry's mark reads its clock with no lock and writes no instant.
 //! - PENDING NEEDS NO LOCK: beside the table stands one mark for each entry: the generation and the deadline of the request the entry holds queued or driven, as [`Table::pending`] reads them, and a generation of zero, which no ticket of the table names, for an entry that holds none. Each section that moves an entry into or out of such a request writes that entry's mark from the table ahead of its release of the lock, the deadline and then the generation for a request and the zero otherwise: a submit and a put that queue one, a cancel, a take and a wait that read a terminal, a turn that ends a queued request at its deadline, a publication that writes a terminal, and the stop. [`Shared::take`] reads the mark first, generation, deadline, generation. Where both reads of the generation name the ticket's and the clock stands ahead of the deadline read between them, the take answers `Pending` with that deadline and takes no lock. Every other answer of a take, every [`Shared::wait`] and every write stay under the lock: a take reads nothing of the table without it and writes no terminal without it, and a deadline that has passed is answered under it. A TAKE THAT FOLLOWS A REQUEST'S END NEVER ANSWERS PENDING FOR IT: the section that writes or removes the request's terminal, or cancels it, writes the zero ahead of its release, so a take which that section happens before, through the lock, a join, a channel or its own thread, reads the zero or a later generation and asks the table. A take with no such order to the section may still read the ticket's generation, and answers `Pending` as a take ahead of the section would have; the hardware bounds that stretch and no ordering of the marks does. A PENDING NAMES ITS OWN REQUEST'S DEADLINE: an entry's generations only rise, each is stored once, and the marks are written release and read acquire, so a read of a generation reads the deadline stored ahead of it or a later one, and a read of a later request's deadline reads, at the second read of the generation, the zero stored ahead of that deadline or a later generation. That holds for a ticket its caller made up as for one a submit issued, which is why the deadline is stored ahead of the generation. A mark of a new lock reads zero, so a take asks the table until a section has written the entry's mark.
-//! - THE START'S WORD: [`Tell`] holds a started thread's one word and whether that thread's closure has ended, under a mutex that no section of the table's lock takes and that is held for those two writes, the starter's reads and its take of the word alone. NO LOST WAKE holds for it by the same rule: the thread writes its word, and the drop of the closure's [`Ending`] the end, under that mutex and signals behind the write, and the starter checks both under the mutex ahead of each wait. The closure owns its `Ending`, so the drop runs behind every frame of the closure's body, by a return or by an unwind, and with a closure that is dropped uncalled. So a starter returns where the thread told and where the closure ended with no word. The wait is a condition's: the standard library's on Linux parks on the condition's own word, asks the Rust runtime for no handle of the waiting thread and allocates nothing, so it keeps nothing for that thread behind its return.
+//! - A CONTAINMENT'S SECTION IS THE STOP'S WITH ANOTHER OUTCOME: [`Shared::contain`] closes admission and ends every request that has no terminal `Contained` in one section, with no close ahead of it. That section writes the word from the table, calls the storage clock's barrier behind the store, writes every entry's mark and signals every parked waiter and the parked polling thread as the stop's section does, so each rule above that names the stop's section holds for a containment's: AN EMPTY TURN TAKES NO LOCK, INSTANTS, PENDING NEEDS NO LOCK and NO LOST WAKE. The supervisor that contains may hold its thread for good behind this call, so nothing a caller waits on stands behind the section's wakes.
+//! - THE START'S WORD: [`Tell`] holds a started thread's one word and whether that thread's closure has ended, under a mutex that no section of the table's lock takes and that is held for those two writes, the starter's reads and its take of the word alone. NO LOST WAKE holds for it by the same rule: the thread writes its word, and the drop of the closure's [`Ending`] the end, under that mutex and signals behind the write, and the starter checks both under the mutex ahead of each wait. The closure owns its `Ending`, so the drop runs behind every frame of the closure's body, by a return or by an unwind, and with a closure that is dropped uncalled. So a starter returns where the thread told and where the closure ended with no word. A hosted runtime gives the word a second writer and a second reader, one waiter at a time: a containment writes its notice through [`Tell::send`], from whichever thread contains, and the runtime's stop waits here behind its start, for the closure's end or for that notice. The stop takes any word it finds for a notice, which holds by an order the runtime keeps: the polling thread tells the word of a start that came up ahead of every place that can contain, the serving loop, the release and its own park, and tells no word behind a notice. The wait is a condition's: the standard library's on Linux parks on the condition's own word, asks the Rust runtime for no handle of the waiting thread and allocates nothing, so it keeps nothing for that thread behind its return.
 
 #[cfg(not(all(test, loom)))]
 use std::sync::atomic::AtomicU64;
@@ -186,8 +187,8 @@ impl<W> Tell<W> {
         self.said.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Writes `word` and wakes the starter. The slot's earlier content leaves the section with the write and is dropped behind the unlock.
-    fn send(&self, word: W) {
+    /// Writes `word` and wakes the waiting thread. The slot's earlier content leaves the section with the write and is dropped behind the unlock. The started thread tells its start through its [`Ending`]; a containment writes its notice here, from whichever thread contains, so a starter that waits and a stop that waits each return on it.
+    pub(crate) fn send(&self, word: W) {
         let replaced = self.locked().word.replace(word);
         self.wake.notify_one();
         drop(replaced);
@@ -374,15 +375,11 @@ impl<T: Timer> Shared<T> {
         self.lock().unlend(lent);
     }
 
-    /// Refuses a put ahead of its queueing and returns its lent buffer, so the entry is free again: `Stopped` once admission is closed, the order [`Table::put`] keeps, else `Invalid`.
+    /// Refuses a put ahead of its queueing and returns its lent buffer, so the entry is free again: `Stopped` once admission is closed or `Contained` once the table is contained, the order [`Table::put`] keeps, else `Invalid`.
     pub(crate) fn refuse(&self, lent: Lent) -> Refused {
         let attempted_us = lent.attempted_us();
         let mut table = self.lock();
-        let cause = if table.closed() {
-            Refusal::Stopped
-        } else {
-            Refusal::Invalid
-        };
+        let cause = table.closed_by().unwrap_or(Refusal::Invalid);
         table.unlend(lent);
         Refused {
             cause,
@@ -691,6 +688,23 @@ impl<T: Timer> Shared<T> {
     pub(crate) fn stop(&self) {
         let mut table = self.lock();
         table.stop(self.timer.now_us());
+        self.ended(table);
+    }
+
+    /// Contains the table, as [`Table::contain`] does at this call's clock read: closes admission, so every later lend, put and submit is refused `Contained`, ends every request that has no terminal `Contained`, and wakes every parked waiter, and the polling thread where it is parked. A CONTAINMENT'S SECTION IS THE STOP'S WITH ANOTHER OUTCOME: the section ends as the stop's does, and the call returns behind its wakes.
+    pub(crate) fn contain(&self) {
+        let mut table = self.lock();
+        table.contain(self.timer.now_us());
+        self.ended(table);
+    }
+
+    /// Whether the table is contained.
+    pub(crate) fn contained(&self) -> bool {
+        self.lock().closed_by() == Some(Refusal::Contained)
+    }
+
+    /// The end of the stop's section and of a containment's, with every request ended in `table`: the word's store with the barrier behind it, every entry's mark and the signal of every parked waiter, and behind the release the signal of the polling thread where it is parked.
+    fn ended(&self, table: MutexGuard<'_, Table>) {
         self.note_waiting(&table);
         serialize_before_sample();
         for at in 0..table.entries() {

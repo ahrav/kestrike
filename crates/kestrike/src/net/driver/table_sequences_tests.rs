@@ -367,6 +367,11 @@ impl State {
             Err(Refusal::Busy) => tally.note(Seen::SubmitBusy),
             Err(Refusal::Invalid) => tally.note(Seen::SubmitInvalid),
             Err(Refusal::Stopped) => tally.note(Seen::SubmitStopped),
+            // No sequence of this model contains its table.
+            Err(Refusal::Contained) => self.hold(
+                false,
+                "a table no call contained refused a submit as contained",
+            ),
         }
     }
 

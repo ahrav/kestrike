@@ -6,7 +6,8 @@
 //! - THE WORDS HOLD NO REQUEST LOGIC: every request is a call of the public [`Handle`], and the request driver behind it decides each outcome. A step submits, waits on the ticket and reads the completion. It submits again only what the contract says did not start: a call the table refused `Busy`, and a request that ended `OwnerUnavailable`, of which nothing was sent, each until the step's limit.
 //! - WHAT A STEP PASSES ON: a put passes only as `Published`, a get only as `Complete` with the object's exact bytes and metadata length, and a miss only as `Missing`, which the owner decided. Every other ending fails its step: an expiry, a refusal and a failure are no miss.
 //! - THE SEED GIVES EVERY BYTE: an object's key and its bytes are the content generator's bytes for the object's number and generation ([`crate::soak::content`]), and the generation is the seed's, for a `put` the seed plus the cycle. A step and `check requests` each derive them from their own words, so the check holds the service's reads to bytes it formed itself. The set of puts a start made is no word of the check: it takes that set from the status and holds each put to the generation its seed and cycle give.
-//! - A LOADED STOP REPLIES BEHIND THE END RECORD: the word `loaded-stop` publishes one object for its gets to read, then submits its load, one put and then its gets, keeps their tickets, waits for no terminal of the load, and hands the tickets to the start, which stops its runtime by the one stop. The reply goes out once the release ran and the start made its attempt at the end record, with each request's outcome, whether its admission was published, and the three counts the start took; where the engine had not counted each get's first send ahead of the stop, the reply fails with `check:sent`, and where that attempt published no record, or the record's verdict is not `ok`, it fails with `check:end`. Where the port's stop stays unproven the start's supervisor holds the polling thread, the stop does not return and no reply is sent: the asking word's bounded wait ends it nonzero.
+//! - A LOADED STOP REPLIES BEHIND THE END RECORD: the word `loaded-stop` publishes one object for its gets to read, then submits its load, one put and then its gets, keeps their tickets, waits for no terminal of the load, and hands the tickets to the start, which stops its runtime by the one stop. The reply goes out once the release ran and the start made its attempt at the end record, with each request's outcome, whether its admission was published, and the three counts the start took; where the engine had not counted each get's first send ahead of the stop, the reply fails with `check:sent`, and where that attempt published no record, or the record's verdict is not `ok`, it fails with `check:end`. Where the stop was contained, as where the port's stop stays unproven and the start's supervisor is asked, the stop returns on the containment's notice with no release, and the reply is the contained one, behind the start's attempt at its end record and ahead of its park.
+//! - A CONTAINED RUNTIME ANSWERS ONE ERROR: once the runtime is contained, every step's reply, `status` among them, is `failed` with the one code `check:contained` and no other pair, whatever the step's requests read: each of them ended `Contained` or was refused so, and no fact of a contained runtime is passed on as a step's own. The service reads the containment through its handle, behind the step, and submits nothing for the reading.
 
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
@@ -398,6 +399,11 @@ fn reply(passed: bool, fact: &str, pairs: Record) -> String {
     failed.line("failed")
 }
 
+/// A CONTAINED RUNTIME ANSWERS ONE ERROR: the reply of every step of a contained runtime, the failed one whose code is `check:contained`, with no pair behind it.
+pub(crate) fn contained() -> String {
+    reply(false, "contained", Record::default())
+}
+
 /// What a served start keeps of the steps it answered: each step's fact as its last run left it, a cycle's puts in one fact, and the objects those puts published, in their order. The puts' fact stands below the frame's length and one put's entry, and the published objects number no more than that fact names: ONE LINE EACH WAY refuses a put behind that length.
 #[derive(Default)]
 pub(crate) struct Service {
@@ -434,8 +440,16 @@ impl Service {
         )
     }
 
-    /// Runs the step `ask` through `handle` and returns its reply, or the loaded requests of a stop. WHAT A STEP PASSES ON states which endings pass.
+    /// Runs the step `ask` through `handle` and returns its reply, or the loaded requests of a stop. WHAT A STEP PASSES ON states which endings pass. A CONTAINED RUNTIME ANSWERS ONE ERROR: where the runtime reads contained behind the step, `status` among the steps, the reply is the failed one whose code is `check:contained` and nothing else.
     pub(crate) fn answer(&mut self, ask: Ask, handle: &Handle) -> Answer {
+        match self.stepped(ask, handle) {
+            Answer::Reply(_) if handle.contained() => Answer::Reply(contained()),
+            answer => answer,
+        }
+    }
+
+    /// The step `ask` through `handle`, as [`answer`](Self::answer) runs it.
+    fn stepped(&mut self, ask: Ask, handle: &Handle) -> Answer {
         Answer::Reply(match ask {
             Ask::Fill { seed, limit } => {
                 let deadline_us = deadline(handle, limit);
@@ -644,6 +658,10 @@ impl Loaded {
 
     /// A LOADED STOP REPLIES BEHIND THE END RECORD: the reply's line, formed behind the stop from each request's completion and from `end`, the start's end record, whose publication with a verdict of `ok` is `ended`. It holds how the put ahead of the load ended, the load's put's outcome and each get's, each with whether its admission was published, and the first, second and third count as the record spells them. It passes only where the put ahead of the load was published, the load's put and each get ended `Stopped` with its admission published, the engine counted each get's first send ahead of the stop, the second count is lower than the first, the third stands between the first less the record's own share and the first at each of the first count's page sizes, and the record stands; a put the engine never admitted was never in flight, so it passes no more than a get that was not, and a get whose first frame the transport never took met no stop under load. The environment keeps up to its share of pages to the process's exit, so the third count inside that band is no reading of every page as free. The code names the first of these that does not hold, `prepared`, `put`, `get`, `sent`, `held`, `freed` or `end`.
     pub(crate) fn reply(self, end: &Record, ended: bool) -> String {
+        // A CONTAINED RUNTIME ANSWERS ONE ERROR: a stop that was contained gave no request the stop's outcome.
+        if self.handle.contained() {
+            return contained();
+        }
         // Behind a proven stop every ticket answers, and a take removes its completion.
         let met = |ticket: &Result<Ticket, Refusal>| {
             let (stopped, admitted, outcome) = match ticket.map(|ticket| self.handle.take(ticket)) {

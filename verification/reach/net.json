@@ -74,6 +74,7 @@
 {"enum":"net::driver::operation::Refusal","variant":"Busy","sites":[["net/driver/mod.rs","Driver::submit","path"],["net/driver/table.rs","Table::lend","path"]],"state":"unmeasured"},
 {"enum":"net::driver::operation::Refusal","variant":"Invalid","sites":[["net/driver/mod.rs","Driver::submit","path"],["net/driver/table.rs","Table::put","path"],["net/driver/table.rs","Table::submit","path"]],"state":"unmeasured"},
 {"enum":"net::driver::operation::Refusal","variant":"Stopped","sites":[["net/driver/table.rs","Table::lend","path"],["net/driver/table.rs","Table::put","path"]],"state":"unmeasured"},
+{"enum":"net::driver::operation::Refusal","variant":"Contained","sites":[["native/hosted/lock.rs","Shared::contained","compare"],["net/driver/table.rs","Table::closed_by","path"]],"state":"unmeasured"},
 {"enum":"net::fetch::FetchCoreError","variant":"Budget","sites":[["net/client_namespace.rs","ClientNamespace::new","value"],["net/fetch.rs","FetchCore::new","value"],["net/upload.rs","UploadCore::new","value"]],"state":"unreached","count":0,"measured":"not-constructed","reason":"not-constructed:engine-budget"},
 {"enum":"net::fetch::FetchCoreError","variant":"Board","sites":[["net/fetch.rs","Releases::check","struct"]],"state":"unreached","count":0,"measured":"not-constructed","reason":"not-constructed:client-start"},
 {"enum":"net::fetch::FetchCoreError","variant":"BoardInUse","sites":[["net/fetch.rs","Releases::check","path"]],"state":"unreached","count":0,"measured":"not-constructed","reason":"not-constructed:client-start"},

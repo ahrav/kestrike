@@ -2,7 +2,7 @@
 //!
 //! Every case bounds its waits: a deadline far above the case's own run time stands where a wake must come first, so a lost wake fails the case's time bound and does not hang it.
 //!
-//! Six further timers stand in for the production one where it cannot show a clause. Under the production clock over a wait that fails its case, a wait on a ticket that names no request and an idle whose time is not ahead of the clock return without a park. Under a clock the case moves by hand, whose wait returns at a signal alone, three waiters parked on one ticket are woken by the take, the turn, the publication and the stop that ends their request, so a wake that the production timer's own deadline would hide is seen; under it the lock's probe reads where a publication makes its wakes, one for each written entry with a parked caller and each behind the release of the guard its section took. Under the same wait over a clock that moves at each read, the waiters of several entries of one publication each read their own terminal, all with one `end_us`. Under a wait that returns at once, with neither a signal nor its deadline, a wait reads its request pending and waits again, to the same deadline. Under a wait that returns so once on each thread and at a signal alone from then on, the waiters are counted parked a second time and their request's publication wakes them there. Under a clock whose read asks for the table's lock from another thread, each call reads its time on its own side of the lock, three calls that take no lock return beside a held section, and a take of a pending ticket returns while a turn's section holds the lock. Under the hand-moved clock a take answers `Pending` for a queued or a driven request alone.
+//! Six further timers stand in for the production one where it cannot show a clause. Under the production clock over a wait that fails its case, a wait on a ticket that names no request and an idle whose time is not ahead of the clock return without a park. Under a clock the case moves by hand, whose wait returns at a signal alone, three waiters parked on one ticket are woken by the take, the turn, the publication, the stop and the containment that ends their request, and the containment wakes the parked polling thread beside them, so a wake that the production timer's own deadline would hide is seen; under it the lock's probe reads where a publication makes its wakes, one for each written entry with a parked caller and each behind the release of the guard its section took. Under the same wait over a clock that moves at each read, the waiters of several entries of one publication each read their own terminal, all with one `end_us`. Under a wait that returns at once, with neither a signal nor its deadline, a wait reads its request pending and waits again, to the same deadline. Under a wait that returns so once on each thread and at a signal alone from then on, the waiters are counted parked a second time and their request's publication wakes them there. Under a clock whose read asks for the table's lock from another thread, each call reads its time on its own side of the lock, three calls that take no lock return beside a held section, and a take of a pending ticket returns while a turn's section holds the lock. Under the hand-moved clock a take answers `Pending` for a queued or a driven request alone.
 
 use std::cell::Cell;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -1358,6 +1358,73 @@ fn a_stop_wakes_the_parked_waiters_of_a_request_it_ends() {
     lock.stop();
     let read = woken(parked, "the stop woke the waiters");
     assert_eq!(read, (WAITERS - 1, vec![Outcome::Stopped]));
+}
+
+/// `contain` wakes all three waiters on one ticket and the parked polling thread. One waiter receives `Contained`; the other two receive `Gone`. The second ticket reads `Pending` before `contain` and `Contained` afterward, with a decision time of 5 µs and a deadline of 10 µs. The next turn answers closed, and a lend, a get and the refusal of a put through an earlier loan each answer `Contained`.
+#[test]
+fn a_containment_wakes_the_parked_waiters_and_the_parked_idle_and_answers_contained() {
+    let hand = Arc::new(Hand::default());
+    let table = Table::new(3, LIMITS);
+    let lock = Arc::new(Shared::new(table, Signalled(Arc::clone(&hand))));
+    let submit = |mark: u64| {
+        let queued = lock.submit(KEY, Request::Get, mark, DUE_US);
+        queued.expect("a free entry takes the get").ticket
+    };
+    let (waited, unread) = (submit(1), submit(2));
+    let lent = lock.lend().expect("the third entry is free");
+    // A turn starts both requests, so the table holds no work and the idle parks.
+    let mut work = Vec::with_capacity(4);
+    assert_eq!(lock.drain(&mut work), (0, false));
+    assert_eq!(work.len(), 2, "both requests are driven");
+    let polling = {
+        let lock = Arc::clone(&lock);
+        thread::spawn(move || lock.idle(DUE_US + 1))
+    };
+    let clock = Instant::now();
+    while !lock.sleepers(waited.entry).0 {
+        assert!(clock.elapsed() < PROMPT, "the idle reaches its wait");
+        thread::yield_now();
+    }
+    let parked = parked_waiters(&lock, &hand, waited);
+    hand.now_us.store(5, Ordering::SeqCst);
+    assert!(matches!(
+        lock.take(unread),
+        Taken::Pending {
+            deadline_us: DUE_US
+        }
+    ));
+    assert!(!lock.contained());
+
+    lock.contain();
+    let read = woken(parked, "the containment woke the waiters");
+    assert_eq!(read, (WAITERS - 1, vec![Outcome::Contained]));
+    // `Signalled` returns from a wait only on a signal. The `PROMPT` check makes a missed wake fail the test before `join` can block.
+    let contained = Instant::now();
+    while !polling.is_finished() {
+        let prompt = contained.elapsed() < PROMPT;
+        assert!(prompt, "the containment wakes the parked idle");
+        thread::yield_now();
+    }
+    polling.join().expect("the woken idle returned");
+    assert!(lock.contained());
+    let ended = done(lock.take(unread));
+    assert_eq!(
+        (ended.terminal().outcome, ended.terminal().decided_us),
+        (Outcome::Contained, 5),
+        "the take asked the table five microseconds ahead of the deadline"
+    );
+    assert_eq!(ended.end_us(), 5);
+    lock.release(ended);
+    assert_eq!(
+        lock.drain(&mut work),
+        (5, true),
+        "the turn behind the containment answers closed"
+    );
+    assert_eq!(work.len(), 2, "a contained table hands out no work");
+    assert_eq!(lock.refuse(lent).cause, Refusal::Contained);
+    assert_eq!(lock.lend().unwrap_err().cause, Refusal::Contained);
+    let refused = lock.submit(KEY, Request::Get, 3, FAR_US).unwrap_err();
+    assert_eq!(refused.cause, Refusal::Contained);
 }
 
 /// A SIGNAL GOES WHERE A THREAD IS PARKED, the marks' side, over a clock the case moves by hand. With nobody parked the lock marks no polling thread and counts no waiter. Three waiters parked on one ticket are counted three, and behind the take that wakes them the count is zero again. A polling thread parked in its idle is marked, and behind the close that wakes it the mark is down. A wait or an idle that parked unmarked would be signalled by no later call, which the lock's model shows in two controls.

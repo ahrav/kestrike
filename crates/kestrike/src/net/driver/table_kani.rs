@@ -2,7 +2,7 @@
 //!
 //! The harness samples `DEADLINE_US - 1` and `DEADLINE_US` to check behavior immediately before and at the request deadline.
 //!
-//! `any_call_on_a_fresh_table_keeps_the_bound_and_each_ticket_to_its_own_request` runs one symbolic call on a two-entry table, then takes each request a ticket still names. On a fresh table nine of the thirteen calls reach the table: `lend`, `submit`, `next`, `close`, `stop`, `take`, `cancel`, `admitted` and `retired`. No caller holds a lent buffer or a taken terminal there and the polling side holds no request, so `unlend`, a `put` through a lend, `release` and `publish` have no path in it.
+//! `any_call_on_a_fresh_table_keeps_the_bound_and_each_ticket_to_its_own_request` runs one symbolic call on a two-entry table, then takes each request a ticket still names. On a fresh table ten of the fourteen calls reach the table, and the harness issues nine of them: `lend`, `submit`, `next`, `close`, `stop`, `take`, `cancel`, `admitted` and `retired`. It issues no `contain`, which ends the requests the stop ends under another outcome and another cause. No caller holds a lent buffer or a taken terminal there and the polling side holds no request, so `unlend`, a `put` through a lend, `release` and `publish` have no path in it.
 //!
 //! Each proof covers one symbolic call from its own starting state.
 //!
