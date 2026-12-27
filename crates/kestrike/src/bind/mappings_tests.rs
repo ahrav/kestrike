@@ -2200,6 +2200,55 @@ fn a_renewal_returns_a_file_that_holds_no_lock() {
 }
 
 #[test]
+fn a_path_write_refuses_a_leftover_that_gained_bytes_between_its_first_read_and_its_lock() {
+    use std::io::Write;
+    let dir = scratch("gained");
+    let (path, staging) = (dir.join("record"), dir.join("record.tmp"));
+    Mappings::write_bytes(&path, b"the earlier record").unwrap();
+    fs::write(&staging, b"").unwrap();
+    let at = staging.clone();
+    super::mappings::SAMPLED.set(Some(Box::new(move || {
+        let mut writer = fs::OpenOptions::new().write(true).open(&at).unwrap();
+        writer.try_lock().unwrap();
+        writer.write_all(b"a whole record").unwrap();
+        writer.unlock().unwrap();
+    })));
+    let mut told = Vec::new();
+    let written = Mappings::write_kept_answered(&path, b"the next record", &mut |line| {
+        told.push(line);
+    });
+    let reached = super::mappings::SAMPLED.take().is_none();
+    let left = (fs::read(&path).unwrap(), fs::read(&staging).ok());
+    fs::remove_dir_all(&dir).unwrap();
+    let refused = written
+        .map(drop)
+        .expect_err("a leftover with bytes refuses the write");
+    let named = format!(
+        "the staging name \"record.tmp\" in {} holds an entry this write did not make: a file of 14 bytes, \
+         where the write removes an empty file alone; the write leaves that entry and the record as they stand",
+        dir.display()
+    );
+    assert!(reached, "the clearing read the leftover's length");
+    assert_eq!(
+        (refused.kind(), refused.to_string(), told),
+        (
+            std::io::ErrorKind::AlreadyExists,
+            named,
+            Vec::<String>::new()
+        ),
+        "(the refusal's kind, its text, the lines told)"
+    );
+    assert_eq!(
+        left,
+        (
+            b"the earlier record".to_vec(),
+            Some(b"a whole record".to_vec())
+        ),
+        "(the record, the leftover)"
+    );
+}
+
+#[test]
 fn an_answered_path_write_tells_the_removal_of_an_empty_leftover_behind_its_write() {
     use std::os::unix::fs::MetadataExt;
     let dir = scratch("told");
