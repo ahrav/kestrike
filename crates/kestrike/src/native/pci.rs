@@ -174,6 +174,15 @@ impl Function {
         self.command.command()
     }
 
+    /// Whether the function's Transactions Pending reads set at this instant, for the line a case prints ahead of its port's stop: one read of Device Status, reached by [`pci_express`] as the stop's wait reaches it, with nothing written and no pause. `None` where the function shows no PCI Express capability or a read of `config` fails.
+    #[cfg(test)]
+    pub(crate) fn request_pending(&self) -> Option<bool> {
+        let config = &self.command.config;
+        let express = pci_express(config).ok()??;
+        let status = read_u16(config, express + DEVICE_STATUS).ok()?;
+        Some(status & TRANSACTIONS_PENDING != 0)
+    }
+
     /// Sets or clears bus-master enable, as [`Command::set_bus_master`] does: the port and a caller that holds the command register alone make one and the same clear.
     ///
     /// # Errors
