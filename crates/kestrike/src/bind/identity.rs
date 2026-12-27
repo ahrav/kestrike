@@ -2440,10 +2440,7 @@ impl Host {
         let path = self.proc.join("thread-self/mountinfo");
         let table = Self::regular(&path)
             .and_then(|table| Self::bytes_within(table, MOUNT_TABLE_BYTES))
-            .map_err(|error| {
-                let path = path.display();
-                io::Error::other(format!("the mount table is unreadable: {path}: {error}"))
-            })?;
+            .map_err(|error| io::Error::other(UnreadMountTable(path, error)))?;
         let table = table.ok_or_else(|| {
             io::Error::other(format!("the mount table exceeds {MOUNT_TABLE_BYTES} bytes"))
         })?;
@@ -4259,6 +4256,26 @@ pub(super) fn unescaped(path: &str) -> Option<Cow<'_, Path>> {
         }
     }
     Some(Cow::Owned(PathBuf::from(OsString::from_vec(bytes))))
+}
+
+#[derive(Debug)]
+struct UnreadMountTable(PathBuf, io::Error);
+
+impl std::fmt::Display for UnreadMountTable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self(path, error) = self;
+        write!(
+            f,
+            "the mount table is unreadable: {}: {error}",
+            path.display()
+        )
+    }
+}
+
+impl std::error::Error for UnreadMountTable {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.1)
+    }
 }
 
 #[cfg(test)]
