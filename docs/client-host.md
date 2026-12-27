@@ -159,7 +159,11 @@ these file system types, by the `f_type` that `fstatfs` reports:
 A refusal names the entry and the check it failed, with the owner, the mode
 or the `f_type` the step read. The table is that check alone: the records
 are also staged in a file with no name, so the state directory's file system
-takes `O_TMPFILE`, with procfs mounted at `/proc`.
+takes `O_TMPFILE`, with procfs mounted at `/proc`. A start also writes in the
+directory of `--mappings`: it lays its mark of the boot there as a file with
+no name that it links, and lifts it by a rename and a removal. So that
+directory's file system takes `O_TMPFILE` as well, and the unit's mount
+namespace lets the start create, link, rename and remove an entry there.
 
 A step works in the directory that check judged and holds it open from the
 check on. `serve`, `start-fail` and `check` take their lock in that
