@@ -289,7 +289,7 @@ fn a_reserve_of_one_batch_passes_under_a_stated_ring_of_zero() {
     assert_eq!(judged_under_a_ring(8, 0), Ok(()));
 }
 
-/// The validator returns `EndpointConfigError::Ring` because `reserve` (8) falls below `ring + batch` (16 + 8 = 24).
+/// The validator returns `EndpointConfigError::Ring` because `reserve` (8) falls below `ring + batch` (16 + 8 = 24). A reserve of 23 at the same ring is refused too (24 > 23), which a sum that leaves the batch out would pass, and so is a reserve of 8 at the largest ring, which a sum taken in `u32` would wrap.
 #[test]
 fn a_reserve_below_the_stated_ring_plus_the_batch_is_refused_with_its_three_figures() {
     let refused = EndpointConfigError::Ring {

@@ -2511,7 +2511,7 @@ fn start_under(
     })
 }
 
-/// Value validation precedes stage execution and memory mapping. A value error preserves the process's single start for a valid configuration.
+/// Value validation precedes stage execution and memory mapping. A value error preserves the process's single start for a valid configuration. The refusal takes no claim of the caller's stage, and it stands ahead of the reservation: behind a start that spent the process's one start, the same value is refused as a value again and not as a second start.
 fn refused_by_its_value(
     process: &mut Process,
     refused: ValueError,

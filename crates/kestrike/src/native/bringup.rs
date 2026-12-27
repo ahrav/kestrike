@@ -471,7 +471,7 @@ pub struct Held<E> {
 
 /// A release that ran to its end: its stages, in order, the arena's unmap
 /// last where an arena was mapped. Empty for a start that acquired nothing:
-/// a stale inventory, a refused claim of the caller's stage, a second
+/// a stale inventory, a refused value, a refused claim of the caller's stage, a second
 /// start, an unreadable core, an invalid
 /// configuration, and an arena stage that failed with its rollback complete.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -1283,8 +1283,8 @@ where
 /// where the caller took it ahead of this call, as a start does that
 /// answers a second start ahead of what it builds for itself; the
 /// bring-up then uses that reservation and takes none of its own. A
-/// reservation handed over is given back where a stale inventory ends the
-/// start ahead of it.
+/// reservation handed over is given back where a stale inventory or a
+/// refused value ends the start ahead of it.
 #[expect(
     clippy::too_many_arguments,
     reason = "the arguments of `bring_up`, the binding of its stages and the caller's reservation"
