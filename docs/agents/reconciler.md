@@ -2036,7 +2036,16 @@ one, so a host that went silent with its volume still gives the sighting,
 and a host that left a detach marker alone gives none. The loop writes the
 barrier for it as for the two others, also on a tick that reads no record
 of the shard and so asks the fence's kept witness
-(`ZoneLoop::unread_bar`). Where no entry of the displaced record accounts
+(`ZoneLoop::unread_bar`). A loop that keeps no witness reads the shard
+record, the receipt and the displaced record there, with no read of the
+spare's record, and writes the shard record back where the tick sights
+that witness (`Reconciler::pending_witness`). The fence also keeps the
+instances that an earlier witness of the same shard version bound, so a
+relisting by an instance whose gone entry a flip's mark shed from a full
+record still writes the barrier while that flip's commit can land
+(`ZoneLoop::fence_sights`). The write-back behind a refused barrier writes
+nothing where the shard record names another active volume than the
+displaced one (`Reconciler::hold_barrier`). Where no entry of the displaced record accounts
 for the instance, the step alarms `Foreign` and sends no detach of it;
 where an entry binds it, the step goes the listed instance's road, with its
 detach. So the instance that a displaced
