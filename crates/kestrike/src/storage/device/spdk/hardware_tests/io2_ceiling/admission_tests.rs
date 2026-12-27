@@ -1,7 +1,7 @@
 //! The refusals of a characterization's admission. The class is refused through the admission itself. The node, the volume's size, a binding on record and the owner lock stand behind the admission's refusal of a caller that is not root in the host's PID namespace, so each is entered through the part the admission calls for it. The first three stand behind the probe of a real volume as well, so no case without a device reaches them through the admission, whatever user runs it.
 
 use std::collections::HashMap;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -12,10 +12,10 @@ use super::super::cell::tools::children_awaited;
 use super::super::io2::measure::AdmittedDir;
 use super::super::io2::tenure_tests::{Dir, names};
 use super::admission::admission;
-use super::cell_form::{data_opened, supplied};
+use super::cell_form::{refused, serial_named, supplied};
 use super::driver::characterized;
 use super::fio::{fio_named, fio_of, fio_placed};
-use super::held::guarded_lock_beside;
+use super::held::{guarded_lock_beside, unmarked};
 use super::node::{node_of, node_opened, serial_admitted, serial_shown, volume_admitted};
 use super::reserved::unlocked;
 use crate::storage::CpuSet;
@@ -73,7 +73,7 @@ fn on_low_cpus(run: impl FnOnce() + Send) {
     });
 }
 
-/// The admission refuses each class of the cache that takes no targets file, by the class's variable, with a program for fio named in the form its variable takes. Under the class `characterization` and with no such program, the same variables pass that check and the next refusal they reach is fio's, so no other variable gave the class's refusal. The driver's entry gives such a refusal the exit 2. The state directory is made at neither end. The admission sets the process's dispositions of two signals, so the case runs in a child of its own.
+/// The admission refuses each class of the cache that takes no targets file, by the class's variable, with a program for fio named in the form its variable takes and ahead of fio's refusal with none. Under the class `characterization` and with no such program, the same variables pass that check and the next refusal they reach is fio's, so no other variable gave the class's refusal. The driver's entry gives a refusal of its admission the exit 2. The state directory is made at neither end. The admission sets the process's dispositions of two signals, so the case runs in a child of its own.
 #[test]
 fn a_class_of_the_cache_is_refused_by_the_admission_ahead_of_the_state_directory() {
     let id = concat!(
@@ -86,21 +86,25 @@ fn a_class_of_the_cache_is_refused_by_the_admission_ahead_of_the_state_directory
         let class = "KESTRIKE_CELL_CLASS: this entry characterizes the raw volume, under the class characterization alone";
         // The start commit's cell states an unset variable by its name alone.
         let fio = "KESTRIKE_CELL_FIO";
-        for (given, refusal) in [
-            ("baseline", class),
-            ("noise", class),
-            ("characterization", fio),
+        for (given, program, refusal) in [
+            ("baseline", true, class),
+            ("baseline", false, class),
+            ("noise", true, class),
+            ("noise", false, class),
+            ("characterization", false, fio),
         ] {
             let dir = Dir::new();
             let mut variables = variables(dir.path(), given);
-            if given != "characterization" {
+            if program {
                 let program = dir.path().join("tools");
                 variables.insert("KESTRIKE_CELL_FIO".to_owned(), program.into());
             }
             let var = |name: &str| variables.get(name).cloned();
             let refused = admission(&var).map(drop).expect_err(given);
             assert!(refused.starts_with(refusal), "{given}: {refused}");
-            assert_eq!(characterized(&[], &var), 2, "{given}");
+            if given == "characterization" {
+                assert_eq!(characterized(&[], &var), 2, "{given}");
+            }
             assert_eq!(names(dir.path()), ["tools", "workload.json"], "{given}");
         }
     };
@@ -130,23 +134,30 @@ fn a_volume_with_a_binding_on_record_is_refused_by_the_device_s_variable() {
     }
 }
 
-/// A volume whose serial is another than the one the caller names in `KESTRIKE_CELL_ADMITTED_SERIAL` is refused by the device's variable. The named volume is taken, and so is each where the caller names none.
+/// A volume whose serial is another than the one the caller names in `KESTRIKE_CELL_ADMITTED_SERIAL` is refused by the device's variable. The named volume is taken, and so is each where the caller names none. The serial is the one that the variable gave first: a second answer of none drops nothing.
 #[test]
 fn a_volume_that_the_caller_did_not_name_is_refused_by_the_device_s_variable() {
     let probed = "vol0123456789abcdef";
-    let named = |serial: Option<&str>| {
-        let var = |name: &str| {
-            assert_eq!(name, "KESTRIKE_CELL_ADMITTED_SERIAL");
-            serial.map(OsString::from)
-        };
-        serial_admitted(&var, probed)
-    };
+    let named = |serial: Option<&str>| serial_admitted(serial.map(OsStr::new), probed);
     assert_eq!(named(None), Ok(()));
     assert_eq!(named(Some(probed)), Ok(()));
     let refusal = r#"KESTRIKE_CELL_DEVICE: the volume's serial reads "vol0123456789abcdef", and KESTRIKE_CELL_ADMITTED_SERIAL names another"#;
     for other in ["vol0123456789abcde0", "vol0123456789abcdef0", ""] {
         assert_eq!(named(Some(other)), Err(refusal.to_owned()), "{other:?}");
     }
+    let dir = Dir::new();
+    let variables = variables(dir.path(), "characterization");
+    let asked = std::cell::Cell::new(false);
+    let once = |name: &str| match name {
+        "KESTRIKE_CELL_ADMITTED_SERIAL" => {
+            (!asked.replace(true)).then(|| "vol0123456789abcde0".into())
+        }
+        _ => variables.get(name).cloned(),
+    };
+    let inputs = Inputs::read(&once).unwrap();
+    let kept = serial_named(&once, &inputs);
+    let refused = serial_admitted(kept.as_deref(), probed);
+    assert_eq!(refused, Err(refusal.to_owned()), "the first answer");
 }
 
 /// The node is taken where one open of it gives a block device of the number that the kernel shows under the volume's name and with the probe's serial. It is refused by the device's variable where that open gives no block device, another number or nothing, where the number shows another serial or the same one behind a space, and where a regular file stands at the name. The open itself reads a node's own number and type, here a character device's.
@@ -189,18 +200,84 @@ fn a_node_that_is_not_the_probed_volume_is_refused_by_the_device_s_variable() {
     assert_eq!(null, Some((libc::makedev(1, 3), false)));
 }
 
-/// The node's type and number are read with no open for data. A file that gives its owner no permission and a link are each read as the entry that stands at the name, no block device, where an open for data of that file is refused to a caller other than root, and one that follows no link is refused to every caller.
+/// The node's type and number are read with no open for data. A file that gives its owner no permission and a link that leads nowhere are each read as the entry that stands at the name, no block device. An open for data of the first is refused to a caller other than root, and one of the second to every caller.
 #[test]
 fn a_node_is_read_with_no_open_for_data() {
     use std::os::unix::fs::PermissionsExt;
     let dir = Dir::new();
-    let (closed, link) = (dir.path().join("closed"), dir.path().join("link"));
-    std::fs::write(&closed, "").unwrap();
-    std::fs::set_permissions(&closed, PermissionsExt::from_mode(0o000)).unwrap();
-    std::os::unix::fs::symlink(&closed, &link).unwrap();
-    assert_eq!(node_opened(&closed), Some((0, false)));
-    assert_eq!(node_opened(&link), Some((0, false)));
-    assert_eq!(node_opened(&dir.path().join("absent")), None);
+    let at = |name: &str| dir.path().join(name);
+    std::fs::write(at("closed"), "").unwrap();
+    std::fs::set_permissions(at("closed"), PermissionsExt::from_mode(0o000)).unwrap();
+    std::os::unix::fs::symlink(at("absent"), at("link")).unwrap();
+    assert_eq!(node_opened(&at("closed")), Some((0, false)));
+    assert_eq!(node_opened(&at("link")), Some((0, false)));
+    assert_eq!(node_opened(&at("absent")), None);
+}
+
+/// Whether an open for data of the entry at `path` is seen while `act` runs. It is stated here since the start commit shows this module no such watch.
+fn data_opened(path: &Path, act: impl FnOnce()) -> bool {
+    use std::io::Read;
+    use std::os::fd::{AsRawFd, FromRawFd};
+    use std::os::unix::ffi::OsStrExt;
+    let name = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
+    // SAFETY: `inotify_init1` takes flags alone.
+    let made = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
+    assert!(made >= 0, "{}", std::io::Error::last_os_error());
+    // SAFETY: a nonnegative result is an open descriptor that nothing else owns.
+    let mut watch = unsafe { std::fs::File::from_raw_fd(made) };
+    // SAFETY: `name` ends in NUL and outlives the call, and `watch` is an open inotify descriptor.
+    let added = unsafe { libc::inotify_add_watch(watch.as_raw_fd(), name.as_ptr(), libc::IN_OPEN) };
+    assert!(added >= 0, "{}", std::io::Error::last_os_error());
+    act();
+    let (mut records, mut opened) = ([0u8; 4096], false);
+    loop {
+        let read = match watch.read(&mut records) {
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => return opened,
+            read => read.expect("the watch's read"),
+        };
+        let mut at = 0;
+        // A record is a header of 16 bytes, whose second word is the mask and whose last is the length of the name behind it.
+        while at < read {
+            let word = |from: usize| {
+                let bytes = records[at + from..at + from + 4].try_into();
+                u32::from_ne_bytes(bytes.unwrap())
+            };
+            assert_eq!(word(4) & libc::IN_Q_OVERFLOW, 0, "the watch lost a record");
+            opened |= word(4) & libc::IN_OPEN != 0;
+            at += 16 + word(12) as usize;
+        }
+    }
+}
+
+/// The read of an attribute takes a regular file of at most 4,096 bytes in UTF-8 on the mount of its root alone, with no link followed at the name, and a root that is a directory and, where it is its mount's root, of sysfs. An entry of another type is refused with no open for data.
+#[test]
+fn an_attribute_is_read_in_a_bounded_regular_file_on_its_root_s_mount_alone() {
+    let (sys, shown) = (
+        Path::new("/sys"),
+        Path::new("/sys/devices/system/cpu/possible"),
+    );
+    let (proc, version) = (Path::new("/proc"), Path::new("/proc/version"));
+    let text = std::fs::read_to_string(shown).expect("premise: sysfs");
+    let read = serial_shown(sys, shown);
+    assert_eq!(read.as_deref(), text.strip_suffix('\n'));
+    assert_eq!(serial_shown(sys, version), None, "another mount");
+    assert_eq!(serial_shown(proc, version), None, "a root of no sysfs");
+    let root = Dir::new();
+    let at = |name: &str| root.path().join(name);
+    std::fs::create_dir(at("dir")).unwrap();
+    std::fs::write(at("whole"), "a".repeat(4095) + "\n").unwrap();
+    std::fs::write(at("long"), "a".repeat(4096) + "\n").unwrap();
+    std::fs::write(at("bytes"), [0xff, b'\n']).unwrap();
+    std::os::unix::fs::symlink(at("whole"), at("link")).unwrap();
+    let read = |name: &str| serial_shown(root.path(), &at(name));
+    assert_eq!(read("whole"), Some("a".repeat(4095)));
+    for refused in ["long", "bytes", "link", "dir", "absent"] {
+        assert_eq!(read(refused), None, "{refused}");
+    }
+    let whole = at("whole");
+    assert_eq!(serial_shown(&whole, &whole), None, "a file as the root");
+    assert!(!data_opened(&at("dir"), || drop(read("dir"))));
+    assert!(data_opened(&whole, || drop(read("whole"))), "premise");
 }
 
 /// The read of an attribute keeps the root it was given open while it opens the attribute, so the root's mount keeps its ID until the two are compared. The path of the case leads through the descriptor that the read opens the root by, and resolves only while that descriptor is open. The case runs in a child of its own, where no other thread takes the descriptor's number.
@@ -211,6 +288,8 @@ fn an_attribute_is_opened_with_its_root_held_open() {
         "storage::device::spdk::hardware_tests::io2_ceiling::admission_tests::",
         "an_attribute_is_opened_with_its_root_held_open",
     );
+    // A child of a process that ignores `SIGCHLD` leaves no status to collect.
+    assert_eq!(children_awaited(), Ok(()));
     crate::exact_child::run(id, Duration::from_secs(60), || {
         let root = Dir::new();
         std::fs::write(root.path().join("serial"), "vol0123456789abcdef \n").unwrap();
@@ -222,64 +301,65 @@ fn an_attribute_is_opened_with_its_root_held_open() {
     });
 }
 
+/// The rule that a program of fio's breaks where its file is not taken.
+const PROGRAM: &str = "a regular file with an execute bit of at most 268435456 bytes that root or the command's user owns, that neither its group nor others can write and that the command reads";
+
 /// What the admission reads of the program at `path`, with a state directory that the path stands apart from and a limit that does not pass.
 fn program(path: &Path) -> Result<(PathBuf, String), String> {
+    let spelled = path.as_os_str().as_encoded_bytes();
+    assert!(
+        !spelled.contains(&b'='),
+        "premise: a scratch path with no ="
+    );
     let state = Dir::new();
     let named = |_: &str| Some(path.as_os_str().to_owned());
     fio_of(&named, state.path(), (&mut || Some(0), 1))
 }
 
-/// The entry at fio's path is held to a regular file ahead of its open for data, so no device's driver runs for a path that is then refused. The refused entry of the case is a directory, which an open for data takes. The read of an executable file shows that the watch tells such an open. On a kernel whose watch tells a pin as well, the case shows the refusal alone.
+/// The entry at fio's path is held to a regular file ahead of its open for data, so no device's driver runs for a path that is then refused. The refused entry of the case is a directory, which an open for data takes. The read of a program shows that the watch tells such an open.
 #[test]
 fn an_entry_that_is_no_regular_file_is_refused_as_fio_s_program_unopened() {
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
     let dir = Dir::new();
     let (other, file) = (dir.path().join("other"), dir.path().join("fio"));
     std::fs::create_dir(&other).unwrap();
-    std::fs::write(&file, "").unwrap();
+    std::fs::write(&file, b"\x7fELF").unwrap();
     std::fs::set_permissions(&file, PermissionsExt::from_mode(0o755)).unwrap();
     let mut pinning = std::fs::OpenOptions::new();
     pinning.read(true).custom_flags(libc::O_PATH);
-    let pins_told = data_opened(&other, || drop(pinning.open(&other).unwrap()));
+    let told = data_opened(&other, || drop(pinning.open(&other).unwrap()));
+    assert!(
+        !told,
+        "premise: the kernel's watch tells a pin from an open"
+    );
     let mut read = None;
     let opened = data_opened(&other, || read = Some(program(&other)));
-    let refused = read.expect("the read").expect_err("a directory");
-    let refusal = format!(
-        "KESTRIKE_CELL_FIO: {}: a regular file with an execute bit",
-        other.display()
-    );
-    assert!(refused.starts_with(&refusal), "{refused}");
-    assert!(
-        !opened || pins_told,
-        "an open for data ahead of the refusal"
-    );
-    assert!(
-        data_opened(&file, || drop(program(&file))),
-        "premise: an open"
-    );
+    let refusal = refused("FIO", &other.display().to_string(), PROGRAM);
+    assert_eq!(read, Some(Err(refusal)));
+    assert!(!opened, "an open for data ahead of the refusal");
+    let opened = data_opened(&file, || read = Some(program(&file)));
+    assert!(opened && read.is_some_and(|read| read.is_ok()), "premise");
 }
 
-/// The run starts fio's program as root, so the program is taken only where root or the command's user owns it and neither its group nor others can write it, and is refused by fio's variable otherwise. No case makes a file of another account, so the owners are asked of the rule itself.
+/// The run starts fio's program as root, so the program is taken only where root or the command's user owns it and neither its group nor others can write it, and is refused by fio's variable otherwise. A link to a program is taken under its own name. No case makes a file of another account, so the owners are asked of the rule itself.
 #[test]
 fn a_program_that_another_account_can_supply_is_refused_as_fio_s() {
     use std::os::unix::fs::PermissionsExt;
     let dir = Dir::new();
-    let file = dir.path().join("fio");
-    std::fs::write(&file, "").unwrap();
-    let refusal = format!(
-        "KESTRIKE_CELL_FIO: {}: a regular file with an execute bit of at most 268435456 bytes that root or the command's user owns, that neither its group nor others can write and that the command reads",
-        file.display()
-    );
-    // The SHA-256 of no bytes.
-    let empty = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
-    let taken = Ok((file.clone(), empty.to_owned()));
-    for (mode, expected) in [
-        (0o755, taken),
-        (0o775, Err(refusal.clone())),
-        (0o757, Err(refusal)),
-    ] {
+    let (file, link) = (dir.path().join("fio"), dir.path().join("link"));
+    std::fs::write(&file, b"\x7fELF").unwrap();
+    std::os::unix::fs::symlink(&file, &link).unwrap();
+    // The SHA-256 of the four bytes.
+    let digest = "3bdbb4fe8397cd2b842430b39ccff01a8663c751945ef5e9a09e267fb8b1d359";
+    for (mode, taken) in [(0o755, true), (0o775, false), (0o757, false)] {
         std::fs::set_permissions(&file, PermissionsExt::from_mode(mode)).unwrap();
-        assert_eq!(program(&file), expected, "{mode:o}");
+        for path in [&file, &link] {
+            let expected = match taken {
+                true => Ok((path.clone(), digest.to_owned())),
+                false => Err(refused("FIO", &path.display().to_string(), PROGRAM)),
+            };
+            assert_eq!(program(path), expected, "{mode:o}");
+        }
     }
     let (root, caller, other) = (0, 1000, 1001);
     assert!(supplied(root, 0o755, caller) && supplied(caller, 0o755, caller));
@@ -299,57 +379,87 @@ fn a_refused_path_is_stated_with_its_variable_its_value_and_its_rule() {
     assert_eq!(placed, Err(unresolved.to_owned()));
 }
 
-/// An input, or fio's program, at a name whose entry the owner lock's acquisition can remove or move is refused by its variable ahead of that acquisition, and the entry stands behind the refusal. An input at a name beside those is taken with the lock, and stands as well.
+/// An input, or fio's program, at a name whose entry the owner lock's acquisition can act on is refused by its variable ahead of that acquisition, and the entry stands as it was: the lock's own file, whose mode the acquisition sets, each staged record, which it removes, and the discarded record, which it moves. An input at a name beside those is taken with the lock, and stands as well. A staged record that no input names refuses nothing.
 #[test]
 fn an_input_that_the_lock_s_acquisition_can_remove_is_refused_ahead_of_it() {
-    use std::os::unix::fs::MetadataExt;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    // A child started through the spawn guard waits for this membership, so none keeps a lock's descriptor past its drop.
     let _live = crate::bind::fixture::Live::enter();
-    // The entry `name` of a fresh state directory as the manifest or as fio's program, handed to the guard and the lock: what they gave, and whether the same entry stands behind them.
-    let entered = |name: &str, manifest: bool| {
+    // The entry `name` of a fresh state directory as the manifest, as fio's program or as neither, handed to the guard and the lock: what they gave, whether the same entry stands behind them, and its path.
+    let entered = |name: &str, given: &str| {
         let (state, beside) = (Dir::new(), Dir::new());
         let (entry, apart) = (state.path().join(name), beside.path().join("apart"));
-        std::fs::write(&entry, "").unwrap();
-        let numbers = || {
-            let found = std::fs::symlink_metadata(&entry).ok();
-            found.map(|found| (found.dev(), found.ino(), found.len()))
-        };
-        let made = numbers();
-        let (given, fio) = match manifest {
-            true => (&entry, &apart),
-            false => (&apart, &entry),
-        };
+        if name == "cell-discard" {
+            // The acquisition moves this entry only where it reads as a mappings record.
+            let record = state.path().join("mappings");
+            let sample = crate::bind::mappings_tests::sample(None);
+            sample.write(&record).unwrap();
+            std::fs::rename(&record, &entry).unwrap();
+        } else {
+            std::fs::write(&entry, "").unwrap();
+            std::fs::set_permissions(&entry, PermissionsExt::from_mode(0o644)).unwrap();
+        }
+        // The open file keeps its inode's number from another.
+        let made = std::fs::File::open(&entry).unwrap();
+        let numbers = |found: std::fs::Metadata| (found.dev(), found.ino(), found.mode());
+        let stood = numbers(made.metadata().unwrap());
+        let at = |named: &str| if given == named { &entry } else { &apart };
         let mut variables = variables(beside.path(), "characterization");
-        variables.insert("KESTRIKE_CELL_WC_MANIFEST".to_owned(), given.into());
+        variables.insert(
+            "KESTRIKE_CELL_WC_MANIFEST".to_owned(),
+            at("manifest").into(),
+        );
         let var = |name: &str| variables.get(name).cloned();
         let inputs = Inputs::read(&var).unwrap();
         let owner = std::fs::metadata(state.path()).unwrap().uid();
-        let unlocked = |held: &Path| unlocked(&var, &inputs, held, fio);
+        let unlocked = |held: &Path| unlocked(&var, &inputs, held, at("fio"));
         let device = beside.path().join("device");
         let taken = guarded_lock_beside(state.path(), owner, &device, unlocked, OwnerLock::acquire);
-        let stands = made.is_some() && numbers() == made;
-        (taken.map(drop), stands, entry.display().to_string())
+        let found = std::fs::symlink_metadata(&entry).ok().map(numbers);
+        drop(made);
+        (taken.map(drop), found == Some(stood), entry)
     };
     let digest = "0123456789abcdef".repeat(4);
     for name in [
+        "bind.lock",
         "mappings.tmp",
         "authority.tmp",
         &format!("authority-refused-{digest}.tmp"),
         &format!("authority-unconfirmed-{digest}.tmp"),
         "cell-discard",
     ] {
-        let (taken, stands, _) = entered(name, true);
+        let (taken, stands, _) = entered(name, "manifest");
         assert_eq!(taken, Err("KESTRIKE_CELL_WC_MANIFEST".to_owned()), "{name}");
-        assert!(stands, "{name} is gone");
+        assert!(stands, "{name} is another entry or none");
     }
-    let (taken, stands, path) = entered("authority.tmp", false);
-    let refusal = format!(
-        "KESTRIKE_CELL_FIO: {path}: a path that the check reads to an entry apart from the owner lock's file and from each entry of the state directory that the lock's acquisition can remove or move"
-    );
+    let (taken, stands, entry) = entered("authority.tmp", "fio");
+    let rule = "a path that the check reads to an entry apart from the owner lock's file and from each entry of the state directory that the lock's acquisition can remove or move";
+    let refusal = refused("FIO", &entry.display().to_string(), rule);
     assert_eq!((taken, stands), (Err(refusal), true));
     for name in ["authority-refused-0.tmp", "authority.tmp.old"] {
-        let (taken, stands, _) = entered(name, true);
+        let (taken, stands, _) = entered(name, "manifest");
         assert_eq!((taken, stands), (Ok(()), true), "{name}");
     }
+    assert_eq!(entered("mappings.tmp", "neither").0, Ok(()));
+}
+
+/// An entry at the stop mark's name that is no regular file refuses the run with the device unread, and is not opened for data. With no entry there the run reaches the probe.
+#[test]
+fn a_stop_mark_that_is_no_regular_file_is_refused_unopened() {
+    let _live = crate::bind::fixture::Live::enter();
+    let (root, state) = (Dir::new(), Dir::new());
+    let host = Host::rooted(root.path(), INSTANCE, BOOT);
+    let lock = OwnerLock::acquire(state.path()).unwrap();
+    let probe = |_: &OwnerLock| Err("the probe".to_owned());
+    let read = || unmarked(&host, probe)(&lock).map(drop);
+    assert_eq!(read(), Err("the probe".to_owned()));
+    let mark = state.path().join("cell-unstopped");
+    std::fs::create_dir(&mark).unwrap();
+    let mut refused = Ok(());
+    let opened = data_opened(&mark, || refused = read());
+    let refusal = "cell-unstopped: an entry that is no regular file";
+    assert_eq!(refused, Err(refusal.to_owned()));
+    assert!(!opened, "an open for data of the mark");
 }
 
 /// An owner lock that another descriptor holds refuses the run by the state's variable, and the same directory gives the guard and the lock once it is free. A refusal of the check made ahead of the acquisition makes no lock file in the empty directory.
@@ -357,7 +467,7 @@ fn an_input_that_the_lock_s_acquisition_can_remove_is_refused_ahead_of_it() {
 fn a_held_owner_lock_refuses_the_run_by_the_state_s_variable() {
     use std::os::unix::fs::MetadataExt;
     const LOCKED: &str = "KESTRIKE_CELL_STATE: the owner lock: WouldBlock";
-    // No child of this process starts meanwhile and keeps a lock's descriptor past its drop.
+    // A child started through the spawn guard waits for this membership, so none keeps a lock's descriptor past its drop.
     let _live = crate::bind::fixture::Live::enter();
     let (state, beside) = (Dir::new(), Dir::new());
     let owner = std::fs::metadata(state.path()).unwrap().uid();

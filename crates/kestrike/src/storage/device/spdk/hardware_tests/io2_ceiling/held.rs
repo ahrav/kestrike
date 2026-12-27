@@ -69,14 +69,20 @@ pub(super) fn guarded_lock_beside(
 const NAMED_ELSEWHERE: &str =
     "KESTRIKE_CELL_STATE: the path leads to another directory than the run's guard";
 
-/// `probe` behind a read of the cell's mark of an unproven stop in the locked directory. A mark that the cell's `marked` refuses, one of this boot among them, ends the run with the device unread, and so does a mark that cannot be read. `host` gives the boot's id, and a host that gives none is refused.
+/// `probe` behind a read of the cell's mark of an unproven stop in the locked directory. A mark that the cell's `marked` refuses, one of this boot among them, ends the run with the device unread, and so do a mark that cannot be read and an entry at its name that is no regular file, which is not opened. `host` gives the boot's id, and a host that gives none is refused.
 pub(super) fn unmarked<'p>(
     host: &'p Host,
     probe: impl FnOnce(&OwnerLock) -> Result<Device, String> + 'p,
 ) -> impl FnOnce(&OwnerLock) -> Result<Device, String> + 'p {
     move |lock| {
         let (_, boot) = host.instance_and_boot().ok_or("the host's identity")?;
-        marked(&binding::held_state(lock), &boot)?;
+        let held = binding::held_state(lock);
+        // An open for data runs a device's driver, so the mark's type is read by its name ahead of the cell's read of it.
+        let mark = std::fs::symlink_metadata(held.join("cell-unstopped"));
+        if mark.is_ok_and(|mark| !mark.is_file()) {
+            return Err("cell-unstopped: an entry that is no regular file".to_owned());
+        }
+        marked(&held, &boot)?;
         probe(lock)
     }
 }

@@ -1,35 +1,24 @@
-//! fio's program: the form of its path, its digest, and its place apart from the names that the cell's run and the kind's measure case write in the state directory. Its refusals stand ahead of a start of `fio-run`, whose own refusal reads as a writer that may still run.
+//! fio's program: the form of its path, its digest, and its place apart from the names that the cell's own check reserves in the state directory and the two of the kind's capture samples. Its refusals stand ahead of a start of `fio-run`, whose own refusal reads as a writer that may still run.
+//!
+//! - SUPPLIED-AT-THE-READ: the owner, the mode and the digest of the program are those of the file that the admission read. No descriptor of it is kept, and a run is handed the path, which `fio-run` resolves again. So they say nothing of a file put at the name behind that read, and no link and no directory on the path is held to an owner. The operator keeps the path and the file's bytes unchanged until the run's writers have ended.
 
 use std::ffi::OsString;
-use std::os::fd::AsRawFd;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use super::super::cell::inputs::Reader;
 use super::super::cell::measure::{collides, inside, regular};
 use super::super::cell::tools::{Clock, Hashed, sha256_within};
 use super::cell_form;
+use super::pinned::regular_opened;
 use super::reserved::reserved;
 
 /// The most bytes of fio's program that a read hashes. A longer file is refused from its length, with no byte read.
 const FIO_BYTES: u64 = 1 << 28;
 
-/// The digest of the regular file with an execute bit at `path`, whose type is read ahead of its open for data, and which is read through one descriptor to at most the file's length at its opening, with `timely` asked ahead of each block. [`Hashed::Longer`] is a file that gave a byte past that length, which enters no digest, and [`Hashed::Late`] a read that `timely` ended. `None` for another entry, for a file that [`cell_form::supplied`] does not take of its owner and mode, for a file above [`FIO_BYTES`] and for one that cannot be read.
+/// The digest of the regular file with an execute bit at `path`, opened by [`regular_opened`] with a link followed at the name, and read through one descriptor to at most the file's length at its opening, with `timely` asked ahead of each block. [`Hashed::Longer`] is a file that gave a byte past that length, which enters no digest, and [`Hashed::Late`] a read that `timely` ended. `None` for another entry, for a file that [`cell_form::supplied`] does not take of its owner and mode, for a file above [`FIO_BYTES`] and for one that cannot be read.
 pub(super) fn executable_sha256(path: &Path, timely: &mut dyn FnMut() -> bool) -> Option<Hashed> {
-    // An open for data runs a device's driver, so the entry's type is read on a pin that opens nothing for data, and the pinned entry is the one that is opened.
-    let mut options = std::fs::OpenOptions::new();
-    let pin = options.read(true).custom_flags(libc::O_PATH).open(path);
-    let pin = pin.ok()?;
-    if !pin.metadata().ok()?.is_file() {
-        return None;
-    }
-    let path = Path::new("/proc/thread-self/fd").join(pin.as_raw_fd().to_string());
-    // The open waits on no lease of the file.
-    let opened = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK)
-        .open(path);
-    let file = opened.ok()?;
+    let file = regular_opened(path, 0, |_| true)?;
     let meta = file.metadata().ok()?;
     // SAFETY: `geteuid` has no precondition.
     let caller = unsafe { libc::geteuid() };
@@ -40,7 +29,7 @@ pub(super) fn executable_sha256(path: &Path, timely: &mut dyn FnMut() -> bool) -
     sha256_within(&file, meta.len(), timely).ok()
 }
 
-/// fio's program as the variable names it, with its digest: the path in the form [`fio_named`] takes, clear of the state directory `state` by [`fio_placed`], and the file read under the clock and its limit. A read that the limit ends is refused by the limit's variable.
+/// fio's program as the variable names it, with its digest: the path in the form [`fio_named`] takes, held by [`fio_placed`] apart from the names it reserves in the state directory `state`, and the file read under the clock and its limit, as [SUPPLIED-AT-THE-READ](self) states. A read that the limit ends is refused by the limit's variable.
 pub(super) fn fio_of(
     var: &dyn Fn(&str) -> Option<OsString>,
     state: &Path,
@@ -61,7 +50,7 @@ pub(super) fn fio_of(
     }
 }
 
-/// Holds `path` clear of each name that the cell's run or the kind's measure case writes in the state directory `state`. A path that the check cannot walk is refused as one that is not clear, and a state directory that does not resolve is refused by its own variable.
+/// Holds `path` clear of each name that the cell's own check reserves in the state directory `state` and of the two of the kind's capture samples there. Another path inside that directory passes. A path that the check cannot walk is refused as one that is not clear, and a state directory that does not resolve is refused by its own variable.
 pub(super) fn fio_placed(state: &Path, path: &Path) -> Result<(), String> {
     let unresolved = |error: std::io::Error| cell_form::misplaced(state, error.kind());
     let named = std::fs::canonicalize(state).map_err(unresolved)?;
