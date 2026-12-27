@@ -926,3 +926,24 @@ fn only_a_current_inventory_with_an_eni_attaches() {
         Some(DataplaneError::Inventory("host"))
     );
 }
+
+/// The host fixture asks for a root of mode 0700, so no umask leaves it a group or other bit: in a child process of the case's own, whose umask is zero, the fixture's root reads mode 0700. Under a umask of 077 a request of 0777 reads 0700 too, so the check of clear group and other bits beside the attach's case passes on a wider request there; under a umask of zero the request reads as it was made.
+///
+/// The case rejects a fixture that asks for a wider mode and leaves the umask to narrow it.
+#[test]
+fn the_host_fixture_s_root_reads_mode_0700_under_an_open_umask() {
+    const ID: &str =
+        "native::dataplane_tests::the_host_fixture_s_root_reads_mode_0700_under_an_open_umask";
+    crate::exact_child::run(ID, std::time::Duration::from_secs(60), || {
+        // SAFETY: `umask` takes the mask by value, reads no memory and changes the calling process's file mode creation mask alone. The child runs this one case, so no other case sees the changed mask, and the second call's answer is asserted below as the premise.
+        let umask = unsafe {
+            libc::umask(0);
+            libc::umask(0)
+        };
+        assert_eq!(umask, 0, "premise: the child's umask");
+        let (_, root) = host();
+        let mode = std::fs::symlink_metadata(&root).unwrap().mode() & 0o777;
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(mode, 0o700, "the fixture's root: {mode:o}");
+    });
+}
