@@ -121,6 +121,30 @@ pub(crate) fn hint_read(address: *const u8) {
     };
 }
 
+/// Hints that the line at `address` is about to be loaded and asks for it in the outer cache alone. A run of
+/// these over lines that no cache holds, as a device's write leaves a buffer's lines, is fetched beside the
+/// loads that follow it. A run of [`hint_read`] over the same lines asks each for a place in the first-level
+/// cache, and past its first few lines it brings the loads' misses no earlier.
+#[cfg(target_arch = "aarch64")]
+#[inline]
+pub(crate) fn hint_read_far(address: *const u8) {
+    #[cfg(test)]
+    READ_HINTS.with(|count| count.set(count.get() + 1));
+    #[cfg(test)]
+    log_hint(address, false);
+    #[cfg(not(miri))]
+    // SAFETY: as for `hint`.
+    unsafe {
+        core::arch::asm!(
+            "prfm pldl3keep, [{0}]",
+            in(reg) address,
+            options(nostack, preserves_flags, readonly)
+        )
+    };
+    #[cfg(miri)]
+    let _ = address;
+}
+
 /// Hints that the line at `address` is about to be loaded.
 #[cfg(all(target_arch = "x86_64", not(miri)))]
 #[inline]

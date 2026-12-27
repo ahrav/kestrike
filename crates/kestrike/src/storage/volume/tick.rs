@@ -30,7 +30,11 @@ use super::super::device::{
 };
 use super::super::geometry::extent_count;
 use super::super::os::Platform;
-use super::super::prefetch::{LINE, hint_read};
+use super::super::prefetch::LINE;
+#[cfg(not(target_arch = "aarch64"))]
+use super::super::prefetch::hint_read as hint_arrived;
+#[cfg(target_arch = "aarch64")]
+use super::super::prefetch::hint_read_far as hint_arrived;
 use super::super::record::{Crc32c, HeaderMismatch, ValidRecordConfig, check_header, feed_header};
 use super::attach::{Owner, TickReport, Volume, VolumeReport};
 use super::read::{
@@ -39,6 +43,15 @@ use super::read::{
 };
 use super::write::Ending;
 
+/// The most lines of an arrived read command's bytes that its terminal hints, from the bytes' first line.
+///
+/// No cache holds a line the device wrote, so the verification's fold meets each of its first lines as a miss
+/// from memory, and the cache's own prefetch of the lines behind them starts from those misses. On aarch64 the
+/// hints cover the first two units and ask for the outer cache, where the fold's loads find them; on every other
+/// target they are the first two lines for the first-level cache.
+#[cfg(target_arch = "aarch64")]
+const ARRIVAL_HINTS: usize = 2 * super::super::IO_UNIT / LINE;
+#[cfg(not(target_arch = "aarch64"))]
 const ARRIVAL_HINTS: usize = 2;
 
 /// `WithdrawOnUnwind` withdraws readiness while the call it guards unwinds.
@@ -787,10 +800,11 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
                 self.ready.set(slot, true);
             }
             (Stage::Reading, Terminal::Read { done, .. }) => {
-                // Verification of these bytes follows the burst's remaining terminals; the hints request the device-written first lines ahead of it.
-                let start = done.bytes().as_ptr();
-                for line in 0..ARRIVAL_HINTS {
-                    hint_read(start.wrapping_add(line * LINE));
+                // Verification of these bytes follows the burst's remaining terminals; the hints request the device-written first lines ahead of it, and none past the bytes' end.
+                let bytes = done.bytes();
+                let start = bytes.as_ptr();
+                for line in 0..ARRIVAL_HINTS.min(bytes.len().div_ceil(LINE)) {
+                    hint_arrived(start.wrapping_add(line * LINE));
                 }
                 record.stage = Stage::Verifying(Verifying {
                     done,

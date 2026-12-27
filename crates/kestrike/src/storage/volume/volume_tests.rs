@@ -1078,7 +1078,7 @@ fn a_flipped_chunk_byte_hands_off_only_earlier_chunks_and_an_unfinished_buffer_e
 
 /// Hint counting excludes the checksum paths: a byte budget of 320 keeps every folded piece under the x86 streaming mechanism's 384-byte threshold, and that mechanism is the one checksum path that hints.
 #[test]
-fn an_arrived_read_command_hints_its_first_two_lines_and_a_failed_one_hints_nothing() {
+fn an_arrived_read_command_hints_its_first_lines_and_a_failed_one_hints_nothing() {
     let hints = || super::super::prefetch::READ_HINTS.with(std::cell::Cell::get);
     let storage = storage(2);
     let arena = arena();
@@ -1111,7 +1111,17 @@ fn an_arrived_read_command_hints_its_first_two_lines_and_a_failed_one_hints_noth
     }
     assert_eq!(status, Some(ReadStatus::Complete));
     assert_eq!(submits(&control), 2);
-    assert_eq!(hints() - before, 2 * 2, "two lines per arrived command");
+    // The first command arrives with 16,384 bytes and the second with the 512 bytes of one sector. On aarch64 the hints cover the first two units of the first, 128 lines, and the 8 lines of the second; on every other target each command takes two.
+    let expected = if cfg!(target_arch = "aarch64") {
+        128 + 8
+    } else {
+        2 + 2
+    };
+    assert_eq!(
+        hints() - before,
+        expected,
+        "the first lines of each arrived command and none past its bytes"
+    );
     let failed = record(0, 0, CHUNK, SESSION, 7);
     place(&storage, &control, &failed);
     let op = volume.read_raw(&failed.read, u64::MAX).expect("admitted");
@@ -3422,7 +3432,7 @@ crate::sim::round::generated_corpus!(generated_orders_keep_every_listed_outcome:
     a_full_device_queue_ends_the_ticks_submit_attempts,
     a_permanent_device_refusal_of_a_later_command_ends_the_read,
     a_read_ends_at_its_record_s_last_sector_and_a_short_tail_mismatches_its_lengths,
-    an_arrived_read_command_hints_its_first_two_lines_and_a_failed_one_hints_nothing,
+    an_arrived_read_command_hints_its_first_lines_and_a_failed_one_hints_nothing,
     an_output_with_fewer_than_two_spare_slots_takes_no_terminal,
     an_unmapped_terminal_is_counted_stale_and_changes_nothing,
     commands_stay_within_a_max_transfer_below_the_buffer_length,

@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-an-arrived-read-hints-its-first-two-units",
+  "kind": "contract-change",
+  "changed": "One item that a row of verification/models/links.json cites: Volume::apply_read of crates/kestrike/src/storage/volume/tick.rs (row RTerminal of tla/Lifecycle.tla). For an arrived read command it issues cache hints over the first lines of the command's bytes ahead of their verification. On aarch64 the hints now cover the lines of the bytes' first two I/O units, each asking for the outer cache, where they covered the first two lines for the first-level cache; on every other target the two hints stand. On every target no hint names a line past the bytes' end. The digest is recorded again with the pairing unchanged.",
+  "property_action": {
+    "action": "none",
+    "reason": "A cache hint reads and writes nothing a program can observe and cannot fault, so the terminal's effect on the read is as it was: the current command's bytes move to verification, a command ahead's wait as arrived, and a failed, short or quiesced terminal ends the read as before. tla/Lifecycle.tla's RTerminal takes an issued command's terminal and reads no cache. So the pairing of the row with its item stands and no model property changes. No invariant of verification/obligations.json, rule text or model changes."
+  }
+}
