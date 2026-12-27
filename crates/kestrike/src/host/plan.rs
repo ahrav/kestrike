@@ -530,7 +530,10 @@ fn owner(endpoint: u32) -> OwnerConfig {
             command_bytes: 1 << 20,
             window: 4,
             copy_bytes: 1 << 16,
-            publish_tries: 4,
+            publish_tries: std::env::var("PROBE_TRIES")
+                .ok()
+                .and_then(|n| n.parse().ok())
+                .unwrap_or(4),
             publish_work: 1 << 12,
         },
         follow: FollowConfig {

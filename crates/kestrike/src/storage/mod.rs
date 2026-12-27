@@ -501,6 +501,7 @@ macro_rules! unit_test {
     ($($test:tt)*) => { $crate::storage_unit_test! { $($test)* } };
 }
 
+pub(crate) static PROBE_LOST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 mod block_order;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod blocked_reading_tests;

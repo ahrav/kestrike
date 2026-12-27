@@ -2801,6 +2801,18 @@ fn refusal_status(refusal: Refusal) -> Status {
 }
 
 fn begin_status(error: BeginError) -> Status {
+    let said = format!("{error:?}");
+    let status = begin_status_of(error);
+    if status == Status::Contended {
+        eprintln!(
+            "PROBE begin_status {said} lost {}",
+            crate::storage::PROBE_LOST.load(std::sync::atomic::Ordering::Relaxed)
+        );
+    }
+    status
+}
+
+fn begin_status_of(error: BeginError) -> Status {
     match error {
         BeginError::InProgress => Status::InProgress,
         BeginError::AttemptExhausted => Status::AttemptExhausted,
@@ -2812,6 +2824,18 @@ fn begin_status(error: BeginError) -> Status {
 }
 
 fn reserve_status(error: FillReserveError) -> Status {
+    let said = format!("{error:?}");
+    let status = reserve_status_of(error);
+    if status == Status::Contended {
+        eprintln!(
+            "PROBE reserve_status {said} lost {}",
+            crate::storage::PROBE_LOST.load(std::sync::atomic::Ordering::Relaxed)
+        );
+    }
+    status
+}
+
+fn reserve_status_of(error: FillReserveError) -> Status {
     match error {
         FillReserveError::Layout(_) => Status::TooLarge,
         FillReserveError::Closed | FillReserveError::Withdrawn => Status::Closed,
@@ -2849,6 +2873,18 @@ pub(crate) fn fill_failure(status: Status) -> Option<FillFailure> {
 }
 
 fn receive_status(error: ReceiveError) -> Status {
+    let said = format!("{error:?}");
+    let status = receive_status_of(error);
+    if status == Status::Contended {
+        eprintln!(
+            "PROBE receive_status {said} lost {}",
+            crate::storage::PROBE_LOST.load(std::sync::atomic::Ordering::Relaxed)
+        );
+    }
+    status
+}
+
+fn receive_status_of(error: ReceiveError) -> Status {
     match error {
         ReceiveError::Closed => Status::Closed,
         ReceiveError::Revoked | ReceiveError::Bootstrapping => Status::Contended,
@@ -2868,6 +2904,18 @@ fn begin_version(header: &Header) -> CacheVersion {
 }
 
 fn publish_status(error: FillPublishError) -> Status {
+    let said = format!("{error:?}");
+    let status = publish_status_of(error);
+    if status == Status::Contended {
+        eprintln!(
+            "PROBE publish_status {said} lost {}",
+            crate::storage::PROBE_LOST.load(std::sync::atomic::Ordering::Relaxed)
+        );
+    }
+    status
+}
+
+fn publish_status_of(error: FillPublishError) -> Status {
     match error {
         FillPublishError::Expired => Status::Expired,
         FillPublishError::ClockUnavailable => Status::ClockUnavailable,

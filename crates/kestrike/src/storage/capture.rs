@@ -176,6 +176,7 @@ impl Pool {
     /// by one between them, so with takers on more than one thread the count is a lower bound. The count is a
     /// diagnostic and authorizes nothing.
     fn count_lost_capture_try(&self) -> GateError {
+        super::PROBE_LOST.fetch_add(1, Ordering::Relaxed);
         let count = self.capture_lost.load(Ordering::Relaxed);
         (self.capture_lost).fetch_max(count.saturating_add(1), Ordering::Relaxed);
         GateError::Contended

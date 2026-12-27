@@ -1891,3 +1891,77 @@ fn a_restart_admits_the_start_records_a_refused_bind_left_and_no_start_that_ente
         assert_eq!(again.drivers, 0, "{what}");
     }
 }
+
+#[test]
+fn probe_the_refusals_of_a_successor_s_changes() {
+    for (pace_us, rounds) in [(6_000, 150), (1_000, 600), (0, 1_500)] {
+        eprintln!(
+            "PROBE pace {pace_us} us, {rounds} rounds: {}",
+            probed(pace_us, rounds)
+        );
+    }
+}
+
+fn probed(pace_us: u64, rounds: u64) -> String {
+    use super::super::cell::channel::{Call as _, Replied};
+    let mut doubled = Doubled::new();
+    let former = former(&mut doubled, false);
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let taking = taking(Some(words(former.session)));
+    let pair = successor::pair();
+    let mut setup = owner_setup();
+    let record = laid(&mut setup, pair);
+    carried(&former.setup, &setup);
+    let (mut rig, _): (Sim<'_>, _) = rig(&arena);
+    rig.media = Rc::clone(&former.media);
+    started(&setup, 1, BOOTS[0]);
+    entered(&setup, 1);
+    super::super::cell::commands::taken(&setup.state, 1, FIRST_BOOT, true).unwrap();
+    let requested = AtomicBool::new(false);
+    let dir = setup.state.clone();
+    let out = std::thread::scope(|threads| {
+        let client = threads.spawn(|| {
+            let _requested = Raised(&requested);
+            let mut remote = remote(&dir)?;
+            let acts = acts();
+            let mut said = std::collections::BTreeMap::<String, u64>::new();
+            let mut last = String::new();
+            let began = std::time::Instant::now();
+            'rounds: for round in 1..=rounds {
+                for act in acts.steps() {
+                    let mut request = super::commands_tests::asked(&acts, act);
+                    request.version += 2 * round;
+                    std::thread::sleep(std::time::Duration::from_micros(pace_us));
+                    let shown = format!("{request:?}");
+                    let reply = remote.call(request)?;
+                    let status = remote.refused_as().unwrap_or("none").to_owned();
+                    *said
+                        .entry(format!("{:?} {status}", reply.replied))
+                        .or_default() += 1;
+                    if reply.replied != Replied::Acked {
+                        last = format!("{shown} at {:?}", began.elapsed());
+                        if status != "Contended" {
+                            break 'rounds;
+                        }
+                    }
+                }
+            }
+            Ok::<_, String>(format!(
+                "{said:?}, {:?}, the last refusal {last}",
+                began.elapsed()
+            ))
+        });
+        let run = Run {
+            pair,
+            pattern: super::commands::counted(&acts()),
+            local: Some(local(&setup, &record)),
+            successor: Some(&taking),
+            requested: Some(&requested),
+            stops_at_open: false,
+            ..Run::of(1)
+        };
+        let _tenured = tenured_by(&mut rig, &mut doubled, &setup, run);
+        client.join().unwrap()
+    });
+    out.unwrap_or_else(|said| said)
+}
