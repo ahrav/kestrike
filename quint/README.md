@@ -4319,7 +4319,7 @@ recipe.
 | `run-coldFallbackRemovedKey` | The dropped checkpoint held X, whose REMOVE is whole on the medium above the dropped cut, beside Y's damaged INSERT: the cold open loads neither. |
 | `run-coldThenWarm` | The cold tenure inserts an entry of its own and publishes its first checkpoint, and the recovery after its host loss loads exactly that entry. |
 | `run-coldAgain` | The cold tenure's entry is durable and certified, a fault damages its block, and the host is lost before the tenure's first checkpoint: the record names none, so the damage refuses no load, and the next incarnation opens cold and loads nothing. |
-| `run-fallBackUnnames` | The fallback's one write leaves the record with no checkpoint name, no entry and no suffix, its cut at the reserved end. |
+| `run-fallBackUnnames` | Behind a planned transfer whose sealed suffix a fault then damaged, the fallback is open, and its one write leaves the record with no checkpoint name, no entry and no suffix, its cut at the reserved end. |
 
 | Mutant | Breaks |
 |---|---|

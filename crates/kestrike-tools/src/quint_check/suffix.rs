@@ -148,7 +148,7 @@ const RUNS: &[(&str, Recipe, &str)] = &[
                                 "recover"]],
      concat!(r#"ev == "coldOpen" and recovered.size() == 0 and live.size() == 0 and chain.length() == 0 "#,
              "and not(named) and not(damage) and not(intact(3)) and cut == 6 and dropFloor == 3 and session == 8")),
-    ("fallBackUnnames", &[COLD_ROOT, &["fallBack"]],
+    ("fallBackUnnames", &[DRAINED, &["transfer", "corrupt(2)", "fallBack"]],
      concat!(r#"ev == "fallBack" and phase == "dropped" and not(named) and base.size() == 0 "#,
              "and chain.length() == 0 and cut == 3 and session == 4")),
 ];
