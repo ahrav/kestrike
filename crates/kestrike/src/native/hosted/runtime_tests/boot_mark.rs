@@ -70,7 +70,7 @@ fn at(taken: &Taken, step: RecordStep) -> Vec<(usize, usize)> {
     took.map(|(_, stages)| *stages).collect()
 }
 
-/// A start on the public start's own path lays the mark of the boot ahead of its first stage and lifts it behind a release that ran to its end. The mark holds the boot's ID while the runtime serves. Its link and that link's directory sync stand where the scripted stages have recorded no step, and its unlink and that unlink's directory sync where they have recorded every step of the start and of its release.
+/// A start on the public start's own path lays the mark of the boot ahead of its first stage and lifts it behind a release that ran to its end. The mark holds the boot's ID while the runtime serves. Its link and that link's directory sync stand where the scripted stages have recorded no step, and the rename that takes the mark's name, its unlink and that unlink's directory sync where they have recorded every step of the start and of its release.
 ///
 /// The case rejects a start that lays no mark, one that lays it behind its arena's stage, one that lifts it ahead of its release's last stage, and one that leaves it behind a whole release.
 #[cfg_attr(
@@ -96,6 +96,9 @@ fn the_public_start_marks_the_boot_ahead_of_its_first_stage_and_lifts_the_mark_b
     assert!(whole.0 > 0 && whole.1 > 0, "the start ran its stages");
     let none = (0, 0);
     assert_eq!(at(&taken, RecordStep::Link), [none], "the mark's link");
+    // The rename is the step that takes the entry from the mark's name, which a later start reads.
+    let aside = at(&taken, RecordStep::Rename);
+    assert_eq!(aside, [whole], "the rename from the mark's name");
     assert_eq!(at(&taken, RecordStep::Unlink), [whole], "its unlink");
     let synced = at(&taken, RecordStep::DirectorySync);
     assert_eq!(synced, [none, whole], "the directory's two syncs");
@@ -160,9 +163,9 @@ fn the_public_start_is_refused_by_a_mark_of_its_boot_and_removes_another_boot_s(
     assert_eq!(mark(&bound), None, "a whole release lifts the mark");
 }
 
-/// A start that keeps memory a device may reach keeps its mark. A runtime whose release holds at the port's stop returns its report with the mark standing, and so does one whose polling thread unwound between two turns: neither ran a release to its end.
+/// A start that keeps memory a device may reach keeps its mark. A runtime whose release holds at the port's stop returns its report with the mark standing, and so does one whose release holds at the arena's release, behind the port's proven stop, and one whose polling thread unwound between two turns: none ran a release to its end.
 ///
-/// The case rejects a start that lifts its mark wherever the bring-up's call returns, and one that lifts it as its polling thread's frames go.
+/// The case rejects a start that lifts its mark wherever the bring-up's call returns, one that lifts it where the port's stop is proven and the release holds behind it, and one that lifts it as its polling thread's frames go.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -182,6 +185,19 @@ fn a_start_whose_release_holds_or_whose_polling_thread_unwinds_keeps_its_mark() 
     let held = runtime.stop().release.expect_err("the port's stop refuses");
     assert_eq!(held.stage, ReleaseStage::PortStop);
     assert_eq!(mark(&bound), laid(), "a held release keeps the mark");
+    assert!(bound.held(), "and the lock");
+
+    let bound = Bound::new("mark-unmapped");
+    let scene = Scripted {
+        staged: Some(bringup_tests::Plant::Unmappable),
+        ..Scripted::new()
+    };
+    let runtime = scene.public(bound.config()).0;
+    let runtime = runtime.expect("the start comes up: the fault stands in its release");
+    let held = runtime.stop().release;
+    let held = held.expect_err("the arena's unmap refuses");
+    assert_eq!(held.stage, ReleaseStage::ArenaRelease);
+    assert_eq!(mark(&bound), laid(), "a kept arena keeps the mark");
     assert!(bound.held(), "and the lock");
 
     let bound = Bound::new("mark-unwound");
