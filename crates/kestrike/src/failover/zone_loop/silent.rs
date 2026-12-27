@@ -240,13 +240,13 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         };
         let lost = |host: Host| !owner_unread && verdict(host) == Some(HostEvidence::Lost);
         let live = |host: Host| verdict(host) == Some(HostEvidence::Live);
-        let ended = |owner: Host, standby: Host| {
-            live(owner) || lost(standby) || seen(standby).is_none_or(suspects_itself)
-        };
         let quiet_beside = |owner: Option<HostEvidence>, standby: Host| {
             owner == Some(HostEvidence::Live)
                 && verdict(standby) == Some(HostEvidence::Unknown)
                 && healthy(standby)
+        };
+        let ended = |owner: Host, standby: Host| {
+            live(owner) || lost(standby) || seen(standby).is_none_or(suspects_itself)
         };
         for held in &view.shards {
             let Ok(records) = &held.records else {

@@ -45,7 +45,7 @@ use std::net::Ipv4Addr;
 use std::path::Path;
 use std::sync::Arc;
 
-use super::burst::{Port, Unproven};
+use super::burst::Unproven;
 use super::dma::DmaReport;
 use super::ena::{EnaConfig, EnaPort, PortError, PortReading, PortReport, identified};
 use super::env::{Environment, PciAddress};
@@ -411,14 +411,17 @@ pub fn start_port(
 
 /// Proves the port's DMA off and returns the stop proof, which releases
 /// the packet mempools and then retires the port's lease from the
-/// registration.
+/// registration. A port whose stop is already proven is not stopped again:
+/// the call makes no access to its function and gives the proof the port
+/// still holds, since a second write of the command register that failed,
+/// or whose read-back failed, would lose the proven stop.
 ///
 /// # Errors
 ///
 /// [`Unproven`] when the stop is unproven, with the lease kept and the
 /// supervisor asked to contain, or when this port's proof was already taken.
 pub fn stop_port(port: &mut EnaPort<'_>) -> Result<DeviceStopped, Unproven> {
-    port.stop()?;
+    port.stop_once()?;
     port.stop_proof().ok_or(Unproven)
 }
 

@@ -17,7 +17,8 @@ use super::env::PciAddress;
 use super::pci::Command;
 use super::pci_tests::{BDF, Dir, Scratch, command_at, function_files, set_pending};
 use crate::bind::{
-    DeviceKind, Eni, EniBinding, Host, Mappings, NetState, NvmeBinding, VFIO, WcManifest, WcModule,
+    DeviceKind, Eni, EniBinding, HeldDirectory, Host, Mappings, NetState, NvmeBinding, VFIO,
+    WcManifest, WcModule,
 };
 use crate::net::envelope::{HostBudget, OwnerDemand, Supported, check};
 
@@ -957,4 +958,35 @@ fn only_a_current_inventory_with_an_eni_attaches() {
         current_eni(&host, &current).err(),
         Some(DataplaneError::Inventory("host"))
     );
+}
+
+/// The host fixture asks for a root of mode 0700, so no umask leaves it a group or other bit: in a child process of the case's own, whose umask is zero, the fixture's root reads mode 0700. Under a umask of 077 a request of 0777 reads 0700 too, so the check of clear group and other bits beside the attach's case passes on a wider request there; under a umask of zero, in a parent that carries no default ACL, the request reads as it was made. A parent's default ACL stands in the umask's place for a directory made there and can narrow a wider request as a umask does, so the case asserts that the fixture's parent carries none.
+///
+/// The case rejects a fixture that asks for a wider mode and leaves the umask to narrow it.
+#[test]
+fn the_host_fixture_s_root_reads_mode_0700_under_an_open_umask() {
+    const ID: &str =
+        "native::dataplane_tests::the_host_fixture_s_root_reads_mode_0700_under_an_open_umask";
+    crate::exact_child::run(ID, std::time::Duration::from_secs(60), || {
+        // SAFETY: `umask` takes the mask by value, reads no memory and changes the calling process's file mode creation mask alone. The child runs this one case, so no other case sees the changed mask, and the second call's answer is asserted below as the premise.
+        let umask = unsafe {
+            libc::umask(0);
+            libc::umask(0)
+        };
+        assert_eq!(umask, 0, "premise: the child's umask");
+        let (_, root) = host();
+        let parent = root
+            .parent()
+            .expect("the fixture's root stands in its base");
+        let inherits = HeldDirectory::open(parent).and_then(|held| held.inherits_acl());
+        let inherits = inherits.map_err(|error| error.kind());
+        let mode = std::fs::symlink_metadata(&root).unwrap().mode() & 0o777;
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(
+            inherits,
+            Ok(false),
+            "premise: the fixture's parent carries no default ACL"
+        );
+        assert_eq!(mode, 0o700, "the fixture's root: {mode:o}");
+    });
 }

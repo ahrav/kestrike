@@ -26,6 +26,7 @@ use super::sim::Sim;
 use super::state;
 use super::tape::Tape;
 use super::tools::{MEASURES_BYTES, Tools, judged, sha256_of, sha256_through, taped};
+pub(crate) use super::tools_tests::filter_premise;
 use crate::storage::CpuSet;
 use crate::storage::test_platform::TestPlatform;
 

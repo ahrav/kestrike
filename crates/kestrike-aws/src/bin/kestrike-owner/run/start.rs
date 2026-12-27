@@ -3,7 +3,8 @@
 //!
 //! Invariants this file keeps:
 //!
-//! - REFUSE-BEFORE-ACCESS: the command line, the configuration, the key file and every value with a
+//! - REFUSE-BEFORE-ACCESS: the command line, the status descriptor it names where a supervisor started the
+//!   run (`frames::sink`), the configuration, the key file and every value with a
 //!   constructor of its own (`Plan::of`) are judged, in that order, ahead of the owner lock and of the first
 //!   device, store or port, and a refusal of any of them ends the run with the status of a refusal. So is the
 //!   endpoint's caps, which the plan gives over the storage it initialized (`Plan::owner`): the engine's
@@ -72,11 +73,14 @@
 
 use std::ffi::OsString;
 use std::fmt::{self, Display};
+use std::fs::File;
 use std::io::{self, Write};
+use std::os::fd::RawFd;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use kestrike::bind::supervise::frames;
 use kestrike::bind::{BootMarkRefusal, FreshRecords, Host, Metadata, OwnerLock};
 use kestrike::failover::assignment::Content;
 use kestrike::failover::attachments::InstanceId;
@@ -146,7 +150,7 @@ impl Words {
     }
 
     /// The command line of these words behind the binary's name, `run` first: the words [`read`](Self::read)
-    /// reads back, with the label by its word of [`LABELS`]. The supervisor starts each incarnation with it.
+    /// reads back, with the label by its word of [`LABELS`].
     pub(crate) fn written(&self) -> Vec<OsString> {
         let (config, incarnation) = (self.config.as_os_str(), self.incarnation.get());
         vec![
@@ -160,6 +164,28 @@ impl Words {
             "--takeover".into(),
             takeover_word(self.unsettled).into(),
         ]
+    }
+
+    /// The words of a start with the status descriptor a supervisor named behind them: the one form that
+    /// [`read`](Self::read) reads, alone or with `--status-fd D` as its last two words, where `D` is the
+    /// number under which the supervisor left the write end of its status pipe open. `None` for every
+    /// other command line, a `D` that is no number of a descriptor's type among them.
+    pub(crate) fn relayed(words: &[OsString]) -> Option<(Self, Option<RawFd>)> {
+        let (words, status) = match words {
+            [words @ .., flag, number] if flag == "--status-fd" => {
+                (words, Some(number.to_str()?.parse().ok()?))
+            }
+            words => (words, None),
+        };
+        Some((Self::read(words)?, status))
+    }
+
+    /// [`written`](Self::written) with the words that name the status descriptor `status` behind it: the
+    /// command line [`relayed`](Self::relayed) reads back. The supervisor starts each incarnation with it.
+    pub(crate) fn written_for(&self, status: RawFd) -> Vec<OsString> {
+        let mut words = self.written();
+        words.extend(["--status-fd".into(), status.to_string().into()]);
+        words
     }
 }
 
@@ -399,6 +425,8 @@ struct Planned<'p> {
     cpus: (CpuSet, u32),
     /// The stop guard, which stands until the run's last line is drained.
     stop: &'p LabStop,
+    /// The write end of the supervisor's status pipe, where the command line named one.
+    status: Option<&'p File>,
 }
 
 impl Start<'_> {
@@ -411,9 +439,18 @@ impl Start<'_> {
 
     /// Runs the command line `words` to the run's status (REFUSE-BEFORE-ACCESS, DRAINED).
     pub(crate) fn run(mut self, words: &[OsString]) -> u8 {
-        let Some(words) = Words::read(words) else {
+        let Some((words, status)) = Words::relayed(words) else {
             let _ = writeln!(self.err, "kestrike-owner: {}", usage());
             return End::Refused.status();
+        };
+        // The status descriptor is the supervisor's word, as the command line is: a number that names no
+        // write end of a status pipe refuses the run.
+        let status = match status.map(frames::sink).transpose() {
+            Ok(status) => status,
+            Err(refused) => {
+                let line = format!("the status descriptor is refused: {refused}");
+                return self.ended(End::Refused, line);
+            }
         };
         let config = match lab_provision(&words.config, self.host) {
             Ok((_, config)) => config,
@@ -480,6 +517,7 @@ impl Start<'_> {
             caps,
             cpus,
             stop: &stop,
+            status: status.as_ref(),
         };
         let (end, line) = self.started(&planned, &lines);
         let status = finished(end, line, lines);
@@ -504,6 +542,7 @@ impl Start<'_> {
             caps,
             cpus: (cpus, owner),
             stop,
+            status,
         } = *planned;
         let failed = |what: String| (End::Failed, what);
         let bound = CpuSet::from_cpus(&[owner as usize]).map(|one| one.apply_current());
@@ -618,6 +657,7 @@ impl Start<'_> {
                         stop: stop.flag(),
                         out: &lines.out,
                         err: &lines.err,
+                        status,
                     };
                     bring_up(
                         &dataplane,

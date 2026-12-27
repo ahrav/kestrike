@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-a-one-incarnation-of-a-volume-at-a-time-the-shell-gives-the-core-each-status",
+  "kind": "contract-change",
+  "changed": "The invariant of a-one-incarnation-of-a-volume-at-a-time loses four words and gains one clause. It read: a caller that gives the core no status, as the supervisor's shell, settles a kept takeover and an unknown state through an end role-changed alone. The clause now states that of a caller that gives the core no status and names no shell, and one clause follows it: the supervisor's shell gives the core each status its running child wrote, so a status of a served tenure settles a kept takeover and an unknown state as well. No other sentence of the invariant changes, and the record's transition, tests and controls stand.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "a-one-incarnation-of-a-volume-at-a-time",
+    "reason": "The supervisor's shell now reads each child's status pipe and steps the core with each status of the running child, so the clause that named the shell as a caller that gives the core no status was false of the tree. The core's rule is the one the record stated and its cases hold: Core::note settles the takeover state on a status of a served tenure of the running incarnation. What the shell adds is held by its own cases, which this record does not cite: a shell that stops giving the core the status fails the_backoff_starts_over_behind_each_incarnation_that_served, and each_start_s_words_take_the_core_s_label_and_its_unsettled_state holds that the shell passes the core's answer on to the start's words."
+  }
+}
