@@ -1,25 +1,36 @@
-//! The probe of the volume at the device's name, ahead of the check of its kernel node.
+//! The volume that an admitted run takes: the probe of the device's name, and what the volume it finds is held to, ahead of the check of its kernel node.
 //!
-//! - GUARDED-SERIAL: the serial that the admission compares and the node's check looks for is read by [`serial_shown`], as that check reads it: over zeroed records, with the root of sysfs held open until the attribute's mount is compared with the root's.
+//! - GUARDED-SERIAL: the serial that is compared here and that the node's check looks for is read by [`serial_shown`], as that check reads it: over zeroed records, with the root of sysfs held open until the attribute's mount is compared with the root's.
+
+use std::ffi::OsStr;
 
 use super::super::cell::binding::OwnerLock;
 use super::super::cell::inputs::Base;
 use super::super::cell::measure::{Device, Reads, stale_step};
 use super::super::cell::record::Binding;
 use super::held::unmarked;
-use super::node::serial_shown;
+use super::node::{serial_admitted, serial_shown, volume_admitted};
 
-/// The volume of `inputs`, read under the owner lock `lock` once the locked directory shows no stop mark that refuses the run.
+/// The volume of `inputs`, read under the owner lock `lock` once the locked directory shows no stop mark that refuses the run. It has no binding on record and room for the span, and its serial is `named`, the one that the caller names.
 ///
 /// # Errors
 ///
-/// The refusal of the mark or of the probe, behind the device's variable.
-pub(super) fn probed(inputs: &Base, kind: &dyn Reads, lock: &OwnerLock) -> Result<Device, String> {
+/// The refusal of the mark, of the probe or of the volume, behind its variable.
+pub(super) fn probed(
+    inputs: &Base,
+    named: &OsStr,
+    kind: &dyn Reads,
+    lock: &OwnerLock,
+) -> Result<Device, String> {
     let read = unmarked(kind.host(), |lock| device_by(inputs, kind, lock));
-    read(lock).map_err(|why| format!("KESTRIKE_CELL_DEVICE: {why}"))
+    let device = read(lock).map_err(|why| format!("KESTRIKE_CELL_DEVICE: {why}"))?;
+    // For a binding of this boot the serial is the recorded one and none was read from the device, so a binding on record is refused ahead of the comparison of the serial.
+    volume_admitted((device.step, device.size), inputs.bytes)?;
+    serial_admitted(named, &device.serial)?;
+    Ok(device)
 }
 
-/// The cell's probe as this entry needs it. [`probed`] has read the stop mark and the admission compares the serial, so neither is asked for here. A volume that a mappings record of this boot names is returned as recorded, with sysfs unread: the admission refuses every binding on record by its step.
+/// The cell's probe as this entry needs it. [`probed`] reads the stop mark ahead of it and compares the serial behind it, so neither is asked for here. A volume that a mappings record of this boot names is returned as recorded, with sysfs unread: `probed` refuses every binding on record by its step.
 fn device_by(inputs: &Base, kind: &dyn Reads, lock: &OwnerLock) -> Result<Device, String> {
     let host = kind.host();
     let namespace = (inputs.device.file_name())

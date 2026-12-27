@@ -45,7 +45,7 @@ const CALLS: [(&str, &str); 14] = [
 ];
 
 /// The places where the copy departs from the kind's driver to cure a fault of it, each with the kind's text and the text here. The kind's driver keeps them while its files are sealed.
-const CURED: [(&str, &str); 27] = [
+const CURED: [(&str, &str); 26] = [
     // The run starts fio's program and the tools as root by their paths and writes in the state directory, so no other account may put another entry there.
     (
         "settled(&inputs.state, 0)?;",
@@ -109,10 +109,10 @@ const CURED: [(&str, &str); 27] = [
         "Ok((ended, proven)) => { let exit = printed(&ended, &mut Printed); if !proven { raw.mark_held(&mut || std::thread::sleep(MARK_PAUSE)); } exit }",
         "Ok((ended, proven)) => reported(ended, Printed, (&mut clock_us, &mut pause), || { if !proven { raw.mark_held(&mut || std::thread::sleep(MARK_PAUSE)); } }),",
     ),
-    // The volume is read by this module's probe, which reads the serial as the node's check does. `PROBED` lists where it departs from the cell's.
+    // The volume is read by this module's probe, which reads the serial as the node's check does and holds the volume to the serial that the caller names, by the input check's one read of it. `PROBED` lists where it departs from the cell's.
     (
-        r#"let read = unmarked(binder.host(), |lock| device(&inputs.base(), &binder, lock)); let device = read(&lock).map_err(|why| format!("KESTRIKE_CELL_DEVICE: {why}"))?;"#,
-        "let device = probed(&inputs.base(), &binder, &lock)?;",
+        r#"let read = unmarked(binder.host(), |lock| device(&inputs.base(), &binder, lock)); let device = read(&lock).map_err(|why| format!("KESTRIKE_CELL_DEVICE: {why}"))?; volume_admitted((device.step, device.size), inputs.bytes)?;"#,
+        "let device = probed(&inputs.base(), &named, &binder, &lock)?;",
     ),
     // The root of an attribute is a directory, and the attribute is opened for data only behind a read of its type and its mount.
     (
@@ -135,11 +135,6 @@ const CURED: [(&str, &str); 27] = [
     (
         r#""a path that the check reads to an entry other than the owner lock's file in the state directory""#,
         r#""a path that the check reads to an entry apart from the owner lock's file and from each entry of the state directory that the lock's acquisition can remove or move""#,
-    ),
-    // The probed volume is held to the serial that the caller names, by the input check's one read of it.
-    (
-        "volume_admitted((device.step, device.size), inputs.bytes)?;",
-        "serial_admitted(&named, &device.serial)?; volume_admitted((device.step, device.size), inputs.bytes)?;",
     ),
     // The admission's read of the stop mark opens it for data only behind a read of its type. The cell's own reads in the run do not.
     (
@@ -185,7 +180,7 @@ const CURED: [(&str, &str); 27] = [
 
 /// The places where the module's probe departs from the cell's, `device_by` of `cell/measure.rs`, each with the cell's text and the text here.
 const PROBED: [(&str, &str); 6] = [
-    // The admission compares the serial behind the probe, and `probed` reads the stop mark ahead of it, so the probe is handed neither.
+    // `probed` compares the serial behind the probe and reads the stop mark ahead of it, so the probe is handed neither.
     (
         "inputs: &Base, admitted: Option<&str>, kind",
         "inputs: &Base, kind",
@@ -204,7 +199,7 @@ const PROBED: [(&str, &str); 6] = [
         let host = kind.host();"#,
         "let host = kind.host();",
     ),
-    // The read of a record looks for a discarded one where no record stands. Any record that stands refuses the run.
+    // The read of a record refuses an entry at the discarded record's name where no record stands. Any record that stands refuses the run.
     (
         r#"let state = match inputs.launch {
             Some(_) => inputs.state.clone(),
