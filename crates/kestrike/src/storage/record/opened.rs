@@ -4,10 +4,11 @@
 use std::fmt;
 use std::fs::{File, Metadata};
 use std::io::{self, Seek, SeekFrom};
-use std::os::unix::fs::{FileExt, FileTypeExt, MetadataExt};
+use std::os::unix::fs::{FileTypeExt, MetadataExt};
 
 use sha2::{Digest, Sha256};
 
+use super::inspect::{Image, state};
 use crate::bind::{Host, Part, is_serial};
 
 const DIGEST_READ: usize = 1 << 20;
@@ -303,13 +304,16 @@ impl fmt::Display for Identity {
     }
 }
 
-fn digest(file: &File, len: u64) -> io::Result<Sha256Value> {
+/// The SHA-256 of the first `len` bytes of `image`, read in order, each read stated to the image ahead of it
+/// by the scan's rule (STATED-AHEAD of `inspect`).
+pub(super) fn digest<I: Image + ?Sized>(image: &I, len: u64) -> io::Result<Sha256Value> {
     let mut hash = Sha256::new();
     let mut buffer = vec![0; DIGEST_READ];
-    let mut offset = 0;
+    let (mut offset, mut stated) = (0, 0);
     while offset < len {
+        stated = state(image, len, offset, stated);
         let room = usize::try_from(len - offset).map_or(DIGEST_READ, |left| left.min(DIGEST_READ));
-        file.read_exact_at(&mut buffer[..room], offset)?;
+        image.read_into(&mut buffer[..room], offset)?;
         hash.update(&buffer[..room]);
         offset += room as u64;
     }

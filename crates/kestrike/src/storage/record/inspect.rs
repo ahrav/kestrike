@@ -6,8 +6,18 @@
 //!   states: `0 <= start <= end <= len`. Offset arithmetic is
 //!   checked, so a header whose lengths reach past the window is reported
 //!   truncated and its bytes past the window are never read.
-//! - The scan reads through [`Image`], whose only operation is a read, so it
-//!   leaves the image's bytes unchanged.
+//! - The scan reads through [`Image`], whose only operation on the image's
+//!   bytes is a read, so it leaves them unchanged.
+//! - STATED-AHEAD: the scan tells the image which bytes it reads next
+//!   ([`Image::ahead`]), [`STATED`] bytes a statement, until its statements
+//!   end [`AHEAD`] bytes or more past the unit it stands on or at the
+//!   window's end. Each statement lies inside the window and begins where the
+//!   one before it ended, so the scan states each byte once, ahead of its
+//!   read of it. A statement moves no finding and no count of the report: the
+//!   scan makes the same reads whatever the image does with a statement, and
+//!   where a device read that a statement started fails, the scan's own read
+//!   of those bytes is made all the same and returns the error. The digest of
+//!   a file image states its reads by the same rule ([`state`]).
 //! - A candidate is a unit-aligned offset whose bytes start with the record
 //!   magic. The scan verifies its header against the header's own lengths,
 //!   recorded identity and extent index, compares the stored payload offset
@@ -29,6 +39,7 @@
 //!   recoverable needs the recovery owner's separate authority.
 
 use std::io;
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::FileExt;
 
 use super::super::geometry::extent_span;
@@ -44,6 +55,19 @@ use crate::bind::RELEASE_SCOPE;
 
 const UNIT: u64 = IO_UNIT as u64;
 
+/// The bytes of one statement to the image, 128 KiB. For one statement the
+/// kernel starts reads of no more than the larger of the file's readahead
+/// window and its device's largest request, and leaves the rest of a longer
+/// statement unread; 128 KiB is the readahead window of a block device whose
+/// host set none.
+const STATED: u64 = 128 << 10;
+
+/// How far past the place it stands on a reader's statements end at the
+/// least, 4 MiB. On a device that answers slower than the reader takes the
+/// bytes, the statements hold `AHEAD / STATED` of the device's reads in
+/// flight, 32.
+const AHEAD: u64 = 4 << 20;
+
 /// Bytes the scan reads by offset.
 pub trait Image {
     /// Fills `buf` with the image's bytes at `offset`; the caller keeps
@@ -53,6 +77,12 @@ pub trait Image {
     ///
     /// The I/O error that stopped the read.
     fn read_into(&self, buf: &mut [u8], offset: u64) -> io::Result<()>;
+
+    /// Takes the scan's statement that it reads `len` bytes at `offset`
+    /// soon, inside the image. An image may start reading them; it reports
+    /// nothing, and what it does changes no later read's bytes or error. The
+    /// provided body does nothing.
+    fn ahead(&self, _offset: u64, _len: u64) {}
 }
 
 impl Image for [u8] {
@@ -69,6 +99,22 @@ impl Image for [u8] {
 impl Image for std::fs::File {
     fn read_into(&self, buf: &mut [u8], offset: u64) -> io::Result<()> {
         FileExt::read_exact_at(self, buf, offset)
+    }
+
+    /// Asks the kernel to start reading the bytes into the page cache
+    /// (`POSIX_FADV_WILLNEED`), which returns once the device reads are
+    /// queued. A refused request, as on a file with no page cache, is
+    /// dropped: the scan's own read of the bytes follows either way.
+    fn ahead(&self, offset: u64, len: u64) {
+        let (Ok(offset), Ok(len)) = (libc::off_t::try_from(offset), libc::off_t::try_from(len))
+        else {
+            return;
+        };
+        // SAFETY: the borrow keeps the descriptor open through the call, which
+        // takes integers alone and reads and writes no memory of the process.
+        let _ = unsafe {
+            libc::posix_fadvise(self.as_raw_fd(), offset, len, libc::POSIX_FADV_WILLNEED)
+        };
     }
 }
 
@@ -207,7 +253,9 @@ pub fn inspect<I: Image + ?Sized>(
     let Some(mut offset) = window.start.checked_next_multiple_of(UNIT) else {
         return Ok(report);
     };
+    let mut stated = offset;
     while offset < window.end {
+        stated = state(image, window.end, offset, stated);
         report.units += 1;
         let room = window.end - offset;
         let mut fixed = vec![0; CHUNK_TABLE.min(room as usize)];
@@ -238,6 +286,21 @@ pub fn inspect<I: Image + ?Sized>(
         report.roots = Some(roots(crc, &area));
     }
     Ok(report)
+}
+
+/// States to `image` what a reader at `offset` reads next of the bytes below
+/// `end` (STATED-AHEAD): statements of [`STATED`] bytes from `stated`, where
+/// the reader's statements ended, until they end [`AHEAD`] bytes or more past
+/// `offset` or at `end`, the last one cut there. Returns where they end now.
+/// A reader that stands past `stated` states from `offset` on.
+pub(super) fn state<I: Image + ?Sized>(image: &I, end: u64, offset: u64, stated: u64) -> u64 {
+    let mut stated = stated.max(offset);
+    while stated < end && stated - offset < AHEAD {
+        let len = STATED.min(end - stated);
+        image.ahead(stated, len);
+        stated += len;
+    }
+    stated
 }
 
 /// The chunk length the fixed fields at the start of `fixed` state, or `None`

@@ -44,6 +44,14 @@
 //! so written what it found up to its last write. A read that fails ends
 //! the scan with exit status 2 and a line that names the read's length and
 //! offset; the scan reads no further unit and prints no closing line.
+//!
+//! The scan, and the digest of a file ahead of it, state their reads to the
+//! kernel before they make them (STATED-AHEAD of `storage::record::inspect`):
+//! the kernel starts device reads of the range's bytes up to 4 MiB and one
+//! statement of 128 KiB past the unit the scan stands on. A scan that ended
+//! on a failed read, or that was stopped, has so had the device asked for
+//! bytes that far past its last unit. A statement changes no line: each line
+//! stands on a read the scan made itself.
 
 use std::cell::{Cell, RefCell};
 use std::ffi::OsString;
@@ -1381,6 +1389,12 @@ where
             .read_into(buf, offset)
             .inspect_err(|_| self.failed.set(Some((offset, len))))
     }
+
+    /// Hands the scan's statement to the image: it takes no reading of the clock and holds no line.
+    #[inline]
+    fn ahead(&self, offset: u64, len: u64) {
+        self.image.ahead(offset, len);
+    }
 }
 
 /// The buffer the scan writes its lines through: [`HELD_BYTES`] of them over `out`, shared by the scan's lines
@@ -2621,6 +2635,8 @@ mod scan_tests {
         step: Duration,
         refuse: Option<u64>,
         reads: RefCell<Vec<(u64, usize, String)>>,
+        /// Where the last statement the image took ends.
+        stated: Cell<u64>,
     }
 
     impl Image for Noting<'_> {
@@ -2632,6 +2648,10 @@ mod scan_tests {
                 return Err(io::ErrorKind::TimedOut.into());
             }
             self.bytes.read_into(buf, offset)
+        }
+
+        fn ahead(&self, offset: u64, len: u64) {
+            self.stated.set(offset + len);
         }
     }
 
@@ -2647,6 +2667,8 @@ mod scan_tests {
         written: String,
         /// How many readings the scan took of its clock.
         readings: u32,
+        /// Where the last statement the image took ends: zero for an image that took none.
+        stated: u64,
     }
 
     /// Scans the whole of `bytes` under the first line `image`, with the clock at zero ahead of the first read,
@@ -2662,6 +2684,7 @@ mod scan_tests {
             step,
             refuse,
             reads: RefCell::new(Vec::new()),
+            stated: Cell::new(0),
         };
         let window = Window::new(0, bytes.len() as u64, bytes.len() as u64).unwrap();
         let out = held(Sink {
@@ -2680,6 +2703,7 @@ mod scan_tests {
         drop(out);
         Scanned {
             ended,
+            stated: image.stated.get(),
             reads: image.reads.into_inner(),
             returned,
             written: String::from_utf8(written.into_inner()).unwrap(),
@@ -2755,7 +2779,9 @@ mod scan_tests {
     /// second, and one that wrote at its first due reading alone fails at the second stride. With the clock
     /// still, no read finds a record's line written, and the whole output is the same. Each scan takes four
     /// readings of its clock, at the three strides and at the root slots' read behind them: a scan that read
-    /// its clock at every read takes one for each read.
+    /// its clock at every read takes one for each read, and one that read it for a statement takes more than
+    /// four. The image takes the scan's statements through the watch, and they end at its last byte: a watch
+    /// that kept them leaves the image none.
     #[test]
     fn a_scan_has_written_at_each_read_the_lines_it_held_one_hold_and_one_stride_before() {
         let mut bytes = record_and_zeros();
@@ -2841,6 +2867,11 @@ mod scan_tests {
             "the lines are the same whenever they go out"
         );
         assert_eq!((moving.readings, still.readings), (4, 4));
+        assert_eq!(
+            (moving.stated, still.stated),
+            (4 * CLOCK_STRIDE, 4 * CLOCK_STRIDE),
+            "the image under the watch takes the scan's statements, to its last byte"
+        );
     }
 
     /// A read that fails is named by its own length and offset, the scan asks no read behind it, and the

@@ -4,6 +4,8 @@ use std::path::PathBuf;
 
 use sha2::{Digest, Sha256};
 
+use super::inspect_ahead_tests::Noted;
+use super::opened::digest;
 use super::{Differs, Identity, Opened, Sha256Value, Stated};
 use crate::bind::{Host, Part};
 
@@ -259,6 +261,31 @@ fn a_digest_over_several_reads_is_the_digest_of_the_whole_file() {
         None
     );
     let _ = fs::remove_dir_all(path.parent().expect("the scratch directory"));
+}
+
+/// The digest's statements over an image that notes them (STATED-AHEAD of `inspect`): a file of 5 MiB and
+/// three bytes takes 41 statements from byte 0, each of 131,072 bytes and each where the one before it
+/// ended, the last of three bytes, and each of its six reads lies below the statements made ahead of it and
+/// less than a statement and the lead behind their end. A digest that states nothing, one that states the
+/// whole file at its start and one that states past the file's end each fail a comparison here.
+#[test]
+fn a_digest_states_each_byte_of_the_file_once_and_ahead_of_its_read() {
+    let bytes: Vec<u8> = (0..(5 << 20) + 3).map(|at| (at % 251) as u8).collect();
+    let len = bytes.len() as u64;
+    let noted = Noted::new(&bytes);
+    assert_eq!(
+        digest(&noted, len).expect("the image reads"),
+        Sha256Value(Sha256::digest(&bytes).into())
+    );
+    let expected: Vec<(u64, u64)> = (0..41)
+        .map(|at| (at * 131_072, if at < 40 { 131_072 } else { 3 }))
+        .collect();
+    assert_eq!(noted.statements(), expected);
+    assert_eq!(
+        noted.held(0, len),
+        6,
+        "five reads of 1 MiB and one of three bytes"
+    );
 }
 
 #[test]
