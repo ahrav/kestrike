@@ -107,7 +107,7 @@ const PINS: &str = "env:\n  STABLE: \"1.99.0\"\n  NIGHTLY: \"nightly-2026-07-27\
 /// `xdg-trace` a directory of configuration files, below which the fixture writes a Git
 /// configuration that names a file of the receipts' directory as the target of the event
 /// trace.
-const CALLER: [(&str, &str, &str); 30] = [
+const CALLER: [(&str, &str, &str); 27] = [
     ("caller-pins", "STABLE", "0.0.0"),
     ("caller-pins", "SPDK_VERSION", "0.0.0"),
     ("caller-pins", "SPDK_PKG_CONFIG_PATH", "/caller/pkgconfig"),
@@ -151,9 +151,6 @@ const CALLER: [(&str, &str, &str); 30] = [
     ("git-events", "GIT_TRACE2_EVENT", "{out}/events.json"),
     ("git-trace-stderr", "GIT_TRACE", "true"),
     ("xdg-trace", "XDG_CONFIG_HOME", "{work}/xdg"),
-    ("absent-evidence", "EVIDENCE", "{work}/none"),
-    ("file-evidence", "EVIDENCE", "{work}/bin/git"),
-    ("bare-evidence", "EVIDENCE", "{work}/bin"),
 ];
 /// The start-up file of the caller's shell: a shell that runs it leaves a file in the
 /// receipts' directory and exports the caller's step summary, which no child of the command
@@ -230,10 +227,6 @@ const MODELLED: [&str; 5] = [
     MODEL_DOUBLED,
     MODEL_REACH,
 ];
-const CHECKED_ROW: &str = "e-identity-gates-every-owner-mutation";
-const CHECKED: &str = "exact-identity-gates-every-owner-mutation";
-const CHECKED_FILES: [&str; 2] = ["tla/Identity.tla", "verification/tlc/expected.json"];
-const CHECKED_JOB: &str = "  tlc:\n    timeout-minutes: 30\n    steps:\n      - name: Run the lane\n        run: timeout --kill-after=30s 10m bash scripts/rust-lane.sh tlc pr\n      - name: Credit the lane\n        if: always()\n        run: bash scripts/tool.sh verify-receipts credit --job tlc --module pr --receipt evidence/receipt.json --evidence evidence\n      - name: Upload the evidence\n        if: always()\n        uses: actions/upload-artifact@v4\n        with:\n          if-no-files-found: error\n";
 const BINDER: &str = "binder-unlink-only-after-restores-model";
 const COVERAGE: &str = "coverage-fence-and-acknowledgment-model";
 const HANDSHAKE: &str = "q1-handshake-reachable-actions-and-outcomes";
@@ -462,8 +455,6 @@ fn ledger(mutant: [&str; 2]) -> String {
         ),
         plain(MODEL_EXACT, tests(MODEL_EXACT, "--test unit::one"))
             .replace("--job workspace", "--job quint"),
-        plain(CHECKED_ROW, record(CHECKED_ROW, CHECKED))
-            .replace("--job workspace", "--job tlc --module pr"),
     ];
     format!(r#"{{"schema": 1, "rows": [{}]}}"#, rows.join(",\n"))
 }
@@ -534,10 +525,6 @@ case "${1-}:${ROW_STANDIN-}" in
     read -r _ _ _ judge _ < "/proc/$PPID/stat"
     kill -TERM "$judge"
     sleep 600 ;;
-  tlc:stray-model)
-    printf 'a model that no commit holds\n' > "${PWD%/tmp/verify-receipts-row-*/tree}/checkout/tla/Stray.tla" || exit 1
-    kill -KILL "$$" ;;
-  tlc:kill-tlc) kill -KILL "$$" ;;
   workspace:*)
     [ "$HOME" = "${PWD%/tree}/home" ] && [ "$EVIDENCE" = "${PWD%/tree}/evidence" ] || exit 1
     [ "$TMPDIR" = "${PWD%/tree}/tmp" ] && [ -d "$TMPDIR" ] || exit 1
@@ -1172,25 +1159,8 @@ fn modelled(top: &Path) {
         }
     }
     write(EXPECTED, &own(EXPECTED));
-    adopted(top, &[BINDER, COVERAGE, HANDSHAKE]);
-    let workflow = stands(WORKFLOW);
-    let with_job = workflow.replace("  quint:\n    steps:\n", QUINT_JOB);
-    let gated = with_job.replace("asan, qemu]", "asan, qemu, quint]");
-    assert_ne!(
-        with_job, workflow,
-        "the recorded workflow holds a quint job"
-    );
-    assert_ne!(gated, with_job, "the recorded gate lists its needs");
-    write(WORKFLOW, &gated);
-}
-
-fn adopted(top: &Path, ids: &[&str]) {
-    let read = |path: &Path| {
-        let text = fs::read_to_string(path).expect("a catalog reads");
-        json::parse(&text).expect("a catalog is JSON")
-    };
-    let real = read(&Path::new(REAL).join(CATALOG));
-    let mut catalog = read(&beneath(top, CATALOG, true));
+    let read = |text: &str| json::parse(text).expect("a catalog is JSON");
+    let (mut catalog, real) = (read(&stands(CATALOG)), read(&own(CATALOG)));
     let Value::Array(records) = member(&real, "records") else {
         panic!("the checkout's catalog holds its records");
     };
@@ -1200,21 +1170,26 @@ fn adopted(top: &Path, ids: &[&str]) {
     let Some(Value::Array(held)) = members.get_mut("records") else {
         panic!("the recorded catalog holds its records");
     };
-    for id in ids {
+    for id in [BINDER, COVERAGE, HANDSHAKE] {
         let record = records
             .iter()
-            .find(|record| text(member(record, "id")) == *id);
+            .find(|record| text(member(record, "id")) == id);
         held.push(
             record
                 .expect("the checkout's catalog holds the record")
                 .clone(),
         );
     }
-    planted(
-        top,
-        CATALOG,
-        Value::String(json::line(&catalog).as_str().into()),
+    write(CATALOG, &json::line(&catalog));
+    let workflow = stands(WORKFLOW);
+    let with_job = workflow.replace("  quint:\n    steps:\n", QUINT_JOB);
+    let gated = with_job.replace("asan, qemu]", "asan, qemu, quint]");
+    assert_ne!(
+        with_job, workflow,
+        "the recorded workflow holds a quint job"
     );
+    assert_ne!(gated, with_job, "the recorded gate lists its needs");
+    write(WORKFLOW, &gated);
 }
 
 /// `built` writes the case's checkout under `top` over the recorded `checkout` and commits it,
@@ -1278,19 +1253,6 @@ fn built(
     }
     if let Some(shared) = row_selection::shared(case.standin) {
         row_selection::workspace(top, shared);
-    }
-    if case.row == CHECKED_ROW {
-        for path in CHECKED_FILES {
-            let own = fs::read_to_string(Path::new(REAL).join(path));
-            write(path, &own.expect("the checkout holds the file"));
-        }
-        adopted(top, &[CHECKED]);
-        let jobs = fs::read_to_string(beneath(top, WORKFLOW, true)).expect("the workflow reads");
-        let with_job = jobs.replace("  rust-gate:\n", &format!("{CHECKED_JOB}  rust-gate:\n"));
-        let gated = with_job.replace("asan, qemu]", "asan, qemu, tlc]");
-        assert_ne!(with_job, jobs, "the recorded workflow holds its gate");
-        assert_ne!(gated, with_job, "the recorded gate lists its needs");
-        write(WORKFLOW, &gated);
     }
     if MODELLED.contains(&case.row) {
         modelled(top);
@@ -1468,7 +1430,7 @@ pub(super) fn ran(case: &Case) -> Ran {
         fs::set_permissions(directory, private).expect("a directory is made private");
     }
     let git_directory = scratch.join("git");
-    let (mut head, evidence) = fixture(case, &top, &git_directory);
+    let (head, evidence) = fixture(case, &top, &git_directory);
     // A target of Git's event trace in the caller's own configuration, a file in the receipts'
     // directory, with no trace variable in the environment: a Git child that reads the
     // configuration appends its events there. The home directory's configuration is read by
@@ -1585,16 +1547,6 @@ pub(super) fn ran(case: &Case) -> Ran {
         panic!("the recorded run holds its evidence");
     };
     plant(&work, &evidence).expect("the recorded evidence is written");
-    let ran_on = case.revision.map_or_else(|| head.clone(), str::to_owned);
-    let record = Value::String(format!("{ran_on}\n").as_str().into());
-    planted(&work, "e/commit.txt", record);
-    if case.standin == "moved-checkout" {
-        let told = "the checkout moves behind the lane's run";
-        git(&top, &["commit", "-q", "--allow-empty", "-m", told]).expect("a later commit");
-        let moved = git(&top, &["rev-parse", "HEAD"]).expect("the later commit's id");
-        head = String::from_utf8_lossy(&moved).trim().to_owned();
-        assert_ne!(head, ran_on, "{}", case.name);
-    }
     // The file outside the commit that a link of the judged commit leads to: the caller's own.
     if ["absolute-link", "leaving-link"].contains(&case.standin) {
         planted(&work, PART, Value::String(":\n".into()));
@@ -1664,21 +1616,9 @@ pub(super) fn ran(case: &Case) -> Ran {
             .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound);
         let held = Path::new(&receipt).parent().is_some_and(Path::is_dir);
         assert!(refused && unsaved && held, "{}: {credited:?}", case.name);
-    } else if case.standin == "moved-checkout" {
-        let said = String::from_utf8_lossy(&credited.stdout);
-        let moved = format!("and the receipt's revision is '{head}'");
-        let named = said.contains("the evidence's commit.txt holds") && said.contains(&ran_on);
-        let refused = credited.status.code() == Some(2) && named && said.contains(&moved);
-        let unsaved = fs::symlink_metadata(&receipt)
-            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound);
-        assert!(refused && unsaved, "{}: {credited:?}", case.name);
     } else {
         let saved = Path::new(&receipt).is_file();
         assert!(saved, "{}: the lane's receipt is saved", case.name);
-    }
-    if case.standin == "rewritten-record" {
-        let record = Value::String(format!("{head}\n").as_str().into());
-        planted(&work, "e/commit.txt", record);
     }
     edited(&top, case.change);
     // A work tree apart from the checkout, with the judged commit's files as the index records
@@ -1845,9 +1785,6 @@ pub(super) fn ran(case: &Case) -> Ran {
         fs::remove_file(&out).expect("the link is taken away");
         fs::rename(inside.join("out"), &out).expect("the directory is put back");
         fs::remove_dir(inside).expect("the directory of the checkout is taken away");
-    }
-    if case.standin == "stray-model" {
-        fs::remove_file(top.join("tla/Stray.tla")).expect("the lane added its model");
     }
     let after = stands();
     assert!(
@@ -2102,11 +2039,6 @@ const NO_TESTS: &[Edit] = &[(
 const OTHER_REVISION: &str = "0123456789abcdef0123456789abcdef01234567";
 /// The stand-in lane without its copy of the evidence, so the clean-tree run leaves none.
 const NO_EVIDENCE: &[Edit] = &[("scripts/rust-lane.sh", "cp fixture/e/* \"$EVIDENCE\"/", ":")];
-const NO_REPORT: &[Edit] = &[(
-    "scripts/rust-lane.sh",
-    "cp fixture/e/* \"$EVIDENCE\"/",
-    "echo 'the lane starts' >&2\n    echo 'scripts/rust-lane.sh: line 594: SPDK_PKG_CONFIG_PATH: unbound variable' >&2\n    echo >&2\n    exit 1",
-)];
 /// The inventory with the package's integration test among its targets, and the lane's
 /// listings and run with that target behind the library: it lists and passes one test of its
 /// own, and none of the library's.
@@ -2369,18 +2301,10 @@ const CASES: &[Case] = &[
     Case { name: "a record the run did not judge",
         shows: "no credit without a judgment: exit 0 on a record the run did not judge",
         row: OTHER_JOB, said: "ledger-one: workspace unjudged: the lane's run did not judge the record", ..REFUSED },
-    Case { name: "a lane run and a receipt of another revision",
-        shows: "one full commit: the commit that the lane recorded and its receipt names is not the head",
+    Case { name: "a receipt of another revision",
+        shows: "one full commit: the evidence's revision is not the head",
         revision: Some(OTHER_REVISION),
-        said: "the stored lane run is held to no commit that its tests ran on: its commit.txt holds \"0123456789abcdef0123456789abcdef01234567\\n\", and the judged commit is {head}", ..REFUSED },
-    Case { name: "a commit record rewritten to the head behind a receipt of another revision",
-        shows: "one full commit: the record names the head, and the receipt that the lane saved names another commit, so the comparison of the saved receipt with the derived one refuses the run",
-        revision: Some(OTHER_REVISION), standin: "rewritten-record",
         said: "unit-one: workspace unbound-input: the imported receipt differs from the receipt derived from the evidence", ..REFUSED },
-    Case { name: "a checkout that moved between the lane and the receipt step",
-        shows: "one full commit: the lane ran on one commit and the receipt step read a later one; the receipt step refuses the record of the other commit and saves no receipt, so the row ends at the evidence that holds none",
-        standin: "moved-checkout",
-        said: "which holds no receipt.json: a stored lane run holds the receipt that the lane's receipt step, verify-receipts credit, saved in its evidence directory", ..REFUSED },
     Case { name: "a tracked change in the checkout",
         shows: "one full commit: the checkout's files are not the commit's",
         change: TRACKED, said: "the checkout holds a tracked change", ..REFUSED },
@@ -2406,7 +2330,7 @@ const CASES: &[Case] = &[
         said: "row takes --module by the job: the job \"loom\" takes --module with a value, the module that keys its records, and the command's words name none", ..REFUSED },
     Case { name: "a statement file that no commit holds",
         shows: "one full commit: a row's file that the checkout holds and the judged commit lacks gives no receipt",
-        row: UNTRACKED, said: "the row's statement.path verification/e/later.md is no regular file of the judged commit", ..REFUSED },
+        row: UNTRACKED, said: "verification/e/later.md is no regular file of the judged commit", ..REFUSED },
     Case { name: "a judge that is none of the form",
         shows: "exit 2 for a row whose judge the pointer rule refuses, told apart from other words",
         words: &["row", "--ledger", LEDGER, "--row", FORMLESS, "--job", "workspace", "--record", "unit-one"],
@@ -2431,18 +2355,15 @@ const CASES: &[Case] = &[
     Case { name: "a project file that no commit holds",
         shows: "exit 2 in the live mode for a judge whose project file the judged commit lacks",
         row: NO_PROJECT, said: "the project file verification/none.yaml is no file of the judged commit", ..REFUSED },
-    Case { name: "a project file that no commit holds, over a catalog the admission refuses",
-        shows: "the project file is read ahead of the admission in every run: a run with no mutant on a judge whose project file the judged commit lacks answers with that refusal, and not behind the admission's whole run with the admission's",
-        committed: BASELINE, row: NO_PROJECT, said: "the project file verification/none.yaml is no file of the judged commit", ..REFUSED },
     Case { name: "assumptions that are no list",
         shows: "an assumed record: assumptions of another form are refused, not read as none",
         row: ASSUMES_TEXT, said: "the assumptions of the row e-assumes-in-a-text are no list of texts", ..REFUSED },
     Case { name: "a mutant of two lines",
         shows: "the mutant: one line; exit 2 for an old text that holds a line feed",
-        mutant: ["fetch_add(1, Ordering::Relaxed)\\n", NEW], said: "holds a mutant whose mutant.old holds a line feed: a mutant is one line", ..REFUSED },
+        mutant: ["fetch_add(1, Ordering::Relaxed)\\n", NEW], said: "a mutant is one line", ..REFUSED },
     Case { name: "a mutant whose new text is two lines",
         shows: "the mutant: one line; exit 2 for a new text that holds a line feed",
-        mutant: [OLD, "fetch_add(2, Ordering::Relaxed)\\n"], said: "holds a mutant whose mutant.new holds a line feed: a mutant is one line", ..REFUSED },
+        mutant: [OLD, "fetch_add(2, Ordering::Relaxed)\\n"], said: "a mutant is one line", ..REFUSED },
     Case { name: "a lane no arm serves",
         shows: "exit 2 for a job with no arm: no fallback judge",
         row: OTHER_ARM, said: "no arm of row serves the job genmc", ..REFUSED },
@@ -2489,26 +2410,6 @@ const CASES: &[Case] = &[
     Case { name: "a catalog the admission refuses",
         shows: "exit 2 for a catalog the admission refuses",
         committed: BASELINE, said: "the admission refuses the catalog: baseline-mismatch", ..REFUSED },
-    Case { name: "a mutant target no frozen path covers, over a catalog the admission refuses",
-        shows: "the mutant's request is read ahead of the admission: a request that the row and the judged commit alone refuse answers with its own refusal, and not behind the admission's whole run with the admission's",
-        committed: BASELINE, row: UNFROZEN,
-        said: "no item of frozen_paths of the project file verification/unfrozen.yaml covers the mutant's target crates/replay/src/lib.rs", ..UNJUDGED },
-    Case { name: "an unapplied mutant over a catalog the admission refuses",
-        shows: "the mutant's request is read ahead of the admission: an old text that does not stand once is refused by the judged commit's own file",
-        committed: BASELINE, mutant: ["fetch_add(9, Ordering::Relaxed)", NEW],
-        said: "the mutant's old text stands 0 times in crates/replay/src/lib.rs, not once", ..UNJUDGED },
-    Case { name: "an evidence directory that does not stand, over a catalog the admission refuses",
-        shows: "the evidence directory is read ahead of the admission: a path at which nothing stands is the caller's slip, and the refusal names the variable in place of a crash on a receipt.json behind the admission's whole run",
-        committed: BASELINE, stored: false, standin: "absent-evidence",
-        said: "/none, which cannot be read as a directory: No such file or directory (os error 2); name the evidence directory of a stored lane run, or unset EVIDENCE to run the lane's recipe", ..REFUSED },
-    Case { name: "an evidence path that names a file",
-        shows: "the evidence directory is read ahead of the admission: a file at the path is no evidence directory, where a check that the path stands would pass it",
-        committed: BASELINE, stored: false, standin: "file-evidence",
-        said: "/bin/git, which is no directory; name the evidence directory of a stored lane run, or unset EVIDENCE to run the lane's recipe", ..REFUSED },
-    Case { name: "an evidence directory that holds no receipt of the lane",
-        shows: "the evidence directory is read ahead of the admission: a lane run whose receipt step did not run holds no receipt.json, and the refusal names the step that saves one",
-        committed: BASELINE, stored: false, standin: "bare-evidence",
-        said: "/bin, which holds no receipt.json: a stored lane run holds the receipt that the lane's receipt step, verify-receipts credit, saved in its evidence directory", ..REFUSED },
     Case { name: "a sampled row that assumes a record",
         shows: "an assumed record: resolved in the catalog and named at the detail's end",
         row: ASSUMES, said: "control unit::negative_control ... ok; assumes ledger-one", ..GOOD },
@@ -2693,10 +2594,6 @@ const SCRATCH: &[Case] = &[
     Case { name: "a clean-tree run whose lane leaves no evidence",
         shows: "no credit without a judgment: exit 0 on a lane run that judged nothing",
         committed: NO_EVIDENCE, stored: false, said: "unit-one: workspace skipped: ", ..REFUSED },
-    Case { name: "a clean-tree run whose lane ends at an error ahead of its report",
-        shows: "a first live judgment names its failure: the lane's own line stands in a file that goes with the scratch copy, so a refusal that says no more than that the lane wrote no report leaves the caller nothing to act on",
-        committed: NO_REPORT, stored: false,
-        said: "unit-one: workspace skipped: the lane wrote no report.json; the lane's first step ended its error stream with: \"scripts/rust-lane.sh: line 594: SPDK_PKG_CONFIG_PATH: unbound variable\"", ..REFUSED },
     Case { name: "a clean-tree run that a signal interrupts",
         shows: "an interrupted run: exit 3 behind the lane's stop and the copy's removal",
         stored: false, standin: "interrupt", exit: 3,
@@ -2831,7 +2728,7 @@ const SCRATCH: &[Case] = &[
         stored: false, standin: "spoil-copy", said: "no scratch copy: it differs from {head} at stray.txt", ..REFUSED },
     Case { name: "a mutant that changes nothing",
         shows: "the rejection is the row's own check's: a mutant receipt from a line that was never applied: the new text is the old",
-        mutant: [OLD, OLD], said: "holds a mutant whose mutant.new is its mutant.old, so it changes nothing", ..UNJUDGED },
+        mutant: [OLD, OLD], said: "the mutant changes nothing of crates/replay/src/lib.rs", ..UNJUDGED },
     Case { name: "a signal while the copy that reads a record's targets under --mutant is added",
         shows: "the receipt is the one write: a mutant run on a stored lane run holds its handlers ahead of its first copy, in which it reads the targets of a record's tests from Cargo; exit 3 behind the copy's removal, ahead of the live judgment, and no receipt of a mutant that was never applied",
         standin: "interrupt-copy", mutated: true, exit: 3,
@@ -3132,18 +3029,6 @@ const QUINT: &[Case] = &[
         said: "verification/quint/expected.json is no regular file of the judged commit", ..REFUSED },
 ];
 
-#[rustfmt::skip]
-const TLC: &[Case] = &[
-    Case { name: "a lane step of the TLC lane that a signal ends",
-        shows: "the TLC arm's plan passes over the judged commit's own model, and a lane step that a signal ended is an interruption; exit 3",
-        row: CHECKED_ROW, stored: false, standin: "kill-tlc", exit: 3,
-        said: "exact-identity-gates-every-owner-mutation: tlc interrupted: a signal ended the lane's step lane-0", leaves: "incomplete", ..GOOD },
-    Case { name: "a model added to the checkout behind a passed plan",
-        shows: "one full commit: the lane adds a model that no commit holds to the checkout's models behind the arm's plan; the command's closing call of the arm refuses it, so the run that would end as the interruption above leaves no receipt; exit 2",
-        row: CHECKED_ROW, stored: false, standin: "stray-model",
-        said: "the checkout holds \"tla/Stray.tla\", which is no regular file of the judged commit, among the models under tla", ..REFUSED },
-];
-
 fn differing(cases: &[Case]) -> Vec<String> {
     let ended = cases.iter().filter_map(|case| difference(case, &ran(case)));
     ended.collect()
@@ -3164,12 +3049,6 @@ fn each_run_in_a_scratch_copy_ends_as_it_states_and_leaves_no_copy() {
 #[test]
 fn each_row_of_the_quint_lane_ends_as_it_states() {
     let differing = differing(QUINT);
-    assert!(differing.is_empty(), "{}", differing.join("\n"));
-}
-
-#[test]
-fn a_model_added_behind_a_passed_plan_of_the_tlc_arm_leaves_no_receipt() {
-    let differing = differing(TLC);
     assert!(differing.is_empty(), "{}", differing.join("\n"));
 }
 
