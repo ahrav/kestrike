@@ -2839,7 +2839,8 @@ pub(crate) fn check(
             Unread::Absent => unended(state, trusted),
         })
     });
-    let host = counts();
+    // `check` reads the host's hugepage count only while it holds the state directory's lock. A start can hold that lock until its process exits.
+    let host = end.as_ref().ok().and_then(|_| counts());
     let (code, cause) = match (&end, &host) {
         (Err(refused), _) => (Some(*refused), None),
         (Ok(end), None) => {
