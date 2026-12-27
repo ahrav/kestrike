@@ -10,8 +10,9 @@ use serde_json::Value;
 use crate::failover::loss::Health;
 use crate::failover::records::Host;
 use crate::failover::report::status::{
-    self, ALARMS, ATTACHES, Alarmed, AttachOutcome, CLASSES, Class, ExceptionRow, RECEIPTS,
-    REFUSED, ReceiptCount, Refused, STANDBYS, Standby, StatusReader, StoreAlarm, ZonePart,
+    self, ALARMS, ATTACHES, Alarmed, AttachOutcome, CLASSES, Class, ExceptionRow, HoldAlarm,
+    RECEIPTS, REFUSED, ReceiptCount, Refused, STANDBYS, Standby, StatusReader, StoreAlarm,
+    ZonePart,
 };
 use crate::failover::report::tests::{bare, view};
 use crate::failover::report::{
@@ -244,8 +245,9 @@ pub(crate) fn registrant_ended() -> Twin<Option<Registrants>> {
 pub(crate) fn retention_damage() -> Twin<Option<Retention>> {
     let intact = Retention {
         first_damage: None,
-        installed: 12,
-        omitted: 0,
+        installed: Some(12),
+        omitted: Some(0),
+        expired: None,
         held_units: 48,
         failed_units: 0,
         unread_units: 0,
@@ -258,7 +260,7 @@ pub(crate) fn retention_damage() -> Twin<Option<Retention>> {
     };
     let damaged = Retention {
         first_damage: Some(Damage::Content),
-        installed: 11,
+        installed: Some(11),
         failed_units: 1,
         ..intact
     };
@@ -628,6 +630,13 @@ pub(crate) fn wave_halted() -> Twin<(GateState, Option<GateReason>)> {
     }
 }
 
+pub(crate) fn wave_held() -> Twin<HoldAlarm> {
+    Twin {
+        fault: HoldAlarm::Raised,
+        clean: HoldAlarm::Clear,
+    }
+}
+
 /// A fresh-host need under the zone host hold, and the same need with the hold clear.
 pub(crate) fn fresh_held_zone_host() -> Twin<bool> {
     Twin {
@@ -646,6 +655,10 @@ pub(crate) fn fresh_held_operator() -> Twin<bool> {
 
 /// One shard whose record names an owner with an ended attach of the active volume, and none.
 pub(crate) fn owner_attach_ended() -> Twin<u32> {
+    Twin { fault: 1, clean: 0 }
+}
+
+pub(crate) fn moved_unserved() -> Twin<u32> {
     Twin { fault: 1, clean: 0 }
 }
 
@@ -742,6 +755,13 @@ pub(crate) fn absent_pair() -> Twin<[u64; 2]> {
     Twin {
         fault: [0, 1],
         clean: [0, 0],
+    }
+}
+
+pub(crate) fn first_format_held() -> Twin<Option<Metadata>> {
+    Twin {
+        fault: Some(Metadata::Unformatted),
+        clean: Some(Metadata::Open),
     }
 }
 
@@ -849,7 +869,7 @@ type Build = fn(&Value, bool) -> Vec<Step>;
 /// The history builder of each row's control, keyed by the name the row's `control` field holds; its clean twin is
 /// the same builder under the name the row's `clean` field holds.
 pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
-    let rows: [(&'static str, Build); 84] = [
+    let rows: [(&'static str, Build); 87] = [
         ("store_regression", |row, f| {
             entries(span(row), |_, e| e.watermark = store_regression().pick(f))
         }),
@@ -1244,6 +1264,14 @@ pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
                 (z.gate_state, z.gate_reason) = (Some(state), reason)
             })
         }),
+        ("wave_held", |row, f| {
+            let alarm = wave_held().pick(f);
+            zones(span(row), |_, z| {
+                (z.gate_state, z.gate_reason) =
+                    (Some(GateState::Held), Some(GateReason::Authorization));
+                z.gate_hold_alarm = alarm;
+            })
+        }),
         ("fresh_held_zone_host", |row, f| {
             let held = fresh_held_zone_host().pick(f);
             zones(span(row), |_, z| {
@@ -1261,6 +1289,10 @@ pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
         ("owner_attach_ended", |row, f| {
             let ended = owner_attach_ended().pick(f);
             zones(span(row), |_, z| z.owners_ended = ended)
+        }),
+        ("moved_unserved", |row, f| {
+            let moved = moved_unserved().pick(f);
+            zones(span(row), |_, z| z.moved_unserved = moved)
         }),
         ("instances_unread", |row, f| {
             let read = instances_unread().pick(f);
@@ -1359,6 +1391,12 @@ pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
             let counts = absent_pair().pick(f);
             entries(span(row), |at, e| {
                 e.absent_pairs = Some(counts[(at as usize).min(1)])
+            })
+        }),
+        ("first_format_held", |row, f| {
+            entries(span(row), |_, e| {
+                e.metadata = first_format_held().pick(f);
+                (e.serving, e.phase) = (Some(State::Recovering), Some(Phase::Recovering));
             })
         }),
     ];

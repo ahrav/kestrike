@@ -472,6 +472,28 @@ pub(crate) fn retried(printed: &[&str], rise: &str) -> Vec<String> {
 /// ahead of its notes on the client's GET retries. Those stand last and are held here: one for
 /// each latency line that `ended` prints, in the rows' order, each with the rise of 3 that
 /// [`BOUNDS`] states over the steady phase.
+pub(crate) fn uncounted(lines: &[String]) -> String {
+    let population = workload().population_objects();
+    let rows = lines.iter().filter(|line| line.starts_with('['));
+    let others = rows.filter(|line| !line.contains("\"hit\"") && !line.contains("\"acked\""));
+    let (mut planned, mut refused, mut failed) = (0, 0, 0);
+    for line in others {
+        let driven = line.matches(',').count() == 12;
+        if line.contains("\"refused\"") {
+            refused += 1;
+        } else if driven && line.contains("\"miss\"") && number(line, 4) >= population {
+            planned += 1;
+        } else {
+            failed += 1;
+        }
+    }
+    format!(
+        "measure-pair: {} samples are neither a hit nor an acknowledged fill and count for no \
+         measure: {planned} planned misses, {refused} refused, {failed} failed",
+        planned + refused + failed
+    )
+}
+
 pub(crate) fn noted(ended: &Ended) -> Vec<String> {
     let printed = |row: &str| {
         ended

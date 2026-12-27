@@ -35,7 +35,7 @@ use crate::failover::zone_loop::evidence::{
 };
 use crate::failover::zone_loop::plan::{Step, Survey};
 use crate::failover::zone_loop::sources::{
-    AttachReply, Attacher, Delivery, DetachReply, Elapsed, LoopClock, RequestSink, Witness,
+    AttachReply, Attacher, Delivery, DetachReply, Elapsed, RequestSink, Witness,
 };
 use crate::failover::zone_loop::status::{Blocker, ShardState, ZoneStatus};
 use crate::failover::zone_loop::tests::world::World as ZoneDouble;
@@ -1052,12 +1052,6 @@ impl Provider for Effects<'_> {
     }
 }
 
-impl LoopClock for Effects<'_> {
-    fn read_us(&mut self) -> Option<u64> {
-        self.zone.read_us()
-    }
-}
-
 impl Attacher for Effects<'_> {
     /// An aimed request reaches the zone double once, under the double's own fault for the cell's ending, so the
     /// double logs it and checks its order whether or not it lands.
@@ -1165,12 +1159,6 @@ impl RequestSink for Effects<'_> {
     }
 }
 
-impl LoopClock for Unreached {
-    fn read_us(&mut self) -> Option<u64> {
-        panic!("an unreached loop clock was read")
-    }
-}
-
 impl Attacher for Unreached {
     fn attach(&mut self, _: VolumeId, _: InstanceId) -> AttachReply {
         panic!("an unreached attacher's attach was called")
@@ -1212,12 +1200,6 @@ impl Provider for RaceCalls {
 impl RequestSink for RaceCalls {
     fn deliver(&mut self, host: Host, request: &[u8; REQUEST_LEN]) -> Delivery {
         RequestSink::deliver(&mut Unreached, host, request)
-    }
-}
-
-impl LoopClock for RaceCalls {
-    fn read_us(&mut self) -> Option<u64> {
-        LoopClock::read_us(&mut Unreached)
     }
 }
 
@@ -1635,6 +1617,7 @@ impl Fleet<'_> {
             host_roles_max: self.config.shape.roles_max,
             hosts,
             shards,
+            disks: Vec::new(),
         };
         Directory::new(listing, keys).expect("the fleet's directory")
     }
@@ -1839,6 +1822,7 @@ impl Fleet<'_> {
         if !round.is_multiple_of(TICK_ROUNDS) {
             return;
         }
+        self.lose_loop();
         for actor in &mut self.reconcilers {
             let served = std::mem::take(&mut actor.effects.borrow_mut().stale_served);
             self.recon.stale_reads += u32::from(served);
@@ -2225,6 +2209,7 @@ impl Fleet<'_> {
         };
         self.raced_back();
         self.log_wave(r, &survey);
+        self.control_record(r);
         let detaches = self.detaches_since(at, log_from);
         self.logged(r, &survey, &outcomes, &detaches);
         self.crossed_back(r, &outcomes, (at, log_from));
@@ -2276,7 +2261,11 @@ impl Fleet<'_> {
     }
 
     pub(super) fn drop_loop(&mut self, r: usize) {
-        let until = self.round + RESTART_ROUNDS;
+        let down = match self.config.scenario {
+            Scenario::Replace(cell) => cell.down_rounds(),
+            _ => RESTART_ROUNDS,
+        };
+        let until = self.round + down;
         let actor = &mut self.reconcilers[r];
         actor.zone_loop = None;
         actor.status = Status::Down { until };
@@ -2729,7 +2718,7 @@ impl Fleet<'_> {
         };
         let mut effects = self.reconcilers[r].effects.borrow_mut();
         effects.hook = Some((Key::Standbys(zone), Box::new(then)));
-        effects.after = Some(Key::Shard(shard));
+        effects.after = Some(Key::Replacement(shard));
     }
 
     /// The standby-across-flip case, ahead of loop 0's actuation of a survey that plans the `RecordAttach` step of

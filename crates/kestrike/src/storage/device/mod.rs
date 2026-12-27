@@ -78,6 +78,8 @@ mod identify_capture_tests;
 #[cfg(any(test, feature = "measure"))]
 pub(crate) mod identify_fixture;
 #[cfg(test)]
+mod identify_saved_pages_tests;
+#[cfg(test)]
 mod identify_tests;
 #[cfg(test)]
 pub(crate) mod loss_pairing;
@@ -157,6 +159,7 @@ pub(crate) use acceptance::attaches_kind;
 pub(crate) use acceptance::hdd_on_ebs;
 pub(crate) use acceptance::mechanism;
 pub(crate) use acceptance::serves_kind;
+pub(crate) use acceptance::soaks_kind;
 pub use acceptance::{
     AcceptanceReport, AcceptedIdentity, AtomicReading, CacheReading, DeviceAcceptance, LossReading,
     LossState, Mechanism, Observation, OwnershipReading, Provenance, Supply, SupplyRefusal,
