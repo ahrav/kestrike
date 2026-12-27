@@ -1,7 +1,13 @@
-//! The environment's kept native log on the error stream: a served start whose port's stop stays unproven writes it ahead of its park, the write returns inside its bound over a stream no reader takes and over one that refuses it, each line is flushed ahead of the next, the bound cuts the log, the log goes out once, a start that ends with a log returns its status over a stream no reader takes, the program's bench gives its supervisor the slot its stages keep the log in, and a client asked to contain ignores the terminal's signals from ahead of the write. A case runs in a process of its own where its start under its guard holds SIGTERM, where a thread parks for good, where it sets a signal's action and where a helper stays inside a write no reader takes: each ends with that process.
+//! The environment's kept native log on the error stream: a served start whose port's stop stays unproven writes it ahead of its park, the write returns inside its bound over a stream no reader takes and over one that refuses it, each line is flushed ahead of the next, the bound cuts the log, the log goes out once, a start that ends with a log returns its status over a stream no reader takes, the program's bench gives its supervisor the slot its stages keep the log in, a client asked to contain ignores the terminal's signals from ahead of the write and allocates nothing from the request to its park, and a supervisor never asked to contain ends the helper of its log. A case runs in a process of its own where its start under its guard holds SIGTERM, where a thread parks for good, where it sets a signal's action and where a helper stays inside a write no reader takes: each ends with that process.
 
 use std::collections::VecDeque;
+#[cfg(debug_assertions)]
+use std::fs::File;
+#[cfg(debug_assertions)]
+use std::io::Read;
 use std::sync::atomic::{AtomicUsize, Ordering};
+#[cfg(debug_assertions)]
+use std::sync::atomic::{AtomicBool, AtomicU8};
 use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::time::{Duration, Instant};
 
@@ -15,7 +21,11 @@ use super::{
     handler_of, lines_of, manager, reaches, reader, record, scratch, scripted, stalled, start_of,
     stop_the_unit, value,
 };
+#[cfg(debug_assertions)]
+use super::pipe;
 use crate::bind::{BOOT_MARK_NAME, OwnerLock};
+#[cfg(debug_assertions)]
+use crate::instrument::refuse_every;
 use crate::storage::device::connect::HELD;
 
 /// The libtest IDs of the cases, under which a child process runs each body.
@@ -25,6 +35,8 @@ const ONCE: &str = "native::hosted_tests::kept_log::a_containment_behind_a_log_w
 const UNREAD: &str = "native::hosted_tests::kept_log::a_start_that_ends_with_a_native_log_returns_its_status_over_an_error_stream_no_reader_takes";
 const BENCH: &str = "native::hosted_tests::kept_log::the_program_s_bench_gives_its_supervisor_the_slot_its_stages_keep_the_log_in";
 const IGNORED: &str = "native::hosted_tests::kept_log::a_client_asked_to_contain_ignores_the_terminal_s_signals_from_ahead_of_its_write_of_the_log";
+#[cfg(debug_assertions)]
+const UNALLOCATED: &str = "native::hosted_tests::kept_log::a_client_asked_to_contain_allocates_nothing_from_the_request_to_its_park";
 
 /// The native log the cases' environment stage keeps: a probe report of two lines.
 const PROBE: &str = "EAL: probe line one\nEAL: probe line two\n";
@@ -475,4 +487,105 @@ fn a_client_asked_to_contain_ignores_the_terminal_s_signals_from_ahead_of_its_wr
         // The asking thread is parked for the life of this process.
         std::mem::forget(asked);
     });
+}
+
+/// The supervisor's handle of the error stream as a pipe's writing end, which notes where its holder lets it go. A write through it allocates nothing.
+#[cfg(debug_assertions)]
+struct Piped {
+    pipe: File,
+    gone: Arc<AtomicBool>,
+}
+
+#[cfg(debug_assertions)]
+impl std::io::Write for Piped {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.pipe.write(bytes)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[cfg(debug_assertions)]
+impl Drop for Piped {
+    fn drop(&mut self) {
+        self.gone.store(true, Ordering::SeqCst);
+    }
+}
+
+/// A client asked to contain allocates nothing from the request to its park, on the asking thread or on the helper of its log. In a child process of the case's own, the test allocator refuses every allocation of every thread from the entry of `contain` to the park's hook: the process reaches the park alive, the helper has let its stream go by then, and the stream holds the kept log's lines. A refused allocation ends a Rust process, and here it would end a client whose stop is unproven at the point where its park was to keep the memory its device may still reach.
+///
+/// The case rejects a supervisor that starts the helper of its log where it is asked, one whose request or wait allocates, and a helper that copies a line of the log: each meets the refusal, which aborts the child.
+#[cfg(debug_assertions)]
+#[test]
+fn a_client_asked_to_contain_allocates_nothing_from_the_request_to_its_park() {
+    crate::exact_child::run(UNALLOCATED, DEADLINE, || {
+        let (mut reader, pipe) = pipe();
+        let gone = Arc::new(AtomicBool::new(false));
+        let kept = KeptLog::default();
+        kept.keep(PROBE.to_owned());
+        let err = Piped {
+            pipe,
+            gone: Arc::clone(&gone),
+        };
+        let supervisor = Logged::over(kept, Box::new(err));
+        // The harness's own thread allocates where it begins its wait for this case and not behind it: its state reads `S` once it waits.
+        let waits = || {
+            let stat = std::fs::read_to_string("/proc/self/stat").unwrap();
+            let state = stat.rsplit_once(") ").map(|(_, state)| state);
+            state.is_some_and(|state| state.starts_with('S'))
+        };
+        assert!(reaches(waits), "the premise: the harness's thread waits");
+        // What the park found: 0 until it is reached, then 1 where the helper had let its stream go and 2 where it had not.
+        let parked = Arc::new(AtomicU8::new(0));
+        let (case, at_park) = (std::thread::current(), Arc::clone(&parked));
+        let asked = std::thread::spawn(move || {
+            HELD.set(Some(Box::new(move |_: &str| {
+                let written = gone.load(Ordering::SeqCst);
+                // The park is reached: the refusal ends here, ahead of this hook's own drop and of the case's reads.
+                refuse_every(false);
+                at_park.store(if written { 1 } else { 2 }, Ordering::SeqCst);
+                case.unpark();
+            })));
+            refuse_every(true);
+            supervisor.contain();
+        });
+        let began = Instant::now();
+        while parked.load(Ordering::SeqCst) == 0 {
+            assert!(began.elapsed() < DEADLINE, "the supervisor parks");
+            std::thread::park_timeout(Duration::from_millis(10));
+        }
+        let parked = parked.load(Ordering::SeqCst);
+        assert_eq!(parked, 1, "the premise: the helper's write ended");
+        let mut written = vec![0; PROBE.len()];
+        reader.read_exact(&mut written).expect("the log's bytes");
+        assert_eq!(written, PROBE.as_bytes(), "the log, under the refusal");
+        // The asking thread is parked for the life of this process.
+        std::mem::forget(asked);
+    });
+}
+
+/// A supervisor that was never asked to contain ends the helper of its log where it is dropped, as at the end of a start that finished with no containment, and joins it: the helper holds its stream while the supervisor lives and has let it go where the drop returns, with no line written and the log left in its slot for the start's own take.
+///
+/// The case rejects a supervisor whose helper outlives it, parked for the life of the process with its stream held, and one that asks the helper to end and does not wait for its exit.
+#[test]
+fn a_supervisor_never_asked_to_contain_ends_the_helper_of_its_log_and_joins_it() {
+    let kept = KeptLog::default();
+    kept.keep(PROBE.to_owned());
+    let taken = Taken::default();
+    let (gone, ended) = mpsc::channel();
+    let slow = Slow {
+        taken: Arc::clone(&taken),
+        gone,
+    };
+    let supervisor = Logged::over(kept.clone(), Box::new(slow));
+    let held = ended.try_recv();
+    let waiting = Err(mpsc::TryRecvError::Empty);
+    assert_eq!(held, waiting, "the premise: the helper holds its stream");
+    drop(supervisor);
+    let ended = ended.try_recv();
+    assert_eq!(ended, Ok(()), "the helper let its stream go ahead of the drop's return");
+    assert!(taken.lock().unwrap().is_empty(), "no line was written");
+    assert_eq!(kept.take().as_deref(), Some(PROBE), "the log stays in its slot");
 }
