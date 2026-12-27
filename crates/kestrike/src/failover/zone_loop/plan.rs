@@ -850,13 +850,26 @@ pub(super) fn device_hold(entry: &VolumeEntry) -> bool {
         && !entry.held_unrefused_load()
 }
 
-pub(super) fn short_of_service(entry: &VolumeEntry) -> bool {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Short {
+    Held,
+    Began,
+    Refused,
+}
+
+pub(super) fn short_of_service(entry: &VolumeEntry) -> Option<Short> {
     let early = matches!(
         entry.phase,
         Some(OwnerPhase::Starting | OwnerPhase::Recovering)
     );
     let unobserved = entry.tenure.is_none() && entry.role.is_none() && entry.serving.is_none();
-    holds_at_device(entry) || (early && unobserved)
+    if holds_at_device(entry) {
+        Some(Short::Held)
+    } else if device_hold(entry) {
+        Some(Short::Refused)
+    } else {
+        (early && unobserved).then_some(Short::Began)
+    }
 }
 
 /// The hold an owner's entry shows: its recorded-holder hold, else its device hold.

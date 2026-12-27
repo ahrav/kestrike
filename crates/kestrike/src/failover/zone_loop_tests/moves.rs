@@ -664,19 +664,95 @@ fn behind_a_takeover_a_successor_s_sealed_store_refusal_withholds_no_standby() {
         let run = crate::host::link::tests::run(7);
         let last = crate::host::agent::tests::refused_final(&record, run, check);
         let sealed = last.entry.expect("the refusal's entry");
+        let last_us = cell.now_us;
         let round = publishing_tick(&mut cell, Some((second, &[sealed])));
-        (row(&round.survey).0, enrolls(&round.survey))
+        let (state, moved) = row(&round.survey);
+        let paged = (moved, round.part.moved_unserved) == (Some(Moved { count: 1, last_us }), 1);
+        (state, enrolls(&round.survey), paged)
     };
     let store = [
         Check::Bump(StoreError::Unavailable),
         Check::Coverage(FenceRefused::Unresolved { page: 0 }),
     ];
     for check in store {
-        let (state, enrolls) = shown_by(check.clone());
+        let (state, enrolls, paged) = shown_by(check.clone());
         assert!(state != BOUND && enrolls, "{check:?}: {state:?}");
+        assert!(paged, "{check:?}: the shard counts as moved and unserved");
     }
     let device = shown_by(Check::FirstReport(Failed(None)));
-    assert_eq!(device, (BOUND, false), "a refusal at a device step");
+    assert_eq!(device, (BOUND, false, true), "a refusal at a device step");
+}
+
+/// A successor's reports in order. Each pair names the report's entry and states whether the row then reads
+/// [`BOUND`].
+type Shown<'a> = &'a [(&'a str, bool)];
+
+/// Behind a takeover, a successor's sealed store-step refusal ends the hold that its `Starting` entry began. The
+/// shard still counts as moved and unserved. A device hold survives the refusal, a later `Starting` entry begins
+/// the hold again, and a second move reaches the move bound.
+#[test]
+fn a_successor_s_sealed_store_refusal_ends_the_hold_its_starting_entry_alone_began() {
+    use crate::failover::restart::{Check, Failed};
+    use crate::storage::page_coverage::FenceRefused;
+    use crate::storage::store::StoreError;
+    let entry = |record: &ShardRecord, name: &str| {
+        let run = crate::host::link::tests::run(7);
+        let sealed = |check| {
+            let last = crate::host::agent::tests::refused_final(record, run, check);
+            last.entry.expect("the refusal's entry")
+        };
+        match name {
+            "starting" => shown(record)[0],
+            "fault" => began(record, Phase::Starting, Ended::Fault),
+            "device" => holding(record),
+            "first-report" => sealed(Check::FirstReport(Failed(None))),
+            "bump" => sealed(Check::Bump(StoreError::Unavailable)),
+            "coverage" => sealed(Check::Coverage(FenceRefused::Unresolved { page: 0 })),
+            other => panic!("{other}"),
+        }
+    };
+    let runs = |history: Shown| {
+        let (mut cell, _) = zone(1);
+        let second = hand_over(&mut cell);
+        let last_us = cell.now_us;
+        let record = cell.shard(1);
+        let moved = Some(Moved { count: 1, last_us });
+        for (at, &(name, bound)) in history.iter().enumerate() {
+            let shows = entry(&record, name);
+            let round = publishing_tick(&mut cell, Some((second, &[shows])));
+            let (state, unserved) = row(&round.survey);
+            let read = (state == BOUND, !enrolls(&round.survey));
+            assert_eq!(read, (bound, bound), "{history:?} at {at}: {state:?}");
+            let paged = (unserved, round.part.moved_unserved);
+            assert_eq!(paged, (moved, 1), "{history:?} at {at}");
+            cell.actuate(&round.survey);
+            cell.after_actuate();
+        }
+        cell
+    };
+    let ended: [Shown; 2] = [
+        &[("starting", true), ("coverage", false)],
+        &[("fault", true), ("bump", false)],
+    ];
+    for history in ended {
+        let mut cell = runs(history);
+        hand_over(&mut cell);
+        let (survey, _) = cell.tick();
+        assert_eq!(row(&survey).0, BOUND, "{history:?}: the second move");
+    }
+    let kept: [Shown; 4] = [
+        &[("starting", true), ("coverage", false), ("starting", true)],
+        &[("device", true), ("coverage", true), ("bump", true)],
+        &[
+            ("starting", true),
+            ("first-report", true),
+            ("coverage", true),
+        ],
+        &[("coverage", false), ("first-report", true), ("bump", true)],
+    ];
+    for history in kept {
+        runs(history);
+    }
 }
 
 #[test]
