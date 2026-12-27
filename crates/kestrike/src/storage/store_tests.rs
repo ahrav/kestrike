@@ -45,6 +45,7 @@ pub(crate) fn shard() -> Shard {
 
 thread_local! {
     pub(crate) static PAGES: std::cell::Cell<u16> = const { std::cell::Cell::new(2) };
+    pub(crate) static PAGE_CAP: std::cell::Cell<u32> = const { std::cell::Cell::new(4096) };
 }
 
 pub(crate) fn record() -> ShardRecord {
@@ -58,7 +59,7 @@ pub(crate) fn record() -> ShardRecord {
         checkpoint: None,
         cut: 0,
         pages: NonZeroU16::new(PAGES.with(std::cell::Cell::get)).unwrap(),
-        page_cap: NonZeroU32::new(4096).unwrap(),
+        page_cap: NonZeroU32::new(PAGE_CAP.with(std::cell::Cell::get)).unwrap(),
 
         namespace: crate::storage::store::sim::NAMESPACE,
 
@@ -1673,12 +1674,15 @@ const DYNAMO_RECORDED: [(&str, Refusal); 3] = [
     ("AccessDeniedException", Refusal::Denied),
 ];
 
-/// Codes that are none of the recorded three: a server error, two throttling codes and a code the qualification
-/// never recorded.
-const DYNAMO_OTHERS: [&str; 4] = [
-    "InternalServerError",
+const DYNAMO_THROTTLED: [&str; 3] = [
     "ProvisionedThroughputExceededException",
+    "RequestLimitExceeded",
     "ThrottlingException",
+];
+
+const DYNAMO_OTHERS: [&str; 3] = [
+    "InternalServerError",
+    "LimitExceededException",
     "UnrecordedException",
 ];
 
@@ -1777,7 +1781,7 @@ impl Exchange for TableExchange {
 }
 
 /// The production class maps each error code the store qualification recorded to its outcome, bare or after a `#`
-/// namespace, and every other code and a transport failure to unknown. It makes one exchange call per request, the
+/// namespace, each throttling code to throttled, and every other code and a transport failure to unknown. It makes one exchange call per request, the
 /// write it was given under the key's text, a create of an empty value included, and no read for a write.
 /// It maps [`Fault::Unsent`] to `NotCommitted` with [`Refusal::Unsent`].
 #[test]
@@ -1792,6 +1796,12 @@ fn dynamo_classifies_recorded_errors() {
         for form in dynamo_forms(code) {
             assert_eq!(classify(&form), Outcome::NotCommitted(refusal), "{form}");
             replies.push((Err(Fault::Error(form)), Outcome::NotCommitted(refusal)));
+        }
+    }
+    for code in DYNAMO_THROTTLED {
+        for form in dynamo_forms(code) {
+            assert_eq!(classify(&form), Outcome::Throttled, "{form}");
+            replies.push((Err(Fault::Error(form)), Outcome::Throttled));
         }
     }
     for code in DYNAMO_OTHERS {
@@ -2003,7 +2013,7 @@ fn a_client_over_dynamo_adopts_nothing_from_an_unknown_or_refused_write() {
         (Fault::Transport, StoreError::Unknown),
         (Fault::Unsent, StoreError::Refused(Refusal::Unsent)),
     ];
-    for code in DYNAMO_OTHERS {
+    for code in DYNAMO_OTHERS.into_iter().chain(DYNAMO_THROTTLED) {
         for form in dynamo_forms(code) {
             replies.push((Fault::Error(form), StoreError::Unknown));
         }

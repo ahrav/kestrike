@@ -7,7 +7,7 @@ use super::super::coverage::tests::{
     Recorded, command_failure, command_row, holds_recording, probes, recorded,
     recorded_commands_give_the_scripts_argv_or_refuse, source, with_result,
 };
-use super::super::{CaseFields, DISPATCH};
+use super::super::{CaseFields, DISPATCH, names_tests};
 use super::*;
 use crate::json::Value;
 use crate::python::hexdigest as hex;
@@ -33,11 +33,86 @@ fn refusals(op: &str) -> Vec<&crate::json::Object> {
 #[test]
 fn every_case_gives_the_recorded_fields_argv_and_instance_and_its_model_copy_while_the_model_is_recorded()
  {
-    let cases = (FAMILY.module.cases)(None).unwrap();
-    assert_eq!(cases.len(), 95);
+    let mut cases = (FAMILY.module.cases)(None).unwrap();
+    assert_eq!(cases.len(), 96);
+    cases.retain(|case| !names_tests::added(&case.fields().name));
     holds_recording(&FAMILY, &cases, &RECORDED, |name| {
         name == "case.qnt" || RECORDED.held.contains(name)
     });
+}
+
+const ADDED: &str = "preserve-mutant-total-eviction-behind-a-fenced-crash";
+const EVICTION: &str = "preserve-mutant-total-eviction";
+const CRASH: &str = "preserve-run-fencedCrash";
+/// `ADDED_INSTANCE` pins the SHA-256 digest of `ADDED`'s `case.qnt` for the recipe and settings
+/// from `CRASH`.
+const ADDED_INSTANCE: &str = "8637e2942793367f43a6767d5642a3fea82b108d4834da58e2e7554256025566";
+
+#[test]
+fn the_added_eviction_runs_the_recorded_crash_recipe_and_gives_the_recorded_eviction_s_argv_and_model_copy()
+ {
+    let listed = names_tests::ADDED.iter();
+    let listed: Vec<&str> = listed
+        .filter(|case| case.family == "preserve")
+        .map(|case| case.name.as_str())
+        .collect();
+    assert_eq!(listed, [ADDED]);
+    let recorded = |name: &str| {
+        let named = |row: &&crate::json::Object| {
+            text(object(row.get("fields").unwrap()).get("name").unwrap()) == name
+        };
+        let found = RECORDED.cases.iter().map(object).find(named);
+        found.unwrap_or_else(|| panic!("the recording holds {name}"))
+    };
+    assert!(
+        RECORDED
+            .cases
+            .iter()
+            .map(object)
+            .all(|row| { text(object(row.get("fields").unwrap()).get("name").unwrap()) != ADDED })
+    );
+    let (eviction, crash) = (recorded(EVICTION), recorded(CRASH));
+    let run = fields(crash.get("fields").unwrap());
+    let mut wanted = fields(eviction.get("fields").unwrap());
+    wanted.name = ADDED.into();
+    wanted.trace = Some(Integer::from(run.recipe.len() + 1));
+    wanted.recipe = run.recipe;
+    wanted.settings = run.settings;
+    for (old, new) in &mut wanted.mutations {
+        *old = format!("    {old}");
+        *new = format!("    {new}");
+    }
+    let cases = (FAMILY.module.cases)(None).unwrap();
+    let case = cases.iter().find(|case| case.fields().name == ADDED);
+    let case = case.expect(ADDED);
+    assert_eq!(case.fields(), &wanted);
+    let argv: Vec<OsString> = array(eviction.get("argv").unwrap())
+        .iter()
+        .map(|word| text(word).into())
+        .collect();
+    let (quint, directory) = (OsStr::new("quint"), Path::new("/evidence"));
+    assert_eq!(
+        DISPATCH.command(case, quint, directory, Some(1), None),
+        Ok(argv)
+    );
+    let copy = array(eviction.get("texts").unwrap())
+        .iter()
+        .find_map(|pair| match array(pair) {
+            [file, digest] if text(file) == "preserve.qnt" => Some(text(digest)),
+            _ => None,
+        });
+    let copy = copy.expect("the recorded eviction holds its model copy");
+    let texts = DISPATCH.inputs(case, &source()).unwrap();
+    let names: Vec<&str> = texts.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(names, ["preserve.qnt", "case.qnt"]);
+    if RECORDED.held.contains("preserve.qnt") {
+        assert_eq!(hex(texts[0].1.as_bytes()), copy);
+    } else {
+        println!(
+            "preserve.qnt: its model's digest differs from the recording; its digest is passed over"
+        );
+    }
+    assert_eq!(hex(texts[1].1.as_bytes()), ADDED_INSTANCE);
 }
 
 #[test]
