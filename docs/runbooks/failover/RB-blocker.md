@@ -1033,7 +1033,9 @@ The drop is issued exactly when all of these hold (`decide` and `fall_back`, mod
   unit and block in them, one that passed its checks among them: a block byte for byte, and a unit by the result of
   its checks and a crc32c over all its bytes, which two different images share with odds of one in 2^32. Where all
   agree, the judgment stands. A unit or block whose two reads differ, or whose second read failed or came back
-  short, counts as unread and holds. So one wrong read that fails a check ends the start held with the checkpoint
+  short, counts as unread and holds, save a unit of a slot window whose second read ends in an unrecovered read
+  error at a tenure that runs capture passes, which the item on a lost data unit states
+  ([a unit or block that went unread](#a-warm-load-held-on-a-unit-or-block-the-device-cannot-read)). So one wrong read that fails a check ends the start held with the checkpoint
   named, and the next
   start reads anew; a drop for a failed check needs two equal failing reads, and a drop for a withheld suffix
   entry two equal reads of its suffix. A contradiction between decoded units, a
@@ -1490,7 +1492,8 @@ which has four sources (`stage_warm` in `storage/volume/warm.rs`):
   exception: a slot read that ends in an unrecovered read error, at a tenure that runs capture passes, which the
   item on a lost data unit below states.
 - A second read that the load issued to confirm a failed check or a withheld suffix entry failed or came back
-  short.
+  short. A second slot read that ends in an unrecovered read error, at a tenure that runs capture passes, is the
+  first item's exception as well.
 - Two completed reads of one unit or block returned other bytes
   ([the cold fallback](#the-cold-fallback-behind-an-unloadable-warm-load) states which reads the load issues
   twice). One misread anywhere in those reads is enough.
@@ -1523,7 +1526,10 @@ Which unread unit or block holds (`records` in `storage/recovery/delta_replay.rs
   tenure runs capture passes; the slot read that covered the unit
   ended in the NVMe status Unrecovered Read Error; one read of the unit alone and each of `metadata_retries`
   further ones ended in that status; the load has classed fewer units lost than one read window holds; and the
-  slot's decoded units hold a whole entry. One read window's units may be lost in a load; above that the units
+  slot's decoded units hold a whole entry. A second read of the unit's window that ends in that status is followed
+  by one read alone of each of the window's units that is not lost, which the load compares with the window's
+  first read; a unit that fails that read stays unread, so a lost unit holds no start beside a unit of its window
+  that fails a check. One read window's units may be lost in a load; above that the units
   stay unread and the start holds. A device that fails many units at once is no device with a bad unit. The
   number is assumed (`LOST_WINDOWS` in `storage/checkpoint.rs`), and behind the first unread unit, or the loss of
   unit 0, the load reads no further unit alone. The load installs the other

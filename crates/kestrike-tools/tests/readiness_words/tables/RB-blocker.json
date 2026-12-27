@@ -1497,7 +1497,7 @@
    "document": "crates/kestrike/src/storage/checkpoint.rs",
    "region": [],
    "in": ["const LOST_WINDOWS: u64 = 1;",
-          "        let cap = LOST_WINDOWS * (self.read_len / IO_UNIT as u64);"]},
+          "        let cap = (LOST_WINDOWS * (self.read_len / IO_UNIT as u64)) as usize;"]},
   {"case": "the_committed_blocker_runbook_states_the_data_unit_that_a_tenure_loses_and_what_holds_its_restored_entries",
    "document": "crates/kestrike/src/host/duties_capture.rs",
    "region": [],
