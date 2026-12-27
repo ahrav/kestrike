@@ -286,6 +286,18 @@ pub(crate) fn joins(join: u32) -> bool {
     join == 0
 }
 
+pub(crate) fn watermarks(
+    low_units: u64,
+    min_free_slots: usize,
+    retired_units: u64,
+) -> crate::storage::VolumeWatermarks {
+    crate::storage::VolumeWatermarks {
+        low_units,
+        min_free_slots,
+        retired_units,
+    }
+}
+
 pub(crate) fn checkpoint_run<P: crate::storage::Platform, D: crate::storage::Disk>(
     volume: &crate::storage::Volume<'_, '_, P, D>,
 ) -> u32 {

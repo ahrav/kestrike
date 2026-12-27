@@ -410,7 +410,7 @@ fn the_soak_scan_reads_single_paths_and_brace_grouped_imports() {
     );
 }
 
-/// In `cell`, direct references to `write_members`, `write_join`, `checkpoint_run`, `stage_unit_run`, and `UnitDone::Written` belong in `head_form` macro bodies, binding forms, files under `binding/`, or binding cases.
+/// In `cell`, direct references to `write_members`, `write_join`, `checkpoint_run`, `stage_unit_run`, `UnitDone::Written`, and the watermark members `apart_units`, `read_units` and `spare_rights` belong in `head_form` macro bodies, binding forms, files under `binding/`, or binding cases.
 #[test]
 fn the_run_s_volume_items_the_start_commit_lacks_stand_behind_the_binding_file() {
     let held = outside_head_form(concat!(
@@ -454,6 +454,18 @@ fn the_run_s_volume_items_the_start_commit_lacks_stand_behind_the_binding_file()
             "return/**/r#\"\\\"#; x.checkpoint_run();\n".to_owned(),
             ".checkpoint_run()",
         ),
+        (
+            "let marks = VolumeWatermarks { apart_units: 1, ..held };\n".to_owned(),
+            "apart_units:",
+        ),
+        (
+            "let marks = VolumeWatermarks { read_units: 1, ..held };\n".to_owned(),
+            "read_units:",
+        ),
+        (
+            "let marks = VolumeWatermarks { spare_rights: 1, ..held };\n".to_owned(),
+            "spare_rights:",
+        ),
     ];
     for (source, item) in direct {
         assert_eq!(head_only(&source), [item], "{source}");
@@ -495,13 +507,16 @@ fn the_run_s_volume_items_the_start_commit_lacks_stand_behind_the_binding_file()
         "volume.stage_unit_run(",
         "UnitDone::Written { slot, unit, count }",
         "(report.writes_submitted, report.write_members)",
+        "apart_units: u64::MAX,",
+        "read_units: 0,",
+        "spare_rights: 0,",
     ] {
         assert_eq!(head.contains(item), head_form, "{item}");
         assert!(!start.contains(item), "{item}");
     }
 }
 
-const HEAD_ONLY: [&str; 7] = [
+const HEAD_ONLY: [&str; 10] = [
     ".write_members",
     ".write_join =",
     "volume.write_join",
@@ -509,6 +524,9 @@ const HEAD_ONLY: [&str; 7] = [
     ".checkpoint_run()",
     ".stage_unit_run(",
     "UnitDone::Written {",
+    "apart_units:",
+    "read_units:",
+    "spare_rights:",
 ];
 
 /// `head_only` returns the `HEAD_ONLY` items in `source` outside comments, literal text and `head_form` bodies. An item that ends in ` =` counts as an assignment unless a second `=` follows it.
@@ -1731,7 +1749,7 @@ const FIXTURE_START: &str = concat!(
 );
 
 /// Each `(category, head_text, start_text)` entry replaces one or more complete lines of `binding.rs` with `start_text` to produce `binding_start.rs`. Entries follow file order. `adapter` covers `bind` API differences; `attach` covers driver attachment and detachment; `verdict` covers block-write verdicts in checkpoint seals, metadata areas, and their tests; `forward` covers the capped driver's forwards of `single_reach`, `drained`, `lost` and `loss_word` and the `mod` line of their cases' file `binding/forward_tests.rs`; `install` covers the install of a thread's seccomp filter; `fixture` covers the fixture volume built on a given CPU set, whose fixture entry the start commit lacks; `soak` covers the soak items the start commit lacks and the head form's macro; `refusal` covers the macro around the cases that arm the test allocator's refusal; `run` covers the checkpoint-unit write join, run and run staging, which the start commit's volume lacks; `held` covers the hold on the lines SPDK and DPDK log, which the start form declares as a type with no value, and the owner's SIGTERM guard and banner, which the start form takes from `Serving::start`; `tenure` covers the layout a cold open's authority carries to its attach and the settled try of the capture mutex, neither of which the start commit's crate holds under the head's name; `record` covers the shard record and the session the cell plans with, which the start form takes from the start commit's store and recovery fixtures; `peak` covers the most slot and suffix reads a warm open held outstanding at once, which the start form reads as `None`; `patches` covers the native library's two patch sets, which the start form states as the word `start-form`; `budget` covers the attach budget of the kind `nvme`, which the start form gives as the storage's budget for every kind.
-const REPLACEMENTS: [(&str, &str, &str); 70] = [
+const REPLACEMENTS: [(&str, &str, &str); 71] = [
     (
         ADAPTER,
         "//! Cell commands check the recorded EBS volume against the admitted serial through the owner lock, and name an EBS volume in each resolution and bind request.\n",
@@ -1909,6 +1927,16 @@ const REPLACEMENTS: [(&str, &str, &str); 70] = [
         RUN,
         concat!("    let _ = join;\n", "    true\n"),
         "    join == 0\n",
+    ),
+    (
+        RUN,
+        concat!(
+            "        retired_units,\n",
+            "        apart_units: u64::MAX,\n",
+            "        read_units: 0,\n",
+            "        spare_rights: 0,\n",
+        ),
+        "        retired_units,\n",
     ),
     (
         RUN,
