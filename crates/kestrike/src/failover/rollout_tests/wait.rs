@@ -163,7 +163,7 @@ fn a_seeded_gate_reads_the_progress_bound_behind_its_rebuild_wait() {
     assert_eq!(read(&waiting), WAITING);
     assert_eq!(gate.halt(), None);
     world.later(1);
-    let commanded = tick(&mut gate, &mut world, vec![Command::Resume]);
+    let commanded = tick(&mut gate, &mut world, vec![resumption()]);
     assert_eq!(
         (commanded.decisions, gate.halt()),
         (vec![Decision::Accepted], None),
