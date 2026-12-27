@@ -5574,6 +5574,12 @@ fn a_fill_behind_a_standing_pattern_reaches_the_owner_of_the_next_generation_alo
         (1, true),
         "the owner at the next generation"
     );
+    std::fs::remove_file(dir.join(LEDGER)).unwrap();
+    assert_eq!(
+        filled(Event::Plain),
+        (2, false),
+        "a pattern record that stands beside no ledger, under another event"
+    );
 }
 
 /// What [`returned`] returns: the exit and the lines of its two checks, and the reader's read of the planted
