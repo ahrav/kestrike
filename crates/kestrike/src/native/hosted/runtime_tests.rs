@@ -14,7 +14,7 @@ use spdk_sys as sys;
 
 use super::super::bringup::{self, ReleaseReport, ReleaseStage};
 use super::super::bringup_tests::{
-    self, hosted_public_start, hosted_start, process_latch, run_in_scratch,
+    self, hosted_public_start, hosted_start, hosted_start_observed, process_latch, run_in_scratch,
 };
 use super::super::dataplane_tests::{REFUSED_VALUES, mappings, written_with};
 use super::super::ena::{CAUSE_TURNS, Cadence, holds_frame};
@@ -26,9 +26,9 @@ use super::config_tests::{self, config};
 use super::handle::{Completion, Handle, LeftBehind, PeerRow, Refusal, Shell, Taken, Ticket};
 use super::lock::Tell;
 use super::runtime::{
-    Failure, OnLoan, PLANT, Parts, Plant, Polling, PollingRoom, Reserved, Rig, Runtime, Silent,
-    Stage, StageRefusal, StartError, StopReport, Wire, native, placed, reserved, returned, serve,
-    source_slots, spawn, start_over,
+    Failure, Observer, OnLoan, PLANT, Parts, Plant, Polling, PollingRoom, Reserved, Rig, Runtime,
+    Silent, Stage, StageRefusal, StartError, StopReport, Wire, native, placed, reserved, returned,
+    serve, source_slots, spawn, start_over,
 };
 use super::trust::client_inventory;
 use crate::bind::fixture::Live;
@@ -1054,24 +1054,37 @@ fn a_start_whose_storage_the_allocator_refuses_is_refused_unspent_ahead_of_its_t
     assert_eq!(release.stages, RELEASE);
 }
 
-/// The bytes a start of `entries` entries has its polling thread ask the allocator for, from the build of that thread's rig, ahead of every stage, to its first hook between two turns, behind the body's whole build and its first turn. The start runs over the scripted stages with no owner reachable and is stopped behind the reading.
+/// What a start's observer notes: the polling thread's count of allocated bytes where the bring-up's first stage completed, behind that thread's claim of the network function and ahead of the stages that follow.
+struct Staged(Arc<Mutex<(Option<usize>, Option<usize>)>>);
+
+impl Observer for Staged {
+    fn completed(&mut self, _: bringup::Stage) {
+        let mut read = self.0.lock().unwrap();
+        if read.0.is_none() {
+            read.0 = Some(crate::instrument::allocated_bytes());
+        }
+    }
+}
+
+/// The bytes a start of `entries` entries has its polling thread ask the allocator for, from the completion of the bring-up's first stage, behind that thread's claim of the network function, to its first hook between two turns, behind the stages that follow, the body's whole build and its first turn. The start runs over the scripted stages with no owner reachable and is stopped behind the reading.
 fn polling_thread_bytes(entries: u32) -> usize {
     let scene = Scripted::new();
     let sized = Config {
         entries,
         ..config()
     };
-    let read = Arc::new(Mutex::new((0, None)));
-    let noted = Arc::clone(&read);
-    let started = hosted_start(sized, scene.latch, move |_| {
-        noted.lock().unwrap().0 = crate::instrument::allocated_bytes();
+    let read = Arc::new(Mutex::new((None, None)));
+    let (noted, staged) = (Arc::clone(&read), Arc::clone(&read));
+    let prepare = move |_: &bringup_tests::Script| -> Box<dyn FnMut(u64)> {
         Box::new(move |_| {
             let mut read = noted.lock().unwrap();
             if read.1.is_none() {
                 read.1 = Some(crate::instrument::allocated_bytes());
             }
         })
-    });
+    };
+    let observer = move || -> Box<dyn Observer> { Box::new(Staged(staged)) };
+    let started = hosted_start_observed(sized, scene.latch, prepare, observer);
     let runtime = started.expect("the start returned with no owner reachable");
     let waited = Instant::now();
     let first = loop {
@@ -1083,12 +1096,13 @@ fn polling_thread_bytes(entries: u32) -> usize {
     };
     let release = runtime.stop().release.expect("the release ran to its end");
     assert_eq!(release.stages, RELEASE);
-    first - read.lock().unwrap().0
+    let staged = read.lock().unwrap().0;
+    first - staged.expect("the bring-up's first stage completed")
 }
 
-/// What a start's polling thread asks the allocator for does not grow with the entries: from the build of its rig, the first thing that thread does, to its first hook between two turns, behind the bring-up's stages, the body's whole build and a first turn, the thread of a start of 260 entries asks for the bytes the thread of a start of 4 entries asks for, every other value of the two configurations being equal. Two starts of 4 entries read alike, so the count is the configuration's. The room of every block that grows with the entries is the calling thread's to reserve.
+/// What a start's polling thread asks the allocator for does not grow with the entries: from the completion of the bring-up's first stage to its first hook between two turns, behind the stages that follow, the body's whole build and a first turn, the thread of a start of 260 entries asks for the bytes the thread of a start of 4 entries asks for, every other value of the two configurations being equal. Two starts of 4 entries read alike, so the count is the configuration's. The reading begins behind the thread's claim of the network function: the claim reopens the entries it pinned through paths that are as long as their descriptors' numbers, so what it asks the allocator for follows the descriptors the process holds open, which the cases that run beside this one change. The room of every block that grows with the entries is the calling thread's to reserve.
 ///
-/// The case rejects a block the polling thread reserves behind its rig's build, at or behind a native stage among the places, a block left behind the port's start, a body that drops the room it is handed and allocates its own, and a body that grows a block it is handed: each has the polling thread ask for more at 260 entries than at 4. The polling side's own four blocks alone are 628 bytes an entry on a 64-bit build, 160,768 bytes over the 256 entries between the two. A reservation the polling thread makes ahead of its rig's build stands ahead of the first reading: the case of a refused reservation rejects that one.
+/// The case rejects a block the polling thread reserves behind the first stage's completion, a block left behind the port's start, a body that drops the room it is handed and allocates its own, and a body that grows a block it is handed: each has the polling thread ask for more at 260 entries than at 4. The polling side's own four blocks alone are 628 bytes an entry on a 64-bit build, 160,768 bytes over the 256 entries between the two. A reservation the polling thread makes ahead of the first stage's completion stands ahead of the first reading: the case of a refused reservation rejects that one, since the start's first half then makes one reservation fewer.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
