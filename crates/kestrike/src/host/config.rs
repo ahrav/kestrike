@@ -16,9 +16,14 @@
 //!   [`ReservationLimits::agrees_with`] and [`Periods::new`], and the rule over the directories above a file is
 //!   [`private_state_dir`]'s. The loader adds the file rules, the format line, presence, repetition and each
 //!   value's type.
+//! - WORDS-FOR-AN-OPERATOR: a refusal prints, through `Display`, as a sentence an operator reads with no
+//!   source at hand. It names the rule the file broke and the key, the line number or the path of
+//!   NAMED-NOT-QUOTED, and no name of a variant of [`ConfigError`] or of [`FileError`]. A constructor's refusal
+//!   stands behind the keys it was handed as that constructor's own value.
 
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
+use std::fmt;
 use std::fs::{self, OpenOptions};
 use std::io;
 use std::net::SocketAddrV4;
@@ -79,6 +84,33 @@ pub enum FileError {
     Size,
     /// The read failed, or returned fewer bytes than the opened file held or more than [`FILE_BYTES`].
     Read,
+}
+
+impl fmt::Display for FileError {
+    /// The file rule that refused, as a clause about the file, which the caller names ahead of it
+    /// (WORDS-FOR-AN-OPERATOR).
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Relative => f.write_str("its path is not absolute"),
+            Self::Above(path) => write!(
+                f,
+                "its path is refused at {}, an entry that another user than root and the caller's can write \
+                 or retarget, that stands on a file system of another type than the rule accepts, or that \
+                 cannot be read",
+                path.display()
+            ),
+            Self::Link => f.write_str("its path ends in a symbolic link, which the loader does not follow"),
+            Self::Open => f.write_str("it cannot be opened"),
+            Self::Kind => f.write_str("its path names no regular file"),
+            Self::Owner => f.write_str(
+                "it belongs to neither root nor the caller's user, or the caller's user cannot be read or \
+                 told from a user its namespace leaves unmapped",
+            ),
+            Self::Mode => f.write_str("its mode grants access to its group or to others"),
+            Self::Size => write!(f, "it holds more than {FILE_BYTES} bytes"),
+            Self::Read => f.write_str("its read failed or came short"),
+        }
+    }
 }
 
 /// The bytes of the file at the absolute `path`: a regular file of root or of the caller's user, which is
@@ -209,6 +241,16 @@ pub enum Key {
     Client(u16),
 }
 
+impl fmt::Display for Key {
+    /// The key as a line of the file spells it.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Field(field) => f.write_str(field),
+            Self::Client(peer) => write!(f, "client.{peer}"),
+        }
+    }
+}
+
 /// Why a configuration was refused.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConfigError {
@@ -237,6 +279,56 @@ pub enum ConfigError {
     /// [`Periods::new`] refused the values of these keys: the four periods, under the bounds of the six keys
     /// behind them.
     Periods(&'static [Key], PeriodRefusal),
+}
+
+/// The sentence of a constructor's refusal: the keys whose values the loader handed the constructor, as the
+/// file spells them, and the constructor's own value behind them.
+fn handed(f: &mut fmt::Formatter<'_>, keys: &[Key], refusal: &dyn fmt::Debug) -> fmt::Result {
+    let keys: Vec<String> = keys.iter().map(Key::to_string).collect();
+    write!(
+        f,
+        "the values of {} are refused: {refusal:?}",
+        keys.join(", ")
+    )
+}
+
+impl fmt::Display for ConfigError {
+    /// The refusal as the sentence behind `the configuration is refused:` (WORDS-FOR-AN-OPERATOR,
+    /// NAMED-NOT-QUOTED).
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::File(refusal) => write!(f, "{refusal}"),
+            Self::Format => write!(f, "its first line names another format than {FORMAT}"),
+            Self::Line(at) => write!(
+                f,
+                "line {at} holds no `=`: every line of the file is a `key=value` line, and none is empty or a \
+                 remark"
+            ),
+            Self::Unknown(at) => write!(
+                f,
+                "line {at} names a key outside the format: a key stands at the start of its line, in the \
+                 format's spelling, with no space ahead of its `=`"
+            ),
+            Self::Clients(key) => write!(f, "{key} is at or past the most clients, {CLIENTS_MAX}"),
+            Self::Repeated(key) => write!(f, "{key} has a second line"),
+            Self::Missing(Key::Field("format")) => {
+                write!(f, "its first line is no `format={FORMAT}` line")
+            }
+            Self::Missing(key) => write!(f, "{key} has no line"),
+            Self::Value(key) => write!(
+                f,
+                "the value of {key} is outside its type: a value runs from the `=` to the end of its line, \
+                 with no space and no quote around it"
+            ),
+            Self::Limits(keys, refusal) => handed(f, keys, refusal),
+            Self::Bounds(keys, refusal) => handed(f, keys, refusal),
+            Self::Disagree([first, second]) => write!(
+                f,
+                "the reservation limits and the bounds disagree on {first} or on {second}"
+            ),
+            Self::Periods(keys, refusal) => handed(f, keys, refusal),
+        }
+    }
 }
 
 /// One client of the owner: its principal, its address and its base port.

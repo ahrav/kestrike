@@ -422,7 +422,7 @@ fn a_refused_configuration_key_file_or_port_ends_with_status_2_ahead_of_the_owne
     let (files, state, config) = lab_host("run-front", None);
     let dirs = [files.as_path(), state.as_path()];
     let absent = files.join("absent.conf");
-    let unloaded = "kestrike-owner: run: the configuration is refused: File(Open)\n";
+    let unloaded = "kestrike-owner: run: the configuration is refused: it cannot be opened\n";
     let refused = kept(dirs, &line(&absent, "1", "none"));
     assert_eq!(refused, (2, unloaded.to_owned()));
     let unkeyed = "kestrike-owner: run: the key file is refused: File(Open)\n";

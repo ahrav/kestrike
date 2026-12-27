@@ -13,8 +13,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use super::{
-    AGREED, CLIENTS_MAX, Client, Config, ConfigError, FIELDS, FILE_BYTES, FileError, Key, admit,
-    agreed, lines_of, mapped, read, user,
+    AGREED, CLIENTS_MAX, Client, Config, ConfigError, FIELDS, FILE_BYTES, FileError, Key, LIMITS,
+    admit, agreed, lines_of, mapped, read, user,
 };
 use crate::failover::attachments::InstanceId;
 use crate::failover::bounds::{Bounds, BoundsError, Parameter};
@@ -458,6 +458,13 @@ fn refuses_each_row(load: impl Fn(&Path) -> Result<Config, ConfigError>) {
             row.name,
             row.planted
         );
+        let said = row.error.to_string();
+        assert!(
+            row.planted.is_empty() || !said.contains(row.planted),
+            "{}: the sentence {said:?} holds the file's text {:?}",
+            row.name,
+            row.planted
+        );
         assert_eq!(scratch.entries(), written, "{}", row.name);
         fs::remove_file(&path).unwrap();
     }
@@ -466,6 +473,87 @@ fn refuses_each_row(load: impl Fn(&Path) -> Result<Config, ConfigError>) {
 #[test]
 fn each_refusal_names_its_key_or_line_holds_no_file_text_and_writes_nothing() {
     refuses_each_row(Config::load);
+}
+
+/// The sentence each refusal prints, written out here by hand: the rule the file broke with its key, its line
+/// number or its path (WORDS-FOR-AN-OPERATOR). A `Display` that prints the refusal's variant, as `Debug`
+/// does, fails every row: `File(Mode)` for the second, `Unknown(5)` for the seventh.
+#[test]
+fn a_refusal_prints_as_a_sentence_of_its_rule_with_its_key_its_line_or_its_path() {
+    let field = Key::Field;
+    let file = ConfigError::File;
+    let typed = "is outside its type: a value runs from the `=` to the end of its line, with no space and no \
+                 quote around it";
+    let said = [
+        (file(FileError::Relative), "its path is not absolute".to_owned()),
+        (
+            file(FileError::Mode),
+            "its mode grants access to its group or to others".to_owned(),
+        ),
+        (
+            file(FileError::Above(PathBuf::from("/srv/open"))),
+            "its path is refused at /srv/open, an entry that another user than root and the caller's can \
+             write or retarget, that stands on a file system of another type than the rule accepts, or that \
+             cannot be read"
+                .to_owned(),
+        ),
+        (
+            file(FileError::Size),
+            "it holds more than 65536 bytes".to_owned(),
+        ),
+        (
+            ConfigError::Format,
+            "its first line names another format than 1".to_owned(),
+        ),
+        (
+            ConfigError::Line(3),
+            "line 3 holds no `=`: every line of the file is a `key=value` line, and none is empty or a remark"
+                .to_owned(),
+        ),
+        (
+            ConfigError::Unknown(5),
+            "line 5 names a key outside the format: a key stands at the start of its line, in the format's \
+             spelling, with no space ahead of its `=`"
+                .to_owned(),
+        ),
+        (
+            ConfigError::Clients(Key::Client(862)),
+            "client.862 is at or past the most clients, 862".to_owned(),
+        ),
+        (
+            ConfigError::Repeated(field("port")),
+            "port has a second line".to_owned(),
+        ),
+        (
+            ConfigError::Missing(field("format")),
+            "its first line is no `format=1` line".to_owned(),
+        ),
+        (
+            ConfigError::Missing(Key::Client(1)),
+            "client.1 has no line".to_owned(),
+        ),
+        (
+            ConfigError::Value(field("port")),
+            format!("the value of port {typed}"),
+        ),
+        (
+            ConfigError::Value(Key::Client(0)),
+            format!("the value of client.0 {typed}"),
+        ),
+        (
+            ConfigError::Limits(&LIMITS, ReservationLimitsError::Registrants),
+            "the values of registrant_max, report_deadline_us, preempt_deadline_us are refused: Registrants"
+                .to_owned(),
+        ),
+        (
+            ConfigError::Disagree(AGREED),
+            "the reservation limits and the bounds disagree on registrant_max or on report_deadline_us"
+                .to_owned(),
+        ),
+    ];
+    for (refusal, sentence) in said {
+        assert_eq!(refusal.to_string(), sentence, "{refusal:?}");
+    }
 }
 
 /// Control for `each_refusal_names_its_key_or_line_holds_no_file_text_and_writes_nothing`. The planted loader
