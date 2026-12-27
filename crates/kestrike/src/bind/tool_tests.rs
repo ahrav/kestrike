@@ -3423,12 +3423,12 @@ fn a_released_spawn_outside_a_one_case_child_panics_and_leaves_sigchld_as_it_sto
         return;
     }
     exact_child::report(&exact_child::entered(ID));
-    let action = || {
-        let read = super::lock_state_path_tests::sigchld(None);
-        read.expect("SIGCHLD's action reads").sa_sigaction
-    };
+    let action = || super::lock_state_path_tests::sigchld(None).expect("SIGCHLD's action reads");
     let before = action();
-    assert_ne!(before, libc::SIG_IGN, "premise: SIGCHLD is not ignored");
+    assert!(
+        super::lock_state_path_tests::keeps_ended_children(&before),
+        "premise: an ended child stays until a wait"
+    );
     let refused = std::panic::catch_unwind(|| drop(spawn_released_at_exit("exit 0"))).err();
     let text = refused.and_then(|refused| {
         let text = refused
@@ -3438,5 +3438,10 @@ fn a_released_spawn_outside_a_one_case_child_panics_and_leaves_sigchld_as_it_sto
     });
     let refused = text.is_some_and(|text| text.contains("belongs in a one-case child"));
     assert!(refused, "the call panics with no marker");
-    assert_eq!(action(), before, "SIGCHLD's action");
+    let after = action();
+    assert_eq!(
+        (after.sa_sigaction, after.sa_flags),
+        (before.sa_sigaction, before.sa_flags),
+        "SIGCHLD's handler and flags"
+    );
 }

@@ -427,7 +427,7 @@ fn a_condition_or_a_secret_in_another_form_is_refused() {
                     ADD_DIR,
                     "            --add-dir ${{ secrets.GITHUB_TOKEN }}\n",
                 )],
-                "the lines outside the prompt that name a secret are the committed seven",
+                "the lines outside the prompt that name a secret are the committed eight",
             ),
             (
                 &[(ADD_DIR, "            --add-dir ${{ secrets.ADMIN }}\n")],
@@ -1234,6 +1234,18 @@ fn a_line_behind_the_comment_that_ends_a_body_is_refused() {
     refuses(generated_diff, &[(&[(next, &behind)], FRAMED)]);
 }
 
+/// It is an error in YAML for a blank line ahead of a block's first nonblank line to hold more spaces
+/// than that line stands deep (YAML 1.2.2, section 8.1.1.1). The frame passes over blank lines, so
+/// [`super::workflow::scalar`] is what refuses such a workflow.
+#[test]
+fn a_blank_line_deeper_than_the_first_line_of_the_body_behind_it_is_refused() {
+    let header =
+        "          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}\n        run: |\n";
+    let behind = format!("{header}    \n           \n          :\n");
+    let refused = "the first nonblank line under \"        run: |\" holds more than 10 spaces";
+    refuses(isolated_runner, &[(&[(header, &behind)], refused)]);
+}
+
 /// The last line of the body of the step `Rust format check` and the key behind it.
 const FORMAT_END: &str = "          fi\n        env:\n";
 
@@ -1457,9 +1469,20 @@ fn a_second_run_that_differs_from_the_first_or_starts_on_another_end_is_refused(
     let harmless = format!("{gate}        continue-on-error: true\n");
     let output = "          STRUCTURED_OUTPUT: ${{ steps.review.outcome == 'success' && steps.review.outputs.structured_output || steps.fallback.outputs.structured_output }}\n";
     let exit = "without a second run\" >&2\n          exit 1\n";
+    let relisting = "      - name: Review comments behind the first run\n";
+    let relisted = format!("{relisting}{started}");
+    let unguarded = format!("{relisting}{started}        continue-on-error: true\n");
+    let strict = "'true'\n        env:\n          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}\n          PR_NUMBER: ${{ github.event.pull_request.number }}\n        run: |\n          set -euo pipefail\n";
+    let loose = "'true'\n        env:\n          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}\n          PR_NUMBER: ${{ github.event.pull_request.number }}\n        run: |\n";
     refuses(
         second_run,
         &[
+            (&[(&relisted, relisting)], FRAMED),
+            (&[(&relisted, &unguarded)], FRAMED),
+            (
+                &[(strict, loose)],
+                "the second listing has the body of the first",
+            ),
             (
                 &[(started, "        if: steps.review.outcome != 'success'\n")],
                 FRAMED,

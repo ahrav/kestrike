@@ -17,7 +17,7 @@ use super::ena_hardware_tests::hex;
 use super::fetch::{Decider, FetchConfig, Outcome, OutcomeCounts, Releases, Terminal};
 use super::frame::{Direction, Header, Kind, Status, encode, parse, seal};
 use super::frame_tests::put_frame;
-use super::link::{Faults, LinkEnd, Net, network};
+use super::link::{Faults, LinkEnd, Net, network, rx_drawn_stands};
 use super::packet::{PacketLease, PacketPool};
 use super::requests::{RequestId, RequestTable};
 use super::serve::{GetOutcome, Manifest, ReadEnd, ServeConfig, header};
@@ -1485,8 +1485,16 @@ impl<'a> Datagrams<'a> for Throttled<'a> {
         self.end.rx_ring()
     }
 
+    fn rx_drawn(&self) -> u64 {
+        self.end.rx_drawn()
+    }
+
     fn reclaim(&mut self) {
         self.end.reclaim();
+    }
+
+    fn recovered(&self) -> bool {
+        self.end.recovered()
     }
 
     fn send(&mut self, batch: &[Outgoing<'_, 'a>]) -> Result<usize, DatagramError> {
@@ -1650,6 +1658,11 @@ fn a_poll_sends_its_request_frames_together_and_keeps_refused_ones_due() {
         9,
         "every GET reached the owner"
     );
+    // The throttled end gives each datagram the link handed the client's end, and so does a second one over that end's side.
+    let drawn = net.borrow().report(0).delivered;
+    assert_eq!(client.transport().rx_drawn(), drawn);
+    let (mut again, _) = Throttled::new(client.transport().end.rejoin());
+    rx_drawn_stands(&mut again, &pool, drawn);
 }
 
 /// Steady-state get, poll, take, cancel, finish and lease release allocate nothing on the client; the simulated link keeps its own allocations out of the count, so only the client's paths are measured.
@@ -1739,6 +1752,10 @@ impl Datagrams<'_> for Failing {
         0
     }
 
+    fn rx_drawn(&self) -> u64 {
+        0
+    }
+
     fn reclaim(&mut self) {}
 
     fn send(&mut self, _: &[Outgoing<'_, '_>]) -> Result<usize, DatagramError> {
@@ -1817,6 +1834,10 @@ impl Datagrams<'_> for Counting<'_> {
 
     fn rx_ring(&self) -> u32 {
         0
+    }
+
+    fn rx_drawn(&self) -> u64 {
+        unreachable!("a refused initialization reads the receive ring's size alone")
     }
 
     fn reclaim(&mut self) {

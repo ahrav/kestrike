@@ -1,5 +1,6 @@
 use std::fs;
 use std::io;
+use std::path::{Path, PathBuf};
 
 use super::artifact_rows;
 use crate::paths::tests::Scratch;
@@ -251,125 +252,320 @@ fn archive_rows_off_the_form_of_a_row_are_refused() {
     assert_eq!(absent.answer, refused(reason));
 }
 
-fn apart(artifact: &std::path::Path, entries: &[&std::path::Path]) -> Result<String, Stop> {
-    let entries: Vec<std::ffi::OsString> = entries.iter().map(|entry| entry.into()).collect();
-    let what = std::ffi::OsStr::new("the artifact reference");
-    super::provisioned_apart(what, artifact.as_os_str(), &entries)
+const LABELS: [&str; 5] = [
+    "the guest inputs file",
+    "the artifact reference",
+    "the guest kernel",
+    "the guest initrd",
+    "the guest emulator",
+];
+
+struct Places {
+    scratch: Scratch,
+    evidence: PathBuf,
+    outside: [PathBuf; 5],
 }
 
-fn taken(artifact: &std::path::Path, entry: &std::path::Path) -> Result<String, Stop> {
-    refused(format!(
-        "the artifact reference {} is at {}, a file the lane removes at its start; provision it \
-         under another name",
-        artifact.display(),
-        entry.display()
-    ))
+impl Places {
+    fn new() -> Self {
+        let scratch = Scratch::new("provisioned-apart");
+        let (evidence, provisioned) = (scratch.0.join("evidence"), scratch.0.join("provisioned"));
+        for directory in [&evidence, &provisioned, &evidence.join("guest")] {
+            fs::create_dir(directory).expect("the directory is made");
+        }
+        let outside = [
+            "inputs.env",
+            "artifact.json",
+            "bzImage",
+            "initrd.img",
+            "qemu",
+        ]
+        .map(|name| provisioned.join(name));
+        let inside = [evidence.join("build.txt"), evidence.join("guest/kernel")];
+        for file in outside.iter().chain(&inside) {
+            fs::write(file, "provisioned\n").expect("the file is written");
+        }
+        Self {
+            scratch,
+            evidence,
+            outside,
+        }
+    }
+
+    fn at(&self, name: &str) -> PathBuf {
+        self.scratch.0.join(name)
+    }
+
+    fn link(&self, name: &str, target: &str) -> PathBuf {
+        let link = self.at(name);
+        std::os::unix::fs::symlink(target, &link).expect("the link is made");
+        link
+    }
+
+    fn apart(&self, at: usize, file: &Path) -> Result<String, Stop> {
+        let mut inputs = self.outside.clone().map(PathBuf::into_os_string);
+        inputs[at] = file.as_os_str().to_owned();
+        super::provisioned_apart(self.evidence.as_os_str(), inputs.each_ref())
+    }
+
+    fn through(&self, at: usize, file: &Path) -> Result<String, Stop> {
+        refused(format!(
+            "{} {} resolves through the evidence directory {}, where the lane writes and removes \
+             files; provision it outside that directory",
+            LABELS[at],
+            file.display(),
+            self.evidence.display()
+        ))
+    }
 }
 
 #[test]
-fn a_reference_at_a_removed_entry_is_refused_under_each_spelling_of_its_directory() {
-    use std::os::unix::fs::symlink;
-    let scratch = Scratch::new("provisioned-apart");
-    let evidence = scratch.0.join("evidence");
-    fs::create_dir(&evidence).expect("the evidence directory is made");
-    symlink(&evidence, scratch.0.join("linked")).expect("the directory link is made");
-    fs::write(evidence.join("pins.txt"), published()).expect("the reference is written");
-    let (exit, pins) = (evidence.join("exit.txt"), evidence.join("pins.txt"));
-    for spelled in [
-        "evidence/pins.txt",
-        "evidence/./pins.txt",
-        "linked/pins.txt",
-    ] {
-        let artifact = scratch.0.join(spelled);
-        assert_eq!(
-            apart(&artifact, &[&exit, &pins]),
-            taken(&artifact, &pins),
-            "{spelled}"
-        );
+fn each_input_named_in_the_evidence_directory_is_refused_under_its_own_label() {
+    let places = Places::new();
+    places.link("linked", "evidence");
+    for at in 0..LABELS.len() {
+        for spelled in [
+            "evidence/build.txt",
+            "evidence/./build.txt",
+            "linked/build.txt",
+            "provisioned/../evidence/build.txt",
+            "evidence/guest/kernel",
+            "evidence/guest/../../provisioned/bzImage",
+            "evidence/absent.img",
+        ] {
+            let file = places.at(spelled);
+            assert_eq!(
+                places.apart(at, &file),
+                places.through(at, &file),
+                "{at}: {spelled}"
+            );
+        }
     }
-    let through = scratch.0.join("linked/pins.txt");
-    assert_eq!(apart(&pins, &[&through]), taken(&pins, &through));
-}
-
-#[test]
-fn a_reference_that_a_removal_leaves_in_place_gives_an_empty_answer() {
-    let scratch = Scratch::new("provisioned-apart");
-    let (evidence, provisioned) = (scratch.0.join("evidence"), scratch.0.join("provisioned"));
-    for directory in [&evidence, &provisioned] {
-        fs::create_dir(directory).expect("the directory is made");
-    }
-    let (exit, pins) = (evidence.join("exit.txt"), evidence.join("pins.txt"));
-    let outside = provisioned.join("pins.txt");
-    let beside = evidence.join("artifact-reference.json");
-    for artifact in [&outside, &beside] {
-        fs::write(artifact, published()).expect("the reference is written");
-        assert_eq!(apart(artifact, &[&exit, &pins]), Ok(String::new()));
-    }
-    fs::hard_link(&outside, &pins).expect("the second name is made");
-    assert_eq!(apart(&outside, &[&exit, &pins]), Ok(String::new()));
-}
-
-#[test]
-fn a_link_into_a_removed_entry_and_a_removed_link_are_each_refused() {
-    use std::os::unix::fs::symlink;
-    let scratch = Scratch::new("provisioned-apart");
-    let (evidence, provisioned) = (scratch.0.join("evidence"), scratch.0.join("provisioned"));
-    for directory in [&evidence, &provisioned] {
-        fs::create_dir(directory).expect("the directory is made");
-    }
-    let (pins, run) = (evidence.join("pins.txt"), evidence.join("run.txt"));
-    fs::write(&pins, published()).expect("the reference is written");
-    let link = provisioned.join("artifact.json");
-    symlink(&pins, &link).expect("the link to the entry is made");
-    assert_eq!(apart(&link, &[&run, &pins]), taken(&link, &pins));
-    let outside = provisioned.join("outside.json");
-    fs::write(&outside, published()).expect("the reference is written");
-    symlink(&outside, &run).expect("the removed link is made");
-    assert_eq!(apart(&run, &[&run, &pins]), taken(&run, &run));
-    assert_eq!(apart(&outside, &[&run]), Ok(String::new()));
-    let chained = provisioned.join("chained.json");
-    symlink("../evidence/run.txt", &chained).expect("the link to the removed link is made");
-    assert_eq!(apart(&chained, &[&pins, &run]), taken(&chained, &run));
-    assert_eq!(apart(&chained, &[&pins]), Ok(String::new()));
-    let (first, second) = (provisioned.join("first"), provisioned.join("second"));
-    symlink(&second, &first).expect("the first link of the loop is made");
-    symlink(&first, &second).expect("the second link of the loop is made");
-    let Err(stop) = apart(&first, &[&pins]) else {
-        panic!("a loop of links gives no answer");
-    };
-    let looped = io::Error::from_raw_os_error(libc::ELOOP);
+    let mut inputs = places.outside.clone().map(PathBuf::into_os_string);
+    let (first, second) = (places.at("evidence/build.txt"), places.at("evidence/guest"));
+    (inputs[1], inputs[3]) = (first.clone().into(), second.into());
     assert_eq!(
-        (stop.code, stop.stderr),
-        (3, format!("{}: {looped}", first.display()))
+        super::provisioned_apart(places.evidence.as_os_str(), inputs.each_ref()),
+        places.through(1, &first)
     );
 }
 
 #[test]
-fn a_path_that_does_not_resolve_ends_with_the_unresolved_code_and_no_answer() {
-    let scratch = Scratch::new("provisioned-apart");
-    let reference = scratch.0.join("artifact.json");
-    fs::write(&reference, published()).expect("the reference is written");
-    let absent = scratch.0.join("absent/pins.txt");
-    let missing = io::Error::from_raw_os_error(libc::ENOENT);
-    for (artifact, entry, named) in [
-        (&absent, &reference, &absent),
-        (&reference, &absent, &absent),
-        (
-            &scratch.0.join("gone.json"),
-            &reference,
-            &scratch.0.join("gone.json"),
-        ),
+fn a_link_in_the_evidence_directory_on_the_way_to_a_file_outside_it_is_refused() {
+    let places = Places::new();
+    fs::create_dir(places.at("store")).expect("the store is made");
+    fs::write(places.at("store/kernel"), "provisioned\n").expect("the kernel is written");
+    places.link("evidence/run.txt", "../store");
+    places.link("evidence/hop", "../store/kernel");
+    let evidence = fs::canonicalize(&places.evidence).expect("the evidence directory resolves");
+    for file in [
+        places.at("evidence/run.txt/kernel"),
+        places
+            .link("provisioned/via", "../evidence/run.txt")
+            .join("kernel"),
+        places.link("provisioned/chained.img", "../evidence/hop"),
+        places.link("provisioned/direct.img", "../evidence/build.txt"),
     ] {
-        let Err(stop) = apart(artifact, &[entry]) else {
-            panic!("an unresolved path gives no answer");
-        };
+        let resolved = fs::canonicalize(&file).expect("the file resolves");
         assert_eq!(
-            (stop.code, stop.stdout.as_str(), stop.named),
-            (3, "", true),
-            "{stop:?}"
+            (resolved.starts_with(&evidence), places.apart(2, &file)),
+            (file.ends_with("direct.img"), places.through(2, &file)),
+            "{}",
+            file.display()
         );
-        assert_eq!(stop.stderr, format!("{}: {missing}", named.display()));
     }
+}
+
+#[test]
+fn an_input_whose_lookup_stays_outside_the_evidence_directory_gives_an_empty_answer() {
+    let places = Places::new();
+    let kernel = &places.outside[2];
+    assert_eq!(places.apart(2, kernel), Ok(String::new()));
+    fs::hard_link(kernel, places.at("evidence/exit.txt")).expect("the second name is made");
+    places.link("provisioned/kernel.link", "bzImage");
+    for spelled in [
+        "provisioned/bzImage",
+        "evidence/../provisioned/bzImage",
+        "provisioned/kernel.link",
+        "provisioned/absent.img",
+        "provisioned/absent/bzImage",
+        "provisioned/bzImage/below",
+        "",
+    ] {
+        let file = match spelled {
+            "" => PathBuf::new(),
+            spelled => places.at(spelled),
+        };
+        assert_eq!(places.apart(2, &file), Ok(String::new()), "{spelled:?}");
+    }
+}
+
+#[test]
+fn a_relative_input_is_looked_up_from_the_working_directory() {
+    let places = Places::new();
+    let answer = |directory: &str, file: &str| {
+        let (places, directory) = (&places, places.at(directory));
+        std::thread::scope(|scope| {
+            let entered = scope.spawn(move || {
+                // SAFETY: `unshare(CLONE_FS)` takes no pointer; once it returns 0,
+                // `set_current_dir` changes the working directory of this thread alone.
+                let unshared = unsafe { libc::unshare(libc::CLONE_FS) };
+                assert_eq!(unshared, 0, "{}", io::Error::last_os_error());
+                std::env::set_current_dir(&directory).expect("the thread enters the directory");
+                places.apart(2, Path::new(file))
+            });
+            entered.join().expect("the thread ends")
+        })
+    };
+    for (directory, file, inside) in [
+        ("evidence/guest", "kernel", true),
+        ("provisioned", "../evidence/build.txt", true),
+        ("provisioned", "bzImage", false),
+    ] {
+        let expected = match inside {
+            true => places.through(2, Path::new(file)),
+            false => Ok(String::new()),
+        };
+        assert_eq!(answer(directory, file), expected, "{directory}: {file}");
+    }
+}
+
+#[test]
+fn an_input_under_a_bind_mount_of_the_evidence_directory_is_refused() {
+    use std::os::unix::ffi::OsStrExt;
+    use std::process::Command;
+
+    const CASE: &str = "tools::lane_read::artifact::tests::\
+                        an_input_under_a_bind_mount_of_the_evidence_directory_is_refused";
+    const PARENT_NS: &str = "KESTRIKE_TEST_PROVISIONED_APART_PARENT_NS";
+    const PRIVATE: [&str; 3] = ["mount", "--make-rprivate", "/"];
+    const DONE: &str = "the inputs under the bind mount were refused";
+    const SKIP: &str = "skipped: a bind mount in a private mount namespace is unavailable";
+    let isolated = || {
+        let mut command = Command::new("timeout");
+        command.args(["15s", "unshare", "-Urm", "--"]);
+        command
+    };
+    let here = fs::read_link("/proc/self/ns/mnt").expect("the mount namespace has a link");
+    let Some(parent) = std::env::var_os(PARENT_NS) else {
+        let probe = isolated()
+            .args(PRIVATE)
+            .output()
+            .expect("the namespace probe starts");
+        if !probe.status.success() {
+            assert_ne!(probe.status.code(), Some(124), "the probe timed out");
+            let said = String::from_utf8_lossy(&probe.stderr);
+            eprintln!("{SKIP}: {}; the case's body did not run", said.trim());
+            return;
+        }
+        let run = isolated()
+            .arg(std::env::current_exe().expect("the test executable has a path"))
+            .args(["--exact", CASE, "--nocapture"])
+            .env(PARENT_NS, &here)
+            .output()
+            .expect("the isolated case starts");
+        let (output, errors) = (
+            String::from_utf8_lossy(&run.stdout),
+            String::from_utf8_lossy(&run.stderr),
+        );
+        assert!(
+            run.status.success() && output.contains("1 passed"),
+            "{output}\n{errors}"
+        );
+        match errors.lines().find(|line| line.starts_with(SKIP)) {
+            Some(skip) => eprintln!("{skip}"),
+            None => assert!(output.contains(DONE), "{output}\n{errors}"),
+        }
+        return;
+    };
+    assert_ne!(
+        here.as_os_str(),
+        parent,
+        "the case runs in a private mount namespace"
+    );
+    let private = Command::new(PRIVATE[0]).args(&PRIVATE[1..]).status();
+    assert!(private.expect("mount starts").success());
+    let places = Places::new();
+    let view = places.at("view");
+    fs::create_dir(&view).expect("the mount point is made");
+    let name = |path: &Path| std::ffi::CString::new(path.as_os_str().as_bytes()).expect("a path");
+    let (from, to) = (name(&places.evidence), name(&view));
+    // SAFETY: both NUL-terminated names live through `mount`, which reads a bind mount's source
+    // and target alone.
+    let mounted = unsafe {
+        libc::mount(
+            from.as_ptr(),
+            to.as_ptr(),
+            std::ptr::null(),
+            libc::MS_BIND,
+            std::ptr::null(),
+        )
+    };
+    if mounted != 0 {
+        let error = io::Error::last_os_error();
+        let denied = [libc::EPERM, libc::EACCES, libc::ENODEV].map(Some);
+        assert!(denied.contains(&error.raw_os_error()), "mount: {error}");
+        eprintln!("{SKIP}: {error}; the case's body did not run");
+        return;
+    }
+    let evidence = fs::canonicalize(&places.evidence).expect("the evidence directory resolves");
+    for (at, spelled) in [(2, "view/build.txt"), (4, "view/guest/kernel")] {
+        let file = places.at(spelled);
+        let resolved = fs::canonicalize(&file).expect("the file resolves");
+        assert!(!resolved.starts_with(&evidence), "{}", resolved.display());
+        assert_eq!(
+            places.apart(at, &file),
+            places.through(at, &file),
+            "{spelled}"
+        );
+    }
+    assert_eq!(places.apart(2, &places.outside[2]), Ok(String::new()));
+    // SAFETY: the NUL-terminated name lives through `umount2`.
+    assert_eq!(unsafe { libc::umount2(to.as_ptr(), libc::MNT_DETACH) }, 0);
+    println!("{DONE}");
+}
+
+#[test]
+fn a_walk_of_more_than_forty_links_and_an_unread_evidence_directory_give_no_answer() {
+    let places = Places::new();
+    let unresolved = |answer: Result<String, Stop>| {
+        let Err(stop) = answer else {
+            panic!("an unresolved walk gives no answer");
+        };
+        assert_eq!((stop.stdout.as_str(), stop.named), ("", true), "{stop:?}");
+        (stop.code, stop.stderr)
+    };
+    let looped = io::Error::from_raw_os_error(libc::ELOOP);
+    let first = places.link("provisioned/first", "second");
+    places.link("provisioned/second", "first");
+    assert_eq!(
+        unresolved(places.apart(2, &first)),
+        (3, format!("{}: {looped}", first.display()))
+    );
+    places.link("provisioned/link-0", "bzImage");
+    for at in 1..=40 {
+        let link = format!("provisioned/link-{at}");
+        places.link(&link, &format!("link-{}", at - 1));
+    }
+    let (forty, more) = (
+        places.at("provisioned/link-39"),
+        places.at("provisioned/link-40"),
+    );
+    assert_eq!(places.apart(2, &forty), Ok(String::new()));
+    assert_eq!(
+        unresolved(places.apart(2, &more)),
+        (3, format!("{}: {looped}", more.display()))
+    );
+    let absent = places.at("absent");
+    let inputs = places.outside.clone().map(PathBuf::into_os_string);
+    let missing = io::Error::from_raw_os_error(libc::ENOENT);
+    assert_eq!(
+        unresolved(super::provisioned_apart(
+            absent.as_os_str(),
+            inputs.each_ref()
+        )),
+        (3, format!("{}: {missing}", absent.display()))
+    );
 }
 
 #[test]

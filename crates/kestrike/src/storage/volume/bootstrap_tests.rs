@@ -19,7 +19,8 @@ use super::super::placement::NodeMask;
 use super::super::readiness::State;
 use super::super::record::Crc32c;
 use super::super::recovery::{
-    AreaRefusal, FormatId, Layout, MetadataOutcome, Root, Slot, TileRefusal, decode, encode,
+    AreaRefusal, FormatId, Labeled, Layout, MetadataOutcome, Root, Slot, TileRefusal, decode,
+    encode,
 };
 use super::super::test_platform::TestPlatform;
 use super::super::volume_fixture::{
@@ -743,11 +744,19 @@ pub(super) fn hold_new(control: &SimControl, seen: &mut usize) -> Vec<(CommandTo
     new
 }
 
-/// A crash between the two RESET writes, with the highest root in either slot: the first write goes to the other slot, the highest root's slot keeps its bytes until that write is persisted, the second write follows the first's delivery, and the next attach writes its own session above the crashed attach's.
+/// The first RESET write copies the highest root's format ID to the other slot, even when that slot has a different format ID and the label commits the highest root's format ID. The highest root's slot retains its bytes until the first write persists. The second write follows delivery of the first. After a crash between writes, the next attach writes a higher session than the crashed attach.
 #[test]
 fn a_crash_between_the_reset_writes_keeps_the_highest_root_and_the_next_attach_writes_a_higher_session()
  {
-    for highest in [Slot::A, Slot::B] {
+    const LOWER: FormatId = FormatId([0x24; 16]);
+    let rows = [
+        (FORMAT, Labeled::Shared),
+        (LOWER, Labeled::Committed(FORMAT)),
+    ];
+    for ((lower, label), highest) in rows
+        .into_iter()
+        .flat_map(|row| [Slot::A, Slot::B].map(|highest| (row, highest)))
+    {
         // A dead volume's held write keeps its maintenance buffer, so each owner takes its own arena.
         let arena = arena();
         let store = media(MEDIA);
@@ -765,7 +774,7 @@ fn a_crash_between_the_reset_writes_keeps_the_highest_root_and_the_next_attach_w
         place(
             &store,
             LAYOUT,
-            FORMAT,
+            lower,
             &Root::reset(
                 4,
                 crate::storage::TEST_CLOCK.encode(),
@@ -777,7 +786,8 @@ fn a_crash_between_the_reset_writes_keeps_the_highest_root_and_the_next_attach_w
         let storage = plain(2);
         let (disk, control) = over(&store);
         let expected = crate::storage::upcoming_session();
-        let mut volume = attach(&storage, &arena, disk);
+        let authority = crate::storage::ServingAuthority::fixture().labeled(label);
+        let mut volume = attach_with(&storage, &arena, disk, authority);
         let mut seen = 0;
         let mut held = Vec::new();
         for _ in 0..16 {
@@ -790,7 +800,11 @@ fn a_crash_between_the_reset_writes_keeps_the_highest_root_and_the_next_attach_w
         let [(first, start)] = held[..] else {
             panic!("one RESET write outstanding: {held:?}")
         };
-        assert_eq!(start, highest.other().block() * 4096, "{highest:?}");
+        assert_eq!(
+            start,
+            highest.other().block() * 4096,
+            "{label:?} {highest:?}"
+        );
         for _ in 0..4 {
             tick(&mut volume, &control);
             assert!(
@@ -827,6 +841,11 @@ fn a_crash_between_the_reset_writes_keeps_the_highest_root_and_the_next_attach_w
         assert_eq!(
             crashed, expected,
             "{highest:?}: the crashed attach's session"
+        );
+        assert_eq!(
+            roots(&store).map(|root| root.map(|(format, _)| format)),
+            [Some(FORMAT); 2],
+            "{label:?} {highest:?}: the first RESET write carries the highest root's format ID"
         );
         let next = storage_and_open(&arena_maintaining(1, 4096), &store);
         assert!(
@@ -1733,6 +1752,106 @@ fn a_late_reset_write_from_a_dropped_volume_keeps_the_next_session_above_every_g
     assert_eq!(generations(&store), [Some(dropped), Some(next)]);
     drop(volume);
     assert!(storage_and_open(&arena_maintaining(1, 4096), &store) > next);
+}
+
+/// When the dropped volume's first RESET write lands after its successor opens under `own`, slot A holds `DROPPED` and slot B retains `own`. The successor stays open. A fresh attach with `Pending(own)`, `Unlabeled`, `Shared`, or `Committed(DROPPED)` returns `FormatMismatch`, closes admission, and preserves both slots. An attach with `Committed(own)` writes its session's RESET root under `own` to slot A first, then slot B, and returns `Open`.
+#[test]
+fn a_late_format_write_from_a_dropped_volume_leaves_two_format_ids_and_only_the_committed_label_s_attach_opens()
+ {
+    const DROPPED: FormatId = FormatId([0x11; 16]);
+    let labeled = |label: Labeled| crate::storage::ServingAuthority::fixture().labeled(label);
+    let store = media(MEDIA);
+    let (old_arena, old_storage) = (arena(), plain(2));
+    let (disk, old) = over(&store);
+    let mut volume = attach_with(&old_storage, &old_arena, disk, labeled(Labeled::Unlabeled));
+    assert_eq!(run(&mut volume, &old), MetadataOutcome::Unformatted);
+    volume
+        .format_from(|drawn| {
+            *drawn = DROPPED.0;
+            Ok(())
+        })
+        .unwrap();
+    let late = hold_write_at(&mut volume, &old, 0);
+    drop(volume);
+    assert_eq!(
+        generations(&store),
+        [None, None],
+        "premise: the dropped volume's first RESET write is held"
+    );
+    let (arena, storage) = (arena(), plain(2));
+    let (disk, control) = over(&store);
+    let mut volume = attach_with(&storage, &arena, disk, labeled(Labeled::Pending(DROPPED)));
+    assert_eq!(run(&mut volume, &control), MetadataOutcome::Unformatted);
+    volume.format_from(fixture_format).unwrap();
+    assert_eq!(run(&mut volume, &control), MetadataOutcome::Open);
+    let own = volume.format_id().expect("the next attach's format ID");
+    assert_ne!(
+        own, DROPPED,
+        "premise: the next attach formats under its own ID"
+    );
+    old.release(late);
+    old.tick(64);
+    let [Some((first, dropped)), Some((second, kept))] = roots(&store) else {
+        panic!("both slots hold a valid root")
+    };
+    assert_eq!((first, second), (DROPPED, own), "the late write lands on A");
+    assert!(dropped.generation < kept.generation);
+    assert_eq!(kept.generation, volume.session());
+    for _ in 0..8 {
+        tick(&mut volume, &control);
+    }
+    assert_eq!(volume.metadata_outcome(), MetadataOutcome::Open);
+    assert!(!storage.is_closed(), "the successor's admission stays open");
+    assert!(
+        writes(&control).len() == 2,
+        "the successor writes no third root"
+    );
+    drop(volume);
+    let before = store.borrow().clone();
+    for label in [
+        Labeled::Pending(own),
+        Labeled::Unlabeled,
+        Labeled::Shared,
+        Labeled::Committed(DROPPED),
+    ] {
+        let (arena, storage) = (arena_maintaining(1, 4096), plain(2));
+        let (disk, control) = over(&store);
+        let mut volume = attach_with(&storage, &arena, disk, labeled(label));
+        assert_eq!(
+            run(&mut volume, &control),
+            MetadataOutcome::FormatMismatch,
+            "{label:?}"
+        );
+        assert!(writes(&control).is_empty(), "{label:?}");
+        assert!(
+            storage.is_closed(),
+            "{label:?}: the refusal closes admission"
+        );
+        assert!(*store.borrow() == before, "{label:?}: the media unchanged");
+    }
+    let (arena, storage) = (arena_maintaining(1, 4096), plain(2));
+    let (disk, control) = over(&store);
+    let mut volume = attach_with(&storage, &arena, disk, labeled(Labeled::Committed(own)));
+    assert_eq!(run(&mut volume, &control), MetadataOutcome::Open);
+    assert_eq!(
+        writes(&control),
+        [0, 4096],
+        "the RESET writes the dropped volume's slot first"
+    );
+    assert!(!storage.is_closed(), "the label's attach admits");
+    assert_eq!(volume.format_id(), Some(own));
+    let session = volume.session();
+    assert!(session > kept.generation);
+    let reset = Root::reset(
+        session,
+        crate::storage::TEST_CLOCK.encode(),
+        crate::storage::TEST_FEED.encode(),
+    );
+    assert_eq!(
+        roots(&store),
+        [Some((own, reset.clone())), Some((own, reset))],
+        "both slots hold the label's RESET root at the attach's session"
+    );
 }
 
 /// A held RESET write retains the arena's sole maintenance buffer after the volume drops, so reattaching with that arena returns `MaintenanceShort { buffers: 0, buffer_len: 4096 }` before any device command; attaching with a fresh arena succeeds.

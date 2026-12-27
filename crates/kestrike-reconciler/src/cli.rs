@@ -187,7 +187,12 @@ fn install(args: &[String]) -> Result<Command, String> {
 /// `parse` names unknown commands and reports that `--help` and `-h` must appear alone. For empty input or
 /// malformed `init`, `run`, or `verdict` arguments, it reports the expected `--config <file>`. It forwards errors
 /// from `check`.
+/// If any argument contains a control character, `parse` returns the fixed error
+/// `an argument holds a control character`.
 pub fn parse(args: &[String]) -> Result<Command, String> {
+    if args.iter().any(|arg| arg.chars().any(char::is_control)) {
+        return Err("an argument holds a control character".to_owned());
+    }
     let Some(command) = args.first() else {
         return Err("expected `--config <file>` after the command".to_owned());
     };

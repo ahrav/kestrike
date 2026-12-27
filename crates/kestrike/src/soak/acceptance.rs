@@ -12,19 +12,20 @@ use std::time::Duration;
 
 use super::SMOKE;
 use super::bound::{
-    Recorded, SPDK, current_cpu, inspection_arena, owner_lock, recorded, release, startup_notice,
-    torn_down,
+    Recorded, SPDK, current_cpu, inspection_arena, owner_lock, recorded, release, started_within,
+    startup_notice, torn_down,
 };
 use super::inputs::{Given, InForce};
 use super::output::{Sink, Threaded, sink};
 use crate::bind::{DeviceLock, Host, NvmeBinding, OwnerLock, format_pci};
 use crate::native::{
     ArenaRegistration, Disarm, DmaPolicy, EnvConfig, Environment, Reserved, Watchdog, pci_address,
+    write_signals_blocked,
 };
 use crate::net::serving::Serving;
 use crate::storage::device::connect::{
-    Inspected, TEARDOWN, TEARDOWN_EXPIRED, Within, attach_or_hold, file_size_signal_blocked,
-    parking_reserved, teardown_watchdog, unregistered,
+    Inspected, TEARDOWN, TEARDOWN_EXPIRED, Within, attach_or_hold, parking_reserved,
+    teardown_watchdog, unregistered,
 };
 use crate::storage::device::{DeviceClaim, Spdk};
 use crate::storage::{
@@ -106,10 +107,13 @@ pub(super) const CHANGED: &str =
 
 pub(super) const UNREAD: &str = "mappings: the connect read no mappings record";
 
-pub(super) const STOPPED: &str = "SIGTERM: the acceptance mode stopped before it printed a record";
+pub(super) const STOPPED: &str = "the acceptance mode stopped before it printed a record";
 
-pub(super) const UNBLOCKED: &str =
-    "SIGXFSZ: the acceptance mode could not block the signal on its owner thread";
+fn stopped() -> Unjudged {
+    format!("{}: {STOPPED}", Serving::asked()).into()
+}
+
+pub(super) const UNBLOCKED: &str = "SIGXFSZ, SIGPIPE and SIGTTOU: the acceptance mode could not block the signals on its owner thread";
 
 /// Attach and stop each start a separate `PHASE` deadline.
 pub(super) const PHASE: Duration = SMOKE.patience;
@@ -144,6 +148,7 @@ pub enum Selected<T> {
     Version,
     /// `Help` requires `words` to contain exactly `--help` or `-h` as its sole element.
     Help,
+    Clock,
     /// `Refused` stores a lossy string conversion of the second word if the first is `--help` or `-h`, and of the
     /// first word otherwise.
     Refused(String),
@@ -157,7 +162,18 @@ pub fn selected<T>(
     soak: impl FnOnce() -> T,
     acceptance: impl FnOnce(&std::ffi::OsStr) -> T,
 ) -> std::io::Result<Selected<T>> {
-    limits_as_errors()?;
+    selected_behind(limits_as_errors, words, selector, soak, acceptance)
+}
+
+/// `selected_behind` returns the error of `install` before it reads `words`.
+pub(super) fn selected_behind<T>(
+    install: impl FnOnce() -> std::io::Result<()>,
+    words: impl IntoIterator<Item = std::ffi::OsString>,
+    selector: Option<&std::ffi::OsStr>,
+    soak: impl FnOnce() -> T,
+    acceptance: impl FnOnce(&std::ffi::OsStr) -> T,
+) -> std::io::Result<Selected<T>> {
+    install()?;
     let words: Vec<std::ffi::OsString> = words.into_iter().collect();
     if crate::version::asked(&words) {
         return Ok(Selected::Version);
@@ -170,9 +186,11 @@ pub fn selected<T>(
         }));
     };
     let help = first == "--help" || first == "-h";
+    let clock = first == "clock-reading";
     Ok(match words.next() {
         None if help => Selected::Help,
-        Some(second) if help => Selected::Refused(second.to_string_lossy().into_owned()),
+        None if clock => Selected::Clock,
+        Some(second) if help || clock => Selected::Refused(second.to_string_lossy().into_owned()),
         _ => Selected::Refused(first.to_string_lossy().into_owned()),
     })
 }
@@ -210,14 +228,15 @@ pub(super) fn ordered<L: std::borrow::Borrow<OwnerLock>>(
         instance: &instance,
         boot: &boot,
     };
-    let _serving = Serving::try_installed().map_err(|error| format!("SIGTERM: {error}"))?;
+    let _serving =
+        Serving::try_installed().map_err(|error| format!("the stop signals: {error}"))?;
     let taken = InForce::acceptance(allow_no_iommu);
     startup_notice(format_args!("kestrike-soak: {taken}"));
     open(lock, provenance, device, &mut out)
 }
 
 pub fn device_acceptance(mappings: &Path, allow_no_iommu: Given<bool>) -> Result<Judged, Unjudged> {
-    if !file_size_signal_blocked() {
+    if !write_signals_blocked() {
         return Err(UNBLOCKED.into());
     }
     let host = Host::system();
@@ -252,6 +271,13 @@ pub(super) fn claimed(
     })
 }
 
+pub(super) fn environment<T, E: std::fmt::Debug>(
+    initialize: impl FnOnce(&mut String) -> Result<T, E>,
+) -> Result<T, String> {
+    started_within(std::io::stderr().as_fd(), SMOKE.patience, initialize)
+        .map_err(|error| format!("environment: {error:?}"))
+}
+
 pub(super) fn opened(
     host: &Host,
     lock: &OwnerLock,
@@ -268,15 +294,14 @@ pub(super) fn opened(
     let core = current_cpu().ok_or("the current CPU")?;
     let limits = limits()?;
     let arena = inspection_arena(LinuxPlatform, limits)?;
-    let env = match Environment::initialize(&EnvConfig {
+    let config = EnvConfig {
         core,
         hugepage_dir: Path::new("/dev/hugepages"),
         allowed: &allowed,
-    }) {
+    };
+    let env = match environment(|log| Environment::initialize_held(&config, log)) {
         Ok(env) => env,
-        Err(error) => {
-            return Err(behind(format!("environment: {error:?}"), release(arena)).into());
-        }
+        Err(error) => return Err(behind(error, release(arena)).into()),
     };
     let registration = match ArenaRegistration::register(&env, &arena, DmaPolicy { allow_no_iommu })
     {
@@ -456,7 +481,7 @@ pub(super) fn step<N: Native>(
     let teardown = reserve(Deadline::Teardown)?;
     let teardown = move || Ok(teardown.begin());
     if Serving::requested() {
-        return refused(registration, Err(STOPPED.into()), teardown);
+        return refused(registration, Err(stopped()), teardown);
     }
     let phases =
         reserve(Deadline::Attach).and_then(|attaching| Ok((attaching, reserve(Deadline::Stop)?)));
@@ -484,7 +509,7 @@ pub(super) fn step<N: Native>(
         share = None;
     }
     let (judged, printed) = if Serving::requested() {
-        (Judged::Refused, Err(STOPPED.into()))
+        (Judged::Refused, Err(stopped()))
     } else {
         let attached = attached.as_ref().map(|disk| disk.acceptance());
         reported(out, provenance, device, attached)

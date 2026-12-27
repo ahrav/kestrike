@@ -2,7 +2,9 @@
 //! success, INVALIDATEs on one page share one write, a resend after a timeout is acknowledged once its page covers
 //! the interval, and every invalidation a crashed tenure could have acknowledged is in its successor's coverage.
 
-use super::{Entry, Fencing, Interval, Progress, Withdraw, decode_entries, page_len, page_of};
+use super::{
+    Cover, Entry, Fencing, Interval, Progress, Withdraw, decode_entries, page_len, page_of,
+};
 use crate::storage::store::sim::{Arm, MemLog, Shared};
 use crate::storage::store::{Client, Key, Outcome, Refusal};
 use crate::storage::store_tests::{client, page, record, seeded, shard};
@@ -530,4 +532,231 @@ fn acknowledging_an_unknown_outcome_fails_the_ack_on_commit_checks() {
         message, &lost,
         "the acknowledged-version check, not another panic"
     );
+}
+
+#[test]
+fn an_entry_is_acknowledged_blocked_exactly_behind_an_acknowledged_coverage_write() {
+    for arm in [
+        Arm::Pass,
+        Arm::Timeout { commit: true },
+        Arm::Timeout { commit: false },
+        Arm::Failure { commit: true },
+        Arm::Failure { commit: false },
+        Arm::Unavailable,
+        Arm::Hold,
+    ] {
+        let store = seeded();
+        let (mut fencing, mut client) = fenced(&store, 0);
+        let own = session_at(3, 0).get();
+        let entry = (key(1), interval(3, 5));
+        fencing.hold(entry);
+        assert!(fencing.partial().covers(&entry.0, CacheVersion(4)));
+        assert!(!fencing.acknowledged_blocks(entry), "{arm:?}: held");
+        store.schedule(arm);
+        let first = fencing.cover_page(&mut client, &[entry]) == Ok(Progress::Done);
+        assert_eq!(fencing.acknowledged_blocks(entry), first, "{arm:?}: step 1");
+        assert!(fencing.partial().covers(&entry.0, CacheVersion(4)));
+        let second = fencing.cover_page(&mut client, &[entry]) == Ok(Progress::Done);
+        let blocks = fencing.acknowledged_blocks(entry);
+        assert_eq!(blocks, first || second, "{arm:?}: step 2");
+        assert!(!blocks || committed(&store, &entry, own), "{arm:?}");
+        if matches!(arm, Arm::Timeout { commit: true }) {
+            let known = fencing.known(page_of(&entry.0, record().pages)).unwrap();
+            let read = decode_entries(&known.value().entries).unwrap();
+            assert!(
+                read.contains(&entry) && committed(&store, &entry, own) && !blocks,
+                "premise: the re-read shows the committed entry"
+            );
+        }
+    }
+}
+
+#[test]
+fn acknowledged_blocks_equals_containment_in_one_interval_of_the_known_value() {
+    let store = seeded();
+    let (mut fencing, mut client) = fenced(&store, 0);
+    let pages = record().pages;
+    let on = |other: &[u8; 32]| page_of(other, pages) == page_of(&key(1), pages);
+    let other = (2..).map(key).find(on).unwrap();
+    let held = |fencing: &Fencing| {
+        let known = fencing.known(page_of(&key(1), pages)).unwrap();
+        decode_entries(&known.value().entries).unwrap()
+    };
+    for (low, high) in [(3, 5), (7, 9), (11, 11), (13, 14), (16, 16)] {
+        let written = fencing.cover_page(&mut client, &[(key(1), interval(low, high))]);
+        assert_eq!(written, Ok(Progress::Done));
+        let held = held(&fencing);
+        for (low, high) in (0..18).flat_map(|low| (low..18).map(move |high| (low, high))) {
+            let asked = interval(low, high);
+            let contained = held.iter().any(|(of, held)| {
+                *of == key(1) && held.low() <= asked.low() && asked.high() <= held.high()
+            });
+            assert_eq!(
+                fencing.acknowledged_blocks((key(1), asked)),
+                contained,
+                "[{low}, {high}] in {held:?}"
+            );
+            assert!(!fencing.acknowledged_blocks((other, asked)));
+        }
+    }
+    assert_eq!(held(&fencing), [(key(1), interval(3, 16))], "the hull");
+    assert!(fencing.admits(&other, CacheVersion(4)));
+}
+
+#[test]
+fn a_saturated_acknowledged_value_blocks_every_entry_of_its_page() {
+    let store = seeded();
+    let (mut fencing, mut client) = fenced(&store, 0);
+    store.0.borrow_mut().limit = page_len(0);
+    assert_eq!(
+        fencing.cover_page(&mut client, &[(key(1), interval(5, 9))]),
+        Ok(Progress::Done)
+    );
+    let on = page_of(&key(1), record().pages);
+    assert!(page(&store, on).saturated);
+    let same = (2..).map(key).find(|k| page_of(k, record().pages) == on);
+    let other = (2..).map(key).find(|k| page_of(k, record().pages) != on);
+    assert!(fencing.acknowledged_blocks((same.unwrap(), interval(0, 0))));
+    assert!(!fencing.acknowledged_blocks((other.unwrap(), interval(0, 0))));
+}
+
+#[test]
+fn a_fence_writes_value_is_no_acknowledged_coverage_and_a_withdrawal_ends_the_answer() {
+    let store = seeded();
+    let (mut earlier, mut client) = fenced(&store, 0);
+    let pages = record().pages;
+    let committed_entry = (key(1), interval(3, 5));
+    let on = |other: &[u8; 32]| page_of(other, pages) == page_of(&key(1), pages);
+    let neighbor = (2..).map(key).find(|other| on(other)).unwrap();
+    let lost = (2..)
+        .map(key)
+        .find(|other| !on(other))
+        .map(|other| (other, interval(3, 5)))
+        .unwrap();
+    let second = (lost.0, interval(7, 9));
+    for entry in [committed_entry, second] {
+        assert_eq!(
+            earlier.cover_page(&mut client, &[entry]),
+            Ok(Progress::Done)
+        );
+    }
+    store.schedule(Arm::Timeout { commit: false });
+    assert_eq!(
+        earlier.cover_page(&mut client, &[lost]),
+        Ok(Progress::Unresolved)
+    );
+    assert!(earlier.acknowledged_blocks(committed_entry));
+    assert!(earlier.acknowledged_blocks(second));
+    let (mut later, mut later_client) = fenced(&store, 1);
+    let carried = later.coverage().unwrap();
+    assert!(carried.covers(&committed_entry.0, CacheVersion(4)));
+    assert!(carried.covers(&second.0, CacheVersion(8)));
+    assert!(!later.acknowledged_blocks(committed_entry));
+    assert_eq!(
+        later.cover_page(&mut later_client, &[(neighbor, interval(1, 1))]),
+        Ok(Progress::Done)
+    );
+    assert!(later.acknowledged_blocks(committed_entry));
+    assert!(
+        !later.acknowledged_blocks(second),
+        "the acknowledged write of one page leaves the other page's fence value unanswered"
+    );
+    assert!(!later.acknowledged_blocks(lost));
+    assert!(matches!(
+        earlier.cover_page(&mut client, &[lost]),
+        Err(Withdraw::NewerFence { .. })
+    ));
+    assert!(!earlier.acknowledged_blocks(committed_entry));
+    let unfenced = Fencing::new(&record(), &session_at(3, 2), 4).unwrap();
+    assert!(!unfenced.acknowledged_blocks(committed_entry));
+}
+
+#[test]
+fn a_page_saturated_in_memory_answers_from_its_acknowledged_value() {
+    let store = seeded();
+    let (mut fencing, mut client) = fenced(&store, 0);
+    let pages = record().pages;
+    let at = page_of(&key(1), pages);
+    let mut beside = (2..).map(key).filter(|other| page_of(other, pages) == at);
+    let entry = (key(1), interval(3, 5));
+    assert_eq!(
+        fencing.cover_page(&mut client, &[entry]),
+        Ok(Progress::Done)
+    );
+    let absent = (beside.next().unwrap(), interval(3, 5));
+    let mut held = 0;
+    while !fencing.coverage.saturated[usize::from(at)] {
+        fencing.hold((beside.next().unwrap(), interval(1, 1)));
+        held += 1;
+    }
+    assert!(page_len(1 + held) > 4096 && page_len(held) <= 4096);
+    assert!(!fencing.known(at).unwrap().value().saturated);
+    assert!(fencing.acknowledged_blocks(entry));
+    assert!(!fencing.acknowledged_blocks(absent));
+    assert!(!fencing.acknowledged_blocks((key(1), interval(3, 6))));
+
+    let third = (beside.next().unwrap(), interval(7, 9));
+    let request = fencing.cover_begin(&[third]).unwrap().unwrap();
+    assert!(
+        fencing.index[usize::from(at)].is_none(),
+        "the request in flight carries the page's index"
+    );
+    assert!(fencing.acknowledged_blocks(entry));
+    assert!(!fencing.acknowledged_blocks(absent));
+    assert!(!fencing.acknowledged_blocks(third));
+    assert!(matches!(
+        fencing.cover_end(request.run(&mut client)),
+        Ok(Cover::Done)
+    ));
+    assert_eq!(
+        decode_entries(&page(&store, at).entries).unwrap(),
+        [entry, third],
+        "the write after the in-memory saturation commits the page unsaturated"
+    );
+    assert!(fencing.coverage.saturated[usize::from(at)]);
+    assert!(fencing.acknowledged_blocks(entry));
+    assert!(fencing.acknowledged_blocks(third));
+    assert!(!fencing.acknowledged_blocks(absent));
+}
+
+#[test]
+fn a_re_read_ends_the_acknowledged_answer_until_the_next_acknowledged_write() {
+    let store = seeded();
+    let (mut fencing, mut client) = fenced(&store, 0);
+    let pages = record().pages;
+    let at = page_of(&key(1), pages);
+    let entry = (key(1), interval(3, 5));
+    let neighbor = (2..).map(key).find(|other| page_of(other, pages) == at);
+    let neighbor = (neighbor.unwrap(), interval(1, 1));
+    assert_eq!(
+        fencing.cover_page(&mut client, &[entry]),
+        Ok(Progress::Done)
+    );
+    assert!(fencing.acknowledged_blocks(entry));
+    store.schedule(Arm::Timeout { commit: true });
+    assert_eq!(
+        fencing.cover_page(&mut client, &[neighbor]),
+        Ok(Progress::Unresolved)
+    );
+    assert!(
+        fencing.acknowledged_blocks(entry),
+        "an unknown outcome keeps the acknowledged value"
+    );
+    assert_eq!(
+        fencing.cover_page(&mut client, &[neighbor]),
+        Ok(Progress::Unresolved),
+        "the stale basis fails its condition and the re-read becomes the basis"
+    );
+    let known = fencing.known(at).unwrap();
+    assert_eq!(
+        decode_entries(&known.value().entries).unwrap(),
+        [entry, neighbor],
+        "premise: the re-read value holds the entry"
+    );
+    assert!(!fencing.acknowledged_blocks(entry));
+    assert_eq!(
+        fencing.cover_page(&mut client, &[neighbor]),
+        Ok(Progress::Done)
+    );
+    assert!(fencing.acknowledged_blocks(entry));
 }

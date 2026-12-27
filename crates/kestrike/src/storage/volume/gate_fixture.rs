@@ -102,7 +102,7 @@ pub(crate) fn bounds_with(
         100,
         clock_error,
     )
-    .expect("a window above the Report period, the deadline and the clock error")
+    .expect("a window above the larger of the Report period and the deadline, plus the deadline and the clock error")
 }
 
 /// Crosses `authority`'s serving machine into `Recovering` on `fenced`, or with `None` on the fencing-boundary value
@@ -406,7 +406,7 @@ pub(crate) struct Registry {
     pub(crate) budget: Option<usize>,
     /// An entry the Acquire adds after it succeeds, as a racing host would.
     pub(crate) after_acquire: Option<Registrant>,
-    /// The reservation type the Acquire leaves, 2 unless a test sets another.
+    /// The reservation type a successful Acquire leaves, 2 unless a test sets another.
     pub(crate) acquired_rtype: u8,
     /// The reservation type a preempt that a [`Reserving`] double executes leaves when it moves the reservation to
     /// its issuer, 2 unless a test sets another.
@@ -453,6 +453,9 @@ pub(crate) struct Registry {
     pub(crate) lost_unwinds_at: Option<usize>,
     pub(crate) held: usize,
     pub(crate) unrung: bool,
+    /// While set, a preempt that names its issuer's own key ends every registration under that key, the issuer's
+    /// included, and sets `rtype` to 0 if the removal leaves no holder.
+    pub(crate) preempt_unregisters: bool,
 }
 
 /// The test's handle on a [`Reserving`] driver's registry.
@@ -468,8 +471,9 @@ pub(crate) struct Reserving {
     /// own`; the host double's records carry `cntlid`.
     own: Pair,
     cntlid: u16,
-    /// The reservation capacity the double advertises and checks Reports against.
-    limits: ReservationLimits,
+    /// The double advertises these limits and uses them to check Report identity. With `None`, the check returns
+    /// `ReportError::Unchecked`.
+    limits: Option<ReservationLimits>,
     /// This host's reservation commands awaiting their completion.
     pending: VecDeque<(CommandToken, ReservationCommand, DmaRange)>,
     /// Set once the inner device proved its stop; every later reservation submit refuses `DeviceGone`.
@@ -483,7 +487,8 @@ thread_local! {
     pub(crate) static SPENT_PICKS: Cell<usize> = const { Cell::new(0) };
     /// When `PICK_CAP` is `Some(cap)`, [`Reserving`] instances on this thread limit the sink passed to `inner.pick_completions` to `cap.min(sink.remaining())` completions.
     pub(crate) static PICK_CAP: Cell<Option<usize>> = const { Cell::new(None) };
-    pub(crate) static PICK_EVENTS: RefCell<Vec<PickEvent>> = const { RefCell::new(Vec::new()) };
+    /// When `PICK_EVENTS` is `Some`, [`Reserving`] instances on this thread append pick and `drained` events to its buffer.
+    pub(crate) static PICK_EVENTS: RefCell<Option<Vec<PickEvent>>> = const { RefCell::new(None) };
     /// While set, `geometry` of each [`Reserving`] instance on this thread unwinds.
     pub(crate) static GEOMETRY_UNWINDS: Cell<bool> = const { Cell::new(false) };
     /// While `Some(passes)`, `reservation_limits` of each [`Reserving`] instance on this thread answers that many
@@ -499,9 +504,30 @@ pub(crate) enum PickEvent {
     Drained(bool),
 }
 
+/// `traced` sets `PICK_EVENTS` to an empty buffer while `act` runs. It returns `act`'s result with the events appended in that span and restores the value `PICK_EVENTS` held at entry.
 #[cfg(test)]
-pub(crate) fn pick_events() -> Vec<PickEvent> {
-    PICK_EVENTS.with_borrow_mut(std::mem::take)
+pub(crate) fn traced<T>(act: impl FnOnce() -> T) -> (T, Vec<PickEvent>) {
+    struct Restored(Option<Vec<PickEvent>>);
+    impl Drop for Restored {
+        fn drop(&mut self) {
+            PICK_EVENTS.set(self.0.take());
+        }
+    }
+    let _restored = Restored(PICK_EVENTS.replace(Some(Vec::new())));
+    let done = act();
+    let events = PICK_EVENTS.take().unwrap_or_default();
+    (done, events)
+}
+
+#[cfg(test)]
+fn trace(event: PickEvent) {
+    crate::instrument::unmeasured(|| {
+        PICK_EVENTS.with_borrow_mut(|events| {
+            if let Some(events) = events {
+                events.push(event);
+            }
+        });
+    });
 }
 
 /// `inner` with an empty registrant table, and the handle on it.
@@ -517,8 +543,8 @@ pub(crate) fn registry() -> Control {
     Rc::new(RefCell::new(Registry::default()))
 }
 
-/// An empty registrant table: no registrant, reservation type 0, every completion delivered, and an Acquire and a
-/// preempt that moves the reservation to its issuer each leave type 2.
+/// An empty registrant table: no registrant, reservation type 0, every completion delivered, and a successful
+/// Acquire and a preempt that moves the reservation to its issuer each leave type 2.
 #[cfg(test)]
 impl Default for Registry {
     fn default() -> Self {
@@ -555,6 +581,7 @@ impl Default for Registry {
             lost_unwinds_at: None,
             held: 0,
             unrung: false,
+            preempt_unregisters: false,
         }
     }
 }
@@ -573,7 +600,7 @@ pub(crate) fn reserving_as(
         registry: Rc::clone(registry),
         own,
         cntlid,
-        limits: limits(),
+        limits: Some(limits()),
         pending: VecDeque::new(),
         stopped: false,
         drained: false,
@@ -584,7 +611,17 @@ pub(crate) fn reserving_as(
 impl Reserving {
     /// The double checks Reports against the same `limits` it advertises.
     pub(crate) fn with_limits(self, limits: ReservationLimits) -> Self {
-        Self { limits, ..self }
+        Self {
+            limits: Some(limits),
+            ..self
+        }
+    }
+
+    pub(crate) fn without_reservations(self) -> Self {
+        Self {
+            limits: None,
+            ..self
+        }
     }
 
     pub(crate) fn into_disk(self) -> SimDisk {
@@ -708,6 +745,13 @@ impl Registry {
         if issuer.exhid != own.exhid || !self.entries.iter().any(|entry| entry.pair == issuer) {
             return DeviceStatus::Nvme(RESERVATION_CONFLICT << 1);
         }
+        if self.preempt_unregisters && issuer.key == preempted {
+            self.entries.retain(|entry| entry.pair.key != preempted);
+            if !self.entries.iter().any(|entry| entry.holder) {
+                self.rtype = 0;
+            }
+            return DeviceStatus::Nvme(0);
+        }
         let transfers = self
             .entries
             .iter()
@@ -795,7 +839,7 @@ impl Reserving {
     }
 }
 
-// SAFETY: data commands pass unchanged to the simulated device, which keeps the contract. A reservation command writes its memory only while it is pending, before its completion posts; each accepted token gets exactly one completion unless a `Stopped` quiesce comes first, which drops the pending reservation commands, so no reservation memory is touched after `Stopped`, and every later reservation submit refuses `DeviceGone`. `single_reach` returns the simulated device's statement unchanged (I11), and `admit_medium` records the call and forwards none to that device, so medium commands stay refused while a scripted statement stands. I12 a pick runs the simulated device's pick first and then takes each reservation command out of `pending` right before its one push, so a pick of that device that unwinds leaves every pending reservation command for a later pick; with `PICK_CAP` set, no case scripts that device's pick to unwind behind its pushes.
+// SAFETY: data commands pass unchanged to the simulated device, which keeps the contract. A reservation command writes its memory only while it is pending, before its completion posts; each accepted token gets exactly one completion unless a `Stopped` quiesce comes first, which drops the pending reservation commands, so no reservation memory is touched after `Stopped`, and every later reservation submit refuses `DeviceGone`. `single_reach` returns the simulated device's statement unchanged (I11). `admit_medium` records the call; with `limits` set it forwards none to that device, so medium commands stay refused while a scripted statement stands, and with `limits` at `None` it forwards the caller's gate value unchanged, which opens the medium only for the pair the scripted statement names. I12 a pick runs the simulated device's pick first and then takes each reservation command out of `pending` right before its one push, so a pick of that device that unwinds leaves every pending reservation command for a later pick; with `PICK_CAP` set, no case scripts that device's pick to unwind behind its pushes.
 #[cfg(test)]
 unsafe impl Disk for Reserving {
     fn geometry(&self) -> DeviceGeometry {
@@ -835,12 +879,15 @@ unsafe impl Disk for Reserving {
         accepted
     }
 
-    fn admit_medium(&mut self, _gate: &super::Fenced) {
+    fn admit_medium(&mut self, gate: &super::Fenced) {
         let mut registry = self.registry.borrow_mut();
         let logged = registry.log.len();
         let after_medium = registry.medium > 0;
         registry.admissions.push((logged, after_medium));
         assert!(!registry.admission_panics, "the scripted admission panics");
+        if self.limits.is_none() {
+            self.inner.admit_medium(gate);
+        }
     }
 
     fn reservation_limits(&self) -> Option<ReservationLimits> {
@@ -851,7 +898,7 @@ unsafe impl Disk for Reserving {
             Some(passes) => LIMITS_UNWIND_BEHIND.set(Some(passes - 1)),
             None => {}
         }
-        Some(self.limits)
+        self.limits
     }
 
     fn single_reach(&self) -> Option<super::super::device::SingleReach<'_>> {
@@ -900,7 +947,10 @@ unsafe impl Disk for Reserving {
         if let Some(error) = self.registry.borrow().report_check {
             return Err(error);
         }
-        super::super::device::check_report_identity(bytes, self.limits, self.own)
+        let limits = self
+            .limits
+            .ok_or(super::super::device::ReportError::Unchecked)?;
+        super::super::device::check_report_identity(bytes, limits, self.own)
     }
 
     unsafe fn submit_reservation(
@@ -958,16 +1008,11 @@ unsafe impl Disk for Reserving {
         self.pick_into(sink);
         self.inner.ring();
         let pushed = limit - sink.remaining();
-        crate::instrument::unmeasured(|| {
-            PICK_EVENTS
-                .with_borrow_mut(|events| events.push(PickEvent::Pick { limit, raw: pushed }));
-        });
+        trace(PickEvent::Pick { limit, raw: pushed });
     }
 
     fn drained(&self) -> bool {
-        crate::instrument::unmeasured(|| {
-            PICK_EVENTS.with_borrow_mut(|events| events.push(PickEvent::Drained(self.drained)));
-        });
+        trace(PickEvent::Drained(self.drained));
         self.drained
     }
 

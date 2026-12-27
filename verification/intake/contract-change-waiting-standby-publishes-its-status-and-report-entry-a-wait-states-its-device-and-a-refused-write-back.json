@@ -1,0 +1,10 @@
+{
+  "id": "contract-change-waiting-standby-publishes-its-status-and-report-entry-a-wait-states-its-device-and-a-refused-write-back",
+  "kind": "contract-change",
+  "changed": "One clause of the invariant of waiting-standby-publishes-its-status-and-report-entry. It read: \"no tenure and no recovery part otherwise, and every other field absent or unavailable,\" It reads: \"no tenure and no recovery part otherwise, the readiness word detached in a view period in which the wait withheld its enrollment because its composition's reading showed its host no device of its volume (ENROLLS-BEHIND-DEVICE in the record zone-loop-enrollment-actuation), one refused store write counted in the one status the arm publishes behind a shard write-back that the store rejected or denied (START-WRITES-BACK in the record zone-loop-volume-replacement-actuation), and every other field absent or unavailable,\"  A waiting process enrolls only where its host sees its volume's device, and it writes the shard record back once for an enrolled pair that owes the write. Each state is published on the wait's entry in a field that no reader of a waiting entry reads: entries.readiness and entries.store.refused, whose lines in failover/report/contract.json state the waiting entry's use, with the catalog's digest of that contract. The cases a_wait_enrolls_only_in_a_view_period_whose_host_sees_its_device_and_its_status_reads_detached_until_then and a_write_back_the_store_denies_is_made_once_is_published_once_and_holds_no_takeover_back read the published entries and hold each to its encoding.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "waiting-standby-publishes-its-status-and-report-entry"
+  }
+}
