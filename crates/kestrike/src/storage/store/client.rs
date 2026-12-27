@@ -78,8 +78,9 @@ pub enum StoreError {
     /// the record of their last shard read, held to the record their own write committed: one that breaks a rule
     /// against that record, compared under its standby, or that passes the rule and names another checkpoint or
     /// cut than that record's, as `Checkpoint`, or a suffix of the session that write activated, as `Ancestry`
-    /// (LAST-READ-JUDGED in `failover::restart`). A single-reach fresh
-    /// sequence returns it for a reread that breaks a rule against the record its bump committed. There the
+    /// (LAST-READ-JUDGED in `failover::restart`). A single-reach fresh sequence returns it for a reread that
+    /// names no checkpoint and breaks a rule other than `Tenure` against the record its bump committed: a reread
+    /// that names a checkpoint ends `Named` ahead of the rule, and a broken `Tenure` ends `Superseded`. There the
     /// read's request was made and answered, and no write follows.
     Successor(SuccessorRule),
     /// [`flipped`](crate::failover::flip::flipped) or [`superseded`](crate::failover::flip::superseded) refused the

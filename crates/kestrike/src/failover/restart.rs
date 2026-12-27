@@ -859,8 +859,10 @@ impl Restart<'_> {
         let read = if reread {
             let read = self.current(client, &session).map_err(refuse)?;
             // LAST-READ-JUDGED: the completion fences this record's pages and reads its warm source. The page cap
-            // refuses as the completion's fencing would and a broken successor rule as the arm's failed reread;
-            // every other refusal holds as the arm's confirmation, since none of them carries a hint alone.
+            // refuses as the completion's fencing would. A broken successor rule refuses as the arm's failed
+            // reread, and so do the two records that pass the rule: one with another checkpoint or cut than the
+            // committed record's, and one with a suffix of the arm's own session. Every other refusal holds as
+            // the arm's confirmation, since none of them carries a hint alone.
             judge_last_read(read.value(), committed.value(), |record| {
                 completable(record, &volume.layout)
             })
@@ -1218,14 +1220,15 @@ pub(crate) enum LastRead<C> {
 /// completion reads none. The rule reads no spare. A standby and a spare of any value therefore pass, whoever
 /// wrote them.
 ///
-/// Behind the rule the checkpoint and the cut of `read` are `committed`'s. The rule admits a later checkpoint,
-/// of any activated session of the record's generation at or below the current one, with any cut from
-/// `committed`'s to the journal's bound, and it drops each suffix that ends at or below that cut. No publisher
-/// runs for the sequence's tenure ahead of this read, and no Publish of an earlier tenure commits behind the
-/// sequence's write (`storage::checkpoint::publish`), so no writer of the tree changes either field there. A
-/// checkpoint's units hold no cut, so a load takes the cut from the record alone: over a record that named a
-/// later capture with a cut above the one that capture was taken at, it would replay nothing of the span
-/// between the two, an insert or a removal, and refuse nothing.
+/// Behind the rule the checkpoint and the cut of `read` are `committed`'s. The rule admits a later checkpoint, of
+/// any activated session of the record's generation at or below the current one where `committed` names a
+/// checkpoint and of the current session alone where it names none, with any cut from `committed`'s to the
+/// journal's bound, and it drops each suffix that ends at or below that cut. No publisher runs for the sequence's
+/// tenure ahead of this read, and no Publish of an earlier tenure commits behind the sequence's write
+/// (`storage::checkpoint::publish`), so no writer of the tree changes either field there. A checkpoint's units hold
+/// no cut, so a load takes the cut from the record alone: over a record that named a later capture with a cut above
+/// the one that capture was taken at, it would replay nothing of the span between the two, an insert or a removal,
+/// and refuse nothing.
 ///
 /// Behind that check `read` names no suffix of the sequence's own session, the one `committed`'s tenure activated.
 /// The rule admits one such suffix behind `committed`'s, as the first suffix a serving tenure records. The
@@ -1249,10 +1252,10 @@ pub(crate) enum LastRead<C> {
 /// closed on it (`storage::recovery::delta_replay::region_end`).
 ///
 /// The hold is on the sequence's last read. A first read has no committed record to hold it to, so a later
-/// checkpoint with a higher cut that stands at a restart's step 1 passes there, as a publisher's does: the
-/// restart that follows a refusal of this read reads that record first and, where its own steps pass, completes
-/// over it. The loss of the span between a capture's own cut and the cut a record names then moves by one run
-/// and is not closed, and no check reads that span.
+/// checkpoint with a higher cut that stands at a restart's or a takeover's step 1 passes there, as a publisher's
+/// does: the restart that follows a refusal of this read reads that record first and, where its own steps pass,
+/// completes over it. The loss of the span between a capture's own cut and the cut a record names then moves by one
+/// run and is not closed, and no check reads that span.
 ///
 /// # Errors
 ///
