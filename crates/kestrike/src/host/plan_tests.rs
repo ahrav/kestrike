@@ -229,6 +229,54 @@ fn a_plan_of_2_048_slots_holds_them_in_one_shard_with_the_bytes_and_the_layout_o
     assert_eq!(charges.total(), Some(425_224));
 }
 
+/// A plan of 65,536 entries or fewer holds an overflow bucket for each fourteen entries, and a larger plan one
+/// for each fifty-six: 4,682 buckets for 65,536 entries, 1,171 for one entry more and 32,768 for the largest
+/// plan's 1,835,008, each count a ceiling worked by hand. The larger plans hold that reserve at 1.39 times the
+/// model's bound on the mean count of keys in overflow buckets or more, `N * P(Bin(N - 1, 1 / B) >= 14)`,
+/// which the case sums from the binomial's terms: where the base buckets receive seven keys each, the most the
+/// plan gives them, and at 65,537 entries. A plan that gave the larger shards a bucket for each 112 entries,
+/// or gave a shard of 65,536 entries the larger shards' reserve, fails the case.
+#[test]
+fn a_plan_of_more_than_65_536_entries_holds_its_overflow_reserve_above_the_models_bound() {
+    let shard = |entries: u64| {
+        let plan = planned(&Config {
+            keys_max: entries - 64,
+            object_bytes: 1 << 10,
+            ..configured()
+        });
+        plan.expect("the sizing plans").index.shards()[0]
+    };
+    let held = |entries| {
+        let shard = shard(entries);
+        (shard.visible as u64, shard.base, shard.overflow)
+    };
+    assert_eq!(held(65_536), (65_536, 16_384, 4_682));
+    assert_eq!(held(65_537), (65_537, 16_384, 1_171));
+    assert_eq!(held(1_835_008), (1_835_008, 262_144, 32_768));
+    // `P(Bin(n, 1 / base) >= 14)` as one less the sum of the terms below fourteen.
+    let tail = |n: f64, base: f64| {
+        let odds = 1.0 / (base - 1.0);
+        let mut term = (n * (1.0 - 1.0 / base).ln()).exp();
+        let mut below = 0.0;
+        for keys in 0..14 {
+            below += term;
+            term *= (n - f64::from(keys)) / f64::from(keys + 1) * odds;
+        }
+        1.0 - below
+    };
+    let full = (14..=18).map(|step| 7_u64 << step);
+    for entries in full.chain([65_537]) {
+        let shard = shard(entries);
+        let bound = entries as f64 * tail((entries - 1) as f64, shard.base as f64);
+        assert!(
+            shard.overflow as f64 >= 1.39 * bound,
+            "{entries}: {} buckets beside a bound of {bound}",
+            shard.overflow
+        );
+    }
+    assert!((0.0128..0.0129).contains(&tail(1_835_007.0, 262_144.0)));
+}
+
 /// The serving gate admits the lab configuration's plan: its storage, its arena and its command table's depth
 /// hold the attach shape every serving gate compares, over a device that grants 16 queued commands of 256 KiB.
 #[test]
@@ -878,7 +926,7 @@ fn a_sizing_value_its_constructor_refuses_is_refused_with_the_sizing_keys() {
         ..configured()
     };
     assert!(planned(&wide_volume(1 << 30)).is_ok());
-    let (keys, words) = refusal(&wide_volume(1 << 36));
+    let (keys, words) = refusal(&wide_volume(1 << 40));
     assert_eq!(keys, sizing);
     assert!(
         words.starts_with(over) && words.ends_with(lowered),
@@ -5016,9 +5064,9 @@ const TIB: u64 = 1 << 40;
 const ENGINE: &str = "storage: EngineBudgetExceeded { limit: 268435456, ";
 const GUARD: &str = "the warm load's guard for ";
 const OWNER_KEYS_AT_ONE_TIB: [(u64, u64); 3] = [
-    (4 * KIB, 1_533_858),
-    (64 * KIB, 1_533_858),
-    (super::OBJECT_LIMIT, 1_533_858),
+    (4 * KIB, 1_627_442),
+    (64 * KIB, 1_627_442),
+    (super::OBJECT_LIMIT, 1_627_442),
 ];
 const OWNERS_OF_TEN_MILLION_KEYS: [u64; 3] = [7; 3];
 const GUARD_PAYLOAD_UNITS: usize = (1 << 29) - 64;
@@ -5072,8 +5120,8 @@ fn the_start_s_budget_holds_a_coverage_of_the_stated_entries_beside_a_plan_at_th
  {
     let largest = [
         (1 << 30, KIB, 1_834_944),
-        (TIB, 4 * KIB, 1_533_858),
-        (TIB, super::OBJECT_LIMIT, 1_533_858),
+        (TIB, 4 * KIB, 1_627_442),
+        (TIB, super::OBJECT_LIMIT, 1_627_442),
     ];
     let empty = crate::storage::volume_fixture::fenced(&[]);
     let copy = |entries| empty.successor_bytes(entries, false);

@@ -268,6 +268,9 @@ const FILLS: usize = 4;
 const SHARDS: usize = 1;
 /// The most visible entries the shards admit in all at a depth of one overflow link.
 const ONE_LINK: usize = 14_336;
+/// The most visible entries of a shard that keeps one overflow bucket for each fourteen entries. [`reserve`]
+/// gives the reserve of a larger shard.
+const FULL_RESERVE: usize = 65_536;
 /// Buffers of the packet receive pool, which bound the port's receive ring, and the buffers of it that the
 /// view keeps from data use.
 const RECEIVE: (u32, u32) = (1024, 600);
@@ -617,6 +620,33 @@ fn links(limit: usize) -> usize {
     }
 }
 
+/// The overflow reserve of a shard of `limit` visible entries, as the index's ratio: the shard holds
+/// `ceil(N * r / 14)` overflow buckets for `N` entries and a ratio of `r`.
+///
+/// A shard of at most [`FULL_RESERVE`] entries keeps a ratio of one, an overflow bucket for each fourteen
+/// entries. A larger shard keeps a quarter, a bucket for each fifty-six.
+///
+/// The quarter is sized as a trunk group is, for the load the reserve carries. The model is the one of
+/// [`links`] under churn: keys arrive and leave, a key's bucket is uniform and independent of the keys that
+/// rest, and a key's lifetime does not depend on its bucket. A key takes a pair of an overflow bucket only
+/// where its base bucket holds fourteen keys at its arrival, so at most the share
+/// `P(Bin(N - 1, 1 / B) >= 14)` of the arrivals does. The mean count of keys in overflow buckets is the rate of
+/// those arrivals times the mean lifetime (Little, *A Proof for the Queuing Formula L = λW*, 1961), at most
+/// `N * P(Bin(N - 1, 1 / B) >= 14)` whatever the lifetimes are, and each linked overflow bucket holds one
+/// such key or more. A base bucket receives seven keys at the most in the mean, where that bound is 0.090
+/// of `B` and the reserve 0.125 of `B`, and with fewer keys a bucket the reserve is a larger multiple of the
+/// bound. With the chains' counts independent, each from zero to two with a variance of at most twice its
+/// mean, Bernstein's inequality bounds the probability that the linked buckets of a full shard reach the
+/// reserve by `1.3e-22` at `B = 16384`, the fewest base buckets of such a shard, and by less at each larger
+/// `B`. A publication that finds the reserve empty is refused as one that finds its chain at the depth bound
+/// is.
+fn reserve(limit: usize) -> Ratio {
+    Ratio {
+        numerator: 1,
+        denominator: if limit > FULL_RESERVE { 4 } else { 1 },
+    }
+}
+
 /// The index's validated configuration over `storage`: [`SHARDS`] shards that admit as many visible entries
 /// each as `storage` holds object slots, with [`FILLS`] fill records. A tenure bounds the history a later load
 /// replays by its slots, so an index of fewer entries would refuse a load that its own layout admits; with the
@@ -630,10 +660,7 @@ fn index(storage: &ValidatedConfig) -> Result<ValidatedIndex, String> {
             numerator: 1,
             denominator: 2,
         },
-        overflow: Ratio {
-            numerator: 1,
-            denominator: 1,
-        },
+        overflow: reserve(room),
         depth: links(room),
         batch_max: 4,
         fills: &fills,

@@ -39,7 +39,7 @@ and a PUT takes one while the slot of the object it evicts waits for the
 journal's block.
 
 ```sh
-kestrike-inspect plan --volume-bytes 68719476736 --keys-max 1817612 --object-bytes 20000
+kestrike-inspect plan --volume-bytes 68719476736 --keys-max 1834944 --object-bytes 20000
 ```
 
 The command builds the plan of the three values and opens no device. Its
@@ -74,17 +74,19 @@ units or more at every publication behind the fill.
 | Volume | Most `keys_max` | 4,096 | 20,000 | 65,536 | 253,888 |
 | --- | --- | --- | --- | --- | --- |
 | 4 GiB | 1,834,944 | 434,247 | 173,695 | 51,082 | 13,779 |
-| 16 GiB | 1,831,802 | 1,831,802 | 802,902 | 236,143 | 63,716 |
-| 20 GiB | 1,830,628 | 1,830,628 | 1,012,640 | 297,831 | 80,362 |
-| 64 GiB | 1,817,612 | 1,817,612 | 1,817,612 | 976,396 | 263,467 |
-| 256 GiB | 1,760,860 | 1,760,860 | 1,760,860 | 1,760,860 | 1,062,470 |
-| 1 TiB | 1,533,858 | 1,533,858 | 1,533,858 | 1,533,858 | 1,533,858 |
+| 16 GiB | 1,834,944 | 1,834,944 | 802,840 | 236,125 | 63,712 |
+| 20 GiB | 1,834,944 | 1,834,944 | 1,012,556 | 297,806 | 80,356 |
+| 64 GiB | 1,834,944 | 1,834,944 | 1,834,944 | 976,296 | 263,440 |
+| 256 GiB | 1,834,944 | 1,834,944 | 1,834,944 | 1,834,944 | 1,062,355 |
+| 1 TiB | 1,627,442 | 1,627,442 | 1,627,442 | 1,627,442 | 1,627,442 |
 
-- **The plan admits a `keys_max` under two million, and a lower one on a
+- **The plan admits a `keys_max` under two million, and no higher one on a
   larger volume.** The storage's memory, with its index, is charged to an
-  engine budget of 268,435,456 bytes, which no key sets. The charge grows
-  with the keys and with the volume's units, so a larger volume leaves room
-  for fewer keys.
+  engine budget of 268,435,456 bytes, which no key sets. Up to 256 GiB the
+  count is the most keys the index holds at its count of base buckets: one
+  key more doubles the base buckets, and the budget refuses that index. The
+  charge also grows with the volume's units, so 1 TiB leaves room for fewer
+  keys.
 - **A larger volume holds no more objects once the keys bind.** In the column
   of 20,000 bytes the units bind on 4 GiB, on 16 GiB and on 20 GiB. From
   64 GiB on the count is `keys_max`, and the rest of the volume stays empty.
@@ -306,14 +308,14 @@ steps for both.
 
 ## A worked example
 
-For 200,000,000 objects of 20,000 bytes: an owner on 64 GiB rests 1,817,612
-of them, so the workload takes 111 owners with every slot full and no room
-for skew. That is 111 volumes of 64 GiB and 222 processes with a standby for
-each shard, on 23 hosts or more at a `host_roles_max` of 10. 4 volumes of
-1 TiB rest 6,135,432 objects, under 4 percent of the workload.
+For 200,000,000 objects of 20,000 bytes: an owner on 64 GiB rests 1,834,944
+of them, so the workload takes 109 owners with every slot full and no room
+for skew. That is 109 volumes of 64 GiB and 218 processes with a standby for
+each shard, on 22 hosts or more at a `host_roles_max` of 10. 4 volumes of
+1 TiB rest 6,509,768 objects, under 4 percent of the workload.
 
-- **Hosts.** 23 hosts leave 8 roles free. To keep a standby for each shard
-  with one host lost takes 24. A host of 10 roles takes 11 network
+- **Hosts.** 22 hosts leave 2 roles free. To keep a standby for each shard
+  with one host lost takes 23. A host of 10 roles takes 11 network
   interfaces, 11 CPUs, 10 volume attachments, 24,159,191,040 bytes of memory
   and 190 hugepages of 2 MiB, beside what the native environment takes. The
   coverage of 10 owners adds at most 7,633,631,200 bytes where each shard's
@@ -322,14 +324,14 @@ each shard, on 23 hosts or more at a `host_roles_max` of 10. 4 volumes of
   from 100 to 256,000 and at most 1,000 for each GiB
   (`crates/kestrike-aws/src/ec2/actions.rs`), so at most 64,000 on 64 GiB.
   No document states what an owner needs.
-- **Clients.** At most 222 client processes read the zone, 2 for each
-  owner. A host that reads every owner runs 111 client processes, with 111
-  network interfaces and 111 polling CPUs, and no more than 2 hosts do. A
+- **Clients.** At most 218 client processes read the zone, 2 for each
+  owner. A host that reads every owner runs 109 client processes, with 109
+  network interfaces and 109 polling CPUs, and no more than 2 hosts do. A
   service of more hosts routes each key to a process of its owner.
 - **First protection.** The loop admits 16 new attach starts in 600 s, so
-  the first standbys of 111 shards take at least 7 such windows.
+  the first standbys of 109 shards take at least 7 such windows.
 - **Filling.** Filled by one client behind the log's opening, an owner of
-  1,817,612 objects takes at least 1,770 tenures, and 1,827 where each rolls
+  1,834,944 objects takes at least 1,787 tenures, and 1,845 where each rolls
   32 blocks ahead of the last. On a full owner each PUT also brings an
   eviction, and the two records share a block, so 1,027 PUTs fill a
   tenure's blocks.
