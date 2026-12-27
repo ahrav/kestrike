@@ -454,7 +454,8 @@ impl OwnerLock {
     ///   identity fails, or of either's mount with another error than `Unsupported`.
     ///   Before opening the pinned regular file for writing, if the file and directory have the same owner
     ///   and the file's owner write bit is clear, `acquire` returns the `statx` error of the file's mount
-    ///   read or of the directory's, `PermissionDenied` if the file's link count differs from one or the
+    ///   read or of the directory's, `Unsupported` if either `statx` result omits the mount ID or inode,
+    ///   `PermissionDenied` if the file's link count differs from one or the
     ///   file and directory are on different mounts, or any error from changing the file's mode through the pin.
     ///   Then the error of the entry's metadata read, then,
     ///   for an opened lock file, `PermissionDenied` that carries [`LockOwnerRefusal`] where its owner is
