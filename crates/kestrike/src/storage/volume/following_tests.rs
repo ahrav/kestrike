@@ -684,6 +684,57 @@ fn a_segment_longer_than_the_join_that_waits_behind_a_run_holds_the_following_re
     drop((short, long));
 }
 
+#[test]
+fn a_write_that_the_read_order_held_goes_at_the_short_read_s_end_ahead_of_a_following_read() {
+    let storage = storage(4, 4);
+    let arena = arena_sized(BUFFERS, FOLLOWING, 4);
+    let mut scene = Scene::new(&storage, &arena, Row::NetworkHdd, FLAT, FOLLOWING);
+    let small = scene.place(0, SMALL, 1);
+    storage.platform.ticks(&[Some(SAMPLE)]);
+
+    scene.get(&small);
+    scene.settle();
+    assert_eq!(
+        scene.sent(),
+        1,
+        "premise: a lone short read of this volume is followed"
+    );
+
+    scene.run_to(10_000);
+    scene.get(&small);
+    let (held, set) = write_set(&storage, &mut scene.volume, 1);
+    assert!(
+        matches!(
+            offer(&arena, &mut scene, set),
+            Err(Refusal::TableFull { .. })
+        ),
+        "premise: the order holds the write while the GET's read command stands"
+    );
+    assert_eq!(scene.volume.report().writes_kept_back, 1);
+    scene.run_to(11_000);
+    assert_eq!(
+        (
+            scene.finished.len(),
+            scene.sent(),
+            scene.control.outstanding()
+        ),
+        (2, 1, 0),
+        "the tick that ends the short read leaves the idle device to the held write"
+    );
+    assert_eq!(
+        offer(&arena, &mut scene, set),
+        Ok(()),
+        "the held write goes"
+    );
+    scene.settle();
+    assert_eq!(
+        (scene.control.accepted(Operation::Write), scene.sent()),
+        (1, 1),
+        "the write is the device's next command, and the send it displaced is dropped"
+    );
+    drop(held);
+}
+
 /// An outstanding following read occupies one of two read-share slots. The volume accepts the first arriving GET's command during its own `read` call, and the GET reads its requested bytes. A second GET waits for a slot.
 #[test]
 fn a_get_that_arrives_while_a_following_read_is_out_is_submitted_by_its_own_call() {

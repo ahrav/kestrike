@@ -176,9 +176,9 @@ const SHOWN: &str = concat!(
     "the_runner_shows_its_function_stopped_ahead_of_its_panic",
 );
 
-/// A start of the runner that ends behind its environment's probe with no stop of a port proven gets one ask of the runner's own for the function's stop, which reads back, ahead of the runner's panic. Three rows rest on that ask for the register they leave, since no port of theirs started: a start refused at the registration, one refused at the caller's attach and one refused at the port's attach behind the driver's configure read bus mastering off by the runner's clear alone. Two rows hold the ask and not the register: a served start whose release holds at the header pool, behind the port's own stop, and a start whose body unwinds, whose dropped port clears the register itself. Their register reads bus mastering off with and without the runner's clear, so the count of asks is their one witness. The panic is the runner's own for the first four rows, with the start's error or the held release, and the body's for the fifth. Two controls take no ask: a start that served and whose release ran to its end returns the body's value behind the port's own proven stop, and a start refused at the arena, ahead of the environment, leaves the register as it stood, bus mastering on. Each row's start runs on a thread of its own in a child of the case, which has [`CHILD`], 120 seconds, for its rows: the call's end is told inside [`PROMPT`], 30 seconds, and a park told in its place fails the row with the park's notice. Every row runs twice: under an IOMMU, with words that refuse a host with none, and on a host with no IOMMU, in the script's physical-address posture, with words that allow it. What the rows of one host left is compared as one table.
+/// A start of the runner that ends behind its environment's probe with no stop of a port proven gets one ask for the function's stop, which reads back, ahead of the runner's panic. Three rows rest on that ask for the register they leave, since no port of theirs started: a start refused at the registration, one refused at the caller's attach and one refused at the port's attach behind the driver's configure read bus mastering off by that clear alone, which their release makes at its port's stop stage under the runner's claim and the runner makes no second time. A fourth rests on the runner's own ask for the register it leaves: a start refused at the port's attach whose caller's stop refuses is held at the caller's stop, ahead of its port's stop stage, so its release asked nothing and the runner's clear alone reads bus mastering off. Two rows hold the runner's own ask and not the register: a served start whose release holds at the header pool, behind the port's own stop, and a start whose body unwinds, whose dropped port clears the register itself. Their register reads bus mastering off with and without the runner's clear, so the count of asks is their one witness. The panic is the runner's own for the first five rows, with the start's error or the held release, and the body's for the sixth. Two controls take no ask: a start that served and whose release ran to its end returns the body's value behind the port's own proven stop, and a start refused at the arena, ahead of the environment, leaves the register as it stood, bus mastering on. Each row's start runs on a thread of its own in a child of the case, which has [`CHILD`], 120 seconds, for its rows: the call's end is told inside [`PROMPT`], 30 seconds, and a park told in its place fails the row with the park's notice. Every row runs twice: under an IOMMU, with words that refuse a host with none, and on a host with no IOMMU, in the script's physical-address posture, with words that allow it. What the rows of one host left is compared as one table.
 ///
-/// The case rejects a runner that asks no stop where its start ends, as one that panics ahead of its stop does: the first three rows then read no ask and bus mastering on, and the next two no ask over a register their port cleared. The row refused at the caller's attach rejects a reading that takes a caller's refusal behind the probe for an end ahead of it: that row then reads no ask and bus mastering on. The controls reject a runner that asks at every end: the served start then reads one ask behind its port's own proven stop, and the start refused at the arena parks, since a stop writes nothing where no port shows the start to control the function, and the register reads bus mastering on. The rows on a host with no IOMMU reject a runner that asks no stop where its words allow such a host.
+/// The case rejects a start that gets no stop where it ends. Under a release that makes none under the runner's claim and a runner that asks none, as one that panics ahead of its stop does, the first three rows read no ask and bus mastering on; under a runner that asks none, the fourth reads no ask and bus mastering on as well, and the next two read no ask over a register their port cleared. The first three rows reject a runner that asks again behind a release that asked: each then reads two asks. The fourth row rejects a reading that takes a release held ahead of its port's stop stage for one that asked: that row then reads no ask and bus mastering on. The controls reject a runner that asks at every end: the served start then reads one ask behind its port's own proven stop, and the start refused at the arena parks, since a stop writes nothing where no port shows the start to control the function, and the register reads bus mastering on. The rows on a host with no IOMMU reject a runner that asks no stop where its words allow such a host.
 #[cfg_attr(
     miri,
     ignore = "reads the overflow user ID for its scratch base, which Miri's isolation refuses"
@@ -187,9 +187,10 @@ const SHOWN: &str = concat!(
 fn the_runner_shows_its_function_stopped_ahead_of_its_panic() {
     run_in_scratch(SHOWN, CHILD, || {
         let behind_configure = Plant::Attach(PortError::Native("mtu", -libc::EINVAL));
+        let unstopped_caller = Plant::Refuse(ReleaseStage::CallerStop);
         let held_pool = Plant::Refuse(ReleaseStage::HeaderPool);
         let asked = (1, Some(QUIET));
-        let rows: [(&str, Ending, Result<u8, &str>, Remains); 7] = [
+        let rows: [(&str, Ending, Result<u8, &str>, Remains); 8] = [
             (
                 "refused at the registration",
                 (Some(Stage::Registration), None, false),
@@ -205,6 +206,12 @@ fn the_runner_shows_its_function_stopped_ahead_of_its_panic() {
             (
                 "refused at the port's attach behind the driver's configure",
                 (Some(Stage::PortAttach), Some(behind_configure), false),
+                Err("the start failed at PortAttach("),
+                asked,
+            ),
+            (
+                "refused at the port's attach, with a caller's stop that refuses",
+                (Some(Stage::PortAttach), Some(unstopped_caller), false),
                 Err("the start failed at PortAttach("),
                 asked,
             ),
@@ -263,9 +270,9 @@ const HELD: &str = concat!(
     "the_runner_holds_its_thread_where_its_function_s_stop_is_not_shown",
 );
 
-/// A start of the runner whose function's stop is not shown parks its thread for good, behind one attempt at the stop, with the notice of a hardware case's function in reach, and the runner's call neither returns nor unwinds: a start refused at the port's attach over a function whose command register reads all zeroes; one refused at the registration whose claimed access takes no write, so the register stays as the probe left it; one refused at the environment's initialization, where no port shows the start to control the function, nothing is written and the register reads bus mastering on; one whose body unwinds over the all-zero register; and that last one under the hardware cases' own supervisor, which the started port's drop asks to contain while the body's panic unwinds. Each row's park is told inside [`PROMPT`], 30 seconds, and no return and no unwind of the runner's call is told inside [`UNRETURNED`], 200 milliseconds, behind it. Every row runs under an IOMMU and on a host with no IOMMU that the start's words allow, as the rows of [`the_runner_shows_its_function_stopped_ahead_of_its_panic`] do, and what the rows of one host told is compared as one table.
+/// A start of the runner whose function's stop is not shown parks its thread for good, behind one attempt at the stop, with the notice of a hardware case's function in reach, and the runner's call neither returns nor unwinds: a start refused at the port's attach over a function whose command register reads all zeroes; one refused at the caller's attach over that register; one refused at the registration whose claimed access takes no write, so the register stays as the probe left it; one refused at the environment's initialization, where no port shows the start to control the function, nothing is written and the register reads bus mastering on; one whose body unwinds over the all-zero register; and that last one under the hardware cases' own supervisor, which the started port's drop asks to contain while the body's panic unwinds. Each row's park is told inside [`PROMPT`], 30 seconds, and no return and no unwind of the runner's call is told inside [`UNRETURNED`], 200 milliseconds, behind it. Every row runs under an IOMMU and on a host with no IOMMU that the start's words allow, as the rows of [`the_runner_shows_its_function_stopped_ahead_of_its_panic`] do, and what the rows of one host told is compared as one table.
 ///
-/// The case rejects a runner that asks the stop and parks nowhere, whether it drops the stop's result or reads it and skips the hold: each row's call then leaves its thread behind one ask, with the start's error or the body's unwind, and its process ends with the function in reach. The last row rejects a hardware supervisor that panics where it is asked to contain during an unwind: that second panic aborts the process ahead of the runner's reading of the function, and the case's child ends by the abort with no park told. The case first holds that supervisor to its panic outside an unwind. The rows on a host with no IOMMU reject a runner that skips its hold where its words allow such a host: its call then leaves the thread with the function in reach.
+/// The case rejects a runner that asks the stop and parks nowhere, whether it drops the stop's result or reads it and skips the hold: each row's call then leaves its thread behind one ask, with the start's error or the body's unwind, and its process ends with the function in reach. The row refused at the caller's attach rejects a reading that classes a caller's refusal with the refusals behind an attached port: that reading finds no stop of a port proven behind the release held at the port's stop and asks again, so the row reads two attempts at the stop. The last row rejects a hardware supervisor that panics where it is asked to contain during an unwind: that second panic aborts the process ahead of the runner's reading of the function, and the case's child ends by the abort with no park told. The case first holds that supervisor to its panic outside an unwind. The rows on a host with no IOMMU reject a runner that skips its hold where its words allow such a host: its call then leaves the thread with the function in reach.
 #[cfg_attr(
     miri,
     ignore = "reads the overflow user ID for its scratch base, which Miri's isolation refuses"
@@ -290,11 +297,17 @@ fn the_runner_holds_its_thread_where_its_function_s_stop_is_not_shown() {
             hardware: true,
             ..zeroed
         };
-        let rows: [(&str, Scene, Ending, u16); 5] = [
+        let rows: [(&str, Scene, Ending, u16); 6] = [
             (
                 "refused at the port's attach over a register that reads all zeroes",
                 zeroed,
                 (Some(Stage::PortAttach), None, false),
+                0,
+            ),
+            (
+                "refused at the caller's attach over a register that reads all zeroes",
+                zeroed,
+                (Some(Stage::CallerAttach), None, false),
                 0,
             ),
             (
@@ -419,9 +432,9 @@ fn owned(ending: Ending, alone: bool) -> mpsc::Receiver<Result<Owned, String>> {
     seen
 }
 
-/// The runner over an owner's inventory, which records the volume's controller beside the port. The runner's claim is the network function's alone: it claims over the inventory with no controller recorded, which the stages' claim takes, and it starts over the inventory whole, so the environment's stage is given both functions. A served start returns its body's value behind its port's stop. A start refused at its registration ends with that refusal, behind the runner's one ask for the network function's stop, which reads back. Under the runner's claim the release makes no stop of the functions the environment was allowed and names no such stage: the refused start's release reads the environment's finish and the arena's release alone, and the script's stop of the allowed functions is called for neither start. The controller's command register reads as it stood, bus mastering on: neither the runner nor the release writes it, and it is left to its caller's stage.
+/// The runner over an owner's inventory, which records the volume's controller beside the port. The runner's claim is the network function's alone: it claims over the inventory with no controller recorded, which the stages' claim takes, and it starts over the inventory whole, so the environment's stage is given both functions. A served start returns its body's value behind its port's stop. A start refused at its registration ends with that refusal, behind the one ask for the network function's stop, which reads back, and which the release makes at its port's stop stage, ahead of the environment's finish and the arena's release: the refused start's release reads the port's stop, the environment's finish and the arena's release. Under the runner's claim that stage speaks of the network function alone and the release makes no stop of the functions the environment was allowed: the script's stop of the allowed functions is called for neither start. The controller's command register reads as it stood, bus mastering on: neither the runner nor the release writes it, and it is left to its caller's stage.
 ///
-/// The case rejects a runner that claims over its start's whole inventory: the stages' claim refuses an inventory that records a storage controller, and each start then ends at the refused claim, ahead of every stage. It rejects a runner that starts over the inventory it claimed with: the environment's stage is then given a list without the controller, which the script refuses. And it rejects a release that runs its stop of the allowed functions under a claim: that stop is then handed a hold, and the refused start's release names the port's stop.
+/// The case rejects a runner that claims over its start's whole inventory: the stages' claim refuses an inventory that records a storage controller, and each start then ends at the refused claim, ahead of every stage. It rejects a runner that starts over the inventory it claimed with: the environment's stage is then given a list without the controller, which the script refuses. It rejects a release that runs its stop of the allowed functions under a claim: that stop is then handed a hold. And it rejects a release that makes no stop under a claim: the refused start's release then names no port's stop.
 #[cfg_attr(
     miri,
     ignore = "reads the overflow user ID for its scratch base, which Miri's isolation refuses"
@@ -429,7 +442,7 @@ fn owned(ending: Ending, alone: bool) -> mpsc::Receiver<Result<Owned, String>> {
 #[test]
 fn the_runner_claims_the_network_function_alone_over_an_owner_s_inventory() {
     run_in_scratch(OWNER, CHILD, || {
-        let released = "Ok(ReleaseReport { stages: [EnvironmentFinish, ArenaRelease] })";
+        let released = "Ok(ReleaseReport { stages: [PortStop, EnvironmentFinish, ArenaRelease] })";
         let refusal = planted(Stage::Registration);
         let refused = format!("the start failed at {refusal:?}: {released}");
         let rows: [(&str, Ending, Result<u8, String>, Remains); 2] = [

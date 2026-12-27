@@ -139,6 +139,43 @@ fn a_head_that_moves_or_a_tracked_file_that_changes_during_the_lane_fails_its_ch
     }
 }
 
+/// `deadline` starts each of the lane's Git reads of its commit, so the function `git`, which a bare call
+/// finds first, is never called. A read that passes its deadline leaves no record at the start and fails
+/// the check.
+#[test]
+fn each_git_read_of_the_lane_s_commit_runs_under_a_deadline() {
+    let lane = Lane::new();
+    let functions = cut(&["commit_changes", "commit_record", "commit_check"]);
+    let bare = "git() { echo bare >> \"$EVIDENCE/bare\"; return 1; }\ndeadline() { shift; command \"$@\"; }\n";
+    let late = "deadline() { return 124; }\n";
+
+    let held = checkout(&lane, "held");
+    let head = git(&lane, &held, &["rev-parse", "HEAD"]);
+    let program = format!("{functions}{bare}commit_record\ncommit_check\n");
+    let step = started(&lane, &held, &program, &[]);
+    assert_eq!((step.code, step.stderr.as_str()), (Some(0), ""), "{step:?}");
+    assert_eq!(record(&held), Some(format!("{head}\n")));
+    assert!(!held.join("evidence/bare").exists());
+
+    let stalled = checkout(&lane, "stalled-start");
+    let step = started(
+        &lane,
+        &stalled,
+        &format!("{functions}{late}commit_record\n"),
+        &[],
+    );
+    assert_eq!(step.code, Some(0), "{step:?}");
+    assert_eq!(record(&stalled), None);
+
+    let stalled = checkout(&lane, "stalled-check");
+    let program = format!("{functions}commit_record\n{late}commit_check\n");
+    let step = started(&lane, &stalled, &program, &[]);
+    let why = "HEAD names no commit, and Git cannot read the checkout's status or index";
+    assert_eq!(step.code, Some(1), "{step:?}");
+    assert!(step.stdout.contains(why), "{step:?}");
+    assert_eq!(record(&stalled), None);
+}
+
 #[test]
 fn a_start_that_is_no_checkout_at_one_commit_records_none() {
     let lane = Lane::new();

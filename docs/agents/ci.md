@@ -216,7 +216,7 @@ Pull requests and pushes to `main` run, in dependency order:
    which those lanes run in the library's target by name, and the tests of
    `host`, whose `mod.rs` hands them to that target with no module that
    defines its own; and
-   `storage_unit`, which holds the tests of `storage` but those of the 37
+   `storage_unit`, which holds the tests of `storage` but those of the 38
    modules that define their own `unit_test!`: the SPDK hardware tests with
    the measurement cell and `warm_cycle`, which the hardware lane runs, and
    whose commands the binary `kestrike-measure` runs in each measurement once
@@ -734,7 +734,8 @@ Pull requests and pushes to `main` run, in dependency order:
    class of the lane is measured.
    The census tool's check ahead of `clippy` gave the step both minutes,
    so the step adds nothing to the sum of the lane's deadlines. No
-   pre-push row starts the four commands: run them before pushing a
+   pre-push row starts the four commands. The step is their one automatic
+   run, and no runner runs the lane today: run them before pushing a
    change under `campaign-perf/` or to that sealed file.
 
    The protocol contract case's target directory holds nothing the
@@ -4923,7 +4924,9 @@ repository at a commit where Git's status shows no tracked change and the
 index marks each entry as a plain tracked file. It reads `HEAD`, the status
 and the marks again behind the suite and ahead of the selection's judgment
 for the `workspace` and the `loom` lane, ahead of its judge for the `tlc`
-lane, and at the script's end for all three. Where `HEAD` names another
+lane, and at the script's end for all three. Each of these
+reads has 60 seconds, and one that runs past them is a read that Git
+cannot make. Where `HEAD` names another
 commit, the status or a mark shows a change, or Git cannot read them, it
 fails, and it first unlinks the record where the evidence directory allows
 that. The record rests on what Git's status shows, read with
@@ -5054,7 +5057,11 @@ module, or exact tests of the library that holds the module as
 `admit` and `row` refuse another package or target. A run of exact tests
 and a mutant run read the judged commit's targets from Cargo's metadata
 and are exit 2 where the package's library reports its tests under another
-name than the module's declared target. A credited or a mismatched detail
+name than the module's declared target. No check holds an exact test to the
+tests that the module declares, so a row can name another test of the
+library. A test whose executable never started reads as a mismatch, as a
+test with no `ok` outcome does: the lane's `run.txt` tells the two apart.
+A credited or a mismatched detail
 states what the run shows of Loom's search, ahead of the records the row
 assumes: `search loom v<version>: no LOOM_ variable in the lane's
 environment`, and then what was read of Cargo's `env` table. The version
@@ -5078,7 +5085,11 @@ test it starts; its detail ends `and none in Cargo's env table ahead of
 and behind the lane's steps`. The two readings bound the time between
 them and prove nothing of it: an entry that is set and taken out between
 them is not seen, and neither is a variable that a Cargo target runner
-sets. The detail of a stored run ends `Cargo's env table unread`, and no
+sets, or one that a package's build script gives its tests by a
+`cargo::rustc-env` line. No build script of the workspace names a `LOOM_`
+variable; a change that adds one makes the statement false. A second
+reading that fails is reported as a configuration that differs behind the
+steps, with the cause behind those words. The detail of a stored run ends `Cargo's env table unread`, and no
 file of its evidence changes that. Neither detail states the bounds a
 model ran under: Loom takes them from the model's builder in the source
 at the judged commit wherever no `LOOM_` variable reaches the test. The
@@ -5126,8 +5137,11 @@ completes and `<case>:` with the outcome line the case declares for
 every other, as `Error: Invariant Capacity is violated.`. With no
 `EVIDENCE`, `row` runs the hosted `tlc` job's two steps in a clean
 scratch copy under the workflow's `STABLE` and `NIGHTLY`, and judges the
-receipt that the lane's judge wrote. That run keeps the caller's home
-directory: the lane holds the pinned JDK and the TLA+ tools jar in its
+receipt that the lane's judge wrote. The lane's step has a limit of 215
+minutes; the summary's step, and the processes that `row` starts for its
+plan, have none. That run keeps the caller's home
+directory, and asks neither that `HOME` is an absolute path nor that it
+stands outside the judged tree: the lane holds the pinned JDK and the TLA+ tools jar in its
 cache there, installs them on a cold cache where `GH_TOKEN` grants the
 fetch, and compares both with the digests of
 `verification/tlc/expected.json` on every run, ahead of its first start
@@ -8247,7 +8261,13 @@ with a memory maximum of 16 GiB beside one with 12 GiB. The workspace lane
 requires the service of 16 GiB. No label and no check of the lane holds
 that requirement today: the
 workflow's `runs-on` names a VM's label, which both registrations of a VM
-carry, and the lane reads no memory maximum of the cgroup it runs in. On a
+carry, and the lane reads no memory maximum of the cgroup it runs in.
+The lane also needs a soft limit of open files above 1,024, which is what
+systemd gives a service whose unit sets no `LimitNOFILE`, and no check of
+the lane reads it. At 1,024 the library cases of `kestrike-aws` fail on
+`Too many open files`: on an aarch64 host in three of three runs at one
+test thread and in each of two at four, with 49 and 55 cases red. At a
+limit of 65,535 the same binary passed at four threads. On a
 service of 12 GiB the kernel ends the compilers of three build steps, as the
 record of 2026-12-25 below shows, so the lane ends red at that step and
 never green. The other lanes keep the service of

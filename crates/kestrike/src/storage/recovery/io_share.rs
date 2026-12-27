@@ -197,6 +197,17 @@ impl IoShare {
             .expect("a refund returns a charge of this tick");
     }
 
+    /// `holds` returns [`admit`](Self::admit)'s decision for `bytes` of `class` at `now` and refunds the charge on
+    /// success.
+    #[must_use]
+    pub(crate) fn holds(&mut self, now: u64, bytes: u64, class: IoClass) -> bool {
+        let held = self.admit(now, bytes, class);
+        if held {
+            self.refund(bytes);
+        }
+        held
+    }
+
     /// The most bytes charged in one window so far.
     pub(crate) fn peak(&self) -> u64 {
         self.peak.max(self.used)
