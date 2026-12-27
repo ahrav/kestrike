@@ -66,7 +66,8 @@ use serde_json::{Value, json};
 /// Names the scratch directory of the case that runs this binary as its child.
 const CHILD: &str = "KESTRIKE_RECONCILER_CHILD";
 /// The child's scenario: `steady`, `regression`, `directory`, `unpublished`, `withdrawn-unpublished`, `clock`,
-/// `withdrawn-clock`, `absent`, `malformed`, `unopened`, `stopped` or `relisted`.
+/// `withdrawn-clock`, `absent`, `malformed`, `unopened`, `stopped`, `relisted`, `relisted-unpublished`,
+/// `relisted-clock` or `late`.
 const SCENARIO: &str = "KESTRIKE_RECONCILER_SCENARIO";
 /// The volume listing the `verdicts::child` case injects: `complete`, `failed`, `between` or `one-form`.
 const LISTING: &str = "KESTRIKE_RECONCILER_LISTING";
@@ -994,7 +995,7 @@ mod init {
         use std::os::unix::ffi::OsStrExt;
 
         use kestrike::failover::rollout::Family;
-        use kestrike_reconciler::{directory, status};
+        use kestrike_reconciler::status;
         let formats = [
             version::reads(Family::ShardRecord),
             version::reads(Family::VolumeRecord),
@@ -1003,7 +1004,7 @@ mod init {
             version::both(Family::Watermark),
             version::reads(Family::AttachmentEra),
             format!("family=configuration reads={0}-{0}", config::FORMAT),
-            format!("family=directory reads={0}-{0}", directory::FORMAT),
+            "family=directory reads=2-3".to_owned(),
             format!("family=status.json writes={0}-{0}", status::FORMAT),
             format!("family=status.sealed writes={SCHEMA}-{SCHEMA}"),
         ];
@@ -1132,6 +1133,50 @@ mod check {
             "an entry of the scratch directory changed"
         );
         assert!(!scratch.path().join("state").exists());
+    }
+
+    #[test]
+    fn check_counts_the_disks_of_format_3_and_exits_2_for_a_list_under_format_2() {
+        let scratch = Scratch::new("check-disks");
+        let config = scratch.config(|_| {});
+        let listed = |format: u64| {
+            move |directory: &mut Value| {
+                directory["format"] = json!(format);
+                directory["version"] = json!(2);
+                directory["disks"] = json!([
+                    { "host": 11, "volume": "vol-0a", "reach": "instance", "units": 8 },
+                    { "host": 12, "volume": "vol-0b", "reach": "attached", "units": 9 },
+                ]);
+            }
+        };
+        let next = written(&scratch, "candidate.json", listed(3));
+        let admitted = check(&config, &next, None);
+        assert_eq!(admitted.status.code(), Some(0), "{}", stderr(&admitted));
+        assert_eq!(
+            String::from_utf8_lossy(&admitted.stdout),
+            format!(
+                "kestrike-reconciler: candidate {}: disks listed: 2; a loop that last admitted directory file {} \
+                 admits it: version 1 -> 2; disk vol-0a added, host 11, reach instance, units 8; disk vol-0b \
+                 added, host 12, reach attached, units 9; 2 of at most 4096 hosts listed\n\
+                 kestrike-reconciler: candidate {}: SHA-256 of its bytes {}\n",
+                next.display(),
+                scratch.path().join("directory.json").display(),
+                next.display(),
+                sha256sum(&next)
+            )
+        );
+        let next = written(&scratch, "candidate.json", listed(2));
+        let refused = check(&config, &next, None);
+        assert_eq!(refused.status.code(), Some(2));
+        assert!(refused.stdout.is_empty(), "{refused:?}");
+        assert_eq!(
+            stderr(&refused),
+            format!(
+                "kestrike-reconciler: candidate {}: failed a check of the directory file: `disks` in a file of \
+                 format 2: raise `format` to 3 once every loop of the zone runs a build that reads format 3\n",
+                next.display()
+            )
+        );
     }
 
     #[test]
@@ -1808,6 +1853,33 @@ mod install {
         );
     }
 
+    /// The first line of `check` identifies the file that serves as the baseline for its reported changes.
+    #[test]
+    fn check_names_the_file_it_compared_where_install_judges_the_configured_one() {
+        let mut site = site("compared-path");
+        let other = site.scratch.write("other.json", &text(&|_| {}));
+        let next = site.scratch.write(NEW, &text(&raised));
+        let line = |compared: &Path, phrases: &str| {
+            format!(
+                "kestrike-reconciler: candidate {}: a loop that last admitted directory file {} admits it: version \
+                 1 -> 2; zone_hold false -> true; {phrases}2 of at most 4096 hosts listed\n",
+                next.display(),
+                compared.display()
+            )
+        };
+        site.config = (site.scratch).config(|config| config["directory"] = json!(other));
+        let checked = site.check(&next, &[]);
+        assert_eq!(checked.status.code(), Some(0), "{}", stderr(&checked));
+        assert!(out(&checked).starts_with(&line(&other, "")), "{checked:?}");
+        site.config = site.scratch.config(|_| {});
+        site.scratch
+            .directory(|directory| directory["hosts"][0]["state"] = json!("draining"));
+        let undone = line(&site.configured, "host 11 state draining -> active; ");
+        let installed = site.install(&next, &sha256sum(&next));
+        assert_eq!(installed.status.code(), Some(0), "{}", stderr(&installed));
+        assert!(out(&installed).starts_with(&undone), "{installed:?}");
+    }
+
     #[test]
     fn the_loop_admits_what_install_put_in_place_under_the_phrases_check_and_install_printed() {
         let scratch = Scratch::new("install-loop");
@@ -2055,7 +2127,7 @@ mod runs {
                 table.once.push("shard#1".to_owned());
                 None
             }
-            "directory" | "stamped" | "clock" => None,
+            "directory" | "stamped" | "clock" | "late" => None,
             "absent" => {
                 table.items.clear();
                 Some(2)
@@ -2125,7 +2197,8 @@ mod runs {
                 table.faults.push(("", Fault::Error(code.to_owned())));
                 None
             }
-            "unopened" | "stopped" | "relisted" | "unlisted" | "uncaused" => None,
+            "unopened" | "stopped" | "unlisted" | "uncaused" => None,
+            "relisted" | "relisted-unpublished" | "relisted-clock" => None,
             other => panic!("unknown scenario {other}"),
         };
         let volumes = FakeVolumes {
@@ -2133,7 +2206,7 @@ mod runs {
             scratch: scratch.clone(),
             pause,
             block,
-            relist: scenario == "relisted",
+            relist: scenario.starts_with("relisted"),
             unlisted: scenario.starts_with("unlisted") || scenario == "uncaused",
             uncaused: scenario == "uncaused",
         };
@@ -2170,8 +2243,11 @@ mod runs {
             }
         };
         // The `clock` and `withdrawn-clock` scenarios fail each clock read after the second read of shard 1's
-        // record, so the first failed read is the one that ends the second tick. The `directory` scenario keeps
-        // each published document aside at each clock read.
+        // record, so the first failed read ends the second tick. `relisted-clock` counts the wall clock's stamps,
+        // one per tick, because a succession refusal skips the store read. The `directory` scenario saves a copy of
+        // each published document at each clock read. The `late` scenario moves the clock one hour on inside the second
+        // tick, so the third starts past the gap.
+        let stamps = std::cell::Cell::new(0);
         let clock = || {
             if matches!(scenario.as_str(), "directory" | "stamped") {
                 keep_by_tick(&scratch);
@@ -2179,18 +2255,27 @@ mod runs {
             let reads = (log.borrow().iter())
                 .filter(|call| *call == "GetItem shard#1")
                 .count();
-            if scenario.ends_with("clock") && reads >= 2 {
+            let ticks = if scenario == "relisted-clock" {
+                stamps.get()
+            } else {
+                reads
+            };
+            if scenario.ends_with("clock") && ticks >= 2 {
                 return Err(std::io::Error::other("no clock reading"));
             }
-            signal::boot_us()
+            let late_us = u64::from(scenario == "late" && stamps.get() >= 2) * 3_600_000_000;
+            signal::boot_us().map(|now_us| now_us + late_us)
         };
-        let mut stamps = 0;
         let wall = || {
             let stamp = run::wall_us();
-            stamps += 1;
-            if scenario == "stamped" && stamps == 2 {
+            stamps.set(stamps.get() + 1);
+            if scenario == "stamped" && stamps.get() == 2 {
                 replace_directory(&scratch, 2);
                 fs::write(scratch.join("stamp"), stamp.to_string()).unwrap();
+            }
+            if scenario == "relisted-unpublished" && stamps.get() == 2 {
+                fs::remove_file(state.join("status.json")).unwrap();
+                fs::create_dir(state.join("status.json")).unwrap();
             }
             stamp
         };
@@ -2580,7 +2665,7 @@ mod runs {
             let sealed = fs::read(sealed).unwrap();
             let status =
                 (reader.accept(&sealed, |host| (host.get() == 900).then_some(key))).unwrap();
-            assert_eq!(document["format"], json!(9));
+            assert_eq!(document["format"], json!(11));
             assert_eq!(
                 document["unit_holders"].as_array().map(Vec::len),
                 document["inflight"].as_u64().map(|_| 0),
@@ -2821,6 +2906,13 @@ mod runs {
         assert_eq!(document["directory_version"], Value::Null, "{document}");
         assert_eq!(classes(&document), [unread(1), unread(2)], "{document}");
         line_of(&document, "zone 2, the configuration's zone is 1");
+        fs::set_permissions(&file, std::os::unix::fs::PermissionsExt::from_mode(0o640)).unwrap();
+        let document = behind_change();
+        let shared = json!({ "outcome": "refused", "check": "Shared" });
+        assert_eq!(document["directory_read"], shared, "{document}");
+        let private =
+            "a key file must belong to this process's user and grant no group or other permission";
+        line_of(&document, private);
         child.signal(libc::SIGTERM);
         assert_eq!(exit_code(&mut child), Some(0));
         let log = fs::read_to_string(scratch.path().join("stderr")).unwrap();
@@ -2834,6 +2926,77 @@ mod runs {
             calls.iter().all(|call| !call.starts_with("PutItem")),
             "{calls:?}"
         );
+    }
+
+    /// The shared file preserves the relative order of status lines and diagnostics for `ahead_of`.
+    #[test]
+    fn a_late_start_and_a_failed_check_print_ahead_of_the_status_line_and_a_refusal_behind_it() {
+        let scratch = Scratch::new("one-sink");
+        let config = configure(&scratch);
+        let init = command("init", &config);
+        assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
+        let mut command = child_command(&scratch, "late", Stdio::null());
+        let sink = fs::File::create(scratch.path().join("stdout")).unwrap();
+        command.stdout(sink.try_clone().unwrap()).stderr(sink);
+        let mut child = ServiceChild(command.spawn().unwrap());
+        let first = await_line(&scratch, 0, |_| true);
+        scratch.write("directory.json", "{}");
+        let broken = await_line(&scratch, first + 1, |line| {
+            line.contains("states=Unobserved:2")
+        });
+        await_line(&scratch, broken + 1, |_| true);
+        scratch.directory(|directory| directory["version"] = json!(2));
+        let admitted = await_line(&scratch, broken + 1, |line| {
+            line.contains("states=Initial:1,Unobserved:1")
+        });
+        scratch.directory(|directory| {
+            directory["version"] = json!(2);
+            directory["zone_hold"] = json!(true);
+        });
+        let refused = await_line(&scratch, admitted + 1, |line| {
+            line.contains("states=Unobserved:2")
+        });
+        await_line(&scratch, refused + 2, |_| true);
+        child.signal(libc::SIGTERM);
+        assert_eq!(exit_code(&mut child), Some(0));
+        let printed = fs::read_to_string(scratch.path().join("stdout")).unwrap();
+        let lines: Vec<&str> = printed.lines().collect();
+        let statuses: Vec<usize> = (0..lines.len())
+            .filter(|&at| lines[at].contains("tick="))
+            .collect();
+        let file = scratch.path().join("directory.json");
+        let ahead_of = |status: usize, tick_of: usize, text: &str| {
+            let (_, number) = lines[statuses[tick_of]].split_once("tick=").unwrap();
+            let number = number.split_once(' ').unwrap().0;
+            let line = format!(
+                "kestrike-reconciler: tick {number}: directory file {}: {text}",
+                file.display()
+            );
+            lines[statuses[status - 1] + 1..statuses[status]]
+                .iter()
+                .any(|printed| printed.starts_with(&line))
+        };
+        let mut ahead_of_third = lines[statuses[1]..statuses[2]].iter();
+        let gap = "kestrike-reconciler: tick started ";
+        assert!(
+            ahead_of_third.any(|line| line.starts_with(gap)),
+            "{printed}"
+        );
+        let check = "missing field `format` at line 1 column 2";
+        assert!(ahead_of(broken, broken, check), "{printed}");
+        assert!(ahead_of(broken + 1, broken + 1, check), "{printed}");
+        assert!(!ahead_of(admitted, admitted, check), "{printed}");
+        let refusal = "refused by succession (Version) over the directory last admitted";
+        assert!(!ahead_of(refused, refused, refusal), "{printed}");
+        assert!(ahead_of(refused + 1, refused, refusal), "{printed}");
+        assert!(ahead_of(refused + 2, refused + 1, refusal), "{printed}");
+        let admission = format!(
+            "kestrike-reconciler: directory file {}: admitted: version 1 -> 2",
+            file.display()
+        );
+        let place = (lines.iter()).position(|line| line.starts_with(&admission));
+        let behind = statuses[admitted]..statuses[admitted + 1];
+        assert!(place.is_some_and(|at| behind.contains(&at)), "{printed}");
     }
 
     #[test]
@@ -3007,6 +3170,29 @@ mod runs {
         assert_eq!(status_lines(&scratch).len(), 1);
         let document = read_json(&scratch.path().join("state").join("status.json"));
         assert_eq!(document["tick"], json!(1));
+    }
+
+    /// Tick 2 logs its succession refusal once and exits before printing its status line: publication fails at the
+    /// rename of `status.json`, after the rename of `status.sealed`, or the closing clock read fails before both.
+    #[test]
+    fn a_refusal_by_succession_is_named_once_on_a_tick_that_prints_no_status_line() {
+        for (scenario, code, sealed) in [("relisted-unpublished", 4, 2), ("relisted-clock", 1, 1)] {
+            let scratch = Scratch::new(scenario);
+            let mut child = spawn(&scratch, scenario);
+            let exit = exit_code(&mut child);
+            let log = fs::read_to_string(scratch.path().join("stderr")).unwrap();
+            assert_eq!(exit, Some(code), "{scenario}: {log}");
+            assert_eq!(status_lines(&scratch).len(), 1, "{scenario}: {log}");
+            let refusal = format!(
+                "kestrike-reconciler: tick 2: directory file {}: refused by succession (Version) over ",
+                scratch.path().join("directory.json").display()
+            );
+            assert_eq!(log.matches(&refusal).count(), 1, "{scenario}: {log}");
+            let bytes = fs::read(scratch.path().join("state").join("status.sealed")).unwrap();
+            let key = StatusKey::derive(&[0x99; 32]);
+            let status = StatusReader::default().accept(&bytes, |_| Some(key));
+            assert_eq!(status.unwrap().zones[0].tick, sealed, "{scenario}");
+        }
     }
 
     #[test]

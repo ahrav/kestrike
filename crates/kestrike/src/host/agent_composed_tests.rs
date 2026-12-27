@@ -44,11 +44,12 @@ use crate::failover::report::{
 };
 use crate::failover::restart::tests::{host as a_host, shard_now, volume_id};
 use crate::failover::retire::Target;
-use crate::failover::sim::host;
+use crate::failover::sim::{Plane, host};
 use crate::failover::takeover::tests::{
     c_host, c_pair, fence_owner, holder_of, instance_of, stored_c,
 };
 use crate::failover::withhold::W_US;
+use crate::host::time_namespace::Source;
 use crate::net::ownership::ActivatedEpoch;
 use crate::net::{Outcome as Fetched, RequestId, SessionState};
 use crate::storage::EngineBudget;
@@ -113,7 +114,7 @@ fn agent_of(own: Host, store: &Shared) -> Agent {
         .collect();
     let boot = super::agent::tests::boot_of(own);
     let mut agent = Agent::new(
-        &HostGate::qualified(),
+        (&HostGate::qualified(), &Source::INITIAL),
         (own, boot, 1_000),
         watch_bounds(),
         keys(own, &peers),
@@ -309,6 +310,11 @@ fn succeed_beside(
     let standby = RefCell::new(standby);
     let mut attempts = RecoveryStatus::NO_ATTEMPT;
     attempts.settle(c_pair(), crate::failover::report::Barrier::Settled);
+    let own = instance_of(c_host()).as_str().to_owned();
+    let mut plane = Plane {
+        listed: [(volume_id(), vec![own])].into(),
+        down: 0,
+    };
     staged_by(
         (registry.clone(), c_pair(), false),
         (store.clone(), media.clone()),
@@ -316,9 +322,13 @@ fn succeed_beside(
         |disk, arena, fencing_clock, serving| {
             let fencer = fencer_of(disk, c_pair(), arena, fencing_clock);
             let recovery = stand_by(
-                (&HostGate::qualified(), &StandbyGate::qualified()),
+                (
+                    &HostGate::qualified(),
+                    &StandbyGate::qualified(),
+                    &Source::INITIAL,
+                ),
                 (&inputs_of(c_host()), &instance),
-                &mut client(store),
+                (&mut client(store), &mut plane),
                 &stored_c(),
                 (
                     |_| panic!("the named standby persists nothing"),

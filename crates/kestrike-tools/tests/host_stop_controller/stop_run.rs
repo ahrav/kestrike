@@ -9,7 +9,7 @@ use kestrike_tools::host_stop_controller::Fault;
 use kestrike_tools::json::{Object, Value};
 
 use super::plane::{ALARMS, Action, CALLER, RECORD, STATUS, STOP, string};
-use super::steps::{Step, errno, links, syncs};
+use super::steps::{Step, links};
 use super::{CHILD, COPY, Case, child, guardrails, listing, member, set, started_again, text_of};
 use crate::host_stop_support::{TARGET, object, package, value};
 
@@ -128,6 +128,11 @@ fn a_clean_run_sends_the_five_calls_in_order_writes_three_marks_and_exits_0() {
     assert_eq!(text_of(stopped, "instance"), TARGET);
     assert_eq!(text_of(stopped, "state"), "stopped");
     assert_eq!(member(stopped, "request"), stop);
+    assert_eq!(
+        member(stopped, "launch"),
+        &Value::Float(0.0),
+        "the plane launched the target at 0"
+    );
     let log = case.log();
     let first_alarms = log.iter().find(|l| l.op == ALARMS).expect("an alarm read");
     assert!(
@@ -174,10 +179,13 @@ fn a_clean_run_sends_the_five_calls_in_order_writes_three_marks_and_exits_0() {
         "premise: the run ends ahead of the bound, {wait}"
     );
     let ended = format!(
-        "host-stop-controller: {TARGET} stopped and observed for 45 s; the restoration is pending \
-         and the alarms are no longer watched: wait {wait:.0} s, then start the instance and run \
-         restore. {bound} before the run window's end. The wait counts from this line on this \
-         host's wall clock, and the bound is a POSIX second on that clock\n"
+        "host-stop-controller: {TARGET} stopped and observed for 45 s; the restoration is \
+         pending, and from here no command reads the alarms: run watch now, which reads the \
+         target's state, and no alarm, to the run window's end; where an alarm fires, end watch \
+         and follow GD-2's restoration steps before any start; start the instance and run \
+         restore once watch has exited 0 and {wait:.0} s have passed. {bound} before the run \
+         window's end. The wait counts from this line on this host's wall clock, and the bound \
+         is a POSIX second on that clock\n"
     );
     assert!(case.stdout().ends_with(&ended), "{}", case.stdout());
     let last = log.last().expect("a call");
@@ -286,16 +294,21 @@ fn an_evidence_directory_that_does_not_hold_the_packages_bytes_is_refused_with_n
     assert_eq!(fs::read(&case.package).expect("the copy reads"), package());
 }
 
-/// A record read whose instance row names no `LaunchTime` still shows the stop, read once.
 #[test]
-fn a_record_that_names_no_launch_time_still_shows_the_stop() {
+fn a_record_that_names_no_launch_time_shows_no_stop() {
     let mut case = Case::new("no-launch");
     record_rows(&case, |row| {
         row.remove("LaunchTime");
     });
-    let code = case.run();
-    assert_eq!(code, 0, "{}", case.output());
-    assert_eq!(case.ops().iter().filter(|op| *op == RECORD).count(), 1);
+    case.assert_aborted(
+        "stop-not-shown",
+        &["roles", "stop", "abort"],
+        None,
+        Some(
+            "the target reads stopped and its record dates no launch: LaunchTime None is no UTC \
+             time",
+        ),
+    );
 }
 
 /// An approval that lapses at 399 s, the skew past the run's deadline at 394 s, admits the run.
@@ -332,16 +345,7 @@ fn window_plant(case: &Case, name: &str) -> &'static str {
             "FileExistsError"
         }
         _ => {
-            let mut count = 0;
-            case.plant(Box::new(move |_, step| {
-                if syncs(step) {
-                    count += 1;
-                    if count == 3 {
-                        return Some(errno(libc::EIO));
-                    }
-                }
-                None
-            }));
+            super::abort_marks::unsynced(case, "roles.json");
             "so the mark is removed"
         }
     }
@@ -350,9 +354,7 @@ fn window_plant(case: &Case, name: &str) -> &'static str {
 /// Each failure of a run that holds the lock of `injection/`, before the roles mark counts as
 /// written (a failed sync of the evidence directory, a failed roles write, a roles mark that stands
 /// under another's hand, a roles mark removed after its sync failed), is a refusal after the caller
-/// and the status read that removes `injection/` again; the failure is planted once, so the same
-/// directory takes the next run to its end. The evidence directory's sync is the first sync and the
-/// roles mark's sync once linked the third.
+/// and the status read that removes `injection/` again.
 #[test]
 fn a_failure_before_the_roles_mark_stands_is_a_refusal_that_removes_injection() {
     for name in [
@@ -369,14 +371,20 @@ fn a_failure_before_the_roles_mark_stands_is_a_refusal_that_removes_injection() 
             output.contains("before roles.json stood"),
             "{name}: {output}"
         );
-        assert!(
-            output.contains("is removed; nothing written"),
-            "{name}: {output}"
-        );
+        let ending = format!(" is removed{}\n", super::spent_clause(&case));
+        assert!(output.ends_with(&ending), "{name}: {output}");
         assert!(!output.contains("aborted on"), "{name}: {output}");
+        let (calls, printed) = (case.log().len(), output.len());
         let code = case.run();
-        assert_eq!(code, 0, "{name}: {}", case.output());
-        assert_eq!(names(&case), ["roles", "stop", "stopped"], "{name}");
+        let output = case.output();
+        assert_eq!(code, 2, "{name}: {output}");
+        assert_eq!(output[printed..], super::spent_line(&case), "{name}");
+        assert_eq!(
+            case.log().len(),
+            calls,
+            "{name}: the second run makes no call"
+        );
+        assert_eq!(names(&case), [] as [&str; 0], "{name}");
     }
 }
 
@@ -1034,8 +1042,8 @@ fn the_printed_start_bound_adds_the_packages_clock_error() {
         "premise: the run ends ahead of the bound, {wait}"
     );
     let bound = format!(
-        "wait {wait:.0} s, then start the instance and run restore. A start before {late} may end \
-         the judge's observation"
+        "start the instance and run restore once watch has exited 0 and {wait:.0} s have passed. \
+         A start before {late} may end the judge's observation"
     );
     assert!(
         case.stdout().contains(&bound),

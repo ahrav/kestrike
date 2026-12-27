@@ -1,12 +1,14 @@
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, OpenOptions};
 use std::io;
+use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
+use kestrike::bind::HeldDirectory;
 use kestrike::failover::loss::Phase;
 use kestrike::failover::records::{Host, LayoutRefusal, VolumeId};
 use kestrike::failover::report::status::{CLASSES, Class, MAX_ROWS, StoreAlarm, ZonePart};
@@ -29,6 +31,7 @@ use crate::directory::DirectoryError;
 use crate::file::FileError;
 use crate::fixture::Scratch;
 use crate::part::view;
+use crate::state::tests::{covered, in_a_mount_namespace};
 
 fn row(shard: u32, state: ShardState, blocker: Option<Blocker>) -> ShardStatus {
     ShardStatus {
@@ -238,7 +241,7 @@ fn the_document_renders_the_zone_status_states_and_blockers_by_name() {
     assert_eq!(
         rendered,
         json!({
-            "format": 9, "zone": 1, "tick": 5, "started_us": 10, "ended_us": 140, "overran": false,
+            "format": 11, "zone": 1, "tick": 5, "started_us": 10, "ended_us": 140, "overran": false,
             "observed_us": 90, "observed_at_us": 1_000,
             "run": {
                 "invocation": INVOCATION, "directory": DIRECTORY,
@@ -305,11 +308,9 @@ fn directory_read_states_the_admitted_version_the_refusing_check_or_the_kind_of_
             read,
             ..context(StoreAlarm::Clear)
         };
-        let mut rendered = document(&status(), &part(), &context);
-        (
-            rendered["directory_read"].take(),
-            rendered["directory_version"].take(),
-        )
+        let rendered = document(&status(), &part(), &context);
+        let member = |name: &str| rendered.get(name).expect(name).clone();
+        (member("directory_read"), member("directory_version"))
     };
     let refused = |check: &str| (json!({ "outcome": "refused", "check": check }), Value::Null);
     let host = Host::new(12).unwrap();
@@ -1001,12 +1002,13 @@ fn every_state_is_named_by_its_variant() {
     }
 }
 
-fn open(path: &Path) -> File {
-    OpenOptions::new()
+fn open(path: &Path) -> HeldDirectory {
+    let directory = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_DIRECTORY)
         .open(path)
-        .unwrap()
+        .unwrap();
+    HeldDirectory::duplicate(directory.as_fd()).unwrap()
 }
 
 fn tick_of(path: &Path) -> Value {
@@ -1104,24 +1106,236 @@ fn a_link_at_a_staged_name_keeps_its_target_bytes() {
     }
 }
 
-/// The deploy gate renders its state and reason under their variant names, a gate with no reason writes `null` for
-/// the reason, and a tick with no gate writes `null`.
+/// `files` panics if `directory` contains a subdirectory.
+fn files(directory: &Path) -> BTreeMap<String, Vec<u8>> {
+    let names = fs::read_dir(directory)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name());
+    names
+        .map(|name| {
+            let bytes = fs::read(directory.join(&name)).unwrap();
+            (name.to_string_lossy().into_owned(), bytes)
+        })
+        .collect()
+}
+
+/// `RLIMIT_NOFILE` belongs to the process, so the case runs alone in a process of this test binary.
+/// The case closes descriptor 0 and sets `RLIMIT_NOFILE` to the lowest free descriptor above 2.
+/// The staged file opens at descriptor 0. Duplication fails with `EMFILE` because `RLIMIT_NOFILE` equals the
+/// lowest free descriptor.
 #[test]
-fn the_gate_renders_its_state_and_reason_and_null_without_one() {
-    use kestrike::failover::rollout::{Reason, State};
+fn a_publish_syncs_the_held_directory_where_no_descriptor_is_free_for_a_duplicate() {
+    const ID: &str = "status::tests::a_publish_syncs_the_held_directory_where_no_descriptor_is_free_for_a_duplicate";
+    const MARK: &str = "KESTRIKE_RECONCILER_FULL_TABLE_CASE";
+    if std::env::var(MARK).ok().as_deref() != Some(ID) {
+        crate::fixture_tests::run_alone(
+            std::process::Command::new("timeout")
+                .args(["--kill-after=5s", "90s"])
+                .arg(std::env::current_exe().expect("the test executable has a path"))
+                .env(MARK, ID),
+            ID,
+        );
+        return;
+    }
+    let scratch = Scratch::new("publish-full-table");
+    let directory = open(scratch.path());
+    publish(&directory, &json!({ "tick": 1 }), Some(b"sealed-1")).unwrap();
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: `limit` is writable for one `rlimit`.
+    assert_eq!(
+        unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) },
+        0
+    );
+    let free = directory.as_fd().try_clone_to_owned().unwrap();
+    let full = libc::rlimit {
+        rlim_cur: libc::rlim_t::try_from(free.as_raw_fd()).unwrap(),
+        ..limit
+    };
+    drop(free);
+    // SAFETY: The isolated case has exclusive use of descriptor 0 and releases it for the staged file.
+    assert_eq!(unsafe { libc::close(0) }, 0);
+    // SAFETY: `full` is one initialized `rlimit`, and the lowered limit stays inside this one-case process.
+    assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &full) }, 0);
+    let duplicate = directory.as_fd().try_clone_to_owned().map(drop);
+    let published = publish(&directory, &json!({ "tick": 2 }), Some(b"sealed-2"));
+    // SAFETY: `limit` is one initialized `rlimit`.
+    assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &limit) }, 0);
+    assert_eq!(
+        duplicate.map_err(|error| error.raw_os_error()),
+        Err(Some(libc::EMFILE)),
+        "premise: a duplicate finds no free descriptor"
+    );
+    assert_eq!(
+        (
+            published.map_err(|error| error.to_string()),
+            files(scratch.path())
+        ),
+        (
+            Ok(()),
+            BTreeMap::from([
+                (JSON.to_owned(), b"{\n  \"tick\": 2\n}\n".to_vec()),
+                (SEALED.to_owned(), b"sealed-2".to_vec())
+            ])
+        )
+    );
+}
+
+#[test]
+fn a_publish_under_a_covered_descriptor_directory_stages_and_renames_in_the_held_directory() {
+    const ID: &str = "status::tests::a_publish_under_a_covered_descriptor_directory_stages_and_renames_in_the_held_directory";
+    if !in_a_mount_namespace(ID) {
+        return;
+    }
+    let scratch = Scratch::new("covered-publish");
+    let [state, decoy] = ["state", "decoy"].map(|name| scratch.path().join(name));
+    for path in [&state, &decoy] {
+        fs::create_dir(path).unwrap();
+    }
+    let directory = open(&state);
+    let Some(_cover) = covered(directory.as_fd(), &decoy) else {
+        return;
+    };
+    let published = publish(&directory, &json!({ "tick": 1 }), Some(b"sealed-1"));
+    let document = b"{\n  \"tick\": 1\n}\n".to_vec();
+    assert_eq!(
+        (
+            published.map_err(|error| error.to_string()),
+            files(&state),
+            files(&decoy)
+        ),
+        (
+            Ok(()),
+            BTreeMap::from([
+                (JSON.to_owned(), document),
+                (SEALED.to_owned(), b"sealed-1".to_vec())
+            ]),
+            BTreeMap::new()
+        ),
+        "(a publish with a seal, the held directory's files, the files of the directory the descriptor's \
+         path leads to)"
+    );
+    println!("body ran {ID}");
+}
+
+#[test]
+fn a_publish_with_no_seal_under_a_covered_descriptor_directory_unlinks_in_the_held_directory() {
+    const ID: &str = "status::tests::a_publish_with_no_seal_under_a_covered_descriptor_directory_unlinks_in_the_held_directory";
+    if !in_a_mount_namespace(ID) {
+        return;
+    }
+    let scratch = Scratch::new("covered-unlink");
+    let [state, decoy] = ["state", "decoy"].map(|name| scratch.path().join(name));
+    for path in [&state, &decoy] {
+        fs::create_dir(path).unwrap();
+        fs::write(path.join(".status.json.staged"), b"a stage a run left").unwrap();
+        fs::write(path.join(SEALED), b"sealed-0").unwrap();
+    }
+    let kept = files(&decoy);
+    let directory = open(&state);
+    let Some(_cover) = covered(directory.as_fd(), &decoy) else {
+        return;
+    };
+    let published = publish(&directory, &json!({ "tick": 2 }), None);
+    let document = b"{\n  \"tick\": 2\n}\n".to_vec();
+    assert_eq!(
+        (
+            published.map_err(|error| error.to_string()),
+            files(&state),
+            files(&decoy)
+        ),
+        (Ok(()), BTreeMap::from([(JSON.to_owned(), document)]), kept),
+        "(a publish with no seal over a left stage and an earlier seal, the held directory's files, the \
+         files of the directory the descriptor's path leads to)"
+    );
+    println!("body ran {ID}");
+}
+#[test]
+fn the_gate_renders_each_reading_of_its_tick_and_null_without_one() {
+    use kestrike::failover::report::ExitOperation;
+    use kestrike::failover::rollout::{Abandoned, GateReading, Installed, Reason, State};
+    use kestrike::failover::zone_loop::directory::Color;
+    let idle = GateReading {
+        state: State::Idle,
+        reason: None,
+        hold_alarm: false,
+        unreleased: 0,
+        transfers: 0,
+        moves: 0,
+        rebuilt: true,
+        halt: None,
+        abandoned: Vec::new(),
+        abandoned_omitted: 0,
+        release: None,
+    };
+    let row = |byte: u8, exiting| Abandoned {
+        id: ExitOperation::new([byte; 16]).unwrap(),
+        host: Host::new(2).unwrap(),
+        shard: Shard::new(7).unwrap(),
+        generation: ShardGeneration::new(3).unwrap(),
+        attempts: 4,
+        exiting,
+    };
+    let held = GateReading {
+        state: State::Held,
+        reason: Some(Reason::Rebuilding),
+        hold_alarm: true,
+        unreleased: 3,
+        transfers: 2,
+        moves: 1,
+        rebuilt: false,
+        halt: Some(Reason::Takeover),
+        abandoned: vec![
+            row(0xAB, Some(true)),
+            row(0x01, None),
+            Abandoned {
+                id: ExitOperation::new(core::array::from_fn(|at| at as u8 + 1)).unwrap(),
+                ..row(0x7F, Some(false))
+            },
+        ],
+        abandoned_omitted: 5,
+        release: Some(Installed {
+            release: 9_007_199_254_740_993,
+            target: [0x1E; 32],
+            until_us: u64::MAX,
+            on_target: None,
+            canary_released: true,
+            color: Color(u16::MAX),
+            done: vec![Color(7), Color(0)],
+        }),
+    };
+    let abandoned = |id: &str, exiting: Value| json!({ "id": id, "host": 2, "shard": 7, "generation": 3, "attempts": 4, "exiting": exiting });
     let mut status = status();
     for (gate, rendered) in [
         (None, Value::Null),
         (
-            Some((State::Idle, None)),
-            json!({ "state": "Idle", "reason": null }),
+            Some(idle),
+            json!({
+                "state": "Idle", "reason": null, "hold_alarm": false, "unreleased": 0, "transfers": 0, "moves": 0,
+                "rebuilt": true, "halt": null, "abandoned": [], "abandoned_omitted": 0, "release": null,
+            }),
         ),
         (
-            Some((State::Halted, Some(Reason::ProgressUnverified))),
-            json!({ "state": "Halted", "reason": "ProgressUnverified" }),
+            Some(held),
+            json!({
+                "state": "Held", "reason": "Rebuilding", "hold_alarm": true, "unreleased": 3, "transfers": 2, "moves": 1,
+                "rebuilt": false, "halt": "Takeover",
+                "abandoned": [
+                    abandoned("abababababababababababababababab", json!(true)),
+                    abandoned("01010101010101010101010101010101", Value::Null),
+                    abandoned("0102030405060708090a0b0c0d0e0f10", json!(false)),
+                ],
+                "abandoned_omitted": 5,
+                "release": {
+                    "id": "9007199254740993", "target": "1e".repeat(32), "until_us": 18_446_744_073_709_551_615_u64,
+                    "on_target": null, "canary_released": true, "color": 65535, "done": [7, 0],
+                },
+            }),
         ),
     ] {
-        status.gate = gate;
+        status.gate = gate.clone();
         let document = document(&status, &part(), &context(StoreAlarm::Clear));
         assert_eq!(document["gate"], rendered, "{gate:?}");
     }

@@ -182,11 +182,17 @@ mod hold_tests;
 #[cfg(test)]
 mod host_tests;
 #[cfg(test)]
+mod lost_owner_tests;
+#[cfg(test)]
+mod own_build_tests;
+#[cfg(test)]
 mod owner_tests;
 #[cfg(test)]
 mod park_tests;
 #[cfg(test)]
 mod planned_handoff_tests;
+#[cfg(test)]
+mod queue_tests;
 #[cfg(test)]
 mod repair_tests;
 #[cfg(test)]
@@ -3132,6 +3138,7 @@ impl Cell {
         }
         let mut volume = VolumeRecord {
             layout: layout(),
+            shard: Some(placement.shard),
             ..lineage_on(placement.volume, (owner, own.pair()), &successors)
         };
         // Each seeded attach binds its host's instance, as `Reconciler::record_standby` writes an entry
@@ -4258,6 +4265,7 @@ struct Fleet<'c> {
     draining: Vec<u64>,
     /// `Some((start, Some(end)))` holds for rounds `start..end`; `Some((start, None))` holds for rounds `start..`.
     zone_hold: Option<(u64, Option<u64>)>,
+    sealing: Option<u16>,
     /// The cells whose tenures' serving duties are built with no capture policy and no roll cap, a build no deployed
     /// host has: such a tenure publishes no checkpoint and starts no roll at its bound.
     plain: Vec<usize>,
@@ -4530,6 +4538,7 @@ impl<'c> Fleet<'c> {
             capturing: Vec::new(),
             draining: Vec::new(),
             zone_hold: None,
+            sealing: None,
             plain,
             also_invalidated: Vec::new(),
             horizon: hosts::HORIZON_ROUNDS,

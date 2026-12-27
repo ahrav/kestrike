@@ -1045,6 +1045,9 @@ fn installs_no_fill_of_the_interval(acts: &'static [Act]) {
 
 #[test]
 fn a_readmitted_owners_blocks_end_at_its_recorded_reservation_and_the_next_recovery_reads_none() {
+    let _never = crate::storage::warm_sim::caller_never_maintains(
+        "C's suffix refuses fill 10 at the reservation it recorded before any slot returned",
+    );
     const ACTS: [Act; 5] = [F9, Act::Seal, F10, Act::Seal, F11];
     let (name, shown) = seen(Row::of(&ACTS));
     assert_eq!(

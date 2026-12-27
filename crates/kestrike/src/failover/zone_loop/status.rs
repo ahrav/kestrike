@@ -5,8 +5,9 @@
 //!   order: `Unobserved`, `Initial` for a shard with no record and no census slot, `RetirementRequested`
 //!   (`RetirementRequested`), `ReplacementHeld` (`CorrelatedHold`) or `Replacing` from a receipt of a later
 //!   generation, `LossUnconfirmed` (`LossUnconfirmed`), `Replacing`, `ReplacementHeld` or `ReplacementExhausted`
-//!   (`ReplacementExhausted`) from a lost active volume, `VolumeImpaired` (`VolumeImpaired`), `Initial` for a record
-//!   at `E = 0`, `Protected` or `StandbyUnknown` (`LossUnconfirmed`) for a shard with no need, `OwnerUnknown`
+//!   (`ReplacementExhausted`) from a lost active volume, `VolumeImpaired` (`VolumeImpaired`), `LossUnconfirmed`
+//!   (`LossUnconfirmed`) for a record of `Instance` or `Attached` reach whose owner's report is stale or absent
+//!   outside warm-up, `Initial` for a record at `E = 0`, `Protected` or `StandbyUnknown` (`LossUnconfirmed`) for a shard with no need, `OwnerUnknown`
 //!   (`OwnerNotReady`), `NoCandidate` (`DeviceFailureHold`) from the device-hold guard, then `Enrolling`,
 //!   `NoCandidate` or `Closed` (`AttachClosed`) from the enrollment. A shard whose named standby reads silent
 //!   (SILENT-STANDBY in `plan`) carries `StandbySilent` from the device-hold guard on: it reads `Enrolling` where
@@ -73,7 +74,7 @@ use crate::failover::loss::Phase;
 use crate::failover::records::Host;
 use crate::failover::report::status::{Class, positions};
 use crate::failover::retire::Target;
-use crate::failover::rollout::{Reason, State};
+use crate::failover::rollout::GateReading;
 use crate::failover::standbys::{Closed, Need};
 use crate::failover::zone_loop::config::CapBelowShards;
 use crate::failover::zone_loop::evidence::HostEvidence;
@@ -98,7 +99,8 @@ pub enum EnrollPhase {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ShardState {
     /// A `Shared` record names a standby whose host reads live and has a live attach of the active volume with its
-    /// pair enrolled for that attach, or the record states `Instance` or `Attached` reach at `E > 0`.
+    /// pair enrolled for that attach, or the record states `Instance` or `Attached` reach at `E > 0` while its
+    /// owner's report is fresh or the loop is in warm-up.
     Protected,
     /// The store holds no shard record and the census no slot for the shard, or the record is at `E = 0`.
     Initial,
@@ -133,9 +135,12 @@ pub enum ShardState {
     /// The owner's host reads unknown or in conflict while the shard needs a standby.
     OwnerUnknown,
     VolumeImpaired,
-    /// The active volume reads lost and its loss is unconfirmed: beside another impaired or lost volume before
-    /// `VolumeJudgement::confirmed`, or alone in a view that is incomplete this tick or whose
-    /// `VolumeJudgement::streak` is below `loss_run(loss_ticks)`.
+    /// `LossUnconfirmed` applies when either condition holds:
+    /// - The active volume reads lost and its loss is unconfirmed: beside another impaired or lost volume before
+    ///   `VolumeJudgement::confirmed`, or alone in a view that is incomplete this tick or whose
+    ///   `VolumeJudgement::streak` is below `loss_run(loss_ticks)`.
+    /// - The record states `Instance` or `Attached` reach, so its owner's host alone reaches the device, and that
+    ///   host's report is stale or absent outside warm-up.
     LossUnconfirmed,
     Replacing {
         phase: Phase,
@@ -203,7 +208,8 @@ pub enum Blocker {
     CorrelatedHold,
     RetirementRequested,
     /// A host or volume the need depends on reads unknown, in conflict or lost with its loss unconfirmed
-    /// (`ShardState::LossUnconfirmed`): the named standby, a census slot's host, or the active volume.
+    /// (`ShardState::LossUnconfirmed`): the named standby, a census slot's host, the active volume, or the owner of
+    /// a record of `Instance` or `Attached` reach.
     LossUnconfirmed,
     ReplacementExhausted,
     OwnerNotReady,
@@ -443,7 +449,7 @@ pub struct ZoneStatus {
     /// `None` without one.
     pub unnamed: Option<u32>,
     /// The deploy gate's state and reason at the loop's last deploy phase, `None` while the phase is not open.
-    pub gate: Option<(State, Option<Reason>)>,
+    pub gate: Option<GateReading>,
     /// `owed` counts the entries in the zone loop's `replace::Owed` at survey time.
     pub owed: usize,
     /// The survey's sequence number in this loop, 1 for the first survey.

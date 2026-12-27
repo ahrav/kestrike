@@ -465,6 +465,14 @@ impl Run {
         if !unreleased.is_empty() {
             self.ticked(unreleased)?;
         }
+        let abandoned: Vec<Action> = self.gate.abandoned().copied().collect();
+        for action in &abandoned {
+            let cancel = crate::failover::rollout::cancel_identity(action.id);
+            resumed_in_place(&mut self.world, action, cancel);
+        }
+        if !abandoned.is_empty() {
+            self.ticked(Vec::new())?;
+        }
         for _ in 0..2 {
             if self.gate.halt().is_some() {
                 self.ticked(vec![Command::Resume])?;

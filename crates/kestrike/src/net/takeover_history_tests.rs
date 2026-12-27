@@ -147,7 +147,7 @@ use super::fetch::{Decider, Outcome as Fetched, Releases};
 use super::frame::Status;
 use super::link::{Faults, LinkEnd, Net, network};
 use super::owner::{Bundle, Keys, Owner};
-use super::owner_tests::{Mux, OWNER, PRINCIPALS, collect, entries};
+use super::owner_tests::{Mux, OWNER, PRINCIPALS, collect, composed_owner, entries};
 use super::requests::RequestId;
 
 mod alarm_histories;
@@ -3833,7 +3833,7 @@ fn open<'w>(
     let transport = Mux::new(vec![owner_end]);
     let mut budget = EngineBudget::new(1 << 26);
     let started = Owner::start_with_nonce(
-        OWNER,
+        composed_owner(),
         bundle,
         keys,
         transport,
@@ -7505,8 +7505,9 @@ fn the_owner_entry_reads_a_warm_loads_retention_account_and_its_refusal() {
     use crate::storage::warm_sim::{block_unit, region};
     let empty = Retention {
         first_damage: None,
-        installed: 0,
-        omitted: 0,
+        installed: Some(0),
+        omitted: Some(0),
+        expired: None,
         held_units: 0,
         failed_units: 0,
         unread_units: 0,
@@ -7525,7 +7526,7 @@ fn the_owner_entry_reads_a_warm_loads_retention_account_and_its_refusal() {
     };
     let mut world = World::new(4, false);
     let committed = Retention {
-        installed: 4,
+        installed: Some(4),
         held_units: 4,
         ..empty
     };
@@ -7547,7 +7548,7 @@ fn the_owner_entry_reads_a_warm_loads_retention_account_and_its_refusal() {
     world.corrupt(row);
     let damaged = Retention {
         first_damage: Some(Damage::Header),
-        installed: kept,
+        installed: Some(kept),
         held_units: kept,
         failed_units: 1,
         ..empty

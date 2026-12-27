@@ -3,13 +3,13 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 67 |
+| Revision | 72 |
 | Status | DRAFT |
 | Outcome | The old host owns no shard, it reads `retired` in the directory, the shards it stood by for get new standbys once the loop's enrollment runs, and, in a replacement, its replacement is eligible capacity of the zone under a new host number: it reports and passes the planner's filters. The loop does not rebalance roles onto it, so the procedure ends without waiting for it to take one. |
 | Applies to / excludes | A planned replacement or decommission of one host. Excludes a host lost without notice (its standbys take over; [RB-blocker](RB-blocker.md)) and a volume replacement ([RB-correlated-hold](RB-correlated-hold.md)). |
 | Entry conditions | The host is reachable and serves. |
 | Global abort | A step would remove a host from the directory, reuse a host number or an instance, or retire the host while a shard record names it owner, or while its owner or standby processes still run. |
-| Required access | `{directory_file}` and the zone's directory lock `{directory_lock}` on `{reconciler_host}` (the edits of steps 1, 3 and 4); `{state_dir}`; `{report_viewer}`; `{store_read_role}`, with the scan of `{store_table}` that steps 1 and 4 run (the shard-record reads of step 1, through [RB-handoff](RB-handoff.md) step 5, and of steps 2 and 4, the active volume records of step 4, and the volume, census and replacement-receipt records of the capacity proof); `{config}` (for the capacity proof, its `standbys_per_host_max`, `owner.registrant_max`, `attach_stuck_us`, `enroll_stuck_us`, `report_period_us` and `fresh_periods`); the handoff command's access for step 2, and the controller's dispatch hold, the read of each command's decision and the readback of the gate's unreleased actions for step 1 (through [RB-handoff](RB-handoff.md) step 5) and step 4's precondition, as [RB-handoff](RB-handoff.md) and [RB-wave](RB-wave.md): `TBD - BLOCKS EXECUTION`; for step 4's stop of the old host, its instance control `{instance_control}` or control of its supervisor; `{ec2_read_role}` for the readback of the stop, for the instance and attachment reads of the capacity proof (items 2, 7 and 8) and for the Verification row's instance read. The stop itself: `TBD - BLOCKS EXECUTION`. |
+| Required access | `{directory_file}` and the zone's directory lock `{directory_lock}` on `{reconciler_host}` (the edits of steps 1, 3 and 4); `{state_dir}`; `{report_viewer}`; `{store_read_role}`, with the scan of `{store_table}` that steps 1 and 4 run (the shard-record reads of step 1, through [RB-handoff](RB-handoff.md) step 5, and of steps 2 and 4, the active volume records of step 4, and the volume, census and replacement-receipt records of the capacity proof); `{config}` (for the capacity proof, its `standbys_per_host_max`, `owner.registrant_max`, `attach_stuck_us`, `enroll_stuck_us`, `report_period_us` and `fresh_periods`); the handoff command's access for step 2, and the controller's dispatch hold, the read of each command's decision and the readback of the gate's unreleased actions for step 1 (through [RB-handoff](RB-handoff.md) step 5) and step 4's precondition, as [RB-handoff](RB-handoff.md) and [RB-wave](RB-wave.md): `TBD - BLOCKS EXECUTION`; for step 4's stop of the old host, its instance control `{instance_control}` or control of its supervisor; `{ec2_read_role}` for the readback of the stop, for the instance and attachment reads of the capacity proof (items 2, 7 and 8) and for the Verification row's instance read. The stop itself: `TBD - BLOCKS EXECUTION`. The decoder `kestrike-record`, for each store record that this runbook decodes: built from `main`'s head and put on `PATH` as [reading a store record](README.md#reading-a-store-record) states, on a host that holds the native SPDK install the crate links. On a host with no such install the read stops, as that section states. |
 | Decision authority | `{oncall}`; `{approver}` approves steps 3 and 4. |
 | Highest effect and overlays | IRREVERSIBLE, TWO-PERSON-REQUIRED (step 3, a host number once listed stays used, and it writes keys; step 4, the host number's retirement); steps 1 and 2 REVERSIBLE |
 | Execution ownership | `{oncall}` executes; `{approver}` observes steps 3 and 4. |
@@ -59,9 +59,9 @@
 ### Step 1: Drain the host
 
 - **Effect:** REVERSIBLE
-- **Precondition:** the entry conditions, and the precondition of [RB-handoff](RB-handoff.md) step 5. `holds.operator`
-  reads false in the zone's document: a host drained under the operator's zone hold keeps its shards until the hold
-  clears (step 2). No census
+- **Precondition:** the entry conditions, and the precondition of [RB-handoff](RB-handoff.md) step 5, whose
+  check 2 reads `zone_hold` false in `{directory_file}` under the lock ahead of the drain edit: under the
+  operator's zone hold the gate admits no handoff from the drained host (step 2). No census
   entry of the host and no live attach of it stands beside a shard record of single reach, by the read of
   [step 4's precondition](#step-4-retire-the-old-host), which lists the shard records by the scan of
   [RB-orphan-cleanup step 2](RB-orphan-cleanup.md#step-2-prove-the-target-by-the-stores-records): where one does, stop here, ahead of the drain and of any
@@ -108,10 +108,14 @@
 ### Step 2: Hand off every shard it owns
 
 - **Effect:** REVERSIBLE
-- **Precondition:** step 1, and `holds.operator` reads false in the zone's document ahead of each handoff: the
-  drained host cannot stand by for a shard it hands off, the moved shard's new standby needs a new attach, and
-  under the operator's zone hold the gate refuses the handoff `operator-hold` ([RB-handoff](RB-handoff.md) step 2).
-  Wait for the clear by [RB-zone-hold](RB-zone-hold.md).
+- **Precondition:** step 1, and ahead of each handoff the hold reading of [RB-handoff](RB-handoff.md) step 2:
+  `zone_hold` false in the locked file and `holds.operator` false in a document at that file's version. Under
+  the operator's zone hold the gate admits no new handoff, and refuses it `operator-hold` where its tick reaches
+  that check. The drained host cannot stand by for a
+  shard it hands off, so the moved shard's new standby needs a new attach, which the hold withholds, where no
+  other eligible host holds a live attach of the active volume that a whole listing of the volume's attachments
+  shows.
+  Wait for the clear by [RB-zone-hold](RB-zone-hold.md), under the bound and escalation of RB-handoff step 2.
   Single reach: this handoff step is for a shard of shared reach (`Reach::Shared`); for a shard whose record states
   single reach (`Reach::Instance` or `Reach::Attached`), stop and escalate as [RB-blocker's single-reach
   stop](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one) states.
@@ -293,12 +297,15 @@
 - **Timeout:** the wait above, then the reads of the Action, then the reclaim times of [RB-attach-slots](RB-attach-slots.md).
 - **Deviation:** The directory edit is refused (a document that counts reads `refused` under
   `directory_read.outcome`; one that reads `unread` takes that rule's escalation and no restore): apply the
-  README's rule for a refused file. Only where that rule restored the previous content, and a later document
+  README's repair of a refused edit. Only where that rule restored the previous content, and a later document
   that counts reads `admitted` with the restored `version`,
   start the old host's processes again,
   which the reversible stop allows, and enter this step again. Hold `{directory_lock}` from the restore through
-  that start, in place of the release of part 6: where the lock was released or its shell is gone, take it
-  again and read the host's `state` in `{directory_file}` afresh, and start nothing where it reads `retired`.
+  that start, in place of the release of part 6. A lost lock or a lost shell ends the proof of that admission: take
+  the lock again, and under it repeat the reading. Go on only where both replies read `active` with one
+  `InvocationID`, `run.invocation` equals it, `run.directory` reads `{directory_file}`, and `directory_read` reads
+  `admitted` with the `version` that the file holds. Read the host's `state` in that file, the one that this run
+  admits, and start nothing where it reads `retired`.
   The lock holds off the operators who take it and no other writer. Started again, the host is the named standby, and
   behind a mark of a fence the loop started before the stop, or behind its own nomination after the start, its
   takeover commits and makes it an owner: hand each such shard off by step 2 before this step again. On every other
@@ -522,7 +529,9 @@ For the shard of each role, the named host:
    and the standby it names keep their roles. Or stop and read again;
 7. can attach the volume (`Closed::of` in `failover/standbys.rs`; read the volume record as
    [RB-attach-slots](RB-attach-slots.md) step 1 does): it holds an enrolled live attach there, or none of
-   `LiveCap`, `EntryCap`, `PairCap`, `OwnEntry` and `KeyTaken` applies to it. A role whose volume closes every
+   `LiveCap`, `EntryCap`, `PairCap`, `OwnEntry` and `KeyTaken` applies to it. Beside a pending replacement receipt
+   `EntryCap` also stands for the rows of the volume's record that the receipt's flip owes, while the owner's
+   attach is live as well (`Zone::closed` in `failover/zone_loop/plan.rs`). A role whose volume closes every
    candidate keeps the retirement blocked: after the retirement no operator act on this tree frees a `KeyTaken`
    or a full entry space;
 8. where it has no live attach there, is one the planner opens an attach for: the provider's listing of the
@@ -532,7 +541,12 @@ For the shard of each role, the named host:
    (`fn admit` in `failover/zone_loop/plan.rs`), and the operator hold also withholds an in-flight attach (`plan`,
    same file), so a role whose only candidates need a new attach under such a hold is not proven: wait for the
    hold to clear, by [RB-zone-hold](RB-zone-hold.md) for the operator hold, and read the list again before the
-   retirement edit. The edit itself changes one input of the zone host hold (`zone_host_hold` in
+   retirement edit. Under the operator hold a host with a live attach counts as needing none only where a whole
+   listing of the volume's attachments shows its instance at that read: one that the listing omits, or whose
+   listing did not read whole, needs an attach request that the hold withholds. Where the read that shows the operator hold set is the last one, made under
+   `{directory_lock}`, release the lock with no edit made ahead of that wait, since the clear takes it, and read
+   the list again under a fresh lock; where the hold still stands at that runbook's review interval, escalate
+   to `{escalation_owner}`. The edit itself changes one input of the zone host hold (`zone_host_hold` in
    `failover/zone_loop/plan.rs`). The hold needs more hosts short of `retired` that read lost or unknown than
    the zone's largest partition holds, and `Directory::largest_partition` (`failover/zone_loop/directory.rs`)
    leaves a retired host out. So retiring a host of the zone's one largest partition lowers that count by one,
@@ -689,12 +703,18 @@ For the shard of each role, the named host:
    `jq '.observed_us - .started_us'` on a document prints the run age, and either count divided by 1000000
    reads in seconds. An `InvocationID` that reads as recorded shows one run from the first document
    on, whatever a clock reads.
-   The hold has run once two documents that count for the recorded `InvocationID`, each by its own
-   `run.invocation` between two replies as this item states, each read a run age of at least
-   `debt_max_us` and, unless a restart is shown, an `observed_us` at or above the deadline while the
-   `InvocationID` reads as recorded. Where neither one run nor a restart is shown, begin the hold again at a
-   fresh document that omits the shard. A closing reply that reads another state than `active`, or prints no
-   `InvocationID`, is such a reading; where the unit's reply fails again at the new beginning, stop the
+   The hold has run once two documents of distinct ticks show it, each counted by its own `run.invocation`
+   between two replies as this item states, and each at a `directory_version` that still omits the shard. With no
+   restart shown, both count for the recorded `InvocationID` and read an `observed_us` at or above the deadline.
+   Behind a shown restart, both count for one new `InvocationID` whose replies read `active`, and each reads a run
+   age of at least its own `run.debt_max_us`. The wait for the two has a bound, which shows no end of the hold:
+   `debt_max_us` and three tick periods of elapsed time behind the read of the opening document or, behind a shown
+   restart, behind the first reply that prints the new `InvocationID`. With no two such documents then, as under an
+   active unit that publishes nothing new, and behind a second restart, stop the capacity proof, release
+   `{directory_lock}` where this step holds it, and escalate to `{escalation_owner}`. Where neither one run
+   nor a restart is shown, begin the hold again at a fresh document that omits the shard. A closing
+   reply that reads another state than `active`, or prints no `InvocationID`, is such a reading; where the unit's
+   reply fails again at the new beginning, stop the
    capacity proof and escalate to `{escalation_owner}`. Read the hold's end from these tick times and not from the
    time of the read: a document read behind the deadline can be of a tick that began ahead of it, and that tick
    shows nothing of the hold's end. A host with room for one

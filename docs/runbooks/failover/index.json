@@ -80,6 +80,16 @@
      "sha256": null
     },
     {
+     "path": "crates/kestrike/src/host/lane.rs",
+     "symbol": "pub(crate) fn admits_transfer",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/loss.rs",
+     "symbol": "pub(crate) fn marks_written",
+     "sha256": null
+    },
+    {
      "path": "crates/kestrike/src/failover/reconcile.rs",
      "symbol": "pub struct StandbyGate",
      "sha256": null
@@ -121,7 +131,12 @@
     },
     {
      "path": "crates/kestrike/src/failover/restart.rs",
-     "symbol": "pub fn run",
+     "symbol": "pub(crate) fn run",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/zone_loop/reclaim.rs",
+     "symbol": "pub(super) fn detach_reaches",
      "sha256": null
     },
     {
@@ -156,7 +171,7 @@
     },
     {
      "path": "crates/kestrike/src/failover/takeover.rs",
-     "symbol": "pub fn run",
+     "symbol": "pub(crate) fn run",
      "sha256": null
     },
     {
@@ -781,6 +796,61 @@
    "rehearsal": null
   },
   {
+   "id": "RB-client-key",
+   "file": "docs/runbooks/failover/RB-client-key.md",
+   "kind": "procedure",
+   "actions": [
+    {
+     "path": "crates/kestrike/src/host/keys.rs",
+     "symbol": "pub struct PrincipalKeys",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/incarnation.rs",
+     "symbol": "pub fn incarnate",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/recover.rs",
+     "symbol": "pub fn stand_by",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/bin/kestrike-client.rs",
+     "symbol": "fn main",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/net/owner.rs",
+     "symbol": "pub enum DropReason",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/native/wire.rs",
+     "symbol": "pub struct Station",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/net/auth.rs",
+     "symbol": "fn admit_fields",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/net/session.rs",
+     "symbol": "pub struct Sessions",
+     "sha256": null
+    }
+   ],
+   "alarms": [],
+   "status": "DRAFT",
+   "verified_sha256": null,
+   "verified_revision": null,
+   "rungs": [],
+   "paths": [],
+   "limitations": [],
+   "rehearsal": null
+  },
+  {
    "id": "RB-control-plane",
    "file": "docs/runbooks/failover/RB-control-plane.md",
    "kind": "procedure",
@@ -921,7 +991,7 @@
     },
     {
      "path": "crates/kestrike/src/failover/fresh.rs",
-     "symbol": "pub fn run",
+     "symbol": "pub(crate) fn run",
      "sha256": null
     },
     {
@@ -1022,6 +1092,11 @@
    "kind": "procedure",
    "actions": [
     {
+     "path": "crates/kestrike/src/failover/zone_loop/reclaim.rs",
+     "symbol": "pub(super) fn detach_reaches",
+     "sha256": null
+    },
+    {
      "path": "crates/kestrike/src/failover/planned/machine.rs",
      "symbol": "pub fn requested",
      "sha256": null
@@ -1058,7 +1133,7 @@
     },
     {
      "path": "crates/kestrike/src/failover/restart.rs",
-     "symbol": "pub fn run",
+     "symbol": "pub(crate) fn run",
      "sha256": null
     },
     {
@@ -1133,7 +1208,7 @@
     },
     {
      "path": "crates/kestrike/src/failover/takeover.rs",
-     "symbol": "pub fn run",
+     "symbol": "pub(crate) fn run",
      "sha256": null
     },
     {
@@ -1199,6 +1274,16 @@
     {
      "path": "crates/kestrike/src/soak/acceptance.rs",
      "symbol": "pub fn exit_status",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/soak/output.rs",
+     "symbol": "pub(super) fn delivered",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/soak/bound.rs",
+     "symbol": "pub(super) fn started_within",
      "sha256": null
     }
    ],
@@ -1959,6 +2044,11 @@
    "kind": "procedure",
    "actions": [
     {
+     "path": "crates/kestrike/src/failover/zone_loop/plan.rs",
+     "symbol": "pub(crate) fn resumes",
+     "sha256": null
+    },
+    {
      "path": "crates/kestrike/src/failover/rollout/formats.rs",
      "symbol": "pub fn compatible",
      "sha256": null
@@ -2190,7 +2280,8 @@
     "handoff-due",
     "report-label",
     "report-schema",
-    "wave-halted"
+    "wave-halted",
+    "wave-held"
    ],
    "status": "DRAFT",
    "verified_sha256": null,
@@ -2760,7 +2851,7 @@
     },
     {
      "path": "crates/kestrike/src/failover/zone_loop/plan.rs",
-     "symbol": "fn name_foreign",
+     "symbol": "pub(super) fn name_foreign",
      "sha256": null
     },
     {
@@ -3565,7 +3656,7 @@
    "actions": [
     {
      "path": "crates/kestrike/src/failover/fresh.rs",
-     "symbol": "pub fn run",
+     "symbol": "pub(crate) fn run",
      "sha256": null
     },
     {
@@ -3575,7 +3666,7 @@
     },
     {
      "path": "crates/kestrike/src/failover/restart.rs",
-     "symbol": "pub fn run",
+     "symbol": "pub(crate) fn run",
      "sha256": null
     },
     {
@@ -3739,7 +3830,7 @@
     },
     {
      "path": "crates/kestrike/src/failover/restart.rs",
-     "symbol": "pub fn run",
+     "symbol": "pub(crate) fn run",
      "sha256": null
     },
     {
@@ -3814,7 +3905,7 @@
    "actions": [
     {
      "path": "crates/kestrike/src/failover/restart.rs",
-     "symbol": "pub fn run",
+     "symbol": "pub(crate) fn run",
      "sha256": null
     },
     {
@@ -3849,7 +3940,7 @@
     },
     {
      "path": "crates/kestrike/src/failover/takeover.rs",
-     "symbol": "pub fn run",
+     "symbol": "pub(crate) fn run",
      "sha256": null
     },
     {

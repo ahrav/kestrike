@@ -9,7 +9,7 @@
 | Applies to / excludes | A shard whose standby attach is closed by an attach bound, and the three stalls an operator can act on. Excludes a full census ([RB-census](RB-census.md)). |
 | Entry conditions | One of the entry points below. |
 | Global abort | A step would detach, end or release an attach by hand while the loop's reclamation can still do it, or edit a volume record. |
-| Required access | `{state_dir}`; `{report_viewer}`; `{ec2_read_role}`; `{store_read_role}`, with the scan of `{store_table}` that step K2 runs; `{config}` (the zone's `owner.registrant_max`, `detach_settle_us` and `attach_stuck_us`); `{directory_file}` on `{reconciler_host}` (a host's instance), for step 1's Deviation and for step K2; for step K2 also the host's instance control `{instance_control}` or control of its supervisor. The stop itself: `TBD - BLOCKS EXECUTION`. |
+| Required access | `{state_dir}`; `{report_viewer}`; `{ec2_read_role}`; `{store_read_role}`, with the scan of `{store_table}` that step K2 runs; `{config}` (the zone's `owner.registrant_max`, `detach_settle_us` and `attach_stuck_us`); `{directory_file}` on `{reconciler_host}` (a host's instance), for step 1's Deviation and for step K2; for step K2 also the host's instance control `{instance_control}` or control of its supervisor. The stop itself: `TBD - BLOCKS EXECUTION`. The decoder `kestrike-record`, for each store record that this runbook decodes: built from `main`'s head and put on `PATH` as [reading a store record](README.md#reading-a-store-record) states, on a host that holds the native SPDK install the crate links. On a host with no such install the read stops, as that section states. |
 | Decision authority | `{oncall}` for the read-only steps; `{oncall}` and `{approver}` for the stop of step K2. The recovery acts of step P1 are steps of the owner's runbook ([RB-blocker](RB-blocker.md), [RB-hold-device](RB-hold-device.md)) and are decided as that runbook states. |
 | Highest effect and overlays | IRREVERSIBLE, HIGH-BLAST-RADIUS, TWO-PERSON-REQUIRED (step K2, the stop of a registering process: it can turn the host-wide health bit false, which can move each shard the host owns that names a standby on another host and that the host's unhealthy heartbeat leaves out, and no step returns a committed takeover). [RB-blocker](RB-blocker.md) gives the stop of a host's owner process this class in its steps T2 and V2. The recovery acts of step P1 run as steps of the owner's runbook, under the effect classes and approvals of that runbook. |
 | Execution ownership | `{oncall}` executes; `{approver}` observes step K2. |
@@ -28,7 +28,9 @@ whose enrolled pair the record holds only once the record's owner serves (`end_d
 owner drops the ended pair once a Report it submitted past its fencing boundary shows the pair's key absent; the
 loop detaches the entry once its latest entry is ended with no pair, and marks it gone after two settled listings
 without its instance, `detach_settle_us` (300 s) apart; a full record sheds a gone entry at the next standby
-attach. On a full volume that holds `MAX_ATTACHED` live attaches and reads `Closed`, the plan also ends one
+attach. A host whose entry reads gone takes its next one on that volume one tick and `detach_settle_us` behind the
+second survey that finds it so (`ZoneLoop::detach_reaches` in `failover/zone_loop/reclaim.rs`): until then its census
+slot stands with no entry and holds an enrollment in flight. On a full volume that holds `MAX_ATTACHED` live attaches and reads `Closed`, the plan also ends one
 reclaimable attach outside the owner and standby roles so that a chosen candidate can attach (`Zone::crowded` in
 `failover/zone_loop/plan.rs`). That end passes over the attach of a host that reads live while DEPOSED-WAITS
 holds the host back, and takes the next such attach in entry order; once that host reads other than live, the
@@ -186,7 +188,8 @@ hold once the gate opens; until then each reads `TBD - BLOCKS EXECUTION`.
   such a row and no bullet below applies: read the record's state, creation source, lineage, modification and
   layout, and escalate to `{escalation_owner}` with the row and the record. For a host with
   no live attach the checks run in the order `OwnEntry`, `LiveCap`, `EntryCap` for a full entry list, the next
-  entry's key (`EntryCap` or `KeyTaken`), `PairCap` (`Closed::of` in `failover/standbys.rs`). An earlier bound
+  entry's key (`EntryCap` or `KeyTaken`), `PairCap` (`Closed::of` in `failover/standbys.rs`), and behind them the
+  room for the marks still owed (`EntryCap`, `Zone::closed` in `failover/zone_loop/plan.rs`). An earlier bound
   can therefore stand in front of a full pair set, so match on the record's entries and pairs, not on the bound
   alone:
   - an `Ended` entry whose pair the record still holds, because its host keeps registering under its key (a
@@ -242,9 +245,10 @@ hold once the gate opens; until then each reads `TBD - BLOCKS EXECUTION`.
     fence's mark whose gone entry the record no longer holds. Only an `Ended` entry turns gone, so no reclaim
     frees that host and stall 2 has no entry to read. A detach that binds no instance, a mark among them,
     leaves the record by one write alone: a takeover fence's mark, written on a record of `MAX_EVENTS` (16)
-    entries, removes the record's leading run (`VolumeRecord::leading_run` in `failover/records.rs`; the
-    `KeyTaken` bullet below states the run and what ends it). The detach leaves with that run once every
-    event ahead of it in the record is a gone entry of the run or another such detach; the host then holds no
+    entries, removes the oldest event of the record's leading run (`VolumeRecord::leading_run` in
+    `failover/records.rs`; the `KeyTaken` bullet below states the run and what ends it) and each such detach right
+    behind it. The detach leaves with one of those writes once every event ahead of it in the record is a gone entry
+    of the run or another such detach; the host then holds no
     event of the record and reads as a host with no entry. A force-detach joins no run and stays. No operator
     act frees the host on this tree; escalate to `{escalation_owner}` with the record. The loop moves a census
     entry off such a host to another candidate, so a shard reads this bound only while no other candidate takes
@@ -272,8 +276,10 @@ hold once the gate opens; until then each reads `TBD - BLOCKS EXECUTION`.
     (`Reconciler::mark_deposed` in `failover/reconcile.rs`), and each standby that follows leaves one attach entry, so a volume that takes
     fenced takeovers fills with marks as well as with entries. A standby attach sheds the fewest gone entries
     that leave each owed mark its row, one at least on a full record, and no
-    mark. A mark leaves with the record's leading run alone, which the next fence's mark removes when it is
-    written on a record of `MAX_EVENTS` entries (`VolumeRecord::leading_run` in `failover/records.rs`): from
+    mark. A mark leaves with the record's leading run alone. The next fence's mark, written on a record of
+    `MAX_EVENTS` entries, removes the oldest event of that run and each detach that binds no instance right behind it,
+    and leaves the rest of the run to later marks (`mark_drops` in `failover/reconcile.rs`), so at most one entry that
+    binds an instance goes for each mark. The run (`VolumeRecord::leading_run` in `failover/records.rs`) stands from
     the record's first event on, each gone entry that binds the fenced host's instance or an instance that
     both listings of that mark omit, and each detach that binds no instance, up to the first other event. With
     an empty run that write removes one gone entry the record can shed under the same listings, and with no
@@ -313,7 +319,12 @@ hold once the gate opens; until then each reads `TBD - BLOCKS EXECUTION`.
     [RB-retirement step F1](RB-retirement.md#step-f1-find-what-stops-the-fence). While the owner holds no live
     attach the same rule closes a new attach: the row reads `EntryCap` where the record that the attach would
     leave has no place for each mark still owed (`mark_reserved` in `failover/standbys.rs`). A gone entry on the
-    attaching host's own instance gives no place there.
+    attaching host's own instance gives no place there. A pending replacement receipt is the second cause, also
+    while the owner's attach is live: the flip that the receipt owes writes a mark for each displaced host, and the
+    plan closes a new attach that would take one of those rows (`Zone::closed` in `failover/zone_loop/plan.rs`, by
+    `attach_crowds`). It shows on a row where the receipt reads `held: false`, the active volume reads available and
+    the record names no spare of the receipt; every other pending receipt gives a `Replacing` or `ReplacementHeld`
+    row with `closed` null. Read `replacement#<shard>` beside the volume's record to tell the two causes apart.
   - `LiveCap`: the record holds `MAX_ATTACHED` live attaches, each of another host than the one the row judged.
     A shard record names one owner and at most one standby, so at least one of the three belongs to a host the
     record names in neither role. Read the latest event of each such host and the pair the record pins to it:

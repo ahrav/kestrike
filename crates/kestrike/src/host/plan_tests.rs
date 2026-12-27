@@ -39,6 +39,7 @@ use crate::host::renewal::Renewal;
 use crate::host::serve::loop_tests::ROUND_US;
 use crate::host::serve::tests::{Wire, inline, unread};
 use crate::host::serve::{Attachment, Endpoint, Served, bring_up, serve};
+use crate::host::time_namespace::Source;
 use crate::host::{Exit, HostGate};
 use crate::index::KeyHasher;
 use crate::native::{Burst, EnaPort, PacketMempool, SOURCE_PORTS, Station, Wire as Addressing};
@@ -1235,7 +1236,7 @@ fn tenure(
     );
     let mut attempts = RecoveryStatus::NO_ATTEMPT;
     let recovered = recover(
-        &gate,
+        (&gate, &Source::INITIAL),
         (role, reached_over(&volume.store)),
         (&inputs(), &[]),
         Sources {
@@ -1378,7 +1379,7 @@ fn served<D: Disk>(
     let unread = unread(&link);
     let owner = inline(|| {
         bring_up(
-            &gate,
+            (&gate, &Source::INITIAL),
             recovered,
             attachment,
             endpoint,
@@ -1709,14 +1710,18 @@ fn the_caps_are_refused_over_a_storage_whose_watermarks_are_not_the_plans() {
     };
     let (_, smaller) = sized(6, 8_128);
     let words = "the storage holds other maintenance watermarks than the plan's: \
-        Some(VolumeWatermarks { low_units: 13, min_free_slots: 8, retired_units: 6 }) against \
-        Some(VolumeWatermarks { low_units: 21, min_free_slots: 8, retired_units: 10 })";
+        Some(VolumeWatermarks { low_units: 13, min_free_slots: 8, retired_units: 6, apart_units: 27, read_units: 3, \
+        spare_rights: 1 }) against \
+        Some(VolumeWatermarks { low_units: 21, min_free_slots: 8, retired_units: 10, apart_units: 45, read_units: 5, \
+        spare_rights: 1 })";
     assert_eq!(plan.owner(&smaller), Err(words.to_owned()));
     // The free-slot floor alone differs.
     let (_, seven) = sized(7, 16 << 10);
     let words = "the storage holds other maintenance watermarks than the plan's: \
-        Some(VolumeWatermarks { low_units: 21, min_free_slots: 9, retired_units: 10 }) against \
-        Some(VolumeWatermarks { low_units: 21, min_free_slots: 8, retired_units: 10 })";
+        Some(VolumeWatermarks { low_units: 21, min_free_slots: 9, retired_units: 10, apart_units: 45, read_units: 5, \
+        spare_rights: 1 }) against \
+        Some(VolumeWatermarks { low_units: 21, min_free_slots: 8, retired_units: 10, apart_units: 45, read_units: 5, \
+        spare_rights: 1 })";
     assert_eq!(plan.owner(&seven), Err(words.to_owned()));
     // The retired allowance alone differs.
     let (four, _) = sized(4, 16 << 10);
@@ -1725,11 +1730,16 @@ fn the_caps_are_refused_over_a_storage_whose_watermarks_are_not_the_plans() {
             low_units: 21,
             min_free_slots: 6,
             retired_units: 15,
+            apart_units: 45,
+            read_units: 5,
+            spare_rights: 1,
         })
     });
     let words = "the storage holds other maintenance watermarks than the plan's: \
-        Some(VolumeWatermarks { low_units: 21, min_free_slots: 6, retired_units: 15 }) against \
-        Some(VolumeWatermarks { low_units: 21, min_free_slots: 6, retired_units: 10 })";
+        Some(VolumeWatermarks { low_units: 21, min_free_slots: 6, retired_units: 15, apart_units: 45, read_units: 5, \
+        spare_rights: 1 }) against \
+        Some(VolumeWatermarks { low_units: 21, min_free_slots: 6, retired_units: 10, apart_units: 45, read_units: 5, \
+        spare_rights: 1 })";
     assert_eq!(four.owner(&allowance), Err(words.to_owned()));
     // The low-unit mark alone differs.
     let (wide, _) = sized(4, 24 << 10);
@@ -1738,11 +1748,16 @@ fn the_caps_are_refused_over_a_storage_whose_watermarks_are_not_the_plans() {
             low_units: 30,
             min_free_slots: 6,
             retired_units: 14,
+            apart_units: 63,
+            read_units: 7,
+            spare_rights: 1,
         })
     });
     let words = "the storage holds other maintenance watermarks than the plan's: \
-        Some(VolumeWatermarks { low_units: 30, min_free_slots: 6, retired_units: 14 }) against \
-        Some(VolumeWatermarks { low_units: 29, min_free_slots: 6, retired_units: 14 })";
+        Some(VolumeWatermarks { low_units: 30, min_free_slots: 6, retired_units: 14, apart_units: 63, read_units: 7, \
+        spare_rights: 1 }) against \
+        Some(VolumeWatermarks { low_units: 29, min_free_slots: 6, retired_units: 14, apart_units: 63, read_units: 7, \
+        spare_rights: 1 })";
     assert_eq!(wide.owner(&low), Err(words.to_owned()));
 }
 
@@ -2278,7 +2293,10 @@ fn a_full_journal_at_the_ceiling_fits_the_starts_budget_beside_the_warm_attachs_
         .expect("the arena validates")
         .pool(PoolKind::Maintenance);
     assert_eq!(window.buffer_len, 16_384);
-    let read = SlotReader::estimate(&layout, manifest, (&limits, 1), 16_384);
+    // The plan budgets two 16 KiB input windows at 24 output bytes per input byte.
+    let funds = super::recovery(cpus(), 12, 0).expect("the smallest guard");
+    assert_eq!((funds.input_bytes, funds.output_bytes), (32_768, 786_432));
+    let read = SlotReader::estimate(&layout, manifest, (&limits, 1), (16_384, 2));
     let read = read.expect("an estimate inside its type");
     // The warm attach's own estimate at 136 bytes an entry, and two guards more of the plan's limit.
     let warm = 1_835_008 * 136 + 2 * (1 << 26);

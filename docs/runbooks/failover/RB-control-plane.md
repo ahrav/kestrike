@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 41 |
+| Revision | 47 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -428,7 +428,9 @@
   - `failed at Credentials`: the read of the instance role's credentials failed ahead of any request to EC2,
     and the kind names the metadata service's answer
     ([the reconciler guide](../../agents/reconciler.md#credential-read)). Escalate to `{escalation_owner}` with
-    the line.
+    the line and, where its kind reads `invalid data`, with the time `date -u` prints on `{reconciler_host}`
+    beside a reference clock's: a host clock that runs ahead of the credentials' `Expiration` reads a sound
+    answer so.
   - `answered HTTP 403 with the code UnauthorizedOperation`: a denial for the role the listing signed as; the
     principal lost an action. Escalate to `{escalation_owner}` with the line and the principal.
   - `with the code RequestLimitExceeded`: a throttle of that role's calls. `AuthFailure` or `RequestExpired`:
@@ -530,15 +532,16 @@
   time zone: `%Z` prints a change so, and `--timestamp=unix` prints the start as
   `ExecMainStartTimestamp=@<seconds>`. The
   run can have read another configuration than
-  the unit's, or the documents can be of two runs of the unit, in each of six cases: the later change is at
+  the unit's, or the documents can be of two runs of the unit, in each of seven cases: the later change is at
   or after the start, which prints in whole seconds, so that a change inside the start's second counts as
   after it, and so does a change inside the second before it, since the kernel stamps a file's change from
   a coarser clock than the start is read from and a change just behind the start can print the second
   before it: on counts that is a later change that reads at or above the start's seconds less 1; two
   readings of the start differ; a reading fails; a step of the wall clock between the
   times cannot be ruled out, since each of these times is that clock's; a document this comparison uses
-  names another invocation than the replies', or none; or at a reading the unit does not read `active`, or its `InvocationID` at a
-  later reading differs from the first reading's. Equal readings of the start, with one `InvocationID` and the
+  names another invocation than the replies', or none; at a reading the unit does not read `active`, or its `InvocationID` at a
+  later reading differs from the first reading's; or the resolution of the path of `{config}` is not shown
+  unchanged since the start, by the rule above. Equal readings of the start, with one `InvocationID` and the
   state `active` at each reading, show that one invocation of the unit ran from the first reading to the
   last,
   and not that the running process published the first document: a document counts as that process's only
@@ -550,7 +553,8 @@
   a change that a file server stamped is no such reading and shows no order. Record
   each count, a change's and the start's, with its time in UTC
   ([the recipe](README.md#reading-the-reconciler-status)). In
-  each of the first four cases escalate on the unit's documents and record the run apart. In the
+  each of the first four cases escalate on the unit's documents and record the run apart. The seventh takes
+  the same route. In the
   fifth, for the closing document, wait inside this step's timeout for the unit's next document and compare
   with that one, or escalate
   on the unit's documents and record the run apart; take step 1's directory branch on no document that
@@ -869,7 +873,8 @@
     A `DescribeTable call failed` line with `stage: Credentials`: the read of the instance role's
     credentials failed ahead of any request to the store
     ([the reconciler guide](../../agents/reconciler.md#credential-read)); escalate to `{escalation_owner}` with
-    the line, issue no start and stop nothing. A unit that reads `inactive` has no restart of its own: once the
+    the line and, for `kind: InvalidData`, with the time `date -u` prints on `{reconciler_host}` beside a
+    reference clock's, issue no start and stop nothing. A unit that reads `inactive` has no restart of its own: once the
     line's party reports the cause ended, take the read ahead of a start below. Where the journal already holds two runs in a row that ended by
     exit 1, issue no start either. In every other case read the unit
     again directly ahead of the start, in one reply:
@@ -948,8 +953,15 @@
     of `{config}`, as step 2 states. The report that a line on a readable key file owes is owed for the path
     the line names, also where `{config}` names another file now.
     - `configuration file: ...`, `configuration field ...` or `zone configuration refused: ...`, a refused
-      `{config}`: keep a copy of the file as found, change only the field, owner or mode the error names, and
-      start; the copy put back undoes the repair, and the service reads the file only at a start. A refused
+      `{config}`: keep a copy of the file as found in a directory that is no parent directory of `{config}`,
+      change only the field, owner or mode the error names, and
+      start once `date -u +%s` on `{reconciler_host}` reads 2 or more above the changes of `{config}` and of each
+      parent directory of its path (`sudo stat -c '%Z' --` on each), as
+      [RB-census step 3](RB-census.md#step-3-raise-the-cap) does: an earlier start leaves step 2's comparison
+      unmet until the unit's next start. Where the clock does not read so behind `sleep 10`, keep the unit
+      stopped and escalate to `{escalation_owner}`. The copy put back undoes the repair, takes the same wait
+      ahead of a start, and the service reads the file only
+      at a start. A refused
       field takes its value from the last configuration the service admitted, as the deployment's record or
       the copy kept at an earlier repair holds it; with no such record the change has no target proof: keep
       the unit stopped and escalate to `{escalation_owner}`. A
@@ -1059,6 +1071,14 @@
       - `refused: DuplicateKey(Host(N)): host N has two report keys or two request keys`
       - ``refused: SharedKey(Host(N)): a key of host N holds the value of an earlier entry of `report_keys` or `request_keys` ``
       - ``refused: UnlistedKey(Host(N)): a key names host N, which `hosts` does not list``
+      - ``refused: TooManyDisks: the file lists more than 4096 disks``
+      - ``refused: UnlistedDisk(Host(N)): a disk names host N, which `hosts` does not list``
+      - ``refused: ForeignDisk(Host(N)): a disk names host N, which `hosts` lists in another zone than the directory's``
+      - ``refused: SharedDisk(Host(N)): a disk of host N has the reach `shared`, and `disks` takes `instance` or `attached` ``
+      - ``refused: EmptyDisk(Host(N)): a disk of host N has 0 `units` ``
+      - ``refused: DuplicateDisk(Host(N)): a disk of host N names the volume of an earlier entry of `disks` ``
+      - ``the volume of a disk of host N: expected `vol-` and 1 to 17 lowercase hexadecimal digits``
+      - `` `disks` in a file of format 2: raise `format` to 3 once every loop of the zone runs a build that reads format 3 ``
       - `the report key of host N: expected 64 lowercase hexadecimal digits`, and the same behind
         `the request key of host N`
       - `an unknown field at line L column C`, `an unknown variant at line L column C`,
@@ -1071,10 +1091,11 @@
       - An error of the content that names what to change and lies outside the key lists: a named field other
         than `format`, `report_keys`, `request_keys` and the fields of their entries, the number or the instance
         of a host in `hosts`, a shard, or a `refused: ...` that carries a host or a shard, or `RolesMax` (the
-        field `host_roles_max`), and is none of the five of the key case below. Repair it under
+        field `host_roles_max`), and is none of the five of the key case below and no error of `disks`, whose
+        case follows this one. Repair it under
         [the directory-file edit rules](README.md#editing-the-directory-file): hold `{directory_lock}`, change
         only what the error names, raise `version` by one, write the new file, and check and install it as
-        those rules state; the previous content at a higher version undoes it. The rules' status proof needs a running
+        those rules state; the previous content at a higher version undoes it. The rules' target proof needs a running
         tick, which a unit stopped on exit 2 does not give, so the approver's check stands in its place. The
         rules' `check` exits 2 there with `uncompared`, since the configured file fails its check: the rules'
         part 4 then prints `exit 2 candidate lines 1` and keeps the line in `$refusal`, a file of the
@@ -1082,6 +1103,14 @@
         naming `{directory_file}` and the journal's error, opens the repair, and `check` and `install` then run
         with `--uncompared`, as [the rules state](README.md#editing-the-directory-file). Then
         start.
+      - An error of `disks` or of one of its entries, `host 0` where that entry is one of them included, takes the
+        same repair by the same rules, and the change is a removal alone: take out each entry that the line's
+        condition fits, and for `DuplicateDisk(..)` each entry of that volume, since no field of the file shows
+        which host holds the disk. Under the line for a file of format 2, take the whole list out and leave
+        `format` as it is: format 3 waits until every loop of the zone runs a build that reads it
+        ([the zone's local disks](../../agents/reconciler.md#the-zones-local-disks)). The pick of a disk for a
+        shard's next generation goes over the list, and no tick of the loop calls that pick, so a removal changes
+        no shard. A later edit lists the disk again, behind a reading of the disk on its host.
       - A key error has no repair in this step. It is every error of `report_keys`, of `request_keys` or of
         one of their entries: `the report key of host N` or `the request key of host N` (a key that is not 64
         lowercase hexadecimal digits); a parse error that names `report_keys` or `request_keys`; a missing or
@@ -1121,11 +1150,13 @@
         `{escalation_owner}` with the error.
       - Every other reading has no repair in this step: a file that is absent (`No such file or directory`), is
         no regular file (`not a regular file`) or is larger than the service reads
-        (`larger than 4194304 bytes`), a file of another format (`format N, expected 2`, or a parse error that
-        names a missing `format`), a parse error that names a line and column and no field (a JSON syntax
-        error, a value of the wrong type, an unknown variant or an unknown field), `refused: TooMany`, which
-        judges the whole listing (more hosts, keys or shards than a directory may hold) and names no entry, and
-        an error that the owner and mode do not explain. A file of format 1 holds
+        (`larger than 4194304 bytes`), a file of another format (`format N, expected 2 or 3`, or a parse error
+        that names a missing `format`), a parse error that names a line and column and no field (a JSON syntax
+        error, a value of the wrong type, an unknown variant or an unknown field), `refused: TooMany` and
+        `refused: TooManyDisks`, which judge a whole list (more hosts, keys, shards or disks than a directory may
+        hold) and name no entry, and an error that the owner and mode do not explain. The line
+        `format 3, expected 2` is an earlier build's over a file of format 3: the installed executable is behind
+        the file ([RB-rollback](RB-rollback.md#what-the-code-does)). A file of format 1 holds
         report keys alone: a changed number leaves its planned-request keys missing, and the key case above
         gives every new key to `{key_custodian}`. Keep the unit stopped and escalate to `{escalation_owner}`.
     - `status key file: ...`: the file that `status_key` of `{config}` names failed its read or its content check
@@ -1194,30 +1225,31 @@
     another zone: leave the unit running and escalate as that case says. For a key error the one repair here is
     the restore of the last admitted content named below, its keys included; this step writes no new key value
     (the key case above).
-    The rules' status proof cannot hold here
-    either: a refused or unread document reads no `admitted`, which that proof asks, and the last admitted status
-    can be older than the bad file. In its place `{approver}` checks the change against the document's
-    `directory_read` and the last content the loop admitted, which is the previous file where an edit broke it
-    (the rules' words: restore the previous content at a version above both the admitted version and the
-    refused version, by their repair with `--prior` and the kept copy). The refusal counts only as those rules
-    hold it, read afresh under the lock: with `{directory_lock}` held, read the unit's reply and the `tick` and
-    the `run.invocation` of the document in place as the baseline, and wait for a document that counts, whose
-    `run.directory` reads `{directory_file}` and whose `tick` reads two or more above the baseline. Act on its
-    `directory_read` alone. `admitted`: repair nothing. `refused`: the approved restore. `unread`: no restore
-    and no rewrite on a running unit, whatever its `kind` reads, so change nothing and escalate to
-    `{escalation_owner}`. The journal's line of that `tick` is evidence of the cause, and the cause it names
-    decides nothing. The line's path is the file the unit rereads, the `directory` of the `{config}` it loaded at
-    its start: repair only where that path equals `{directory_file}` and the path the repair names, and where it
-    differs repair nothing, leave the unit running and escalate to `{escalation_owner}` and
-    `{escalation_security}` with the line and both paths. This branch runs
-    no part 5, so its wait starts at the read of the baseline and ends three tick periods behind it: with no
-    such document then, repair nothing, release `{directory_lock}`, leave the unit running and escalate to
-    `{escalation_owner}` with the baseline and the last document. The lock is held through the restore.
+    The rules' target proof cannot hold here: a refused or unread document reads no `admitted`, which that proof
+    asks, and the last admitted status can be older than the bad file. In its place `{approver}` checks the change
+    against the document's `directory_read` and the last content the loop admitted, which is the previous file where
+    an edit broke it (the rules' words: restore the previous content at a version above both the admitted version
+    and the refused version, by their repair with `--prior` and the kept copy). The refusal counts only as those
+    rules hold it, read afresh under the lock: with `{directory_lock}` held, take their reading, whose baseline is
+    the first document that carries the `InvocationID` of the `active` reply as its `run.invocation`, and whose
+    deadline is three tick periods behind the read of that baseline. Read `run.directory` of the baseline and of each
+    later document of the running unit first: it is the path that the unit rereads. Where it reads another path than
+    `{directory_file}`, or `null`, wait for no further document and repair nothing: release `{directory_lock}`,
+    leave the unit running and escalate to `{escalation_owner}` and `{escalation_security}` with the document and
+    both paths. Where it reads `{directory_file}`, act on the `directory_read` of a document whose `tick` reads two
+    or more above the baseline, and on nothing else. `admitted`: repair nothing and release `{directory_lock}`.
+    `refused`: the approved restore. `unread`: no restore and no rewrite on a running unit, whatever its `kind`
+    reads, so change nothing, release `{directory_lock}` and escalate to `{escalation_owner}`. The
+    journal's line of that `tick` is evidence of the cause: it decides nothing, and the repair waits for none. With
+    no such document at the deadline, repair nothing, release `{directory_lock}`, leave the unit running
+    and escalate to `{escalation_owner}` with the baseline and the last document. The lock is held through the
+    restore and until it ends as the rules' edit does.
     With no copy of an admitted content the repair has no
-    target proof: stop and escalate to `{escalation_owner}`. The loop rereads the file at its next tick; the next
-    document reads the new `directory_version`, and `complete.instances`, `complete.volumes` and
-    `complete.store` read true again where no listing or store read fails. `complete.reports` stays false
-    while the admitted directory lists a host in the zone: the report source answers `Unreachable` for every host
+    target proof: release `{directory_lock}`, leave the unit running and escalate to `{escalation_owner}`. The
+    loop rereads the file at its next tick; the next document reads the new `directory_version`, and
+    `complete.instances`, `complete.volumes` and `complete.store` read true again where no listing or store
+    read fails. `complete.reports` stays false while the admitted directory lists a host in the zone: the report
+    source answers `Unreachable` for every host
     on this tree ([the reconciler guide](../../agents/reconciler.md#status-output)), so a false
     `complete.reports` does not show that the repair failed.
   - A running unit that prints no line (step 1): the silence by itself shows no stall. The run prints a tick's
@@ -1258,7 +1290,8 @@
     `Log`: first read whether a mount covers the entry
     (`findmnt -n -o SOURCE,TARGET,FSTYPE {state_dir}/watermark`). A printed line: a raise refused a path that
     names another file than the one the service holds, a link count read by that path is the covering file's, and
-    the branch below for exit 4 with `the file watermark stands on another mount than its directory` applies,
+    the branch below for exit 4 with
+    `the file watermark stands on another mount (mount ID <m>) than its directory (mount ID <n>)` applies,
     with no start. No line: this does not show that no mount covered the entry, since `findmnt` reads the mount
     table of the shell that runs it, the unit has a mount namespace of its own (`ProtectSystem=strict` and
     `PrivateTmp=yes` in `kestrike-reconciler.service`), and a cover can be gone by the time an operator looks.
@@ -1300,8 +1333,12 @@
     (`sudo cp -p {state_dir}/watermark <name>`), which is a file of its own. A name inside another service's state
     directory, a name whose use you cannot establish, a listing that shows fewer names than the count, or a count
     that stays above 1: keep the unit stopped and escalate to `{escalation_owner}` with the count and the listing.
-  - 4 with `the file watermark stands on another mount than its directory`: a mount covers the entry
-    `{state_dir}/watermark`, as a bind mount of another file at that name does. A line that names a kept staging
+  - 4 with `the file watermark stands on another mount (mount ID <m>) than its directory (mount ID <n>)`: a
+    mount covers the entry `{state_dir}/watermark`, as a bind mount of another file at that name does. The
+    line's two numbers are the mount IDs of the file and of its directory, in that order, as the service read
+    them in the unit's own mount namespace: `/proc/self/mountinfo` names a mount by the first field of its
+    line, and in a shell's table the same numbers can name other mounts, so send the numbers with the
+    journal's line and look them up in no shell. A line that names a kept staging
     entry and holds that text as its cause arrives here as well, ahead of any move of the staging entry. The
     service refused the mounted
     file ahead of every read, write and sync of it
@@ -1321,11 +1358,13 @@
     A line that names a kept staging entry and holds that text as its cause arrives here as well, ahead of any
     move of the staging entry. The line shows neither a cover nor its absence. Restore nothing and run no `init`;
     keep the unit stopped and escalate to `{escalation_owner}` with the journal's line.
-  - 4 with `the file watermark.tmp stands on another mount than its directory` or
+  - 4 with
+    `the file watermark.tmp stands on another mount (mount ID <m>) than its directory (mount ID <n>)` or
     `the kernel reports no mount ID for the file watermark.tmp or for its directory` as the cause of a kept
     staging entry: the open's sweep holds each staging entry it pins to the state directory's mount ahead of
     every read of the entry's bytes, and it did not show this one to stand there, as where a mount covers
-    `{state_dir}/watermark.tmp`. The sweep read no byte and removed no entry at that name. Make no move of the
+    `{state_dir}/watermark.tmp`. The two numbers are read as in the branch above for the file `watermark`. The
+    sweep read no byte and removed no entry at that name. Make no move of the
     entry, restore nothing and run no `init`; keep the unit stopped and escalate to `{escalation_owner}` with
     the journal's line and the kernel release (`uname -r`).
   - 4 with a kept staging entry's line that ends
@@ -1525,10 +1564,9 @@ Read the document's `owed` beside the rows: the number of abandons the loop owes
   volume and then moves the shard's replacement receipt to its next attempt, and the loop keeps an entry for it in
   its memory from the write it spends on it until that receipt write commits or the entry ends in another way
   that ABANDON-OWED states ([RB-orphan-cleanup](RB-orphan-cleanup.md) step 2 reads that rule). On this tree the service actuates no step, so `owed` reads 0 on every tick. A
-  restarted loop starts at 0 as well: it holds no entry of an earlier run, and it reads a receipt whose abandon
-  that run owed as a rejection, which waits for the operator until the volume reads lost again on a complete view
-  over the loss run, where the loop abandons it anew over a retired record that is paired with the shard
-  ([RB-orphan-cleanup](RB-orphan-cleanup.md) step 2).
+  restarted loop starts at 0 as well: it holds no entry of an earlier run, and it ends an attempt whose abandon
+  that run owed from the records, on the readings that [RB-orphan-cleanup](RB-orphan-cleanup.md) step 2 lists; over
+  a lost active volume with none of them the receipt waits for the operator as a rejection's does.
 - **Expected invariant:** the warm-up hold reads on (`holds.warm_up`) until the settle time passed and each source
   read complete once; with the report source answering `Unreachable`, it stays on while the directory lists a host
   in the zone.
@@ -1549,7 +1587,9 @@ Read the document's `owed` beside the rows: the number of abandons the loop owes
   write budget, the surveys leave the shard's records unread, or another build stored the shard's record in a format outside the shard record write range this reconciler's build declares: the loop plans no step for a shard whose record it cannot store (`Zone::unwritten` in `failover/zone_loop/plan.rs`), so an entry that stands on that record stays. The count names no shard and no cause, and at 64
   (`OWED_MAX`) the loop refuses the abandon of a further shard ahead of its writes. Read next the rows that can
   be the shard of such an abandon, which holds a receipt at `Created`: a row whose state reads `Replacing` with
-  `phase` `Created`, or reads `ReplacementHeld`, `RetirementRequested` or `Unobserved`. Read each such row's volume as step 5's
+  `phase` `Created`, or reads `ReplacementHeld`, `RetirementRequested` or `Unobserved`, or, over an active volume that
+  reads available with no named spare, any state that the shard's own records give it, as `Protected` or
+  `Enrolling` (`resumes` in `failover/zone_loop/plan.rs`). Read each such row's volume as step 5's
   Deviation of [RB-correlated-hold](RB-correlated-hold.md) and step 2 of
   [RB-orphan-cleanup](RB-orphan-cleanup.md) read a retired volume under its receipt, and read the journal's
   `tick <n>: store:` lines and `complete.store` of the same ticks
@@ -1602,6 +1642,8 @@ evaluator all read so. Four lines of the unit's journal tell an overrun, a slow 
 - `tick started <n> us after the previous one, more than 2 tick periods (<g> us)`, then the words on a previous
   tick that ran over and on the restart: a gap. The tick started past the bound behind the one before, whatever
   held the loop between the two, and the zone's dwells, absence counts and error runs started again at that tick.
+  The unit's `StandardOutput=journal` and `StandardError=inherit` keep this line and the status lines in the one
+  order by which the next paragraph reads its tick.
 
 Read the lines of one tick together. One tick can print all four: the gap line at its start and, behind its
 status line, the overrun line, the line on a slow publish and the line on no progress, in that order
@@ -1764,7 +1806,9 @@ directory and the host disagree on, after a key change on one side, or a report 
   (`TBD - BLOCKS EXECUTION`: no command prints a host's report key); read the directory's `version` history for a
   key edit. On this tree the reconciler's report source answers `Unreachable` for every host, so no report reaches
   the tag check and `report-forged` cannot fire from the service.
-- **Expected invariant:** a refused report changes no state of the loop.
+- **Expected invariant:** a refused report leaves in place the last report that the loop accepted from the host. It
+  clears the measured gap of that held report, so a nomination in it ends no owner until the host's next accepted
+  report ([the reconciler guide](../../agents/reconciler.md#a-tick-that-runs-over)).
 - **Timeout:** none.
 - **Deviation:** the keys agree: treat the report as forged; escalate to `{escalation_security}`.
 - **Retry or reconcile:** none.

@@ -393,6 +393,13 @@ pub struct Flipped {
 }
 
 impl Flipped {
+    fn of(written: &ShardRecord) -> Self {
+        Self {
+            shard: written.shard,
+            generation: written.generation,
+        }
+    }
+
     pub fn shard(&self) -> Shard {
         self.shard
     }
@@ -404,7 +411,7 @@ impl Flipped {
 
 /// The acknowledged success of the client's own `E` bump of `shard` from `attempt` to `attempt + 1` at
 /// `generation`, on a record naming `owner` after the write: the same owner for [`Client::bump`] and
-/// [`Client::bump_bound`], the standby for [`Client::take_over`]. Only these three methods produce [`Bumped`], each
+/// [`Client::bump_bound`], the standby for `Client::take_over`. Only these three methods produce [`Bumped`], each
 /// from an acknowledged commit, and an attempt adopts `n` only from this value.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Bumped {
@@ -1354,10 +1361,7 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         self.admit()?;
         let next = flipped(&read.value).map_err(StoreError::Flip)?;
         self.shard_write(read, &next)?;
-        Ok(Flipped {
-            shard: next.shard,
-            generation: next.generation,
-        })
+        Ok(Flipped::of(&next))
     }
 
     /// If [`superseded`] returns a record for `read`'s value, the client writes it with a compare-and-swap on
@@ -1371,7 +1375,7 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         read: &Read<ShardRecord>,
         volume: VolumeId,
         host: Host,
-    ) -> Result<Read<ShardRecord>, StoreError> {
+    ) -> Result<Flipped, StoreError> {
         self.admit()?;
         let next = superseded(&read.value, volume, host).map_err(StoreError::Flip)?;
         let written = self.shard_write(read, &next);
@@ -1380,9 +1384,10 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
             && written == Err(StoreError::Refused(Refusal::Condition))
         {
             let current = self.read::<ShardRecord>(read.key)?;
-            return self.shard_write(&current, &next);
+            self.shard_write(&current, &next)?;
+            return Ok(Flipped::of(&next));
         }
-        written
+        written.map(|_| Flipped::of(&next))
     }
 
     /// If [`Retirement::admit`] approves removing the spare from `read`'s value, the client writes the updated value
@@ -1473,7 +1478,7 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     /// [`StoreError::Stale`] with [`Stale::Target`] before any request when `read` holds another `(g, owner, E)` than
     /// `target`, names no standby or another standby than `successor`, or holds `E = 0`, before
     /// [`StoreError::AttemptsExhausted`]; otherwise the errors of [`Client::bump`].
-    pub fn take_over(
+    pub(crate) fn take_over(
         &mut self,
         read: &Read<ShardRecord>,
         target: Target,

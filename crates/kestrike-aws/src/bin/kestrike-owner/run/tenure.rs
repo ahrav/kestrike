@@ -10,12 +10,13 @@
 //!   plan's (`Plan::serving`), over the configured listing and the configuration's periods.
 //! - VET-COMPARES-LAYOUT: For `Role::Restart` and `Role::Fresh`, `Plan::vet` runs before the sequence's first write.
 //!   `Plan::vet` requires `shard.reach == self.reach` and `volume.layout == self.layout`.
-//! - STANDBY-ENDS: this build runs no standby's wait. The incarnation function calls `park` for two
-//!   callers: a standby's wait, whose first view period it is, ahead of every stop; and the park behind an
-//!   exit, behind the composition's stop. One cell tells them apart. A park that no stop preceded sets the
-//!   stop request and answers that its period passed, so the wait ends ahead of its first role read, and
-//!   the run ends with the status of a host the records name standby. A stop request that lands in that
-//!   turn ends the run with the same status.
+//! - STANDBY-ENDS: this build runs no waiting role's wait. The incarnation function calls `park` for two
+//!   callers: the wait of a standby or an unnamed role, whose first view period it is, ahead of every stop;
+//!   and the park behind an exit, behind the composition's stop. One cell tells them apart. A park that no
+//!   stop preceded sets the stop request and answers that its period passed, so the wait ends ahead of its
+//!   first role read, and the run ends with the status of a waiting role: the role `begin` read tells a
+//!   host the records name standby from one they name in no role. A stop request that lands in that turn
+//!   ends the run with the same status.
 //! - STOP-ORDER: the stop takes the disk side to its proven stop first, the driver or the fencer's table it
 //!   is handed or the controller no connect took, and then the port, whose stop proves its DMA off. Behind
 //!   either stop unproven, and behind a custody that holds its driver or dropped it, the process is kept
@@ -80,6 +81,7 @@ use kestrike::host::link::{Link, Run};
 use kestrike::host::plan::{self, Plan};
 use kestrike::host::recover::Role;
 use kestrike::host::serve::{Attachment, Endpoint};
+use kestrike::host::time_namespace::Source;
 use kestrike::host::{Duties, Exit, HostGate, Inputs, Lane, Rerun, incarnate};
 use kestrike::native::{Burst, Dataplane, EnaPort, Handoff, Port, Returned};
 use kestrike::net::{Keys, Owner, OwnerConfig};
@@ -132,6 +134,7 @@ pub(crate) struct Parts<'p, 'l, S: Store, L: WatermarkLog> {
 /// How the body's incarnation ended.
 #[derive(Debug)]
 pub(crate) enum Outcome {
+    /// The records name this host in no role: the wait ended at its first view period (STANDBY-ENDS).
     Waits(Role),
     /// The records name this host standby: the wait ended at its first view period (STANDBY-ENDS).
     Standby,
@@ -193,7 +196,7 @@ impl Cycle {
 pub(crate) enum Parking {
     /// No stop of the composition has run and no park was called.
     Unstopped,
-    /// A park was called ahead of every stop: a standby's wait.
+    /// A park was called ahead of every stop: the wait of a standby or an unnamed role.
     Standby,
     /// The composition's stop has run: a park behind it is an exit's.
     Stopped,
@@ -405,6 +408,7 @@ where
     let mut persist = |_: Key| Err::<LocalRecord, AdmissionError>(AdmissionError::Record);
     let mut attached = || false;
     let (mut opens, mut record, mut sink) = (out, err, err);
+    let time = Source::host();
     let composition = Composition {
         announce: Announce {
             link: &link,
@@ -451,6 +455,7 @@ where
         sink: &mut sink,
         opens: &mut opens,
         patience_us: PATIENCE_US,
+        time: &time,
     };
     // The port the stop took out of the transport and stopped, for the release.
     let stopped_port = Cell::new(None::<EnaPort<'e>>);
