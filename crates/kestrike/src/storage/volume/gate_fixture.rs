@@ -468,12 +468,15 @@ pub(crate) type Control = Rc<RefCell<Registry>>;
 /// schedule a device may give: a reservation completion that was ready before a device completion still goes out
 /// behind it wherever both fit in one pick. A reservation completion that the registry's `budget` let out and that
 /// a pick left out for want of room alone goes out ahead of the device's completions at a following pick, once.
-/// Where the completions a pick left out fit the next pick's room, each waits through one pick at the most;
-/// otherwise they go first, in the order of their submits, pick by pick. That is a bound in picks. It is no bound
-/// in time and no claim of the order in which a device completes its commands. A reservation command that the
-/// registry's `budget` holds is not left out, and neither is one submitted since the last pick: each takes no
-/// place ahead of the device's completions. A left-out completion that the `budget` holds at a later pick keeps
-/// its place for the pick that lets it out.
+/// Where the completions a pick left out fit the room of the next pick that reaches the hand-over with the
+/// `budget` open, each waits through one such pick at the most; otherwise they go first, in the order of their
+/// submits, pick by pick. A spent pick, a pick that `gone_at_pick` fails and a pick at which the `budget` holds
+/// the completion hand nothing over, and the completion keeps its place through each. That is a bound in picks.
+/// It is no bound in time and no claim of the order in which a device completes its commands. A reservation
+/// command that the registry's `budget` holds is not left out, and neither is one submitted since the last pick:
+/// each takes no place ahead of the device's completions. Reservation commands that keep arriving between picks
+/// which the completions an earlier pick left out fill can hold a ready device completion back for as long as
+/// they arrive; a volume keeps one Report outstanding at the most and makes no such stream.
 #[cfg(test)]
 pub(crate) struct Reserving {
     inner: SimDisk,
@@ -1231,7 +1234,7 @@ fn a_reservation_command_submitted_behind_a_pick_takes_no_place_ahead_of_the_dev
         "premise: three reads stand ready for the pick's two places, and the Report finds no room behind them"
     );
     // SAFETY: page 1 backs this Report alone, no reference to `pages` is live, and the pages outlive `driver`,
-    // whose third pick below delivers the Report's completion.
+    // whose second pick below delivers the Report's completion.
     unsafe { driver.submit_reservation(CommandToken::from_raw(101), report, memory[1]) }
         .expect("premise: the driver accepts a second Report");
     assert_eq!(
