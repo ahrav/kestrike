@@ -53,8 +53,13 @@ struct Logged {
     /// The shard-record write requests the store received, refused ones included.
     shard_writes: Rc<Cell<usize>>,
     before_shard_write: Rc<RefCell<Option<Step>>>,
+    /// The next `read_all` call with keys `[Key::Volume(_), Key::Shard(_)]` answers the shard record, runs this step
+    /// once and then answers the volume record.
+    between_answers: Rc<RefCell<Option<Between>>>,
     events: Events,
 }
+
+type Between = Box<dyn FnOnce()>;
 
 /// A step the store runs once, before it forwards the shard-record write request of this number.
 type Step = (usize, Box<dyn FnOnce()>);
@@ -102,6 +107,12 @@ impl Store for Logged {
         if matches!(keys, [Key::Volume(_), Key::Shard(_)]) {
             let before = self.shard_reads.borrow().len();
             self.pairs.borrow_mut().push(before);
+            let step = self.between_answers.borrow_mut().take();
+            if let Some(step) = step {
+                let shard = self.read(&keys[1]);
+                step();
+                return vec![self.read(&keys[0]), shard];
+            }
         }
         keys.iter().map(|key| self.read(key)).collect()
     }
@@ -197,6 +208,7 @@ fn view_duties_under<'w>(
         pairs: Rc::default(),
         shard_writes: Rc::default(),
         before_shard_write: Rc::default(),
+        between_answers: Rc::default(),
         events,
     };
     let lane = Lane::inline(
@@ -420,6 +432,65 @@ fn a_takeover_ends_a_running_open_at_its_next_write_and_the_next_view_deposes() 
             (views_before + 2, Some(&views_before)),
             "the first view after the takeover ended the tenure: B's enrollment moved the volume record, so that \
              view read the shard record in its pair and once more"
+        );
+    });
+}
+
+#[test]
+fn a_flip_and_a_retirement_between_a_pair_s_shard_first_answers_end_the_tenure_deposed_with_no_retirement_request()
+ {
+    use super::tests::rewrite;
+    use crate::failover::records::VolumeState;
+    staged_over(warm_volume_certified(0), |mut stage| {
+        designate(&stage.store, Some(b_host()));
+        let (mut duties, logged) = view_duties(&stage, None);
+        let store = stage.store.clone();
+        let reads = Rc::clone(&logged.shard_reads);
+        let flipped = Rc::new(Cell::new(None::<usize>));
+        let (at_flip, viewed) = (Rc::clone(&flipped), Rc::clone(&reads));
+        let flip_then_retire = move || {
+            enroll_b(&store);
+            let mut b = store_client(&store);
+            let read = b.read::<ShardRecord>(Key::Shard(shard())).unwrap();
+            b.take_over(&read, Target::of(read.value()), b_host())
+                .expect("B's takeover write");
+            rewrite::<VolumeRecord>(&store, Key::Volume(volume_id()), |held| VolumeRecord {
+                state: VolumeState::Retired,
+                ..held
+            });
+            at_flip.set(Some(viewed.borrow().len()));
+        };
+        let mut step = Some(flip_then_retire);
+        let mut ended = None;
+        let (served, _) = stage.serve_until(
+            |_, _, _| {},
+            |owner, now| {
+                let paired = logged.pairs.borrow().len();
+                if duties.open == Open::Opened
+                    && paired >= 2
+                    && let Some(step) = step.take()
+                {
+                    *logged.between_answers.borrow_mut() = Some(Box::new(step));
+                }
+                let exit = duties.turn(owner, now);
+                if exit.is_some() {
+                    ended = Some(owner.authority_report());
+                }
+                exit
+            },
+        );
+        assert_eq!(served.exit, Exit::Deposed, "no retirement request");
+        let ended = ended.expect("the duty returned the exit");
+        assert_eq!(
+            (ended.state, ended.withdrawal, ended.flip),
+            (State::Withdrawn, Some(Cause::Flipped), None)
+        );
+        assert_eq!(shard_now(&stage.store).owner, b_host());
+        let before = flipped.get().expect("a pair answered shard record first");
+        assert_eq!(
+            (reads.borrow().len(), logged.pairs.borrow().last()),
+            (before + 1, Some(&(before - 1))),
+            "the pair's shard read ahead of the flip, and one read behind the retired volume record"
         );
     });
 }

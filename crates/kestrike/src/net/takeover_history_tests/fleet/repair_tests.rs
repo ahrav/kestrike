@@ -1673,6 +1673,82 @@ fn an_aimed_stale_read_keeps_an_unavailable_reply_and_the_aim() {
     }
 }
 
+#[test]
+fn the_duties_counting_store_counts_one_move_for_each_second_shard_read_of_a_client_s_views() {
+    use crate::failover::records::ShardRecord;
+    use crate::storage::store::sim::MemLog;
+    use crate::storage::store::{Client, Key, Outcome, Store, Write};
+    let (record, volume) = (
+        restart_tests::shard_record(4),
+        restart_tests::volume_record(),
+    );
+    let (of_volume, of_shard) = (volume.volume, record.shard);
+    let keys = (Key::Volume(of_volume), Key::Shard(of_shard));
+    let shared = restart_tests::store(record, volume);
+    let duties = super::DutyCounted {
+        inner: shared.clone(),
+        counts: std::rc::Rc::default(),
+        drops: std::rc::Rc::default(),
+        moves: std::rc::Rc::default(),
+        unknowns: std::rc::Rc::default(),
+        stale: super::StaleRead::default(),
+        ends: std::rc::Rc::default(),
+        fault: std::rc::Rc::default(),
+        host: None,
+        cell: None,
+    };
+    let (counts, moves) = (duties.counts.clone(), duties.moves.clone());
+    let seen = || {
+        let counts = counts.borrow();
+        let reads = |key: &Key| counts.get(key).map_or(0, |count| count.0);
+        let moved = moves.borrow().count(&keys.0);
+        (reads(&keys.1) - reads(&keys.0), moved)
+    };
+    let mut other = shared.clone();
+    let mut rewritten = || {
+        let held = shared.0.borrow().current(&keys.0).cloned();
+        let held = held.expect("the volume record");
+        let write = Write::Exact {
+            expect: held.version,
+            value: held.value,
+        };
+        assert!(matches!(
+            other.write(&keys.0, &write),
+            Outcome::Committed(_)
+        ));
+    };
+    let mut client = Client::open(duties, MemLog::default()).unwrap();
+    let two_calls = |client: &mut Client<super::DutyCounted, MemLog>| {
+        client.read_volume(of_volume).unwrap();
+        client.read::<ShardRecord>(keys.1).unwrap();
+    };
+    let pair = |client: &mut Client<super::DutyCounted, MemLog>| {
+        let (volume, shard) = client.read_view(of_volume, of_shard, 0);
+        shard.unwrap();
+        volume.unwrap()
+    };
+    two_calls(&mut client);
+    assert_eq!(seen(), (0, 0), "a view of two calls");
+    pair(&mut client);
+    assert_eq!(seen(), (0, 0), "a pair over the version the client read");
+    rewritten();
+    pair(&mut client);
+    assert_eq!(seen(), (1, 1), "a pair behind another writer's commit");
+    let held = pair(&mut client);
+    assert_eq!(seen(), (1, 1), "the next pair, over the version it read");
+    client.replace(&held, held.value().clone()).unwrap();
+    pair(&mut client);
+    assert_eq!(seen(), (1, 1), "a pair behind the client's own commit");
+    rewritten();
+    two_calls(&mut client);
+    pair(&mut client);
+    assert_eq!(
+        seen(),
+        (1, 1),
+        "a pair behind a view of two calls that read the commit"
+    );
+}
+
 /// One crash-table cell: the reconciler crashed once at the cell's effect, with the written key one commit further
 /// for an acknowledged or committed ending and unchanged for a lost one, and restarted once, F4 held after every
 /// tick, the repaired shard took one designation for each need (a `Fresh` cell's fresh host and then its standby),

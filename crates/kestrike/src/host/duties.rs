@@ -543,6 +543,7 @@ pub struct Duties<'l, S, L, P: Platform> {
     step_at: u64,
     /// `need_at` sets the earliest turn time for a step ahead of `step_at`.
     need_at: u64,
+    step_retried: bool,
     suffix_seen: u64,
     step_from: Option<(Version, bool)>,
     #[cfg(test)]
@@ -676,6 +677,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             quarantine: Gauge::Unavailable,
             step_at: 0,
             need_at: 0,
+            step_retried: false,
             suffix_seen: 0,
             step_from: None,
             #[cfg(test)]
@@ -1808,11 +1810,17 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             (due.handoff && !before.handoff) || (due.publication && !before.publication)
         });
         let idle = early == Some(true) && !wrote && !signalled;
-        let held = !outpaced && (stepped.is_err() || idle);
+        let failed = !outpaced && matches!(&stepped, Err(WriteRefused::Store(_)));
+        let again = failed && !self.step_retried;
+        self.step_retried = failed || (self.step_retried && !wrote);
+        let held = !outpaced && !again && (stepped.is_err() || idle);
         self.need_at = match held {
             true => self.step_at,
             false => 0,
         };
+        if again {
+            self.view_at = 0;
+        }
         #[cfg(test)]
         {
             self.step_refusal = stepped.as_ref().err().copied();

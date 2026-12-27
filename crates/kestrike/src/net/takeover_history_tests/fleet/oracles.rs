@@ -649,7 +649,6 @@ pub(crate) struct Views {
     pub(crate) other: u64,
     pub(crate) writes: u64,
     pub(crate) drops: u64,
-    /// `Views::exact` uses `moved` as the maximum excess of shard-record reads over volume-record reads.
     pub(crate) moved: u64,
     pub(crate) rounds: u64,
     pub(crate) faulted: u64,
@@ -675,15 +674,12 @@ impl Views {
         clean.saturating_sub(self.splits)
     }
 
-    /// Per-key totals are consistent with the interval's record views when volume-record reads range from
-    /// [`Views::due`] through [`Views::bound`], shard-record reads exceed or equal volume-record reads by 0 through
-    /// `moved`, and `other` is zero.
+    /// `Views::exact` checks whether per-key read totals agree with the interval's record views.
     pub(crate) fn exact(&self) -> bool {
         let views = self.due()..=self.bound();
-        let second = self.shard.checked_sub(self.volume);
         self.other == 0
             && views.contains(&self.volume)
-            && second.is_some_and(|second| second <= self.moved)
+            && self.shard.checked_sub(self.volume) == Some(self.moved)
     }
 }
 

@@ -67,7 +67,7 @@ use crate::storage::owner_fixture::{set_clock, storage_watched, storage_watched_
 use crate::storage::page_coverage::{Coverage, ENTRY_LEN, Fencing, page_len};
 use crate::storage::portable::scripted::ScriptedClock;
 use crate::storage::seeded::SplitMix64;
-use crate::storage::store::sim::{AsProvisioner, MemLog, Shared, SimStore};
+use crate::storage::store::sim::{Arm, AsProvisioner, MemLog, Shared, SimStore};
 use crate::storage::store::{
     Client as StoreClient, ITEM_LIMIT, Item, Key, Outcome, Store, StoreError, Unavailable, Version,
     WatermarkLog, Write,
@@ -1286,6 +1286,9 @@ struct Stepping {
     store_us: u64,
     threaded: bool,
     load_after: u64,
+    /// With `Some((nth, commit))`, the threaded lane's store returns `Unknown` for the `nth` shard-record write of
+    /// the load, counted from one, and commits that write when `commit` is true.
+    lost: Option<(u64, bool)>,
 }
 
 const LAB: Stepping = Stepping {
@@ -1294,6 +1297,7 @@ const LAB: Stepping = Stepping {
     store_us: 0,
     threaded: false,
     load_after: 0,
+    lost: None,
 };
 
 /// Each delayed read or write leaves the `store` mutex available to other callers during `hold`.
@@ -1301,6 +1305,10 @@ struct Slow {
     store: Arc<Mutex<SimStore>>,
     hold: Duration,
     held: Arc<AtomicBool>,
+    lost: Option<(u64, bool)>,
+    /// The shard-record writes received while `held` is true.
+    writes: u64,
+    fired: Arc<AtomicBool>,
 }
 
 impl Slow {
@@ -1323,7 +1331,15 @@ impl Store for Slow {
     }
 
     fn write(&mut self, key: &Key, write: &Write) -> Outcome {
-        self.request().write(key, write)
+        let loaded = self.held.load(Ordering::Acquire) && matches!(key, Key::Shard(_));
+        self.writes += u64::from(loaded);
+        let lost = self.lost.filter(|(nth, _)| loaded && *nth == self.writes);
+        let mut store = self.request();
+        if let Some((_, commit)) = lost {
+            store.schedule(Arm::Timeout { commit });
+            self.fired.store(true, Ordering::Release);
+        }
+        store.write(key, write)
     }
 
     fn namespace(&self) -> Namespace {
@@ -1367,6 +1383,7 @@ fn tenure_under(
         );
     };
     let held = Arc::new(AtomicBool::new(false));
+    let fired = Arc::new(AtomicBool::new(false));
     let mut copied = None;
     let ended = tenure_over(
         plan,
@@ -1381,6 +1398,9 @@ fn tenure_under(
                 store,
                 hold: Duration::from_micros(stepping.store_us),
                 held: Arc::clone(&held),
+                lost: stepping.lost,
+                writes: 0,
+                fired: Arc::clone(&fired),
             };
             let client = StoreClient::open(slow, SharedLog::default()).unwrap();
             let cpus = CpuSet::current().expect("the case's processors");
@@ -1397,6 +1417,10 @@ fn tenure_under(
     if let Some(copied) = copied {
         *volume.store.0.borrow_mut() = copied.lock().unwrap().clone();
     }
+    assert!(
+        stepping.lost.is_none() || fired.load(Ordering::Acquire),
+        "the store answered each shard-record write of the load"
+    );
     ended
 }
 
@@ -2890,6 +2914,10 @@ fn loaded_beside(
         rewrite_at.is_none() || !stepping.threaded,
         "a rewrite goes to the volume's store, and a threaded lane reads its copy"
     );
+    assert!(
+        stepping.lost.is_none() || stepping.threaded,
+        "the threaded lane's store answers a write unknown"
+    );
     let plan = planned(config).expect("the configuration plans");
     let volume = Volume::fresh(&plan, config.volume_bytes);
     let object = vec![0x5A_u8; 8192];
@@ -3071,6 +3099,42 @@ fn on_the_lane_thread_under_a_store_of_ten_milliseconds_fewer_than_one_put_in_fo
     let (published, refused, _) = loaded(&lab().0, 2, stepping);
     assert!(
         refused * 4 <= published,
+        "{refused} refused beside {published} published"
+    );
+    assert!(published >= 800, "{published} published");
+}
+
+#[test]
+fn on_the_lane_thread_one_step_the_store_leaves_unanswered_refuses_fewer_than_one_put_in_ten_at_a_view_period_of_half_a_second()
+ {
+    let stepping = Stepping {
+        view_us: 500_000,
+        store_us: 10_000,
+        threaded: true,
+        lost: Some((3, false)),
+        ..LAB
+    };
+    let (published, refused, _) = loaded(&lab().0, 1, stepping);
+    assert!(
+        refused * 10 <= published,
+        "{refused} refused beside {published} published"
+    );
+    assert!(published >= 800, "{published} published");
+}
+
+#[test]
+fn on_the_lane_thread_one_step_the_store_leaves_unanswered_refuses_fewer_than_one_put_in_five_of_two_clients_at_a_view_period_of_half_a_second()
+ {
+    let stepping = Stepping {
+        view_us: 500_000,
+        store_us: 10_000,
+        threaded: true,
+        lost: Some((3, false)),
+        ..LAB
+    };
+    let (published, refused, _) = loaded(&lab().0, 2, stepping);
+    assert!(
+        refused * 5 <= published,
         "{refused} refused beside {published} published"
     );
     assert!(published >= 800, "{published} published");

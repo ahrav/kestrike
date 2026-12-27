@@ -1084,7 +1084,8 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     /// The client requests the volume and shard records in one [`Store::read_all`] call. The client retries the
     /// shard read when the volume read succeeds without reusing the watermark version, unless the paired shard
     /// result is an error and the client is withdrawn. The client uses the same `sent_at` for the paired shard
-    /// read and the retry.
+    /// read and the retry. When the retry returns [`StoreError::Unavailable`] and the paired shard read succeeded,
+    /// the client returns the paired shard read and [`StoreError::Unavailable`] for the volume read.
     ///
     /// # Errors
     ///
@@ -1118,7 +1119,12 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         let paired = self.settle_one(paired);
         match paired {
             Err(_) if self.withdrawn() => (volume, paired),
-            _ if volume.is_ok() && !stood => (volume, self.read_sent(keys[1], sent_at)),
+            _ if volume.is_ok() && !stood => match self.read_sent(keys[1], sent_at) {
+                Err(StoreError::Unavailable) if paired.is_ok() => {
+                    (Err(StoreError::Unavailable), paired)
+                }
+                again => (volume, again),
+            },
             _ => (volume, paired),
         }
     }
