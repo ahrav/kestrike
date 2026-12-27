@@ -954,6 +954,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 let capture = self.counts();
                 (capture.idled, capture.looked) = (false, None);
                 self.publication_settled();
+                self.step_behind_publish();
                 self.read = Some(read);
                 self.unsettled = None;
                 self.wrote = vec![submitted];

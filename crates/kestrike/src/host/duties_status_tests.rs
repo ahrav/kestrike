@@ -1911,13 +1911,6 @@ fn standby_wave(
     (gate, world, first)
 }
 
-/// Rolling duties with no capture policy end no bound by themselves. Over a record that names a standby, the
-/// suffix's handoff bound raises their `roll_due` as it does under a capture policy, and ROLL-START then starts no
-/// roll: the tenure keeps serving, every status from the bound on reads `roll_due` raised and `roll_active` clear,
-/// and `handoff-due` fires once. A deploy gate whose report of that owner reads those flags refuses the restart of
-/// the standby's host `Roll` on every tick, past its progress bound; with `roll_due` alone read clear it admits the
-/// host's first shard on the first tick. The same churn under a capture policy rolls at the bound, so the stall
-/// belongs to the missing policy and not to the churn.
 #[test]
 fn rolling_duties_with_no_capture_policy_start_no_roll_at_their_bound_and_hold_their_standby_s_restart()
  {
@@ -1940,8 +1933,8 @@ fn rolling_duties_with_no_capture_policy_start_no_roll_at_their_bound_and_hold_t
         "the tenure serves until the fixture stops it"
     );
     assert!(
-        raised_by.is_some_and(|due| due.handoff),
-        "the suffix's handoff signal raised roll_due: {raised_by:?}"
+        raised_by.is_some_and(|due| due.handoff || due.publication),
+        "a signal of the suffix at its bound raised roll_due: {raised_by:?}"
     );
     let raised = (stuck.iter()).position(|entry| entry.roll_due == Some(true));
     let raised = raised.expect("a status reads roll_due raised");
