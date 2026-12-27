@@ -68,13 +68,13 @@
   and one store call carries the writes of at most 16 pages (`AT_ONCE` in `storage/store/contract.rs`). A shard
   of `P` pages therefore takes up to `P / 16` store calls, rounded up, to write each page that holds an entry
   once, and an entry waits for its page's next write, or one such round longer for each 64 entries held ahead
-  of it on its page. A change costs its page's size in kilobytes, rounded up, in write units, shared among the
+  of it on its page. A write that commits its page saturated answers every pair held on that page
+  (`Owner::cover_end`). A change costs its page's size in kilobytes, rounded up, in write units, shared among the
   entries that its write carries: one entry on a page of 100 KB costs 100 units, and each of 64 entries on that
   page under 2. The provider's public figures bound those writes at 1,000 write units a second for the
   partition that holds a page and, as the default quota of a table in on-demand mode, at 40,000 a second for
-  the table's pages together; a write above either is throttled, which the store class returns as an unknown
-  outcome (`storage/store/dynamo.rs`), and an unknown outcome holds every page write for one view period
-  (`host/duties.rs`).
+  the table's pages together; a write above either is throttled: the owner writes that page again a
+  thirty-second of the view period later, and its other pages' writes go on (`Done::Page` in `host/duties.rs`).
 - Ownership writes wait: a restart bump that fails holds, a record read that fails ends the process
   `Rerun::Records`, and the next incarnation runs once the supervisor reruns it (`host/exit.rs`). A bump whose
   reply is unknown pages `unknown-recovery-write`, and a bump that failed with another class pages `hold-store`
@@ -830,7 +830,10 @@ of each shard's generation above every generation issued before the restore.
   that still run.
 - **Retry or reconcile:** read the list again, then repeat the stop for a process that still runs.
 - **Rollback or roll-forward:** none. The stopped owners serve nothing until the reopen step. A write that a
-  listed process committed between the store's change and its stop stays on the table.
+  listed process committed between the store's change and its stop stays on the table. An owner that stops,
+  hands over or restarts, planned or not, drops every INVALIDATE it still holds, up to 4,096, with no page write
+  and no reply (`Owner::drain` and `Owner::close` in `net/owner.rs`); the hosted client sends each INVALIDATE
+  once, so each of those purges ends without an answer and its service submits it again.
 - **Evidence:** the approver, the observation that met the precondition, the list, each stop's time and, for a
   planned reuse, the time of the rebind.
 

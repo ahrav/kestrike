@@ -165,8 +165,9 @@
 //!   to an idle lane, where only a drop joins it, so one submitted after the takeover write holds a due view for
 //!   its one store call and that drop's. The bound holds while each Report certifies within its deadline, each
 //!   store call returns within the store deadline, and the lane thread and the owner thread run.
-//! - ACK-ON-COMMIT: [`Duties::acknowledged`] and every INVALIDATED the duty queues name only entries carried by a
-//!   page write whose acknowledged commit the turn adopted.
+//! - ACK-ON-COMMIT: [`Duties::acknowledged`] and every INVALIDATED the duty queues name only entries of a page
+//!   write whose acknowledged commit the turn adopted: the entries the write carried, and with a saturated commit
+//!   every entry held on its page.
 //! - LOAD-BEFORE-CHAIN: a suffix enters a chain behind another tenure's suffix only by an opening of a tenure
 //!   whose committed warm load read that suffix; the suffix's certified end then stands at the end that load read,
 //!   or the opening first raises it to that end. The duties build their set for a tenure with no warm layout only
