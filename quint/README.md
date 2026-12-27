@@ -256,7 +256,7 @@ there where it is absent. `quint-check cases` starts neither program and
 makes none of these checks.
 
 The tool `quint-check` runs on Linux. `scripts/tool.sh` builds it with the
-pinned Rust toolchain. `quint-check cases` lists the 3,032 cases from all 47
+pinned Rust toolchain. `quint-check cases` lists the 3,034 cases from all 47
 families in declaration order, each with its input texts; `cases --fields`
 lists them without the texts, and `cases --case NAME` lists the named cases
 alone. The `--fields` form alone adds the member `stepped` to each case: for
@@ -3673,7 +3673,7 @@ stopped. It is not a registered case, and the native
 
 ### Cases and bounds
 
-[The preserve family](../crates/kestrike-tools/src/quint_check/preserve.rs) declares 95 cases. `preserve-safety`
+[The preserve family](../crates/kestrike-tools/src/quint_check/preserve.rs) declares 96 cases. `preserve-safety`
 checks `safety` under the free scheduler at `BOUND = 9` steps: 2,566,049
 distinct states, 5,318,276 generated, depth 10, 46 seconds at eight workers.
 `preserve-safety-damage` steps under `damageStep`, which adds `corrupt` to the
@@ -3780,6 +3780,7 @@ per recipe step.
 | `run-warmTakeover-no-end`, `run-chainABC-no-end`, `run-fencedCrash-no-end` | 9, 10, 12 | With `END = false`: `Retained`, `LossIsFaultLocal`, `NoResurrection`, `RecoveredInstalled` and the outcome hold. |
 | `run-faultLocal-no-end`, `run-faultLocalRow-no-end`, `run-faultLocalTwo-no-end`, `run-faultRepaired-no-end` | 10, 10, 11, 11 | With `END = false`: `LossIsFaultLocal`, `RecoveredInstalled`, the outcome and the intermediate checks hold. |
 | `mutant-total-eviction` | 9 | Recovery loading nothing breaks `LossIsFaultLocal`. |
+| `mutant-total-eviction-behind-a-fenced-crash` | 12 | The same recovery on the `fencedCrash` recipe: C loads nothing of the named cut at tenure 3, which breaks `LossIsFaultLocal`. |
 | `mutant-all-or-nothing-load` | 10 | Recovery that loads nothing when a payload unit is damaged breaks `LossIsFaultLocal`. |
 | `mutant-all-or-nothing-load-row` | 10 | The same recovery with a damaged row unit breaks `LossIsFaultLocal`. |
 | `mutant-all-or-nothing-load-two` | 11 | The same recovery with two damaged units breaks `LossIsFaultLocal`. |
@@ -3865,7 +3866,9 @@ credits P9 and R1 through `warmTakeover`, `chainABC` and `fencedCrash`: warm
 recovery after host loss at tenure 2 and, after a successor crashes before
 or after its fence, at tenure 3; their `-no-end` twins check retention, the
 installed index and each outcome with `END = false`, so that record carries
-no fence clause. The fault-local record credits R3's loss locality without
+no fence clause. Its control `total-eviction-behind-a-fenced-crash` runs the
+`fencedCrash` recipe with a recovery that loads nothing, and its replacement
+names the whole model line with its indentation. The fault-local record credits R3's loss locality without
 `END`: `LossIsFaultLocal`, `RecoveredInstalled`, each outcome and each
 intermediate check hold on `faultLocal`, `faultLocalRow`, `faultLocalTwo` and
 `faultRepaired` with `END = false`.
@@ -4555,7 +4558,7 @@ reductions, prefix, bound, witnesses and mutants, and `projection_cases` in
 | 1. A recovery from the pass's cut loads every eligible member of S, with abort, refusal and host loss between the boundaries | `join-capture-suffix-safety` (`CheckpointRecovered`); reach `witnessSavedExcluded`, `witnessSavedKept`, `witnessReuseAfterDurable`, `witnessLostMidPass`, `witnessAbandonedRecovered`, `witnessRefusedInPass` | new: capture with suffix |
 | 2. Page CAS monotonicity, fencing, carry-forward and refusal of covered FILLs | `coverage-safety`, `coverage-run-ackBeforeSuccessorFence`, `coverage-run-successorFenceBeforeCover`, `coverage-run-carryAfterConfirm`, `coverage-run-successorRefusesAckedFill` | coverage alone; not rechecked. `coverage-safety` and the family's other free searches run to `BOUND = 9` steps, and a FILL that tenure 2 decides beside an acknowledgment of tenure 1 takes at least ten steps: from a start with tenure 1 fenced, tenure 2 needs submission, commit and successful reply for each of its two fences, its FILL takes one step, and tenure 1's INVALIDATE needs submission, commit and successful reply. An unfenced start also requires tenure 1 to fence both pages, raising the minimum by six steps to sixteen. At `BOUND = 9` the family's free searches of the unmutated model cannot reach such a FILL. The following seven directed runs schedule one and check safety at each reached turn, with the stated outcome required if the recipe reaches its last turn: `successorRefusesAckedFill`, `successorRefusesAckedFillsOnBothPages`, `carryAfterConfirm`, `fenceLosesRace`, `successorRefusesFillOfAckedResident`, `successorAdmitsUncoveredKey` and `fencedBeforeFirstFill` |
 | 2. Recovery excludes an acknowledged invalidation it reads from the ghost set `acked` | `preserve-safety` (`NoResurrection`, `eligibleIn`) | preservation alone, atomic invalidation |
-| 2. Every invalidation exclusion recovery applies is covered by the successor's fenced coverage and no acknowledged INVALIDATE is reinstated, across CAS commit, failed condition, lost reply and timeout; recovery loads key 1's entry, which no INVALIDATE targets, and key 0's entry when its INVALIDATE failed its condition or committed without an acknowledgment | `join-coverage-preserve-safety` (`ExclusionCovered`, `InvalidationNotReinstated`, preservation's `LossIsFaultLocal` and `Retained`); reach `witnessAckedExcludedRetained`, `witnessSuccessorRefusesAcked`, `witnessFailedCasRetained`, `witnessLostReplyRetained`; mutants `recover-before-page-fence`, `exclusion-at-submission` | new: coverage with preservation |
+| 2. Every invalidation exclusion recovery applies is covered by the successor's fenced coverage and no acknowledged INVALIDATE is reinstated, across CAS commit, failed condition, lost reply and timeout; recovery loads key 1's entry, which no INVALIDATE targets, and key 0's entry when its INVALIDATE failed its condition or committed without an acknowledgment | `join-coverage-preserve-safety` (`ExclusionCovered`, `InvalidationNotReinstated`, preservation's `LossIsFaultLocal` and `Retained`); reach `witnessAckedExcludedRetained`, `witnessSuccessorRefusesAcked`, `witnessFailedCasRetained`, `witnessLostReplyRetained`; mutants `recover-before-page-fence`, `exclusion-at-submission`, `acknowledged-entry-stays-live` | new: coverage with preservation |
 | 2. At a successor's drop of the refused checkpoint, which follows its fence of every coverage page and writes none, that tenure's coverage covers every acknowledged invalidation (catalog entry G3 of the cold fallback's specification) | `join-coverage-preserve-safety` (`DropCovered`, `AcksAgree`); reach `witnessFallbackKeepsAcked`; mutant `fallback-before-page-fence` | new: coverage with preservation's fallback; the cold incarnation's own fences and fills need a third coverage tenure and are outside this instance |
 | 3. The possibly named set under exact-version Publishes and Confirms, unknown outcomes, shrink and slot quarantine | `prefix-safety`, `prefix-run-cxA2f`, `prefix-run-confirmExact`, `prefix-mutant-shrink-ignores-later`, `prefix-mutant-timeout-frees-slot` | prefix alone |
 | 3. Payload, row and tombstone-block quarantine, barrier-gated reuse, release of rows and of tombstone blocks below the new cut only at a settling acknowledgment, and one owner per unit | `preserve-safety` (`Partition`, `FreeUnexposed`, `CutsOwned`), `preserve-run-releaseReuse`, `preserve-run-journalWrap`, `preserve-mutant-release-named-rows`, `preserve-mutant-shrink-drops-named`, `preserve-mutant-reuse-after-grace` | preservation, Publish-only shrink: cited, discharged at that abstraction |
@@ -4648,17 +4651,20 @@ not return the shortest trace, and trace lengths vary between runs.
 run, and its count is from a run of that text; `witnessFallbackKeepsAcked`
 and `fallback-before-page-fence` came with the fallback, whose 1,014 more
 distinct states the `join-coverage-preserve-safety` row counts, and their
-steps are from a run of that text:
+steps are from a run of that text; `acknowledged-entry-stays-live`, whose
+acknowledgment adds the entry to `acked` and leaves it live, is from one
+run of this text on aarch64:
 
 | Projection | Witnesses (steps) | Mutants (property, steps) |
 |---|---|---|
 | capture-suffix | `witnessSavedExcluded` (18), `witnessSavedKept` (16), `witnessReuseAfterDurable` (24), `witnessLostMidPass` (11), `witnessAbandonedRecovered` (15), `witnessRefusedInPass` (12) | `release-ignores-hold` (`AllocatorHonorsHold`, 10), `pass-published-at-completion` (`CutIsCapture`, 15) |
-| coverage-preserve | `witnessAckedExcludedRetained` (18), `witnessSuccessorRefusesAcked` (19), `witnessFailedCasRetained` (18), `witnessLostReplyRetained` (18), `witnessFallbackKeepsAcked` (19) | `recover-before-page-fence` (`ExclusionCovered`, 12), `exclusion-at-submission` (`ExclusionCovered`, 16), `fallback-before-page-fence` (`DropCovered`, 14) |
+| coverage-preserve | `witnessAckedExcludedRetained` (18), `witnessSuccessorRefusesAcked` (19), `witnessFailedCasRetained` (18), `witnessLostReplyRetained` (18), `witnessFallbackKeepsAcked` (19) | `recover-before-page-fence` (`ExclusionCovered`, 12), `exclusion-at-submission` (`ExclusionCovered`, 16), `fallback-before-page-fence` (`DropCovered`, 14), `acknowledged-entry-stays-live` (`InvalidationNotReinstated`, 8) |
 | prefix-saturation | `witnessReuseAfterSettle` (8), `witnessConfirmSettles` (8), `witnessPendingKeepsFloor` (4), `witnessUnknownNamedRecovered` (5) | `floor-on-unknown-outcome` (`ReachableHistoryIntact`, 7), `floor-at-capture` (`ReachableHistoryIntact`, 6) |
 
 The 23 TLC join cases and `join-typecheck` took 544 seconds at eight
 workers on a shared development workstation, one case at a time, before the
-fallback's two cases; these are not lane measurements.
+fallback's two cases and the `acknowledged-entry-stays-live` mutant; these
+are not lane measurements.
 
 ### What the joins establish
 
@@ -11656,7 +11662,7 @@ states nothing for 28.
 | `mint-mutant-mint-from-the-read-phase` | `mint` from the read phase, the model's form of the plant `MintWithoutBump` | `MintAfterBump` | `NoEpochReuse` |
 | `mint-mutant-lost-reply-adopts-the-record` | a slot whose reply is lost adopts the record's higher `E` at its stop, in a directed run of 14 actions: two slots read one `E`, the first commits and crosses, the second's refusal is never delivered, and it adopts and crosses under the same session | `NoEpochReuse` | `MintAfterBump`, `EndedMintsNothing` |
 | `mint-mutant-late-reply-acknowledges` | a slot stopped with its outcome unknown accepts its reply | `EndedMintsNothing` | `MintAfterBump` |
-| `mint-mutant-late-reply-acknowledges-outside-the-flight` | the same change | `MintAfterBump`: `acks` counts a reply accepted in flight | `EndedMintsNothing` |
+| `mint-mutant-late-reply-acknowledges-outside-the-flight` | the sender accepts its reply's first delivery in any phase, so a slot stopped with its outcome unknown accepts its reply | `MintAfterBump`: `acks` counts a reply accepted in flight | `EndedMintsNothing` |
 | `mint-mutant-stopped-slot-mints` | a slot stopped behind its accepted acknowledgment mints | `EndedMintsNothing` | none: the commit and the acknowledgment are present |
 | `mint-mutant-reply-to-another-slot-acknowledges` | a reply that reached another slot acknowledges its sender | `MintAfterBump`, the commit present | none |
 | `mint-mutant-second-copy-acknowledges` | the sender accepts a second copy behind a first that reached another slot | `MintAfterBump`: `acks` counts first deliveries | none |

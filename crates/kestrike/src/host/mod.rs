@@ -185,7 +185,7 @@ mod held_shape_key_tests;
 #[cfg(test)]
 mod inputs_tests;
 #[cfg(test)]
-mod recover_reach_tests;
+pub(crate) mod recover_reach_tests;
 #[cfg(test)]
 mod recover_tests;
 #[cfg(test)]

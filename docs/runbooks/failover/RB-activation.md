@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 107 |
+| Revision | 108 |
 | Status | DRAFT |
 | Outcome | Every condition of activation that no code enforces is confirmed and recorded before the change that opens the production gate or a production gate of a sealed kind (step 9), that ships or enables an owner process or its supervisor under a gate an earlier change opened, that wires or enables the reconciler service, a caller of `ZoneLoop::open_deploy` or a request transport under a gate an earlier change opened, that ships or enables a production build that seals a host report under a gate an earlier change opened, or that gives an ungated pairing write a caller outside the zone loop's actuation (step 8), ships; or the gate stays closed and no such owner process, supervisor, service, transport, report-sealing build or caller ships, or is wired or enabled. Behind step 13's signature, a change of an input that step 12's retake rule names ships once step 12 is taken again and step 13 is signed again, or no owner process starts, restarts or takes over a shard warm on a host it bears on. On an open gate, whether or not such a change is proposed, step 11's per-release entry passes for a release and its send, its `Resume` or its move of a host outside the gate goes on at the step of RB-wave or RB-rollback that asked for the entry; or the entry records why it failed and RB-wave or RB-rollback withholds the send, the `Resume` or the move at that step. Ahead of each install of a reconciler executable at the path its unit starts, step 11's status reader entry shows the evaluator's reader for the schema that executable seals, or records the check as waived, and the install goes on; or the entry records why it failed and that executable is kept from that path, or is taken out of it again by a put-back that is read back; behind a put-back that fails or is cut, the file at that path is recorded as unconfirmed. The entry holds no start. |
 | Applies to / excludes | A change that gives one of `HostGate`, `StandbyGate` and `OperatorRelease` a production constructor, ships an owner process or its supervisor, or lets the reconciler service actuate, alone or with the others, and a change that ships or wires such a part ahead of its gate enters with the change that opens that gate; a change that ships or enables an owner process or its supervisor under a gate an earlier change opened; a change that wires or enables the reconciler service, a caller of `ZoneLoop::open_deploy` or a request transport under a gate an earlier change opened; a change that ships or enables a production build that seals a host report under a gate an earlier change opened; a change that opens a production gate of a sealed kind (step 9); and a change that gives an ungated pairing write a caller outside the zone loop's actuation, an operator's retire command among them. Behind step 13's signature it applies also to a change of an input that step 12's retake rule names, on a host that runs an owner process or on which a supervisor can start one; such a change enters at step 12 where no clause ahead of this sentence admits it, and a change that one of them admits runs from step 1. Behind step 13's signature it applies also to a change of an input that the record of one of steps 1 to 11 names, which no other clause of this row admits: such a change takes that step and step 13 again. A directory version, a reported digest and a stored record that change by a step of another runbook are no such change. The ungated pairing writes are the seven that take no gate and take a volume and a shard from their caller as separate inputs: `Reconciler::provision_first`, `Reconciler::provision`, `Reconciler::record_attach_bound`, `Reconciler::retire`, `Reconciler::retire_spare`, `Reconciler::add_spare` and `Reconciler::create_shard` (step 8). On an open gate it applies also to a release sent through [RB-wave](RB-wave.md) step 2 or [RB-rollback](RB-rollback.md) step 2, to an installed release ahead of its `Resume` (RB-wave step 6, RB-rollback step 3) and to one ahead of a move of a host outside the gate (RB-wave step 3, RB-rollback step 3), whether or not such a change is proposed: that release takes step 11's per-release entry alone. On a closed gate as on an open one it applies also to each install of a reconciler executable at the path its unit starts, an install, an upgrade or a rollback of the reconciler service alone and one that a change which enters at step 12 brings among them: that install takes step 11's status reader entry alone, which on an open gate also makes the comparisons of the staged executable's declared set, and a start of the file that stands at that path takes none. Excludes the readiness gates of `verification/readiness/failover.json`, which `bash scripts/tool.sh readiness judge --inputs F` judges through `judge` of `crates/kestrike-tools/src/readiness/receipt.rs`. Excludes also a constructor of `HostGate` or `StandbyGate` that compiles only under the lab cfg `kestrike_lab`, which is no production constructor, and a binary whose default build holds its refusal alone, which is no shipped owner process or supervisor. The exclusion of a build made with the lab cfg holds under three conditions. A setter of the cfg built it: on this tree that is the lab step of the `workspace` lane alone, and a lab run of the hardware sweep becomes a setter when a role's lab build names the owner binary's package with a target directory of its own. Every artifact of the build stays on the test host that built it and runs there alone. None is shipped, released or enabled as a production artifact. A build made with the lab cfg that does not meet all three, or is not known to meet them, is moved, released and run nowhere. Step 13 decides the change that would open a default build, and it waives none of the three for a lab build. The change that makes such a constructor, or such a binary's serving path, compile in a default build gives a gate a production constructor or ships an owner process: this procedure applies to it, and step 13 decides it. |
@@ -51,7 +51,7 @@ sessions start again behind it. The wipe of a volume ahead of a lab cycle is its
 no code checks it: the refusal of a bootstrap over roots that hold a session at or above the store's next one
 compares one open's session with the roots' and is no wipe interlock: the sessions start again behind a
 `reset` and rise with each run, so they can come to pass the roots' of a volume that was not wiped, which
-then passes this refusal; runs alone pass no roots of a higher generation than the new store's. A build made with the lab cfg stands
+then passes this refusal; runs alone pass no roots of a higher generation than the new store's. The wipe covers the volume's whole metadata prefix and not its root slots alone: the root area is the volume's first 32,768 bytes, and an earlier store's delta blocks lie behind it under sessions that the new store issues again. A first format, which runs over two invalid root slots alone, writes zeros over the delta region ahead of its roots, so a volume whose root area alone was cleared replays none of those blocks; a volume whose roots stand takes no format, and the reset over its roots keeps them. A build made with the lab cfg stands
 outside this procedure under three conditions, which no code enforces. A setter of the cfg built it: on this
 tree that is the lab step of the `workspace` lane alone, and a lab run of the hardware sweep becomes a setter
 when a role's lab build names the owner binary's package with a target directory of its own. Every artifact of
@@ -200,46 +200,46 @@ blocked for a host that lacks one of the three conditions of its Pass.
 | What the mark waits for | Step | Line | The read, proof or condition |
 | --- | --- | --- | --- |
 | Step 1's receipt times | Step 1 | 284 | the instrument that reads the host agent's receipt times of two statuses |
-| Step 4's refusal age | Step 4 | 587 | the read of the detector window a host agent is built with, of the longest local record read of a standby, of the longest time between two turns of an agent, and of a sealed report with a refused takeover |
-| Steps 7, 9 and 10's conditions | Step 7 | 810 | a bound on a planned request in transit, or an absolute expiry its owner checks at receipt |
-| Steps 7, 9 and 10's conditions | Step 9 | 1058 | a store client that keeps its observed checkpoint presence across its own restart |
+| Step 4's refusal age | Step 4 | 586 | the read of the detector window a host agent is built with, of the longest local record read of a standby, of the longest time between two turns of an agent, and of a sealed report with a refused takeover |
+| Steps 7, 9 and 10's conditions | Step 7 | 809 | a bound on a planned request in transit, or an absolute expiry its owner checks at receipt |
+| Steps 7, 9 and 10's conditions | Step 9 | 1057 | a store client that keeps its observed checkpoint presence across its own restart |
 | Steps 7, 9 and 10's conditions | Step 9 | 1112 | the carrier that hands a cold incarnation the recovery status of the one that cleared its checkpoint |
-| Steps 7, 9 and 10's conditions | Step 9 | 1119 | the bound of a recovery adopted against its measured figure with its margin |
-| Steps 7, 9 and 10's conditions | Step 10 | 1174 | the stated rollout of a change of the report schema |
-| Step 7's entry read | Step 7 | 820 | the read that shows an owner entry's status published after the bound |
-| Step 7's entry read | Step 7 | 829 | the read of the send the bound counts from |
+| Steps 7, 9 and 10's conditions | Step 9 | 1118 | the bound of a recovery on `1d0f:cd02`, adopted against its measured figure with its margin |
+| Steps 7, 9 and 10's conditions | Step 10 | 1173 | the stated rollout of a change of the report schema |
+| Step 7's entry read | Step 7 | 819 | the read that shows an owner entry's status published after the bound |
+| Step 7's entry read | Step 7 | 828 | the read of the send the bound counts from |
 | Step 11's launch records | Required access | 12 | the access to each listed host's launch record |
 | Step 11's launch records | Required access | 12 | the access to each listed host's deployment record, to each zone's set of retired hosts and to each retired host's deployment record |
-| Step 11's launch records | Step 11 | 1224 | the read of a host's launch record |
+| Step 11's launch records | Step 11 | 1223 | the read of a host's launch record |
 | Step 11's format sets | Required access | 12 | the release descriptor, the executables, each build's `kestrike-inspect` file and the command that prints a release's listed sets, with their access |
-| Step 11's format sets | Step 11 | 1390 | the read of a release's listed sets, the read of the declared set of a build earlier than `format-set`, and the read that binds an entry's digest to the build whose `kestrike-inspect` printed a set |
+| Step 11's format sets | Step 11 | 1389 | the read of a release's listed sets, the read of the declared set of a build earlier than `format-set`, and the read that binds an entry's digest to the build whose `kestrike-inspect` printed a set |
 | Step 11's reconciler builds | Required access | 12 | the reconciler's builds and sets, and the read of a report-sealing build's revision, with their access |
-| Step 11's reconciler builds | Step 11 | 1227 | the read of each zone's reconciler build and the set it declares |
-| Step 11's reconciler builds | Step 11 | 1293 | the read of the reconciler's running build, its executables and their sets |
-| Step 11's gate and controller evidence | Step 11 | 1422 | the evidence that each send carries the builds this step read |
-| Step 11's gate and controller evidence | Step 11 | 1449 | the controller's evidence that a sent descriptor equals, in every field, the descriptor the gate installed |
+| Step 11's reconciler builds | Step 11 | 1226 | the read of each zone's reconciler build and the set it declares |
+| Step 11's reconciler builds | Step 11 | 1292 | the read of the reconciler's running build, its executables and their sets |
+| Step 11's gate and controller evidence | Step 11 | 1421 | the evidence that each send carries the builds this step read |
+| Step 11's gate and controller evidence | Step 11 | 1448 | the controller's evidence that a sent descriptor equals, in every field, the descriptor the gate installed |
 | Step 11's gate and controller evidence | Step 11 | 1476 | the controller's evidence of a restart's target, and the read of a restarted owner's executable |
-| Step 11's gate and controller evidence | Step 11 | 1484 | the evidence that the checked builds hold through the tick that decides the queued command |
-| Step 11's gate and controller evidence | Step 11 | 1486 | the evidence that the shard record read holds until the sending step's hold ends |
-| Step 11's gate and controller evidence | Step 11 | 1493 | the evidence that the shard record read holds until a move has ended |
-| Step 11's executables | Step 11 | 1435 | the read that binds a deployed build's digest to its source revision |
+| Step 11's gate and controller evidence | Step 11 | 1483 | the evidence that the checked builds hold through the tick that decides the queued command |
+| Step 11's gate and controller evidence | Step 11 | 1485 | the evidence that the shard record read holds until the sending step's hold ends |
+| Step 11's gate and controller evidence | Step 11 | 1492 | the evidence that the shard record read holds until a move has ended |
+| Step 11's executables | Step 11 | 1434 | the read that binds a deployed build's digest to its source revision |
 | Step 11's executables | Step 11 | 1317 | the read of the evaluator's readers for the status schema an executable seals |
 | Step 11's descriptor reads | Step 11 | 1497 | the reads of the descriptor, the comparison record and the deployment evidence |
-| Step 12's digest revisions | Step 12 | 1610 | the read that binds an executable's digest to its source revision (checks 12.1 and 12.14) |
-| Step 12's time source | Step 12 | 1814 | the read of a host's time source and its leap-second policy (check 12.6) |
+| Step 12's digest revisions | Step 12 | 1609 | the read that binds an executable's digest to its source revision (checks 12.1 and 12.14) |
+| Step 12's time source | Step 12 | 1813 | the read of a host's time source and its leap-second policy (check 12.6) |
 | Step 12's clock contract | Required access | 12 | the access to step 12's reads on each host (its architecture and daemon, the writer's reading, each executable's revision and repair, the segment's evidence, the bounds' sources and the preflight's reads) and to their reread at step 13's signature; checks 12.1 to 12.3 and 12.7 to 12.14 wait on it as well |
 | Step 12's clock contract | Required access | 12 | the access to each owner reader's reading, the read of the objects the paths resolve to, each host's time source, the contract records across the lineage and the maintainers' decision (checks 12.2 to 12.9) |
-| Step 12's clock contract | Step 12 | 1807 | the read of the contract's record across the lineage (check 12.5) |
-| Step 12's clock contract | Step 12 | 1808 | the read of that record for the writers' time namespaces (check 12.5) |
-| Step 12's clock contract | Step 12 | 1829 | the read of the maintainers' decision on the rate-error bound (check 12.7) |
-| Step 12's clock contract | Step 12 | 1842 | the read of a source for a daemon's declared values (check 12.8) |
-| Step 12's clock contract | Step 12 | 1856 | the read of a source for a host's suspends (check 12.9) |
-| Step 12's preflight reads | Step 12 | 1757 | the read of the objects the probe's paths and an owner's paths resolve to (check 12.2) |
+| Step 12's clock contract | Step 12 | 1806 | the read of the contract's record across the lineage (check 12.5) |
+| Step 12's clock contract | Step 12 | 1807 | the read of that record for the writers' time namespaces (check 12.5) |
+| Step 12's clock contract | Step 12 | 1828 | the read of the maintainers' decision on the rate-error bound (check 12.7) |
+| Step 12's clock contract | Step 12 | 1841 | the read of a source for a daemon's declared values (check 12.8) |
+| Step 12's clock contract | Step 12 | 1855 | the read of a source for a host's suspends (check 12.9) |
+| Step 12's preflight reads | Step 12 | 1756 | the read of the objects the probe's paths and an owner's paths resolve to (check 12.2) |
 | Step 12's owner hosts | Required access | 12 | the access to the read of the hosts that run or can start an owner process |
-| Step 12's owner hosts | Step 12 | 1868 | the read of the hosts that run or can start an owner process (check 12.10) |
-| Step 12's segment evidence | Step 12 | 1885 | the evidence that binds the segment's path and the marker device (check 12.11) |
-| Step 12's architecture condition | Step 12 | 1943 | a reading of the daemon's writer in machine order on x86-64 (check 12.13) |
-| Step 12's architecture condition | Step 12 | 1953 | the commit of a reader that refuses a read spanning a daemon restart (check 12.14) |
+| Step 12's owner hosts | Step 12 | 1867 | the read of the hosts that run or can start an owner process (check 12.10) |
+| Step 12's segment evidence | Step 12 | 1884 | the evidence that binds the segment's path and the marker device (check 12.11) |
+| Step 12's architecture condition | Step 12 | 1942 | a reading of the daemon's writer in machine order on x86-64 (check 12.13) |
+| Step 12's architecture condition | Step 12 | 1952 | the commit of a reader that refuses a read spanning a daemon restart (check 12.14) |
 
 ### Step 1: The supervisor backs off and keeps retrying
 
@@ -564,8 +564,8 @@ blocked for a host that lacks one of the three conditions of its Pass.
   limit this sets: a deployed host caches no object above `EXTENT_PAYLOAD` (253,952 bytes,
   `storage/geometry.rs`) until a warm installer for multi-extent entries exists. An incarnation over a storage with a sequence arena ends ahead of its `Starting` status with the fault `capture SequenceArena`, with or without a capture policy (`unserved`, `host/incarnation.rs`). `Duties::capturing` refuses a
   storage with a sequence arena (`CaptureRefusal::SequenceArena`, `host/duties_capture.rs`) and returns the duties
-  with no capture policy, which step 9 admits to no deployed host; and without an arena a FILL of a larger object
-  refuses `Layout(MultipleExtents)` at its reservation (`storage/layout.rs`). No warm installer
+  with no capture policy, which step 9 admits to no deployed host. An owner's plan refuses a configured largest object that needs more than one extent with the 64 bytes its metadata may take, ahead of any device or store act (`Plan::of`, `host/plan.rs`), so a start from such a configuration ends refused: for a configured 300,000 bytes the refusal reads `the values of object_bytes are refused: the largest object of 300000 bytes passes its limit of 253888 bytes: an owner caches objects of one extent, whose payload of 253952 bytes holds an object with the 64 bytes of its metadata; set object_bytes to the limit, and over a volume that a larger value laid out set keys_max to half of the volume record's entries`. Confirm that the owner configuration of each host that owns a volume or stands by for one holds `object_bytes` at 253,888 or less. A host above it does not pass until that file holds 253,888 and, in the same change, `keys_max` at half of the `entries` of that volume's record: a plan lays out two entries a key, and with `object_bytes` lowered alone the start ends on a fault at the vetting of the volume record (`Plan::vet`). The earlier build starts on the pair too, so the file changes ahead of the release. Where the entries are odd, or the delta region changes, which holds four blocks a key between 256 and 1,024 and so stays where the earlier `keys_max` is 256 or more or the new one 64 or less, the volume is replaced and starts cold, with the new plan's layout in the zone's `replacement` first. An owner that starts refuses each put above its own `object_bytes` for its size, status 11 to the client, so a workload that holds larger objects caches none of them on any host; and without an arena a FILL of a larger object
+  refuses `Layout(MultipleExtents)` at its reservation (`storage/layout.rs`) where the storage's own cap admits its length. No warm installer
   for multi-extent entries exists.
 - **Expected invariant:** no host on a storage with a sequence arena, so no tenure whose capture policy was
   refused for one.
@@ -574,7 +574,7 @@ blocked for a host that lacks one of the three conditions of its Pass.
   the gate stays closed.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
-- **Evidence:** the layouts and the acceptance.
+- **Evidence:** the layouts, each host's `object_bytes` and `keys_max`, and the acceptance.
 
 ### Step 4: The service has a report source
 
@@ -971,11 +971,11 @@ blocked for a host that lacks one of the three conditions of its Pass.
   One owner's plan bounds the keys that a shard's volume takes (`Plan::of` in `host/plan.rs`), by two ceilings
   that no key of the configuration sets. The engine budget (`ENGINE_BUDGET`, 256 MiB) bounds the plan's entries
   with the volume's units: over a volume of 1 TiB the plan admits at most 766,961 keys where the largest object
-  holds 4 KiB or 64 KiB, and 255,653 where it holds 1 MiB. The warm load's guard (`GUARD_LIMIT`, 64 MiB) holds a
+  holds 4 KiB, 64 KiB or 253,888 bytes, the most the plan admits. The warm load's guard (`GUARD_LIMIT`, 64 MiB) holds a
   bit for each object slot and each payload unit of 4 KiB, so the plan admits no key count over a payload, the
   volume less its metadata prefix, above 2 TiB less 256 KiB.
-  So a service of 10 million keys takes 14 owners, each over a volume of 1 TiB, at objects of 4 KiB or 64 KiB,
-  and 40 at objects of 1 MiB. The count at 1 MiB is the plan's alone:
+  So a service of 10 million keys takes 14 owners, each over a volume of 1 TiB, at each of these sizes.
+  The plan refuses a larger object, and
   [step 3](#step-3-every-host-runs-on-storage-with-no-sequence-arena) holds a deployed host to objects of one
   extent. Two cases of `host/plan_tests.rs` compute these counts by `Plan::of` and the storage's own estimates:
   `one_owner_s_plan_admits_the_table_s_keys_at_one_tib_and_no_payload_past_the_guard_s` and
@@ -1012,8 +1012,8 @@ blocked for a host that lacks one of the three conditions of its Pass.
 - **Target proof:** each place that builds an owner process's serving duties in the code the deployment the
   change leaves runs, in this change or in the earlier change that shipped it (`Duties::new`,
   `host/duties.rs`), with the builder calls behind it, each place of that code that calls `bring_up` or the cold
-  fallback, and each sealed kind whose production gate the change opens, with the measured figure of the bootstrap
-  deadline for that kind and, for a kind served over the SPDK driver, the case of a sealed warm open over the native
+  fallback, and each sealed kind whose production gate the change opens, with the measured figure of the bootstrap deadline for each device type of that
+  kind that the gate admits and, for a kind served over the SPDK driver, the case of a sealed warm open over the native
   fake through the real tick. Each host on which the deployment places an owner process, with the count of owner processes planned for it, its memory and the hugepages their arenas map.
 - **Action:** confirm that every such place builds the duties through `Duties::capturing`, `Duties::rolling`,
   `Duties::requesting` and `Duties::linked` (`host/duties_status.rs`), and ends the tenure before it serves when
@@ -1076,10 +1076,10 @@ blocked for a host that lacks one of the three conditions of its Pass.
     lost. No finite time to a held exit holds without drained ticks and progress of
     the clock: not while every tick skips its pick, its pick returns a completion, a stale one among them, or its driver does not state
     the queue empty. A driver that states nothing reads no expiry. The measurement cell's capped driver forwards its inner driver's
-    statement, latched loss and loss word, and no run of the measurement cell measures the deadline. With a standing authority, a stamp
+    statement, latched loss and loss word, and a run of the measurement cell shows nothing of this check, which reads one fixed clock sample there. With a standing authority, a stamp
     and valid advancing samples, the open ends held at the first drained tick strictly past the bound whose pick behind the sample is
     empty and drained as well and observed no loss, with the command still outstanding. The device command itself stays in the command table's custody. The
-    bound of 30,000,000 microseconds is assumed and unmeasured; the condition below the list adopts it against a measured figure.
+    bound of 30,000,000 microseconds is adopted for the two device types that the condition below the list names, against their measured figures, and stays assumed and unmeasured on every other.
   - The caller hands the fallback the checkpoint its load refused as a value of its own. On this tree `fall_back`
     and `settle` take that checkpoint as a parameter and read none from the read the drop conditions on, and
     `incarnate` (module `host::incarnation`) hands `settle` the checkpoint the tenure's warm source names, read
@@ -1112,11 +1112,11 @@ blocked for a host that lacks one of the three conditions of its Pass.
   `TBD - BLOCKS EXECUTION`.
 
   Every change that opens a production gate of a sealed kind, whether or not a place of it calls the cold fallback,
-  meets one more condition: a measured figure of the bootstrap deadline stands for each kind it gates, on that
-  kind's real devices under load and the recovery share's throttle, from the accepted submit to the terminal the
-  owner observes, poll delay included, a span that on the platform's monotonic clock is at or above the deadline's count, which starts at the command's stamp: a healthy warm recovery, a refused load's scan with long slots and its
-  confirming read, and a cold bootstrap with its RESET writes and retries; the bound is adopted against that figure
-  with its margin: `TBD - BLOCKS EXECUTION`. A sealed warm attempt over the SPDK driver's native fake through the
+  meets one more condition: a measured figure of the bootstrap deadline stands for each device type it gates (a PCI pair, and on `1d0f:8061`
+  the volume type as well), on real devices of that type under load and the recovery share's throttle, from just
+  ahead of the accepted submit to just behind the driver's pick of its completion, poll delay included, a span that on the platform's monotonic clock is at or above the deadline's count, which starts at the command's stamp: a healthy warm recovery, a refused load's scan with long slots and its
+  confirming read, and a cold bootstrap with its RESET writes and retries. The case `storage::device::spdk::hardware_tests::warm_cycle::bootstrap_deadline::the_bootstrap_commands_are_timed` measures it over four opens: a cold one, a warm one, one whose checkpoint load is refused, and the cold fallback behind that. Each runs beside random reads of 4 KiB, one seeded sequence over 1 GiB, whose number the case checks at each accepted bootstrap submit alone. The bound is adopted for two device types, at four times the figure or more. On `1d0f:cd01`, kind `nvme`, one disk of 1,900 GB, the longest wait of twenty runs at commit `ac7f594d80a4` is 0.669 ms, beside 88 reads, the rest of that disk's queue grant of 96. On an `st1` volume, `1d0f:8061`, kind `hdd`, one volume of 2,000 GiB whose burst balance the operator read at 90 percent or more ahead of each run, the longest wait of twenty runs at commit `8cfc47a0b9ab` is 381.024 ms, beside 120 reads, the rest of a queue grant of 128. That volume's root area is atomic: its refused load ran no scan and no confirming read, and a sealed area on `1d0f:8061` has no figure for either. Both commits hold the product's code as `main` held it at `143bc8536b55`. No run of the two series was refused or left out; one run on the NVMe disk ahead of them ended ahead of its first write, on that disk's queue grant. No figure stands for an `sc1` volume, a volume of kind `ebs`, a smaller `st1` volume or an `st1` volume whose burst credit is spent.
+  On `1d0f:cd02`, which the case refuses ahead of any write, no figure stands, and the bound waits for one with its margin: `TBD - BLOCKS EXECUTION`. A sealed warm attempt over the SPDK driver's native fake through the
   real tick keeps its overdue slot read loading behind a native poll that returns its whole effective budget and
   stages nothing, applies the read at the next pick and opens warm with the root gate's two root reads, writing nothing
   to the medium, and its index finds each checkpoint object but the one the suffix removes; its medium is a tenure's
@@ -1136,19 +1136,19 @@ blocked for a host that lacks one of the three conditions of its Pass.
   (`storage::device::spdk::reach_tests::an_overdue_bootstrap_read_behind_a_native_poll_that_spends_its_budget_stays_outstanding_and_applies_next`).
   They compose because the deadline check reads every outstanding bootstrap command alike, warm or cold
   (`Volume::deadline` in `storage/volume/metadata.rs`). The three bootstrap cases read the test platform's scripted
-  clock samples, the driver's case reads no clock, and the four show no figure of the bound; until the real-device
-  measurement stands, no gate rests on the bound over the SPDK driver. Every deployment that can run an owner process meets one further condition that no code holds for a host: the heap budgets of the owner processes planned for a host fit that host's memory. Each owner is a process of its own with a configuration of its own, and no program of this tree counts the owners of a host. The plan gives each owner three budgets that no key of its configuration sets (the module `host::plan`): `ENGINE_BUDGET`, 268,435,456 bytes, for the storage's initialization with its index; `BUDGET`, 1,073,741,824 bytes, for the start's stages, the arena's backing, the volume's attach with its warm load, the endpoint and the capture policy's side list; and a capture headroom of `BUDGET`'s size, 1,073,741,824 bytes more, which `Plan::serving` gives the tenure apart from the start's budget, for a capture pass's copy of its cut and its stage's units. Their sum is 2,415,919,104 bytes an owner (`plan::budgets`). So read, for each host, the count of owner processes planned for it, the host's memory and the hugepages their arenas map (`Plan::dataplane`: 2 MiB pages of NUMA node 0), and confirm that the count times 2,415,919,104 bytes, plus the bytes of those hugepages, stays under the host's memory. The hugepages are added though the start's budget is charged for the arena's backing, so the check errs high by those bytes. An owner's own start holds less: the word `run` of `kestrike-owner` reads `MemAvailable` of `/proc/meminfo` once, ahead of its storage's initialization, and ends with status 1 where the reading fails or lies below 2,415,919,104 bytes. That check is no substitute for the sum over the host: owners that start at once behind a reboot each read the same free memory ahead of every charge, so each of them passes on a host that holds one. The sum is of the plan's three budgets alone: memory an owner process takes that no budget is charged for stands outside it.
+  clock samples, the driver's case reads no clock, and the four show no figure of the bound; the figures are those of the measured case above, and no gate of
+  a device type without one rests on the bound over the SPDK driver. Every deployment that can run an owner process meets one further condition that no code holds for a host: the heap budgets of the owner processes planned for a host fit that host's memory. Each owner is a process of its own with a configuration of its own, and no program of this tree counts the owners of a host. The plan gives each owner three budgets that no key of its configuration sets (the module `host::plan`): `ENGINE_BUDGET`, 268,435,456 bytes, for the storage's initialization with its index; `BUDGET`, 1,073,741,824 bytes, for the start's stages, the arena's backing, the volume's attach with its warm load, the endpoint and the capture policy's side list; and a capture headroom of `BUDGET`'s size, 1,073,741,824 bytes more, which `Plan::serving` gives the tenure apart from the start's budget, for a capture pass's copy of its cut and its stage's units. Their sum is 2,415,919,104 bytes an owner (`plan::budgets`). So read, for each host, the count of owner processes planned for it, the host's memory and the hugepages their arenas map (`Plan::dataplane`: 2 MiB pages of NUMA node 0), and confirm that the count times 2,415,919,104 bytes, plus the bytes of those hugepages, stays under the host's memory. The hugepages are added though the start's budget is charged for the arena's backing, so the check errs high by those bytes. An owner's own start holds less: the word `run` of `kestrike-owner` reads `MemAvailable` of `/proc/meminfo` once, ahead of its storage's initialization, and ends with status 1 where the reading fails or lies below 2,415,919,104 bytes. That check is no substitute for the sum over the host: owners that start at once behind a reboot each read the same free memory ahead of every charge, so each of them passes on a host that holds one. The sum is of the plan's three budgets alone: memory an owner process takes that no budget is charged for stands outside it.
 - **Expected invariant:** every tenure of a deployed owner serves under duties built through all four builders, under a capture policy whose side list holds at least `min(n_max, slot_bound)` entries, whose `slot_bound` is at or above the slot count of its pool and whose `n_max` is at or above the most members that pool can hold,
   a composition that drops meets the first four conditions, and every `Unbrought` that a `bring_up` returns
-  reaches `fall_back`. A composition that drops meets the sixth condition as well. A change that opens a production gate of a sealed kind carries the bootstrap deadline's
-  measured figure for each kind it gates and, for a kind served over the SPDK driver, stands on the case of a sealed
+  reaches `fall_back`. A composition that drops meets the sixth condition as well. A change that opens a production gate of a sealed kind carries the bootstrap deadline's measured figure for each device
+  type it gates and, for a kind served over the SPDK driver, stands on the case of a sealed
   warm open over the native fake through the real tick. On each host on which the deployment places an owner process, the count of owner processes planned for it times 2,415,919,104 bytes, plus the bytes of the hugepages their arenas map, stays under the host's memory.
 - **Timeout:** none.
 - **Deviation:** a place builds serving duties without one of the four builders, or lets a tenure serve after
   `Duties::capturing` refused its policy: the gate stays closed. A place passes a capture configuration whose side list holds fewer than `min(n_max, slot_bound)` entries, or whose `q_cap`, `n_max` and `slot_bound` are not read: the gate stays closed. A place passes a `slot_bound` below the slot count of its pool or an `n_max` below the most members that pool can hold, or the pool's slot count is not read, or its `n_max` lies below that count and the membership maximum it relies on is not read or no code holds the pool to it: the gate stays closed. A place calls the cold fallback with one of the
   first four conditions unmet, or a place calls `bring_up` and leaves an `Unbrought` it returns without the call
-  of `fall_back`: the gate stays closed. A place calls the cold fallback while no carrier of the sixth condition stands: the gate stays closed. A change opens a production gate of a sealed kind with no measured figure
-  of the bootstrap deadline for a kind it gates: the gate stays closed. A change opens a production gate of a
+  of `fall_back`: the gate stays closed. A place calls the cold fallback while no carrier of the sixth condition stands: the gate stays closed. A change opens a production gate of a sealed kind with no measured figure of the bootstrap deadline for
+  a device type it gates: the gate stays closed. A change opens a production gate of a
   sealed kind served over the SPDK driver while the case of a sealed warm open over the native fake through the real
   tick does not stand: the gate stays closed. On a host the count of owner processes planned for it times 2,415,919,104 bytes, plus the bytes of the hugepages their arenas map, does not stay under the host's memory, or the count, the hugepages or the memory of a host is not read: the gate stays closed.
 - **Retry or reconcile:** none.
@@ -1156,8 +1156,8 @@ blocked for a host that lacks one of the three conditions of its Pass.
 - **Evidence:** each place that builds serving duties, with its four builder calls and what it does with
   `Uncaptured`, and the `q_cap`, `n_max` and `slot_bound` of the capture configuration it passes, with the slot count of the pool it serves and the place that count was read at, and, for an `n_max` below that count, the membership maximum it relies on and the code that holds the pool to it; each place that calls the cold fallback, with the evidence of each of the first four conditions and, for the sixth, the carrier that hands its next incarnation the recovery status;
   each place that calls `bring_up`, with its call of `fall_back` on each `Unbrought` returned; for a change that
-  opens a production gate of a sealed kind, the measured figure for each kind it gates and the margin the bound is
-  adopted with, and for a kind served over the SPDK driver the case of a sealed warm open over the native fake
+  opens a production gate of a sealed kind, the measured figure for each device type it gates, on `1d0f:8061` with the volume type
+  that step 1 of RB-bind-volume read, and the margin the bound is adopted with, and for a kind served over the SPDK driver the case of a sealed warm open over the native fake
   through the real tick with its result. For each host on which the deployment places an owner process: the count of owner processes planned for it, the bytes of the hugepages their arenas map and the host's memory, each with the place it was read at, and the two sides of the comparison.
 
 ### Step 10: A change of the report schema has a stated rollout

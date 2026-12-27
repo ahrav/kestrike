@@ -20,7 +20,7 @@ use crate::failover::detect::beat::{self, BeatError, BeatKey};
 use crate::failover::detect::host::{Reading, Revalidated, WatchBounds, WatchRefusal};
 use crate::failover::detect::probe::{self, Message, ProbeError, ProbeKey};
 use crate::failover::loss::Phase;
-use crate::failover::records::{self, Host, ShardRecord, VolumeId};
+use crate::failover::records::{self, Host, Reach, ShardRecord, VolumeId};
 use crate::failover::report::Phase as OwnerPhase;
 use crate::failover::report::{self, BuildIdentity, Gauge};
 use crate::host::HostGate;
@@ -80,6 +80,9 @@ impl Fallback {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Scenario {
     Restarts,
+    /// `Reaches` runs the restarts from [`Scenario::Restarts`] with the per-cell volume reach selected by
+    /// [`Scenario::reach`].
+    Reaches,
     HostLoss,
     /// H0 and H1, the hosts of one partition, crash at once. Two suspects stay below the host agent's self-suspicion
     /// threshold (`host::agent::SELF_SUSPECT`, 3), so the standbys take the lost shards over.
@@ -497,6 +500,7 @@ impl Scenario {
             Self::PlannedHandoffEnded => 64,
             Self::HandoffFault(_) => 65,
             Self::HandoffWave { .. } => 66,
+            Self::Reaches => 67,
             Self::Handoff => 34,
             Self::HandoffEnded => 35,
             Self::PastTarget => 36,
@@ -544,7 +548,7 @@ impl Scenario {
     }
 
     pub(crate) fn hosted(self) -> bool {
-        self != Self::Restarts
+        !matches!(self, Self::Restarts | Self::Reaches)
     }
 
     /// Whether reconciler actors run.
@@ -555,6 +559,7 @@ impl Scenario {
         !matches!(
             self,
             Self::Restarts
+                | Self::Reaches
                 | Self::HostLoss
                 | Self::UnknownBump
                 | Self::StoreUnknown(_)
@@ -661,7 +666,7 @@ impl Scenario {
             return Err(Refused::Hosts(shape.hosts));
         }
         let layout = match self {
-            Self::Restarts | Self::Settle => None,
+            Self::Restarts | Self::Reaches | Self::Settle => None,
             Self::Crash(cell) if !cell.fresh => Some(Placing::Tiny),
             Self::Replace(_) => Some(Placing::Tiny),
             Self::DeposedCandidate => Some(Placing::Tiny),
@@ -753,13 +758,23 @@ impl Scenario {
         )
     }
 
+    pub(crate) fn reach(self, at: usize) -> Reach {
+        match (self, at) {
+            (Self::Reaches, 0) => Reach::Instance,
+            (Self::Reaches, 1) => Reach::Attached,
+            _ => Reach::Shared,
+        }
+    }
+
     /// How the scenario seeds cell `at`.
     pub(crate) fn seed(self, at: usize) -> super::Seed {
+        let reach = self.reach(at);
         let unenrolled = self == Self::WaveCase(WaveCase::Unenrolled) && at == super::waves::APART;
         let unnamed = self == Self::StandbyAcrossFlip && at == FAULTED;
         let standby = !(matches!(self, Self::CensusFull | Self::PastTarget) && at == 5)
             && !unenrolled
-            && !unnamed;
+            && !unnamed
+            && reach == Reach::Shared;
         let third = matches!(self, Self::AttachSurvivor | Self::AttachClosed) && at == ATTACH_CELL;
         let earlier = match self {
             Self::EarlierFormat { warm } if at == FAULTED => Some((warm, false)),
@@ -776,6 +791,7 @@ impl Scenario {
             keyed: self.repairs(),
             earlier,
             suffix,
+            reach,
         }
     }
 
@@ -818,7 +834,7 @@ impl Scenario {
             return false;
         }
         match self {
-            Self::Restarts => true,
+            Self::Restarts | Self::Reaches => true,
             Self::FalseSuspicion => !matches!(verdict, "volume kept" | "settle or blocker"),
             Self::HostLoss
             | Self::UnknownBump
@@ -904,6 +920,7 @@ impl Scenario {
         let reconciler = super::topology::Placing::SMALL_PARTITIONS.len();
         let script = match self {
             Self::Restarts
+            | Self::Reaches
             | Self::Settle
             | Self::PastTarget
             | Self::Wave { .. }
@@ -3115,7 +3132,7 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
     };
     let suspected = entered(Blocker::SelfSuspect);
     let witnesses: Vec<(bool, &'static str)> = match scenario {
-        Scenario::Restarts => Vec::new(),
+        Scenario::Restarts | Scenario::Reaches => Vec::new(),
         Scenario::Forged => {
             let refused = super::alarms::refused_tags(&report.alarm_log) >= 1;
             vec![(log.forged >= 1 && refused, FORGED)]
