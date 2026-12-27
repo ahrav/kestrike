@@ -3,9 +3,9 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 18 |
+| Revision | 19 |
 | Status | DRAFT |
-| Outcome | The zone's reconciler starts no new attach and runs no replacement step past the correlated hold's write while the hold is set, and its deploy gate admits no planned restart, handoff or host move; all resume when it is cleared. A run that cannot read back its claim on an inherited hold at step 1 leaves the hold set, releases the lock and stops. |
+| Outcome | The zone's reconciler starts no new attach and runs no replacement step past the correlated hold's write and the mark of a lost disk that one host reaches while the hold is set, and its deploy gate admits no planned restart, handoff or host move; all resume when it is cleared. A run that cannot read back its claim on an inherited hold at step 1 leaves the hold set, releases the lock and stops. |
 | Applies to / excludes | The directory's `zone_hold` flag of one zone. Excludes the zone host hold, which the loop computes from host verdicts. |
 | Entry conditions | A zone event in which new attaches or replacements would add risk, or its end. |
 | Global abort | The directory file holds other edits than the flag and the version. |
@@ -21,7 +21,12 @@
 ## What the code does
 
 Under the operator hold the plan withholds `RecordAttach`, `Attach` and reservations that need a new attach, and
-runs a `Replace` only when its one write is the correlated hold (HOLDS in `failover/zone_loop/plan.rs`). The other
+runs a `Replace` only when its one write is the correlated hold or the mark of a judged tenure (HOLDS in
+`failover/zone_loop/plan.rs`). That mark is the claim of `Reconciler::claim` for a shard whose disk one host reaches:
+the receipt opened with the judged tenure, or the mark written again on a receipt that stands. The hold lets it through
+because its evidence can leave the provider's listing within an hour: the shard keeps its place and goes on from the
+receipt once the hold clears. Under the hold no disk is taken, and the shard record keeps its content
+([RB-retirement](RB-retirement.md#a-single-reach-shard)). The other
 steps continue: the reservation of a host with a live attach, the designation, the reclaim steps (end, detach,
 release) with one exception, the census release and the retirement of a displaced volume
 (`failover/zone_loop/replace.rs`). The exception is the end that frees a slot of a full volume (three live
@@ -273,7 +278,8 @@ stays `Enrolling` in that phase until the hold clears.
     candidate needs a new attach, a row in phase `Reserved` at its `RecordAttach` and a row in phase `Recorded` at
     its `Attach`. It stops neither a row in phase `Attached`, which waits on its host to enroll its pair, nor the
     designation of a row in phase `Enrolled`.
-  - `Replacing` rows get a `Replace` under the hold only when its one write is the correlated hold.
+  - `Replacing` rows get a `Replace` under the hold only when its one write is the correlated hold or the mark of a
+    judged tenure.
   - `NoCandidate` and `Closed` rows hold a need the row does not print, fresh or standby. Rows in the states the
     plan reads before the need (`RetirementRequested`, `ReplacementHeld`, `Replacing`, `LossUnconfirmed`,
     `ReplacementExhausted`, `VolumeImpaired`) can hold a fresh need as well. Take the need of such a row from its
@@ -302,8 +308,8 @@ stays `Enrolling` in that phase until the hold clears.
   volume is reserved and designated, which the hold allows where that entry needs no `Attach`, or until the hold
   clears and a new attach starts.
 - **Timeout:** `{zone_hold_review}` between reviews of the hold.
-- **Deviation:** a shard with a fresh need waits on a step the hold stops, as the action lists them: weigh clearing
-  the hold. A row the hold does not stop gains nothing from a cleared hold. Planned work can wait as well: `gate`
+- **Deviation:** a shard with a fresh need waits on a step the hold stops, as the action lists them, and so does a
+  `Replacing` row behind its receipt's mark: weigh clearing the hold. A row the hold does not stop gains nothing from a cleared hold. Planned work can wait as well: `gate`
   reads `Held` with `OperatorHold` with or without a wave, a rollback or a handoff behind it, so learn from the
   wave's owner whether one waits ([RB-wave](RB-wave.md) step 4) and weigh the clear.
 - **Retry or reconcile:** none.
