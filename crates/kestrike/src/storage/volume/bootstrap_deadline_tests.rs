@@ -253,7 +253,6 @@ fn cold<R>(
     cold_under(store, ServingAuthority::fixture(), body)
 }
 
-/// Formatting an unformatted volume with `LAID` reaches `Phase::Clear`, where the test can hold the clear write.
 const LAID: crate::failover::records::Layout = crate::failover::records::Layout {
     units: 16,
     slots: 3,
@@ -475,10 +474,11 @@ fn each_kind_of_bootstrap_command_held_past_the_bound_ends_the_open_held_and_dec
             let seen = cold_under(&media(MEDIA), laid, |storage, volume, control| {
                 unformatted(volume, control);
                 held_past(storage, volume, control, late, |volume, _, submitted| {
-                    !submitted.reads && matches!(volume.metadata.phase, Phase::Clear { .. })
+                    let surveys = matches!(volume.metadata.phase, Phase::Survey { .. });
+                    submitted.reads && submitted.start == 15 * 4096 && surveys
                 })
             });
-            held_as_it_stood(&format!("{area:?} clear command, late {late:?}"), seen);
+            held_as_it_stood(&format!("{area:?} survey read, late {late:?}"), seen);
             let seen = cold(&media(MEDIA), |storage, volume, control| {
                 volume.authority.store_label = StoreLabel::Nothing;
                 volume.guard_first_format();
