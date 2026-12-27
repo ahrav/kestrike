@@ -969,9 +969,12 @@ fn a_relaunched_tenure_starts_its_counts_at_zero() {
 /// `checkpoint-stale`: the owner ages the checkpoint its shard record names from the tenure's first read of a
 /// record that names it, on its turn clock, and a later read that names the same checkpoint under another ancestry
 /// keeps that start. The entry it builds one microsecond past the row's number reads the age the row's control
-/// holds and fires the row once; the entry at the number reads the clean twin's age and fires nothing. Behind a
-/// record that names no checkpoint the entry reads no age, however long the tenure has run, and the row stays
-/// silent: it reads a named checkpoint alone.
+/// holds and fires the row once; the entry at the number reads the clean twin's age and fires nothing. A turn on
+/// which the capture duty found that checkpoint current restarts the age: the entry that fired behind the first
+/// read fires nothing, the entries one microsecond past the number and at it, counted from that turn, read the
+/// control's and the twin's ages, and a call that names another checkpoint moves no start. Behind a record that
+/// names no checkpoint the entry reads no age, however long the tenure has run, and the row stays silent: it reads
+/// a named checkpoint alone.
 #[test]
 fn a_checkpoint_named_past_the_rows_number_gives_the_checkpoint_stale_row_and_at_it_its_twin() {
     use crate::failover::records::{Ancestry, NamedCheckpoint, Suffix};
@@ -1019,6 +1022,27 @@ fn a_checkpoint_named_past_the_rows_number_gives_the_checkpoint_stale_row_and_at
         assert_eq!(past.checkpoint_age_us, held("checkpoint_stale"));
         assert_eq!(fired_on_entries("checkpoint-stale", &[past]), 1);
         let at = entry(&scene, read_at + number, &Observed::UNAVAILABLE);
+        assert_eq!(at.checkpoint_age_us, held("checkpoint_stale.clean"));
+        assert_eq!(fired_on_entries("checkpoint-stale", &[at]), 0);
+        // The capture duty finds the checkpoint current a third of the number behind the first read, and the age
+        // counts from that turn. A call that names the checkpoint's next capture finds no such checkpoint in the
+        // view and moves nothing.
+        let current_at = read_at + number / 3;
+        scene.owner.checkpoint_current(named, current_at);
+        let other = NamedCheckpoint {
+            capture: named.capture + 1,
+            ..named
+        };
+        scene
+            .owner
+            .checkpoint_current(other, current_at + number / 3);
+        let early = entry(&scene, read_at + number + 1, &Observed::UNAVAILABLE);
+        assert_eq!(early.checkpoint_age_us, Some(number + 1 - number / 3));
+        assert_eq!(fired_on_entries("checkpoint-stale", &[early]), 0);
+        let past = entry(&scene, current_at + number + 1, &Observed::UNAVAILABLE);
+        assert_eq!(past.checkpoint_age_us, held("checkpoint_stale"));
+        assert_eq!(fired_on_entries("checkpoint-stale", &[past]), 1);
+        let at = entry(&scene, current_at + number, &Observed::UNAVAILABLE);
         assert_eq!(at.checkpoint_age_us, held("checkpoint_stale.clean"));
         assert_eq!(fired_on_entries("checkpoint-stale", &[at]), 0);
         let unnamed = shard_at(token, 3, token.epoch.get() / 2);
