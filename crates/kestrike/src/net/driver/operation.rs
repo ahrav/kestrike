@@ -66,7 +66,7 @@ pub enum Request {
         body_len: u32,
         ttl_ms: u32,
     },
-    /// The removal of the key's object at the owner where its version is 0 or at or below `high`, with `low..=high` as the versions the owner's coverage then holds. The owner leaves an object or a fill at a nonzero version above `high` that its coverage still admits, and while its coverage holds the entry it refuses a fill of the key at a version inside the interval and one at version 0, which it judges by the key alone.
+    /// The removal of the key's object, and the end of its fill in flight, each unless its version is nonzero, above `high` and still admitted by the owner's coverage with this interval in it. The owner leaves an object or a fill at a nonzero version above `high` that its coverage still admits, and while its coverage holds the entry it refuses a fill of the key at a version inside the interval and one at version 0, which it judges by the key alone.
     Invalidate { low: u64, high: u64 },
 }
 

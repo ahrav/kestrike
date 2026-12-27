@@ -1284,7 +1284,7 @@ What the read does not see:
     is the line of a client asked to contain: by its port behind a stop that stayed unproven, by a recovery of
     its transport that passed its deadline, or by the release's watchdog at a passed deadline. That client
     publishes no `end` record. The second,
-    `kestrike: the client's network function may still reach memory: no stop of its port is proven, and the function is not shown stopped, its bus mastering off and no request of its own pending; custody stays held until the host is contained`,
+    `kestrike: the client's network function may still reach memory: no stop of its port is proven, and the function is not shown stopped, which takes its bus mastering off and no request of its own pending; custody stays held until the host is contained`,
     is the line of a client that ended with no stop of its port proven and could not show its network
     function's bus mastering off and, read behind that, no request of the function's own pending.
     `kestrike-client` attempts its `end` record ahead of this park where its
@@ -2039,7 +2039,7 @@ What the read does not see:
   park are read as the Deviation reads them. The first is
   `kestrike: a stop of the client's dataplane stayed unproven or passed its deadline; custody stays held until the host is contained`,
   and the second is
-  `kestrike: the client's network function may still reach memory: no stop of its port is proven, and the function is not shown stopped, its bus mastering off and no request of its own pending; custody stays held until the host is contained`.
+  `kestrike: the client's network function may still reach memory: no stop of its port is proven, and the function is not shown stopped, which takes its bus mastering off and no request of its own pending; custody stays held until the host is contained`.
   Each line is a reason to keep custody. A line of a park, or an `end` record whose `held` names a
   stage, has the operator leave the holder alone and run no release; a `held` stage alone does not
   prove a park. Each line is best effort: it is written at most once and possibly not at all, even

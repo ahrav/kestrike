@@ -299,8 +299,8 @@ pub(crate) fn in_reach<E>(
     probed && !proven(release) && stop().is_err()
 }
 
-/// The notice of a thread that parks for a start [`in_reach`] answered for: the one line it attempts, at most once, ahead of parking, the polling thread of a start nobody watches and the client program's starter alike. The park stands with no line. The line is the same where no clear was made, because the start was not shown to control the function, where a clear was made and did not read back, and where bus mastering was shown off and a request of the function's own stayed pending or could not be read.
-pub(crate) const HELD_IN_REACH: &str = "the client's network function may still reach memory: no stop of its port is proven, and the function is not shown stopped, its bus mastering off and no request of its own pending";
+/// The notice of a thread that parks for a start [`in_reach`] answered for: the one line it attempts, at most once, ahead of parking, the polling thread of a start nobody watches and the client program's starter alike. The park stands with no line. The line is the same where no clear was made, because the start was not shown to control the function, where a clear was made and is not shown, and where bus mastering was shown off and a request of the function's own stayed pending or could not be read. In the line a stop of the port is proven as [`proven`] asks: the port's stop gave its proof and the release ran through the registration's undo.
+pub(crate) const HELD_IN_REACH: &str = "the client's network function may still reach memory: no stop of its port is proven, and the function is not shown stopped, which takes its bus mastering off and no request of its own pending";
 
 /// The polling thread's half of a hold its start's own caller pays: it arms the hold where the start ended with its network function in reach, by [`in_reach`].
 pub(crate) struct Owed(Arc<AtomicBool>);

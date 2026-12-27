@@ -735,10 +735,10 @@ fn refused_at(stage: Stage) -> StartError {
 }
 
 /// The hosted client reports this reason before parking the start thread when the network function may still reach memory.
-const IN_REACH_NOTICE: &str = "the client's network function may still reach memory: no stop of its port is proven, and the function is not shown stopped, its bus mastering off and no request of its own pending";
+const IN_REACH_NOTICE: &str = "the client's network function may still reach memory: no stop of its port is proven, and the function is not shown stopped, which takes its bus mastering off and no request of its own pending";
 
 /// The hosted client writes this notice to stderr before parking the start thread.
-const IN_REACH_LINES: &str = "kestrike: the client's network function may still reach memory: no stop of its port is proven, and the function is not shown stopped, its bus mastering off and no request of its own pending; custody stays held until the host is contained\nkestrike: SIGKILL, another fatal signal or a unit's stop timeout ends this custody, and none of them proves the device contained\n";
+const IN_REACH_LINES: &str = "kestrike: the client's network function may still reach memory: no stop of its port is proven, and the function is not shown stopped, which takes its bus mastering off and no request of its own pending; custody stays held until the host is contained\nkestrike: SIGKILL, another fatal signal or a unit's stop timeout ends this custody, and none of them proves the device contained\n";
 
 /// What the parking function's hook read on the thread that parks, behind the notice's attempt and ahead of the park: the notice it was given, and whether `SIGPIPE` stood pending on that thread. The thread blocks the signal ahead of its notice, so a write that a pipe nobody reads refused leaves the signal pending there, and a write that was taken, or none, leaves it clear.
 #[derive(Debug, PartialEq, Eq)]

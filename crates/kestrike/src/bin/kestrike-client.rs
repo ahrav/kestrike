@@ -545,7 +545,7 @@
 //! which a unit's journal can hold where the attempt was made and the
 //! stream took it; each line is best effort, and even a write the stream
 //! took need not appear in that journal:
-//! `kestrike: the client's network function may still reach memory: no stop of its port is proven, and the function is not shown stopped, its bus mastering off and no request of its own pending; custody stays held until the host is contained`.
+//! `kestrike: the client's network function may still reach memory: no stop of its port is proven, and the function is not shown stopped, which takes its bus mastering off and no request of its own pending; custody stays held until the host is contained`.
 //! A client asked to contain makes the same one attempt at its own line:
 //! `kestrike: a stop of the client's dataplane stayed unproven or passed its deadline; custody stays held until the host is contained`.
 //! The parking thread first blocks SIGXFSZ, SIGPIPE and SIGTTOU on
@@ -624,7 +624,9 @@
 //! the pools' release, none under a deadline of the program; the
 //! `--teardown-ms` deadline, which is armed only behind those; the count
 //! ahead of the arena's release, under no deadline of the program; the
-//! arena's release, the third count, the `end` record and up to two
+//! arena's release; where the release held with no stop of the port
+//! accepted, the start's own clear of the function and its wait of about
+//! a second; the third count, the `end` record and up to two
 //! seconds for
 //! the last lines, with a
 //! margin. None of these bounds how long a stop takes: each waits on the

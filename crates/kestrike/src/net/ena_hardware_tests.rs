@@ -723,7 +723,7 @@ pub(super) fn served_under<C>(
 /// its network function in reach: the one line it attempts ahead of
 /// parking. The line is the same where no clear was made, because no port
 /// showed the start to control the function, where a clear was made
-/// and did not read back, and where bus mastering read off and a request
+/// and is not shown, and where bus mastering was shown off and a request
 /// of the function's own stayed pending or could not be read.
 const HELD_IN_REACH: &str = "the hardware case's network function may still reach memory: no stop of its port is proven, and the function is not shown stopped, its bus mastering off and no request of its own pending";
 

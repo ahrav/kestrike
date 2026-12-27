@@ -825,11 +825,11 @@ uint32_t kestrike_version(void);
  * writes nothing into `result`. Ahead of the park that thread attempts one
  * line on the error stream, at most once, `kestrike: the client's network
  * function may still reach memory: no stop of its port is proven, and the
- * function is not shown stopped, its bus mastering off and no request of
- * its own pending; custody stays held until the host is contained`, in
- * the same words where no clear was made, where a clear was made and is
- * not shown, and where bus mastering was shown off and a request of the
- * function's own stayed pending or could not be read. The
+ * function is not shown stopped, which takes its bus mastering off and no
+ * request of its own pending; custody stays held until the host is
+ * contained`, in the same words where no clear was made, where a clear
+ * was made and is not shown, and where bus mastering was shown off and a
+ * request of the function's own stayed pending or could not be read. The
  * attempt is skipped where that thread cannot first block the three
  * signals such a write can raise: SIGXFSZ and SIGPIPE, whose default
  * action would end the process there, and SIGTTOU, whose default action
