@@ -335,8 +335,9 @@ fn the_authority_report_names_a_refusal_only_while_the_read_gate_refuses() {
 /// and its quarantined buffer. The second Report goes out on the second buffer and passes its deadline too. At each
 /// of three later samples a Report is due and the table refuses it for a full table, with no driver call and no
 /// loss, while the read gate refuses. The late terminal of the first Report ends its custody and renews nothing;
-/// the next Report goes out in that turn on the freed buffer, and its certified terminal inside the deadline
-/// renews the window from its own submission.
+/// the next Report goes out in that turn on the freed buffer. The second Report's late terminal then comes alone,
+/// beside that Report outstanding, and renews nothing either; the Report's own certified terminal inside the
+/// deadline renews the window from its own submission.
 #[test]
 fn two_timed_out_reports_fill_the_reserve_and_a_late_terminal_frees_a_buffer_for_the_next_report() {
     use super::super::device::{Admission, PoolKind, Refusal};
@@ -528,13 +529,35 @@ fn two_timed_out_reports_fill_the_reserve_and_a_late_terminal_frees_a_buffer_for
         "the late terminal renewed nothing"
     );
 
-    registry.borrow_mut().budget = None;
+    // The second Report's late terminal comes alone, inside the third Report's deadline: it meets the third Report
+    // outstanding, ends its own custody and is no terminal of that Report.
+    registry.borrow_mut().budget = Some(1);
     time.set(third + deadline / 2);
+    ticks(&mut volume, &control, 1);
+    let alone = Shown {
+        detached: 0,
+        quarantined: 0,
+        late: 2,
+        ..freed
+    };
+    assert_eq!(
+        shown(&volume),
+        alone,
+        "the second Report's late terminal ended the last detached custody and left the third Report out, \
+         with reads refused"
+    );
+    assert_eq!(
+        volume.authority.machine.window_start(),
+        closed,
+        "a late terminal beside an outstanding Report renewed nothing"
+    );
+
+    registry.borrow_mut().budget = None;
     ticks(&mut volume, &control, 1);
     assert_eq!(
         volume.authority.machine.window_start(),
         Some(third),
-        "the third Report's terminal, inside its deadline, renewed the window from its submission"
+        "the third Report's own terminal, inside its deadline, renewed the window from its submission"
     );
     let renewed = Shown {
         logged: 6,
@@ -544,7 +567,7 @@ fn two_timed_out_reports_fill_the_reserve_and_a_late_terminal_frees_a_buffer_for
     assert_eq!(
         shown(&volume),
         renewed,
-        "the read gate admits again, and the second Report's late terminal ended the last detached custody"
+        "the read gate admits again behind the third Report's terminal alone"
     );
     volume.close();
 }
