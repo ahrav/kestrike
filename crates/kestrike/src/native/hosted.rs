@@ -214,9 +214,10 @@
 //!   a contained start writes none of that log. A start that ends at or
 //!   behind its environment's native initialization with no stop of its
 //!   port proven, a served start's stop and a refused start alike, has
-//!   its function's bus mastering shown off on its polling thread:
+//!   its function shown stopped on its polling thread: its bus mastering
 //!   cleared and read back where the start is shown to control the
-//!   function, and read, with nothing written, where it is not. Where
+//!   function, and read, with nothing written, where it is not, and
+//!   behind either no request of the function's own pending. Where
 //!   that is not shown the start makes its attempt at its end record, as
 //!   a start that returns writes it, and
 //!   then parks its starter for good in place of ending, whether or not
@@ -275,7 +276,8 @@
 //! the start's supervisor parks the asking thread, the polling thread,
 //! with the process's memory held, and the starter waits on it for good;
 //! a start that ended with no stop of its port proven and whose network
-//! function's bus mastering was not shown off parks its starter
+//! function was not shown stopped, its bus mastering off and no request
+//! of its own pending, parks its starter
 //! the same way, behind its attempt at its end record, whether or not
 //! that attempt published the record.
 //! The cases run the same steps over scripted stages, built on the polling
@@ -436,11 +438,9 @@ const BOOTSTRAP_RETRY_US: u64 = 5_000;
 const BOOTSTRAP_ATTEMPTS: u32 = CONFIRM_REPEATS + 2;
 /// The session policy of the program's client, in microseconds: the
 /// backoff ceiling at four of the client's opening times, its bootstrap
-/// resends and one more each [`BOOTSTRAP_RETRY_US`] apart, and the silence
-/// floor at [`UPLOAD_RETRY_US`], the larger retry interval of its fetch and
-/// its upload.
+/// resends and one more each [`BOOTSTRAP_RETRY_US`] apart.
 const BACKOFF_CEILING_US: u64 = 4 * (BOOTSTRAP_ATTEMPTS as u64 + 1) * BOOTSTRAP_RETRY_US;
-const SILENCE_FLOOR_US: u64 = UPLOAD_RETRY_US;
+pub(crate) const SILENCE_FLOOR_US: u64 = 150_000;
 
 /// The words a start takes.
 pub(crate) const START_WORDS: [&str; 21] = [
@@ -1983,8 +1983,9 @@ fn unmapped(words: &Start, refused: &bringup::StartError<Infallible>) -> Option<
 ///
 /// A start that the runtime reads as leaving its network function in
 /// reach does not return, whether it stopped or was refused: no stop of a
-/// port is proven, and the function's bus mastering was not shown off
-/// where the start ended, so the device may
+/// port is proven, and the function was not shown stopped where the start
+/// ended, its bus mastering off and no request of its own pending, so the
+/// device may
 /// still reach memory the process hands back at its exit. The attempt at
 /// the end record comes first, with `failed` and `held` as a start that
 /// returns has them, and the calling thread then parks for good whether or not
@@ -1995,9 +1996,10 @@ fn unmapped(words: &Start, refused: &bringup::StartError<Infallible>) -> Option<
 /// `at_ready`.
 /// Where the bring-up's call returns, every other start returns: one
 /// that did not enter its environment's native initialization, one whose
-/// port's stop is proven, and one whose function's bus mastering was
-/// shown off, by a clear that read back or by a read where the start
-/// wrote nothing. A supervisor asked to contain, by the port or by the
+/// port's stop is proven, and one whose function was shown stopped: its
+/// bus mastering off, by a clear that read back or by a read where the
+/// start wrote nothing, and no request of its own pending behind that. A
+/// supervisor asked to contain, by the port or by the
 /// teardown watchdog at its deadline, keeps that call from returning;
 /// such a start reaches neither this rule nor its end record. Where a
 /// start that returns held its release it
