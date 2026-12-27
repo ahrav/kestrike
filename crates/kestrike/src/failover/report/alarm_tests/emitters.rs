@@ -865,6 +865,7 @@ mod survey {
             spare: None,
             receipt: None,
             replacement: None,
+            page_zero: None,
             entries: Vec::new(),
             held: false,
             unsent: false,
@@ -894,6 +895,7 @@ mod survey {
             held,
             released: false,
             fence: None,
+            cause: crate::failover::loss::Cause::Loss,
             judged: None,
         }
     }
