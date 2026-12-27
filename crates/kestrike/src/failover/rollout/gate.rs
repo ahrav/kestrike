@@ -155,10 +155,11 @@
 //!   standing halt input on the graded rows) are one answer for the gate and the observation, and the reading
 //!   takes it at the first action that asks and keeps it for the rest, as it keeps the record pairs that can
 //!   hold an owner in flight with its standby, the part of the flight that is the same whichever action a
-//!   flight leaves out ([`Gate::ambient`]) and the gate's names on the observation. Each action's answer is the one [`Gate::deliverable`] gives it alone, and
-//!   `deliverable` is that reading asked once. A pass over a gate's rows therefore reads the rows and the zone's
-//!   shards for the shared refusals once, where a `deliverable` for each row reads them once a row. The checks
-//!   that read the action ([`Gate::delivers`]) run once for each action asked.
+//!   flight leaves out ([`Gate::ambient`]) and the gate's names on the observation. Each action's answer is the
+//!   one [`Gate::deliverable`] gives it alone, and `deliverable` is that reading asked once. A pass over a gate's
+//!   rows therefore reads the rows and the zone's shards for the shared refusals once, where a `deliverable` for
+//!   each row reads them once a row. The checks that read the action ([`Gate::delivers`]) run once for each
+//!   action asked.
 
 use std::borrow::Cow;
 use std::cell::OnceCell;
