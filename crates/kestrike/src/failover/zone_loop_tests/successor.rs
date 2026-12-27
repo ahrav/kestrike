@@ -972,7 +972,7 @@ fn a_replaced_standby_s_attach_ends_on_a_full_volume_for_the_successor_of_a_stan
 }
 
 #[test]
-fn a_slot_whose_named_standby_reads_unknown_holds_no_in_flight_unit() {
+fn a_waiting_slot_host_takes_the_designation_beside_a_named_standby_that_reads_unknown() {
     let mut config = config_of(8);
     config.enroll_inflight_max = 1;
     let mut cell = Cell::with(6, 2, true, config.validate().unwrap());
@@ -1013,15 +1013,27 @@ fn a_slot_whose_named_standby_reads_unknown_holds_no_in_flight_unit() {
     }
     cell.fixture.stopped.remove(&(successor.get(), 1));
     cell.fixture.stopped.insert((other.get(), 2));
-    let unknown = (ShardState::StandbyUnknown, Some(Blocker::LossUnconfirmed));
+    let enrolled = ShardState::Enrolling {
+        need: crate::failover::standbys::Need::Standby,
+        phase: crate::failover::zone_loop::status::EnrollPhase::Enrolled,
+        host: successor,
+    };
     let mut second = None;
+    let mut named_at = None;
     for at in 0..14 {
         let (survey, named, slot) = tick(&mut cell);
-        assert_eq!(state_of(survey.plan(), 1), unknown, "tick {at}");
-        assert_eq!((named, slot), (Some(silent), Some(successor)), "tick {at}");
-        assert_eq!(survey.plan().shards[0].unit, Unit::Absent, "tick {at}");
+        assert_eq!(slot, Some(successor), "tick {at}");
+        let row = state_of(survey.plan(), 1);
+        match named_at {
+            None => {
+                assert_eq!(row, (enrolled, None), "tick {at}");
+                named_at = (named == Some(successor)).then_some(at);
+            }
+            Some(_) => assert_eq!((row, named), (PROTECTED, Some(successor)), "tick {at}"),
+        }
         second = second.or(reserved(&survey, 2));
     }
+    assert!(named_at.is_some_and(|at| at < 2), "{named_at:?}");
     assert!(second.is_some(), "shard 2 takes its reservation");
 }
 
@@ -1497,5 +1509,6 @@ fn a_replaced_standby_with_no_process_takes_no_role_back_behind_a_lost_successor
 }
 
 mod kept_attach;
+mod quiet_host;
 mod run_ends;
 mod share;

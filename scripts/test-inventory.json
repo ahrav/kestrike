@@ -3512,7 +3512,7 @@
             "failover::zone_loop::tests::successor::a_silent_standby_s_successor_is_enrolled_behind_the_bound_and_the_standby_stays_named_until_then",
             "failover::zone_loop::tests::successor::a_standby_that_states_its_refusal_behind_a_lost_owner_keeps_its_role_and_the_row_reads_protected",
             "failover::zone_loop::tests::successor::a_standby_that_states_its_refusal_beside_a_live_owner_that_reads_unhealthy_is_succeeded",
-            "failover::zone_loop::tests::successor::a_slot_whose_named_standby_reads_unknown_holds_no_in_flight_unit",
+            "failover::zone_loop::tests::successor::a_waiting_slot_host_takes_the_designation_beside_a_named_standby_that_reads_unknown",
             "failover::zone_loop::tests::successor::a_standby_whose_entry_is_absent_for_less_than_the_bound_keeps_its_slot",
             "failover::zone_loop::tests::successor::a_standby_whose_process_never_starts_beside_an_owner_that_is_gone_or_seals_no_report_reads_protected",
             "failover::zone_loop::tests::successor::an_unread_instance_listing_keeps_the_run_that_names_a_stalled_standby",

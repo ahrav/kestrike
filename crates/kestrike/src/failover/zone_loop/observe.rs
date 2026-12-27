@@ -116,6 +116,40 @@ pub struct Completeness {
     pub store: bool,
 }
 
+/// `Reports` classifies the zone's report source from one survey's report reads. A host is heard
+/// when the loop recorded a report advance for that host at most `fresh_us` microseconds ago.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reports {
+    /// Every read answered, and every host is heard or reads `Lost`.
+    Whole,
+    /// Every read answered, and this host alone is neither heard nor reads `Lost`.
+    Beside(Host),
+    /// A read went unanswered, or two or more hosts are neither heard nor read `Lost`.
+    Doubted,
+}
+
+impl Reports {
+    /// `answered` is [`Completeness::reports`] of the survey that made `hosts`.
+    pub fn of(hosts: &[HostView], answered: bool, fresh_us: u64) -> Self {
+        if !answered {
+            return Self::Doubted;
+        }
+        let heard = |seen: &HostView| seen.advanced_us.is_some() && seen.held_us <= fresh_us;
+        let mut unheard = (hosts.iter())
+            .filter(|seen| !heard(seen) && seen.verdict != HostEvidence::Lost)
+            .map(|seen| seen.entry.host);
+        match (unheard.next(), unheard.next()) {
+            (None, _) => Self::Whole,
+            (Some(host), None) => Self::Beside(host),
+            (Some(_), Some(_)) => Self::Doubted,
+        }
+    }
+
+    pub fn whole_beside(self, host: Host) -> bool {
+        self == Self::Whole || self == Self::Beside(host)
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct HostView {
     pub entry: HostEntry,

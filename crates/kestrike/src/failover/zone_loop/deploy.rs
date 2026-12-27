@@ -966,10 +966,9 @@ pub(super) fn held(deploy: Option<&Deploy>, observation: &Observation) -> BTreeM
             }
             let need = need_of(records, lost);
             let slot = (view.census.as_ref().ok()).and_then(|census| census.slot(shard));
-            let live = |host| reads(host, HostEvidence::Live);
             let unserved = need == Some(Need::Standby)
                 || record.standby != Some(to)
-                || displaced(records, slot, live).is_some();
+                || displaced(view, records, slot).is_some();
             let undelivered = unserved && idle(view, action, record.active);
             (need != Some(Need::Fresh) && !undelivered).then_some((shard, to))
         })

@@ -104,9 +104,13 @@ fn a_standby_whose_host_is_itself_silent_reads_unknown_and_its_return_starts_the
     fixture.stopped.insert((3, 1));
     let unknown = (ShardState::StandbyUnknown, Some(Blocker::LossUnconfirmed));
     assert_eq!(read(&tick(&mut fixture, &[], NAMED), 1).0, PROTECTED);
-    for at in 5..=40 {
+    for at in 5..=14 {
         let quiet = tick(&mut fixture, &[3], NAMED + at * 10 * S);
         assert_eq!(read(&quiet, 1), (unknown, 0, true), "{at}0 s");
+    }
+    for at in 15..=40 {
+        let quiet = tick(&mut fixture, &[3], NAMED + at * 10 * S);
+        assert_eq!(read(&quiet, 1), (SILENT, 1, true), "{at}0 s");
     }
     for at in 41..=50 {
         let back = tick(&mut fixture, &[], NAMED + at * 10 * S);

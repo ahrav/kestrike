@@ -7502,9 +7502,26 @@ fn a_displaced_standby_reads_each_unconfirmed_or_stale_role_as_the_ordinary_plan
     let plan = displaced(OWNER, &|scene| {
         scene.verdicts.insert(13, HostEvidence::Unknown);
     });
+    assert_eq!(state_of(&plan, 1), (enrolled, None));
+    assert_eq!(
+        plan.steps,
+        [designate],
+        "an unknown standby beside a live owner"
+    );
+    assert!(!plan.shards[0].protected);
     let unknown = (ShardState::StandbyUnknown, Some(Blocker::LossUnconfirmed));
-    assert_eq!(state_of(&plan, 1), unknown);
-    assert!(plan.steps.is_empty() && !plan.shards[0].protected);
+    for (standby, owner) in [
+        (HostEvidence::Conflict, HostEvidence::Live),
+        (HostEvidence::Unknown, HostEvidence::Unknown),
+        (HostEvidence::Unknown, HostEvidence::Lost),
+    ] {
+        let plan = displaced(OWNER, &|scene| {
+            scene.verdicts.insert(13, standby);
+            scene.verdicts.insert(OWNER, owner);
+        });
+        assert_eq!(state_of(&plan, 1), unknown, "{standby:?} {owner:?}");
+        assert!(plan.steps.is_empty() && !plan.shards[0].protected);
+    }
     let plan = displaced(OWNER, &|scene| {
         scene.verdicts.insert(OWNER, HostEvidence::Unknown);
     });
