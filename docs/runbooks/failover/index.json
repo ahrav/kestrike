@@ -2318,11 +2318,17 @@
      "path": "crates/kestrike/src/host/supervise.rs",
      "symbol": "pub struct Core",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/net/owner.rs",
+     "symbol": "pub enum DropReason",
+     "sha256": null
     }
    ],
    "alarms": [
     "exit-restarting",
     "exit-stuck",
+    "frames-other-version",
     "handoff-due",
     "report-label",
     "report-schema",
@@ -2384,7 +2390,9 @@
     }
    ],
    "alarms": [
+    "block-disputed",
     "read-defect",
+    "unit-disputed",
     "volume-lost"
    ],
    "status": "DRAFT",

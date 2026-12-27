@@ -234,6 +234,10 @@ impl crate::storage::ServingClock for Sampled {
     fn clear_suspend(&mut self) {
         self.clock.clear_suspend();
     }
+
+    fn suspended(&self) -> bool {
+        self.clock.suspended()
+    }
 }
 
 /// How the device answers a quiesce request.

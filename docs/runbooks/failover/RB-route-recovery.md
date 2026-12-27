@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 87 |
+| Revision | 88 |
 | Status | DRAFT |
 | Outcome | The operator knows what the recovery alarm means and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `recovery` and whose `runbook` is this guide. The rows `hold-no-holder`, `suffix-only`, `recovery-stuck`, `shard-blocked`, `shard-recovering`, `fresh-refused`, `owner-stalled`, `owner-ended-fault`, `metadata-unsupported`, `first-format-held`, `replacement-held` and `volume-unnamed` name their procedures directly. An owner entry that reads `entries.metadata` `unsupported`, `foreign-format`, `format-mismatch` or `slot-unreadable` fires no row of this guide; [the section below](#an-owner-entry-that-reads-entriesmetadata-unsupported) routes it. An owner entry that reads `other-device` or `blank-device` fires no row either; [its section below](#an-owner-entry-that-reads-entriesmetadata-other-device-or-blank-device) routes it. An owner entry with `entries.metadata` `unloadable` that RB-blocker's step 3 sends to the row `load-refused` enters at that row. |
@@ -659,7 +659,7 @@ or, for an arrival with no ticket, at the place the Deviation names for such an 
   read, or one that reaches the Timeout's bound, is recorded as it stands and holds up no escalation. Record the
   fields the inconsistency rule reads before the clock's candidates: the entry's `entries.load_refusal` and
   `entries.load_cause` and, where it carries `entries.retention`, the account's `slot_withheld`, `unread_units` and
-  `suffix_unread`. Record beside them the entry's `entries.clock_class`, read from the entry that gave the cause, in
+  `suffix_unread`. Record the account's `expired` with them; the rule reads it nowhere. Record beside them the entry's `entries.clock_class`, read from the entry that gave the cause, in
   the same report, or as unread where no report's entry gave the cause.
   Under the cause `clock` the refusal reads `unrestorable` and each of the three counts reads 0,
   since a load with a slot unit or a suffix block unread, and one whose slot decode withheld an entry, is refused
@@ -739,15 +739,20 @@ or, for an arrival with no ticket, at the place the Deviation names for such an 
   - a pair the clock withholds: under a trusted reading inside the contract, the warm install refuses the load on an
     entry that the tenure's coverage keeps and whose pair recovery withholds for a cause other than expiry: a
     deadline that reaches the whole-second clamp, or a backward step between the writer's clock and this host's,
-    where the reading's latest bound lies below the earliest bound the pair was written from. A pair with no
+    where the reading's latest bound lies below the earliest bound the pair was written from. Where the writer's
+    clock ran ahead at that pair's publication, each right clock reads the pair as a backward step until true
+    time has caught up with it: each start is refused for as long as the writer's clock was ahead, counted from
+    the pair's publication, less the widths of the two readings and whatever the pair's lifetime, and from then
+    on the load opens and that entry lives longer by the error. A pair with no
     portable deadline and an entry the coverage excludes are left out of the load and refuse nothing. Of the pairs
     the conversion reads expired, one whose deadline lies at or below the reading's earliest bound, less one second
     on a stepped scale, reads finally expired: the load leaves its entry out, and it refuses nothing; a malformed
     pair is refused ahead of that verdict, whatever its deadline, with the cause `saved`. Once every conversion piece
     of the load has landed, the owner's report counts an entry skipped as finally expired in
-    `entries.retention.omitted` beside the other entries the load's conversion skipped, and a deploy gate that
-    watches a restart or a handoff of the shard can halt `load-damage` on that count ([RB-wave](RB-wave.md) step 5
-    states when); in a load that is refused during its conversion, `omitted` reads 0. Every other pair the
+    `entries.retention.expired`, apart from `entries.retention.omitted`, which counts the other entries the load's
+    conversion skipped. A deploy gate that watches a restart or a handoff of the shard halts `load-damage` on
+    `omitted` above 0 and on no count of `expired` ([RB-wave](RB-wave.md) step 5 states when); in a load that is
+    refused during its conversion, both read 0. Every other pair the
     conversion reads expired is kept as an expired member at the whole second of the load's monotonic sample, and
     where that second reaches the `u32::MAX` clamp recovery withholds the pair as an overflow, which refuses the
     load; that second lies about 136 years into the host's monotonic clock. The three reads can pass on such a host,
@@ -920,7 +925,7 @@ or, for an arrival with no ticket, at the place the Deviation names for such an 
   returns no reference.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the entry, its refusal and its cause and, where it carries `entries.retention`, its `slot_withheld`,
-  `unread_units` and `suffix_unread` counts, the host's architecture, the configured clock contract, the paths,
+  `unread_units`, `suffix_unread` and `expired` counts, the host's architecture, the configured clock contract, the paths,
   settings and access the probe used, the exit status of its run or the signal that ended it, with the lines it
   printed, the word `time-ns` of the probe's first line and the link of each
   process it was compared with, the cache's own `ns/time` among them where its process runs, or, for each of them, the words that its `ns` directory lists another namespace entry and no `time`, with that listing, or the words that a link could not be read or that an `ns` directory is missing, cannot be listed or lists no namespace entry, each read with its time and its result, a blocked read and a host read recorded as unanswered with its bound included, the candidate

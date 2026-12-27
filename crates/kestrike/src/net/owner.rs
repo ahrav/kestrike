@@ -474,6 +474,14 @@ pub struct OwnerReport {
     pub maintenance_expired: u64,
 }
 
+impl OwnerReport {
+    /// Each datagram and each packed frame dropped under [`DropReason::Version`] adds one, up to `u64::MAX`.
+    pub fn other_version_frames(&self) -> u64 {
+        let version = DropReason::Version as usize;
+        self.dropped_by[version].saturating_add(self.packed_dropped_by[version])
+    }
+}
+
 /// Entries of [`OwnerReport::poll_gaps`]. The last entry starts at `2^23` microseconds, about 8.4 s, so every
 /// longer stall lands in one bucket.
 pub const POLL_GAP_BUCKETS: usize = 24;
@@ -502,7 +510,7 @@ pub struct RetainedCensus {
     pub packets: u32,
 }
 
-/// Microseconds of turn time the maintenance stage rests after the storage reported no more work. Changes the owner does not forward wait out the rest: an expiry, a fill attempt dropped outside the owner, a mark a lease drop parked, a reservation that leaves the volume short, and a placement that splits a free run into fewer whole charges each meet the next call by at most the rest plus the calls its stage needs to reach it. Lookups refuse an object from its deadline on, so an expired object keeps only its units until then.
+/// Microseconds of turn time the maintenance stage rests after the storage reported no more work. Changes the owner does not forward wait out the rest: an expiry, a fill attempt dropped outside the owner, a mark a lease drop parked, a reservation that leaves the volume short, and a placement that splits a free run into fewer whole charges each meet the next call by at most the rest plus the calls its stage needs to reach it. Lookups refuse an object from its deadline on. An expired object keeps its slot, its units and its index entry until a call's sweep reads the volume short or owes the index a pass.
 ///
 /// A PUT release (`take_released`), a PUT placement admitted as a run waiter under the cap (`take_run_waiter`), a successful owner-forwarded publish or invalidation, and a `begin_replay` or `complete_replay` reaching `Live` clear the rest deadline. The run-waiter wake clears the rest on a waiter's first registration, so the headroom stage reads the volume within the calls its stage needs to reach it.
 pub(super) const MAINTAIN_REST_US: u64 = 1_000;

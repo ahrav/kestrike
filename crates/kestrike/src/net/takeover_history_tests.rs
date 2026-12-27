@@ -3325,7 +3325,21 @@ impl<'w> Serving<'w> {
         let Ok(fill) = reserved else {
             return false;
         };
-        self.stream(world, n, fill, step)
+        self.stream(world, n, (fill, u64::MAX), step)
+    }
+
+    fn fill_ending(
+        &mut self,
+        world: &mut World,
+        n: u8,
+        expires_at_ticks: u64,
+        step: impl FnMut(&mut Self, &mut World),
+    ) -> bool {
+        let (metadata, body) = (METADATA as usize, BODY as usize);
+        let (key, version) = (object_key(n), crate::storage::CacheVersion(0));
+        let reserved =
+            crate::storage::owner_fixture::reserve_at(self.storage, &key, version, metadata, body);
+        reserved.is_ok_and(|fill| self.stream(world, n, (fill, expires_at_ticks), step))
     }
 
     /// [`Serving::fill`] that publishes nothing and returns `false` when the storage refuses the fill's begin, such
@@ -3340,7 +3354,7 @@ impl<'w> Serving<'w> {
         let key = object_key(n);
         let reserved =
             crate::storage::owner_fixture::try_reserve_at(self.storage, &key, metadata, body);
-        reserved.is_some_and(|fill| self.stream(world, n, fill, step))
+        reserved.is_some_and(|fill| self.stream(world, n, (fill, u64::MAX), step))
     }
 
     /// Streams the reserved `fill` of object `n` under its first label through the owner, with `step` as the round
@@ -3350,7 +3364,10 @@ impl<'w> Serving<'w> {
         &mut self,
         world: &mut World,
         n: u8,
-        mut fill: crate::storage::WritableFill<'w, 'w, crate::storage::owner_fixture::TestPlatform>,
+        (mut fill, expires_at_ticks): (
+            crate::storage::WritableFill<'w, 'w, crate::storage::owner_fixture::TestPlatform>,
+            u64,
+        ),
         mut step: impl FnMut(&mut Self, &mut World),
     ) -> bool {
         let label = first(n);
@@ -3373,7 +3390,10 @@ impl<'w> Serving<'w> {
             return false;
         }
         let mut budget = crate::storage::WorkBudget::new(1024);
-        if (self.owner.publish_fill(fill, u64::MAX, 2, &mut budget)).is_err() {
+        let published = self
+            .owner
+            .publish_fill(fill, expires_at_ticks, 2, &mut budget);
+        if published.is_err() {
             return false;
         }
         let tenure = Some(self.tenure);
@@ -7517,10 +7537,12 @@ fn the_owner_entry_reads_a_warm_loads_retention_account_and_its_refusal() {
         first_damage: None,
         installed: Some(0),
         omitted: Some(0),
-        expired: None,
+        expired: Some(0),
         held_units: 0,
         failed_units: 0,
         unread_units: 0,
+        disputed_units: Some(0),
+        disputed_blocks: Some(0),
         suffix_damage: 0,
         suffix_tails: 0,
         suffix_dropped: 0,

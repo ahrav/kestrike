@@ -614,6 +614,55 @@ fn a_status_counts_an_answered_request_once_and_a_held_one_in_flight() {
     });
 }
 
+fn versioned(version: u16) -> [u8; 192] {
+    let mut frame = [0; 192];
+    frame[..8].copy_from_slice(b"IMGNET01");
+    frame[8..10].copy_from_slice(&version.to_be_bytes());
+    frame[12..14].copy_from_slice(&192u16.to_be_bytes());
+    frame
+}
+
+#[test]
+fn a_status_counts_the_frames_of_another_version_and_no_other_drop() {
+    use crate::net::DropReason;
+    staged(|mut stage| {
+        let link = leaked();
+        let mut duties = unlinked_duties(&stage).linked(Linked {
+            status_us: 2 * ROUND_US,
+            ..linked(link)
+        });
+        let sent = Cell::new(false);
+        let counted = Cell::new(None::<(Status, u64)>);
+        let (served, _) = stage.serve_until(
+            |rounds, _, stop| {
+                if !sent.replace(true) {
+                    rounds.inject_toward_owner(&versioned(3));
+                    rounds.inject_toward_owner(&versioned(5));
+                    rounds.inject_toward_owner(&[0; 192]);
+                }
+                if counted.get().is_some() {
+                    stop.store(true, Ordering::Release);
+                }
+            },
+            |owner, now| {
+                let exit = duties.turn(owner, now);
+                let report = owner.report();
+                if let Some(status) = link.status.take()
+                    && report.dropped_by[DropReason::Version as usize] == 2
+                {
+                    counted.set(Some((status, report.dropped)));
+                }
+                exit
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+        let (status, dropped) = counted.get().expect("a status behind the three datagrams");
+        assert_eq!(dropped, 3, "the owner dropped all three");
+        assert_eq!(status.other_version_frames, 2);
+        assert_eq!(received(&status).other_version_frames, 2);
+    });
+}
+
 /// One published status with what the tenure and its device read at the same turn.
 #[derive(Debug, Clone, Copy)]
 struct Turned {
