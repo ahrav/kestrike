@@ -716,9 +716,11 @@ fn checks_in(
                     }
                     Some(piped) => {
                         let read = || piped.borrow_mut().pass();
-                        let wait = |leader: &mut Child| cancel::kept(leader, read);
+                        let done = || piped.borrow_mut().drained();
+                        let wait = |leader: &mut Child| cancel::kept(leader, read, done);
                         let passed = tracked(&mut unit.groups, leader, locked, wait);
-                        piped.borrow_mut().pass();
+                        piped.borrow_mut().close(&mut Monotonic(Instant::now()));
+                        let passed = piped.borrow().judged(passed);
                         passed.map(|passed| Some(i32::from(!passed)))
                     }
                 }

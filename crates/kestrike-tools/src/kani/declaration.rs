@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+use super::built::batch_record;
 use super::{EXPECTED, FIELD_SENSITIVITY, INVENTORY, KINDS, RUN_RECORD, VERUS};
 use crate::genmc::refusal::{Error, lookup, member, read_json, string, tool_failure};
 use crate::json::{Integer, Object, Value};
@@ -285,7 +286,8 @@ fn check_comparison(declared: &Value, harnesses: &BTreeMap<String, Harness>) -> 
         );
         return Err(tool_failure(format!(
             "{neither} is in neither compared nor argument_only: run `bash scripts/rust-lane.sh \
-             kani-compare {neither}`, which runs `{run} compare-without.json`, then `{run} \
+             kani-compare {neither}`, which runs `{run} compare-without.json` and, where that \
+             run's status is outside 125, 129, 130, 137 and 143, `{run} \
              compare-with.json --cbmc-args {}`, and has `bash scripts/tool.sh judge-kani compare` compare the two \
              runs; then list the harness in compared, or in argument_only only with the figures of a run \
              without the arguments that ran out of memory or time",
@@ -514,6 +516,7 @@ pub fn evidence_files(expected: &Declaration, profile: Option<&str>) -> Result<V
     let mut files = vec![RUN_RECORD.to_owned()];
     for batch in batch_files(count) {
         files.extend(batch.names().map(str::to_owned));
+        files.push(batch_record(batch.stem()));
     }
     Ok(files)
 }

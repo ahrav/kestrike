@@ -12,20 +12,17 @@
 //!
 //! SETTLED-READ: a read returns a record after the device holds its slot. The store client raises its durable
 //! watermark to each version it reads. A slot whose data sync failed can remain in the page cache as clean pages,
-//! which a later sync skips. [`LocalStore::read_settled`] therefore writes the slot it returns over itself and syncs
-//! the file's data on the first read of a record through a store. It repeats the write-back on the first read of
-//! the record after a read of the same key returns `Ok(None)` or an error, or a write to that key returns
-//! `NotCommitted` or `Unknown`. A committed write's data sync establishes the slot's durability, so the next read
+//! which a later sync skips. When a key is outside `settled` and outside `entered`, [`LocalStore::read_settled`]
+//! replaces the record's file with a synced copy. When a key is in `entered` but outside `settled`, `read_settled`
+//! writes the current slot over itself and syncs the file's data. A key leaves `settled` when a read of the key
+//! returns `Ok(None)` or an error, or a write to that key returns `NotCommitted` or `Unknown`.
+//! A committed write's data sync establishes the slot's durability, so the next read
 //! can use the slot without a write-back. The write-back carries the bytes the read returned and relies, as the
 //! watermark log does, on the device writing a sector atomically: a crash during the write-back leaves each sector
 //! of the slot with the bytes the device held or the bytes the read returned. On a device that can leave a sector of
 //! an interrupted write with other bytes, a crash during the write-back can leave the record's current slot failing
 //! its digest. The file then loads the other slot, whose version lies below a watermark that marks the current
-//! slot's version, and every later open refuses the record as a regression. The watermark's reload rewrites the
-//! format 2 watermark file in place at every open and relies on atomic sector writes in the same way; a format 3
-//! file it replaces whole instead, through the record writer's rename and directory sync, so a crash leaves the
-//! format 3 file or the format 2 file, each whole, where the format 3 file and its name were durable ahead of
-//! the reload, and the reload rewrites no sector of either in place ([`FileLog`]'s reload states both).
+//! slot's version, and every later open refuses the record as a regression.
 //!
 //! DIRECTORY-LOCK: one store value writes a directory's records at a time, and the directory lock holds that.
 //! [`LocalStore::over`] opens the held directory through its descriptor and takes an exclusive `flock` on that open
@@ -41,6 +38,9 @@
 //! an error, in the create or in that later sync, the store keeps the key in `unsynced`: a file system can report a
 //! failed directory writeback once and answer the next sync with success while the entry is still off the device.
 //! The store value returns `Unavailable` for each read of an `unsynced` key and `Refusal::Unsent` for each write.
+//!
+//! If a create's directory sync fails, the new entry's crash durability remains uncertain, so the create unlinks
+//! the record name it published.
 //!
 //! The store stays with the volume for the volume's whole life. The first run over a state directory with no
 //! shard record and no watermark creates shard 1 at `g = 1`, `E = 0`, and so does a run that finds an absent shard
@@ -59,7 +59,8 @@
 //!
 //! HELD-DIRECTORY: [`Hold::take`] retains the store directory descriptor when the open succeeds, as a
 //! [`HeldDir`]. The store client and its watermark log name every record, staging file and the watermark through
-//! one [`HeldDir`], so each open, create, rename and directory sync reaches the directory the check admitted. After
+//! one [`HeldDir`], so each open, create, rename and directory sync reaches the directory the check admitted. The
+//! record and staging names resolve relative to the held directory descriptor. After
 //! the directory is renamed, or another directory takes its name, the client keeps reading and writing the directory
 //! its [`HeldDir`] refers to.
 //!
@@ -77,36 +78,40 @@
 //! directory moved under another state directory is reached under that directory's lock as well. A volume whose
 //! roots hold a session at or above the next run's refuses that run's bootstrap `StaleSession`.
 //!
-//! `Mappings::write_private` stages each store record in an `O_TMPFILE` file and links it via
+//! `Mappings::kept_in` stages each store record in an `O_TMPFILE` file of the held directory and links it via
 //! `/proc/thread-self/fd`. The store directory's file system must support `O_TMPFILE`, and `/proc/thread-self/fd`
 //! must be accessible.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::{DirBuilder, File, Metadata, OpenOptions, TryLockError};
+use std::ffi::{OsStr, OsString};
+use std::fs::{File, Metadata, TryLockError};
 use std::io;
 use std::num::{NonZeroU16, NonZeroU32};
 use std::os::fd::{AsFd, AsRawFd};
-use std::os::unix::fs::{DirBuilderExt, FileExt, MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::{FileExt, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use sha2::{Digest, Sha256};
 
+use crate::bind::record_step::{RecordStep, step};
 #[cfg(any(test, kestrike_lab))]
 use crate::bind::{
-    AUTHORITY_NAME, REFUSAL_PREFIX, STAGING_SUFFIX, UNCONFIRMED_PREFIX, staged_record,
+    AUTHORITY_NAME, DISPLACED_SUFFIX, REFUSAL_PREFIX, UNCONFIRMED_PREFIX, staged_record,
 };
 use crate::bind::{
-    Family, KEPT_ACT, KeptStaging, Mappings, Misplaced, NvmeBinding, OwnerLock, Place, Unconfirmed,
-    Unsynced, canonical_number, sweep_at,
+    Family, KEPT_ACT, KeptStaging, Mappings, Misplaced, NvmeBinding, OwnerLock, Place,
+    STAGING_SUFFIX, Unconfirmed, Unlooked, Unsynced, canonical_number, sweep_at,
 };
 use crate::failover::records::{Ancestry, Host, Namespace, Reach, ShardRecord, VolumeId};
 use crate::failover::single_reach::SingleReachCheck;
 use crate::net::ownership::{Shard, ShardGeneration};
 use crate::storage::device::{Exclusion, Unattached, exclusion, unattached};
+#[cfg(any(test, feature = "measure"))]
+use crate::storage::store::Admitted;
 use crate::storage::store::{
-    Client, FileLog, ITEM_LIMIT, Item, Key, Linked, Outcome, Refusal, Regression, Store,
-    StoreError, Unavailable, Version, Watermark, WatermarkLog, Write,
+    Client, FileLog, ITEM_LIMIT, Instance, Item, Key, Linked, LogReading, Outcome, Read, Refusal,
+    Regression, Store, StoreError, Unavailable, Version, Watermark, WatermarkLog, Write, unshared,
 };
 use crate::storage::{OpenReason, Session};
 
@@ -125,6 +130,9 @@ const UNLINK_RECORD: &str =
     "remove its other names, which `find -samefile` lists on its mount, and run again";
 
 const PRIVATE_WATERMARK: &str = "where the file is this store's own watermark, give it this user and mode 0600 (`chown` and `chmod 600`) and run again; otherwise restore the soak store that last attached this volume, or bind a replacement volume into a new state directory";
+
+/// For [`UnreadFormat`], running the writer binary preserves the log's marks.
+const WRITER: &str = "run the binary that wrote it; the log stands as it was written";
 
 pub(super) const PRIVATE_STORE: &str = "where the directory is this volume's soak store, give it this user and mode 0700 (`chown` and `chmod 700`) and run again; a symbolic link or another file at that name is no store: restore the soak store that last attached this volume, or bind a replacement volume into a new state directory";
 
@@ -195,6 +203,10 @@ fn name_of(key: &Key) -> String {
     }
 }
 
+fn record_name(key: &Key) -> OsString {
+    name_of(key).into()
+}
+
 fn key_of(name: &[u8]) -> Option<Key> {
     let rest = |prefix: &str| name.strip_prefix(prefix.as_bytes());
     let shard = |digits: &[u8]| Shard::new(canonical_number(digits)?);
@@ -219,8 +231,8 @@ fn key_of(name: &[u8]) -> Option<Key> {
     ))
 }
 
-/// A directory held open by a path descriptor, which every clone shares. [`HeldDir::at`] names an entry through
-/// the descriptor, so the name resolves in the directory that was opened whatever its own name links to later.
+/// A directory held open by a path descriptor, which every clone shares. Descriptor-relative lookups stay in the
+/// opened directory even if its original pathname later names another directory.
 #[derive(Clone)]
 pub(super) struct HeldDir(Arc<File>);
 
@@ -228,7 +240,18 @@ impl HeldDir {
     /// Opens the directory at `path` as the device lock opens its directory: a path descriptor of a directory,
     /// with a symbolic link or a non-directory as the final component failing `ELOOP` or `ENOTDIR`.
     fn open(path: &Path) -> io::Result<Self> {
-        let held = Self(Arc::new(crate::bind::open_directory(path)?));
+        Self::reached(crate::bind::open_directory(path)?)
+    }
+
+    /// `parent`'s descriptor keeps lookup of `name` anchored to the held directory even when a mount covers the
+    /// parent's path.
+    fn within(parent: &crate::bind::HeldDirectory, name: &str) -> io::Result<Self> {
+        let flags = libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW;
+        Self::reached(parent.entry(OsStr::new(name), flags, 0)?)
+    }
+
+    fn reached(dir: File) -> io::Result<Self> {
+        let held = Self(Arc::new(dir));
         crate::bind::reaches_held(&held.itself(), held.0.as_fd())?;
         Ok(held)
     }
@@ -243,6 +266,10 @@ impl HeldDir {
         std::fs::read_link(self.itself()).unwrap_or_else(|_| self.itself())
     }
 
+    fn held(&self) -> io::Result<crate::bind::HeldDirectory> {
+        crate::bind::HeldDirectory::duplicate(self.0.as_fd())
+    }
+
     /// The path of the entry `name` of this directory through the calling thread's descriptor table. It names
     /// this directory while a clone of this value lives.
     ///
@@ -250,6 +277,7 @@ impl HeldDir {
     ///
     /// When `name` is not one plain path component: empty, `.` or `..`, or holding `/` or a NUL byte. Every caller
     /// passes a constant or a name built from a typed key, so such a name is a defect of this module.
+    #[cfg(test)]
     fn at(&self, name: &str) -> PathBuf {
         let plain = !matches!(name, "" | "." | "..") && !name.contains(['/', '\0']);
         assert!(plain, "{name:?} is not one path component");
@@ -263,11 +291,11 @@ impl HeldDir {
     /// The listing's error, and `InvalidData` for an entry whose name is no text.
     #[cfg(any(test, kestrike_lab))]
     fn names(&self) -> io::Result<Vec<String>> {
-        let named = |entry: io::Result<std::fs::DirEntry>| {
-            let name = entry?.file_name().into_string();
-            name.map_err(|_| io::Error::from(io::ErrorKind::InvalidData))
+        let named = |name: OsString| {
+            name.into_string()
+                .map_err(|_| io::Error::from(io::ErrorKind::InvalidData))
         };
-        std::fs::read_dir(self.itself())?.map(named).collect()
+        self.held()?.names()?.into_iter().map(named).collect()
     }
 }
 
@@ -277,8 +305,7 @@ pub(super) struct Hold(io::Result<Option<HeldDir>>);
 
 impl Hold {
     pub(super) fn take(lock: &OwnerLock) -> Self {
-        let named = lock.directory().anchored().join(STORE_DIR);
-        Self(match HeldDir::open(&named) {
+        Self(match HeldDir::within(lock.directory(), STORE_DIR) {
             Ok(dir) => Ok(Some(dir)),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(error) => Err(error),
@@ -352,7 +379,11 @@ impl std::ops::Deref for Locked<'_> {
 /// `InvalidData`.
 pub(super) struct LocalStore {
     dir: HeldDir,
+    /// `dir` and `held` refer to the same opened directory.
+    held: crate::bind::HeldDirectory,
     owner: u32,
+    /// The identity of `dir`, which [`Store::instance`] reports.
+    instance: Instance,
     /// SETTLED-READ: each key whose current slot this store put on the device, by a completed write-back or by its
     /// own committed write, while every later read of the key returned a record and every later write committed.
     settled: BTreeMap<Key, (u64, Version)>,
@@ -361,6 +392,8 @@ pub(super) struct LocalStore {
     /// A directory sync failure in [`LocalStore::named`] or [`LocalStore::created`] moves the key to `unsynced`.
     /// [`LocalStore::read_settled`] then returns an error for the key and `write` returns `Refusal::Unsent`.
     unsynced: BTreeSet<Key>,
+    /// `entered` holds each key whose directory entry this store value wrote, in a create or in [`LocalStore::renewed`].
+    entered: BTreeSet<Key>,
     /// DIRECTORY-LOCK: `_locked` holds the store directory lock for the lifetime of `LocalStore`.
     _locked: DirectoryLock,
 }
@@ -368,19 +401,25 @@ pub(super) struct LocalStore {
 impl LocalStore {
     /// # Errors
     ///
-    /// [`DirectoryLock::of`]'s.
+    /// The error of the read of the directory's metadata, and [`DirectoryLock::of`]'s.
     fn over(dir: HeldDir, owner: u32) -> io::Result<Self> {
-        let locked = DirectoryLock::of(&dir)?;
+        let own = dir.0.metadata()?;
+        let held = dir.held()?;
+        let locked = DirectoryLock::of(&dir, &held)?;
         Ok(Self {
             dir,
+            held,
             owner,
+            instance: Instance::directory(own.dev(), own.ino()),
             settled: BTreeMap::new(),
             unnamed: BTreeSet::new(),
             unsynced: BTreeSet::new(),
+            entered: BTreeSet::new(),
             _locked: locked,
         })
     }
 
+    #[cfg(test)]
     fn path(&self, key: &Key) -> PathBuf {
         self.dir.at(&name_of(key))
     }
@@ -397,16 +436,15 @@ impl LocalStore {
     ///
     /// `Ok(None)` distinguishes a missing record from a record that fails admission. `open` propagates
     /// `InvalidData` carrying [`Misplaced`] (RECORD-MOUNT) and the errors of [`LocalStore::admits`].
-    fn open(&self, path: &Path, write: bool) -> io::Result<Option<File>> {
-        let held = crate::bind::HeldDirectory::duplicate(self.dir.0.as_fd())?;
-        let file = match held.regular_placed(path.file_name().unwrap_or_default(), write) {
+    fn open(&self, name: &OsStr, write: bool) -> io::Result<Option<File>> {
+        let file = match self.held.regular_placed(name, write) {
             Ok(file) => file,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error)
                 if error.kind() == io::ErrorKind::InvalidData
                     && Misplaced::of(&error).is_none() =>
             {
-                return Err(unfit(path, UnfitRecord::Shared));
+                return Err(unfit(name, UnfitRecord::Shared));
             }
             Err(error) => return Err(error),
         };
@@ -414,7 +452,7 @@ impl LocalStore {
         if let (true, Some(errno)) = (write, UNWRITABLE.get()) {
             return Err(io::Error::from_raw_os_error(errno));
         }
-        self.admits(path, &file)?;
+        self.admits(name, &file)?;
         Ok(Some(file))
     }
 
@@ -423,25 +461,25 @@ impl LocalStore {
     /// `admits` propagates metadata errors and returns `InvalidData` when a file violates the record requirements:
     /// regular file, UID `owner`, permission bits 0600, one hard link, and length at most
     /// `SECOND + (SLOT_HEAD + ITEM_LIMIT)` bytes. For more than one hard link the error carries [`UnfitRecord::Linked`].
-    fn admits(&self, path: &Path, file: &File) -> io::Result<()> {
+    fn admits(&self, name: &OsStr, file: &File) -> io::Result<()> {
         let meta = file.metadata()?;
         let private = meta.mode() & 0o777 == 0o600 && meta.uid() == self.owner;
         if !private {
-            return Err(unfit(path, UnfitRecord::Shared));
+            return Err(unfit(name, UnfitRecord::Shared));
         }
         if meta.len() > RECORD_LIMIT {
-            return Err(unfit(path, |name| UnfitRecord::Long(name, meta.len())));
+            return Err(unfit(name, |name| UnfitRecord::Long(name, meta.len())));
         }
         match meta.nlink() {
             1 => Ok(()),
-            0 => Err(unfit(path, UnfitRecord::Removed)),
-            _ => Err(unfit(path, UnfitRecord::Linked)),
+            0 => Err(unfit(name, UnfitRecord::Removed)),
+            _ => Err(unfit(name, UnfitRecord::Linked)),
         }
     }
 
     /// The record at `path`, or `None` when no file is there.
-    fn load(&self, path: &Path) -> io::Result<Option<Item>> {
-        self.open(path, false)?
+    fn load(&self, key: &Key) -> io::Result<Option<Item>> {
+        self.open(&record_name(key), false)?
             .map(|file| current(&file).map(|(_, item)| item))
             .transpose()
     }
@@ -459,24 +497,28 @@ impl LocalStore {
         if self.unsynced.contains(key) {
             return Err(io::Error::other("a directory sync of the record failed"));
         }
-        let path = self.path(key);
-        let Some(file) = self.open(&path, true)? else {
+        let name = record_name(key);
+        let Some(file) = self.open(&name, true)? else {
             return Ok(None);
         };
         let (at, item) = current(&file)?;
         if kept != Some((at, item.version)) {
-            if !standing(&path, &file)? {
+            if !self.unshared(&name, &file)? {
                 return Err(io::ErrorKind::InvalidData.into());
             }
             #[cfg(not(test))]
             let back = true;
             #[cfg(test)]
             let back = !tests::failed_sync::planted();
-            if back {
-                write_slot(&file, &slot(at, &item), at)?;
+            if back && !self.entered.contains(key) {
+                self.renewed(key, &file, &item)?;
+            } else {
+                if back {
+                    write_slot(&file, &slot(at, &item), at)?;
+                }
+                sync_slots(&file)?;
+                self.named(key)?;
             }
-            sync_slots(&file)?;
-            self.named(key, &path)?;
         }
         self.settled.insert(*key, (at, item.version));
         #[cfg(test)]
@@ -484,22 +526,83 @@ impl LocalStore {
         Ok(Some(item))
     }
 
-    /// For a key in `unnamed`, `named` syncs the store directory before a read settles the key or an exact-version
-    /// write overwrites the other slot of its record.
+    /// A sync of an unchanged directory entry can succeed after a failed writeback while the entry is still off the
+    /// device.
+    fn renewed(&mut self, key: &Key, file: &File, item: &Item) -> io::Result<File> {
+        let name = record_name(key);
+        self.cleared(&name, item);
+        let bytes = Mappings::read_opened(file, RECORD_LIMIT, |_| true)?;
+        let renewed = Mappings::renewed_in(&self.held, (&name, STAGING_SUFFIX), &bytes, file);
+        if renewed.as_ref().is_err_and(unconfirmed) {
+            self.unsynced.insert(*key);
+            self.unsynced.append(&mut self.unnamed);
+        }
+        let renewed = renewed?;
+        self.unnamed.clear();
+        self.admits(&name, &renewed)?;
+        self.entered.insert(*key);
+        Ok(renewed)
+    }
+
+    /// A renewal that stops between its exchange and its unlink leaves the replaced file at the staging name, where
+    /// it blocks the next renewal. `cleared` removes a staging entry only as a second copy of `item`, the item that
+    /// the record's own file holds.
+    fn cleared(&self, name: &OsStr, item: &Item) {
+        let mut staging = name.to_owned();
+        staging.push(STAGING_SUFFIX);
+        let same = (self.held.regular_placed(&staging, false)).and_then(|file| {
+            self.admits(&staging, &file)?;
+            Ok(current(&file)?.1 == *item)
+        });
+        if same.is_ok_and(|same| same) {
+            let _ = step(RecordStep::Unlink, || self.held.unlink(&staging));
+        }
+    }
+
+    fn unshared(&self, name: &OsStr, file: &File) -> io::Result<bool> {
+        #[cfg(test)]
+        if let Some(errno) = UNREAD.take() {
+            return Err(io::Error::from_raw_os_error(errno));
+        }
+        match unshared(&self.held, name, file) {
+            Ok(()) => Ok(true),
+            Err(error) if error.kind() == io::ErrorKind::NotFound || Linked::of(&error) => {
+                Ok(false)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    /// For a key in `unnamed`, `named` syncs the store directory. A successful directory sync covers every entry,
+    /// so `named` clears `unnamed`.
     ///
     /// # Errors
     ///
-    /// If opening or syncing the directory fails, `named` returns the error and moves the key and every key of
-    /// `unnamed` to `unsynced`: one sync covers every entry of the directory.
-    fn named(&mut self, key: &Key, path: &Path) -> io::Result<()> {
-        if self.unnamed.remove(key)
-            && let Err(error) = Mappings::sync_directory_of(path)
-        {
-            self.unsynced.insert(*key);
+    /// If opening the directory fails, `named` returns the error and leaves `unnamed` unchanged. If the sync fails,
+    /// `named` returns the error and moves every key in `unnamed` to `unsynced`.
+    fn named(&mut self, key: &Key) -> io::Result<()> {
+        if !self.unnamed.contains(key) {
+            return Ok(());
+        }
+        let readable = step(RecordStep::DirectoryOpen, || self.held.readable())?;
+        if let Err(error) = Mappings::synced(Ok(readable)) {
             self.unsynced.append(&mut self.unnamed);
             return Err(error);
         }
+        self.unnamed.clear();
         Ok(())
+    }
+
+    fn withdrawn(&self, name: &OsStr, written: &[u8], published: &File) {
+        let own = (self.held.regular_placed(name, false)).and_then(|file| {
+            let (named, own) = (file.metadata()?, published.metadata()?);
+            let same = (named.dev(), named.ino()) == (own.dev(), own.ino());
+            let held = Mappings::read_opened(&file, written.len() as u64, |_| true)?;
+            Ok(same && held == written)
+        });
+        if own.is_ok_and(|own| own) {
+            let _ = step(RecordStep::Unlink, || self.held.unlink(name));
+        }
     }
 
     /// `created` writes `value` as the record of `key` at [`Version::FIRST`] through the crate's atomic writer. It
@@ -511,16 +614,25 @@ impl LocalStore {
     /// [`Unsynced`] or [`Unconfirmed::Installed`] puts the key and every key of `unnamed` in `unsynced`: the
     /// create's directory sync covers every entry, and the error leaves their durability uncertain. Every other
     /// writer error puts the key in `unnamed`.
-    fn created(&mut self, key: &Key, path: &Path, value: &[u8]) -> io::Result<(u64, Version)> {
+    fn created(&mut self, key: &Key, value: &[u8]) -> io::Result<(u64, Version)> {
         let item = Item {
             version: Version::FIRST,
             value: value.to_vec(),
         };
-        let file = match Mappings::write_private(path, &slot(0, &item)) {
+        let (name, bytes) = (record_name(key), slot(0, &item));
+        let vacant = |looked: io::Error| looked.kind() == io::ErrorKind::NotFound;
+        let file = match Mappings::create_kept_in(&self.held, &name, &bytes) {
             Ok(file) => file,
-            Err(error) => {
-                let installed = Unconfirmed::of(&error) == Some(Unconfirmed::Installed);
-                if Unsynced::of(&error) || installed {
+            Err((error, _)) if crate::bind::Taken::of(&error) => return Err(error),
+            Err((error, None)) if self.held.link_metadata(&name).is_err_and(vacant) => {
+                return Err(error);
+            }
+            Err((error, published)) => {
+                self.entered.insert(*key);
+                if let (true, Some(published)) = (Unsynced::ran(&error), &published) {
+                    self.withdrawn(&name, &bytes, published);
+                }
+                if unconfirmed(&error) {
                     self.unsynced.insert(*key);
                     self.unsynced.append(&mut self.unnamed);
                 } else {
@@ -529,14 +641,20 @@ impl LocalStore {
                 return Err(error);
             }
         };
-        self.unnamed.remove(key);
-        self.admits(path, &file)?;
+        self.unnamed.clear();
+        self.entered.insert(*key);
+        self.admits(&name, &file)?;
         Ok((0, item.version))
     }
 }
 
-fn unfit(path: &Path, cause: impl FnOnce(String) -> UnfitRecord) -> io::Error {
-    let name = path.file_name().unwrap_or_default().to_string_lossy();
+fn unconfirmed(error: &io::Error) -> bool {
+    let installed = Unconfirmed::of(error) == Some(Unconfirmed::Installed);
+    Unsynced::ran(error) || Unlooked::ran(error) || installed
+}
+
+fn unfit(name: &OsStr, cause: impl FnOnce(String) -> UnfitRecord) -> io::Error {
+    let name = name.to_string_lossy();
     io::Error::new(io::ErrorKind::InvalidData, cause(name.into_owned()))
 }
 
@@ -553,8 +671,8 @@ impl UnfitRecord {
         error.get_ref()?.downcast_ref()
     }
 
-    fn linked(error: &io::Error) -> bool {
-        matches!(Self::of(error), Some(Self::Linked(_)))
+    fn link_count(error: &io::Error) -> bool {
+        matches!(Self::of(error), Some(Self::Linked(_) | Self::Removed(_)))
     }
 }
 
@@ -586,22 +704,14 @@ impl DirectoryLock {
     /// `of` propagates errors from opening [`HeldDir::itself`], reading either file's metadata and `try_lock`. It
     /// returns `InvalidData` when the two opens differ in device or inode, and `WouldBlock` carrying [`Taken`]
     /// when another open of the directory holds the lock.
-    fn of(dir: &HeldDir) -> io::Result<Self> {
-        let held = dir.itself();
-        let file = OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_DIRECTORY)
-            .open(&held)?;
-        let (own, kept) = (file.metadata()?, dir.0.metadata()?);
-        if (own.dev(), own.ino()) != (kept.dev(), kept.ino()) {
-            return Err(io::ErrorKind::InvalidData.into());
-        }
+    fn of(dir: &HeldDir, held: &crate::bind::HeldDirectory) -> io::Result<Self> {
+        let file = held.readable()?;
         match file.try_lock() {
             Ok(()) => Ok(Self(file)),
-            Err(TryLockError::WouldBlock) => {
-                let named = std::fs::read_link(&held).unwrap_or(held);
-                Err(io::Error::new(io::ErrorKind::WouldBlock, Taken(named)))
-            }
+            Err(TryLockError::WouldBlock) => Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                Taken(dir.shown()),
+            )),
             Err(TryLockError::Error(error)) => Err(error),
         }
     }
@@ -630,32 +740,9 @@ impl std::fmt::Display for Taken {
 
 impl std::error::Error for Taken {}
 
-/// `standing` returns `true` only when the final directory entry at `path` identifies the open `file`, by device
-/// and inode, and both metadata reads report one hard link.
-///
-/// # Errors
-///
-/// An entry lookup yielding `NotFound` returns `Ok(false)`. `standing` propagates all remaining entry lookup
-/// errors and every `file.metadata()` error.
-fn standing(path: &Path, file: &File) -> io::Result<bool> {
-    #[cfg(test)]
-    if let Some(errno) = UNREAD.take() {
-        return Err(io::Error::from_raw_os_error(errno));
-    }
-    let named = match std::fs::symlink_metadata(path) {
-        Ok(named) => named,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
-        Err(error) => return Err(error),
-    };
-    let held = file.metadata()?;
-    Ok(named.nlink() == 1
-        && held.nlink() == 1
-        && (named.dev(), named.ino()) == (held.dev(), held.ino()))
-}
-
 #[cfg(test)]
 thread_local! {
-    /// The next call of `standing` on this thread takes the errno and returns it as its error.
+    /// The next call of [`LocalStore::unshared`] on this thread takes the errno and returns it as its error.
     static UNREAD: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
     /// While this is set, each open of a standing record file for reading and writing fails with the errno
     /// on this thread, as an open of a file that reads and unlinks and takes no open for writing does.
@@ -706,7 +793,14 @@ fn write_slot(file: &File, bytes: &[u8], at: u64) -> io::Result<()> {
 fn sync_slots(file: &File) -> io::Result<()> {
     #[cfg(test)]
     slot_step(file, SlotStep::Sync)?;
-    file.sync_data()
+    #[cfg(test)]
+    if tests::failed_sync::unsynced() {
+        return Ok(());
+    }
+    file.sync_data()?;
+    #[cfg(test)]
+    slot_synced(file);
+    Ok(())
 }
 
 #[cfg(test)]
@@ -749,6 +843,22 @@ fn slot_wrote(file: &File, at: u64, len: usize) {
     if let Some(mut hook) = SLOT_WROTE.take() {
         hook(file, at, len);
         SLOT_WROTE.set(Some(hook));
+    }
+}
+
+#[cfg(test)]
+type SyncedHook = Box<dyn FnMut(&File)>;
+
+#[cfg(test)]
+thread_local! {
+    static SLOT_SYNCED: std::cell::Cell<Option<SyncedHook>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+fn slot_synced(file: &File) {
+    if let Some(mut hook) = SLOT_SYNCED.take() {
+        hook(file);
+        SLOT_SYNCED.set(Some(hook));
     }
 }
 
@@ -811,15 +921,24 @@ impl Store for LocalStore {
         self.read_settled(key).map_err(|_| Unavailable)
     }
 
-    /// One class-wide value. The locked state directory is the soak store's instance boundary, and the watermark,
+    /// One value for the whole class of file stores. It tells a file store's records from a production table's,
+    /// whose namespace is the table instance's own, and tells no two store directories apart: [`Store::instance`]
+    /// does that, by the directory, for the reads that a client over this store value writes on. The watermark,
     /// active-volume and owner checks of [`session`] refuse a record from another directory below its mark.
     fn namespace(&self) -> Namespace {
         NAMESPACE
     }
 
+    /// The store directory's device and inode, the pair DIRECTORY-LOCK compares: one value for each store value
+    /// over the directory, one after another under that lock, and another value for each other directory that
+    /// exists beside it.
+    fn instance(&self) -> Instance {
+        self.instance
+    }
+
     /// A create writes the first slot through the crate's atomic writer and commits once [`LocalStore::admits`]
     /// passes the installed file. An exact-version write puts the record's current slot on the device, by a
-    /// write-back and data sync when the slot is outside `settled`, then overwrites the alternate slot and syncs the
+    /// renewal or a write-back when the key is outside `settled`, then overwrites the alternate slot and syncs the
     /// file's data. A slot write changes the bytes under every hard link of the file, so an exact-version write
     /// checks the open file's link count before writing its slot and returns `Refusal::Denied` for a count other
     /// than one. A value longer than [`ITEM_LIMIT`] returns `Refusal::Rejected` ahead of every file call. A failed
@@ -839,10 +958,10 @@ impl Store for LocalStore {
         if value.len() > ITEM_LIMIT {
             return Outcome::NotCommitted(Refusal::Rejected);
         }
-        let path = self.path(key);
-        let file = match self.open(&path, true) {
+        let name = record_name(key);
+        let file = match self.open(&name, true) {
             Ok(file) => file,
-            Err(error) if UnfitRecord::linked(&error) => {
+            Err(error) if UnfitRecord::link_count(&error) => {
                 return Outcome::NotCommitted(Refusal::Denied);
             }
             Err(_) => return Outcome::NotCommitted(Refusal::Unsent),
@@ -851,7 +970,7 @@ impl Store for LocalStore {
             return Outcome::NotCommitted(Refusal::Unsent);
         };
         let done = match (write, file.as_ref(), held) {
-            (Write::Create(value), None, None) => self.created(key, &path, value),
+            (Write::Create(value), None, None) => self.created(key, value),
             (Write::Exact { expect, value }, Some(file), Some((at, held)))
                 if held.version == *expect =>
             {
@@ -868,7 +987,7 @@ impl Store for LocalStore {
                 if let Some(change) = LOADED.take() {
                     change();
                 }
-                match standing(&path, file) {
+                match self.unshared(&name, file) {
                     Ok(true) => {}
                     Ok(false) => return Outcome::NotCommitted(Refusal::Denied),
                     Err(_) => return Outcome::NotCommitted(Refusal::Unsent),
@@ -876,11 +995,20 @@ impl Store for LocalStore {
                 // SETTLED-READ: an unsettled base slot may exist only in clean cache pages while the target slot
                 // holds the device's only copy of the record. The base slot reaches the device before the write
                 // overwrites the target slot.
-                let based = kept == Some((at, held.version))
+                let settled = kept == Some((at, held.version));
+                let renewed = (!settled && !self.entered.contains(key))
+                    .then(|| self.renewed(key, file, &held));
+                let file = match &renewed {
+                    Some(Ok(renewed)) => renewed,
+                    Some(Err(_)) => return Outcome::NotCommitted(Refusal::Unsent),
+                    None => file,
+                };
+                let based = settled
+                    || renewed.is_some()
                     || write_slot(file, &slot(at, &held), at)
                         .and_then(|()| sync_slots(file))
                         .is_ok();
-                if !based || self.named(key, &path).is_err() {
+                if !based || self.named(key).is_err() {
                     return Outcome::NotCommitted(Refusal::Unsent);
                 }
                 write_slot(file, &bytes, target)
@@ -897,6 +1025,9 @@ impl Store for LocalStore {
             Ok((at, version)) => {
                 self.settled.insert(*key, (at, version));
                 Outcome::Committed(version)
+            }
+            Err(error) if crate::bind::Taken::of(&error) => {
+                Outcome::NotCommitted(Refusal::Condition)
             }
             Err(_) => Outcome::Unknown,
         }
@@ -941,13 +1072,10 @@ fn held_dir(lock: &OwnerLock, held: Hold) -> Result<(HeldDir, u32), String> {
     }
     #[cfg(test)]
     behind(Admission::State);
-    let named = lock.directory().anchored().join(STORE_DIR);
-    let shared = || {
-        format!(
-            "soak store: {} is not a private directory of this user; {PRIVATE_STORE}",
-            lock.state_dir().join(STORE_DIR).display()
-        )
-    };
+    let shown = lock.state_dir().join(STORE_DIR);
+    let shown = shown.display();
+    let shared =
+        || format!("soak store: {shown} is not a private directory of this user; {PRIVATE_STORE}");
     let refused_open = |error: io::Error| match error.raw_os_error() {
         Some(libc::ELOOP | libc::ENOTDIR) => shared(),
         _ => failed(error),
@@ -955,19 +1083,18 @@ fn held_dir(lock: &OwnerLock, held: Hold) -> Result<(HeldDir, u32), String> {
     let (dir, made) = match held.0 {
         Ok(Some(dir)) => (dir, false),
         Ok(None) => {
-            match DirBuilder::new().mode(0o700).create(&named) {
+            match (lock.directory()).make_directory(OsStr::new(STORE_DIR), 0o700) {
                 Ok(()) => {}
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
                     return Err(format!(
-                        "soak store: an entry took {} behind this run's first open of that name",
-                        lock.state_dir().join(STORE_DIR).display()
+                        "soak store: an entry took {shown} behind this run's first open of that name"
                     ));
                 }
                 Err(error) => return Err(failed(error)),
             }
             #[cfg(test)]
             behind(Admission::Made);
-            let dir = HeldDir::open(&named).map_err(refused_open)?;
+            let dir = HeldDir::within(lock.directory(), STORE_DIR).map_err(refused_open)?;
             #[cfg(test)]
             behind(Admission::Opened);
             (dir, true)
@@ -976,32 +1103,34 @@ fn held_dir(lock: &OwnerLock, held: Hold) -> Result<(HeldDir, u32), String> {
     };
     #[cfg(test)]
     behind(Admission::Store);
-    let other_mount = || {
-        format!(
-            "soak store: {} stands on another mount than the state directory",
-            lock.state_dir().join(STORE_DIR).display()
-        )
-    };
+    let other_mount =
+        || format!("soak store: {shown} stands on another mount than the state directory");
     if !lock.directory().shares_mount(&dir.0).map_err(failed)? {
         return Err(other_mount());
     }
-    let meta = dir.0.metadata().map_err(failed)?;
-    // A directory removed behind its open reads as empty and keeps its owner and mode; its link count is 0.
-    if meta.nlink() == 0 {
-        return Err(format!(
-            "soak store: the directory this run holds at {} was removed",
-            lock.state_dir().join(STORE_DIR).display()
-        ));
-    }
-    if meta.uid() != owner || meta.mode() & 0o077 != 0 {
-        return Err(shared());
-    }
+    let private = || {
+        let meta = dir.0.metadata().map_err(failed)?;
+        // A directory removed behind its open reads as empty and keeps its owner and mode; its link count is 0.
+        if meta.nlink() == 0 {
+            return Err(format!(
+                "soak store: the directory this run holds at {shown} was removed"
+            ));
+        }
+        if meta.uid() != owner || meta.mode() & 0o077 != 0 {
+            return Err(shared());
+        }
+        Ok(())
+    };
+    private()?;
     if !lock.directory().shares_mount(&state.0).map_err(failed)? {
-        let seen = HeldDir::open(&state.at(STORE_DIR)).map_err(failed)?;
-        let [above, seen, held] = [&state, &seen, &dir].map(|at| Place::of(&at.0));
+        let seen = state
+            .held()
+            .and_then(|state| state.subdirectory(OsStr::new(STORE_DIR)))
+            .map_err(failed)?;
+        let [above, held] = [&state, &dir].map(|at| Place::of(&at.0));
         let (above, seen, held) = (
             above.map_err(failed)?,
-            seen.map_err(failed)?,
+            seen.place().map_err(failed)?,
             held.map_err(failed)?,
         );
         if seen.mount != above.mount || (seen.dev, seen.ino) != (held.dev, held.ino) {
@@ -1010,17 +1139,48 @@ fn held_dir(lock: &OwnerLock, held: Hold) -> Result<(HeldDir, u32), String> {
     }
     // The emptiness check rejects a nonempty replacement that acquired the store name between `create` and
     // `HeldDir::open` and passed the earlier checks.
+    let empty = (dir.held().and_then(|held| held.names()))
+        .map_err(failed)?
+        .is_empty();
     if made {
-        let mut entries = std::fs::read_dir(dir.itself()).map_err(failed)?;
-        if entries.next().transpose().map_err(failed)?.is_some() {
+        if !empty {
             return Err(format!(
-                "soak store: {} holds an entry at the open behind its create",
-                lock.state_dir().join(STORE_DIR).display()
+                "soak store: {shown} holds an entry at the open behind its create"
             ));
         }
+        #[cfg(test)]
+        behind(Admission::Listed);
+        // `private()` catches removal or a change to group access after the listing and before sync.
+        private()?;
     }
-    Mappings::sync_directory_of(&named).map_err(failed)?;
+    if !made && empty && unmade(lock, &dir).map_err(failed)? {
+        return held_dir(lock, Hold(Ok(None)));
+    }
+    Mappings::sync_in(lock.directory()).map_err(failed)?;
     Ok((dir, owner))
+}
+
+/// A run that ends at a failed sync of the state directory leaves an empty store directory. The next sync of the
+/// state directory can succeed while the store directory's entry is still off the device. `unmade` removes an empty
+/// store directory so `held_dir` creates a fresh entry before syncing the state directory. `rmdir` removes only
+/// empty directories.
+///
+/// `unmade` returns `false` and leaves the directory in place when another store value holds the directory's lock,
+/// or when [`STORE_DIR`] links another directory or no entry.
+fn unmade(lock: &OwnerLock, dir: &HeldDir) -> io::Result<bool> {
+    let (state, name) = (lock.directory(), OsStr::new(STORE_DIR));
+    let _locked = match DirectoryLock::of(dir, &dir.held()?) {
+        Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Ok(false),
+        locked => locked?,
+    };
+    let named = match state.links(name, &dir.0) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+        named => named?,
+    };
+    if named {
+        state.remove_directory(name)?;
+    }
+    Ok(named)
 }
 
 /// The caller holds the owner lock. Store creation, store opening, and state directory sync use the lock's state
@@ -1044,6 +1204,8 @@ pub(super) enum Admission {
     /// `Opened` marks the point after `held_dir` opens the store name and before it reads the opened directory.
     Opened,
     Store,
+    /// `Listed` marks the point after `held_dir` lists the store directory it created.
+    Listed,
 }
 
 /// A step and what a test runs once behind it.
@@ -1089,7 +1251,7 @@ fn headed(at: u64) {
 /// a clone of that hold, so the path names that directory for as long as the log is in use.
 pub(super) struct HeldLog {
     log: FileLog,
-    _dir: HeldDir,
+    dir: HeldDir,
 }
 
 impl HeldLog {
@@ -1104,14 +1266,35 @@ impl HeldLog {
         let kept = log.swept(dir.0.as_fd());
         if !kept.is_empty() {
             let placed = !kept.iter().any(KeptStaging::misplaced);
-            let kept = KeptStaging::joined(&kept, &dir.shown(), KEPT_ACT);
+            let reading = log.load().err();
+            let reading = reading.as_ref().map(|error| (LogReading::of(error), error));
+            let act = match reading {
+                None | Some((LogReading::Known, _)) => KEPT_ACT.to_owned(),
+                Some((LogReading::Unread(cause), _)) => format!(
+                    "the watermark beside it states {cause}: keep both files in place and run the binary that wrote the watermark; where that binary keeps the entry as well, {KEPT_ACT}"
+                ),
+                Some((LogReading::Misplaced, error)) => worded(error),
+                Some((LogReading::Failed, error)) => format!(
+                    "keep both files in place: the read of the watermark beside it failed and told no format version: {error}"
+                ),
+            };
+            let kept = KeptStaging::joined(&kept, &dir.shown(), &act);
             return Err(io::Error::other(match placed {
                 true => kept,
                 false => format!("{kept}; {UNPLACED}"),
             }));
         }
-        let _dir = dir.clone();
-        Ok(Self { log, _dir })
+        let dir = dir.clone();
+        Ok(Self { log, dir })
+    }
+
+    fn seed(&mut self) -> io::Result<()> {
+        self.log.seed()
+    }
+
+    #[cfg(any(test, feature = "measure"))]
+    fn admitted(&self) -> io::Result<Admitted> {
+        self.log.admitted()
     }
 }
 
@@ -1137,10 +1320,38 @@ impl WatermarkLog for HeldLog {
 pub(super) type SoakClient = Client<LocalStore, HeldLog>;
 
 /// The run's session, the store client it came from, and the shard record the session's bump committed.
-pub(super) struct Opened<S = LocalStore> {
+pub(super) struct Opened<S = LocalStore, L = HeldLog> {
     pub(super) session: Session,
-    pub(super) client: Client<S, HeldLog>,
+    pub(super) client: Client<S, L>,
     pub(super) read: crate::host::recover::Enrollment,
+}
+
+/// `Prepared` retains the store client and the shard record read during the open as the inputs to the run's bump of `E`.
+pub(super) struct Prepared<S = LocalStore, L = HeldLog> {
+    client: Client<S, L>,
+    read: Read<ShardRecord>,
+}
+
+impl<S: Store, L: WatermarkLog> Prepared<S, L> {
+    /// `activate` bumps `E` from the value the open read and takes the run's session from the acknowledged bump.
+    ///
+    /// # Errors
+    ///
+    /// `activate` prefixes bump errors with `soak store:`. A `soak session:` error means the store already acknowledged the bump.
+    pub(super) fn activate(self) -> Result<Opened<S, L>, String> {
+        let Self { mut client, read } = self;
+        let bumped = client
+            .bump(&read)
+            .map_err(|error| format!("soak store: {error:?}"))?;
+        let read = crate::host::recover::Enrollment::of(bumped.enrolled());
+        let session =
+            Session::activate(bumped).map_err(|error| format!("soak session: {error:?}"))?;
+        Ok(Opened {
+            session,
+            client,
+            read,
+        })
+    }
 }
 
 /// The reach of the device kind and PCI identity `nvme` records: its single reach, or `Shared` for a kind whose
@@ -1152,22 +1363,22 @@ pub(super) fn reach(nvme: &NvmeBinding) -> Reach {
     }
 }
 
-/// `open_held` obtains the run's session for `nvme.volume` from the store under `lock`. The kind check and the
-/// recorded identity's serial rule, the driver's checks before its connect, run before the store directory is
-/// created and before any store file is opened. A first run creates the shard record
-/// with the [`reach`] of `nvme`; every run compares the record's reach with it ahead of the bump.
+/// `open_held` checks the kind, the recorded identity's serial rule, the namespace ID and the geometry before creating
+/// the store directory or opening any store file.
 pub(super) fn open_held(
     lock: &mut OwnerLock,
     held: Hold,
     nvme: &NvmeBinding,
-) -> Result<Opened, String> {
-    opened(lock, held, nvme).map_err(Unopened::text)
+) -> Result<Prepared, String> {
+    let volume = attachable(nvme)?;
+    let (dir, owner) = held_dir(lock, held)?;
+    open_typed(dir, owner, &volume, reach(nvme)).map_err(Unopened::text)
 }
 
 #[cfg(test)]
 pub(super) fn open(lock: &mut OwnerLock, nvme: &NvmeBinding) -> Result<Opened, String> {
     let held = Hold::take(lock);
-    open_held(lock, held, nvme)
+    open_held(lock, held, nvme)?.activate()
 }
 
 fn attachable(nvme: &NvmeBinding) -> Result<VolumeId, String> {
@@ -1227,18 +1438,21 @@ fn volume_open(lock: &mut OwnerLock, volume: &str, reach: Reach) -> Result<Opene
     open_in(dir, owner, &volume, reach)
 }
 
-/// `InvalidData` and `NotFound` from `Client::open` describe the watermark log's own state, so their text ends in
-/// an operator step: [`UNLINK`] for a [`Linked`] error and [`RESTORE`] for the rest.
-/// Other reload I/O errors retain their original messages.
-fn unopened(error: io::Error) -> Unopened {
-    if Misplaced::of(&error).is_some() {
-        return Unopened::other(format!("soak watermark: {}", worded(&error)));
-    }
-    let step = match error.kind() {
-        _ if Linked::of(&error) => UNLINK,
-        _ if FileLog::unowned(&error) => PRIVATE_WATERMARK,
-        io::ErrorKind::InvalidData | io::ErrorKind::NotFound => RESTORE,
-        _ => return Unopened::other(format!("soak watermark: {error}")),
+fn unopened(error: io::Error, store: &Path) -> Unopened {
+    let step = match LogReading::of(&error) {
+        LogReading::Unread(cause) => {
+            let path = store.join("watermark");
+            return Unopened::other(format!(
+                "soak watermark {}: {cause}; {WRITER}",
+                path.display()
+            ));
+        }
+        LogReading::Misplaced | LogReading::Failed => {
+            return Unopened::other(format!("soak watermark: {}", worded(&error)));
+        }
+        LogReading::Known if Linked::of(&error) => UNLINK,
+        LogReading::Known if FileLog::unowned(&error) => PRIVATE_WATERMARK,
+        LogReading::Known => RESTORE,
     };
     Unopened::Records(format!("soak watermark: {error}; {step}"))
 }
@@ -1276,12 +1490,6 @@ impl Unopened {
     }
 }
 
-fn opened(lock: &mut OwnerLock, held: Hold, nvme: &NvmeBinding) -> Result<Opened, Unopened> {
-    let volume = attachable(nvme).map_err(Unopened::other)?;
-    let (dir, owner) = held_dir(lock, held).map_err(Unopened::other)?;
-    open_typed(dir, owner, &volume, reach(nvme))
-}
-
 /// `reported` writes one line to standard error for each entry that [`LocalStore::swept`] kept.
 fn reported(kept: &[KeptStaging], dir: &HeldDir) {
     if kept.is_empty() {
@@ -1296,7 +1504,9 @@ fn reported(kept: &[KeptStaging], dir: &HeldDir) {
 
 #[cfg(test)]
 fn open_in(dir: HeldDir, owner: u32, volume: &VolumeId, reach: Reach) -> Result<Opened, String> {
-    open_typed(dir, owner, volume, reach).map_err(Unopened::text)
+    open_typed(dir, owner, volume, reach)
+        .map_err(Unopened::text)?
+        .activate()
 }
 
 fn open_typed(
@@ -1304,51 +1514,69 @@ fn open_typed(
     owner: u32,
     volume: &VolumeId,
     reach: Reach,
-) -> Result<Opened, Unopened> {
+) -> Result<Prepared, Unopened> {
     let store = LocalStore::over(dir, owner)
         .map_err(|error| Unopened::other(format!("soak store: {error}")))?;
     let (log, first) = seeded(&store)?;
-    open_over(store, log, first, volume, reach)
+    let shown = log.dir.shown();
+    open_over((store, log), first, &shown, volume, reach)
 }
 
 fn seeded(store: &LocalStore) -> Result<(HeldLog, bool), Unopened> {
     reported(&store.swept(), &store.dir);
     let mut log = HeldLog::in_dir(&store.dir)
         .map_err(|error| Unopened::other(format!("soak watermark: {error}")))?;
+    let first = first_run(store, &mut log, HeldLog::seed)?;
+    Ok((log, first))
+}
+
+fn first_run<L: WatermarkLog>(
+    store: &LocalStore,
+    log: &mut L,
+    seed: fn(&mut L) -> io::Result<()>,
+) -> Result<bool, Unopened> {
     let shard = Shard::new(SHARD).expect("nonzero shard");
     // A first run seeds the watermark before the client opens over it, so a shard record with no watermark
     // always means a lost log, which the client refuses.
-    let first = store
-        .load(&store.path(&Key::Shard(shard)))
-        .map_err(|error| Unopened::unread(&error))?
-        .is_none();
+    let first = match store.load(&Key::Shard(shard)) {
+        Ok(item) => item.is_none(),
+        Err(error) if Misplaced::of(&error).is_some() => return Err(Unopened::unread(&error)),
+        Err(error) => {
+            return Err(match log.load() {
+                Err(logged) if LogReading::of(&logged) != LogReading::Known => {
+                    unopened(logged, &store.dir.shown())
+                }
+                _ => Unopened::unread(&error),
+            });
+        }
+    };
     if first {
         match log.load() {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => log
-                .record(&Watermark::default())
-                .map_err(|error| Unopened::other(format!("soak watermark: {error}")))?,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                seed(log).map_err(|error| Unopened::other(format!("soak watermark: {error}")))?
+            }
             Ok(mark) if mark.shard_mark(shard).is_some() => {
                 return Err(Unopened::Records(format!(
                     "soak store: shard {SHARD} is absent while the watermark holds its mark; {RESTORE}"
                 )));
             }
             Ok(_) => {}
-            Err(error) => return Err(unopened(error)),
+            Err(error) => return Err(unopened(error, &store.dir.shown())),
         }
     }
-    Ok((log, first))
+    Ok(first)
 }
 
-fn open_over<S: Store>(
-    store: S,
-    log: HeldLog,
+fn open_over<S: Store, L: WatermarkLog>(
+    (store, log): (S, L),
     first: bool,
+    shown: &Path,
     volume: &VolumeId,
     reach: Reach,
-) -> Result<Opened<S>, Unopened> {
+) -> Result<Prepared<S, L>, Unopened> {
     let shard = Shard::new(SHARD).expect("nonzero shard");
     let host = Host::new(HOST).expect("nonzero host");
-    let mut client = Client::open(store, log).map_err(unopened)?;
+    let mut client = Client::open(store, log).map_err(|error| unopened(error, shown))?;
     #[cfg(any(test, feature = "measure"))]
     if reach != Reach::Shared {
         client.admit_single_reach_creates();
@@ -1411,15 +1639,9 @@ fn open_over<S: Store>(
             "soak store: shard {SHARD} states {recorded:?} reach over a device of {reach:?} reach, {code}; {FORMAT}"
         )));
     }
-    let bumped = client.bump(&read).map_err(failed)?;
-    let read = crate::host::recover::Enrollment::of(bumped.enrolled());
-    let session = Session::activate(bumped)
-        .map_err(|error| Unopened::other(format!("soak session: {error:?}")))?;
-    Ok(Opened {
-        session,
-        client,
-        read,
-    })
+    crate::failover::restart::exhausted(read.value())
+        .map_err(|refusal| Unopened::other(format!("soak store: {refusal:?}")))?;
+    Ok(Prepared { client, read })
 }
 
 #[cfg(test)]
@@ -1427,15 +1649,118 @@ fn volume_session(lock: &mut OwnerLock, volume: &str) -> Result<Session, String>
     volume_open(lock, volume, Reach::Shared).map(|opened| opened.session)
 }
 
+/// DIRECTORY-LOCK: the clients of one store directory in this process share one [`SharedStore`], the directory's
+/// store value containing the shared watermark log.
 #[cfg(any(test, feature = "measure"))]
-pub(super) struct Shared(Option<std::sync::Arc<std::sync::Mutex<LocalStore>>>);
+#[derive(Clone)]
+pub(super) struct Shared(Option<std::sync::Arc<std::sync::Mutex<SharedStore>>>);
 
-/// `SHARED` maps each directory's [`Place`] to a weak reference to its mutex-protected [`LocalStore`].
+#[cfg(any(test, feature = "measure"))]
+struct SharedStore {
+    store: LocalStore,
+    log: SharedLog,
+}
+
+/// SHARED-LOG-FAILED: an error or unwind from `call` leaves `failed` set for the remaining lifetime of the
+/// `SharedLog`, and every client's store and log calls then refuse. A file system can report a failed writeback once
+/// and answer the next sync with success.
+#[cfg(any(test, feature = "measure"))]
+struct SharedLog {
+    log: HeldLog,
+    marks: Watermark,
+    failed: bool,
+}
+
+#[cfg(any(test, feature = "measure"))]
+impl SharedLog {
+    fn new(log: HeldLog) -> Self {
+        Self {
+            log,
+            marks: Watermark::default(),
+            failed: false,
+        }
+    }
+
+    fn standing(&self) -> io::Result<()> {
+        match self.failed {
+            true => Err(io::Error::other(
+                "an earlier write of the store's shared watermark log failed",
+            )),
+            false => Ok(()),
+        }
+    }
+
+    fn written<T>(&mut self, call: impl FnOnce(&mut Self) -> io::Result<T>) -> io::Result<T> {
+        self.standing()?;
+        self.failed = true;
+        let done = call(self)?;
+        self.failed = false;
+        Ok(done)
+    }
+
+    fn seed(&mut self) -> io::Result<()> {
+        self.standing()?;
+        self.covered(&Watermark::default())?;
+        self.written(|shared| shared.log.seed())
+    }
+
+    /// # Errors
+    ///
+    /// `covered` returns `Other` if any member of `mark` falls below its live watermark.
+    fn covered(&self, mark: &Watermark) -> io::Result<()> {
+        match mark.covers(&self.marks) {
+            true => Ok(()),
+            false => Err(io::Error::other(
+                "the log holds a mark that lies below one of a live client of this store or conflicts with it",
+            )),
+        }
+    }
+}
+
+#[cfg(any(test, feature = "measure"))]
+impl WatermarkLog for SharedLog {
+    fn load(&self) -> io::Result<Watermark> {
+        self.standing()?;
+        self.log.load()
+    }
+
+    fn record(&mut self, mark: &Watermark) -> io::Result<()> {
+        self.standing()?;
+        self.covered(mark)?;
+        self.written(|shared| {
+            shared.marks = mark.clone();
+            shared.log.record(mark)
+        })
+    }
+
+    fn raise(&mut self, mark: &Watermark, keys: &[Key]) -> io::Result<()> {
+        self.standing()?;
+        if !self.marks.adopt(mark, keys) {
+            return Err(io::Error::other(
+                "the raise conflicts with a mark that a live client of this store recorded",
+            ));
+        }
+        self.written(|shared| shared.log.raise(&shared.marks, keys))
+    }
+
+    fn reload(&mut self) -> io::Result<Watermark> {
+        self.standing()?;
+        let read = self.log.admitted()?;
+        self.covered(&read.mark)?;
+        self.written(|shared| {
+            let mark = shared.log.log.finished(read)?;
+            shared.marks = mark.clone();
+            Ok(mark)
+        })
+    }
+}
+
+/// `SHARED` maps each directory's [`Place`] to a weak reference to its mutex-protected [`SharedStore`].
 #[cfg(any(test, feature = "measure"))]
 static SHARED: std::sync::Mutex<Vec<SharedEntry>> = std::sync::Mutex::new(Vec::new());
 
 #[cfg(any(test, feature = "measure"))]
-type SharedEntry = (Place, std::sync::Weak<std::sync::Mutex<LocalStore>>);
+type SharedEntry = (Place, std::sync::Weak<std::sync::Mutex<SharedStore>>);
 
 #[cfg(any(test, feature = "measure"))]
 impl Shared {
@@ -1445,22 +1770,33 @@ impl Shared {
     /// # Errors
     ///
     /// `over` propagates the errors of [`Place::of`] and [`LocalStore::over`].
-    fn over(dir: HeldDir, owner: u32) -> io::Result<Self> {
-        let place = Place::of(&dir.0)?;
+    fn over(dir: HeldDir, owner: u32) -> Result<(Self, bool), Unopened> {
+        let failed = |error: io::Error| Unopened::other(format!("soak store: {error}"));
+        let place = Place::of(&dir.0).map_err(failed)?;
         let mut values = SHARED
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         values.retain(|(_, value)| value.strong_count() > 0);
         let live = values.iter().find(|(at, _)| *at == place);
         if let Some(value) = live.and_then(|(_, value)| value.upgrade()) {
-            return Ok(Self(Some(value)));
+            drop(values);
+            let shared = Self(Some(value));
+            let first = shared.with(|held| {
+                let shown = held.store.dir.shown();
+                (held.log.standing()).map_err(|error| unopened(error, &shown))?;
+                first_run(&held.store, &mut held.log, SharedLog::seed)
+            })?;
+            return Ok((shared, first));
         }
-        let value = std::sync::Arc::new(std::sync::Mutex::new(LocalStore::over(dir, owner)?));
+        let store = LocalStore::over(dir, owner).map_err(failed)?;
+        let (log, first) = seeded(&store)?;
+        let log = SharedLog::new(log);
+        let value = std::sync::Arc::new(std::sync::Mutex::new(SharedStore { store, log }));
         values.push((place, std::sync::Arc::downgrade(&value)));
-        Ok(Self(Some(value)))
+        Ok((Self(Some(value)), first))
     }
 
-    fn with<T>(&self, call: impl FnOnce(&mut LocalStore) -> T) -> T {
+    fn with<T>(&self, call: impl FnOnce(&mut SharedStore) -> T) -> T {
         let value = self.0.as_ref().expect("a reference until the drop");
         call(
             &mut value
@@ -1486,15 +1822,44 @@ impl Drop for Shared {
 #[cfg(any(test, feature = "measure"))]
 impl Store for Shared {
     fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
-        self.with(|store| store.read(key))
+        self.with(|held| match held.log.failed {
+            true => Err(Unavailable),
+            false => held.store.read(key),
+        })
     }
 
     fn write(&mut self, key: &Key, write: &Write) -> Outcome {
-        self.with(|store| store.write(key, write))
+        self.with(|held| match held.log.failed {
+            true => Outcome::NotCommitted(Refusal::Unsent),
+            false => held.store.write(key, write),
+        })
     }
 
     fn namespace(&self) -> Namespace {
         NAMESPACE
+    }
+
+    fn instance(&self) -> Instance {
+        self.with(|held| held.store.instance())
+    }
+}
+
+#[cfg(any(test, feature = "measure"))]
+impl WatermarkLog for Shared {
+    fn load(&self) -> io::Result<Watermark> {
+        self.with(|held| held.log.load())
+    }
+
+    fn record(&mut self, mark: &Watermark) -> io::Result<()> {
+        self.with(|held| held.log.record(mark))
+    }
+
+    fn raise(&mut self, mark: &Watermark, keys: &[Key]) -> io::Result<()> {
+        self.with(|held| held.log.raise(mark, keys))
+    }
+
+    fn reload(&mut self) -> io::Result<Watermark> {
+        self.with(|held| held.log.reload())
     }
 }
 
@@ -1504,18 +1869,19 @@ impl Store for Shared {
 pub(super) fn open_shared(
     lock: &mut OwnerLock,
     nvme: &NvmeBinding,
-) -> Result<Opened<Shared>, String> {
+) -> Result<Opened<Shared, Shared>, String> {
     shared_opened(lock, nvme).map_err(Unopened::text)
 }
 
 #[cfg(any(test, feature = "measure"))]
-fn shared_opened(lock: &OwnerLock, nvme: &NvmeBinding) -> Result<Opened<Shared>, Unopened> {
+fn shared_opened(lock: &OwnerLock, nvme: &NvmeBinding) -> Result<Opened<Shared, Shared>, Unopened> {
     let volume = attachable(nvme).map_err(Unopened::other)?;
     let (dir, owner) = store_dir(lock).map_err(Unopened::other)?;
-    let store = Shared::over(dir, owner)
-        .map_err(|error| Unopened::other(format!("soak store: {error}")))?;
-    let (log, first) = store.with(|store| seeded(store))?;
-    open_over(store, log, first, &volume, reach(nvme))
+    let shown = dir.shown();
+    let (store, first) = Shared::over(dir, owner)?;
+    open_over((store.clone(), store), first, &shown, &volume, reach(nvme))?
+        .activate()
+        .map_err(Unopened::other)
 }
 
 /// `gated_client` preserves the shard record's presence and contents. The client's lifetime is independent of
@@ -1538,16 +1904,55 @@ pub(crate) fn gated_client(
     String,
 > {
     let (dir, owner) = store_dir(lock)?;
-    let store = Shared::over(dir, owner).map_err(|error| format!("soak store: {error}"))?;
-    let (log, _) = store.with(|store| seeded(store)).map_err(Unopened::text)?;
+    let shown = dir.shown();
+    let (store, _) = Shared::over(dir, owner).map_err(Unopened::text)?;
     let shard = Shard::new(SHARD).expect("nonzero shard");
     let host = Host::new(HOST).expect("nonzero host");
     let (store, log) = (
+        super::scripted::Scripted(store.clone()),
         super::scripted::Scripted(store),
-        super::scripted::Scripted(log),
     );
-    let client = Client::open(store, log).map_err(|error| unopened(error).text())?;
+    let client = Client::open(store, log).map_err(|error| unopened(error, &shown).text())?;
     Ok((client, (shard, host, NAMESPACE)))
+}
+
+/// `planted` replaces the bytes of the record that stands at `expect` through the file store itself, with no
+/// successor rule of the typed client, so a case can give the store a loss that a client refuses.
+#[cfg(test)]
+pub(crate) fn planted(lock: &OwnerLock, key: Key, expect: Version, value: Vec<u8>) {
+    let (dir, owner) = store_dir(lock).unwrap();
+    let (mut store, _) = Shared::over(dir, owner).map_err(Unopened::text).unwrap();
+    let write = Write::Exact { expect, value };
+    let outcome = store.write(&key, &write);
+    assert!(matches!(outcome, Outcome::Committed(_)), "{outcome:?}");
+}
+
+#[cfg(test)]
+pub(crate) fn reconciler_client(
+    lock: &OwnerLock,
+) -> Result<
+    (
+        Client<impl Store + use<>, crate::storage::store::sim::MemLog>,
+        Shard,
+    ),
+    String,
+> {
+    let held = Hold::take(lock);
+    if matches!(held.0, Ok(None)) {
+        return Err("soak store: the state directory holds no store directory".to_owned());
+    }
+    let (dir, owner) = held_dir(lock, held)?;
+    let shown = dir.shown();
+    let record = record_name(&Key::Shard(Shard::new(SHARD).expect("nonzero shard")));
+    let looked = (dir.held()).and_then(|held| held.link_metadata(&record));
+    if looked.is_err_and(|error| error.kind() == io::ErrorKind::NotFound) {
+        return Err("the store holds no shard record".to_owned());
+    }
+    let (store, _) = Shared::over(dir, owner).map_err(Unopened::text)?;
+    let store = crate::storage::store::sim::AsReconciler(store);
+    let log = crate::storage::store::sim::MemLog::default();
+    let client = Client::open(store, log).map_err(|error| unopened(error, &shown).text())?;
+    Ok((client, Shard::new(SHARD).expect("nonzero shard")))
 }
 
 /// What a lab client's requests name: the store's one shard, its owner's host and its namespace.
@@ -1617,14 +2022,6 @@ type Named = (Shard, Host, Namespace);
 /// }
 /// ```
 ///
-/// Limits of the file store that a lab run's record states, each the store's own and none this
-/// constructor's: a record file or the watermark that is bind-mounted into the store directory is not told
-/// from the directory's own files, since the mount check reads the directory alone; a slot whose writeback
-/// failed can be read back from the page cache as durable by a later descriptor; and a create whose directory
-/// sync failed is followed by exact writes that sync the record's file alone. A lab host's store directory
-/// stands on one file system of the host's own with no mount inside it, and a store request that ended
-/// unknown ends the lab cycle: the next cycle starts with a reset.
-///
 /// # Errors
 ///
 /// In order, each as the text its caller prints to its operator, since no incarnation has begun and no open
@@ -1679,9 +2076,10 @@ pub fn lab_client<'l>(
     let (dir, owner) = store_dir(lock)?;
     let store = LocalStore::over(dir, owner).map_err(|error| format!("soak store: {error}"))?;
     let (log, _) = seeded(&store).map_err(Unopened::text)?;
+    let dir = log.dir.clone();
     let shard = Shard::new(SHARD).expect("nonzero shard");
     let host = Host::new(HOST).expect("nonzero host");
-    let client = Client::open(store, log).map_err(|error| unopened(error).text())?;
+    let client = Client::open(store, log).map_err(|error| unopened(error, &dir.shown()).text())?;
     Ok((lock, client, (shard, host, NAMESPACE)))
 }
 
@@ -1723,7 +2121,8 @@ fn local_record(name: &std::ffi::OsStr) -> bool {
 /// loads and holds no mark keeps no refusal of its own: the next open takes such a store for a first run,
 /// before the reset and behind a cut of it alike, where it refused the store for no other entry. A refusal
 /// that rests on another entry, a second name of the watermark's file, a staging entry of the watermark's
-/// that the open's sweep keeps, an entry its staging name resolves to under another spelling, a staging
+/// that the open's sweep keeps, an entry its staging name resolves to under another spelling, an entry its
+/// displaced name resolves to beside a watermark the open converts, a staging
 /// entry the open's sweep keeps of a record a first run creates, an entry that record's staging name
 /// resolves to under another spelling, or a first coverage page the create of the
 /// shard refuses, is none this order
@@ -1790,15 +2189,17 @@ fn reset_order(
 /// The refusal of a reset's plan over a store with no shard record, ahead of its first removal. With no
 /// shard record the store's last entry is the watermark, which stands until the local records are gone and
 /// so keeps every refusal of the next open that rests on the watermark's own file: one that holds the
-/// absent shard's mark, and one that does not load. The look reads six refusals of the next open that rest
+/// absent shard's mark, and one that does not load. The look reads seven refusals of the next open that rest
 /// on another entry,
 /// which the plan removes ahead of the local records or among them: a second name of the watermark's file,
 /// in the store directory or under a local record's name, for which the client refuses to open over the
 /// watermark; a staging entry of the watermark's that the sweep of that open keeps (the look's
 /// `staging_kept`), for
-/// which the open refuses ahead of its load of the log; an entry that the watermark's exact staging name
+/// which the open refuses the store; an entry that the watermark's exact staging name
 /// resolves to and that the listing holds under another spelling, which a record of the watermark cannot
-/// stage over; a staging entry that the sweep of the store's records keeps under the exact staging name of
+/// stage over; an entry that the watermark's displaced name resolves to beside a watermark of another
+/// format than this build writes, over which the conversion that open makes of the watermark refuses; a
+/// staging entry that the sweep of the store's records keeps under the exact staging name of
 /// a record a first run creates (the look's `stage_kept`), the shard record's, and the first coverage
 /// page's where no page stands, over which the create of that record answers `Unknown`; an entry that the
 /// exact staging name of such a record resolves to and that the listing holds under another spelling, which
@@ -1817,7 +2218,8 @@ fn reset_order(
 /// - or the watermark keeps no refusal of its own, since none stands or the one that stands has no name
 ///   beside its own and holds no mark of the shard where it loads, and an entry of `stored` is a staging
 ///   entry of the watermark's that the open's sweep keeps, or the watermark's staging name resolves to an
-///   entry listed under another spelling, or the store's sweep keeps the staging entry of the shard record
+///   entry listed under another spelling, or the watermark is one the open converts and its displaced name
+///   resolves to an entry, or the store's sweep keeps the staging entry of the shard record
 ///   or, with no page standing, of the first coverage page, or that record's staging name resolves to an
 ///   entry listed under another spelling, or the first coverage page is one the create
 ///   refuses.
@@ -1856,45 +2258,85 @@ fn unguarded(
     stored: (&[String], &[(u64, u64)]),
     recorded: &[(std::ffi::OsString, (u64, u64))],
 ) -> Result<(), String> {
-    use crate::bind::record_step::{RecordStep, step};
     use crate::failover::records::{CoveragePage, Record};
 
     /// Whether `name`, an entry of the store directory, is a staging entry of the watermark's that the sweep
-    /// of the next open keeps ([`FileLog::swept`]), for which that open refuses the store ahead of its load
-    /// of the log ([`HeldLog::in_dir`]). `loads` is whether the log's load returned a watermark at this look.
+    /// of the next open keeps ([`FileLog::swept`]), causing that open to refuse the store
+    /// ([`HeldLog::in_dir`]). `loads` is whether the log's load returned a watermark at this look.
     /// The look opens the entry for reading alone: it unlinks nothing and syncs nothing.
     ///
     /// The sweep removes the entry under the log's exact staging name that is a file of the sweep's user with
-    /// one link, no longer than the longest log file, and that is empty, a watermark with no mark, or a
-    /// watermark with marks beside a log that loads and whose file then syncs. It keeps every other entry
+    /// one link, a length at most that of the longest log file, and contents that are empty, an unmarked
+    /// watermark beside a log whose load succeeds or whose error `LogReading::of` classifies as `Known`, or a
+    /// watermark with marks beside a log that loads and, for a converted stage, holds the same marks in the same
+    /// slot count. The sweep keeps every other entry
     /// whose name reads as a staging name of the log's, another spelling of it among them. The look holds the
     /// entry's user to the user of the store's records and counts an entry it cannot read as kept. It syncs
-    /// nothing: it counts an entry with marks beside a log that loads as removed, where the sweep keeps that
+    /// nothing: the look counts a marked entry that the adjacent log accounts for as removed, and the sweep keeps the
     /// entry behind a failed sync of the log. A failed sync is reported once and is no state of an entry, so,
     /// like an error of the log's load other than `InvalidData`, it keeps no plan. In every other difference
     /// from the sweep the look refuses a plan.
-    fn staging_kept(store: &LocalStore, name: &str, loads: bool) -> io::Result<bool> {
+    /// [`FileLog::judged`] tells the sweep and the look whether the adjacent log accounts for the marks of an entry.
+    /// Before the sweep removes a marked entry, the sweep writes the log's bytes back and syncs the log.
+    /// The look counts a marked entry as removed only where `loads` is true.
+    fn staging_kept(store: &LocalStore, name: &str, loads: bool) -> Result<Staging, String> {
         let log = |record: &[u8]| record.eq_ignore_ascii_case(b"watermark");
         if !staged_record(name.as_bytes()).is_some_and(log) {
-            return Ok(false);
+            return Ok(Staging {
+                kept: false,
+                nonempty: false,
+            });
         }
         if name.strip_suffix(STAGING_SUFFIX) != Some("watermark") {
-            return Ok(true);
+            return Ok(Staging {
+                kept: true,
+                nonempty: false,
+            });
         }
         let own = |entry: &std::fs::Metadata| entry.nlink() == 1 && entry.uid() == store.owner;
-        let read = crate::bind::HeldDirectory::regular_at(&store.dir.at(name), false)
-            .and_then(|file| FileLog::staged_bytes(&file, own));
+        let opened = store.held.regular_placed(OsStr::new(name), false);
+        if let Err(error) = &opened
+            && Misplaced::of(error).is_some()
+        {
+            return Err(unheld(error));
+        }
+        let read = opened.and_then(|file| FileLog::staged_bytes(&file, own));
+        let nonempty = !read.as_ref().is_ok_and(Vec::is_empty);
         let judged = read.and_then(|bytes| match bytes.is_empty() {
             true => Ok(Some(None)),
             false => FileLog::in_dir(store.dir.0.as_fd(), "watermark")?
                 .judged(store.dir.0.as_fd(), bytes),
         });
         match judged {
-            Err(error) if Misplaced::of(&error).is_some() => Err(error),
+            Err(error) if Misplaced::of(&error).is_some() => Err(unplaced(&error)),
             judged => {
-                Ok(!judged.is_ok_and(|judged| judged.is_some_and(|log| log.is_none() || loads)))
+                let removed =
+                    judged.is_ok_and(|judged| judged.is_some_and(|log| log.is_none() || loads));
+                Ok(Staging {
+                    kept: !removed,
+                    nonempty,
+                })
             }
         }
+    }
+
+    struct Staging {
+        kept: bool,
+        nonempty: bool,
+    }
+
+    fn unplaced(error: &io::Error) -> String {
+        format!(
+            "soak store: the watermark's file cannot be held to the store directory's mount, and nothing is removed: {}",
+            worded(error)
+        )
+    }
+
+    fn unheld(error: &io::Error) -> String {
+        format!(
+            "soak store: an entry of the store directory cannot be held to the directory's mount, and nothing is removed: {}",
+            worded(error)
+        )
     }
 
     /// The staging name of the store record `record`, where the store directory holds an entry under it that
@@ -1914,8 +2356,7 @@ fn unguarded(
     ) -> io::Result<Option<String>> {
         let [family] = &STORE_RECORDS;
         let name = format!("{record}{STAGING_SUFFIX}");
-        let held = crate::bind::HeldDirectory::duplicate(store.dir.0.as_fd())?;
-        let file = match held.regular_placed(std::ffi::OsStr::new(&name), false) {
+        let file = match (store.held).regular_placed(OsStr::new(&name), false) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) if Misplaced::of(&error).is_some() => return Err(error),
             Err(_) => return Ok(Some(name)),
@@ -1933,16 +2374,6 @@ fn unguarded(
     }
 
     let stopped = "a reset that stopped behind its removal would leave a store the next open takes for a first run beside the volume's local records, so nothing is removed";
-    let unplaced = |error: &io::Error| {
-        format!(
-            "soak store: the watermark's file cannot be held to the store directory's mount, and nothing is removed: {error}"
-        )
-    };
-    let unheld = |error: &io::Error| {
-        format!(
-            "soak store: an entry of the store directory cannot be held to the directory's mount, and nothing is removed: {error}"
-        )
-    };
     let entry = watermark.map(|_| -> io::Result<(File, std::fs::Metadata, FileLog)> {
         let log = FileLog::in_dir(store.dir.0.as_fd(), "watermark")?;
         let pinned = log.pinned()?;
@@ -1981,12 +2412,15 @@ fn unguarded(
     // whether the watermark it returns holds the absent shard's mark, or the load's error. The decoded marks
     // end with this statement, so they do not stand beside a staged file's bytes and decode below.
     let loaded = entry.as_ref().map(|(pinned, _, log)| {
-        log.loaded(pinned)
+        FileLog::user()
+            .and_then(|owner| log.loaded(pinned, owner))
             .map(|mark| mark.shard_mark(shard).is_some())
     });
-    if let Some(Err(error)) = &loaded
-        && Misplaced::of(error).is_some()
-    {
+    let reading = match &loaded {
+        Some(Err(error)) => Some((LogReading::of(error), error)),
+        _ => None,
+    };
+    if let Some((LogReading::Misplaced, error)) = reading {
         return Err(unplaced(error));
     }
     // Whether the watermark's own file keeps a refusal to the reset's end: a name of it outside what the
@@ -1995,22 +2429,40 @@ fn unguarded(
         held.is_some_and(|held| held.nlink() > 1)
             || match loaded {
                 Ok(marked) => *marked,
-                Err(error) => error.kind() == io::ErrorKind::InvalidData,
+                Err(error) => {
+                    error.kind() == io::ErrorKind::InvalidData
+                        && matches!(reading, Some((LogReading::Known, _)))
+                }
             }
     });
-    if kept {
+    let held_back = |entry: &str| match reading {
+        Some((LogReading::Unread(cause), _)) => Some(format!(
+            "soak store: watermark: {cause}; with no shard record {entry} is for a build that reads that version to judge; {stopped}: keep both files in place, start no owner over the store, and run the reset of a lab build that reads that version"
+        )),
+        Some((LogReading::Failed, error)) => Some(format!(
+            "soak store: the watermark's read failed and told no format version: {error}; with no shard record {entry} may be for another build to judge, so nothing is removed: keep both files in place, start no owner over the store, and run the reset again once the watermark reads"
+        )),
+        _ => None,
+    };
+    let staging_entry = |name: &str| format!("the staging entry {name:?} of the watermark");
+    if kept && held_back("").is_none() {
         return Ok(());
     }
     let loads = matches!(loaded, Some(Ok(_)));
     for name in stored.0 {
-        match staging_kept(store, name, loads) {
-            Err(error) => return Err(unplaced(&error)),
-            Ok(false) => {}
-            Ok(true) => {
-                return Err(format!(
-                    "soak store: with no shard record the next open refuses this store for the staging entry {name:?} of its watermark, which the sweep of that open keeps; {stopped}: remove that entry, with no owner started over the store meanwhile, and run the reset again"
-                ));
-            }
+        let Staging {
+            kept: staged,
+            nonempty,
+        } = staging_kept(store, name, loads)?;
+        if (staged || nonempty)
+            && let Some(line) = held_back(&staging_entry(name))
+        {
+            return Err(line);
+        }
+        if staged {
+            return Err(format!(
+                "soak store: with no shard record the next open refuses this store for the staging entry {name:?} of its watermark, which the sweep of that open keeps; {stopped}: remove that entry, with no owner started over the store meanwhile, and run the reset again"
+            ));
         }
     }
     // The watermark's exact staging name, looked up through the held directory as the reset looks up the two
@@ -2019,7 +2471,7 @@ fn unguarded(
     // staging name then meets that entry. The entry the name resolves to is told by its device and inode.
     let staging = format!("watermark{STAGING_SUFFIX}");
     match step(RecordStep::Probe, || {
-        std::fs::symlink_metadata(store.dir.at(&staging))
+        store.held.link_metadata(OsStr::new(&staging))
     }) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Ok(entry) => {
@@ -2027,9 +2479,9 @@ fn unguarded(
             let (names, listed) = stored;
             let exact = |(name, entry): (&String, &(u64, u64))| *name == staging && *entry == file;
             if !names.iter().zip(listed).any(exact) {
-                return Err(format!(
+                return Err(held_back(&staging_entry(&staging)).unwrap_or_else(|| format!(
                     "soak store: with no shard record the staging name {staging:?} of the watermark resolves to an entry that the store directory lists under no such name, over which the next open cannot stage a record of the watermark; {stopped}: remove that entry, with no owner started over the store meanwhile, and run the reset again"
-                ));
+                )));
             }
         }
         Err(error) => {
@@ -2038,30 +2490,62 @@ fn unguarded(
             ));
         }
     }
-    // The records a first run creates, each through its exact staging name: the shard record, which is
-    // absent here, and the first coverage page where no page stands.
+    let displaced = format!("watermark{DISPLACED_SUFFIX}");
+    match step(RecordStep::Probe, || {
+        store.held.link_metadata(OsStr::new(&displaced))
+    }) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Ok(_) => {
+            let copied = || -> io::Result<bool> {
+                let owner = FileLog::user()?;
+                match &entry {
+                    Some((pinned, _, log)) => Ok(log.clears(&log.loaded(pinned, owner)?, owner)),
+                    None => Ok(FileLog::in_dir(store.dir.0.as_fd(), "watermark")?
+                        .clears(&Watermark::default(), owner)),
+                }
+            };
+            if !copied().is_ok_and(|copied| copied) {
+                let named = format!(
+                    "the entry that the displaced name {displaced:?} of the watermark resolves to"
+                );
+                return Err(held_back(&named).unwrap_or_else(|| format!(
+                    "soak store: with no shard record the next open refuses this store for the entry that the displaced name {displaced:?} of its watermark resolves to, over which the reload of the watermark refuses; {stopped}: with no owner started over the store, move that entry out of the store directory, to a place this reset does not empty, where the watermark is the file the store's owner last wrote and holds every mark that owner raised, and run the reset again; where that is not shown, keep both files"
+                )));
+            }
+        }
+        Err(error) => {
+            return Err(format!(
+                "soak store: the displaced name {displaced:?} of the watermark cannot be looked up in the store directory, and nothing is removed: {error}"
+            ));
+        }
+    }
+    if kept {
+        return Ok(());
+    }
+    // A first run stages the shard record, which is absent here, and a first coverage page that is absent or empty at
+    // its first version.
     let staged = |key: Key| match stage_kept(store, &name_of(&key), stored) {
         Err(error) => Err(unheld(&error)),
         Ok(None) => Ok(()),
         Ok(Some(name)) => Err(format!(
-            "soak store: with no shard record the next open refuses this store for the staging entry {name:?} of a record its first run creates, which the sweep of that open keeps; {stopped}: remove that entry, with no owner started over the store meanwhile, and run the reset again"
+            "soak store: with no shard record the next open refuses this store for the staging entry {name:?} of a record its first run creates or publishes again, which the sweep of that open keeps; {stopped}: remove that entry, with no owner started over the store meanwhile, and run the reset again"
         )),
     };
     staged(Key::Shard(shard))?;
-    let path = store.path(&Key::Page(shard, 0));
+    let page = record_name(&Key::Page(shard, 0));
     // The page as the create of the shard opens it, for reading and writing: a page that takes no such open
     // is one the create refuses, whatever a read of it returns. The look writes nothing through the open.
-    let page = store.open(&path, true).and_then(|file| {
+    let opened = store.open(&page, true).and_then(|file| {
         file.map(|file| current(&file).map(|(_, item)| item))
             .transpose()
     });
-    let refused = match page {
+    let refused = match opened {
         Ok(None) => return staged(Key::Page(shard, 0)),
         Ok(Some(Item { version, value })) => {
             let empty =
                 CoveragePage::decode(&value).is_ok_and(|page| page == CoveragePage::default());
             if version == Version::FIRST && empty {
-                return Ok(());
+                return staged(Key::Page(shard, 0));
             }
             "it is no empty page at its first version".to_owned()
         }
@@ -2070,7 +2554,7 @@ fn unguarded(
             format!("the store does not open it for writing or does not load it: {error}")
         }
     };
-    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let name = page.to_string_lossy();
     Err(format!(
         "soak store: with no shard record the next open refuses this store for its first coverage page {name:?}, which the create of the shard does not take ({refused}); {stopped}: remove that page, with no owner started over the store meanwhile, and run the reset again"
     ))
@@ -2098,7 +2582,8 @@ fn unguarded(
 /// where it refused the store for no other entry. Where it refused the store for another entry, a second
 /// name of the watermark's file in the store directory or among the local records, a staging entry of the
 /// watermark's that the open's sweep keeps, an entry the watermark's staging name resolves to under another
-/// spelling, a staging entry the store's sweep keeps of a record a first run creates, an entry that record's
+/// spelling, an entry the watermark's displaced name resolves to beside a watermark the open converts, a
+/// staging entry the store's sweep keeps of a record a first run creates, an entry that record's
 /// staging name resolves to under another spelling, or a first coverage
 /// page that the create of the shard refuses, the reset's order would remove that entry ahead of the
 /// local records or among them, and a reset that stopped behind it would leave a store the open takes for
@@ -2110,7 +2595,8 @@ fn unguarded(
 /// store directory with no link followed, and the entry that stands last is the listed one with the device
 /// and inode that look read, so a file under another ASCII case of a record's name, which no open reads on a
 /// directory that does not fold case, goes ahead of it with the other entries. It keeps the host key,
-/// the assignment, the mappings and every other entry but the spellings of a local record's name, and it
+/// the assignment, the mappings, the mark of the boot and every other entry but the spellings of a local
+/// record's name, and it
 /// seeds nothing: the store directory stands empty
 /// behind it, created where it was absent as every open of the store creates it. A local record is told by
 /// its name alone ([`local_record`]): on a state directory that does not fold case, the reset also removes
@@ -2151,24 +2637,33 @@ fn unguarded(
 pub(crate) fn emptied(lock: &mut OwnerLock, kept: &[((u64, u64), &str)]) -> Result<usize, String> {
     use std::os::unix::ffi::OsStrExt;
 
-    use crate::bind::record_step::{RecordStep, step};
     // The file of `kept` that an entry is, by the numbers its metadata reads.
     let kept_as = |entry: &std::fs::Metadata| {
         let entry = (entry.dev(), entry.ino());
         (kept.iter()).find_map(|(file, what)| (*file == entry).then_some(*what))
     };
     let (dir, owner) = store_dir(lock)?;
+    let held = dir.held().map_err(|error| {
+        format!("soak store: the store directory cannot be held for the reset's read of its entries, and nothing is removed: {error}")
+    })?;
     let mut names = dir.names().map_err(|error| {
         format!("soak store: the store directory cannot be listed, and nothing is removed: {error}")
     })?;
     // The device and inode of each entry, in the listing's order, by which the reset's order tells its guard.
     let mut listed = Vec::with_capacity(names.len());
     for name in &names {
-        let entry = std::fs::symlink_metadata(dir.at(name)).map_err(|error| {
-            format!(
-                "soak store: the entry {name:?} cannot be read, and nothing is removed: {error}"
-            )
-        })?;
+        let entry = held
+            .placed(OsStr::new(name))
+            .and_then(|pinned| pinned.metadata())
+            .map_err(|error| match Misplaced::of(&error) {
+                Some(_) => format!(
+                    "soak store: the entry {name:?} cannot be held to the store directory's mount, and nothing is removed: {}",
+                    worded(&error)
+                ),
+                None => format!(
+                    "soak store: the entry {name:?} cannot be read, and nothing is removed: {error}"
+                ),
+            })?;
         if !entry.file_type().is_file() {
             return Err(format!(
                 "soak store: the entry {name:?} of the store directory is no regular file, and a reset removes records alone"
@@ -2194,11 +2689,18 @@ pub(crate) fn emptied(lock: &mut OwnerLock, kept: &[((u64, u64), &str)]) -> Resu
     // them is told.
     let mut recorded = Vec::with_capacity(local.len());
     for name in &local {
-        let entry = state.link_metadata(name).map_err(|error| {
-            format!(
-                "local records: the entry {name:?} cannot be read, and nothing is removed: {error}"
-            )
-        })?;
+        let entry = state
+            .placed(name)
+            .and_then(|pinned| pinned.metadata())
+            .map_err(|error| match Misplaced::of(&error) {
+                Some(_) => format!(
+                    "local records: the entry {name:?} cannot be held to the state directory's mount, and nothing is removed: {}",
+                    worded(&error)
+                ),
+                None => format!(
+                    "local records: the entry {name:?} cannot be read, and nothing is removed: {error}"
+                ),
+            })?;
         if !entry.file_type().is_file() {
             return Err(format!(
                 "local records: the entry {name:?} of the state directory is no regular file, and a reset removes records alone; nothing is removed"
@@ -2216,9 +2718,8 @@ pub(crate) fn emptied(lock: &mut OwnerLock, kept: &[((u64, u64), &str)]) -> Resu
         (local.into_iter()).partition(|name| authority(name.as_bytes()));
     // What each of the two names the next open reads resolves to: a look through the held store directory
     // with no link followed, as the entries were read.
-    let resolved = |own: &str| match step(RecordStep::Probe, || {
-        std::fs::symlink_metadata(dir.at(own))
-    }) {
+    let resolved = |own: &str| match step(RecordStep::Probe, || held.link_metadata(OsStr::new(own)))
+    {
         Ok(entry) => Ok(Some((entry.dev(), entry.ino()))),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(format!(
@@ -2234,16 +2735,15 @@ pub(crate) fn emptied(lock: &mut OwnerLock, kept: &[((u64, u64), &str)]) -> Resu
         unguarded(&store, watermark, (&names[..], &listed[..]), &recorded)?;
     }
     reset_order(&mut names, &listed, shard, watermark)?;
-    // The sync of the store directory, named through an entry of it.
     let synced = || {
-        Mappings::sync_directory_of(&dir.at("watermark")).map_err(|error| {
+        Mappings::sync_in(&held).map_err(|error| {
             format!(
                 "soak store: the store directory's sync failed, so a removal ahead of it is unconfirmed; a further reset removes what stands and proves nothing of a removal whose sync failed, which the next mount of the file system shows: {error}"
             )
         })
     };
     let unlinked = |name: &String| {
-        step(RecordStep::Unlink, || std::fs::remove_file(dir.at(name))).map_err(|error| {
+        step(RecordStep::Unlink, || held.unlink(OsStr::new(name))).map_err(|error| {
             format!(
                 "soak store: the entry {name:?} is not removed, and a further reset removes it and the entries behind it: {error}"
             )
@@ -2373,7 +2873,7 @@ impl Draw {
             client,
             read,
         } = opened;
-        let mut records = crate::host::renewal::Renewal::new(Box::leak(Box::new(client)));
+        let mut records = crate::host::renewal::Renewal::owning(client);
         records.enroll(Some(read));
         let bounds =
             crate::failover::bounds::Bounds::new(2, 1, TENANCY_WINDOW_US, 10, TENANCY_PERIOD_US, 0)
@@ -2460,3 +2960,7 @@ pub(super) mod tests;
 #[cfg(test)]
 #[path = "store_placement_tests.rs"]
 mod placement_tests;
+
+#[cfg(test)]
+#[path = "store_instance_tests.rs"]
+mod instance_tests;

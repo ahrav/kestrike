@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-a-supervisor-stop-leaves-no-child-holds-a-child-to-sigterm-at-its-starter-s-end",
+  "kind": "contract-change",
+  "changed": "The invariant of a-supervisor-stop-leaves-no-child gains one sentence and one limit, and no sentence it held changes. The sentence: a child takes SIGTERM at the end of the thread that started it: with no stop forwarded and no signal sent through its descriptor, the wait through that descriptor returns exit 0, the stub's answer to the signal, inside the case's bound, and the process table shows no child behind it. The limit: the starter's end is the end of one thread of a process that lives on, and no case ends a supervisor's process over a child or starts a program whose exec clears the kernel's request. The record's property names ORPHAN-ENDS, its transition names the launch from a second thread and reads four sources of the shell where it read three, since the record's reader is one, its tests gain the case and its controls gain that case's control.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "a-supervisor-stop-leaves-no-child",
+    "reason": "A stop leaves no child only where a child whose supervisor ended without forwarding a stop is stopped as well: the shell's launch asks the kernel to send the child SIGTERM at the end of the thread that started it, and no case observed that request. The record now states it beside the forwarded stop, and one case holds it: a second thread launches a stub that serves until it is stopped, ends once the stub's trap stands, and the wait through the child's descriptor returns the stub's answer to SIGTERM with nothing forwarded. The case can fail: its control plants a launch whose hook leaves the request out, and the judge finds that child serving at its bound, names it and stops it through its descriptor."
+  }
+}

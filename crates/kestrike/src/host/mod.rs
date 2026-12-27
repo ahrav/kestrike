@@ -23,6 +23,10 @@
 //! offers each open's outcome once, as one line, to a writer its caller passes.
 //! [`cycle`] reads from a store client's tally whether a request ended unknown or failed as unavailable, which
 //! ends the cycle of an owner whose store ties a value to no cycle.
+//! [`plan`] builds, from an owner's configuration and ahead of any device, store or port, the values of a start
+//! that have a constructor of their own: the storage's sizing, the arena's pools, the endpoint's fixed memory,
+//! the wire's addressing and the serving values of the start's incarnation, with the capture policy's
+//! configuration and the roll cap.
 //! [`link`] is the owner-agent codec, the status cell an owner publishes to and the inbox that queues inbound
 //! `Nominate`, `Peer`, and `Request` messages for the owner.
 //! [`agent`] is the host agent's turn: it sends heartbeats and indirect probes, answers other hosts' probes, seals
@@ -129,6 +133,7 @@ pub mod keys;
 pub mod lab;
 pub mod lane;
 pub mod link;
+pub mod plan;
 #[cfg(any(test, kestrike_lab))]
 mod provision;
 pub mod recover;
@@ -139,6 +144,7 @@ pub mod supervise;
 mod supervise_kani;
 #[cfg(any(test, kani))]
 mod supervise_rules;
+pub mod time_namespace;
 
 pub use agent::Agent;
 pub use duties::Duties;
@@ -146,7 +152,7 @@ pub use exit::{Exit, Refusal, Rerun};
 pub use gate::HostGate;
 #[cfg(kestrike_lab)]
 pub use gate::LabQualification;
-pub use incarnation::{Incarnated, incarnate};
+pub use incarnation::incarnate;
 pub use inputs::Inputs;
 pub use lane::{Done, Job, Lane};
 pub use link::{Inbound, Incarnation, Link, Status};
@@ -163,9 +169,15 @@ pub use serve::{
 #[cfg(test)]
 mod agent_composed_tests;
 #[cfg(test)]
-mod exit_tests;
+mod agent_hosts_tests;
+#[cfg(test)]
+pub(crate) mod exit_tests;
 #[cfg(test)]
 pub(crate) mod fencer_tests;
+#[cfg(test)]
+mod first_end_tests;
+#[cfg(test)]
+mod held_shape_key_tests;
 #[cfg(test)]
 mod inputs_tests;
 #[cfg(test)]

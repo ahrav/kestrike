@@ -730,6 +730,12 @@ fn a_candidate_begins_under_the_area_of_its_first_block_and_panics_on_a_continua
         "a continuation is one area unit: block 3\\n  left: 8192\\n right: 4096",
         || begun().feed(crc, &sealed, &whole[8192..]),
     );
+    panics_at(
+        "a zeroed second half, which fails the crc, fed under the 4,096-byte area",
+        "recovery/root.rs:",
+        "a continuation is one area unit: block 3\\n  left: 8192\\n right: 4096",
+        || begun().feed(crc, &sealed, &[0; 8192]),
+    );
     for len in [4096, 8191, 8193, 16_384] {
         let case = format!("a continuation of {len} bytes");
         panics_at(&case, "recovery/block.rs:", "a piece is one unit", || {

@@ -9,15 +9,15 @@ use std::path::Path;
 use std::process::Stdio;
 
 use super::NAME;
-use super::judge::{Reading, judged};
-use super::top::{CEILING, ceiling};
+use super::judge::{KEPT, Reading, judged};
+use super::top::{ALTERNATES, CEILING, LEVEL, apart, ceiling, unredirected};
 use crate::args::{Commands, Kind, Opt, Parsed, Prefixes, Reader, Word};
-use crate::git::{REPOSITORY_VARIABLES, caller_environ, git_spawned};
+use crate::git::{caller_environ, git_spawned};
 #[cfg(target_os = "linux")]
 use crate::process::refuse_ignored_sigchld;
 use crate::stream::{catch_file_size_signal, emit};
 use crate::text::escaped;
-use crate::tools::no_python::{SETS, STORED, WHOLE};
+use crate::tools::no_python::{SETS, STORED, WHOLE, output};
 
 const USAGE: &str = "usage: record-places [-h] {pinned,moved} ...";
 const PINNED_USAGE: &str = "usage: record-places pinned [-h]";
@@ -29,6 +29,16 @@ const HELP: [Opt; 1] = [Opt {
 }];
 
 const OPTIONS: &str = "\noptional arguments:\n  -h, --help  show this help message and exit\n";
+
+/// Git configuration can direct Trace2 output to a file or to a descriptor of the child. Each
+/// of these variables outranks its configured target, and the value `0` turns the target off.
+const UNTRACED: [(&str, &str); 3] = [
+    ("GIT_TRACE2", "0"),
+    ("GIT_TRACE2_EVENT", "0"),
+    ("GIT_TRACE2_PERF", "0"),
+];
+
+const OWN: [&str; 3] = ["rev-parse", "--resolve-git-dir", ".git"];
 
 /// `run` returns 120 where a write to a stream fails.
 pub fn run(top: &Path, args: &[OsString]) -> u8 {
@@ -76,10 +86,7 @@ pub fn run(top: &Path, args: &[OsString]) -> u8 {
     let mut environ = caller_environ();
     environ.retain(|(name, _)| !name.as_bytes().starts_with(b"GIT_TRACE"));
     let ceiling = match reading {
-        Reading::Pinned => match ceiling(top, &environ) {
-            Ok(ceiling) => ceiling,
-            Err(sentence) => return refused(&sentence),
-        },
+        Reading::Pinned => ceiling(top, &environ).ok().flatten(),
         Reading::Moved => None,
     };
     let start = |args: &[&str], piped: bool| {
@@ -88,21 +95,38 @@ pub fn run(top: &Path, args: &[OsString]) -> u8 {
             git.args(STORED)
                 .args(args)
                 .envs(SETS)
+                .envs(UNTRACED)
                 .current_dir(top)
                 .stdin(input)
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped());
-            for name in REPOSITORY_VARIABLES {
-                git.env_remove(name);
-            }
-            git.env_remove("GIT_ALTERNATE_OBJECT_DIRECTORIES");
+            unredirected(git);
+            git.env_remove(ALTERNATES);
             if let Some(ceiling) = &ceiling {
                 git.env(CEILING, ceiling);
             }
             Ok(())
         })
     };
-    let verdict = match judged(&start, top, reading, WHOLE) {
+    if reading == Reading::Pinned {
+        // A repository whose `core.worktree` names `top` prints `top` as its top level, so `OWN`
+        // holds `top` to its own `.git` entry.
+        let strayed = match output(&start, &LEVEL) {
+            Ok(printed) => apart(top, &printed),
+            Err(sentence) => Some(sentence),
+        };
+        let strayed = strayed.or_else(|| {
+            let own = output(&start, &OWN).err()?;
+            Some(format!(
+                "{} holds no repository of its own: {own}",
+                top.display()
+            ))
+        });
+        if let Some(sentence) = strayed {
+            return refused(&sentence);
+        }
+    }
+    let verdict = match judged(&start, top, reading, WHOLE, KEPT) {
         Ok(verdict) => verdict,
         Err(sentence) => return refused(&sentence),
     };

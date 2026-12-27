@@ -500,7 +500,7 @@ fn the_step_refuses_a_held_volume_name_and_a_host_the_open_outcome_does_not_name
     let store = store_of(read);
     let next = successor("vol-0c");
     reconciler(&store)
-        .provision(next.volume, next.layout)
+        .provision(shard(), next.volume, next.layout)
         .unwrap();
     let before = commits(&store);
     let evidence =
@@ -667,7 +667,9 @@ fn a_rerun_refuses_a_volume_record_of_another_layout_and_retains_a_tenure_the_wr
         entries: next.layout.entries + 1,
         ..next.layout
     };
-    reconciler(&store).provision(next.volume, other).unwrap();
+    reconciler(&store)
+        .provision(shard(), next.volume, other)
+        .unwrap();
     assert_eq!(
         reconciler(&store).supersede(shard(), ended(b"incarn-7"), next),
         Err(ReconcileError::Conflict)
@@ -839,7 +841,7 @@ fn a_rerun_after_a_crash_inside_the_creation_records_the_attach_on_the_provision
     let held = crashed.read::<ShardRecord>(Key::Shard(shard())).unwrap();
     crashed.supersede(&held, next.volume, next.host).unwrap();
     reconciler(&store)
-        .provision(next.volume, next.layout)
+        .provision(shard(), next.volume, next.layout)
         .unwrap();
     assert_eq!(attach_era(&store, next.volume), [0u32; 0]);
     let rerun = reconciler(&store).supersede(shard(), ended(b"incarn-9"), next);
@@ -897,13 +899,13 @@ fn a_rerun_after_the_successor_enrolled_its_pair_returns_the_attach_witness_with
     assert_eq!(commits(&store), shard_written);
     assert_eq!(
         (enrolled.shard, volume_record(&store, next.volume)),
-        (None, enrolled.clone()),
-        "behind the rerun the enrolled record the step created holds its value and names no shard"
+        (Some(shard()), enrolled.clone()),
+        "behind the rerun the enrolled record the step created holds its value and names the shard"
     );
     assert_eq!(
         displaced(&store, next),
-        [Err(ReconcileError::ForeignVolume); 2],
-        "once displaced, the enrolled volume whose record names no shard retires under neither entry"
+        [Ok(VolumeState::Retired); 2],
+        "once displaced, the enrolled volume whose record names the shard retires under both entries"
     );
     let later = Successor {
         era: next.era + 1,
@@ -1144,14 +1146,22 @@ fn the_step_refuses_a_layout_and_an_era_its_creation_refuses_before_any_write_re
         },
         ..next
     };
+    let narrow = Successor {
+        layout: super::records::Layout {
+            units: floor.unwrap() + 5,
+            ..next.layout
+        },
+        ..next
+    };
     assert_eq!(
         (
             flat.layout.check_floor(),
             super::records::delta_blocks(&flat.layout),
-            super::records::delta_blocks(&next.layout) > 0
+            super::records::delta_blocks(&narrow.layout),
+            super::records::delta_blocks(&next.layout) >= 6
         ),
-        (Ok(()), 0, true),
-        "premise: the layout at its floor holds no delta block and the successor's holds one or more"
+        (Ok(()), 0, 5, true),
+        "premise: the layout at its floor holds no delta block, the narrow one five and the successor's six or more"
     );
     let before = commits(&store);
     let recorder = Recorder::new(&store);
@@ -1175,8 +1185,16 @@ fn the_step_refuses_a_layout_and_an_era_its_creation_refuses_before_any_write_re
         ),
         (
             flat,
-            LayoutRefusal::NoDeltaBlock {
+            LayoutRefusal::TooFewDeltaBlocks {
                 units: flat.layout.units,
+                least: flat.layout.units + 6,
+            },
+        ),
+        (
+            narrow,
+            LayoutRefusal::TooFewDeltaBlocks {
+                units: narrow.layout.units,
+                least: flat.layout.units + 6,
             },
         ),
     ];
@@ -1194,7 +1212,7 @@ fn the_step_refuses_a_layout_and_an_era_its_creation_refuses_before_any_write_re
         .count();
     assert_eq!(
         (reads, sent.len()),
-        (4, 4),
+        (5, 5),
         "each refused call reads the shard record once and sends no other request: {sent:?}"
     );
     assert_eq!(commits(&store), before);
@@ -1205,7 +1223,7 @@ fn the_step_refuses_a_layout_and_an_era_its_creation_refuses_before_any_write_re
         0,
         "the step sends no request on the superseded volume's record"
     );
-    for refused in [short, early, wide, flat] {
+    for refused in [short, early, wide, flat, narrow] {
         assert_eq!(
             reconciler(&store).supersede(shard(), ended(b"incarn-9"), refused),
             Ok(Supersession::Retained),
@@ -1243,7 +1261,7 @@ fn the_step_refuses_a_layout_and_an_era_its_creation_refuses_before_any_write_re
         .count();
     assert_eq!(
         (reads, sent.len()),
-        (4, 4),
+        (5, 5),
         "each refused rerun reads the shard record once and sends no other request: {sent:?}"
     );
     assert!(
@@ -1872,8 +1890,9 @@ fn a_rerun_refuses_an_enrolled_volume_record_that_a_receipt_s_create_named_for_a
     let read = populated(Reach::Attached);
     let next = successor("vol-0c");
     let store = crashed_before_the_creation(read, next);
-    reconciler(&store)
-        .provision(next.volume, next.layout)
+    let unnamed = crate::failover::reconcile_tests::unnamed(next.volume, next.layout);
+    client(&store)
+        .create(Key::Volume(next.volume), unnamed)
         .unwrap();
     let at = Key::Volume(next.volume);
     let inner = store.clone();
@@ -1897,6 +1916,13 @@ fn a_rerun_refuses_an_enrolled_volume_record_that_a_receipt_s_create_named_for_a
     let mut rerun = Reconciler::new(Client::open(hook, MemLog::default()).unwrap());
     assert_eq!(
         rerun.supersede(shard(), ended(b"incarn-9"), next),
+        Err(ReconcileError::Store(StoreError::Refused(
+            Refusal::Condition
+        ))),
+        "the naming write loses its version condition to the other shard's create"
+    );
+    assert_eq!(
+        reconciler(&store).supersede(shard(), ended(b"incarn-9"), next),
         Err(ReconcileError::Conflict),
         "the enrolled volume record names another shard"
     );
@@ -1983,7 +2009,8 @@ fn displaced(store: &Shared, next: Successor) -> [Result<VolumeState, ReconcileE
             true => {
                 let trigger = Trigger::Attachment(Mismatch::Duplicate);
                 let target = Target::of(&named);
-                let request = Retirement::new(next.volume, Role::Spare, target, trigger).unwrap();
+                let request =
+                    Retirement::new(shard(), next.volume, Role::Spare, target, trigger).unwrap();
                 step.retire_spare(shard(), &request)
             }
         };
@@ -2014,8 +2041,12 @@ fn own_record_checks(named: bool, drops: bool) -> Result<(), &'static str> {
     let store = crashed_before_the_creation(read, next);
     let mut first = reconciler(&store);
     let provisioned = match named {
-        true => first.provision_for(shard(), next.volume, next.layout),
-        false => first.provision(next.volume, next.layout),
+        true => first.provision(shard(), next.volume, next.layout),
+        false => {
+            let unnamed = crate::failover::reconcile_tests::unnamed(next.volume, next.layout);
+            let created = client(&store).create(Key::Volume(next.volume), unnamed);
+            created.map_err(ReconcileError::from)
+        }
     };
     let stamp = named.then(shard);
     if provisioned.map(|held| held.value().shard) != Ok(stamp) {
@@ -2038,18 +2069,12 @@ fn own_record_checks(named: bool, drops: bool) -> Result<(), &'static str> {
         if attach_era(&store, next.volume) != [next.era] {
             return Err("the volume record holds the one attach event");
         }
-        if volume_record(&store, next.volume).shard != stamp {
+        if volume_record(&store, next.volume).shard != Some(shard()) {
             return Err("behind the attach the volume record names the shard it named before it");
         }
     }
-    let retires = match named {
-        true => [Ok(VolumeState::Retired); 2],
-        false => [Err(ReconcileError::ForeignVolume); 2],
-    };
-    if displaced(&store, next) != retires {
-        return Err(
-            "the displaced volume retires where its record names the shard and nowhere else",
-        );
+    if displaced(&store, next) != [Ok(VolumeState::Retired); 2] {
+        return Err("the displaced volume retires under the shard its record names");
     }
     Ok(())
 }
@@ -2142,7 +2167,7 @@ fn a_failed_watermark_log_at_the_reread_behind_a_lost_write_back_returns_the_log
 }
 
 #[test]
-fn the_step_starts_a_successor_whose_layout_holds_one_delta_block() {
+fn the_step_starts_a_successor_whose_layout_holds_six_delta_blocks() {
     let read = populated(Reach::Instance);
     let store = store_of(read);
     let next = successor("vol-0c");
@@ -2150,7 +2175,7 @@ fn the_step_starts_a_successor_whose_layout_holds_one_delta_block() {
         super::records::prefix_floor(u64::from(next.layout.slots), u64::from(next.layout.entries));
     let least = Successor {
         layout: super::records::Layout {
-            units: floor.unwrap() + 1,
+            units: floor.unwrap() + 6,
             ..next.layout
         },
         ..next
@@ -2160,8 +2185,8 @@ fn the_step_starts_a_successor_whose_layout_holds_one_delta_block() {
             least.layout.check_floor(),
             super::records::delta_blocks(&least.layout)
         ),
-        (Ok(()), 1),
-        "premise: one unit above the floor holds one delta block"
+        (Ok(()), 6),
+        "premise: six units above the floor hold six delta blocks"
     );
     let started = reconciler(&store).supersede(shard(), ended(b"incarn-7"), least);
     assert_started(&started, least);
@@ -2178,9 +2203,7 @@ fn a_rerun_over_an_enrolled_volume_record_that_names_its_own_shard_returns_the_a
     let next = successor("vol-0c");
     let store = crashed_before_the_creation(read, next);
     let mut first = reconciler(&store);
-    first
-        .provision_for(shard(), next.volume, next.layout)
-        .unwrap();
+    first.provision(shard(), next.volume, next.layout).unwrap();
     first
         .record_attach(next.volume, next.host, next.era)
         .unwrap();
@@ -2215,6 +2238,75 @@ fn a_rerun_over_an_enrolled_volume_record_that_names_its_own_shard_returns_the_a
         [Ok(VolumeState::Retired); 2],
         "once displaced, the enrolled volume whose record names the step's shard retires under either entry"
     );
+}
+
+#[test]
+fn a_rerun_over_an_attached_volume_record_that_names_no_shard_refuses_until_the_operator_s_naming()
+{
+    use crate::failover::evidence::Pair;
+    use crate::failover::identity::Exhid;
+    use crate::failover::reconcile::OperatorRelease;
+    use crate::host::duties::tests::rewrite;
+    for enrolled in [false, true] {
+        let read = populated(Reach::Attached);
+        let next = successor("vol-0c");
+        let store = crashed_before_the_creation(read, next);
+        let at = Key::Volume(next.volume);
+        let unnamed = crate::failover::reconcile_tests::unnamed(next.volume, next.layout);
+        client(&store).create(at, unnamed).unwrap();
+        reconciler(&store)
+            .record_attach(next.volume, next.host, next.era)
+            .unwrap();
+        if enrolled {
+            let bounds =
+                crate::storage::gate_fixture::bounds_of(crate::storage::gate_fixture::limits());
+            rewrite::<VolumeRecord>(&store, at, |held| {
+                let key = held.attach_key(next.host).unwrap();
+                let exhid = Exhid::new([0xE1; 16]).unwrap();
+                let pair = Pair { exhid, key };
+                held.enroll(next.host, pair, &bounds).unwrap().unwrap()
+            });
+        }
+        let held = volume_record(&store, next.volume);
+        assert_eq!(
+            (
+                held.shard,
+                held.pairs.len(),
+                attach_era(&store, next.volume)
+            ),
+            (None, usize::from(enrolled), vec![next.era]),
+            "enrolled {enrolled}, premise: the attached record names no shard"
+        );
+        let before = (commits(&store), store.0.borrow().commit_count(&at));
+        assert_eq!(
+            reconciler(&store).supersede(shard(), ended(b"incarn-9"), next),
+            Err(ReconcileError::Conflict),
+            "enrolled {enrolled}: the rerun returns no attach witness over a record that names no shard"
+        );
+        assert_eq!(
+            (commits(&store), store.0.borrow().commit_count(&at)),
+            before,
+            "enrolled {enrolled}: the refusal writes neither record"
+        );
+        assert_eq!(
+            volume_record(&store, next.volume),
+            held,
+            "enrolled {enrolled}"
+        );
+        reconciler(&store)
+            .name_active(&OperatorRelease::diagnosed(), shard(), next.volume)
+            .unwrap();
+        let rerun = reconciler(&store).supersede(shard(), ended(b"incarn-9"), next);
+        assert_started(&rerun, next);
+        assert_eq!(
+            volume_record(&store, next.volume),
+            VolumeRecord {
+                shard: Some(shard()),
+                ..held
+            },
+            "enrolled {enrolled}: behind the naming the rerun returns the witness and writes nothing"
+        );
+    }
 }
 
 #[test]
@@ -2300,6 +2392,7 @@ fn overwrite(store: &Shared, bytes: Vec<u8>) {
 
 #[test]
 fn an_unknown_successor_write_over_a_format_7_predecessor_settles_by_its_reread() {
+    let narrow = crate::storage::store_tests::narrow_writer();
     let next = successor("vol-0c");
     let requests = |store: &Shared| store.0.borrow().requests(&Key::Shard(shard()));
 
@@ -2375,5 +2468,26 @@ fn an_unknown_successor_write_over_a_format_7_predecessor_settles_by_its_reread(
     assert!(
         matches!(rerun, Err(ReconcileError::Store(StoreError::Codec(_)))),
         "the rerun's own read names the record it cannot decode: {rerun:?}"
+    );
+
+    drop(narrow);
+    let (store, wide, held) = unknown_over_wide(Arm::Hold);
+    assert_eq!(
+        held,
+        Err(ReconcileError::Retry),
+        "this build writes the read record back in its format 7"
+    );
+    assert_eq!(commits(&store), before + 1, "the write-back");
+    assert_eq!(stored(&store).1, wide);
+    let bytes = store.0.borrow().current(&Key::Shard(shard())).cloned();
+    assert_eq!(
+        bytes.unwrap().value[4..6],
+        [0, 7],
+        "the write-back's format"
+    );
+    assert_eq!(
+        store.release(),
+        [Outcome::NotCommitted(Refusal::Condition)],
+        "the held successor write loses its condition behind the write-back"
     );
 }

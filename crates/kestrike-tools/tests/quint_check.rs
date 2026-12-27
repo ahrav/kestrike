@@ -86,6 +86,7 @@ fn started(mut command: Command, dir: &Path, workers: &str, case: &str, path: &O
         .arg(dir.join("out"))
         .current_dir(dir)
         .env("PATH", path)
+        .env("QUINT_HOME", dir)
         .process_group(0)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -432,4 +433,14 @@ fn a_run_stopped_by_sigterm_ends_143_with_the_record_of_the_running_case() {
     let record = &tool.files["out/results.json"];
     let named = r#""failure": {"case": "typecheck", "reason": "typecheck: the runner stopped on a signal (exit 143)"}"#;
     assert!(record.contains(named), "{record}");
+}
+
+const PINS: &str = "{\"quint\": {\"version\": \"0.33.0\"}, \"java\": {\"version\": \"21.0.12.1\"}, \"apalache\": {\"version\": \"0.62.1\"}}\n";
+
+pub(super) fn pinned(top: &Path) {
+    let directory = top.join("verification/quint");
+    fs::create_dir_all(&directory).expect("the registry's directory is made");
+    let mut registry =
+        fs::File::create_new(directory.join("expected.json")).expect("the registry is made");
+    std::io::Write::write_all(&mut registry, PINS.as_bytes()).expect("the registry is written");
 }

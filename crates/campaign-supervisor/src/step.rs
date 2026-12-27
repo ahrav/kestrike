@@ -36,8 +36,12 @@ pub(crate) enum Step {
     Read,
     /// One `write` of a file's bytes.
     Write,
-    /// An `fsync` of a file or directory, or a `syncfs` of a filesystem.
+    /// One line written to standard output.
+    Print,
+    /// An `fsync` of a file or directory.
     Sync,
+    /// A `syncfs` of a filesystem.
+    SyncFilesystem,
     Close,
     /// A rename into a record's directory, or the startup rename probe.
     Rename,

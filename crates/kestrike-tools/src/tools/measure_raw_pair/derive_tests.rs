@@ -12,7 +12,7 @@ use crate::measure::workload::Workload;
 use crate::tools::measure_raw_pair::allowance::Given;
 use crate::tools::measure_raw_pair::allowance::tests::given;
 use crate::tools::measure_raw_pair::raw::tests::{
-    BEGIN_US, WORKLOAD, armed, drained, part, plan_text, read, read_for, sample, samples,
+    BEGIN_US, WORKLOAD, armed, drained, part, part_of, plan_text, read, read_for, sample, samples,
     samples_at, samples_for, stamped, tape_sha256, taped, taped_for, with_part, workload,
     workload_at, workload_for,
 };
@@ -103,18 +103,6 @@ pub(crate) fn lost(loses: impl Fn(&str) -> bool) -> String {
     };
     let text = samples(Which::Wire, 3);
     text.lines().enumerate().map(rewritten).collect()
-}
-
-/// Where the part `name` of the depth `depth` stands in the fixture file `text`: the places of its opening line
-/// and of its closing line among the file's lines, counted from 0, and its begin.
-fn part_of(text: &str, name: &str, depth: u64) -> (usize, usize, u64) {
-    let opening = format!("{{\"part\":\"{name}\",\"depth\":{depth},\"begin_us\":");
-    let closing = format!("{{\"part\":\"{name}\",\"end_us\":");
-    let place = |head: &str| text.lines().position(|line| line.starts_with(head));
-    let at = place(&opening).expect("the part's opening line");
-    let closed = place(&closing).expect("the part's closing line");
-    let begin = stamped(text.lines().nth(at).expect("the part's opening line")).1;
-    (at, closed, begin)
 }
 
 /// The fixture file of `which` and seed 3 for the workload of the depth `depth`, whose part `name` at that depth
@@ -358,8 +346,9 @@ fn bytes(section: &[usize], first: u64, count: u64) -> u128 {
 }
 
 /// DERIVED: a throughput line is the smaller of the volume's and the wire's body bytes a second at depth 4, with
-/// the least and the greatest of the ten tenths of that part's span. Each part spans one second with its rows at
-/// equal gaps, so a tenth holds a tenth of the rows: the wire's 500 hits stand below the volume's 1,000 reads,
+/// the least and the greatest of the ten tenths of that part's span. Each part spans one second, the wire's
+/// with its rows at equal gaps and the volume's with its batches of four rows at equal gaps, so a tenth holds
+/// a tenth of the rows: the wire's 500 hits stand below the volume's 1,000 reads,
 /// and the volume's 400 writes below the wire's 800 fills.
 #[test]
 fn each_throughput_line_is_the_smaller_rate_with_the_least_and_greatest_tenth() {
@@ -1171,7 +1160,8 @@ fn a_throughput_line_is_left_out_where_lost_exchanges_held_more_than_a_twentieth
 ///   cuts a row that ends behind the window.
 ///
 /// A sum of whole rows gives the third part 2,050,000, one cut at the window's end alone 950,000, and one
-/// of the rows that ended ok alone 650,000. The fixture's four rate parts each hold their rows at equal gaps
+/// of the rows that ended ok alone 650,000. The wire's fixture's four rate parts each hold their rows at equal
+/// gaps
 /// over exactly their second, each row for half its gap, 250 rows of 2,000 microseconds, 500 of 1,000, 250
 /// of 2,000 and 800 of 625: 500,000 each, of the part's depth, 1 or 4, times 1,000,000, in the sentences word
 /// for word and the file's order.

@@ -4,11 +4,12 @@
 //! ledger, one whose `intent.ref` names a record, names it there, and a held status carries the
 //! evidence form the credit job writes. [`judgment`] reads the set of ledgers as one value,
 //! judges each at the head and, with a base, against the merge base. The rule reads a row's link
-//! to a `workspace` or a `quint` record, a row's selection of exact tests for the `workspace`
-//! lane, a row's link to each record its `assumptions` name and a property's link to a `quint`
-//! record, and refuses every other link until its reading is added: [`row_gap`] holds the jobs
-//! a row links, [`property_gap`] the lane whose target and evidence form a property is held to,
-//! and the items module the items that lane's credit is compared by.
+//! to a record of the `workspace`, the `quint`, the `loom` or the `tlc` lane, a row's selection
+//! of exact tests for the `workspace` lane and, of the library that holds its module, for the
+//! `loom` lane, a row's link to each record its `assumptions` name and a property's link to a
+//! `quint` record, and refuses every other link until its reading is added: [`row_gap`] holds
+//! the jobs a row links, [`property_gap`] the lane whose target and evidence form a property
+//! is held to, and the items module the items that lane's credit is compared by.
 
 use std::ffi::OsString;
 use std::path::Path;
@@ -21,15 +22,14 @@ use super::pointer_items::{Registered, differing, listed_case, property_items};
 use super::pointer_ledgers::{Kind, Ledger, entries, entry, read, refused, shaped};
 use super::pointer_links::{
     HELD_BOUNDED, JUDGE_FORM, Judge, KEPT, REF_FORM, Selection, UNCHECKED, VALUED, assumed, check,
-    judge, linked, names_catalog, reference, sampled, text, texts, valued,
+    judge, linked, names_catalog, reference, rooted, sampled, text, texts, valued,
 };
 use super::pointer_sides::{Tree, plain};
 use super::pointer_standing as standing;
 use super::quint_cases::{Listed, Runner};
 use super::report::{Refusal, TOOL};
-use super::row::{reported, unexpected};
+use super::row::{formed, reported, unexpected};
 use super::row_loom::{LOOM, library};
-use super::row_receipt::absolute;
 use super::row_tlc::TLC;
 use super::shared::nonblank;
 use crate::environ::Environ;
@@ -44,6 +44,8 @@ const NO_LINK: &str = "ledger-no-link";
 const HELD: &str = "ledger-held";
 /// The notice of the properties the rule leaves to the formal validator.
 const LEFT: &str = "ledger-left";
+/// `WORD` identifies notices for bare catalog record IDs.
+const WORD: &str = "ledger-word";
 /// A verification ledger's project file that is missing or gives no list to compare.
 const PROJECT_FILE: &str = "ledger-project";
 /// A row selects `workspace` tests by id in a target that `row` can map to the judge's package.
@@ -230,9 +232,9 @@ pub(super) fn module_gap(named: &Judge, record: Option<&Object>) -> Option<Strin
 }
 
 /// `row_gap` says why the link of the row `id` does not resolve in the working tree's catalog:
-/// its judge holds a word that the command `row` refuses as an absolute path, by that
-/// command's reading of its own words ([`absolute`]), as a record's or a row's id that opens
-/// with `/` or holds a `/` behind a `:`; its
+/// its judge holds a value that names an absolute path, by the one reading of a judge's value
+/// that the command `row` holds its own words to ([`rooted`]), as a record's or a row's id that opens
+/// with `/` or holds a `/` directly behind a `:`, whatever follows the `/`; its
 /// judge names another ledger or row than its own or a project file that is no file of the
 /// tree, its record is none of the catalog under the named job, its module misfits its job or
 /// is another than its record's own, by [`module_gap`], behind that refusal of its record and
@@ -243,27 +245,19 @@ pub(super) fn module_gap(named: &Judge, record: Option<&Object>) -> Option<Strin
 /// the command holds its own plan to ([`reported`]); a judge's [`LIBRARY`] is held to a
 /// package the inventory lists, by [`library_gap`]. The rule accepts exact test selections
 /// only for `workspace` and `loom`, and for `loom` only of the package and the library that
-/// [`library`] returns for the judge's module. A row whose
-/// `mutant.expect` is a text is held to the form by which the command takes a rejection,
-/// by the command's own reading ([`unexpected`]); the rule reads nothing else of a mutant and runs none. It also says why a row that reads `credited` stands over
+/// [`library`] returns for the judge's module. [`row_gap`] uses [`unexpected`] to check a text
+/// `mutant.expect` against the command's rejection format. It reports a `credited` row over
 /// a Quint record with a case the lane withholds from credit, whether or not that case's block
 /// changed against a base, or with a case the Quint runner lists not once or whose expected
 /// outcome is not the entry the lane pins for it. A row that it refuses for none of these is
 /// held to the records its `assumptions` name, by [`assumed_gap`].
-///
-/// What it still passes, on which the command `row` gives no verdict: a row with no statement
-/// path or with a mutant that lacks a member, holds an old or a new text of two lines or
-/// states its expected text as no text, which the command refuses by the row alone; under
-/// `--mutant`, an expected text that is a part of a selected test's id and a mutant whose
-/// target no frozen path covers; and each
-/// row that the command refuses by the judged commit's targets, which the rule does not read.
 fn row_gap(head: &Head, ledger: &Ledger, id: &str, row: &Object) -> Result<Option<Gap>, Fault> {
     let tree = head.registered;
     let Some(named) = judge(row) else {
         let reason = format!("its judge is not {JUDGE_FORM}");
         return Ok(Some(Gap::Refused(NO_LINK, reason)));
     };
-    if let Some(word) = named.words().into_iter().find(|word| absolute(word)) {
+    if let Some(word) = named.words().into_iter().find(|word| rooted(word)) {
         let reason = format!(
             "its judge holds an absolute path, {word}, which no receipt's key holds, so the command row gives no verdict on the row"
         );
@@ -287,6 +281,7 @@ fn row_gap(head: &Head, ledger: &Ledger, id: &str, row: &Object) -> Result<Optio
         Some(Value::Object(mutant)) => text(mutant, "expect").and_then(unexpected),
         _ => None,
     };
+    let unformed = formed(row).err();
     let reason = if named.ledger != ledger.path {
         format!("its judge names the ledger {}, not its own", named.ledger)
     } else if named.row != id {
@@ -295,6 +290,8 @@ fn row_gap(head: &Head, ledger: &Ledger, id: &str, row: &Object) -> Result<Optio
         format!("its judge names the project file {project}, which is no file of the tree")
     } else if let Some(why) = unexpected {
         format!("the command row takes no rejection by its mutant.expect: it holds a mutant {why}")
+    } else if let Some(why) = unformed {
+        format!("the command row gives no verdict on the row: it {why}")
     } else {
         match named.selection {
             Selection::Record(linked) if held != Some(job) => format!(
@@ -774,6 +771,43 @@ fn property_gap<'a>(
     Ok(held.map(|reason| Gap::Refused(HELD, reason)))
 }
 
+/// `worded` returns a notice for each bare catalog record ID among a row's `assumptions` or in
+/// a property's `intent.ref`. Each notice states [`REF_FORM`].
+fn worded(
+    tree: &Registered,
+    ledger: &Ledger,
+    id: &str,
+    entry: &Object,
+) -> Result<Vec<String>, Fault> {
+    let (held, lead, form) = match ledger.kind {
+        Kind::Verification => (
+            texts(entry.get("assumptions")).unwrap_or_default(),
+            "its assumptions hold",
+            "which names no record to the rule: a row assumes a record as",
+        ),
+        Kind::Formal => (
+            reference(entry)
+                .and_then(Text::to_str)
+                .into_iter()
+                .collect(),
+            "its intent.ref is",
+            "which links no record: a property links its record as",
+        ),
+    };
+    let mut lines = Vec::new();
+    for word in held {
+        if valued(word) && tree.record(word)?.is_some() {
+            lines.push(format!(
+                "{TOOL}: {WORD}: {}: {} {id}: {lead} {}, the id of a record of {CATALOG} in one word, {form} `{REF_FORM}<record id>`",
+                ledger.path,
+                ledger.kind.word(),
+                shown(word)
+            ));
+        }
+    }
+    Ok(lines)
+}
+
 /// `head` adds the refusals and the notice of `ledger` at the head. A verification ledger is
 /// refused where the project file beside it gives no `frozen_paths` that a later comparison
 /// against this head could read, and where a project file that the judge of a row names, by
@@ -795,6 +829,8 @@ fn head<'a>(head: &mut Head<'a>, ledger: &'a Ledger, pointed: &mut Pointed) -> R
             }
             None => (),
         }
+        let noted = worded(head.registered, ledger, id, held)?;
+        pointed.notices.extend(noted);
     }
     let project = project_beside(ledger);
     let named = standing::named_projects(ledger);

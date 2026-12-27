@@ -1,0 +1,160 @@
+//! The two line handoffs of a run: the one in front of standard output, which takes the incarnation's open
+//! line, and the one in front of standard error, which takes its recovery line, its clock line and the run's
+//! own last lines.
+//!
+//! The incarnation function writes on the owner's thread and returns nothing of a writer's answer, so each
+//! descriptor stands behind a handoff that takes a line whole or refuses it without a wait, and the run reads
+//! the handoffs' tallies at its end, each behind its handoff's own end: an end whose lines were not all
+//! taken and written whole says so by one line on standard error and, but for the three ends that keep
+//! their own ([`written`]), by its status. The three signals a
+//! write to a descriptor can be answered with are ignored for the process ahead of every lab word, by the
+//! binary's entry, so a refused write fails as a write on every thread.
+//!
+//! A panic writes nothing either. The incarnation function contains a panic of the owner's thread and goes
+//! on to its teardown and its caller's stop, and the process's panic hook runs on that thread first: the
+//! default hook writes to standard error there, a write that can wait on a reader while the thread holds a
+//! device. So the process's own run sets a hook that keeps the first panic's text in memory
+//! ([`quiet_panics`]), cut to a bound a handoff takes whole, and the text is written where a line of the
+//! run is: by the run's end, through standard error's handoff, and in the line of a kept process.
+
+use std::fs::File;
+use std::io::{self, Write};
+use std::os::fd::AsFd;
+use std::sync::OnceLock;
+use std::time::Duration;
+
+use kestrike::native::{Handoff, Tally};
+
+use super::exits::End;
+
+/// Lines a handoff holds at a time. An incarnation offers one open line, one recovery line and one clock
+/// line, and a run a few lines of its own.
+const LINES: usize = 16;
+/// The longest line a handoff takes, in bytes: a pipe takes a line of this length whole or not at all.
+const LINE_BYTES: usize = 4096;
+/// How long a run's end waits for the two drain threads to write what they hold.
+const DRAIN: Duration = Duration::from_secs(2);
+
+/// The two handoffs of one run.
+pub(crate) struct Lines {
+    /// In front of standard output: the open lines.
+    pub(crate) out: Handoff,
+    /// In front of standard error: the recovery line, the clock line and the run's own lines.
+    pub(crate) err: Handoff,
+    /// How long the run's end waits for each of the two drain threads to write what it holds: [`DRAIN`] of
+    /// every run of the process's own.
+    pub(crate) drain: Duration,
+}
+
+impl Lines {
+    /// The handoffs over `out` and `err`, each with a drain thread of its own.
+    ///
+    /// # Errors
+    ///
+    /// The error of a drain thread that could not start.
+    pub(crate) fn over(
+        out: impl Write + Send + 'static,
+        err: impl Write + Send + 'static,
+    ) -> io::Result<Self> {
+        Ok(Self {
+            out: Handoff::over(out, "owner-open-lines", LINES, LINE_BYTES)?,
+            err: Handoff::over(err, "owner-lines", LINES, LINE_BYTES)?,
+            drain: DRAIN,
+        })
+    }
+
+    /// The handoffs over duplicates of the process's standard output and standard error, which the drain
+    /// threads own: no line a handoff takes is written under a lock of the process's standard streams. The
+    /// lines of a run that ends ahead of its handoffs, the usage text, the cause of a kept process and the
+    /// text of a panic that passed every boundary of the run go to the process's standard error itself,
+    /// each under that stream's lock for its own write.
+    ///
+    /// # Errors
+    ///
+    /// The error of a descriptor that could not be duplicated, or of a drain thread that could not start.
+    pub(crate) fn standard() -> io::Result<Self> {
+        let out = io::stdout().as_fd().try_clone_to_owned()?;
+        let err = io::stderr().as_fd().try_clone_to_owned()?;
+        Self::over(File::from(out), File::from(err))
+    }
+
+    /// Offers `line` to the handoff in front of standard error as one of the run's own lines. A line the
+    /// handoff refuses is counted there and offered no second time.
+    pub(crate) fn say(&self, line: impl std::fmt::Display) {
+        said(&self.err, line);
+    }
+
+    /// Ends both handoffs, standard output's first, each behind a wait of at most `drain` for its drain
+    /// thread, and returns the tallies of standard output and of standard error. Standard output's tally is
+    /// its last, read behind its drain's end or its bound. Where it is not whole, or standard error's handoff
+    /// has refused or failed a line so far, one line that says so is offered to standard error's handoff ahead
+    /// of that handoff's end: it names standard output's last tally, then standard error's as it stood.
+    pub(crate) fn finish(self) -> (Tally, Tally) {
+        let Self { out, err, drain } = self;
+        let out = out.finish(drain);
+        let so_far = err.tally();
+        if !out.whole() || so_far.refused + so_far.failed > 0 {
+            let unwritten = format!(
+                "a line was not written whole: standard output {out:?}, standard error {so_far:?}"
+            );
+            said(&err, unwritten);
+        }
+        (out, err.finish(drain))
+    }
+}
+
+/// The first panic of the process behind [`quiet_panics`]: its place and message, as one line.
+static PANICKED: OnceLock<String> = OnceLock::new();
+
+/// The longest text of a panic the process keeps, in bytes: a quarter of the longest line a handoff takes,
+/// so a line that holds it is taken whole.
+const PANIC_BYTES: usize = LINE_BYTES / 4;
+
+/// A panic's text as the one line the run names it by: `text` is the hook's information as it prints, the
+/// place and then the message, on lines of their own. A text longer than [`PANIC_BYTES`] is cut at the
+/// last character's boundary inside them, and the line says that it is cut.
+pub(crate) fn panicked(text: &str) -> String {
+    let words: Vec<&str> = text.lines().map(str::trim).collect();
+    let whole = words.join(" ");
+    let mut end = whole.len().min(PANIC_BYTES);
+    while !whole.is_char_boundary(end) {
+        end -= 1;
+    }
+    let cut = match end < whole.len() {
+        true => format!(" (cut at {PANIC_BYTES} bytes)"),
+        false => String::new(),
+    };
+    format!("a panic stood: {}{cut}", &whole[..end])
+}
+
+/// Sets the process's panic hook to one that writes to no descriptor and keeps the first panic's place and
+/// message in memory, of whichever thread. The hook is the process's own: the process's run sets it, and
+/// no case of a test process that runs other cases does, since such cases share one hook.
+pub(crate) fn quiet_panics() {
+    std::panic::set_hook(Box::new(|information| {
+        let _ = PANICKED.set(panicked(&information.to_string()));
+    }));
+}
+
+/// The text of the first panic the process's hook kept, where it kept one.
+pub(crate) fn kept_panic() -> Option<&'static str> {
+    PANICKED.get().map(String::as_str)
+}
+
+/// Offers `line` to `err`, the handoff in front of standard error, as one of the run's own lines.
+fn said(mut err: &Handoff, line: impl std::fmt::Display) {
+    let _ = err.write(format!("kestrike-owner: run: {line}\n").as_bytes());
+}
+
+/// The end of a run that ended `end` and whose handoffs counted `tallies` at its end: the one rule for the
+/// status behind an unwritten line. Three ends keep their own status whatever the tallies read: a start
+/// that ended short and a mark of the boot opened nothing, and the end of a store cycle tells its starter
+/// to reset. Every other end is [`End::Unwritten`] where a line was refused, failed or was left unwritten,
+/// and `end` otherwise.
+pub(crate) fn written(end: End, (out, err): (Tally, Tally)) -> End {
+    match end {
+        End::Failed | End::Marked | End::Cycle => end,
+        _ if out.whole() && err.whole() => end,
+        _ => End::Unwritten,
+    }
+}
