@@ -188,7 +188,7 @@ pub(crate) use durable::{advance, position as journal_position};
 pub(crate) use journal::{Attachment, JournalHold, JournalWords, PARKED_EPOCH, epoch_of};
 pub(crate) use layout::UNIT_BYTES;
 pub use layout::{Slot, TileRefusal};
-pub(crate) use look::{HeldBack, Looked};
+pub(crate) use look::{HeldBack, Looked, Unwritten};
 pub use persisted::AreaRefusal;
 pub(crate) use persisted::{Area, Persisted, Recorded};
 pub(crate) use root::{

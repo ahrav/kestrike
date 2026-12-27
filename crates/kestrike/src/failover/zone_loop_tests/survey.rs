@@ -699,6 +699,42 @@ fn a_standby_need_reserves_the_best_candidate_of_another_partition_and_color() {
     assert_eq!((state, blocker), (enrolling, None));
 }
 
+fn needing(lost: &[u64]) -> Scene {
+    let mut scene = Scene::standby_needs(1);
+    for &number in lost {
+        scene.verdicts.insert(number, HostEvidence::Lost);
+    }
+    scene
+}
+
+/// Hosts 15 and 18 read lost, so host 12's possible probers span one partition and host 16's span two.
+#[test]
+fn a_need_reserves_a_candidate_whose_probers_span_two_partitions_ahead_of_one_that_keeps_one() {
+    assert_eq!(reserves(&needing(&[15, 18]).plan()), [(1, 16)]);
+    assert_eq!(reserves(&needing(&[OWNER, 15, 18]).plan()), [(1, 13)]);
+}
+
+/// With hosts 13, 15, 18 and 19 lost, hosts 12 and 16 each keep one prober partition and the need reserves host 12.
+/// With hosts 15 and 18 lost and host 16 at its recovery limit, the need reserves host 12, which keeps one.
+#[test]
+fn a_need_whose_candidates_that_keep_two_partitions_are_refused_reserves_one_that_keeps_one() {
+    assert_eq!(reserves(&needing(&[13, 15, 18, 19]).plan()), [(1, 12)]);
+    let mut scene = needing(&[15, 18]);
+    let full = report_of(host(16), Gauge::known(0, 64), Gauge::known(2, 2));
+    scene.reports.insert(16, full);
+    assert_eq!(reserves(&scene.plan()), [(1, 12)]);
+}
+
+/// Host 12 is the one host the start may reserve, and its possible probers span one partition beside host 16's two.
+#[test]
+fn a_fixed_host_whose_probers_span_one_partition_keeps_its_shard_s_start() {
+    let mut scene = Scene::new(vec![reattached(1, 12)]);
+    for lost in [15, 18] {
+        scene.verdicts.insert(lost, HostEvidence::Lost);
+    }
+    assert_eq!(reserves(&scene.plan()), [(1, 12)]);
+}
+
 #[test]
 fn the_plan_is_identical_under_any_host_order() {
     let scene = Scene::standby_needs(3);
@@ -12671,13 +12707,13 @@ fn a_standby_read_silent_deposes_its_owner_only_where_no_successor_comes() {
     let mut scene = Scene::new(vec![records(1, OWNER, Some(12), volume_record())]);
     let nomination = nominating(&scene.shards[0].record, FRESH_US);
     scene.reports.get_mut(&12).unwrap().entries.push(nomination);
+    scene.advanced.insert(OWNER, Some(START));
     let units = counted(&scene.observation());
     let bounds = bounds_with(|_| {});
     let mut observed = scene.observation();
     let views = &mut observed.zone.as_mut().unwrap().hosts;
     let standby = views.iter_mut().find(|view| view.entry.host == host(12));
-    let standby = standby.unwrap();
-    (standby.gap_us, standby.advanced_us) = (Some(0), standby.advanced_us.map(|at_us| at_us + 1));
+    standby.unwrap().gap_us = Some(0);
     let starts = BTreeMap::new();
     let ends = |silent: &BTreeSet<Shard>, slots: &Slots| {
         let marks = (silent, slots);

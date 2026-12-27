@@ -3,7 +3,8 @@
 //! the first failed check: the record and listing checks, which end with the fencing's own judgment of the shard
 //! record's page cap (`Fencing::page_bytes`); the local record and the enrollment of its pair in the volume record,
 //! both durable before the `E: 0 -> 1` compare-and-swap, which must succeed with an acknowledgment; the host ID,
-//! Register, type-2 Acquire and the fresh Report, from which `Fenced::fresh` builds the FB value; the activation
+//! Register, type-2 Acquire and the fresh Report, from which `Fenced::fresh` builds the FB value; the look at the
+//! volume's root slots and signature places under that value ([`Device::look`]); the activation
 //! record's write and read-back at its unit; the Confirm of the tenure's `(g, owner, E)` on a shard record whose
 //! `checkpoint` is `None`, first conditioned on the bump's committed version, so a record unchanged since the bump
 //! confirms on that first write; and the fence of every coverage page.
@@ -19,7 +20,8 @@
 //!   resets and connects this host's own controller, with no host identifier, no reservation command and no read
 //!   or write: where a caller made one, this host's own controller may have been reset and connected ahead of a
 //!   refusal. At `E > 0` the volume belongs to the restart sequence.
-//! - NoWriteBeforeFB: `Fresh::run` passes the FB value from its own fresh Report to [`Device::write`] and [`Device::read`].
+//! - NoWriteBeforeFB: `Fresh::run` passes the FB value from its own fresh Report to [`Device::look`],
+//!   [`Device::write`] and [`Device::read`].
 //! - NoEpochReuse: the session comes only from the acknowledged success of the path's own bump. A failed bump, a
 //!   timeout and a lost acknowledgment refuse, and a rerun at `E = 1` takes the restart sequence, whose own bump
 //!   activates `a = 4`.
@@ -93,6 +95,7 @@ use crate::storage::page_coverage::{FenceRefused, Fencing, FencingRefusal, Withd
 use crate::storage::store::{Client, Key, Read, Refusal, Store, StoreError, WatermarkLog};
 use crate::storage::{
     ControllerEvent, Crc32c, DeviceStatus, Fenced, ReservationLimits, Session, SessionRefusal,
+    Unwritten,
 };
 
 use crate::failover::admission::AdmissionError;
@@ -107,6 +110,15 @@ pub trait Device {
     fn acquire(&mut self, own: Pair) -> Result<(), Failed>;
 
     fn report(&mut self) -> Result<Vec<u8>, Failed>;
+
+    /// Reads the volume's root slots and signature places under `fenced`. `Some` ends the acquisition before its
+    /// activation write.
+    fn look(
+        &mut self,
+        fenced: &Fenced,
+        units: u64,
+        session: &Session,
+    ) -> Result<Option<Unwritten>, Failed>;
 
     fn write(&mut self, fenced: &Fenced, unit: u64, bytes: &[u8; RECORD_LEN])
     -> Result<(), Failed>;
@@ -170,10 +182,12 @@ pub enum Check {
     NotSole(NotSole),
     Write(Failed),
     /// The activation read-back completed with a deposing or controller-event status; any other failed read-back
-    /// counts as a torn read of the step.
+    /// counts as a torn read of the step. A failed root slot read of [`Device::look`] carries its status here.
     Read(Failed),
     /// The activation read-back decoded another volume's or tenure's record, or damage; the activation unit carries
     /// no authority, so the refusal requests no flip (ACTIVATION-INERT).
+    ///
+    /// [`Fault::Held`] carries what [`Device::look`] returned before the activation write.
     Activation(Fault),
     Confirm(StoreError),
     /// The shard record names another `(g, owner, E)` or another active volume.
@@ -528,6 +542,7 @@ impl Fresh {
             .register(own)
             .map_err(|failed| refuse(Check::Register(failed)))?;
         let fenced = self.boundary(device, own, own_target)?;
+        self.look(device, &fenced, (enrolled.value().layout.units, &session))?;
         let tenure = (&session, own_target, &committed);
         let fencing = self.served(client, local, device, &fenced, tenure, record)?;
         Ok(Activated::of(
@@ -537,6 +552,20 @@ impl Fresh {
             enrolled.value(),
             self.holder.host,
         ))
+    }
+
+    pub(super) fn look(
+        &self,
+        device: &mut impl Device,
+        fenced: &Fenced,
+        (units, session): (u64, &Session),
+    ) -> Result<(), Refused> {
+        let check = match device.look(fenced, units, session) {
+            Ok(None) => return Ok(()),
+            Ok(Some(held)) => Check::Activation(Fault::Held(held)),
+            Err(failed) => Check::Read(failed),
+        };
+        Err(Refused { check, flip: None })
     }
 
     fn boundary(
