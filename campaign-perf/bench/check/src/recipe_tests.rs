@@ -1,202 +1,100 @@
-use crate::recipe::{Assignment, Refusal, SECTION, measure_assignments};
+use crate::recipe::{ARGUMENTS, Refusal, SECTION, measure_build};
 
 fn recipe(block: &str) -> String {
     format!("# Recipe\n\n{SECTION}\n\nText.\n\n```bash\n{block}\n```\n\n## The kind's receipt\n")
 }
 
-fn tick(value: &str) -> Assignment {
-    Assignment {
-        name: "TICK".to_owned(),
-        value: value.to_owned(),
+fn build() -> String {
+    format!("cargo build {}", ARGUMENTS.join(" "))
+}
+
+fn placed(text: &str, part: &str) -> usize {
+    let at = text.lines().position(|line| line.contains(part));
+    at.expect("the line stands") + 1
+}
+
+#[test]
+fn the_repository_s_recipe_builds_the_measure_binary_once() {
+    let path = crate::custody_tests::repository()
+        .join("crates/kestrike/src/storage/device/spdk/hardware_tests/cell/start-commit-recipe.md");
+    let text = std::fs::read_to_string(path).expect("the recipe reads");
+    assert_eq!(measure_build(&text), Ok(()));
+}
+
+#[test]
+fn the_one_measure_line_reads_bare_and_through_a_capture_and_a_continuation() {
+    let bare = build();
+    let captured = format!("measured=\"$({{ {bare} 2>&1 1>&3 | units >&2; }} 3>&1 | emitted)\"");
+    let continued = captured.replace(" --message-format", " \\\n  --message-format");
+    assert!(continued.contains("\\\n"));
+    for block in [&bare, &captured, &continued] {
+        assert_eq!(measure_build(&recipe(block)), Ok(()), "{block}");
     }
+    let beside = format!("cargo build --locked --release -p kestrike --bin kestrike-bind\n{bare}");
+    assert_eq!(measure_build(&recipe(&beside)), Ok(()));
 }
 
 #[test]
-fn a_captured_line_that_closes_on_its_last_argument_counts_as_a_measure_line() {
-    let plain = "TICK=shipped cargo test --locked -p kestrike --lib --release --no-run";
-    let captured =
-        "measured=\"$(TICK=shipped cargo test --locked -p kestrike --lib --release --no-run)\"";
-    assert_eq!(
-        measure_assignments(&recipe(captured)),
-        Ok(vec![tick("shipped")])
-    );
-    let both = recipe(&format!("{plain}\n{captured}"));
-    assert_eq!(measure_assignments(&both), Err(Refusal::Lines(2)));
-}
-
-#[test]
-fn an_argument_beside_the_redirection_or_inside_the_capture_is_refused() {
-    for line in [
-        "TICK=shipped cargo test --locked -p kestrike --lib --release --no-run 2>&1 --features x | units",
-        "TICK=shipped cargo test --locked -p kestrike --lib --release --no-run 2>&1 | units --features x",
-        "measured=\"$(TICK=shipped cargo test --locked -p kestrike --lib --release --no-run '--cfg=a)' 2>&1 | units)\"",
-        "measured=\"$(TICK=shipped cargo test --locked -p kestrike --lib --release --no-run)",
-        "measured=\"$(TICK=shipped cargo test --locked -p kestrike --lib --release --no-run",
-    ] {
-        let text = recipe(line);
-        let at = text.lines().position(|found| found == line).unwrap() + 1;
-        assert_eq!(
-            measure_assignments(&text),
-            Err(Refusal::Arguments(at)),
-            "{line}"
-        );
-    }
-}
-
-#[test]
-fn the_one_measure_line_gives_its_assignments_through_a_capture_and_a_continuation() {
-    let text = recipe(
-        "lane=\"$(cargo test --locked -p kestrike --lib --no-run 2>&1 | built)\"\n\
-         measured=\"$(TICK=shipped OTHER=1 cargo test -v --locked -p kestrike --lib --release --no-run \\\n  \
-         2>&1 | units)\"",
-    );
-    let other = Assignment {
-        name: "OTHER".to_owned(),
-        value: "1".to_owned(),
-    };
-    assert_eq!(measure_assignments(&text), Ok(vec![tick("shipped"), other]));
-}
-
-#[test]
-fn a_release_build_with_no_assignment_is_no_measure_line() {
-    let text = recipe(
-        "release=\"$(cargo test --locked -p kestrike --lib --release --no-run \\\n  2>&1 | built)\"\n\
-         TICK=shipped cargo test --locked -p kestrike --lib --release --no-run",
-    );
-    assert_eq!(measure_assignments(&text), Ok(vec![tick("shipped")]));
-}
-
-#[test]
-fn a_section_with_no_measure_line_is_refused() {
-    let text = recipe("cargo test --locked -p kestrike --lib --release --no-run");
-    assert_eq!(measure_assignments(&text), Err(Refusal::Lines(0)));
+fn a_section_with_no_measure_line_or_two_is_refused_with_the_count() {
+    let line = build();
+    let test = "TICK=shipped cargo test --locked -p kestrike --lib --release --no-run";
+    assert_eq!(measure_build(&recipe(test)), Err(Refusal::Lines(0)));
+    let twice = recipe(&format!("{line}\n{line}"));
+    assert_eq!(measure_build(&twice), Err(Refusal::Lines(2)));
+    let other = line.replace(" --features measure", "");
+    let differing = recipe(&format!("{line}\n{other}"));
+    assert_eq!(measure_build(&differing), Err(Refusal::Lines(2)));
     let refusal = Refusal::Lines(0).to_string();
     assert!(refusal.contains("0 measure build lines"), "{refusal}");
 }
 
 #[test]
-fn a_section_with_two_measure_lines_is_refused() {
-    let line = "TICK=shipped cargo test --locked -p kestrike --lib --release --no-run";
-    let text = recipe(&format!("{line}\n{line}"));
-    assert_eq!(measure_assignments(&text), Err(Refusal::Lines(2)));
+fn a_measure_line_of_other_words_is_refused_with_its_line() {
+    let line = build();
+    for other in [
+        line.replace(" --features measure", ""),
+        line.replace(" --locked", ""),
+        line.replace("--features measure", "--features measure,x"),
+        line.replace("--bin kestrike-measure", "--bin=kestrike-measure"),
+        format!("{line} --config build.jobs=1"),
+        format!("{line} 2>&1 --features x | units"),
+        format!("{line} 2>&1 x | units"),
+        format!("{line} '--cfg=a'"),
+        format!("TICK=shipped {line}"),
+        format!("env TICK=shipped {line}"),
+        format!("mea-sured=\"$({{ {line} 2>&1 | units; }}\""),
+        format!("# {line}"),
+    ] {
+        let text = recipe(&other);
+        let at = placed(&text, "cargo build");
+        assert_eq!(measure_build(&text), Err(Refusal::Words(at)), "{other}");
+    }
 }
 
 #[test]
 fn a_measure_line_outside_the_section_or_its_fences_is_not_read() {
-    let line = "TICK=shipped cargo test --locked -p kestrike --lib --release --no-run";
-    let text = format!(
-        "```bash\n{line}\n```\n{SECTION}\n{line}\n```bash\n{line}\n```\n## Next\n```bash\n{line}\n```\n"
-    );
-    assert_eq!(measure_assignments(&text), Ok(vec![tick("shipped")]));
-}
-
-#[test]
-fn a_value_the_shell_would_expand_is_refused_with_its_line() {
-    let text = recipe("TICK=$HOME cargo test --locked -p kestrike --lib --release --no-run");
-    let line = text
-        .lines()
-        .position(|line| line.starts_with("TICK="))
-        .unwrap()
-        + 1;
-    assert_eq!(measure_assignments(&text), Err(Refusal::Value(line)));
+    let line = build();
+    let around = |inside: &str| {
+        format!(
+            "```bash\n{line}\n```\n{SECTION}\n{line}\n```bash\n{inside}\n```\n## Next\n```bash\n{line}\n```\n"
+        )
+    };
+    assert_eq!(measure_build(&around(&line)), Ok(()));
+    assert_eq!(measure_build(&around("true")), Err(Refusal::Lines(0)));
 }
 
 #[test]
 fn a_recipe_with_no_section_or_two_is_refused() {
-    assert_eq!(measure_assignments("# Recipe\n"), Err(Refusal::Section(0)));
+    assert_eq!(measure_build("# Recipe\n"), Err(Refusal::Section(0)));
     let twice = format!("{}{}", recipe(""), recipe(""));
-    assert_eq!(measure_assignments(&twice), Err(Refusal::Section(2)));
-}
-
-#[test]
-#[ignore = "the recipe's section builds the measure binary and holds no measure build line, so `check build` refuses it"]
-fn the_repository_s_recipe_assigns_the_measure_tick_once() {
-    let path = crate::custody_tests::repository()
-        .join("crates/kestrike/src/storage/device/spdk/hardware_tests/cell/start-commit-recipe.md");
-    let text = std::fs::read_to_string(path).expect("the recipe reads");
-    let assignments = measure_assignments(&text).expect("the recipe holds one measure build line");
-    let [found] = assignments.as_slice() else {
-        panic!("the measure build line holds {assignments:?}");
-    };
-    assert!(found.name.starts_with("KESTRIKE_MEASURE_"), "{found:?}");
-    assert!(found.name.ends_with("_RUN"), "{found:?}");
-    assert_eq!(found.value, "shipped");
-}
-
-#[test]
-fn a_measure_line_with_other_cargo_arguments_is_refused_with_its_line() {
-    for arguments in [
-        "--locked -p kestrike --lib --release --no-run --features x",
-        "-p kestrike --lib --release --no-run",
-        "--locked -p kestrike --lib --release --no-run --config build.jobs=1",
-    ] {
-        let text = recipe(&format!("TICK=shipped cargo test {arguments} 2>&1 | units"));
-        let line = text
-            .lines()
-            .position(|line| line.starts_with("TICK="))
-            .unwrap()
-            + 1;
-        assert_eq!(
-            measure_assignments(&text),
-            Err(Refusal::Arguments(line)),
-            "{arguments}"
-        );
-    }
+    assert_eq!(measure_build(&twice), Err(Refusal::Section(2)));
 }
 
 #[test]
 fn a_continuation_ahead_of_the_closing_fence_keeps_the_fence() {
-    let line = "TICK=shipped cargo test --locked -p kestrike --lib --release --no-run";
+    let line = build();
     let text = format!("{SECTION}\n```bash\necho \\\n```\ntext\n```bash\n{line}\n```\n");
-    assert_eq!(measure_assignments(&text), Ok(vec![tick("shipped")]));
-}
-
-#[test]
-fn an_empty_value_is_refused_with_its_line() {
-    let text = recipe("TICK= cargo test --locked -p kestrike --lib --release --no-run");
-    let line = text
-        .lines()
-        .position(|line| line.starts_with("TICK="))
-        .unwrap()
-        + 1;
-    assert_eq!(measure_assignments(&text), Err(Refusal::Value(line)));
-}
-
-#[test]
-fn a_continuation_joins_inside_its_block_and_another_package_s_build_is_passed_over() {
-    let first = "TICK=shipped cargo test --locked -p kestrike --lib --release \\\n  --no-run";
-    assert_eq!(
-        measure_assignments(&recipe(first)),
-        Ok(vec![tick("shipped")])
-    );
-    let line = "TICK=shipped cargo test --locked -p kestrike --lib --release --no-run";
-    let other = "OTHER=1 cargo test --locked -p kestrike-tools --lib --release --no-run";
-    let both = recipe(&format!("{other}\n{line}"));
-    assert_eq!(measure_assignments(&both), Ok(vec![tick("shipped")]));
+    assert_eq!(measure_build(&text), Ok(()));
     let cut = format!("{SECTION}\n```bash\n{line} \\");
-    assert_eq!(measure_assignments(&cut), Err(Refusal::Arguments(3)));
-}
-
-#[test]
-fn a_leading_token_whose_name_is_no_identifier_is_no_assignment() {
-    let build = "cargo test --locked -p kestrike --lib --release --no-run";
-    for token in [
-        "1TICK=shipped",
-        "TI-CK=shipped",
-        "--tick=shipped",
-        "=shipped",
-    ] {
-        let text = recipe(&format!("{token} {build}"));
-        assert_eq!(
-            measure_assignments(&text),
-            Err(Refusal::Lines(0)),
-            "{token}"
-        );
-    }
-    let text = recipe(&format!("_TICK_2=shipped {build}"));
-    let found = Assignment {
-        name: "_TICK_2".to_owned(),
-        value: "shipped".to_owned(),
-    };
-    assert_eq!(measure_assignments(&text), Ok(vec![found]));
+    assert_eq!(measure_build(&cut), Err(Refusal::Words(3)));
 }

@@ -321,7 +321,7 @@ fn the_check_builds_and_reads_its_inputs_in_a_copy_made_as_judge_9_makes_one() {
         assert_eq!(code, unknown, "{usage:?}: {said}");
         assert!(said.contains("usage: check build"), "{usage:?}: {said}");
     }
-    let line = "TICK=shipped cargo test --locked -p kestrike --lib --release --no-run";
+    let line = format!("cargo build {}", crate::recipe::ARGUMENTS.join(" "));
     let section = crate::recipe::SECTION;
     for (recipe, block, count) in [
         ("none.md", "cargo build".to_owned(), 0),

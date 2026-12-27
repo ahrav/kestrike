@@ -29,10 +29,8 @@ provisional numbers".
 `campaign-perf/controls/ebs-hit-path.calibration.json` and the audit
 `campaign-perf/audit/ebs-hit-path.json` bind the files under `campaign-perf/bench/` and
 the cell's start recipe by blob, and files of both differ from those blobs in this
-tree. The freeze stage refuses the unit until it is enrolled anew. `check build`
-refuses this tree's recipe, whose section "A later build of the kind" holds no measure
-build line, so the contract's build command fails until the unit is enrolled anew. An
-enrollment needs a measured run on the unit's cell.
+tree. The freeze stage refuses the unit until it is enrolled anew. An enrollment needs a
+measured run on the unit's cell.
 
 One run is one measure run of the cell's committed measure command on the bound ebs
 volume of c-ebs-6: the workload `campaign-perf/bench/workload.json` with the seed the
@@ -262,10 +260,11 @@ are of twenty runs of one build inside 55 minutes, with no block and no second b
   and that chunk ends beyond byte 65,536, while a chunk of the three smaller classes
   ends under byte 16,000. A trigger on a chunk that starts 64 KiB or more into its
   buffer fires on no chunk of this workload.
-- A second guard, which is no oracle mutant: the checksum-loop mutant of
-  `crates/kestrike/src/storage/volume/tick.rs`, under which the loop skips a byte of the
-  buffer it reads. The recipe's probe case refuses it at `check build`, so it reaches no
-  run, and it is no oracle session of the calibration.
+- The checksum-loop mutant of `crates/kestrike/src/storage/volume/tick.rs`, under which
+  the loop skips a byte of the buffer it reads, is no oracle mutant of the unit. The
+  build of a test executable refused it by a probe case ahead of any run. `check build`
+  builds the measure binary, which holds no case to probe, so the mutant reaches a run,
+  and no record holds what `check verify` says of it.
 - Surface (**working**): `storage/volume/read.rs`, `storage/volume/tick.rs` and
   `storage/record/crc32c.rs` under `crates/kestrike/src/`, from reading the hit path.
   The saturation-phase profile on c-ebs-6 names the files its samples pass through
@@ -322,13 +321,16 @@ holds.
   harness crate, and no file that spells the measure tick's variable whole. The bench
   command is the built driver followed by a committed run file under
   `campaign-perf/bench/`. A `bench-driver` finding goes to the head lead.
-- `check build` takes the measure tick's assignment from the measure build line of the
-  cell's start recipe (its section "A later build of the kind") and builds the three
-  executables through the one link `CAMPAIGN_PERF_BUILD_LINK` names, under its lock,
+- `check build` reads the one measure build line of the cell's start recipe (its section
+  "A later build of the kind"), refuses a line of other words than the `cargo build` it
+  knows, and builds the binary `kestrike-measure` with that line's arguments. It holds the
+  binary to the tool `measure-symbols` of the `kestrike-tools` it builds beside it, whose
+  one line must state a digest and `passed`. It builds the three executables through the
+  one link `CAMPAIGN_PERF_BUILD_LINK` names, under its lock,
   so two copies of one tree give the same bytes. It holds `target/campaign-perf.lock` of
   its checkout from before it withdraws the published executables until it ends, so one
-  build of a checkout runs at a time. It reads the probe case's standard output and
-  standard error through one pipe, under the recipe's bound of 65,536 bytes.
+  build of a checkout runs at a time. It reads the tool's standard output and
+  standard error through one pipe, under a bound of 65,536 bytes.
 - Each measure run runs as root in the host's PID namespace, as the cell's recipe
   starts it, and judged commands keep their cleared environment; the cell's device,
   volume serial, manifest, state root and build link pass by name through `env_pass`,

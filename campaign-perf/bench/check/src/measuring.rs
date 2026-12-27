@@ -19,7 +19,7 @@ use crate::{system, tree};
 /// one of its lines to standard output returns an error.
 pub(crate) const UNKNOWN: u8 = 128;
 
-const MEASURE: &str = "storage::device::spdk::hardware_tests::cell::measure::measure";
+const MEASURE: &str = "measure";
 
 pub(crate) const PASSED: [&str; 4] = [
     "CAMPAIGN_PERF_DEVICE",
@@ -486,9 +486,7 @@ pub(crate) fn measure_command(
     input: Stdio,
 ) -> Command {
     let mut command = Command::new(measure);
-    command
-        .args(["--ignored", "--exact", MEASURE, "--nocapture"])
-        .stdin(input);
+    command.arg(MEASURE).stdin(input);
     for name in inherited {
         if name
             .to_str()

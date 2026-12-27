@@ -2,11 +2,18 @@
 
 pub(crate) const SECTION: &str = "## A later build of the kind";
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Assignment {
-    pub(crate) name: String,
-    pub(crate) value: String,
-}
+pub(crate) const ARGUMENTS: [&str; 10] = [
+    "-v",
+    "--locked",
+    "--release",
+    "-p",
+    "kestrike",
+    "--features",
+    "measure",
+    "--bin",
+    "kestrike-measure",
+    "--message-format=json-render-diagnostics",
+];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Refusal {
@@ -14,12 +21,7 @@ pub(crate) enum Refusal {
     Section(usize),
     /// The count of measure build lines where the section holds none or several.
     Lines(usize),
-    /// If an assignment value is empty or contains a character outside `[A-Za-z0-9.,:/+_-]`,
-    /// `Value` carries the 1-based recipe line number where the measure build line begins.
-    Value(usize),
-    /// The 1-based recipe line where the measure build line begins, when its Cargo arguments differ
-    /// from [`ARGUMENTS`].
-    Arguments(usize),
+    Words(usize),
 }
 
 impl std::fmt::Display for Refusal {
@@ -32,21 +34,16 @@ impl std::fmt::Display for Refusal {
                 f,
                 "holds {count} measure build lines in its section {SECTION:?}, not one"
             ),
-            Self::Value(line) => write!(
+            Self::Words(line) => write!(
                 f,
-                "line {line}: the measure build line assigns an empty value or one with a character outside A-Z a-z 0-9 . , : / + _ -"
-            ),
-            Self::Arguments(line) => write!(
-                f,
-                "line {line}: the measure build line runs other arguments than `cargo test [-v] {}`",
+                "line {line}: the measure build line runs another command than `cargo build {}`",
                 ARGUMENTS.join(" ")
             ),
         }
     }
 }
 
-/// Returns the assignments of the section's one measure build line, in their order on the line.
-pub(crate) fn measure_assignments(text: &str) -> Result<Vec<Assignment>, Refusal> {
+pub(crate) fn measure_build(text: &str) -> Result<(), Refusal> {
     let lines: Vec<&str> = text.lines().collect();
     let headings: Vec<usize> = (0..lines.len())
         .filter(|&at| lines[at] == SECTION)
@@ -77,82 +74,40 @@ pub(crate) fn measure_assignments(text: &str) -> Result<Vec<Assignment>, Refusal
         }
         logical.push_str(lines[at]);
         at += 1;
-        if fenced && let Some((assignments, exact)) = measure_line(&logical) {
-            let owned: Vec<String> = assignments.into_iter().map(str::to_owned).collect();
-            found.push((opening + 1, owned, exact));
+        if fenced && let Some(exact) = measure_line(&logical) {
+            found.push((opening + 1, exact));
         }
     }
     match found.as_slice() {
-        [(line, _, false)] => Err(Refusal::Arguments(*line)),
-        [(line, assignments, true)] => assignments
-            .iter()
-            .map(|token| assignment(token).ok_or(Refusal::Value(*line)))
-            .collect(),
+        [(_, true)] => Ok(()),
+        [(line, false)] => Err(Refusal::Words(*line)),
         _ => Err(Refusal::Lines(found.len())),
     }
 }
 
-const ARGUMENTS: [&str; 6] = [
-    "--locked",
-    "-p",
-    "kestrike",
-    "--lib",
-    "--release",
-    "--no-run",
-];
-
-/// Returns the assignment tokens of `logical` where it is a measure build line, and whether its Cargo
-/// arguments are [`ARGUMENTS`] exactly.
-fn measure_line(logical: &str) -> Option<(Vec<&str>, bool)> {
-    let command = logical.trim_start();
-    let (command, captured) = match capture(command) {
-        Some(rest) => (rest, true),
-        None => (command, false),
-    };
-    let tokens: Vec<&str> = command.split_ascii_whitespace().collect();
-    let count = tokens.iter().take_while(|token| named(token)).count();
-    let (assignments, rest) = tokens.split_at(count);
-    let bare = |token: &str| token.trim_end_matches(['"', ')']).to_owned();
-    let rest_bare: Vec<String> = rest.iter().map(|token| bare(token)).collect();
-    let measured = !assignments.is_empty()
-        && rest_bare.starts_with(&["cargo".to_owned(), "test".to_owned()])
-        && rest_bare.windows(2).any(|pair| pair == ["-p", "kestrike"])
-        && ["--lib", "--release", "--no-run"]
-            .iter()
-            .all(|argument| rest_bare.iter().any(|token| token == argument));
-    measured.then(|| (assignments.to_vec(), exact(&rest[2..], captured)))
+/// `measure_line` returns `None` for a line with no `cargo build` or no word that names `kestrike-measure` behind it. Otherwise it returns whether Cargo gets [`ARGUMENTS`] alone.
+fn measure_line(logical: &str) -> Option<bool> {
+    let words: Vec<&str> = logical.split_ascii_whitespace().collect();
+    let at = words
+        .windows(2)
+        .position(|pair| pair == ["cargo", "build"])?;
+    let (ahead, behind) = (&words[..at], &words[at + 2..]);
+    let named = behind.iter().any(|word| word.contains("kestrike-measure"));
+    named.then(|| {
+        let command = behind.split(|word| *word == "|").next().unwrap_or_default();
+        let redirect = |word: &&str| word.contains('>');
+        let end = command.iter().position(redirect).unwrap_or(command.len());
+        let (arguments, redirects) = command.split_at(end);
+        matches!(ahead, [] | [_])
+            && ahead.iter().all(|word| capture(word))
+            && arguments == ARGUMENTS
+            && redirects.iter().all(redirect)
+    })
 }
 
-fn exact(arguments: &[&str], captured: bool) -> bool {
-    let mut arguments = arguments.to_vec();
-    if captured {
-        let Some(last) = arguments.pop().and_then(|last| last.strip_suffix(")\"")) else {
-            return false;
-        };
-        if !last.is_empty() {
-            arguments.push(last);
-        }
-    }
-    if let [.., redirect, pipe, name] = arguments.as_slice()
-        && *redirect == "2>&1"
-        && *pipe == "|"
-        && identifier(name)
-    {
-        arguments.truncate(arguments.len() - 3);
-    }
-    arguments.strip_prefix(&["-v"]).unwrap_or(&arguments) == ARGUMENTS
-}
-
-/// Strips a leading capture `name="$(`, the form the recipe gives a command whose output it keeps.
-fn capture(command: &str) -> Option<&str> {
-    let (name, rest) = command.split_once("=\"$(")?;
-    identifier(name).then_some(rest)
-}
-
-fn named(token: &str) -> bool {
-    token
-        .split_once('=')
-        .is_some_and(|(name, _)| identifier(name))
+/// The recipe keeps the build's output as `name="$({ cargo build ...`.
+fn capture(word: &str) -> bool {
+    word.strip_suffix("=\"$({").is_some_and(identifier)
 }
 
 fn identifier(name: &str) -> bool {
@@ -161,13 +116,4 @@ fn identifier(name: &str) -> bool {
         .next()
         .is_some_and(|first| first.is_ascii_alphabetic() || first == b'_')
         && bytes.all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
-}
-
-fn assignment(token: &str) -> Option<Assignment> {
-    let (name, value) = token.split_once('=')?;
-    let plain = |byte: u8| byte.is_ascii_alphanumeric() || b".,:/+_-".contains(&byte);
-    (identifier(name) && !value.is_empty() && value.bytes().all(plain)).then(|| Assignment {
-        name: name.to_owned(),
-        value: value.to_owned(),
-    })
 }

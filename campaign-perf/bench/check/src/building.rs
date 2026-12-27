@@ -1,3 +1,4 @@
+use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, BufRead as _, Read};
 use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
@@ -7,7 +8,7 @@ use std::process::{Command, ExitCode, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 use crate::custody::{self, Lock};
-use crate::recipe::{self, Assignment};
+use crate::recipe;
 use crate::system;
 
 pub(crate) const OUT: &str = "target/campaign-perf";
@@ -28,21 +29,8 @@ pub(crate) const TURN: &str = "campaign-perf.lock";
 
 pub(crate) const LINK: &str = "CAMPAIGN_PERF_BUILD_LINK";
 
-const PROBE: &str =
-    "storage::device::spdk::hardware_tests::cell::measure::built_at_the_shipped_tick";
-
-const MEASURE_CASE: &str = "storage::device::spdk::hardware_tests::cell::measure::measure: test";
-
-const UNIT_TESTS: &str = "Executable unittests src/lib.rs (";
-
-const ARMED: [&str; 2] = [
-    "an_armed_refusal_fails_the_thread_s_next_allocation_or_growth_once_and_counts_it",
-    "a_flush_whose_key_reservation_is_refused_writes_its_rows_once_and_its_phase_closes_with_no_compared_sum",
-];
-
 pub(crate) const RUN_LIMIT: Duration = Duration::from_secs(300);
 pub(crate) const OUTPUT_LIMIT: usize = 65536;
-const LISTING_LIMIT: usize = 64 << 20;
 pub(crate) const LINE_LIMIT: usize = 1 << 20;
 
 pub(crate) const LOCK_LIMIT: Duration = Duration::from_secs(1800);
@@ -77,14 +65,7 @@ pub(crate) fn built(
             "the environment sets {name}, which the recipe's block refuses"
         ));
     }
-    let assignments = assignments(top, recipe)?;
-    if let Some(taken) = assignments.iter().find(|taken| names.contains(&taken.name)) {
-        return Err(format!(
-            "the environment sets {}, which the measure build line of {} assigns",
-            taken.name,
-            recipe.display()
-        ));
-    }
+    read(top, recipe)?;
     let path = std::env::var(LINK).map_err(|_| format!("{LINK} is unset or not UTF-8"))?;
     let held = Link::point(&path, top, limit)?;
     let root = format!("{}/Cargo.toml", held.path);
@@ -111,12 +92,13 @@ pub(crate) fn built(
         "--bin",
         "driver",
     ];
-    let built = measure(top, &target, &root, &assignments, &held)?;
-    let measure = Staged::copy(&built, &out, MEASURE_NAME)?;
-    probe(&measure.path)?;
-    unarmed(&measure.path)?;
-    let said = cargo(top, &target, &tools_arguments, &[], &held)?;
+    let mut measure_arguments = vec!["build", "--manifest-path", &root];
+    measure_arguments.extend(recipe::ARGUMENTS);
+    let said = cargo(top, &target, &measure_arguments, &held)?;
+    let measure = Staged::copy(&artifact(&said.artifacts)?, &out, MEASURE_NAME)?;
+    let said = cargo(top, &target, &tools_arguments, &held)?;
     let tools = Staged::copy(&artifact(&said.artifacts)?, &out, TOOLS_NAME)?;
+    symbols(top, &tools.path, &measure.path)?;
     let exe = std::env::current_exe()
         .map_err(|error| format!("the check's own executable cannot be found: {error}"))?;
     let check = Staged::copy(&exe, &out, CHECK_NAME)?;
@@ -126,7 +108,7 @@ pub(crate) fn built(
         }
         bench(top)?;
         let driver_target = directory(&target.join("campaign-perf-bench"))?;
-        let said = cargo(top, &driver_target, &driver_arguments, &[], &held)?;
+        let said = cargo(top, &driver_target, &driver_arguments, &held)?;
         Staged::copy(&artifact(&said.artifacts)?, &out, DRIVER_NAME).map(Some)
     })?;
     drop(held);
@@ -173,10 +155,10 @@ pub(crate) fn bench(top: &Path) -> Result<(), String> {
     Ok(())
 }
 
-pub(crate) fn assignments(top: &Path, recipe: &Path) -> Result<Vec<Assignment>, String> {
+pub(crate) fn read(top: &Path, recipe: &Path) -> Result<(), String> {
     let text = fs::read_to_string(top.join(recipe))
         .map_err(|error| format!("{}: cannot be read: {error}", recipe.display()))?;
-    recipe::measure_assignments(&text).map_err(|refusal| format!("{}: {refusal}", recipe.display()))
+    recipe::measure_build(&text).map_err(|refusal| format!("{}: {refusal}", recipe.display()))
 }
 
 pub(crate) fn refused(name: &str) -> bool {
@@ -197,43 +179,6 @@ pub(crate) fn refused(name: &str) -> bool {
         || target("_RUSTFLAGS")
         || target("_LINKER")
         || target("_RUNNER")
-}
-
-fn measure(
-    top: &Path,
-    target: &Path,
-    root: &str,
-    assignments: &[Assignment],
-    held: &Link,
-) -> Result<PathBuf, String> {
-    let arguments = [
-        "test",
-        "--locked",
-        "--manifest-path",
-        root,
-        "-p",
-        "kestrike",
-        "--lib",
-        "--release",
-        "--no-run",
-    ];
-    let said = cargo(top, target, &arguments, assignments, held)?;
-    executable(&said.executables).map(|path| top.join(path))
-}
-
-pub(crate) fn executable(said: &str) -> Result<&str, String> {
-    let found: Vec<&str> = said
-        .lines()
-        .filter_map(|line| line.trim_start().strip_prefix(UNIT_TESTS))
-        .filter_map(|rest| rest.strip_suffix(')'))
-        .collect();
-    match found.as_slice() {
-        [path] => Ok(path),
-        _ => Err(format!(
-            "the measure build names {} library test executables, not one",
-            found.len()
-        )),
-    }
 }
 
 /// `artifact` requires exactly one executable path in Cargo's `compiler-artifact` messages. The path
@@ -257,20 +202,10 @@ pub(crate) fn artifact(lines: &[String]) -> Result<PathBuf, String> {
 
 #[derive(Debug, Default)]
 pub(crate) struct Said {
-    pub(crate) executables: String,
     pub(crate) artifacts: Vec<String>,
-    kept: usize,
 }
 
 impl Said {
-    pub(crate) fn diagnostic(&mut self, line: &str) {
-        if self.kept < KEPT && line.trim_start().starts_with(UNIT_TESTS) {
-            self.kept += 1;
-            self.executables.push_str(line);
-            self.executables.push('\n');
-        }
-    }
-
     /// A `true` result tells the caller to suppress the line on stdout, even when `artifacts` is full.
     pub(crate) fn message(&mut self, line: &[u8]) -> bool {
         if !line.starts_with(b"{\"reason\":\"compiler-artifact\"") {
@@ -316,13 +251,7 @@ fn holds(line: &[u8], part: &[u8]) -> bool {
 
 /// `cargo` waits for both readers to finish before reaping Cargo, so each signal to Cargo's process
 /// group on a read fault targets the original process group.
-fn cargo(
-    top: &Path,
-    target: &Path,
-    arguments: &[&str],
-    assignments: &[Assignment],
-    held: &Link,
-) -> Result<Said, String> {
+fn cargo(top: &Path, target: &Path, arguments: &[&str], held: &Link) -> Result<Said, String> {
     let shown = format!("cargo {}", arguments.join(" "));
     let held_input = held
         .lock
@@ -341,9 +270,6 @@ fn cargo(
         .stdin(Stdio::from(held_input))
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    for taken in assignments {
-        command.env(&taken.name, &taken.value);
-    }
     let mut child = command
         .spawn()
         .map_err(|error| format!("{shown}: cannot start: {error}"))?;
@@ -362,12 +288,9 @@ fn cargo(
         let signalled = read.as_ref().err().map(|_| system::end_group(group));
         (read, signalled, said.artifacts)
     });
-    let mut said = Said::default();
     let read = child.stderr.take().map(|stderr| {
         lines(stderr, |line| {
-            let line = String::from_utf8_lossy(line);
-            eprintln!("{line}");
-            said.diagnostic(&line);
+            eprintln!("{}", String::from_utf8_lossy(line));
         })
     });
     let read = read.transpose().map(drop);
@@ -403,71 +326,33 @@ fn cargo(
         return Err(format!("{shown}: {}", faults.join("; ")));
     }
     if status.success() {
-        said.artifacts = artifacts;
-        Ok(said)
+        Ok(Said { artifacts })
     } else {
         Err(format!("{shown} exited {status}"))
     }
 }
 
-fn probe(measure: &Path) -> Result<(), String> {
-    let (status, said) = bounded(
-        measure,
-        &["--ignored", "--exact", PROBE],
-        Capture::Combined,
-        OUTPUT_LIMIT,
-        RUN_LIMIT,
-    )?;
-    if probed(status.success(), &said) {
+fn symbols(top: &Path, tools: &Path, measure: &Path) -> Result<(), String> {
+    let arguments = [
+        top.as_os_str(),
+        "measure-symbols".as_ref(),
+        measure.as_os_str(),
+    ];
+    let (status, said) = bounded(tools, &arguments, OUTPUT_LIMIT, RUN_LIMIT)?;
+    if vetted(status.success(), &said) {
         Ok(())
     } else {
         Err(format!(
-            "{PROBE} exited {status}, and the measure executable is refused:\n{said}"
+            "measure-symbols exited {status}, and the measure executable is refused:\n{said}"
         ))
     }
 }
 
-pub(crate) fn probed(success: bool, said: &str) -> bool {
-    let results: Vec<&str> = said
-        .lines()
-        .filter(|line| line.starts_with("test result: "))
-        .collect();
-    success
-        && matches!(results.as_slice(), [only] if only.starts_with("test result: ok. 1 passed; 0 failed;"))
-}
-
-fn unarmed(measure: &Path) -> Result<(), String> {
-    let (status, said) = bounded(
-        measure,
-        &["--list"],
-        Capture::Stdout,
-        LISTING_LIMIT,
-        RUN_LIMIT,
-    )?;
-    if !status.success() {
-        return Err(format!("{} --list exited {status}", measure.display()));
-    }
-    listed(&said)
-}
-
-pub(crate) fn listed(said: &str) -> Result<(), String> {
-    if !said.lines().any(|line| line == MEASURE_CASE) {
-        return Err(format!(
-            "the measure executable lists no case {MEASURE_CASE:?}"
-        ));
-    }
-    match ARMED.iter().find(|armed| said.contains(*armed)) {
-        Some(armed) => Err(format!(
-            "the measure executable lists the armed case {armed}"
-        )),
-        None => Ok(()),
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Capture {
-    Stdout,
-    Combined,
+/// A pass of `measure-symbols` prints one line: the SHA-256 of the file it read, two spaces and `passed`.
+pub(crate) fn vetted(success: bool, said: &str) -> bool {
+    let hex = |byte: u8| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte);
+    let digest = said.strip_suffix("  passed\n");
+    success && digest.is_some_and(|digest| digest.len() == 64 && digest.bytes().all(hex))
 }
 
 const REAP_LIMIT: Duration = Duration::from_secs(5);
@@ -476,12 +361,15 @@ const REAP_LIMIT: Duration = Duration::from_secs(5);
 /// group.
 pub(crate) fn bounded(
     program: &Path,
-    arguments: &[&str],
-    capture: Capture,
+    arguments: &[&OsStr],
     limit: usize,
     run_limit: Duration,
 ) -> Result<(ExitStatus, String), String> {
-    let shown = format!("{} {}", program.display(), arguments.join(" "));
+    let mut shown = program.display().to_string();
+    for argument in arguments {
+        shown.push(' ');
+        shown.push_str(&argument.to_string_lossy());
+    }
     let deadline = Instant::now().checked_add(run_limit).ok_or_else(|| {
         format!(
             "{shown}: a limit of {} seconds passes the clock's range",
@@ -494,33 +382,16 @@ pub(crate) fn bounded(
         .args(arguments)
         .process_group(0)
         .stdin(Stdio::null());
-    let mut combined = None;
-    match capture {
-        Capture::Stdout => {
-            command.stdout(Stdio::piped()).stderr(Stdio::inherit());
-        }
-        Capture::Combined => {
-            let (reader, writer) = io::pipe().map_err(failed)?;
-            command
-                .stdout(writer.try_clone().map_err(failed)?)
-                .stderr(writer);
-            combined = Some(reader);
-        }
-    }
+    let (mut source, writer) = io::pipe().map_err(failed)?;
+    command
+        .stdout(writer.try_clone().map_err(failed)?)
+        .stderr(writer);
     let spawned = command.spawn();
     drop(command);
     let mut child = spawned.map_err(failed)?;
     let group = child.id();
-    let source: Box<dyn Read + Send> = match (combined, child.stdout.take()) {
-        (Some(reader), _) => Box::new(reader),
-        (None, Some(stdout)) => Box::new(stdout),
-        (None, None) => {
-            return Err(ended(&mut child, group, format!("{shown}: no output pipe")));
-        }
-    };
     let (sender, receiver) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let mut source = source;
         let (mut said, mut total) = (Vec::new(), 0usize);
         let mut chunk = [0u8; 8192];
         let read = loop {

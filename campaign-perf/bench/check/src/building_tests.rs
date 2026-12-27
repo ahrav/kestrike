@@ -6,8 +6,8 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::time::{Duration, Instant};
 
 use crate::building::{
-    Capture, LINE_LIMIT, LINK, Link, NAMES, Said, Staged, TURN, artifact, assignments, bench,
-    bounded, built, executable, finish, lines, listed, probed, refused, unpublish,
+    LINE_LIMIT, LINK, Link, NAMES, Said, Staged, TURN, artifact, bench, bounded, built, finish,
+    lines, read, refused, unpublish, vetted,
 };
 use crate::custody::Lock;
 use crate::custody_tests::Scratch;
@@ -19,13 +19,17 @@ fn recipe_in(scratch: &Scratch, block: &str) -> &'static Path {
     Path::new("recipe.md")
 }
 
+fn measure_line() -> String {
+    format!("cargo build {}", crate::recipe::ARGUMENTS.join(" "))
+}
+
 #[test]
 fn a_recipe_with_no_measure_line_or_two_is_refused_by_its_name() {
-    let line = "TICK=shipped cargo test --locked -p kestrike --lib --release --no-run";
+    let line = measure_line();
     for (block, count) in [("cargo build", 0), (&*format!("{line}\n{line}"), 2)] {
         let scratch = Scratch::new("lines");
         let recipe = recipe_in(&scratch, block);
-        let refusal = assignments(&scratch.0, recipe).expect_err("the recipe is refused");
+        let refusal = read(&scratch.0, recipe).expect_err("the recipe is refused");
         assert!(refusal.starts_with("recipe.md: "), "{refusal}");
         assert!(
             refusal.contains(&format!("holds {count} measure build lines")),
@@ -37,7 +41,7 @@ fn a_recipe_with_no_measure_line_or_two_is_refused_by_its_name() {
 #[test]
 fn an_absent_recipe_is_refused_by_its_name() {
     let scratch = Scratch::new("absent");
-    let refusal = assignments(&scratch.0, Path::new("absent.md")).expect_err("refused");
+    let refusal = read(&scratch.0, Path::new("absent.md")).expect_err("refused");
     assert!(
         refusal.starts_with("absent.md: cannot be read"),
         "{refusal}"
@@ -104,43 +108,23 @@ fn the_recipe_block_s_refused_names_are_refused_here() {
 }
 
 #[test]
-fn the_one_executable_line_names_the_measure_executable() {
-    let said = "   Compiling kestrike v0.1.0\n  Executable unittests src/lib.rs (target/release/deps/kestrike-0a1b)\n";
-    assert_eq!(executable(said), Ok("target/release/deps/kestrike-0a1b"));
-    let two = format!("{said}{said}");
-    assert!(executable(&two).is_err());
-    assert!(executable("  Executable `target/release/deps/kestrike-0a1b`\n").is_err());
-}
-
-#[test]
-fn the_probe_passes_on_one_passing_result_line_alone() {
-    let ok = "running 1 test\ntest x ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured\n";
-    assert!(probed(true, ok));
-    assert!(!probed(false, ok));
-    assert!(!probed(
-        true,
-        "test result: ok. 0 passed; 0 failed; 0 ignored\n"
-    ));
-    assert!(!probed(
-        true,
-        "test result: FAILED. 0 passed; 1 failed; 0 ignored\n"
-    ));
-    assert!(!probed(true, &format!("{ok}{ok}")));
-}
-
-#[test]
-fn the_listing_holds_the_measure_case_and_no_armed_case() {
-    let measure = "storage::device::spdk::hardware_tests::cell::measure::measure: test";
-    assert_eq!(listed(&format!("a: test\n{measure}\n")), Ok(()));
-    assert!(listed("a: test\n").is_err());
-    assert!(listed(&format!("other::{measure}\n")).is_err());
-    assert!(listed(&format!("{measure}_again: test\n")).is_err());
-    let armed = [
-        "an_armed_refusal_fails_the_thread_s_next_allocation_or_growth_once_and_counts_it",
-        "a_flush_whose_key_reservation_is_refused_writes_its_rows_once_and_its_phase_closes_with_no_compared_sum",
-    ];
-    for name in armed {
-        assert!(listed(&format!("{measure}\nstorage::x::{name}: test\n")).is_err());
+fn one_passing_line_of_the_symbol_check_alone_admits_the_measure() {
+    let digest = "0123456789abcdef".repeat(4);
+    let passed = format!("{digest}  passed\n");
+    assert!(vetted(true, &passed));
+    assert!(!vetted(false, &passed));
+    for said in [
+        String::new(),
+        "passed\n".to_owned(),
+        format!("{digest}  passed"),
+        format!("{digest} passed\n"),
+        format!("{passed}{passed}"),
+        format!("{passed}measure-symbols: a line behind the verdict\n"),
+        format!("{digest}  refused x: a test module\n{passed}"),
+        format!("{}  passed\n", &digest[1..]),
+        format!("{}  passed\n", digest.to_uppercase()),
+    ] {
+        assert!(!vetted(true, &said), "{said:?}");
     }
 }
 
@@ -428,32 +412,10 @@ fn unpublishing_removes_the_four_names_and_refuses_a_directory() {
     assert!(beyond.is_err_and(|refusal| refusal.contains("cannot be read")));
 }
 
-#[test]
-fn a_listing_longer_than_the_part_the_check_reads_is_read_whole() {
-    let measure = "storage::device::spdk::hardware_tests::cell::measure::measure: test";
-    let script = format!("seq 1 200000; echo '{measure}'");
-    let (status, said) = bounded(
-        Path::new("/bin/sh"),
-        &["-c", &script],
-        Capture::Stdout,
-        16 << 20,
-        crate::building::RUN_LIMIT,
-    )
-    .expect("the listing is read");
-    assert!(status.success(), "{status}");
-    assert!(said.len() > 65536, "{}", said.len());
-    assert_eq!(listed(&said), Ok(()));
-}
-
-fn shell(
-    script: &str,
-    capture: Capture,
-    limit: usize,
-) -> Result<(std::process::ExitStatus, String), String> {
+fn shell(script: &str, limit: usize) -> Result<(std::process::ExitStatus, String), String> {
     bounded(
         Path::new("/bin/sh"),
-        &["-c", script],
-        capture,
+        &["-c".as_ref(), script.as_ref()],
         limit,
         crate::building::RUN_LIMIT,
     )
@@ -461,30 +423,25 @@ fn shell(
 
 #[test]
 fn output_above_its_limit_is_drained_and_refused() {
-    let refusal =
-        shell("seq 1 200000", Capture::Stdout, 65536).expect_err("the output passes its limit");
+    let refusal = shell("seq 1 200000", 65536).expect_err("the output passes its limit");
     assert!(refusal.contains("reaches 65536 bytes"), "{refusal}");
     let exact = "head -c 65536 /dev/zero | tr '\\0' a";
-    let refusal =
-        shell(exact, Capture::Stdout, 65536).expect_err("output of the limit's length is refused");
+    let refusal = shell(exact, 65536).expect_err("output of the limit's length is refused");
     assert!(refusal.contains("reaches 65536 bytes"), "{refusal}");
     let under = "head -c 65535 /dev/zero | tr '\\0' a";
-    let (status, said) = shell(under, Capture::Stdout, 65536).expect("read");
+    let (status, said) = shell(under, 65536).expect("read");
     assert!(status.success() && said.len() == 65535);
 }
 
 #[test]
-fn the_probe_s_capture_holds_standard_error_under_its_limit_and_its_result_line() {
-    let result = "echo 'test result: ok. 1 passed; 0 failed; 0 ignored' >&2";
-    let (status, said) = shell(result, Capture::Combined, 65536).expect("read");
-    assert!(probed(status.success(), &said), "{said}");
-    let (status, said) = shell(result, Capture::Stdout, 65536).expect("read");
-    assert!(!probed(status.success(), &said), "{said}");
+fn a_run_s_output_holds_both_of_its_streams_under_one_limit() {
+    let (status, said) = shell("echo out; echo err >&2", 65536).expect("read");
+    assert!(status.success() && said == "out\nerr\n", "{said}");
     let loud = "head -c 65536 /dev/zero | tr '\\0' a >&2";
-    let refusal = shell(loud, Capture::Combined, 65536).expect_err("standard error counts");
+    let refusal = shell(loud, 65536).expect_err("standard error counts");
     assert!(refusal.contains("reaches 65536 bytes"), "{refusal}");
     let split = "head -c 40000 /dev/zero | tr '\\0' a; head -c 30000 /dev/zero | tr '\\0' b >&2";
-    let refusal = shell(split, Capture::Combined, 65536).expect_err("both streams count");
+    let refusal = shell(split, 65536).expect_err("both streams count");
     assert!(refusal.contains("reaches 65536 bytes"), "{refusal}");
 }
 
@@ -513,8 +470,7 @@ fn a_descendant_that_holds_the_output_open_ends_at_the_deadline_with_its_group()
     let started = Instant::now();
     let refusal = bounded(
         Path::new("/bin/sh"),
-        &["-c", &script],
-        Capture::Stdout,
+        &["-c".as_ref(), script.as_ref()],
         65536,
         Duration::from_secs(1),
     )
@@ -530,14 +486,13 @@ fn a_leader_that_closes_its_output_and_runs_on_ends_at_the_deadline() {
     let scratch = Scratch::new("runs-on");
     let pidfile = scratch.0.join("leader");
     let script = format!(
-        "echo $$ > '{}'; exec > /dev/null; sleep 60",
+        "echo $$ > '{}'; exec > /dev/null 2>&1; sleep 60",
         pidfile.display()
     );
     let started = Instant::now();
     let refusal = bounded(
         Path::new("/bin/sh"),
-        &["-c", &script],
-        Capture::Stdout,
+        &["-c".as_ref(), script.as_ref()],
         65536,
         Duration::from_secs(1),
     )
@@ -564,8 +519,7 @@ fn a_leader_whose_descendant_holds_its_output_stays_unreaped_until_the_output_en
     });
     let (status, _) = bounded(
         Path::new("/bin/sh"),
-        &["-c", &script],
-        Capture::Stdout,
+        &["-c".as_ref(), script.as_ref()],
         65536,
         Duration::from_secs(30),
     )
@@ -591,8 +545,7 @@ fn a_timeout_ends_the_group_with_no_program_on_the_path() {
             let script = format!("'{sleep}' 60 & echo $! > '{}'; {ending}", pidfile.display());
             let refusal = bounded(
                 Path::new("/bin/sh"),
-                &["-c", &script],
-                Capture::Stdout,
+                &["-c".as_ref(), script.as_ref()],
                 65536,
                 Duration::from_secs(1),
             )
@@ -664,12 +617,6 @@ fn the_build_s_output_keeps_two_lines_of_a_kind_at_most() {
         artifact(&one.artifacts),
         Ok(PathBuf::from("/t/release/kestrike-tools"))
     );
-    for _ in 0..1000 {
-        said.diagnostic("  Executable unittests src/lib.rs (target/release/deps/kestrike-0a1b)");
-        said.diagnostic("   Compiling kestrike v0.1.0");
-    }
-    assert_eq!(said.executables.lines().count(), 2);
-    assert!(executable(&said.executables).is_err());
 }
 
 #[test]
@@ -698,40 +645,29 @@ const SURVEY: &str = "CHECK_STAND_IN_SURVEY";
 const CARGO: &str = r#"#!/bin/sh
 set -e
 scratch="$CHECK_STAND_IN_BUILD"
-printf '%s | tick %s | target %s\n' "$*" "${TICK-unset}" "$CARGO_TARGET_DIR" >> "$scratch/cargo.log"
+printf '%s | target %s\n' "$*" "$CARGO_TARGET_DIR" >> "$scratch/cargo.log"
 case "$*" in
-  "test "*)
-    built="$CARGO_TARGET_DIR/release/deps/kestrike-0a1b"
-    mkdir -p "$CARGO_TARGET_DIR/release/deps"
-    { printf '#!/bin/sh\ntick=%s\n' "${TICK-unset}"; cat "$scratch/measure.body"; } > "$built"
-    chmod 755 "$built"
-    echo '   Compiling kestrike v0.1.0' >&2
-    echo '  Executable unittests src/lib.rs (target/release/deps/kestrike-0a1b)' >&2 ;;
-  *"--bin kestrike-tools" | *"--bin driver")
-    for name; do :; done
-    mkdir -p "$CARGO_TARGET_DIR/release"
-    echo "$name" > "$CARGO_TARGET_DIR/release/$name"
-    printf '{"reason":"compiler-artifact","package_id":"p","executable":"%s","fresh":false}\n' \
-      "$CARGO_TARGET_DIR/release/$name"
-    echo '{"reason":"build-finished","success":true}' ;;
+  "build "*" --bin kestrike-measure --message-format=json-render-diagnostics")
+    name=kestrike-measure ;;
+  "build "*" --bin kestrike-tools") name=kestrike-tools ;;
+  "build "*" --bin driver") name=driver ;;
   *) exit 9 ;;
 esac
+mkdir -p "$CARGO_TARGET_DIR/release"
+cp "$scratch/$name.body" "$CARGO_TARGET_DIR/release/$name"
+printf '{"reason":"compiler-artifact","package_id":"p","executable":"%s","fresh":false}\n' \
+  "$CARGO_TARGET_DIR/release/$name"
+echo '{"reason":"build-finished","success":true}'
 "#;
 
-const MEASURE_BODY: &str = r#"mode="$(cat "$CHECK_STAND_IN_BUILD/mode")"
-case "$1" in
-  --list)
-    echo 'storage::device::spdk::hardware_tests::cell::measure::measure: test'
-    if [ "$mode" = armed ]; then
-      echo 'storage::x::an_armed_refusal_fails_the_thread_s_next_allocation_or_growth_once_and_counts_it: test'
-    fi ;;
-  *)
-    if [ "$tick" = shipped ] && [ "$mode" != probe ]; then
-      echo 'test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 9 filtered out'
-    else
-      echo 'test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 9 filtered out'
-      exit 101
-    fi ;;
+/// The stand-in reads the file it is given, as `measure-symbols` does, and answers by the case's mode.
+const TOOLS_BODY: &str = r#"#!/bin/sh
+printf '%s\n' "$*" >> "$CHECK_STAND_IN_BUILD/tools.log"
+digest="$(sha256sum < "$3")" || exit 2
+case "$(cat "$CHECK_STAND_IN_BUILD/mode")" in
+  good) echo "${digest%% *}  passed" ;;
+  refused) echo "${digest%% *}  refused x::tests::y: a test module"; exit 1 ;;
+  silent) ;;
 esac
 "#;
 
@@ -748,13 +684,15 @@ impl StandIn {
         fs::create_dir_all(&sources).expect("made");
         fs::write(sources.join("main.rs"), b"fn main() {}\n").expect("written");
         fs::write(top.join("campaign-perf/bench/Cargo.lock"), b"").expect("written");
-        let line = "TICK=shipped cargo test --locked -p kestrike --lib --release --no-run";
+        let line = measure_line();
         let recipe = format!("{}\n\n```bash\n{line}\n```\n", crate::recipe::SECTION);
         fs::write(top.join("recipe.md"), recipe).expect("written");
         let bin = scratch.0.join("bin");
         fs::create_dir(&bin).expect("made");
         crate::custody_tests::script(&bin.join("cargo"), CARGO);
-        fs::write(scratch.0.join("measure.body"), MEASURE_BODY).expect("written");
+        fs::write(scratch.0.join("kestrike-measure.body"), b"measure\n").expect("written");
+        fs::write(scratch.0.join("driver.body"), b"driver\n").expect("written");
+        fs::write(scratch.0.join("kestrike-tools.body"), TOOLS_BODY).expect("written");
         fs::write(scratch.0.join("mode"), mode).expect("written");
         let ran = Command::new(std::env::current_exe().expect("the test executable"))
             .args([
@@ -817,30 +755,34 @@ fn a_build_over_stand_ins_for_cargo_publishes_what_the_recipe_s_line_builds() {
     let json = "--message-format=json-render-diagnostics";
     let runs = [
         format!(
-            "test --locked --manifest-path {link}/Cargo.toml -p kestrike --lib --release --no-run \
-             | tick shipped | target {shown}"
+            "build --manifest-path {link}/Cargo.toml -v --locked --release -p kestrike --features measure \
+             --bin kestrike-measure {json} | target {shown}"
         ),
         format!(
             "build --locked --release {json} --manifest-path {link}/Cargo.toml -p kestrike-tools \
-             --bin kestrike-tools | tick unset | target {shown}"
+             --bin kestrike-tools | target {shown}"
         ),
         format!(
             "build --locked --release {json} --manifest-path {link}/campaign-perf/bench/Cargo.toml \
-             --bin driver | tick unset | target {shown}/campaign-perf-bench"
+             --bin driver | target {shown}/campaign-perf-bench"
         ),
     ];
     assert_eq!(whole.cargo_runs(), runs);
     let out = target.join("campaign-perf");
-    let measure = format!("#!/bin/sh\ntick=shipped\n{MEASURE_BODY}");
+    for (name, body) in [
+        ("measure", "measure\n"),
+        ("kestrike-tools", TOOLS_BODY),
+        ("driver", "driver\n"),
+    ] {
+        let published = fs::read_to_string(out.join(name)).expect("reads");
+        assert_eq!(published, body, "{name}");
+    }
+    let judged = fs::read_to_string(whole.scratch.0.join("tools.log")).expect("reads");
+    let staged = out.join(".measure.staged");
+    let asked = format!("{} measure-symbols {}\n", top.display(), staged.display());
     assert_eq!(
-        fs::read_to_string(out.join("measure")).expect("reads"),
-        measure
-    );
-    let tools = fs::read_to_string(out.join("kestrike-tools")).expect("reads");
-    assert_eq!(tools, "kestrike-tools\n");
-    assert_eq!(
-        fs::read_to_string(out.join("driver")).expect("reads"),
-        "driver\n"
+        judged, asked,
+        "the symbol check reads the file that is published"
     );
     let length = |path: &Path| fs::metadata(path).expect("reads").len();
     let own = std::env::current_exe().expect("the test executable");
@@ -853,16 +795,10 @@ fn a_build_over_stand_ins_for_cargo_publishes_what_the_recipe_s_line_builds() {
 
 #[test]
 fn a_build_over_stand_ins_publishes_nothing_behind_a_refused_measure_or_environment() {
-    let tick = "the environment sets TICK, which the measure build line of recipe.md assigns";
+    let symbols = "the measure executable is refused";
     for (case, mode, environment, refusal, runs) in [
-        (
-            "probe",
-            "probe",
-            &[][..],
-            "the measure executable is refused",
-            1,
-        ),
-        ("armed", "armed", &[], "lists the armed case", 1),
+        ("refused", "refused", &[][..], symbols, 2),
+        ("silent", "silent", &[], symbols, 2),
         (
             "flags",
             "good",
@@ -870,7 +806,6 @@ fn a_build_over_stand_ins_publishes_nothing_behind_a_refused_measure_or_environm
             "sets RUSTFLAGS",
             0,
         ),
-        ("taken", "good", &[("TICK", "other")], tick, 0),
     ] {
         let refused = StandIn::build(&format!("stand-in-{case}"), mode, environment);
         assert!(

@@ -36,7 +36,8 @@ const USAGE: &str = "\
 usage: check build [--survey] <recipe>
        check verify --bytes <n> --seed <n> --limit-s <n>
 Run from the root of the checkout as root on the cell.
-`build` reads the measure build line of the recipe's section \"A later build of the kind\" and builds
+`build` reads the measure build line of the recipe's section \"A later build of the kind\", builds the
+binary kestrike-measure with that line's arguments and holds it to the tool measure-symbols. It builds
 through the link CAMPAIGN_PERF_BUILD_LINK names, an absolute path in normal form in a directory that
 its owner alone writes; it keeps <link>.lock and <link>.staged beside the link, and holds
 target/campaign-perf.lock of the checkout while it runs. It publishes the measure executable,
