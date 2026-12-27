@@ -543,7 +543,7 @@ impl<'s, P: Platform> Protected<'_, 's, P> {
 
     /// The attempts of one lookup inside this pinned interval, which stays
     /// pinned behind them. With `DEFER` a hit's bracket takes no sample and
-    /// judges no deadline: the caller samples behind the bracket's loads
+    /// judges no deadline: the caller samples behind the hit's retain
     /// ([`Span::settle`]).
     #[inline(always)]
     fn attempts<const DEFER: bool>(
@@ -575,7 +575,7 @@ impl<'s, P: Platform> Protected<'_, 's, P> {
 }
 
 /// A hit of a batch whose bracket's two loads passed and whose sample the
-/// batch takes behind them, once for a group of its elements: the
+/// batch takes behind its retain, once for a group of its elements: the
 /// reservations and the object they are on. Dropping it refunds them.
 pub(super) struct Unsampled<'s, P: Platform> {
     reserved: Reserved<'s, P>,
@@ -793,7 +793,7 @@ fn examine<'s, P: Platform, const DEFER: bool>(
 /// sample is at or past the deadline, or missing, runs the same bracket
 /// with zero reservations, so its verdict comes from the bracket. With
 /// `DEFER` a reservation that succeeds runs the bracket's two loads with no
-/// sample, for a caller that samples behind them.
+/// sample, for a caller that samples behind the retain.
 #[inline(always)]
 fn acquire<'s, P: Platform, const DEFER: bool>(
     storage: &'s Storage<P>,
@@ -831,7 +831,7 @@ fn acquire<'s, P: Platform, const DEFER: bool>(
         Ok(reserved) if DEFER => {
             #[cfg(test)]
             interpose(Pause::FinalBracket);
-            // The bracket's two loads; the caller samples behind them.
+            // The bracket's two loads; the caller samples behind the retain.
             probe::note_n(Primitive::Load, BRACKET - 1);
             bracket.unsampled(reserved)
         }
@@ -880,7 +880,7 @@ impl<'s, P: Platform> Bracket<'_, 's, P> {
     /// The bracket's two loads with no sample: the cutoff read, then the
     /// sequence load that must still show the copy's value. `reserved`
     /// moves into the hit, whose deadline its caller judges on a sample
-    /// taken behind these loads, or is refunded by its drop.
+    /// taken behind the retain, or is refunded by its drop.
     #[inline(always)]
     fn unsampled(self, reserved: Reserved<'s, P>) -> Result<Examined<'s, P>, LookupError> {
         let closed = self.storage.closed().load(Ordering::SeqCst);
