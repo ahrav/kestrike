@@ -1862,12 +1862,13 @@ fn a_seek_over_entries_decided_ahead_of_their_slot_gives_each_its_own_fate() {
         entry.key[17] = 1;
         entry
     };
-    // Adding 1 to an allocation moves to the next incarnation and keeps the slot.
+    // Each slot's group also takes the removed entry of the next slot of the list, and the last slot the first's.
     let nexts = gone.iter().cycle().skip(1);
     let kinds: Vec<[(&str, usize, CaptureEntry); 5]> = (slots.iter().zip(&gone).zip(nexts))
         .map(|((&slot, removed), next)| {
             let (mut keyed, mut later, mut moved) = (plain(slot), removed.clone(), next.clone());
             keyed.key = live[0].key;
+            // Adding 1 to this allocation moves to the next incarnation and keeps the slot.
             later.allocation += 1;
             moved.allocation = removed.allocation;
             [
