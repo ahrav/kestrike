@@ -366,6 +366,9 @@
 //! - A batch ([`Registration::lookup_batch`]) is the scalar lookup applied in
 //!   input order to `n <= BatchMax` keys and `n` empty caller-owned slots:
 //!   one pin, one set of attempts, one right and one witness per element,
+//!   or, from the width the `batch` module names, one pin for the batch
+//!   and the hits of a group of elements judged on one clock sample taken
+//!   behind their retains,
 //!   with earlier leases kept across later refusals, and one structural
 //!   refusal before any element when the width, the lengths, an occupied
 //!   slot, the prepaid overhead or the cutoff forbids the call. The scalar

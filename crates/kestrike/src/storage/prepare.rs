@@ -79,7 +79,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::budget::WorkBudget;
 use super::lease::{ExtentLease, ReadRight};
-use super::lookup::{GUARD_STEPS, LookupError};
+use super::lookup::{GUARD_STEPS, LookupError, Span, Unsampled};
 use super::os::Platform;
 use super::owner::{IndexOwner, Pool, Storage};
 use super::prefetch::hint_read;
@@ -212,6 +212,25 @@ impl<'s, P: Platform> Registration<'s, P> {
     ) -> Result<ReadRight<'s, P>, LookupError> {
         let route = prepared.route_for(self.storage());
         self.lookup_right(&prepared.key, route, retries, budget)
+    }
+}
+
+impl<'s, P: Platform> Span<'_, 's, P> {
+    /// [`Registration::lookup_prepared`] of `prepared`'s key under the
+    /// span's interval, up to a hit's sample.
+    ///
+    /// # Errors
+    ///
+    /// [`LookupError`], as [`Registration::lookup`] returns it.
+    #[inline(always)]
+    pub(super) fn search_prepared(
+        &mut self,
+        prepared: &PreparedLookup<'s, P>,
+        retries: usize,
+        budget: &mut WorkBudget,
+    ) -> Result<Unsampled<'s, P>, LookupError> {
+        let route = prepared.route_for(self.storage());
+        self.search_routed(&prepared.key, route, retries, budget)
     }
 }
 

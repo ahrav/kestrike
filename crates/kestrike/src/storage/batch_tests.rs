@@ -3,11 +3,13 @@
 //! mixed outcomes matched element by element against scalar lookups in the
 //! same state, close and invalidation between elements, one pin per element
 //! with none active when a result is stored, the scalar scratch footprint,
+//! a spanned batch's one interval, its one sample a group of hits with that
+//! sample's verdicts, a retirement inside it and a limit inside it,
 //! and zero allocation on every path, on the heap-backed platform.
 
 use std::sync::{Arc, Barrier};
 
-use super::batch::{BatchError, BatchSlot};
+use super::batch::{BatchError, BatchSlot, SPANNED};
 use super::budget::WorkBudget;
 use super::free::WINDOW_LINES;
 use super::lookup::{ACQUISITION, GUARD_STEPS, INTERPOSE, LookupError, Pause};
@@ -20,6 +22,7 @@ use super::publish_tests::{
     BATCH_MAX, RETRIES, TRIES, budget, index_config, install_seam, refs, spread, storage,
     storage_config, storage_from,
 };
+use super::tables::{SlotIndex, SlotState};
 use super::test_platform::TestPlatform;
 use super::volume_fixture::{Device, arena};
 use super::{AllocationId, Registration, RetireOutcome};
@@ -600,6 +603,279 @@ fn close_and_invalidation_between_elements_affect_only_later_elements() {
     assert_eq!(reserved(&storage), 0);
 }
 
+/// A storage whose batch limit is the narrowest spanned batch, with that
+/// many keys published under second 100.
+fn spanned(first: u8) -> (Storage<TestPlatform>, Vec<Key>) {
+    let storage = ready_wide(SPANNED);
+    ticks(&storage, &[Some(1)]);
+    let keys: Vec<Key> = (0..SPANNED as u8).map(|n| key(first + n)).collect();
+    for k in &keys {
+        publish(&storage, *k, DEADLINE, &body(k[0]));
+    }
+    (storage, keys)
+}
+
+/// Exactly one interval a spanned batch, and none active once it has
+/// returned: a pause before the first element observes the registration
+/// unpinned with no interval entered, a pause before every later element
+/// observes it pinned at one era with one interval entered, and the batch
+/// leaves it unpinned. A batch that pinned once an element would show the
+/// registration unpinned at every pause, with one more interval each time.
+#[test]
+fn a_spanned_batch_holds_one_interval_over_its_elements() {
+    let (storage, keys) = spanned(0xA0);
+    let mut reader = storage.register().unwrap();
+    let reader_index = reader.index();
+    let observed = std::sync::Mutex::new(Vec::new());
+    let start = Arc::new(Barrier::new(2));
+    let done = Arc::new(Barrier::new(2));
+    let mut outputs = empty(SPANNED);
+    std::thread::scope(|scope| {
+        let (start_observer, done_observer) = (Arc::clone(&start), Arc::clone(&done));
+        let storage = &storage;
+        let observed = &observed;
+        scope.spawn(move || {
+            for _ in 0..SPANNED {
+                start_observer.wait();
+                let report = storage.registration_report(reader_index).unwrap();
+                observed
+                    .lock()
+                    .unwrap()
+                    .push((report.pinned_era, report.intervals));
+                done_observer.wait();
+            }
+        });
+        arm_every(start, done, SPANNED);
+        reader
+            .lookup_batch(&keys, &mut outputs, RETRIES, &mut generous())
+            .unwrap();
+    });
+    assert!(INTERPOSE.with(|hook| hook.take().is_none()));
+    let observed = observed.into_inner().unwrap();
+    let era = observed[1].0;
+    assert!(
+        era.is_some(),
+        "the second element runs under the batch's pin"
+    );
+    let expected: Vec<(Option<u64>, u64)> = (0..SPANNED)
+        .map(|n| if n == 0 { (None, 0) } else { (era, 1) })
+        .collect();
+    assert_eq!(observed, expected);
+    assert_eq!(hits(&outputs), SPANNED);
+    assert_eq!(intervals(&storage, &reader), 1);
+    assert_eq!(pinned(&storage, &reader), None);
+}
+
+/// An object retired while a spanned batch is between two elements keeps
+/// its anchor until the batch returns: the batch pinned ahead of the
+/// retirement, so a certification and a service pass made inside the batch
+/// release nothing, and the same passes behind the batch return the slot. A
+/// batch whose pin ended with each element would be unpinned at the pause,
+/// and the passes made there would return the slot.
+#[test]
+fn an_object_retired_inside_a_spanned_batch_keeps_its_anchor_until_the_batch_returns() {
+    let (storage, keys) = spanned(0xB0);
+    let retired = publish(&storage, key(0x7F), DEADLINE, &body(0x7F));
+    let slot = SlotIndex(retired.slot_index());
+    let mut reader = storage.register().unwrap();
+    let mut outputs = empty(SPANNED);
+    paused_at_element(
+        &storage,
+        2,
+        |storage| {
+            let invalidated = storage
+                .invalidate(&key(0x7F), TRIES, &mut budget())
+                .unwrap();
+            assert_eq!(
+                invalidated.removed.map(|(_, outcome)| outcome),
+                Some(RetireOutcome::Recorded)
+            );
+            let certified = storage.certify(&mut WorkBudget::new(400)).unwrap();
+            assert!(!certified.budget_exhausted);
+            let report = storage.service(&mut WorkBudget::new(400)).unwrap();
+            assert_eq!(report.serviced, 0);
+            assert_eq!(refs(storage, retired), 1);
+        },
+        || {
+            reader
+                .lookup_batch(&keys, &mut outputs, RETRIES, &mut generous())
+                .unwrap();
+        },
+    );
+    assert_eq!(hits(&outputs), SPANNED);
+    assert_eq!(pinned(&storage, &reader), None);
+    let certified = storage.certify(&mut WorkBudget::new(400)).unwrap();
+    assert!(certified.certified.is_some());
+    let report = storage.service(&mut WorkBudget::new(400)).unwrap();
+    assert_eq!(report.serviced, 1);
+    assert_eq!(
+        storage.slot_state(slot).map(|state| state.0),
+        Some(SlotState::Free)
+    );
+}
+
+/// One sample a group: a spanned batch of hits reads the clock once,
+/// through the platform's sample behind stores, where one sample an element
+/// would read it once a key; a narrower batch reads it once a key, ahead of
+/// each bracket, as the scalar lookup does.
+#[test]
+fn a_spanned_batch_of_hits_takes_one_sample_behind_its_retains() {
+    let (storage, keys) = spanned(0xC0);
+    let mut reader = storage.register().unwrap();
+    let before = (samples(&storage), storage.platform.samples_after_stores());
+    let mut outputs = empty(SPANNED);
+    reader
+        .lookup_batch(&keys, &mut outputs, RETRIES, &mut generous())
+        .unwrap();
+    assert_eq!(hits(&outputs), SPANNED);
+    assert_eq!(
+        (samples(&storage), storage.platform.samples_after_stores()),
+        (before.0 + 1, before.1 + 1)
+    );
+    drop(outputs);
+    let narrow = SPANNED - 1;
+    let mut outputs = empty(narrow);
+    reader
+        .lookup_batch(&keys[..narrow], &mut outputs, RETRIES, &mut generous())
+        .unwrap();
+    assert_eq!(hits(&outputs), narrow);
+    assert_eq!(
+        (samples(&storage), storage.platform.samples_after_stores()),
+        (before.0 + 1 + narrow, before.1 + 1)
+    );
+}
+
+/// A hit whose deadline the group's sample has reached is refused `Expired`
+/// by a lookup of its own, with nothing left reserved for it, while the
+/// hits beside it are granted on the same sample. A batch that granted
+/// every unsampled hit would lease the expired object.
+#[test]
+fn a_group_sample_at_a_deadline_refuses_that_hit_alone() {
+    let (storage, mut keys) = spanned(0xD0);
+    keys[1] = key(0xDF);
+    let expiring = publish(&storage, keys[1], 50 * 1_000_000_000, &body(0xDF));
+    let mut reader = storage.register().unwrap();
+    // The group's sample and the second lookup's own: second 50 both times.
+    ticks(&storage, &[Some(50 * 1_000_000_000)]);
+    let before = samples(&storage);
+    let mut outputs = empty(SPANNED);
+    reader
+        .lookup_batch(&keys, &mut outputs, RETRIES, &mut generous())
+        .unwrap();
+    let mut expected = vec![None; SPANNED];
+    expected[1] = Some(LookupError::Expired);
+    assert_eq!(refusals(&outputs), expected);
+    assert_eq!(samples(&storage), before + 2);
+    assert_eq!(refs(&storage, expiring), 1);
+    assert_eq!(reserved(&storage), SPANNED - 1);
+    assert_eq!(pinned(&storage, &reader), None);
+    drop(outputs);
+    assert_eq!(reserved(&storage), 0);
+}
+
+/// A group with no sample grants nothing: every hit is refunded and looked
+/// up again alone, whose bracket refuses `ClockUnavailable`.
+#[test]
+fn a_group_with_no_sample_refuses_every_hit() {
+    let (storage, keys) = spanned(0xE0);
+    let mut reader = storage.register().unwrap();
+    ticks(&storage, &[None]);
+    let mut outputs = empty(SPANNED);
+    reader
+        .lookup_batch(&keys, &mut outputs, RETRIES, &mut generous())
+        .unwrap();
+    assert_eq!(
+        refusals(&outputs),
+        vec![Some(LookupError::ClockUnavailable); SPANNED]
+    );
+    assert_eq!(reserved(&storage), 0);
+    assert_eq!(pinned(&storage, &reader), None);
+}
+
+/// The limits of a spanned batch fall on the elements the scalar order
+/// gives them to, with an expired hit ahead of them: the expired hit waits
+/// for the group's sample with a credit and a right, and a limit's refusal
+/// behind it settles the waiting hits before it stands. A batch that kept
+/// the expired hit's credit through the group would refuse the fifth
+/// element `LeaseLimit` and grant nothing after it.
+#[test]
+fn a_limit_in_a_spanned_batch_falls_where_the_scalar_order_puts_it() {
+    let keys = [
+        key(0x41), // hit
+        key(0x44), // missing
+        key(0x42), // expired
+        key(0x43), // second right on `limited`: hit, the third credit
+        key(0x43), // RetainLimit: C = 2 reached, the credit refunded
+        key(0x41), // second right on `hit`: hit, the fourth credit
+        key(0x41), // LeaseLimit: L = 4 reached
+        key(0x45), // missing
+    ];
+    assert_eq!(keys.len(), SPANNED);
+    let slot_count = 16;
+    let limits = [16usize];
+    let storage = storage_from(
+        &super::config::StorageConfig {
+            lease_limit: 4,
+            object_rights: 2,
+            ..storage_config(slot_count)
+        },
+        &crate::index::IndexConfig {
+            batch_max: keys.len(),
+            ..index_config(&limits, (1, 1), 1)
+        },
+        TestPlatform::heap(PAGE),
+    );
+    ticks(&storage, &[Some(50)]);
+    let hit = publish(&storage, key(0x41), DEADLINE, &body(0x41));
+    let expired = publish(&storage, key(0x42), 50, &body(0x42));
+    let limited = publish(&storage, key(0x43), DEADLINE, &body(0x43));
+    let mut reader = storage.register().unwrap();
+    let outside = reader.lookup(&key(0x43), RETRIES, &mut budget()).unwrap();
+    // The scalar expectation, from a second registration in the same
+    // state, every lease held until the end as the batch holds its own.
+    let mut scalar = storage.register().unwrap();
+    let held: Vec<_> = keys
+        .iter()
+        .map(|k| scalar.lookup(k, RETRIES, &mut budget()))
+        .collect();
+    let expected: Vec<Option<LookupError>> = held
+        .iter()
+        .map(|outcome| outcome.as_ref().err().copied())
+        .collect();
+    assert_eq!(
+        expected,
+        vec![
+            None,
+            Some(LookupError::Missing),
+            Some(LookupError::Expired),
+            None,
+            Some(LookupError::RetainLimit),
+            None,
+            Some(LookupError::LeaseLimit),
+            Some(LookupError::Missing),
+        ]
+    );
+    drop(held);
+    drop(scalar);
+    let mut outputs = empty(keys.len());
+    assert_eq!(
+        reader.lookup_batch(&keys, &mut outputs, RETRIES, &mut WorkBudget::new(1024)),
+        Ok(())
+    );
+    assert_eq!(refusals(&outputs), expected);
+    assert_eq!(hits(&outputs), 3);
+    // The outside lookup's interval and the batch's one.
+    assert_eq!(intervals(&storage, &reader), 2);
+    assert_eq!(pinned(&storage, &reader), None);
+    assert_eq!(refs(&storage, hit), 3);
+    assert_eq!(refs(&storage, expired), 1);
+    assert_eq!(refs(&storage, limited), 3);
+    assert_eq!(reserved(&storage), 4);
+    drop(outputs);
+    drop(outside);
+    assert_eq!(reserved(&storage), 0);
+}
+
 /// Runs `batch` on this thread paused before element `element` begins, while
 /// `action` runs on another thread.
 fn paused_at_element(
@@ -709,9 +985,9 @@ fn a_spent_budget_stops_the_lookahead() {
             WINDOW_LINES * STAGE + 1
         )
     );
-    // The hit pinned; the elements refused after it could not pay their
-    // guard bundle and pinned nothing.
-    assert_eq!(intervals(&storage, &reader), WIDE as u64 + 1);
+    // An interval for the funded batch and one for this batch's hit; the
+    // elements refused after the hit could not pay their guard bundle.
+    assert_eq!(intervals(&storage, &reader), 2);
 }
 
 /// A budget that the prepaid writes leave short of one element's guard

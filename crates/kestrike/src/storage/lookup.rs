@@ -98,6 +98,22 @@
 //! invalidates the candidate even with the right already counted; existing
 //! leases are never revalidated.
 //!
+//! A hit of a spanned batch (the `batch` module) takes its sample behind
+//! its bracket ([`Span`]): the bracket reads the cutoff and the sequence with no sample,
+//! and the batch reads the clock once for a group of hits through
+//! `now_ticks_after_stores`, behind the retain of each. That hit's witness
+//! is the earlier of two instants, its bracket's cutoff read and the
+//! sample. Either lies between the retain and the sequence load, so the
+//! incarnation was visible in the shard's stable state there and the right
+//! was already reserved; admission was open there, since it was open at the
+//! cutoff read and a close is never undone; and the object was unexpired
+//! there, because the sample's whole seconds lie below the deadline seconds
+//! and the clock does not run backwards. A sample at or past the deadline,
+//! or none, says nothing of the mapping at the sample's own instant, where
+//! a mutation may have landed behind the sequence load, so that hit is
+//! refunded and the key looked up again as the scalar lookup above, whose
+//! bracket gives the verdict.
+//!
 //! The sample is one `CLOCK_MONOTONIC` read through the platform: elapsed
 //! time as the host reports it, frequency-adjusted and not counting suspend,
 //! at the resolution recorded in the root descriptor. A deadline is kept in
@@ -105,7 +121,9 @@
 //! seconds are compared against it, so an object whose deadline lies within
 //! `u32::MAX` seconds expires up to one second early, and every object
 //! expires no later than its deadline. The sample is never restarted or
-//! cached; a caller converting freshness into a deadline owns the conversion, and one that must expire
+//! cached past the call that took it: a scalar lookup's sample serves that
+//! lookup, and a batch's serves the group of hits whose brackets it follows;
+//! a caller converting freshness into a deadline owns the conversion, and one that must expire
 //! across suspend gates or invalidates on resume. The platform's sample runs
 //! inside the pinned interval; the platform contract makes it one clock read
 //! and nothing else.
@@ -121,7 +139,10 @@
 //!   comparisons, the pin store, the clearing store and the record's
 //!   statistics as updates. It is preflighted whole, so an allowance short
 //!   of it pins nothing, hashes nothing and is left as it was; a leaked
-//!   interval or a terminal era then refuses for the bundle alone.
+//!   interval or a terminal era then refuses for the bundle alone. An
+//!   element of a spanned batch pays the same bundle under the batch's one
+//!   interval, whose pin and clearing stores it then prepays without
+//!   making them.
 //! - The hash pass, [`HASH_CHARGE`](crate::index::HASH_CHARGE), once,
 //!   before the first attempt.
 //! - Per attempt, the whole scan bound before the first sequence load:
@@ -448,42 +469,60 @@ impl<'s, P: Platform> Registration<'s, P> {
         retries: usize,
         budget: &mut WorkBudget,
     ) -> Result<(Reserved<'s, P>, AllocationId), LookupError> {
-        if self.storage().is_closed() {
-            return Err(LookupError::Closed);
-        }
-        // The guard bundle: prepaid whole, so a zero or short allowance pins
-        // nothing and hashes nothing. The preflight decides here; the
-        // bookkeeping of the debit, which cannot fail behind it, runs after
-        // the pin's ordered operations rather than ahead of them.
-        budget.preflight(GUARD_STEPS)?;
-        #[cfg(test)]
-        interpose(Pause::Pin);
-        // A key with at least `GUARD_STEPS + HASH_CHARGE` remaining derives
-        // its route before the pin through `route_unpaid`, so the route
-        // derivation and prefetch latency overlap the pin's atomic
-        // operations.
-        // A `match` arm keeps the derivation in this body: passed to
-        // `Option::or_else` as a closure, it compiled to a separate call.
-        let route = match route {
-            Some(route) => Some(route),
-            None => 'derive: {
-                let storage = self.storage();
-                let Some(index) = storage.index() else {
-                    break 'derive None;
-                };
-                if budget.remaining() < GUARD_STEPS + HASH_CHARGE {
-                    break 'derive None;
-                }
-                storage.route_hinted(index, key)
-            }
-        };
+        let route = approach(self.storage(), key, route, budget)?;
         let entered = self.enter();
-        let paid = budget
-            .debit_n(WorkKind::Comparison, GUARD_CHECKS)
-            .and_then(|()| budget.debit_n(WorkKind::Update, GUARD_UPDATES));
-        debug_assert!(paid.is_ok(), "the preflight covered the guard bundle");
+        pay_guard(budget);
         entered?.lookup(key, route, credit, retries, budget)
     }
+}
+
+/// A lookup's steps ahead of its pin, which the scalar lookup and an element
+/// of a [`Span`] share: the cutoff, the guard bundle's preflight and the
+/// route.
+#[inline(always)]
+fn approach<P: Platform>(
+    storage: &Storage<P>,
+    key: &Key,
+    route: Option<KeyRoute>,
+    budget: &mut WorkBudget,
+) -> Result<Option<KeyRoute>, LookupError> {
+    if storage.is_closed() {
+        return Err(LookupError::Closed);
+    }
+    // The guard bundle: prepaid whole, so a zero or short allowance pins
+    // nothing and hashes nothing. The preflight decides here; the
+    // bookkeeping of the debit, which cannot fail behind it, runs after
+    // the pin's ordered operations rather than ahead of them.
+    budget.preflight(GUARD_STEPS)?;
+    #[cfg(test)]
+    interpose(Pause::Pin);
+    // A key with at least `GUARD_STEPS + HASH_CHARGE` remaining derives
+    // its route before the pin through `route_unpaid`, so the route
+    // derivation and prefetch latency overlap the pin's atomic
+    // operations.
+    // A `match` arm keeps the derivation in this body: passed to
+    // `Option::or_else` as a closure, it compiled to a separate call.
+    Ok(match route {
+        Some(route) => Some(route),
+        None => 'derive: {
+            let Some(index) = storage.index() else {
+                break 'derive None;
+            };
+            if budget.remaining() < GUARD_STEPS + HASH_CHARGE {
+                break 'derive None;
+            }
+            storage.route_hinted(index, key)
+        }
+    })
+}
+
+/// The guard bundle's debit, which [`approach`]'s preflight covered.
+#[inline(always)]
+fn pay_guard(budget: &mut WorkBudget) {
+    let paid = budget
+        .debit_n(WorkKind::Comparison, GUARD_CHECKS)
+        .and_then(|()| budget.debit_n(WorkKind::Update, GUARD_UPDATES));
+    debug_assert!(paid.is_ok(), "the preflight covered the guard bundle");
 }
 
 impl<'s, P: Platform> Protected<'_, 's, P> {
@@ -499,16 +538,32 @@ impl<'s, P: Platform> Protected<'_, 's, P> {
         retries: usize,
         budget: &mut WorkBudget,
     ) -> Result<(Reserved<'s, P>, AllocationId), LookupError> {
+        self.attempts::<false>(key, route, credit, retries, budget)
+    }
+
+    /// The attempts of one lookup inside this pinned interval, which stays
+    /// pinned behind them. With `DEFER` a hit's bracket takes no sample and
+    /// judges no deadline: the caller samples behind the bracket's loads
+    /// ([`Span::settle`]).
+    #[inline(always)]
+    fn attempts<const DEFER: bool>(
+        &mut self,
+        key: &Key,
+        route: Option<KeyRoute>,
+        credit: Credit,
+        retries: usize,
+        budget: &mut WorkBudget,
+    ) -> Result<(Reserved<'s, P>, AllocationId), LookupError> {
         let storage: &'s Storage<P> = self.registration().storage();
         #[cfg(test)]
         interpose(Pause::Snapshot);
         let mut observation =
-            Observation::routed(&mut self, key, route, credit, budget).map_err(refuse)?;
+            Observation::routed(self, key, route, credit, budget).map_err(refuse)?;
         for _ in 0..retries {
             let Some(stable) = observation.attempt(budget).map_err(refuse)? else {
                 continue;
             };
-            match examine(storage, &observation, stable, budget)? {
+            match examine::<P, DEFER>(storage, &observation, stable, budget)? {
                 Examined::Lease(reserved, id) => return Ok((reserved, id)),
                 Examined::Missing => return Err(LookupError::Missing),
                 Examined::Closed => return Err(LookupError::Closed),
@@ -519,10 +574,179 @@ impl<'s, P: Platform> Protected<'_, 's, P> {
     }
 }
 
+/// A hit of a batch whose bracket's two loads passed and whose sample the
+/// batch takes behind them, once for a group of its elements: the
+/// reservations and the object they are on. Dropping it refunds them.
+pub(super) struct Unsampled<'s, P: Platform> {
+    reserved: Reserved<'s, P>,
+    id: AllocationId,
+}
+
+/// One protected interval over the elements of a batch: the first element
+/// that reaches its pin enters it, every later element observes under it,
+/// and it ends when the span drops, behind the batch's last result.
+///
+/// The interval is the scalar lookup's with more observations inside it.
+/// The pin store precedes every element's observation loads, and the era it
+/// pinned was loaded ahead of them all, so the `grace` module's ordering
+/// argument holds for each element as it holds for a lone lookup: an
+/// identity an element observed was retired at or after the pinned era, and
+/// its anchor is held until the span ends. Each element still reads the
+/// cutoff ahead of its search and in the bracket that ends it, so an
+/// element behind a close ends `Closed` as the scalar lookup does. What the
+/// span changes is how long one pin stays in place: for a spanned batch's
+/// elements, at most `BatchMax` lookups, where the scalar lookup held it
+/// for one.
+///
+/// A hit under the span takes its sample behind its bracket, where the
+/// scalar lookup takes it ahead: [`search_routed`](Self::search_routed) ends
+/// at the bracket's cutoff read and sequence load, and
+/// [`settle`](Self::settle) judges the deadline on a sample the batch takes
+/// once for a group of hits, behind the retain of each. A sample below the
+/// deadline shows the object unexpired at the earlier of the sample and the
+/// hit's cutoff read, an instant inside the bracket, where the object was
+/// mapped and admission open: the module documentation states that
+/// witness. A sample at or past the deadline, or no sample, witnesses
+/// nothing about the mapping at its own time, so the hit is refunded and
+/// the key looked up again alone, whose bracket gives the verdict.
+pub(super) struct Span<'r, 's, P: Platform> {
+    storage: &'s Storage<P>,
+    credit: Credit,
+    interval: Interval<'r, 's, P>,
+}
+
+enum Interval<'r, 's, P: Platform> {
+    /// No element has reached its pin.
+    Unpinned(&'r mut Registration<'s, P>),
+    Pinned(Protected<'r, 's, P>),
+    /// The entry refused. Each cause lasts for the registration's life: a
+    /// terminal era, a leaked pin, or a close.
+    Refused(PinError),
+}
+
+impl<'r, 's, P: Platform> Span<'r, 's, P> {
+    /// A span over `reader`'s lookups; nothing is pinned yet.
+    pub(super) fn over(reader: &'r mut Registration<'s, P>) -> Self {
+        Self {
+            storage: reader.storage(),
+            credit: Credit::Record(reader.index().0),
+            interval: Interval::Unpinned(reader),
+        }
+    }
+
+    pub(super) fn storage(&self) -> &'s Storage<P> {
+        self.storage
+    }
+
+    /// The span's interval, entered by the first call that reaches it.
+    #[inline(always)]
+    fn entered(&mut self) -> Result<&mut Protected<'r, 's, P>, PinError> {
+        if let Interval::Unpinned(_) = self.interval {
+            // The refusal stands in for the moment the reader is out of the
+            // span.
+            let unpinned =
+                std::mem::replace(&mut self.interval, Interval::Refused(PinError::Contended));
+            if let Interval::Unpinned(reader) = unpinned {
+                self.interval = match reader.enter() {
+                    Ok(protected) => Interval::Pinned(protected),
+                    Err(refused) => Interval::Refused(refused),
+                };
+            }
+        }
+        match &mut self.interval {
+            Interval::Pinned(protected) => Ok(protected),
+            Interval::Refused(refused) => Err(*refused),
+            // The branch above replaced an unpinned interval with the
+            // entry's outcome, and nothing puts the reader back.
+            Interval::Unpinned(_) => unreachable!("the entry settled the interval"),
+        }
+    }
+
+    /// [`Registration::lookup_routed`]'s order, charges and refusals for
+    /// `key` under the span's interval, up to a hit's sample: the search,
+    /// the reservations and the bracket's two loads.
+    /// [`settle`](Self::settle) judges the hit.
+    ///
+    /// # Errors
+    ///
+    /// [`LookupError`]; every reservation the call made is refunded first.
+    #[inline(always)]
+    pub(super) fn search_routed(
+        &mut self,
+        key: &Key,
+        route: Option<KeyRoute>,
+        retries: usize,
+        budget: &mut WorkBudget,
+    ) -> Result<Unsampled<'s, P>, LookupError> {
+        let (reserved, id) = self.reserve::<true>(key, route, retries, budget)?;
+        Ok(Unsampled { reserved, id })
+    }
+
+    /// The steps of a lookup under the span's interval: the scalar
+    /// lookup's, with the pin entered by the first element that reaches it
+    /// and kept behind the attempts.
+    #[inline(always)]
+    fn reserve<const DEFER: bool>(
+        &mut self,
+        key: &Key,
+        route: Option<KeyRoute>,
+        retries: usize,
+        budget: &mut WorkBudget,
+    ) -> Result<(Reserved<'s, P>, AllocationId), LookupError> {
+        let route = approach(self.storage, key, route, budget)?;
+        let credit = self.credit;
+        let entered = self.entered();
+        pay_guard(budget);
+        entered?.attempts::<DEFER>(key, route, credit, retries, budget)
+    }
+
+    /// The verdict on `hit`, an unsampled hit of `key`, at `now`, a sample
+    /// taken behind its bracket's loads: a sample below the object's
+    /// deadline grants the lease; any other refunds the hit and looks `key`
+    /// up again alone, with a sample and a bracket of its own.
+    ///
+    /// # Errors
+    ///
+    /// [`LookupError`]; every reservation is refunded first.
+    #[inline(always)]
+    pub(super) fn settle(
+        &mut self,
+        now: Option<u64>,
+        hit: Unsampled<'s, P>,
+        key: &Key,
+        retries: usize,
+        budget: &mut WorkBudget,
+    ) -> Result<ExtentLease<'s, P>, LookupError> {
+        // The deadline of the object the hit holds a right on: the record
+        // keeps it until the slot's extent returns, which the right forbids.
+        let deadline = self.storage.pool().records()[hit.id.slot().0].expires_at_s();
+        if matches!(now, Some(now) if !expired(now, deadline)) {
+            return Ok(hit.reserved.into_lease(self.storage, hit.id, key));
+        }
+        drop(hit);
+        self.lookup_alone(key, retries, budget)
+    }
+
+    /// The scalar lookup of `key` under the span's interval, with a sample
+    /// and a bracket of its own. Out of line: a batch reaches it only for a
+    /// hit its group's sample refused.
+    #[cold]
+    #[inline(never)]
+    fn lookup_alone(
+        &mut self,
+        key: &Key,
+        retries: usize,
+        budget: &mut WorkBudget,
+    ) -> Result<ExtentLease<'s, P>, LookupError> {
+        let (reserved, id) = self.reserve::<false>(key, None, retries, budget)?;
+        Ok(reserved.into_lease(self.storage, id, key))
+    }
+}
+
 /// Validates every candidate of `stable` in order and acquires the first one
 /// whose fingerprint equals the observation's.
 #[inline(always)]
-fn examine<'s, P: Platform>(
+fn examine<'s, P: Platform, const DEFER: bool>(
     storage: &'s Storage<P>,
     observation: &Observation<'_>,
     stable: Stable,
@@ -543,7 +767,7 @@ fn examine<'s, P: Platform>(
         if validated.record.fingerprint() != observation.fingerprint() {
             continue;
         }
-        return acquire(storage, observation, stable, validated, budget);
+        return acquire::<P, DEFER>(storage, observation, stable, validated, budget);
     }
     // Absence needs the same bracket a hit does: the cutoff read, then the
     // sequence still at the copy's value, so a completed search over a copy
@@ -567,9 +791,11 @@ fn examine<'s, P: Platform>(
 /// The matched candidate's acquisition: the reservation and the final
 /// bracket, or the refusal that ends the call. A refused reservation whose
 /// sample is at or past the deadline, or missing, runs the same bracket
-/// with zero reservations, so its verdict comes from the bracket.
+/// with zero reservations, so its verdict comes from the bracket. With
+/// `DEFER` a reservation that succeeds runs the bracket's two loads with no
+/// sample, for a caller that samples behind them.
 #[inline(always)]
-fn acquire<'s, P: Platform>(
+fn acquire<'s, P: Platform, const DEFER: bool>(
     storage: &'s Storage<P>,
     observation: &Observation<'_>,
     stable: Stable,
@@ -602,6 +828,13 @@ fn acquire<'s, P: Platform>(
         observation.retains(),
         budget,
     ) {
+        Ok(reserved) if DEFER => {
+            #[cfg(test)]
+            interpose(Pause::FinalBracket);
+            // The bracket's two loads; the caller samples behind them.
+            probe::note_n(Primitive::Load, BRACKET - 1);
+            bracket.unsampled(reserved)
+        }
         Ok(reserved) => {
             #[cfg(test)]
             interpose(Pause::FinalBracket);
@@ -642,6 +875,22 @@ impl<'s, P: Platform> Bracket<'_, 's, P> {
     #[inline(always)]
     fn deadline(&self) -> u32 {
         self.record.expires_at_s()
+    }
+
+    /// The bracket's two loads with no sample: the cutoff read, then the
+    /// sequence load that must still show the copy's value. `reserved`
+    /// moves into the hit, whose deadline its caller judges on a sample
+    /// taken behind these loads, or is refunded by its drop.
+    #[inline(always)]
+    fn unsampled(self, reserved: Reserved<'s, P>) -> Result<Examined<'s, P>, LookupError> {
+        let closed = self.storage.closed().load(Ordering::SeqCst);
+        if !self.observation.still(self.stable) {
+            return Ok(Examined::Moved);
+        }
+        if closed {
+            return Err(LookupError::Closed);
+        }
+        Ok(Examined::Lease(reserved, self.id))
     }
 
     /// The verdict on `now`, with `reserved` moved into the hit or refunded
