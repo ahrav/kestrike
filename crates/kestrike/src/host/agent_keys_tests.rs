@@ -600,6 +600,7 @@ fn a_key_list_that_lacks_a_listed_host_builds_no_directory_to_sync() {
         host_roles_max: 1,
         hosts: placement().iter().map(entry).collect(),
         shards: Vec::new(),
+        disks: Vec::new(),
     };
     let pair = |h: u64| {
         let key = host_key(host(h));

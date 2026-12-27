@@ -1,7 +1,7 @@
 use super::*;
 use crate::failover::arbiter::{Clock, Partition};
 use crate::failover::assignment_tests::record as local_record;
-use crate::failover::attachments::InstanceId;
+use crate::failover::attachments::{InstanceId, Unlisted};
 use crate::failover::detect::host::{Nominated, Reading, RepairDemand, Watch};
 use crate::failover::detect::tests::clock;
 use crate::failover::fresh::tests::registrant;
@@ -371,6 +371,8 @@ pub(crate) fn marked(volume: VolumeRecord) -> VolumeRecord {
     marked_for(volume, owner_host())
 }
 
+pub(crate) const UNREAD: Attachments<'static> = Attachments(&|_| Err(Unlisted));
+
 /// The takeover by `host` for the nomination of the target `store`'s shard record holds.
 pub(crate) fn takeover_of(store: &Shared, host: Host) -> Takeover<'static> {
     takeover(Target::of(&shard_now(store)), host)
@@ -380,6 +382,7 @@ pub(crate) fn takeover(target: Target, host: Host) -> Takeover<'static> {
     Takeover {
         restart: restart_tests::restart_of(shard(), holder_of(host)),
         target,
+        attachments: UNREAD,
     }
 }
 
@@ -2332,7 +2335,7 @@ fn nominated(store: &Shared) -> Takeover<'static> {
         target: Target::of(&shard_now(store)),
         until_us: 50,
     };
-    Takeover::nominated(standby_c(), &witness, 49)
+    Takeover::nominated(standby_c(), &witness, 49, UNREAD)
         .expect("an unexpired witness of this shard starts the takeover")
 }
 
@@ -3638,7 +3641,7 @@ pub(crate) fn nominated_by<'a>(
     healthy: bool,
 ) -> Option<Takeover<'a>> {
     let witness = watch.revalidate(nominated, now, clock, healthy)?;
-    Takeover::nominated(restart, &witness, now)
+    Takeover::nominated(restart, &witness, now, UNREAD)
 }
 
 /// C's same-host inputs: its holder of the shard's active volume and the fixture's bounds and limits.
@@ -3725,7 +3728,7 @@ fn a_witness_starts_one_takeover_until_it_expires() {
     };
     for now in [50, 51, u64::MAX] {
         assert!(
-            Takeover::nominated(standby_c(), &witness, now).is_none(),
+            Takeover::nominated(standby_c(), &witness, now, UNREAD).is_none(),
             "expired at {now}"
         );
     }
@@ -3733,10 +3736,10 @@ fn a_witness_starts_one_takeover_until_it_expires() {
         shard: other_record().shard,
         ..witness
     };
-    assert!(Takeover::nominated(standby_c(), &elsewhere, 40).is_none());
+    assert!(Takeover::nominated(standby_c(), &elsewhere, 40, UNREAD).is_none());
 
     let reservation = a_holds_c_registered();
-    let first = Takeover::nominated(standby_c(), &witness, 49).unwrap();
+    let first = Takeover::nominated(standby_c(), &witness, 49, UNREAD).unwrap();
     let mut card = card_after_cas(&store, c_pair(), c_host(), &reservation);
     first
         .run(&mut client(&store), &stored_c(), &mut card)
@@ -3744,7 +3747,7 @@ fn a_witness_starts_one_takeover_until_it_expires() {
     assert_eq!(shard_now(&store), taken(&shard_record(), c_host()));
 
     let settled = stored(&store);
-    let second = Takeover::nominated(standby_c(), &witness, 49).unwrap();
+    let second = Takeover::nominated(standby_c(), &witness, 49, UNREAD).unwrap();
     let mut card = Card::new(c_pair(), &reservation);
     let recorder = crate::storage::store::sim::Recorder::new(&store);
     let mut traced = Client::open(
@@ -6284,12 +6287,11 @@ fn a_registrant_under_a_removed_mark_s_number_reads_ended_and_the_takeover_preem
     for len in [MAX_EVENTS, MAX_EVENTS - 1] {
         let mut volume = with_c();
         let front = [
-            (EventKind::Detach, d_host(), None),
-            (EventKind::Detach, d_host(), None),
             (EventKind::Gone, b_host(), Some(instance_of(b_host()))),
             (EventKind::Detach, b_host(), None),
         ];
-        (volume.pairs.iter_mut()).for_each(|pair| pair.attach += front.len() as u32);
+        let (gone, mark) = (2, 3);
+        (volume.pairs.iter_mut()).for_each(|pair| pair.attach += gone + front.len() as u32);
         let planted = front.map(|(kind, host, instance)| AttachmentEvent {
             seq: 0,
             kind,
@@ -6298,12 +6300,11 @@ fn a_registrant_under_a_removed_mark_s_number_reads_ended_and_the_takeover_preem
             instance,
         });
         volume.events.splice(0..0, planted);
-        (volume.events.iter_mut().zip(0..)).for_each(|(entry, seq)| entry.seq = seq);
-        volume.next = volume.events.len() as u32;
+        (volume.events.iter_mut().zip(gone..)).for_each(|(entry, seq)| entry.seq = seq);
+        volume.next = gone + volume.events.len() as u32;
         while volume.events.len() < len {
             volume.push(EventKind::Detach, d_host(), ERA).unwrap();
         }
-        let (gone, mark) = (2, 3);
         let late = Pair {
             key: attachment_key(mark).unwrap(),
             ..b_pair()

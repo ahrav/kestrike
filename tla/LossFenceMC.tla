@@ -51,4 +51,8 @@ LfNoHeldLaterRequest == [][\A l \in Loops : ~(Send(l) /\ rheld /\ sent[l])]_vars
 LfNoLandInsideHold == [][\A l \in Loops : ~(Land(l) /\ pkCur[l] /\ rheld)]_vars
 \* A flip commits on the attempt after an abandon.
 LfNoNextFlip == ~(flipped /\ abandoned > 0)
+\* A flip commits whose fence read its witness behind another loop's detach
+\* of a later tick than the survey of that read.
+LfNoFlipBehindLateWitness ==
+    [][\A l \in Loops : ~(Land(l) /\ pkCur[l] /\ held[l] /\ behind[l])]_vars
 =============================================================================

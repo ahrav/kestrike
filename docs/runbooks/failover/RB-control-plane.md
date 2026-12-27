@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 46 |
+| Revision | 48 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -1074,6 +1074,14 @@
       - `refused: DuplicateKey(Host(N)): host N has two report keys or two request keys`
       - ``refused: SharedKey(Host(N)): a key of host N holds the value of an earlier entry of `report_keys` or `request_keys` ``
       - ``refused: UnlistedKey(Host(N)): a key names host N, which `hosts` does not list``
+      - ``refused: TooManyDisks: the file lists more than 4096 disks``
+      - ``refused: UnlistedDisk(Host(N)): a disk names host N, which `hosts` does not list``
+      - ``refused: ForeignDisk(Host(N)): a disk names host N, which `hosts` lists in another zone than the directory's``
+      - ``refused: SharedDisk(Host(N)): a disk of host N has the reach `shared`, and `disks` takes `instance` or `attached` ``
+      - ``refused: EmptyDisk(Host(N)): a disk of host N has 0 `units` ``
+      - ``refused: DuplicateDisk(Host(N)): a disk of host N names the volume of an earlier entry of `disks` ``
+      - ``the volume of a disk of host N: expected `vol-` and 1 to 17 lowercase hexadecimal digits``
+      - `` `disks` in a file of format 2: raise `format` to 3 once every loop of the zone runs a build that reads format 3 ``
       - `the report key of host N: expected 64 lowercase hexadecimal digits`, and the same behind
         `the request key of host N`
       - `an unknown field at line L column C`, `an unknown variant at line L column C`,
@@ -1086,7 +1094,8 @@
       - An error of the content that names what to change and lies outside the key lists: a named field other
         than `format`, `report_keys`, `request_keys` and the fields of their entries, the number or the instance
         of a host in `hosts`, a shard, or a `refused: ...` that carries a host or a shard, or `RolesMax` (the
-        field `host_roles_max`), and is none of the five of the key case below. Repair it under
+        field `host_roles_max`), and is none of the five of the key case below and no error of `disks`, whose
+        case follows this one. Repair it under
         [the directory-file edit rules](README.md#editing-the-directory-file): hold `{directory_lock}`, change
         only what the error names, raise `version` by one, write the new file, and check and install it as
         those rules state; the previous content at a higher version undoes it. The rules' target proof needs a running
@@ -1097,6 +1106,14 @@
         naming `{directory_file}` and the journal's error, opens the repair, and `check` and `install` then run
         with `--uncompared`, as [the rules state](README.md#editing-the-directory-file). Then
         start.
+      - An error of `disks` or of one of its entries, `host 0` where that entry is one of them included, takes the
+        same repair by the same rules, and the change is a removal alone: take out each entry that the line's
+        condition fits, and for `DuplicateDisk(..)` each entry of that volume, since no field of the file shows
+        which host holds the disk. Under the line for a file of format 2, take the whole list out and leave
+        `format` as it is: format 3 waits until every loop of the zone runs a build that reads it
+        ([the zone's local disks](../../agents/reconciler.md#the-zones-local-disks)). The pick of a disk for a
+        shard's next generation goes over the list, and no tick of the loop calls that pick, so a removal changes
+        no shard. A later edit lists the disk again, behind a reading of the disk on its host.
       - A key error has no repair in this step. It is every error of `report_keys`, of `request_keys` or of
         one of their entries: `the report key of host N` or `the request key of host N` (a key that is not 64
         lowercase hexadecimal digits); a parse error that names `report_keys` or `request_keys`; a missing or
@@ -1136,11 +1153,13 @@
         `{escalation_owner}` with the error.
       - Every other reading has no repair in this step: a file that is absent (`No such file or directory`), is
         no regular file (`not a regular file`) or is larger than the service reads
-        (`larger than 4194304 bytes`), a file of another format (`format N, expected 2`, or a parse error that
-        names a missing `format`), a parse error that names a line and column and no field (a JSON syntax
-        error, a value of the wrong type, an unknown variant or an unknown field), `refused: TooMany`, which
-        judges the whole listing (more hosts, keys or shards than a directory may hold) and names no entry, and
-        an error that the owner and mode do not explain. A file of format 1 holds
+        (`larger than 4194304 bytes`), a file of another format (`format N, expected 2 or 3`, or a parse error
+        that names a missing `format`), a parse error that names a line and column and no field (a JSON syntax
+        error, a value of the wrong type, an unknown variant or an unknown field), `refused: TooMany` and
+        `refused: TooManyDisks`, which judge a whole list (more hosts, keys, shards or disks than a directory may
+        hold) and name no entry, and an error that the owner and mode do not explain. The line
+        `format 3, expected 2` is an earlier build's over a file of format 3: the installed executable is behind
+        the file ([RB-rollback](RB-rollback.md#what-the-code-does)). A file of format 1 holds
         report keys alone: a changed number leaves its planned-request keys missing, and the key case above
         gives every new key to `{key_custodian}`. Keep the unit stopped and escalate to `{escalation_owner}`.
     - `status key file: ...`: the file that `status_key` of `{config}` names failed its read or its content check
@@ -1548,10 +1567,9 @@ Read the document's `owed` beside the rows: the number of abandons the loop owes
   volume and then moves the shard's replacement receipt to its next attempt, and the loop keeps an entry for it in
   its memory from the write it spends on it until that receipt write commits or the entry ends in another way
   that ABANDON-OWED states ([RB-orphan-cleanup](RB-orphan-cleanup.md) step 2 reads that rule). On this tree the service actuates no step, so `owed` reads 0 on every tick. A
-  restarted loop starts at 0 as well: it holds no entry of an earlier run, and it reads a receipt whose abandon
-  that run owed as a rejection, which waits for the operator until the volume reads lost again on a complete view
-  over the loss run, where the loop abandons it anew over a retired record that is paired with the shard
-  ([RB-orphan-cleanup](RB-orphan-cleanup.md) step 2).
+  restarted loop starts at 0 as well: it holds no entry of an earlier run, and it ends an attempt whose abandon
+  that run owed from the records, on the readings that [RB-orphan-cleanup](RB-orphan-cleanup.md) step 2 lists; over
+  a lost active volume with none of them the receipt waits for the operator as a rejection's does.
 - **Expected invariant:** the warm-up hold reads on (`holds.warm_up`) until the settle time passed and each source
   read complete once; with the report source answering `Unreachable`, it stays on while the directory lists a host
   in the zone.
@@ -1572,7 +1590,9 @@ Read the document's `owed` beside the rows: the number of abandons the loop owes
   write budget, the surveys leave the shard's records unread, or another build stored the shard's record in a format outside the shard record write range this reconciler's build declares: the loop plans no step for a shard whose record it cannot store (`Zone::unwritten` in `failover/zone_loop/plan.rs`), so an entry that stands on that record stays. The count names no shard and no cause, and at 64
   (`OWED_MAX`) the loop refuses the abandon of a further shard ahead of its writes. Read next the rows that can
   be the shard of such an abandon, which holds a receipt at `Created`: a row whose state reads `Replacing` with
-  `phase` `Created`, or reads `ReplacementHeld`, `RetirementRequested` or `Unobserved`. Read each such row's volume as step 5's
+  `phase` `Created`, or reads `ReplacementHeld`, `RetirementRequested` or `Unobserved`, or, over an active volume that
+  reads available with no named spare, any state that the shard's own records give it, as `Protected` or
+  `Enrolling` (`resumes` in `failover/zone_loop/plan.rs`). Read each such row's volume as step 5's
   Deviation of [RB-correlated-hold](RB-correlated-hold.md) and step 2 of
   [RB-orphan-cleanup](RB-orphan-cleanup.md) read a retired volume under its receipt, and read the journal's
   `tick <n>: store:` lines and `complete.store` of the same ticks
@@ -1789,7 +1809,9 @@ directory and the host disagree on, after a key change on one side, or a report 
   (`TBD - BLOCKS EXECUTION`: no command prints a host's report key); read the directory's `version` history for a
   key edit. On this tree the reconciler's report source answers `Unreachable` for every host, so no report reaches
   the tag check and `report-forged` cannot fire from the service.
-- **Expected invariant:** a refused report changes no state of the loop.
+- **Expected invariant:** a refused report leaves in place the last report that the loop accepted from the host. It
+  clears the measured gap of that held report, so a nomination in it ends no owner until the host's next accepted
+  report ([the reconciler guide](../../agents/reconciler.md#a-tick-that-runs-over)).
 - **Timeout:** none.
 - **Deviation:** the keys agree: treat the report as forged; escalate to `{escalation_security}`.
 - **Retry or reconcile:** none.

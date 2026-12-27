@@ -25,7 +25,7 @@ use crate::failover::records::{
     VolumeRecord, delta_blocks,
 };
 use crate::failover::report::RecoveryStatus;
-use crate::failover::single_reach::tests::{created, single};
+use crate::failover::single_reach::tests::{created, first_generation, single};
 use crate::host::config::{Client as Peer, Config, RESERVATION_COMMANDS};
 use crate::host::duties::{Duties, Periods, Records};
 use crate::host::fencer::{Admitted, Fencer};
@@ -1599,7 +1599,7 @@ fn an_owner_from_an_nvme_plan_is_live_under_the_serving_gate_and_publishes_a_put
         layout: plan.layout(),
         ..volume_record()
     };
-    let shard = single(fresh_tests::shard_record(0), Reach::Instance);
+    let shard = first_generation(single(fresh_tests::shard_record(0), Reach::Instance));
     let volume = Volume {
         store: created(shard, |shared| fresh_tests::store(shared, record)),
         media: media(config.volume_bytes),

@@ -233,19 +233,14 @@ fn a_volume_named_by_its_id_changes_the_generation_through_the_store_s_step_on_a
         assert_eq!(next.active.as_str(), reached.b.1, "{reach:?}");
         assert_eq!((next.owner, next.reach, next.label), (held.owner, reach, None));
         let written = volume(&setup, reached.b.1).unwrap();
-        let smallest = Layout {
-            units: 24,
-            slots: 3,
-            slot_units: 2,
-            entries: 1,
-        };
-        assert_eq!((written.state, written.layout), (VolumeState::Fresh, smallest));
+        let displaced = volume(&setup, held.active.as_str()).unwrap().layout;
+        assert_eq!((written.state, written.layout), (VolumeState::Fresh, displaced));
         let events: Vec<_> = (written.events.iter())
             .map(|event| (event.kind, event.host, event.era))
             .collect();
         assert_eq!(events, [(EventKind::Attach, held.owner, 2)], "{reach:?}");
-        let former = volume(&setup, reached.a.1);
-        assert!(matches!(former, Err(StoreError::Absent)), "{former:?}");
+        let former = volume(&setup, reached.a.1).unwrap();
+        assert_eq!((former.state, former.shard), (VolumeState::Provisioning, Some(held.shard)));
         let change = changed(&setup.state, 2, &base).unwrap().unwrap();
         let side = |serial: &str, generation, attempts| Side {
             serial: serial.to_owned(),
@@ -518,17 +513,21 @@ fn a_successor_another_record_labelled_reads_other_device_and_the_generation_sta
 }
 
 #[test]
-fn a_successor_of_other_bytes_and_no_label_reads_blank_device_and_a_moved_store_refuses() {
+fn a_successor_of_other_bytes_reads_slot_unreadable_and_it_and_a_moved_store_change_nothing() {
     let _gated = crate::storage::gated();
     let reached = &REACHES[0];
     let _assumed = crate::storage::device::assume_supplies(reached.kind);
     let mut unlabelled = Setup::new();
     let (base, _, admitted) = admitted_on(&mut unlabelled, reached);
     let open = first_open(&mut unlabelled, reached, &base, Medium::Filled(0x5a));
-    assert_eq!((open.open, open.reason_code.as_str()), (Opened::Refused, "BlankDevice"));
+    assert_eq!((open.open, open.reason_code.as_str()), (Opened::Refused, "SlotUnreadable"));
     let ended = observed_by(&base, &unlabelled.lock, &admitted, (BOOT, Some(9)), &STORE);
-    assert_eq!(ended, Ok(()), "the store's label decision reads no label as a blank device");
-    assert_eq!(shard(&unlabelled).generation.get(), 2);
+    let named = concat!(
+        "start 2's open record reads refused SlotUnreadable, ",
+        "and a blank disk reads refused BlankDevice",
+    );
+    assert_eq!(ended, Err(Unsuperseded::Refused(named.to_owned())));
+    assert_eq!(shard(&unlabelled).generation.get(), 1);
 
     let mut moved = Setup::new();
     let (base, _, admitted) = admitted_on(&mut moved, reached);
