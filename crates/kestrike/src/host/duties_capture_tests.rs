@@ -595,6 +595,75 @@ fn a_fill_with_no_portable_pair_in_the_cut_restarts_as_a_miss() {
     }
 }
 
+#[test]
+fn a_warm_open_over_a_lower_root_of_another_id_publishes_and_restarts_warm_and_then_cold_on_shared_reach()
+ {
+    use crate::storage::volume_fixture::root_formats;
+    use crate::storage::{FormatId, Slot};
+    const LOWER: FormatId = FormatId([0x5c; 16]);
+    let (store, media) = warm_volume_certified(0);
+    let reach = shard_record(&store).reach;
+    assert_eq!(reach, crate::failover::records::Reach::Shared, "premise");
+    let [Some(id), Some(in_b)] = root_formats(&media, 4096) else {
+        panic!("premise: both nominal slots hold a root");
+    };
+    assert!(in_b == id && id != LOWER, "premise: one format ID");
+    crate::storage::place_lower_root(&media, LOWER, Slot::A);
+    let root_slots = |media: &Media| media.borrow()[..2 * IO_UNIT].to_vec();
+    let planted = root_slots(&media);
+    let nine = content(9, 9);
+    let filled = staged_over((store, media), |mut stage| {
+        let owner = stage.owner.as_ref().expect("the warm tenure's owner");
+        assert!(
+            owner.recovery_report().warm.installed > 0,
+            "the open over the two format IDs is warm"
+        );
+        assert_eq!(
+            owner.volume_format_id(),
+            Some(LOWER),
+            "the warm open reports slot A's ID"
+        );
+        fill_then_publish(&mut stage, (9, &nine, false), policy(), Lands::Cut)
+    });
+    assert_eq!(filled.fill, Some(Ok(())));
+    assert!(
+        filled.published_after >= 1,
+        "the warm tenure's cut holds object 9"
+    );
+    let (store, media) = filled.volume.clone();
+    assert!(
+        root_slots(&media) == planted,
+        "the warm tenure and its publication write no root slot"
+    );
+    let warm = served_after_restart(filled.volume, &[1, 2, 3, 4, 9]);
+    assert_eq!(warm, served_after_the_fill(Some(&nine[..])));
+    assert!(
+        root_slots(&media) == planted,
+        "the warm restart writes no root slot"
+    );
+    rewrite(&store, Key::Shard(shard()), |record: ShardRecord| {
+        ShardRecord {
+            checkpoint: None,
+            cut: 0,
+            ancestry: Ancestry::default(),
+            ..record
+        }
+    });
+    let cold = served_after_restart((store, media.clone()), &[1, 2, 3, 4, 9]);
+    let missing: Vec<_> = [1, 2, 3, 4, 9]
+        .map(|n| (n, Fetched::Missing, Vec::new()))
+        .into();
+    assert_eq!(
+        cold, missing,
+        "the cold restart serves no object of an earlier tenure"
+    );
+    assert_eq!(
+        root_formats(&media, 4096),
+        [Some(id); 2],
+        "the cold restart reset both slots under the higher root's ID"
+    );
+}
+
 /// An insert with no portable pair in the tenure's suffix restarts as a miss: the FILL goes out after the
 /// tenure's first Publish and no Publish follows it, so only the suffix holds its insert. The INSERT's durable block
 /// may stand at or above the certified end, where a load replays it all the same. The restart replays the

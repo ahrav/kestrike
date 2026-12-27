@@ -6,6 +6,7 @@
 //! The block's last eight bytes hold the root's history generation, the generation of the journal its range names, written as zero when it equals the root's generation; a root whose history generation differs from its generation is a continuation root.
 //! The decoder returns the range and the contract bytes as written and admits `S <= D`; `S == D` is empty.
 
+use std::cmp::Ordering;
 use std::ops::Range;
 
 use super::super::coverage::FEED_LEN;
@@ -513,7 +514,7 @@ pub(crate) fn decide_under(a: &Probed, b: &Probed, session: &Session, label: Lab
     if planted(Plant::IgnoreLabel) {
         return decide(a, b, session);
     }
-    let (a, b) = under(a, b, label);
+    let (a, b) = under(a, b, label, Some(session));
     let decided = decide(a, b, session);
     let refused = matches!(
         decided,
@@ -553,7 +554,7 @@ pub(crate) fn warm_gate_under(a: &Probed, b: &Probed, label: Labeled) -> Option<
         }
         Labeled::Committed(id) => id,
     };
-    let (a, b) = under(a, b, label);
+    let (a, b) = under(a, b, label, None);
     let formats = [a, b]
         .into_iter()
         .filter_map(|probed| valid(probed).map(|(format, _)| *format));
@@ -575,26 +576,51 @@ pub(crate) fn warm_gate_under(a: &Probed, b: &Probed, label: Labeled) -> Option<
 /// Under `Committed`, when both slots hold valid roots, exactly one carries the label's format ID and its
 /// `(generation, root sequence)` is strictly greater than the other's, `under` returns `Invalid` for the other
 /// slot. [`decide_under`] passes the adjusted pair to [`decide`]. [`warm_gate_under`] checks the adjusted pair
-/// after [`warm_gate`] accepts the original pair. For every other pair and every other label `under` returns
-/// `(a, b)`.
-fn under<'p>(a: &'p Probed, b: &'p Probed, label: Labeled) -> (&'p Probed, &'p Probed) {
+/// after [`warm_gate`] accepts the original pair.
+///
+/// Under `Shared` with `tenure` set to `Some(session)`, when both slots hold valid roots of two format IDs, each
+/// root's generation has `session.generation().get()` in its upper 32 bits and is less than `session.get()`, and
+/// the two generations differ, `under` returns `Invalid` for the slot of the lower generation. [`decide_under`]
+/// passes its session as `tenure`; [`warm_gate_under`] and [`warm_format`] pass `None`.
+///
+/// Otherwise, `under` returns `(a, b)`.
+fn under<'p>(
+    a: &'p Probed,
+    b: &'p Probed,
+    label: Labeled,
+    tenure: Option<&Session>,
+) -> (&'p Probed, &'p Probed) {
     const STALE: Probed = Some(Err(Undecodable::Invalid));
-    let Labeled::Committed(id) = label else {
-        return (a, b);
-    };
     let (Some((f, x)), Some((g, y))) = (valid(a), valid(b)) else {
         return (a, b);
     };
-    let outranks = |own: &Root, other: &Root| {
-        #[cfg(test)]
-        if planted(Plant::AnyOrder) {
-            return true;
+    match (label, tenure) {
+        (Labeled::Committed(id), _) => {
+            let outranks = |own: &Root, other: &Root| {
+                #[cfg(test)]
+                if planted(Plant::AnyOrder) {
+                    return true;
+                }
+                ordinal(Some(own)) > ordinal(Some(other))
+            };
+            match (*f == id, *g == id) {
+                (true, false) if outranks(x, y) => (a, &STALE),
+                (false, true) if outranks(y, x) => (&STALE, b),
+                _ => (a, b),
+            }
         }
-        ordinal(Some(own)) > ordinal(Some(other))
-    };
-    match (*f == id, *g == id) {
-        (true, false) if outranks(x, y) => (a, &STALE),
-        (false, true) if outranks(y, x) => (&STALE, b),
+        (Labeled::Shared, Some(session)) if f != g => {
+            let earlier = |root: &Root| {
+                root.generation >> 32 == session.generation().get()
+                    && root.generation < session.get()
+            };
+            match x.generation.cmp(&y.generation) {
+                _ if !(earlier(x) && earlier(y)) => (a, b),
+                Ordering::Greater => (a, &STALE),
+                Ordering::Less => (&STALE, b),
+                Ordering::Equal => (a, b),
+            }
+        }
         _ => (a, b),
     }
 }
@@ -606,7 +632,7 @@ fn first_format(a: &Probed, b: &Probed) -> Option<FormatId> {
 }
 
 pub(crate) fn warm_format(a: &Probed, b: &Probed, label: Labeled) -> Option<FormatId> {
-    let (a, b) = under(a, b, label);
+    let (a, b) = under(a, b, label, None);
     first_format(a, b)
 }
 

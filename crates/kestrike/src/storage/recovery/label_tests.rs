@@ -389,7 +389,7 @@ fn pairs() -> Vec<(Probed, Probed)> {
 }
 
 #[test]
-fn a_shared_record_takes_the_baseline_s_result_on_both_gates() {
+fn a_shared_record_takes_the_baseline_s_result_on_both_gates_outside_its_lower_root_rule() {
     for (a, b) in pairs() {
         assert_eq!(
             decide_under(&a, &b, &session(), Labeled::Shared),
@@ -400,6 +400,185 @@ fn a_shared_record_takes_the_baseline_s_result_on_both_gates() {
             warm_gate_under(&a, &b, Labeled::Shared),
             warm_gate(&a, &b),
             "{a:?} {b:?}"
+        );
+    }
+}
+
+/// `EARLIER` samples three session values below [`session`] with the same `g`.
+const EARLIER: [u64; 3] = [(1 << 32) + 2, (1 << 32) + 4, (1 << 32) + 14];
+
+#[test]
+fn a_shared_record_s_cold_decision_resets_over_the_lower_generation_of_two_format_ids_below_its_session()
+ {
+    let mut opened = 0;
+    for (at, &low) in EARLIER.iter().enumerate() {
+        for &high in &EARLIER[at + 1..] {
+            for (stale, kept) in [(0, 0), (9, 0), (0, 9)] {
+                let (lower, higher) = (ranked(OTHER, (low, stale)), ranked(OWN, (high, kept)));
+                for (a, b, first) in [(&lower, &higher, Slot::A), (&higher, &lower, Slot::B)] {
+                    let row =
+                        format!("{low}.{stale} below {high}.{kept}, written first at {first:?}");
+                    assert_eq!(
+                        decide_under(a, b, &session(), Labeled::Shared),
+                        reset(OWN, first),
+                        "{row}"
+                    );
+                    assert_eq!(
+                        decide(a, b, &session()),
+                        refused(MetadataOutcome::FormatMismatch),
+                        "{row}: premise: the baseline decision refuses the pair"
+                    );
+                    assert_eq!(warm_gate_under(a, b, Labeled::Shared), None, "{row}");
+                    let in_a = if first == Slot::A { OTHER } else { OWN };
+                    assert_eq!(
+                        root::warm_format(a, b, Labeled::Shared),
+                        Some(in_a),
+                        "{row}: the warm format is slot A's"
+                    );
+                    opened += 1;
+                }
+            }
+        }
+    }
+    assert_eq!(
+        opened, 18,
+        "three pairs of generations, three pairs of sequences, two slot orders"
+    );
+}
+
+#[test]
+fn a_shared_record_keeps_the_refusal_over_two_format_ids_at_one_generation_of_another_g_or_at_its_session()
+ {
+    use MetadataOutcome::{FormatMismatch, SlotUnreadable, Unsupported};
+    let at = session().get();
+    let own = |generation: u64, sequence: u64| ranked(OWN, (generation, sequence));
+    let other = |generation: u64, sequence: u64| ranked(OTHER, (generation, sequence));
+    let unsupported_in = |slot| Unsupported { slot, version: 9 };
+    let rows: Vec<(&str, Probed, Probed, MetadataOutcome)> = vec![
+        (
+            "one generation",
+            other(at - 2, 0),
+            own(at - 2, 0),
+            FormatMismatch,
+        ),
+        (
+            "one generation, a higher sequence in B",
+            other(at - 2, 0),
+            own(at - 2, 1),
+            FormatMismatch,
+        ),
+        (
+            "one generation, a higher sequence in A",
+            other(at - 2, 1),
+            own(at - 2, 0),
+            FormatMismatch,
+        ),
+        (
+            "the lower root of generation 0",
+            other(5, 0),
+            own(at - 2, 0),
+            FormatMismatch,
+        ),
+        (
+            "both roots of generation 0",
+            other(4, 0),
+            own(5, 0),
+            FormatMismatch,
+        ),
+        (
+            "the higher root at the session",
+            other(at - 2, 0),
+            own(at, 0),
+            FormatMismatch,
+        ),
+        (
+            "the higher root above the session",
+            other(at - 2, 0),
+            own(at + 2, 0),
+            FormatMismatch,
+        ),
+        (
+            "the higher root of the next generation",
+            other(at - 2, 0),
+            own(2 << 32, 0),
+            FormatMismatch,
+        ),
+        (
+            "both roots at or above the session",
+            other(at, 0),
+            own(at + 2, 0),
+            FormatMismatch,
+        ),
+        (
+            "slot A unreadable",
+            UNREADABLE,
+            own(at - 2, 0),
+            SlotUnreadable { slot: Slot::A },
+        ),
+        (
+            "slot B unreadable",
+            other(at - 4, 0),
+            UNREADABLE,
+            SlotUnreadable { slot: Slot::B },
+        ),
+        (
+            "slot A of another version",
+            unsupported(),
+            own(at - 2, 0),
+            unsupported_in(Slot::A),
+        ),
+        (
+            "slot B of another version",
+            other(at - 4, 0),
+            unsupported(),
+            unsupported_in(Slot::B),
+        ),
+        (
+            "slot A of another layout",
+            layout(),
+            own(at - 2, 0),
+            FormatMismatch,
+        ),
+        (
+            "slot B of another layout",
+            other(at - 4, 0),
+            layout(),
+            FormatMismatch,
+        ),
+    ];
+    for (row, a, b, outcome) in rows {
+        for (a, b) in [(&a, &b), (&b, &a)] {
+            let swapped = match outcome {
+                SlotUnreadable { .. } if a.is_none() => SlotUnreadable { slot: Slot::A },
+                SlotUnreadable { .. } => SlotUnreadable { slot: Slot::B },
+                Unsupported { .. } if *a == unsupported() => unsupported_in(Slot::A),
+                Unsupported { .. } => unsupported_in(Slot::B),
+                outcome => outcome,
+            };
+            assert_eq!(
+                decide_under(a, b, &session(), Labeled::Shared),
+                refused(swapped),
+                "{row}: {a:?} {b:?}"
+            );
+            assert_eq!(
+                decide(a, b, &session()),
+                refused(swapped),
+                "{row}: premise: the baseline decision"
+            );
+        }
+    }
+    let next = session_at(2, 7);
+    assert_eq!(next.get() >> 32, 2, "premise: a session of generation 2");
+    for (low, high) in [(EARLIER[0], EARLIER[1]), (EARLIER[2], (2 << 32) + 2)] {
+        let (a, b) = (other(low, 0), own(high, 0));
+        assert!(
+            low < high && high < next.get(),
+            "premise: both below the session"
+        );
+        assert_eq!(
+            decide_under(&a, &b, &next, Labeled::Shared),
+            refused(FormatMismatch),
+            "a root of generation 1 under a session of generation 2: {low} {high}"
         );
     }
 }
@@ -523,7 +702,7 @@ fn two_id_pairs() -> Vec<(Labeled, Ranked, Ranked)> {
 }
 
 #[test]
-fn of_two_format_ids_only_a_committed_label_s_strictly_higher_root_opens() {
+fn of_two_format_ids_of_another_generation_only_a_committed_label_s_strictly_higher_root_opens() {
     use MetadataOutcome::{FormatMismatch, OtherDevice};
     assert!(
         RANKS
