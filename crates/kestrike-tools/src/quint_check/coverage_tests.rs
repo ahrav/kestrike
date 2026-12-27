@@ -645,6 +645,7 @@ fn the_replay_declares_a_trace_for_each_run_with_its_steps() {
     let repeats = [
         "repeatRestsOnAcknowledgedWrite",
         "repeatBesideSuccessorsFences",
+        "repeatRestsOnSuccessorsFenceWrite",
     ];
     assert!(repeats.iter().all(|run| runs.contains(run)));
     let runs = runs.into_iter().filter(|run| !repeats.contains(run));
