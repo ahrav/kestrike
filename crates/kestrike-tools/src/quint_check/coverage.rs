@@ -1,7 +1,7 @@
 //! `read` returns a model's text with `\r\n` and `\r` read as `\n`. The coverage family's inputs
 //! include `case.qnt`, which imports the mutated model under `bindings`. The replay case comes last and binds one
-//! committed trace for each run, the run's recipe under the run's settings as the unchanged model takes it, which the
-//! replay against the coverage client drives.
+//! committed trace for each run whose recipe holds no `repeat`, the run's recipe under the run's settings as the
+//! unchanged model takes it, which the replay against the coverage client drives.
 
 use std::ffi::{OsStr, OsString};
 use std::path::Path;
@@ -516,7 +516,15 @@ fn run_settings(steps: usize) -> Settings {
     settings
 }
 
-/// The replay's traces, one for each run in the runs' order.
+/// The runs that the replay holds a trace for: each run whose recipe holds no `repeat`, an action that the replay's
+/// driver has no arm for.
+fn replayed() -> Vec<(&'static str, Vec<String>, &'static str)> {
+    let mut runs = runs();
+    runs.retain(|(_, recipe, _)| !recipe.iter().any(|step| step.starts_with("repeat(")));
+    runs
+}
+
+/// The replay's traces, one for each run whose recipe holds no `repeat`, in the runs' order.
 pub(crate) fn writer_traces() -> Vec<fixtures::Trace> {
     let trace = |(name, recipe, _): (&str, Vec<String>, _)| {
         let bound = Settings::overlaid(CONSTANTS, &run_settings(recipe.len()));
@@ -529,12 +537,14 @@ pub(crate) fn writer_traces() -> Vec<fixtures::Trace> {
         );
         fixtures::Trace::directed(name.into(), REPLAY_SEED, recipe, case, Vec::new())
     };
-    runs().into_iter().map(trace).collect()
+    replayed().into_iter().map(trace).collect()
 }
 
 /// Each committed trace binds by its recipe, its count of steps and the model's digest.
 fn declaration() -> Result<Declaration, Refusal> {
-    let recipes = runs().into_iter().map(|(name, recipe, _)| (name, recipe));
+    let recipes = replayed()
+        .into_iter()
+        .map(|(name, recipe, _)| (name, recipe));
     forms::recipe_traces((FIXTURES, FAMILY_NAME, MODEL), recipes)
 }
 

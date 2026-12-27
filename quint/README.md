@@ -3244,9 +3244,9 @@ checks at the stated bounds.
 
 `crates/kestrike/src/storage/coverage_replay_fixtures` holds fifteen directed
 traces of the unchanged model, 215 steps together: the recipe of each of the
-fifteen runs above, from a start with every page unfenced. Each carries its
-recipe, its step count and the model's SHA-256, and none is seeded.
-`coverage_fixtures` writes them.
+fifteen runs above that hold no `repeat`, from a start with every page
+unfenced. Each carries its recipe, its step count and the model's SHA-256, and
+none is seeded. `coverage_fixtures` writes them.
 
 `crates/kestrike/src/storage/coverage_replay_tests.rs` drives the coverage
 client through every recorded step: two `Fencing`, the two tenures, under two
@@ -3285,8 +3285,9 @@ so a model or a client that closes a difference fails it.
   and not by `entries`. Both cover every pair of a saturated page, and every
   invariant of the model reads the coverage through `covered`.
 
-The traces take the nine alternatives of `step`, or eleven actions as the
-model defines them, of which `submit` and `withdraw` run inside others:
+The traces take nine of the ten alternatives of `step`, all but `repeat`, or
+eleven of the twelve actions as the model defines them, of which `submit` and
+`withdraw` run inside others:
 `fence` 50 times, `invalidate` 17, `applyId` 65, `rejectId` 1, `replyId` 63,
 `timeoutId` 3, `reread` 3, `saturateId` 1 and `fill` 12, with `submit` in 67
 of these steps and `withdraw` in 3. The model has no

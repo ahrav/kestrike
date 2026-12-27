@@ -608,8 +608,8 @@ fn the_replay_s_argv_names_its_test_and_its_case_text_binds_the_defaults() {
     assert_eq!(texts[1], ("case.qnt".into(), case.into()));
 }
 
-/// The declaration names one committed trace for each registered run, in the runs' order and with the run's count of
-/// steps, 215 together.
+/// The declaration names one committed trace for each registered run whose recipe holds no `repeat`, in the runs'
+/// order and with the run's count of steps, 215 together.
 #[test]
 fn the_replay_declares_a_trace_for_each_run_with_its_steps() {
     let steps = [
@@ -629,6 +629,13 @@ fn the_replay_declares_a_trace_for_each_run_with_its_steps() {
     let runs = listed
         .iter()
         .filter_map(|case| case.fields().name.strip_prefix("coverage-run-"));
+    let runs: Vec<&str> = runs.collect();
+    let repeats = [
+        "repeatRestsOnAcknowledgedWrite",
+        "repeatBesideSuccessorsFences",
+    ];
+    assert!(repeats.iter().all(|run| runs.contains(run)));
+    let runs = runs.into_iter().filter(|run| !repeats.contains(run));
     assert!(declared.traces().iter().map(|trace| trace.name()).eq(runs));
 }
 

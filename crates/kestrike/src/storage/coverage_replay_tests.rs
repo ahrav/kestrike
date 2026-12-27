@@ -77,7 +77,7 @@
 //! the model awaits a reply for each page and the client one for each fencing, or a second entry on a page behind an
 //! unknown outcome, where the client saturates the page in memory and the model does not. [`Fencing::fence_all`], which
 //! reads the pages still unfenced, up to a read that withdraws, ahead of its first write, is not driven. The model has
-//! no recovery step, so no trace reaches a warm load.
+//! no recovery step, so no trace reaches a warm load. No trace takes a `repeat`.
 
 macro_rules! unit_test {
     ($($test:tt)*) => { $crate::library_unit_test! { $($test)* } };
@@ -135,8 +135,8 @@ static RUNS: [(&str, &str, usize, &str); 15] = runs![
     "successorAdmitsUncoveredKey": 18, "5708dceec706dab39697101d25877d7f3316be0f5b267c6aa33cb68130d40322";
     "fencedBeforeFirstFill": 17, "ca7efdddaee8f9d8a39f16579407a98a501135bc7260c589b205f891fdf99481";
 ];
-/// The steps of the committed traces that take each action of the model: the alternatives of its `step`, and `submit`
-/// and `withdraw`, which run inside others.
+/// The steps of the committed traces that take each action of the model but `repeat`: nine of the ten alternatives of
+/// its `step`, and `submit` and `withdraw`, which run inside others.
 const TAKEN: [(&str, usize); 11] = [
     ("applyId", 65),
     ("fence", 50),
@@ -150,7 +150,8 @@ const TAKEN: [(&str, usize); 11] = [
     ("timeoutId", 3),
     ("withdraw", 3),
 ];
-/// The model's `step`, whose nine alternatives [`TAKEN`] counts.
+/// The model's `step`. It has ten alternatives, and [`TAKEN`] counts nine of them: all but `repeat`, which no committed
+/// trace takes.
 const STEP: &str = "  action step = any {
     nondet t = tenures.oneOf()
     nondet p = PAGES.oneOf()
@@ -158,7 +159,7 @@ const STEP: &str = "  action step = any {
     nondet t = tenures.oneOf()
     nondet k = KEYS.oneOf()
     nondet v = VERSIONS.oneOf()
-    any { invalidate(t, k, v), fill(t, k, v) },
+    any { invalidate(t, k, v), fill(t, k, v), repeat(t, k, v) },
     nondet i = 1.to(REQUESTS).oneOf()
     any { applyId(i), rejectId(i), replyId(i), timeoutId(i), saturateId(i) },
   }
@@ -1154,8 +1155,8 @@ fn replay(name: &str, json: &str, driver: Driver) -> Result<(usize, Vec<String>)
 }
 
 /// Each committed trace agrees with the client and the store at its initial state and after each of its steps, 215
-/// together, but for the differences of [`RULED`], which show at each of their states. The traces take each action of
-/// the model as [`TAKEN`] counts them, each of the nine alternatives of its `step` among them, and the model's text
+/// together, but for the differences of [`RULED`], which show at each of their states. The traces take the actions of
+/// the model as [`TAKEN`] counts them, nine of the ten alternatives of its `step` among them, and the model's text
 /// holds each definition of [`TRANSCRIBED`].
 #[test]
 fn committed_coverage_traces_replay() {
