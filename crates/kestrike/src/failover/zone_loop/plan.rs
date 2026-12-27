@@ -1736,10 +1736,10 @@ impl<'a> Zone<'a> {
         records.entries.iter().find(owned).map(|(_, entry)| entry)
     }
 
-    /// The host-side blocker: the owner's hold ([`owner_side`]) over `owner`, the owner's entry, then the named
-    /// standby's `SelfSuspect`.
     fn host_side(&self, records: &ShardRecords, owner: Option<&VolumeEntry>) -> Option<Blocker> {
-        owner_side(records, owner).or_else(|| self.standby_side(records))
+        owner_side(records, owner)
+            .or_else(|| (records.unformatted).then_some(Blocker::DeviceFailureHold))
+            .or_else(|| self.standby_side(records))
     }
 
     /// The named standby's host-side blocker: `SelfSuspect` while its fresh report shows a self-suspicion dwell and
@@ -2085,7 +2085,8 @@ impl<'a> Zone<'a> {
         if need == Need::Standby && self.verdict(record.owner) != HostEvidence::Live {
             return done(ShardState::OwnerUnknown, Some(Blocker::OwnerNotReady));
         }
-        if need == Need::Standby && self.device_guard(records, owner) {
+        let guarded = || records.unformatted || self.device_guard(records, owner);
+        if need == Need::Standby && guarded() {
             return done(ShardState::NoCandidate, Some(Blocker::DeviceFailureHold));
         }
         let silent = self.silent(records);
@@ -2775,6 +2776,9 @@ impl<'a> Zone<'a> {
         let (shard, owner) = (record.shard, record.owner);
         let shared = record.reach == Reach::Shared && volume.volume == record.active;
         if record.attempts == 0 || !shared || foreign(volume, shard) {
+            return Vec::new();
+        }
+        if records.unformatted && volume.live(owner).is_some() {
             return Vec::new();
         }
         self.awaits(records);

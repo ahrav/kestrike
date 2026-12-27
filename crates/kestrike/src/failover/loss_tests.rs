@@ -635,6 +635,7 @@ pub(crate) mod single_reach {
                     entries: Vec::new(),
                     held: false,
                     unsent: false,
+                    unformatted: false,
                     judgement: VolumeJudgement {
                         health: Some(Health::Available),
                         others: 0,

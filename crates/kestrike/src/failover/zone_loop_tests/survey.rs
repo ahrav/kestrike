@@ -181,6 +181,7 @@ fn unattached(number: u32, owner: u64, standby: Option<u64>, active: VolumeRecor
         entries: vec![(record.owner, serves(&record))],
         held: false,
         unsent: false,
+        unformatted: false,
         judgement: VolumeJudgement {
             health: Some(Health::Available),
             others: 0,
@@ -1429,6 +1430,32 @@ fn a_held_owner_still_gets_a_standby_enrollment() {
         state_of(&plan, 1),
         (enrolling, Some(Blocker::DeviceFailureHold))
     );
+}
+
+#[test]
+fn a_shard_whose_owner_holds_its_first_format_reserves_no_standby_and_names_the_hold() {
+    let mut scene = Scene::standby_needs(1);
+    assert_eq!(reserves(&scene.plan()), [(1, 12)], "the control");
+    scene.shards[0].unformatted = true;
+    let plan = scene.plan();
+    assert!(guarded(&plan), "{:?}", plan.steps);
+    assert!(plan.steps.is_empty(), "{:?}", plan.steps);
+
+    scene.shards[0].held = true;
+    assert_eq!(
+        state_of(&scene.plan(), 1),
+        (ShardState::NoCandidate, Some(Blocker::DeviceFailureHold)),
+        "beside a held restart"
+    );
+
+    let mut scene = Scene::new(vec![records(1, OWNER, Some(12), volume_record())]);
+    assert_eq!(state_of(&scene.plan(), 1), (ShardState::Protected, None));
+    scene.shards[0].unformatted = true;
+    let named = (ShardState::Protected, Some(Blocker::DeviceFailureHold));
+    assert_eq!(state_of(&scene.plan(), 1), named);
+    scene.shards[0].held = true;
+    let restart = (ShardState::Protected, Some(Blocker::RestartHeld));
+    assert_eq!(state_of(&scene.plan(), 1), restart);
 }
 
 /// HELD-RESTART: a shard whose owner's report matches a held restart's diagnostic entry, and whose owner entry holds
