@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 64 |
+| Revision | 65 |
 | Status | DRAFT |
 | Outcome | The volume stays active and retained, nothing is provisioned on host or impairment evidence, a provider case is open for an impaired volume, and the hold ends by the event the code names, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation. |
 | Applies to / excludes | A restart held at a device step (DEVICE-FAILURE-HOLD), a refusal of the restart's lineage arm, a full registrant table, and an active volume EC2 reports impaired, alone or beside other impaired volumes of its zone: an impaired volume is retained and gets no replacement receipt (`loss::decide`). Excludes a volume EC2 reports lost: the device route's row `volume-lost`, and [RB-correlated-hold](RB-correlated-hold.md) where another volume of the zone reads impaired or lost beside it, which holds the lost volume's replacement. |
@@ -184,7 +184,7 @@ the device acceptance record, so no hold stands on that record's refusal.
   only in phase held; whether it reads held, withdrawn or parked, follow the Action's route for that phase.
   The blocker stops the shard's standby enrollment
   while another attached or fence-marked deposed host holds and the owner's entry is absent with no matched
-  hold on a bump (`restart-held`), is a device hold
+  hold on a bump (`restart-held` for an unknown bump; an unsent one prints no blocker), is a device hold
   itself, reads `entries.phase`
   held with `entries.metadata` `collided` or `metadata-failed` and no `entries.load_refusal` and otherwise matches
   the final held-load form in the Target proof, or does not serve with
