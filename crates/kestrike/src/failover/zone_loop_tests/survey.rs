@@ -9285,7 +9285,58 @@ fn an_exit_the_survey_does_not_admit_keeps_its_step_and_leaves_the_zone_s_unit()
             [1],
             "{phase:?}"
         );
+        let mut unread = exit_scene(HostEvidence::Lost, PageZero::Unfenced, phase);
+        unread.shards[0].page_zero = Some(Err(StoreError::Unavailable));
+        let mut renamed = exit_scene(HostEvidence::Lost, PageZero::Unfenced, phase);
+        let cause = &mut renamed.shards[0].receipt.as_mut().unwrap().cause;
+        *cause = crate::failover::loss::Cause::OwnerLostUnfenced {
+            owner: host(OWNER + 1),
+            attempts: 0,
+            run: 1,
+        };
+        for (mut stopped, why) in [(unread, "unread"), (renamed, "another owner")] {
+            lost(&mut stopped);
+            let planned = replaced_shards(&stopped.plan_under(&bounds));
+            assert_eq!(planned, [1, 2], "{phase:?}, {why}");
+        }
     }
+    let holds = |scene: &mut Scene| {
+        lost(scene);
+        scene.shards[1].receipt = Some(crate::failover::loss::Receipt {
+            phase: Phase::Created(VolumeId::new("vol-0d").unwrap()),
+            ..receipt()
+        });
+    };
+    let host_of = |plan: &Plan| {
+        let found = plan.steps.iter().find_map(|step| match *step {
+            Step::Replace { shard, host, .. } if shard.get() == 1 => Some(host),
+            _ => None,
+        });
+        found.expect("a replace step of shard 1")
+    };
+    let mut returning = exit_scene(HostEvidence::Lost, PageZero::Unfenced, Phase::Created(made));
+    holds(&mut returning);
+    let planned = replaced_shards(&returning.plan_under(&bounds));
+    assert_eq!(
+        planned,
+        [2],
+        "an admitted exit waits for the unit another holds"
+    );
+    let mut retired = volume_record();
+    (retired.volume, retired.state) = (made, VolumeState::Retired);
+    for owner in [HostEvidence::Live, HostEvidence::Lost] {
+        let mut parked = exit_scene(owner, PageZero::Unfenced, Phase::Created(made));
+        parked.shards[0].replacement = Some(retired.clone());
+        lost(&mut parked);
+        let plan = parked.plan_under(&bounds);
+        assert_eq!(replaced_shards(&plan), [1, 2], "{owner:?}");
+        assert_eq!(host_of(&plan), None, "{owner:?}");
+    }
+    let mut waiting = exit_scene(HostEvidence::Live, PageZero::Unfenced, Phase::Created(made));
+    lost(&mut waiting);
+    assert_eq!(host_of(&waiting.plan_under(&bounds)), None);
+    let going = exit_scene(HostEvidence::Lost, PageZero::Unfenced, Phase::Created(made));
+    assert!(host_of(&going.plan_under(&bounds)).is_some());
 }
 
 #[test]
@@ -9339,7 +9390,7 @@ fn an_open_exit_s_hold_latch_keeps_its_step_while_another_receipt_holds_the_zone
     let scene_of = |others: usize| {
         let mut scene = exit_scene(HostEvidence::Lost, PageZero::Unfenced, Phase::Open);
         let judged = &mut scene.shards[0].judgement;
-        (judged.health, judged.complete, judged.others) = (Some(Health::Lost), false, others);
+        (judged.health, judged.complete, judged.others) = (Some(Health::Lost), true, others);
         scene.shards[1].judgement.health = Some(Health::Lost);
         scene.shards[1].receipt = Some(Receipt {
             phase: Phase::Created(made),

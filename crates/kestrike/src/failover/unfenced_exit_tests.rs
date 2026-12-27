@@ -146,9 +146,10 @@ fn reconciler(store: &Shared) -> Reconciler<Shared, MemLog> {
 
 fn seal_through(store: impl Store, at: &Shared) -> Result<PageZero, ReconcileError> {
     let (gate, release) = (StandbyGate::qualified(), OperatorRelease::diagnosed());
-    let target = Target::of(&shard_now(at));
+    let record = shard_now(at);
+    let spare = record.spare.unwrap_or((record.active, record.owner));
     let client = Client::open(store, MemLog::default()).unwrap();
-    Reconciler::new(client).seal(&gate, &release, shard(), target)
+    Reconciler::new(client).seal(&gate, &release, (shard(), Target::of(&record)), spare)
 }
 
 fn seal(store: &Shared) -> Result<PageZero, ReconcileError> {
@@ -1015,4 +1016,181 @@ fn a_start_writes_at_the_receipt_it_judged_and_latches_no_receipt_that_moved_beh
     let kept = receipt_now(&store).into_value();
     let read = (kept.request.generation.get(), kept.held, kept.cause);
     assert_eq!(read, (GENERATION + 1, false, Cause::Loss));
+}
+
+#[test]
+fn a_release_and_a_latch_are_stale_over_a_receipt_that_states_another_cause() {
+    let (store, _raised) = replaced();
+    let (gate, release) = (StandbyGate::qualified(), OperatorRelease::diagnosed());
+    let exit = receipt_now(&store).into_value();
+    let before = (receipt_now(&store), versions(&store));
+    let stale = Some(ReconcileError::Stale);
+    assert_eq!(reconciler(&store).latch(&gate, exit.request).err(), stale);
+    let released = reconciler(&store).release_hold(&release, exit.request);
+    assert_eq!(released.err(), stale);
+    assert_eq!((receipt_now(&store), versions(&store)), before);
+    let held = reconciler(&store).latch(&gate, &exit).unwrap();
+    assert!(held.value().held);
+    plant_cause(&store, Cause::Loss);
+    let lost = receipt_now(&store);
+    let late = reconciler(&store).release_hold(&release, &exit);
+    assert_eq!(late.err(), stale);
+    assert_eq!(reconciler(&store).latch(&gate, &exit).err(), stale);
+    assert_eq!(receipt_now(&store), lost);
+    let own = reconciler(&store).release_hold(&release, exit.request);
+    assert!(own.unwrap().value().released);
+}
+
+fn latch_through(store: impl Store, at: &Shared) -> Result<bool, ReconcileError> {
+    let exit = receipt_now(at).into_value();
+    let client = Client::open(store, MemLog::default()).unwrap();
+    let latched = Reconciler::new(client).latch(&StandbyGate::qualified(), &exit);
+    latched.map(|read| read.value().held)
+}
+
+#[test]
+fn of_a_hold_and_a_seal_of_one_receipt_at_most_one_commits() {
+    let condition = ReconcileError::Store(StoreError::Refused(Refusal::Condition));
+    let (store, _raised) = replaced();
+    let inner = store.clone();
+    let parked = hooked(&store, page_key(), Point::BeforeWrite, move || {
+        assert_eq!(latch_through(inner.clone(), &inner), Ok(true));
+    });
+    assert_eq!(seal_through(parked, &store), Err(condition));
+    assert!(receipt_now(&store).value().held);
+    assert_eq!(
+        PageZero::judge(&page_now(&store), &shard_now(&store)),
+        PageZero::Unfenced
+    );
+    let (store, _raised) = replaced();
+    let inner = store.clone();
+    let parked = hooked(
+        &store,
+        Key::Replacement(shard()),
+        Point::BeforeWrite,
+        move || {
+            assert_eq!(seal(&inner), Ok(PageZero::Sealed));
+        },
+    );
+    assert_eq!(latch_through(parked, &store), Err(condition));
+    assert!(!receipt_now(&store).value().held);
+    assert_eq!(page_now(&store).fence, seal_over(GENERATION));
+    assert_eq!(latch_through(store.clone(), &store), Ok(false));
+    assert!(!receipt_now(&store).value().held);
+}
+
+#[test]
+fn the_operator_s_flip_refuses_an_exit_s_spare_until_page_0_is_sealed() {
+    use super::retire::{Retirement, Role, Trigger};
+    let (store, _raised) = replaced();
+    let record = shard_now(&store);
+    let target = Target::of(&record);
+    let request = Retirement::new(
+        shard(),
+        record.active,
+        Role::Active,
+        target,
+        Trigger::VolumeState,
+    )
+    .expect("a retiring trigger");
+    let release = OperatorRelease::diagnosed();
+    let unsealed = page_now(&store);
+    let refused = reconciler(&store).flip_for(&release, shard(), &request);
+    assert_eq!(refused.err(), Some(ReconcileError::Conflict));
+    assert_eq!((shard_now(&store), page_now(&store)), (record, unsealed));
+    assert_eq!(seal(&store), Ok(PageZero::Sealed));
+    let flipped = reconciler(&store).flip_for(&release, shard(), &request);
+    assert!(matches!(flipped, Ok(Flip::Flipped(_))), "{flipped:?}");
+    assert_eq!(shard_now(&store).generation.get(), GENERATION + 1);
+}
+
+fn plant_page(store: &Shared, page: CoveragePage) {
+    use crate::storage::store::{Tracked, Write};
+    let key = page_key();
+    let expect = store.0.borrow().current(&key).unwrap().version;
+    let value = page.encoded(&key).unwrap();
+    let written = store.clone().write(&key, &Write::Exact { expect, value });
+    assert!(matches!(written, Outcome::Committed(_)), "{written:?}");
+}
+
+#[test]
+fn a_page_0_whose_body_fails_the_form_check_reads_unjudged_and_takes_no_start_seal_or_witness() {
+    let malformed = |store: &Shared| CoveragePage {
+        saturated: true,
+        ..page_now(store)
+    };
+    let _raised = WriterHeld::caused();
+    let unstarted = completed();
+    plant_page(&unstarted, malformed(&unstarted));
+    let before = (receipt_now(&unstarted), versions(&unstarted));
+    assert_eq!(start(&unstarted), Ok(None));
+    assert_eq!((receipt_now(&unstarted), versions(&unstarted)), before);
+    let (store, _) = replaced();
+    plant_page(&store, malformed(&store));
+    let record = shard_now(&store);
+    assert_eq!(
+        PageZero::read(page_now(&store).fence, &record),
+        PageZero::Unfenced
+    );
+    assert_eq!(
+        PageZero::judge(&page_now(&store), &record),
+        PageZero::Unjudged
+    );
+    let before = versions(&store);
+    assert_eq!(seal(&store), Ok(PageZero::Unjudged));
+    assert_eq!(versions(&store), before);
+    let (store, _) = replaced();
+    assert_eq!(seal(&store), Ok(PageZero::Sealed));
+    plant_page(&store, malformed(&store));
+    assert_eq!(witness(&store).err(), Some(ReconcileError::Conflict));
+}
+
+#[test]
+fn the_seal_writes_under_the_cause_s_write_ceiling_and_for_the_spare_its_caller_names() {
+    let (gate, release) = (StandbyGate::qualified(), OperatorRelease::diagnosed());
+    let (store, raised) = replaced();
+    let record = shard_now(&store);
+    let at = (shard(), Target::of(&record));
+    let (named, host) = record.spare.unwrap();
+    let before = (receipt_now(&store), versions(&store));
+    let other = reconciler(&store).seal(&gate, &release, at, (record.active, host));
+    assert_eq!(other, Err(ReconcileError::Conflict));
+    drop(raised);
+    let unwritten = ReconcileError::Store(StoreError::Successor(SuccessorRule::State));
+    assert_eq!(seal(&store), Err(unwritten));
+    assert_eq!((receipt_now(&store), versions(&store)), before);
+    let raised = WriterHeld::caused();
+    let sealed = reconciler(&store).seal(&gate, &release, at, (named, host));
+    assert_eq!(sealed, Ok(PageZero::Sealed));
+    drop(raised);
+    assert_eq!(seal(&store), Ok(PageZero::Sealed));
+}
+
+#[test]
+fn an_open_exit_ends_as_a_volume_loss_only_behind_a_fence_or_under_another_owner() {
+    let _raised = WriterHeld::caused();
+    let store = completed();
+    let open = start(&store).unwrap().expect("a start");
+    let gate = StandbyGate::qualified();
+    let before = (receipt_now(&store), versions(&store));
+    let kept = reconciler(&store).end_exit(&gate, shard(), &open);
+    assert_eq!(kept.err(), Some(ReconcileError::Conflict));
+    assert_eq!((receipt_now(&store), versions(&store)), before);
+    let other = super::records::Host::new(shard_record(0).owner.get() + 1).unwrap();
+    let renamed = Cause::OwnerLostUnfenced {
+        owner: other,
+        attempts: 0,
+        run: 1,
+    };
+    plant_cause(&store, renamed);
+    let moved = receipt_now(&store).into_value();
+    let stale = reconciler(&store).end_exit(&gate, shard(), &open);
+    assert_eq!(stale.err(), Some(ReconcileError::Stale));
+    let ended = reconciler(&store).end_exit(&gate, shard(), &moved).unwrap();
+    let ended = ended.into_value();
+    let read = (ended.attempt, ended.phase, ended.held, ended.released);
+    assert_eq!(
+        (read, ended.cause),
+        ((1, Phase::Open, false, false), Cause::Loss)
+    );
 }

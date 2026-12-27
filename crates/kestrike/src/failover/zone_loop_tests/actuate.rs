@@ -35,7 +35,7 @@ use crate::failover::zone_loop::status::{Blocker, ShardState};
 use crate::net::ownership::{Shard, session_of};
 use crate::storage::store::sim::{Arm, AsReconciler, MemLog, Shared};
 use crate::storage::store::{
-    Client, Item, Key, Outcome as Written, Store, Tracked, Unavailable, Write,
+    Client, Item, Key, Outcome as Written, ReadFailure, Store, Tracked, Unavailable, Write,
 };
 
 use super::config::{bounds, config_of};
@@ -104,6 +104,8 @@ pub(super) struct Crash {
     /// The loop keeps running after the armed effect.
     pub(super) survives: bool,
     pub(super) unread: Option<Key>,
+    pub(super) lost: Option<Key>,
+    pub(super) absent: Option<Key>,
     /// The callback runs once, before the loop's next read of the stored key.
     pub(super) before: Option<(Key, Box<dyn FnOnce()>)>,
     /// The keys whose writes by the loop return unknown and commit nothing, for as long as they stand here.
@@ -148,6 +150,9 @@ impl Store for Probe {
         if faults.dead || faults.unread == Some(*key) {
             return Err(Unavailable);
         }
+        if faults.absent == Some(*key) {
+            return Ok(None);
+        }
         drop(faults);
         let due = matches!(&self.faults.borrow().before, Some((at, _)) if at == key);
         let armed = self.faults.borrow_mut().before.take_if(|_| due);
@@ -155,6 +160,14 @@ impl Store for Probe {
             then();
         }
         self.inner.read(key)
+    }
+
+    fn read_cause(&mut self, key: &Key) -> Result<Option<Item>, ReadFailure> {
+        let lost = self.faults.borrow_mut().lost.take_if(|lost| lost == key);
+        match lost {
+            Some(_) => Err(ReadFailure::Lost),
+            None => self.read(key).map_err(|Unavailable| ReadFailure::Other),
+        }
     }
 
     fn write(&mut self, key: &Key, write: &Write) -> Written {

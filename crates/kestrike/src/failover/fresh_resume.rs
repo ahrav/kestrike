@@ -26,7 +26,7 @@ use super::{Activated, Check, Device, Fresh, LocalRecords, Refusals, Refused};
 use crate::failover::attachments::ControlPlane;
 use crate::failover::evidence::{NotSole, Registrant};
 use crate::failover::poll::{self, Contradiction, Reads, Verdict, contradiction};
-use crate::failover::reconcile::foreign;
+use crate::failover::reconcile::{foreign, seals};
 use crate::failover::record::LocalRecord;
 use crate::failover::records::{
     CoveragePage, CreationSource, Lineage, Reach, ShardRecord, VolumeRecord,
@@ -164,10 +164,11 @@ impl Fresh {
             .read::<CoveragePage>(Key::Page(self.shard, 0))
             .map_err(Hold::Page)?;
         let fence = page.value().fence;
-        if fence >> 32 >= record.generation.get() {
+        let seal = seals(fence, record.generation.get());
+        if !seal && fence >> 32 >= record.generation.get() {
             return Err(Hold::Fenced(fence));
         }
-        if fence != 0 && !Session::is_activated(fence) {
+        if !seal && !Session::is_activated(fence) {
             return Err(Hold::Malformed);
         }
         let limits = Limits {

@@ -127,9 +127,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
 
-use crate::failover::loss::Cause;
 use crate::failover::planned::{Kind, PlannedRequest, Sequence, encode};
-use crate::failover::reconcile::{PageZero, StandbyGate};
+use crate::failover::reconcile::StandbyGate;
 use crate::failover::records::{Host, VolumeId};
 use crate::failover::report::{HostReport, VolumeEntry};
 use crate::failover::rollout::grade::{
@@ -145,11 +144,11 @@ use crate::failover::zone_loop::ZoneLoop;
 use crate::failover::zone_loop::actuate::{Budget, records};
 use crate::failover::zone_loop::config::{Controller, ZoneBounds};
 use crate::failover::zone_loop::directory::{DirectoryState, MAX_HOSTS};
-use crate::failover::zone_loop::evidence::{HostEvidence, loss_run};
-use crate::failover::zone_loop::observe::{Observation, ZoneView, debtor};
+use crate::failover::zone_loop::evidence::HostEvidence;
+use crate::failover::zone_loop::observe::{Exit, Observation, ZoneView, debtor};
 use crate::failover::zone_loop::plan::{
-    Moves, Plan, Step, Survey, complete_loss, created, displaced, exit_admits, inert, need_of,
-    next_generation, owner_hold, pending,
+    Moves, Plan, Step, Survey, created, displaced, evidenced, inert, need_of, next_generation,
+    owner_hold, pending,
 };
 use crate::failover::zone_loop::replace::admits;
 use crate::failover::zone_loop::sources::{Delivery, RequestSink};
@@ -732,7 +731,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                     standby.is_some_and(|standby| records.active.enrolled(standby).is_some())
                 });
                 let latching = matches!(row.state, ShardState::Replacing { .. })
-                    && records.is_some_and(|records| self.hold_due(records));
+                    && records.is_some_and(|records| self.hold_due(view, records));
                 let hold = match every {
                     true => records.and_then(owner_hold),
                     false => None,
@@ -878,10 +877,9 @@ fn name_owner_holds(
 pub(crate) type GateAnswer = (TickOutcome, Vec<Result<(), Reason>>, String);
 
 /// Whether `survey`'s plan designates a standby this tick, by a `Designate` step or a `Replace` that names a host.
-/// `designating` skips a `Replace` that the survey's records of its shard stop, as DESIGNATING lists them, with
-/// `needed` the loss run of `complete_loss`.
+/// `designating` returns true when the survey's plan contains a `Designate` step or a `Replace` step that names a
+/// host and passes the DESIGNATING checks on the survey's records for that shard.
 fn designating(survey: &Survey, bounds: &ZoneBounds) -> bool {
-    let needed = loss_run(bounds.config().loss_ticks);
     let view = survey.observation().zone.as_ref().ok();
     let stopped = |shard: Shard, host: Host| {
         let Some(view) = view else {
@@ -891,11 +889,10 @@ fn designating(survey: &Survey, bounds: &ZoneBounds) -> bool {
             return false;
         };
         let kept = survey.plan().kept.contains(&shard) && records.judgement.complete;
-        let caused = pending(records).is_some_and(|receipt| receipt.cause != Cause::Loss);
-        let exit = caused && exit_admits(bounds, view, records);
+        let exit = records.exit();
         let waits = pending(records).is_some_and(|receipt| {
             !next_generation(&records.record, receipt)
-                || !(complete_loss(&records.judgement, needed) || kept || exit)
+                || !(evidenced(bounds, view, records) || kept)
                 || admits(view, &records.record, host).is_some()
         });
         let made = pending(records).and_then(|receipt| receipt.phase.volume());
@@ -903,7 +900,7 @@ fn designating(survey: &Survey, bounds: &ZoneBounds) -> bool {
             let attacher = created(records, made).and_then(debtor);
             let named = records.record.spare == Some((made, host)) && attacher == Some(host);
             let displaced = view.listing(records.record.active);
-            let unsealed = caused && records.page() != Some(PageZero::Sealed);
+            let unsealed = !matches!(exit, Exit::Outside | Exit::Sealed);
             named && (unsealed || displaced.is_none_or(|ids| !ids.is_empty()))
         });
         inert(records, host) || waits || fenced
