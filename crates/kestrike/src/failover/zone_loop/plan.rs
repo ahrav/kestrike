@@ -2570,7 +2570,7 @@ impl<'a> Zone<'a> {
             let candidate = slot.map(|slot| slot.host).filter(|&host| {
                 records.active.live(host).is_some()
                     && reclaimable(&records.record, host)
-                    && self.exits(records, host)
+                    && self.exits(records, host) == Some(true)
             });
             return candidate.into_iter().collect();
         }
@@ -2588,20 +2588,30 @@ impl<'a> Zone<'a> {
     /// `host` and the host's latest entry binds an instance; the census lists the shard's slot on `host` and the
     /// named shard's slot on another host or not at all (`exit_slot`); and the named shard's record, which this
     /// survey read, names `host` in no role (`exit_unnamed`).
-    fn exits(&self, records: &ShardRecords, host: Host) -> bool {
+    ///
+    /// The answer has three values. `Some(true)`: the survey shows the exit, and the plan holds its steps.
+    /// `Some(false)`: the survey refutes it, by the pair test, the entry's instance, the census or the named
+    /// shard's record, or the named shard is one the view does not hold or that has no record. `None`: those tests
+    /// of the volume record and the census pass and the survey's read of the named shard failed. The plan then
+    /// holds no step, since the reconciler would refuse it on a record the survey could not show, and
+    /// `Zone::releasing` keeps the census slot, since the next survey may show the exit again.
+    fn exits(&self, records: &ShardRecords, host: Host) -> Option<bool> {
         let (record, volume) = (&records.record, &records.active);
         let Some(named) = volume.shard.filter(|&named| named != record.shard) else {
-            return false;
+            return Some(false);
         };
         let slotted = exit_slot(self.census, record.shard, named, host);
         if !slotted || exit_entry(volume, host).is_none() {
-            return false;
+            return Some(false);
         }
-        let found = self.ordered.binary_search_by_key(&named, |held| held.shard);
-        let read = found
-            .ok()
-            .and_then(|at| self.ordered[at].records.as_ref().ok()?.as_ref());
-        read.is_some_and(|other| exit_unnamed(&other.record, host))
+        let Ok(found) = self.ordered.binary_search_by_key(&named, |held| held.shard) else {
+            return Some(false);
+        };
+        match &self.ordered[found].records {
+            Ok(Some(other)) => Some(exit_unnamed(&other.record, host)),
+            Ok(None) => Some(false),
+            Err(_) => None,
+        }
     }
 
     /// The rule of `Zone::ends` for one host `reclaimable` admits: whether the plan ends the host's live attach of
@@ -3122,7 +3132,7 @@ impl<'a> Zone<'a> {
         };
         let hosts: BTreeSet<Host> = volume.events.iter().map(|event| event.host).collect();
         for host in hosts.into_iter().filter(|&host| reclaimable(record, host)) {
-            if named && !self.exits(records, host) {
+            if named && self.exits(records, host) != Some(true) {
                 continue;
             }
             let (stated, last) = (self.stated.rows(), self.stated.last());
