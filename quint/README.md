@@ -4236,11 +4236,14 @@ cold again.
 installs nothing, the record stays, and the fallback is the successor's step.
 That is the whole-load refusal that the ruled bound accepts. The model holds it
 for the first of the code's three damage clauses, a first hole below a suffix's
-certified end. At or above that end it reads a first hole as a tail, also where
-a later block of the suffix is valid, which the code takes for damage once it
-reads that block, and it has no block that passes its identity and
-crc checks and fails its content, the code's further clause. It also has no
-record that stays open at its suffix's end, which the code reads as damage too.
+certified end. The hole that counts there is the first block that is not valid:
+where a split record's second block is missing, the inserts stop at its first
+block and the hole stands one block past it. At or above that end the model reads
+a first hole as a tail, also where a later block of the suffix is valid, which the
+code takes for damage once it reads that block, and it has no block that passes
+its identity and crc checks and fails its content, the code's further clause. It
+also has no record that stays open at its suffix's end, which the code reads as
+damage too.
 For the code, three records show that a load with an unread journal block
 installs nothing and holds:
 `warm-load-installs-its-first-reads-alone-and-holds-where-a-second-read-differs`,
@@ -4288,9 +4291,10 @@ whole records exclude their identity whatever the holes; inserts apply only
 up to each suffix's first hole, and the inserts behind it are named as
 dropped. The checkpoint is level 0 and each suffix its own later level: a
 later level's entry supersedes an earlier entry on its unit, and two entries
-of one level on a unit are both withheld. A hole from the cut to a suffix's
-certified end is damage, and such a history of a named record admits no recovery
-step. A recovery raises each suffix's certified end to the blocks it read whole.
+of one level on a unit are both withheld. A block that is not valid from the cut
+to a suffix's certified end is damage, and such a history of a named record admits
+no recovery step. A recovery raises each suffix's certified end to that suffix's
+first block that is not valid.
 
 | Property | Guarantee |
 |---|---|
