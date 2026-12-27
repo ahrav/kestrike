@@ -10151,11 +10151,20 @@ fn attach_held(arena: &BufferArena<TestPlatform>) -> (OwnerFile, usize) {
         &storages,
         &mut || Ok(()),
     );
+    let head_form = include_str!("binding.rs") != include_str!("binding_start.rs");
+    let below = match head_form {
+        true => (Opened::Cold, "Unloadable", true),
+        false => (Opened::Refused, "Envelope", false),
+    };
     assert_eq!(
         (record.open, record.reason_code.as_str(), record.fallback),
-        (Opened::Cold, "Unloadable", true),
+        below,
         "the attach's own charge is the planned one"
     );
+    if !head_form {
+        assert!(tenure.is_none(), "a refused attach opens no tenure");
+        return (file, charge);
+    }
     let mut tenure = tenure.expect("the cold tenure");
     let run = (SEED, &broad().classes[..]);
     let get = |fill: Request| Request {
