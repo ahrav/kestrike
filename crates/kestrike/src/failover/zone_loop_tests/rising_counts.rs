@@ -3,7 +3,7 @@ use crate::failover::reconcile::{OperatorRelease, StandbyGate};
 use crate::failover::records::{Record, ShardRecord};
 use crate::failover::report::VolumeEntry;
 use crate::failover::report::alarm_tests::{
-    catalog, fired_on_parts, row, row_fired_on_parts, signal_on_part,
+    catalog, fired_on_parts, rises, row, row_fired_on_parts, signal_on_part,
 };
 use crate::failover::report::status::ZonePart;
 use crate::failover::serving::State;
@@ -147,10 +147,13 @@ impl Zone {
         (0..count).for_each(|_| self.tick());
     }
 
+    fn count(&self, part: &ZonePart) -> u64 {
+        let read = signal_on_part(self.alarm.row(), part);
+        read.as_u64().unwrap()
+    }
+
     fn counts(&self) -> Vec<u64> {
-        let counts = self.parts.iter();
-        let read = |part| signal_on_part(self.alarm.row(), part).as_u64().unwrap();
-        counts.map(read).collect()
+        self.parts.iter().map(|part| self.count(part)).collect()
     }
 
     fn fired(&self) -> usize {
@@ -160,6 +163,9 @@ impl Zone {
 
 #[test]
 fn a_second_alarm_ten_ticks_behind_the_first_pages_beside_it() {
+    let mut driven = ALARMS.map(Alarm::row);
+    driven.sort_unstable();
+    assert_eq!(rises::rising(&catalog()), driven);
     for alarm in ALARMS {
         let mut zone = Zone::of(alarm);
         zone.tick();
@@ -183,6 +189,7 @@ fn one_standing_alarm_pages_once() {
         let mut zone = Zone::of(alarm);
         zone.begin(1);
         zone.ticks(60);
+        assert_eq!(zone.counts()[10..], [1; 50], "{alarm:?}");
         assert_eq!(zone.fired(), 1, "{alarm:?}: {:?}", zone.counts());
     }
 }
@@ -205,11 +212,9 @@ fn a_store_read_that_fails_beside_two_standing_alarms_pages_nobody() {
             zone.fixture.store.schedule(Arm::Unavailable);
             zone.tick();
             zone.fixture.store.0.borrow_mut().unschedule();
-            assert!(
-                !zone.parts.last().unwrap().flags.store,
-                "{alarm:?} {failed}"
-            );
-            dips.extend(zone.counts().last().copied());
+            let read = zone.parts.last().unwrap();
+            assert!(!read.flags.store, "{alarm:?} {failed}");
+            dips.insert(zone.count(read));
             zone.tick();
         }
         let carried = matches!(alarm, Alarm::Lost | Alarm::Stale);
@@ -252,6 +257,7 @@ fn a_monitor_that_starts_while_two_alarms_stand_pages_once_for_both() {
 #[derive(Debug, Clone, Copy)]
 enum Fault {
     DirectoryRead,
+    CensusRead,
     LostHostReportRead,
     VolumeListing,
     StatusOfOneVolume,
@@ -266,6 +272,7 @@ impl Zone {
         match fault {
             Fault::DirectoryRead => self.unlisted = true,
             Fault::LostHostReportRead => drop(self.fixture.world.faults.reports.insert(host(2))),
+            Fault::CensusRead => self.fixture.store.schedule(Arm::Unavailable),
             Fault::VolumeListing => self.fixture.world.faults.volumes = true,
             Fault::StatusOfOneVolume => self.fixture.world.volume(volume(5), gap),
             Fault::RowOfOneVolume => {
@@ -295,8 +302,12 @@ fn a_dip_that_outlasts_its_flag_pages_again_for_the_alarms_that_stand() {
         (Alarm::Lost, Fault::StatusOfOneVolume, 1, 2, 0, 0),
         (Alarm::Lost, Fault::RowOfOneVolume, 1, 1, 1, 0),
         (Alarm::Quorum, Fault::LostHostReportRead, 1, 0, 1, 1),
+        (Alarm::Quorum, Fault::DirectoryRead, 1, 0, 1, 1),
         (Alarm::Exhausted, Fault::VolumeListing, 1, 0, 1, 1),
+        (Alarm::Exhausted, Fault::CensusRead, 1, 0, 1, 1),
+        (Alarm::Exhausted, Fault::DirectoryRead, 1, 0, 1, 1),
         (Alarm::Exhausted, Fault::StatusOfOneVolume, 1, 0, 2, 1),
+        (Alarm::Exhausted, Fault::RowOfOneVolume, 1, 0, 2, 1),
         (Alarm::Stale, Fault::ReportsOfOneHost, 6, 1, 1, 0),
     ] {
         let mut zone = Zone::of(alarm);

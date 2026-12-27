@@ -516,7 +516,7 @@ fn a_single_reach_restart_over_a_lower_root_of_another_id_reaches_live_warm_and_
             held,
             Err((
                 Exit::Held { recovery: target },
-                MetadataOutcome::OtherDevice,
+                MetadataOutcome::FormatMismatch,
                 0
             )),
             "{stale:?}: a committed label of the lower root's ID"
@@ -1614,12 +1614,20 @@ fn a_single_reach_restart_whose_warm_plan_passes_the_budget_drops_under_a_commit
         (None, before.attempts + 2)
     );
 
-    for (format, finding) in [
-        (FormatId([0x5c; 16]), MetadataOutcome::OtherDevice),
-        (id, MetadataOutcome::FormatMismatch),
+    let held = Fallback::Held(fallback::Held::Outcome);
+    for (format, finding, end) in [
+        (
+            FormatId([0x5c; 16]),
+            MetadataOutcome::OtherDevice,
+            Fallback::Kept,
+        ),
+        (id, MetadataOutcome::FormatMismatch, held),
     ] {
         let (world, media, _) = labeled_volume(true);
         let root = crate::storage::volume_fixture::root_of_unit(16_384, format, 3, Slot::B);
+        if finding == MetadataOutcome::OtherDevice {
+            media.borrow_mut()[..16_384].fill(0);
+        }
         media.borrow_mut()[16_384..32_768].copy_from_slice(&root);
         let before = shard_now(&world.store).1;
         let kept = under(budget, || {
@@ -1628,7 +1636,7 @@ fn a_single_reach_restart_whose_warm_plan_passes_the_budget_drops_under_a_commit
                 decided_fall_back(&gate, owner, exit, &mut client(&world.store), given)
             })
         });
-        assert_eq!(kept, Fallback::Held(fallback::Held::Outcome), "{finding:?}");
+        assert_eq!(kept, end, "{finding:?}");
         let kept = ShardRecord {
             attempts: before.attempts + 1,
             ..before

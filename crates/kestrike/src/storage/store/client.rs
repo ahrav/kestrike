@@ -396,6 +396,13 @@ pub struct Flipped {
 }
 
 impl Flipped {
+    fn of(written: &ShardRecord) -> Self {
+        Self {
+            shard: written.shard,
+            generation: written.generation,
+        }
+    }
+
     pub fn shard(&self) -> Shard {
         self.shard
     }
@@ -630,6 +637,7 @@ impl Tracked for ShardRecord {
         if !self.names_own_session() || !crate::storage::page_coverage::fence_fits(self.pages) {
             return Err(CodecError::Field);
         }
+        self.loadable()?;
         match self.creatable() {
             true => Ok(bytes),
             false => Err(CodecError::Version),
@@ -834,8 +842,6 @@ pub struct Client<S, L> {
     /// The first cause that withdrew the client; the client is admitted exactly while it reads [`Alarm::Clear`].
     alarm: Alarm,
     tally: Tally,
-    #[cfg(any(test, feature = "measure"))]
-    single_reach_creates: bool,
     /// The decode of the last volume record [`Client::read_volume`] decoded (VOLUME-MEMO).
     volumes: VolumeMemo,
 }
@@ -863,27 +869,8 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
             mark,
             alarm: Alarm::Clear,
             tally: Tally::default(),
-            #[cfg(any(test, feature = "measure"))]
-            single_reach_creates: false,
             volumes: VolumeMemo::default(),
         })
-    }
-
-    #[cfg(any(test, feature = "measure"))]
-    pub(crate) fn admit_single_reach_creates(&mut self) {
-        self.single_reach_creates = true;
-    }
-
-    fn creation<R: Tracked>(&self, key: &Key, value: &R) -> Result<Vec<u8>, CodecError> {
-        match value.creation(key) {
-            #[cfg(any(test, feature = "measure"))]
-            Err(CodecError::Version)
-                if self.single_reach_creates && matches!(key, Key::Shard(_)) =>
-            {
-                value.encoded(key)
-            }
-            created => created,
-        }
     }
 
     /// Whether a regression, a namespace mismatch or a log failure withdrew the client, which then refuses every
@@ -1141,7 +1128,7 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     pub fn create<R: Tracked>(&mut self, key: Key, value: R) -> Result<Read<R>, StoreError> {
         self.admit()?;
         self.namespaced(&value)?;
-        let bytes = self.creation(&key, &value).map_err(StoreError::Codec)?;
+        let bytes = value.creation(&key).map_err(StoreError::Codec)?;
         let version = self.submit(&key, &Write::Create(bytes))?;
         let created = self.adopt(key, version, value);
         self.settle_one(created)
@@ -1165,10 +1152,7 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     /// The record's named checkpoint must identify an activated session of the record's generation at or below
     /// `g * 2^32 + 2E`; any other name returns [`StoreError::Codec`] with `CodecError::Field` before any request.
     pub fn create_shard(&mut self, record: ShardRecord) -> Result<Read<ShardRecord>, StoreError> {
-        self.admit()?;
-        self.namespaced(&record)?;
-        self.creation(&Key::Shard(record.shard), &record)
-            .map_err(StoreError::Codec)?;
+        self.check_shard(&record)?;
         let empty = Write::Create(CoveragePage::default().encode());
         for page in 0..record.pages.get() {
             let key = Key::Page(record.shard, page);
@@ -1183,6 +1167,15 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
             }
         }
         self.create(Key::Shard(record.shard), record)
+    }
+
+    pub(crate) fn check_shard(&mut self, record: &ShardRecord) -> Result<(), StoreError> {
+        self.admit()?;
+        self.namespaced(record)?;
+        record
+            .creation(&Key::Shard(record.shard))
+            .map(drop)
+            .map_err(StoreError::Codec)
     }
 
     /// Whether the store holds the page of `key` empty at [`Version::FIRST`]. The page is checked against the
@@ -1358,10 +1351,7 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         self.admit()?;
         let next = flipped(&read.value).map_err(StoreError::Flip)?;
         self.shard_write(read, &next)?;
-        Ok(Flipped {
-            shard: next.shard,
-            generation: next.generation,
-        })
+        Ok(Flipped::of(&next))
     }
 
     /// If [`superseded`] returns a record for `read`'s value, the client writes it with a compare-and-swap on
@@ -1375,7 +1365,7 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         read: &Read<ShardRecord>,
         volume: VolumeId,
         host: Host,
-    ) -> Result<Read<ShardRecord>, StoreError> {
+    ) -> Result<Flipped, StoreError> {
         self.admit()?;
         let next = superseded(&read.value, volume, host).map_err(StoreError::Flip)?;
         let written = self.shard_write(read, &next);
@@ -1384,9 +1374,10 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
             && written == Err(StoreError::Refused(Refusal::Condition))
         {
             let current = self.read::<ShardRecord>(read.key)?;
-            return self.shard_write(&current, &next);
+            self.shard_write(&current, &next)?;
+            return Ok(Flipped::of(&next));
         }
-        written
+        written.map(|_| Flipped::of(&next))
     }
 
     /// If [`Retirement::admit`] approves removing the spare from `read`'s value, the client writes the updated value

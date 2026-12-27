@@ -512,6 +512,13 @@ const _: () = assert!(
     "only the crate's tests select a single-reach kind that a serving admission accepts"
 );
 
+/// `soaks_kind` governs admission of a single-reach pair to bound soak runs.
+pub(crate) fn soaks_kind(kind: DeviceKind, pci: (u16, u16)) -> bool {
+    kind == DeviceKind::Nvme
+        && crate::bind::identity_reach(kind, pci) == Reach::Instance
+        && attaches_kind(kind, pci)
+}
+
 /// `shared_namespace` tests NMIC bit 0 at byte 30 of the Identify Namespace structure `page`.
 fn shared_namespace(page: &[u8; IDENTIFY_LEN]) -> bool {
     page[std::mem::offset_of!(spdk_sys::spdk_nvme_ns_data, nmic)] & 1 == 1
