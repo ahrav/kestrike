@@ -37,6 +37,9 @@ pub(crate) struct Staging {
     len: usize,
     certified: usize,
     free: Vec<u32>,
+    placed: Box<[u32]>,
+    out: Box<[u32]>,
+    commands: u32,
     /// Completions for records that were not accepted, and completions with no
     /// completion entry, which a correct native layer never produces.
     pub(crate) strays: u64,
@@ -64,7 +67,15 @@ pub(crate) struct Slots {
 
 impl Slots {
     /// Staging for `depth` accepted commands, with each record's stable callback context.
+    #[cfg(test)]
     pub(crate) fn new(depth: u32) -> Self {
+        Self::over(depth, 1, depth)
+    }
+
+    /// Staging for `depth` accepted commands over `pairs` qpairs that hold `commands` each, with `depth` at most
+    /// `pairs * commands`.
+    pub(crate) fn over(depth: u32, pairs: u32, commands: u32) -> Self {
+        debug_assert!(u64::from(depth) <= u64::from(pairs) * u64::from(commands));
         let staging = Staging {
             records: vec![Record::Free; depth as usize].into_boxed_slice(),
             fifo: vec![0; depth as usize].into_boxed_slice(),
@@ -72,6 +83,9 @@ impl Slots {
             len: 0,
             certified: 0,
             free: (0..depth).rev().collect(),
+            placed: vec![0; depth as usize].into_boxed_slice(),
+            out: vec![0; pairs as usize].into_boxed_slice(),
+            commands,
             strays: 0,
             timeouts: 0,
             last_timeout: None,
@@ -138,17 +152,55 @@ impl Staging {
 
     /// Takes a free record for `token`, or `None` when every record is accepted.
     pub(crate) fn accept(&mut self, token: u64) -> Option<u32> {
+        let pair = match self.out[0] < self.commands {
+            true => 0,
+            false => self.least(),
+        };
+        self.accept_on(token, pair)
+    }
+
+    pub(crate) fn accept_read(&mut self, token: u64) -> Option<u32> {
+        self.accept_on(token, self.least())
+    }
+
+    /// The qpair with the fewest commands out, the lowest index among equals. While a record is free, fewer than
+    /// `pairs * commands` commands are out, so this qpair holds fewer than `commands`.
+    fn least(&self) -> usize {
+        let mut least = 0;
+        for pair in 1..self.out.len() {
+            if self.out[pair] < self.out[least] {
+                least = pair;
+            }
+        }
+        least
+    }
+
+    fn accept_on(&mut self, token: u64, pair: usize) -> Option<u32> {
         let index = self.free.pop()?;
         debug_assert!(
             certify::takes(self.records[index as usize]),
             "a free-list record holds no command"
         );
+        debug_assert!(self.out[pair] < self.commands, "the qpair has room");
         self.records[index as usize] = Record::Accepted { token };
+        self.placed[index as usize] = pair as u32;
+        self.out[pair] += 1;
         Some(index)
+    }
+
+    pub(crate) fn placed(&self, index: u32) -> usize {
+        self.placed[index as usize] as usize
+    }
+
+    pub(crate) fn out(&self, pair: usize) -> u32 {
+        self.out[pair]
     }
 
     /// Returns a record whose submission the native layer refused.
     pub(crate) fn refuse(&mut self, index: u32) {
+        if matches!(self.records[index as usize], Record::Accepted { .. }) {
+            self.out[self.placed[index as usize] as usize] -= 1;
+        }
         self.records[index as usize] = Record::Free;
         self.free.push(index);
     }
@@ -164,6 +216,8 @@ impl Staging {
             return;
         };
         *record = staged;
+        let pair = self.placed[index as usize] as usize;
+        self.out[pair] = self.out[pair].saturating_sub(1);
         if DeviceStatus::Nvme(status).classify(0) != Classification::Success {
             self.note_event(status);
         }
@@ -221,6 +275,7 @@ impl Staging {
         self.records.fill(Record::Free);
         self.free.clear();
         self.free.extend((0..self.records.len() as u32).rev());
+        self.out.fill(0);
         (self.head, self.len, self.certified) = (0, 0, 0);
     }
 }
