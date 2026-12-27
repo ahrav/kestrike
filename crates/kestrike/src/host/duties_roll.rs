@@ -122,6 +122,10 @@ enum Admission {
 }
 
 const AWAIT_US: u64 = 100_000;
+const _: () = assert!(
+    AWAIT_US * 1_000 < crate::storage::portable::START_IDLE_NS,
+    "an awaited check asks again inside the start reader's idle bound"
+);
 
 /// The capture pass a roll asked for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -296,6 +300,14 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
         self.composing.is_some()
     }
 
+    #[cfg(test)]
+    pub(crate) fn roll_least_us(&self) -> Option<u64> {
+        let roll = self.rolling.as_deref()?;
+        roll.roll_deadline.map(|_| roll.least_us)
+    }
+
+    /// When `self.composing` is `None`, `admits` admits a planned same-host restart exactly when `record` names a
+    /// standby.
     fn admits<'a, D: Disk, T: Datagrams<'a>>(
         &mut self,
         owner: &Owner<'_, 'a, '_, P, D, T>,
@@ -305,7 +317,10 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
     ) -> Admission {
         let shaped = self.shaped;
         let Some(next) = self.composing.as_deref_mut() else {
-            return Admission::Admitted;
+            return match record.is_some_and(|record| record.standby.is_some()) {
+                true => Admission::Admitted,
+                false => Admission::Refused,
+            };
         };
         let mut begun = false;
         loop {

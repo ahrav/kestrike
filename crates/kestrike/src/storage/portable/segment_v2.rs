@@ -39,7 +39,7 @@ pub const START_WAIT: Duration = Duration::from_secs(30);
 pub const READ_ATTEMPTS_MAX: u32 = 16;
 const START_PAUSE: Duration = Duration::from_millis(10);
 /// [`opened_waiting`] ends when either idle timer reaches `START_IDLE_NS`. A new snapshot generation resets one timer; observing `ClockWriter::Target` or `ClockWriter::Admitted` resets the other.
-const START_IDLE_NS: u64 = NANOS_PER_SECOND;
+pub(crate) const START_IDLE_NS: u64 = NANOS_PER_SECOND;
 const SAMPLE_SPACING_NS: u64 = 100_000_000;
 const SAMPLE_LIMIT_NS: u64 = NANOS_PER_SECOND;
 
