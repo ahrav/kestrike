@@ -2319,10 +2319,13 @@ impl Host {
     /// rule walks the spelling of `proc` and the entry below its canonical
     /// name, and it steps each `..` back
     /// lexically; the kernel's step up to the thread's root directory
-    /// enters a mount on that directory. An entry on whose way a parent
-    /// step, or the absolute text of a followed link, puts the lookup at a
-    /// place outside `proc` counts as covered under the bind too, by the
-    /// report of the [name walk](walk_names). A link whose text steps up
+    /// enters a mount on that directory. An entry on whose way below the
+    /// canonical name of `proc` a parent step, or the absolute text of a
+    /// followed link, puts the lookup at a place outside `proc` counts as
+    /// covered under the bind too, by the report of the
+    /// [name walk](walk_names). The walk of the spelling of `proc` makes
+    /// no such report: a link on that way whose text leads outside `proc`
+    /// refuses nothing by that step. A link whose text steps up
     /// and stays below `proc` is walked as a descent is.
     ///
     /// Where the candidate [on top](Mounts::on_top) stands below `proc`,
@@ -2443,8 +2446,8 @@ impl Host {
     /// link at the base's own spelling is no such place, as
     /// [`covered`](Self::covered) states. Under the
     /// bind that [`procfs_covered`](Self::procfs_covered) admits, an entry
-    /// counts as covered where any step of its lookup puts it outside
-    /// `proc`.
+    /// counts as covered where any step of the entry's walk below the
+    /// canonical name of `proc` puts it outside `proc`.
     ///
     /// What stays assumed of a link whose text leads outside the base is a
     /// lookup under the whole mount whose descent from the outside place
@@ -2660,8 +2663,9 @@ impl Host {
     /// it unless `base` is [`proc`](Self::proc), `own` is `proc`, the mount
     /// is the only candidate below `base`, it is the
     /// [bind of that base's `sys` directory on itself](Mounts::own_sys_bind),
-    /// `entry` is absolute and names no `..`, and no step of its lookup
-    /// puts it at a place outside `base`, the exception
+    /// `entry` is absolute and names no `..`, and no step of the entry's
+    /// walk below the canonical name of `base` puts it at a place outside
+    /// `base`, the exception
     /// [`procfs_covered`](Self::procfs_covered) states. The order of the
     /// table's records places no mount on another: a mount at `base` that
     /// the links leave unordered against another candidate answers for no
@@ -2877,9 +2881,10 @@ impl Host {
     /// earlier place where a name is looked up in that descent.
     /// `None` where no rule refuses the entry and no record of the table,
     /// reached or hidden, stands at or below `named` on that way, so that
-    /// no mount there answers for it. `left` is the walk's report that a
-    /// step of the lookup put it at a place outside `base`, which refuses
-    /// the admitted bind as a `..` in the entry's own path does.
+    /// no mount there answers for it. `left` is the report of the entry's
+    /// walk that a step of the lookup put it at a place outside `base`,
+    /// which refuses the admitted bind as a `..` in the entry's own path
+    /// does. The walk of the base's own names makes no such report.
     #[expect(clippy::too_many_arguments)]
     fn covered_at(
         &self,
@@ -2929,8 +2934,8 @@ impl Host {
         // working directory, and its step up at a `..` to the thread's root
         // directory enters a mount on that directory, whose tree the
         // candidates leave out. This rule reads the entry's own path: the
-        // walk's report of a step in a link's text joins the guard of the
-        // admitted bind below and no other rule.
+        // report of the entry's walk on a step in a link's text joins the
+        // guard of the admitted bind below and no other rule.
         let strays =
             !entry.is_absolute() || entry.components().any(|part| part == Component::ParentDir);
         if strays && indices.iter().any(|&index| mounts.on_root(index)) {
