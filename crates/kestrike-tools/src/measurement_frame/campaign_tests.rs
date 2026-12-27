@@ -181,9 +181,10 @@ fn each_recorded_list_of_parts_gives_the_recorded_campaign_id() {
         format!("the campaign id's part '{part}' holds a lone surrogate, which has no UTF-8 form")
     };
     assert_eq!(faults, [lone("\\ud800"), lone("\\udcff")]);
-    // A target's three words follow the baseline, each behind its own `/`. The expected id is the
-    // SHA-256, worked with `sha256sum`, of the second recorded row's seven parts and `warm-takeover`,
-    // `rto` and `all` joined by `/`: `recovery` is no phase, so `all` stands in its place.
+    // A target's three words follow the baseline, each behind its own `/`. The expected id is
+    // `measure-` and the first 16 hexadecimal digits of the SHA-256, worked with `sha256sum`, of the
+    // second recorded row's seven parts and `warm-takeover`, `rto` and `all` joined by `/`:
+    // `recovery` is no phase, so `all` stands in its place.
     let (digests, commit, patch, baseline, recorded) = id_row(&rows("campaign_id")[1]);
     assert_eq!(
         recorded,

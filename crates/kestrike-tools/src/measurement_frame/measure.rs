@@ -39,7 +39,7 @@ pub type Derived = [(&'static str, Control); 2];
 /// The caller passes a `campaign` that [`check_shape`](super::check_shape) admits and that holds
 /// `revision` and `contrast`; as `seed` the id [`campaign_id`](super::campaign_id) derives from the
 /// records' pins, the campaign's revision and baseline and, under a policy version whose id takes
-/// the target, the class, the field and the stratum of the target's cell key, whatever the
+/// the target, the class, the field and the projected stratum of the target's cell key, whatever the
 /// campaign's own `campaign` member holds; as `hosts` the object
 /// [`admit_hosts`](super::admit_hosts) returns; and `frame`,
 /// `statistics` and `policy` as records that passed their whole check.

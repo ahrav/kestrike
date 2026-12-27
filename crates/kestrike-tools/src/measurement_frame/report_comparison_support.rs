@@ -52,8 +52,9 @@ pub(crate) const DRIFT_DERIVED: &str = "control calibration-drift derived 'stabl
                                         campaign driver declares, which no judge on this revision \
                                         derives from their evidence";
 
-/// The id of a campaign of `records` at [`COMMIT`] and `patch` with `baseline`, and with the class,
-/// the field and the stratum `target` where it is `Some`.
+/// The id of a campaign of `records` at [`COMMIT`] and `patch` with `baseline`, and with `target`
+/// where it is `Some`: the class, the field and the stratum of a cell key as the key spells them,
+/// of which [`campaign_id`] hashes the stratum's projection.
 pub(crate) fn campaign_id_of(
     records: &Records,
     patch: &str,
@@ -103,8 +104,7 @@ pub(crate) fn deciding() -> Object {
 /// revision contrast's baseline is the unpatched commit `baseline`.
 ///
 /// [`Comparison::with`] fixes the campaign's id, the seed of its blocks and its safety tag from the
-/// cell key the campaign is to cite, and [`Comparison::cite`] changes none of the three: a campaign
-/// that cites another key than the one it was built with is reported off its id.
+/// cell key the campaign is to cite, and [`Comparison::cite`] changes none of the three.
 ///
 /// The builder of blocks numbers its runs from 1 across every call and writes each run's evidence
 /// exclusively in the campaign's scratch directory, so one builder serves the campaign's whole
@@ -138,9 +138,10 @@ impl Comparison {
 
     /// Each position's outcomes and the calibration's terms come from the committed frame.
     ///
-    /// `target` is the cell key the campaign is to cite. The id takes the key's class, field and
-    /// stratum, as [`words_of`] gives them, for a revision contrast of `records` whose policy version
-    /// stands above [`LAST_TARGETLESS`]; any other campaign's id takes no target, as with `None`.
+    /// `target` is the cell key the campaign is to cite. The id takes the key's class, its field and
+    /// the projection of its stratum, from the words [`words_of`] gives, for a revision contrast of
+    /// `records` whose policy version stands above [`LAST_TARGETLESS`]; any other campaign's id takes
+    /// no target, as with `None`.
     ///
     /// # Panics
     ///

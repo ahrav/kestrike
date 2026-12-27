@@ -69,16 +69,19 @@ const UNHELD: &str = "the campaign's policy record is not JSON: the JSON object 
 /// contrast. `hit_gate` is the binding's result with the report's demotions. For a revision
 /// contrast, `report` judges the `ticket` in `comparison` from the binding's undemoted result.
 ///
-/// `report` derives the campaign's id with [`campaign_id`] and seeds every block's order with it,
-/// whatever the campaign's own `campaign` member holds. Where the campaign's policy pin names a
-/// version above `LAST_TARGETLESS`, the last version whose ids leave the target out, the id also
-/// takes the class, the field and the stratum of the cell key its `target` names, where that key
-/// passes the test [`cited`] applies to a cited cell's key. The pin decides, whatever policy
-/// `records` hold, so a campaign keeps one id under every later policy. `report` reads that key from
-/// the campaign alone: a target whose receipt does not resolve is a reason of the ticket, and its key
-/// still gives the id its three words. Blocks that were run in the order another target seeds are
-/// reasons of the comparison wherever the two orders differ; blocks in the seeded order do not show
-/// when the target was named.
+/// `report` derives the id of a campaign that names a policy with [`campaign_id`], whatever the
+/// campaign's own `campaign` member holds, and a campaign it judges under the records' policy has
+/// every block's order seeded with that id. Where the campaign's policy pin names a version above
+/// `LAST_TARGETLESS`, the last version whose ids leave the target out, the id also takes the class,
+/// the field and the projected stratum of the cell key its `target` names, where that key passes the
+/// test [`cited`] applies to a cited cell's key. The pin decides, whatever policy `records` hold, so
+/// a later policy alone leaves a campaign's id as it was; a build that changes which strata are
+/// phases can change it. The derivation reads the key from the campaign and opens no receipt. A
+/// citation problem is a reason of the ticket of a revision contrast judged under the records'
+/// policy, and there the key still gives the id its words. The seeded order is held against the
+/// order in which the campaign lists its blocks, which is the driver's declaration: a block listed
+/// in another order is a reason of the comparison, and blocks in the seeded order show neither that
+/// they ran in it nor when the target was named.
 ///
 /// `records` and `log` are what [`load`](super::load) returns; `document` is a manifest that passed
 /// the whole-manifest check of [`read_document`](crate::hit_gate::read_document) and the hit gate's
@@ -119,8 +122,9 @@ const UNHELD: &str = "the campaign's policy record is not JSON: the JSON object 
 /// becomes the cell's reason, and a refusal or a fault that the hit gate's judgment meets while it
 /// admits a gate cell's scheduled runs, checks them against one another and judges the cell, a
 /// fault of `lane` among them, becomes that gate cell's reason in
-/// `hit_gate.gate.cells`. Among the callees' faults is that of [`campaign_id`] for a target's field
-/// or stratum that holds a lone surrogate, under a policy pin whose id takes them. `report` faults
+/// `hit_gate.gate.cells`. Among the callees' faults is that of [`campaign_id`] for a target's key
+/// that names a term and whose field or stratum holds a lone surrogate, under a policy pin above
+/// `LAST_TARGETLESS`. `report` faults
 /// where a member it reads is missing or of another type than
 /// the shape check admits; a header value off its type is a reason of the receipt. A fault while reading a
 /// control's evidence or a cell's samples ends the report. A refused read of a record in

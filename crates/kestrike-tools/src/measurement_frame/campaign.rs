@@ -40,13 +40,19 @@ pub(super) fn is_phase(stratum: &Text) -> bool {
 /// names, as the key spells them. The class and the field are parts as they stand. The third part
 /// is the stratum where it is one of [`PHASES`] and `all` where it is not: every stratum that is no
 /// phase selects the same postures in [`improvement`](super::improvement), so those strata name one
-/// term and give one id. The caller passes a class of [`CLASSES`](super::CLASSES). Such a class holds
-/// no `/` and the third part holds none, so the three parts end the joined text as one class, one
-/// field and one stratum, also where the field holds a `/`.
+/// term and give one id.
 ///
-/// The id seeds the order of every block, so the blocks that were run in the order one target seeds
-/// stand off the order another target seeds wherever the two orders differ. Blocks in the seeded
-/// order do not show when the target was named.
+/// The caller passes `digests`, a `commit`, a `patch` and a `baseline` that hold no `/`, as
+/// [`check_shape`] admits them, and a class of [`CLASSES`](super::CLASSES), which holds no `/` and is
+/// no commit; `campaign_id` tests none of this. The joined text then reads one way: five or seven
+/// parts stand ahead of the class, the third target part ends the text, and the field stands between
+/// the two, also where it holds a `/`. Two joined texts can still share an id, which keeps 16 digits
+/// of the hash.
+///
+/// The id seeds the order of every block. A campaign that lists its blocks in the order one target
+/// seeds holds blocks off the order another target seeds wherever the two orders differ. The listed
+/// order is the driver's declaration, so blocks in the seeded order show neither that they ran in
+/// that order nor when the target was named.
 ///
 /// # Errors
 ///
