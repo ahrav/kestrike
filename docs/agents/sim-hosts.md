@@ -2367,11 +2367,11 @@ Prepare the host once, as root unless a step says otherwise:
    reads `/usr/local/lib/pkgconfig`.
 
    The install holds the patch set of one revision, and every archive
-   the host builds links it. The archive build checks three of the
-   patches, two by the symbols of the NVMe archive and of the environment
-   archive and one by the code of the ENA driver's two queue release
-   functions, so it links an install built from a patch set that differs
-   in another patch and reports nothing. Take the patches from a
+   the host builds links it. The archive build checks each
+   patch by the symbols or the code of the install's archives, as the
+   documentation of `crates/spdk-sys` lists, and it links an install built
+   from another text of a patch that passes those checks and reports
+   nothing. Take the patches from a
    clean checkout of the revision the first archive is built at, and
    keep that revision's commit id with the host's records as the
    install's once `make install` has exited 0. A later build of the
