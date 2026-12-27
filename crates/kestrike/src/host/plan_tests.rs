@@ -329,8 +329,8 @@ fn the_serving_gate_refuses_a_single_host_kind_s_own_plan_by_its_kind_with_no_as
             DeviceKind::Nvme => DeviceKind::Hdd,
             _ => DeviceKind::Nvme,
         };
-        {
-            let _others = (assume_label(other), assume_supplies(other));
+        for assume in [assume_label, assume_supplies] {
+            let _other = assume(other);
             assert_eq!(composed.judged(kind, granted), Err(refusal), "{other}");
         }
         let _supplied = assume_supplies(kind);
