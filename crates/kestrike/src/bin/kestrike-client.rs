@@ -548,6 +548,10 @@
 //! `kestrike: the client's network function may still reach memory: no stop of its port is proven, and the clear of its bus mastering did not read back; custody stays held until the host is contained`.
 //! A client asked to contain makes the same one attempt at its own line:
 //! `kestrike: a stop of the client's dataplane stayed unproven or passed its deadline; custody stays held until the host is contained`.
+//! The starter of a contained start parks as well, behind its reply to a
+//! loaded stop where one waits, since its start or its stop returned on the
+//! containment's notice and nothing else then holds the process; it makes
+//! one attempt at that same line, so a journal can hold the line twice.
 //! The parking thread first blocks SIGXFSZ, SIGPIPE and SIGTTOU on
 //! itself, so the line of a park that runs as a background job goes to
 //! its terminal under the terminal's `TOSTOP` and stops no thread. It

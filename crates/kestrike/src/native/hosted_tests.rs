@@ -1725,7 +1725,7 @@ fn a_guarded_start_that_is_contained_parks_its_starter() {
             let _ = told.send(None);
         });
         let notice = parked.recv_timeout(DEADLINE);
-        let contained = "the client is contained: a stop of its dataplane stayed unproven or passed its deadline, and its release is not known to have run";
+        let contained = "a stop of the client's dataplane stayed unproven or passed its deadline";
         let contained = Some(contained.to_owned());
         assert_eq!(notice, Ok(contained), "the starter's park");
         let returned = parked.recv_timeout(UNRETURNED);

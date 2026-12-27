@@ -1688,7 +1688,7 @@ struct Parked;
 
 impl Supervisor for Parked {
     fn contain(&self) {
-        hold("a stop of the client's dataplane stayed unproven or passed its deadline");
+        hold(HELD_CONTAINED);
     }
 }
 
@@ -1963,8 +1963,9 @@ pub(crate) struct Ran {
     pub(crate) native: Option<String>,
 }
 
-/// The notice of a starter that parks behind a contained start or stop.
-pub(crate) const HELD_CONTAINED: &str = "the client is contained: a stop of its dataplane stayed unproven or passed its deadline, and its release is not known to have run";
+/// The notice of a client that parks behind a containment: its supervisor's park of the thread that asked, and its starter's behind a contained start or stop. Both parks write this one line, the first of the two park lines the bind runbook reads, so a containment adds no line for an operator to learn.
+pub(crate) const HELD_CONTAINED: &str =
+    "a stop of the client's dataplane stayed unproven or passed its deadline";
 
 /// The starter's hold of a contained start on an unwind. [`guarded`] parks the starter of a contained start on its straight line, behind a loaded stop's reply. An unwind of the starter passes that line by, and the runtime's drop returns on a containment's notice with no join, so nothing else holds the process there. Where this drops in an unwind and the start is contained, by the start's own answer or by its runtime's handle, the thread parks for good with [`HELD_CONTAINED`]. It errs to holding: a runtime that its drop contained behind a joined release, whose network function reads stopped, parks too.
 #[derive(Default)]
