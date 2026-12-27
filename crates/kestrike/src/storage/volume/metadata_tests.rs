@@ -368,11 +368,13 @@ fn over_the_reserving_driver(stage: Stage, case: (Arrival, Admitted), clock: Clo
     }
 }
 
-const ARRIVALS: [(Arrival, Admitted); 4] = [
+const ARRIVALS: [(Arrival, Admitted); 6] = [
     (Arrival::Immediate, Admitted::Inside),
     (Arrival::Immediate, Admitted::Renewed),
     (Arrival::Retained, Admitted::Inside),
     (Arrival::Retained, Admitted::Renewed),
+    (Arrival::Immediate, Admitted::SteppedBack),
+    (Arrival::Retained, Admitted::SteppedBack),
 ];
 
 /// A staged probe of either root slot is submitted only on a serving-clock reading taken for that submission and inside the Report window: a reading at the window's exclusive end, a failed reading or one below the latest deadline sample submits nothing and keeps the probe staged.

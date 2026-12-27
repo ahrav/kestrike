@@ -36,8 +36,8 @@ const LANDED: &[Row] = &[
     ("Frame", (4, 4), (4, 4)),
     ("ClockContract", (2, 2), (2, 2)),
     ("Mappings", (4, 4), (4, 4)),
-    ("Link", (10, 10), (10, 10)),
-    ("Report", (9, 10), (9, 9)),
+    ("Link", (10, 11), (11, 11)),
+    ("Report", (9, 10), (10, 10)),
     ("Request", (1, 1), (1, 1)),
     ("Heartbeat", (3, 3), (3, 3)),
     ("Probe", (1, 1), (1, 1)),
@@ -45,7 +45,10 @@ const LANDED: &[Row] = &[
 ];
 
 /// `ENTERED` records the initial row for each family introduced in this build.
-const ENTERED: &[Row] = &[];
+const ENTERED: &[Row] = &[
+    ("TakeoverFence", (2, u32::MAX), (2, 2)),
+    ("WaveGrade", (1, u32::MAX), (1, 1)),
+];
 
 /// `TABLE` is this build's `FormatSet::current()` written as rows, one for each family.
 const TABLE: &[Row] = &[
@@ -70,6 +73,8 @@ const TABLE: &[Row] = &[
     ("Heartbeat", (3, 3), (3, 3)),
     ("Probe", (1, 1), (1, 1)),
     ("AttachmentEra", (2, u32::MAX), (2, 2)),
+    ("TakeoverFence", (2, u32::MAX), (2, 2)),
+    ("WaveGrade", (1, u32::MAX), (1, 1)),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

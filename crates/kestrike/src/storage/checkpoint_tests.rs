@@ -8719,3 +8719,70 @@ fn a_certification_raises_the_tenure_s_own_suffix_and_never_a_predecessor_s_past
     let raised = certify(&mut host, &mut possible, (&current, own), 5).unwrap();
     assert_eq!(chain(&raised), [closed, suffix(session, 3, 5, 7)]);
 }
+
+/// A cold attach reads no predecessor's suffix. An opening on its value is refused with no request and no placement
+/// over a record that names a suffix or a checkpoint of another session, and goes on over a record that holds none.
+/// The value of a warm load that raised no end opens over each of the three records.
+#[test]
+fn an_opening_on_a_cold_attach_s_ends_is_refused_over_inherited_history_and_one_on_a_warm_load_s_opens()
+ {
+    let session = SESSION + 2;
+    let own_name = NamedCheckpoint { session, ..prior() };
+    let rows: [(&str, NamedCheckpoint, &[Suffix], bool); 3] = [
+        (
+            "another session's suffix",
+            own_name,
+            &[suffix(SESSION, 0, 0, 3)],
+            true,
+        ),
+        ("another session's checkpoint", prior(), &[], true),
+        ("its own checkpoint alone", own_name, &[], false),
+    ];
+    for (row, named, chain, inherits) in rows {
+        for warm in [false, true] {
+            let s = suffix_storage();
+            s.set_attached_pair((shard(), session)).unwrap();
+            s.set_block_write(crate::storage::device::BlockWrite::Atomic)
+                .unwrap();
+            let store = Shared::new();
+            let record = ShardRecord {
+                attempts: 2,
+                checkpoint: Some(named),
+                ancestry: Ancestry::new(chain).unwrap(),
+                ..record()
+            };
+            crate::storage::store_tests::seed_shard(&store, record);
+            let mut host = client(&store);
+            let own = Target {
+                attempts: 2,
+                ..own()
+            };
+            let layout = *suffix_set(2).layout();
+            let mut possible = PossiblyNamed::new((shard(), session), layout, Some(named));
+            let current = read(&mut host);
+            let state = || (stored(&store), store.0.borrow().asked());
+            let before = state();
+            let ends = match warm {
+                true => LoadedEnds::assumed((shard(), session), record.active, &[]),
+                false => LoadedEnds::cold((shard(), session), record.active),
+            };
+            let (opened, spent) = open_loaded_under_refused_bounds(
+                &mut host,
+                &mut possible,
+                (current, own),
+                (&s, &ends),
+                open_bounds(),
+            );
+            let is_open = s.with_suffix(|log| log.is_open()).unwrap();
+            let row = format!("{row}, warm {warm}");
+            if inherits && !warm {
+                assert_eq!(opened.map(drop), Err(WriteRefused::Tenure), "{row}");
+                assert_eq!((spent, state()), (false, before), "{row}: no request");
+                assert!(!is_open, "{row}: the log stays closed");
+            } else {
+                assert_eq!(opened.map(|(_, opened)| opened), Ok(true), "{row}");
+                assert!(is_open, "{row}");
+            }
+        }
+    }
+}
