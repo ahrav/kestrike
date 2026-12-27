@@ -1715,6 +1715,23 @@ fn failed(reason: impl Display) -> u8 {
     1
 }
 
+/// `complained` waits at most [`SAID`] for a helper to write diagnostics to standard error. Test builds call [`complain`] on the calling thread.
+fn complained(lines: Vec<String>) {
+    #[cfg(test)]
+    lines.iter().for_each(complain);
+    #[cfg(not(test))]
+    if !lines.is_empty()
+        && let Ok(err) = std::io::stderr().as_fd().try_clone_to_owned()
+    {
+        let _ = within(SAID, move || {
+            let mut err = File::from(err);
+            for line in lines {
+                let _ = err.write_all(format!("{PROGRAM}: {line}\n").as_bytes());
+            }
+        });
+    }
+}
+
 /// One output stream of a start, as a handle the start owns. A helper
 /// thread writes each line to it whole, so no write of a start under its
 /// guard takes a lock of the process's standard streams.
@@ -2901,7 +2918,7 @@ fn unended(state: &HeldDirectory, trusted: Trusted) -> String {
 /// none of the line holds no lock and no start beside it. The line stands
 /// ahead of the refusal's line on the error stream. Returns the step's
 /// status: 0 once `out` took the line whole and flushed, 1 where it did
-/// not.
+/// not. `checked` waits at most [`SAID`] for the error stream to take its diagnostics ([`complained`]).
 pub(crate) fn checked(
     state: &Path,
     counts: &mut dyn FnMut() -> Option<Free>,
@@ -2932,18 +2949,13 @@ pub(crate) fn checked(
     // RECORDS: the lock goes back here, ahead of the write, which can wait on its reader.
     let refused = lock.err();
     let written = out.write_all(line.as_bytes()).and_then(|()| out.flush());
-    if let Some((refused, code)) = refused {
-        complain(format_args!(
-            "{code}: --state: {refused}; no record was read"
-        ));
-    }
-    if let Some(said) = said {
-        complain(said);
-    }
-    match written {
-        Ok(()) => 0,
-        Err(error) => failed(format_args!("standard output: {error}")),
-    }
+    let refused =
+        refused.map(|(refused, code)| format!("{code}: --state: {refused}; no record was read"));
+    let unwritten = written.as_ref().err();
+    let unwritten = unwritten.map(|error| format!("standard output: {error}"));
+    // The standard-output write and flush determine the exit status, so the caller waits at most [`SAID`] for diagnostics.
+    complained(refused.into_iter().chain(said).chain(unwritten).collect());
+    u8::from(written.is_err())
 }
 
 /// Runs the step `args` name, with `notify` as the service manager's notify
@@ -3008,7 +3020,10 @@ pub fn run_client(args: impl IntoIterator<Item = OsString>, notify: Option<OsStr
             let mut counts = || free_hugepages(Path::new(HUGEPAGES));
             match out {
                 Ok(out) => checked(&state, &mut counts, &mut File::from(out)),
-                Err(error) => failed(format_args!("standard output: {error}")),
+                Err(error) => {
+                    complained(vec![format!("standard output: {error}")]);
+                    1
+                }
             }
         }
         Step::Ask { state, ask, line } => {
