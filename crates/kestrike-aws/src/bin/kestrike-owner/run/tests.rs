@@ -1853,6 +1853,8 @@ const KEPT_CASE: &str =
     "run::tests::a_kept_process_s_line_and_a_run_s_end_each_name_the_panic_the_process_kept";
 /// The case whose child answers a lab word with its standard error a regular file at its soft size limit.
 const UNPROTECTED_CASE: &str = "run::tests::a_lab_word_answered_under_a_file_size_limit_ends_with_its_status_and_not_on_a_signal";
+/// The case whose child answers command lines that open with no lab word, with its standard error a pipe.
+const UNANSWERED_CASE: &str = "run::tests::a_command_line_that_opens_with_no_lab_word_ends_with_the_lab_build_s_refusal_and_status_2";
 
 /// The standard stream `stream` of this process as `target` until the guard drops, which puts the process's
 /// own back.
@@ -2079,6 +2081,43 @@ fn unprotected() {
     std::fs::remove_file(&path).expect("the case's file is removed");
 }
 
+/// The lab build's refusal with its line feed, written out: the one line the binary's entry writes behind
+/// the lab line for words that open with none of the five lab words.
+const UNANSWERED: &str = "kestrike-owner: refused: this lab build answers the words init, reset, run, supervise and status, and this command line opens with none of them\n";
+
+/// What the binary's entry answers for `line`, and what it writes to standard error while a pipe of the
+/// child's own stands in that stream's place.
+fn answered_over_a_pipe(line: &[&str]) -> (Option<u8>, String) {
+    let (said, saying) = io::pipe().expect("a pipe");
+    let answer = {
+        let _said = swapped(saying.as_fd(), io::stderr().as_fd());
+        crate::answered(&words(line))
+    };
+    drop(saying);
+    (answer, heard(said))
+}
+
+/// A lab build's answer, as `main` gives it, to three command lines in a child whose standard error is a
+/// pipe for each. For a first word that is none of the five lab words, with a lab word behind it, and for
+/// no word, the answer is the status of a refused command line and two lines, the lab line and the lab
+/// build's refusal. For `reset` with no further word it is the same status and, behind the lab line, the
+/// lab module's usage and no refusal: the status alone does not tell a word that its module answered from
+/// a command line the entry refused. The lab line is put together here from the entry's own words and the
+/// pair of the build's digests, since the closed-gates rule lets no source outside its list state the lab
+/// cfg's name; the lane's start of the built program holds that line's words and the pair's form.
+fn unanswered() {
+    let pair = crate::lab::pair(kestrike::native::PATCHES);
+    let lab_line = format!("{}{pair}\n", crate::LAB);
+    let lines: [&[&str]; 2] = [&["owner", "reset"], &[]];
+    for line in lines {
+        let refusal = (Some(2), format!("{lab_line}{UNANSWERED}"));
+        assert_eq!(answered_over_a_pipe(line), refusal, "{line:?}");
+    }
+    let usage = "kestrike-owner: usage: kestrike-owner init --config FILE\n       kestrike-owner reset --config FILE\n";
+    let answer = answered_over_a_pipe(&["reset"]);
+    assert_eq!(answer, (Some(2), format!("{lab_line}{usage}")), "`reset`");
+}
+
 /// Starts a child of this target while no case holds an owner lock.
 pub(crate) fn alone(launch: &mut Launch) -> io::Result<Launched> {
     let _alone = spawning();
@@ -2294,4 +2333,17 @@ fn a_stop_request_inside_the_run_s_end_ends_no_process_and_the_run_returns_its_s
 fn a_lab_word_answered_under_a_file_size_limit_ends_with_its_status_and_not_on_a_signal() {
     let deadline = Duration::from_secs(60);
     child::run_through(alone, UNPROTECTED_CASE, deadline, unprotected);
+}
+
+/// A command line that opens with none of the five lab words, one with no word among them, ends with the
+/// lab build's own refusal behind the lab line and with status 2 ([`unanswered`]): the default build's
+/// refusal says that the build constructs no host gate, and a lab build's `run` constructs both gates. An
+/// entry that answers nothing for such a command line, which leaves it to the default build's refusal,
+/// fails the case, and so does one that answers the refusal only where a first word stands, one that reads
+/// a lab word behind the first word, one that writes the refusal ahead of the lab line or for a lab word
+/// as well, and one that hands `reset` to no module. The child's deadline runs from its start.
+#[test]
+fn a_command_line_that_opens_with_no_lab_word_ends_with_the_lab_build_s_refusal_and_status_2() {
+    let deadline = Duration::from_secs(60);
+    child::run_through(alone, UNANSWERED_CASE, deadline, unanswered);
 }
