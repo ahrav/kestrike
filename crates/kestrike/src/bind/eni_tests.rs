@@ -1610,8 +1610,8 @@ impl Kernel for Relayed<'_> {
 /// a route that holds a program's annotation; an IPv4 program that exits
 /// 1; that refused IPv4 listing beside an IPv6 program that exits 1, which
 /// answers the listing's refusal, since the IPv6 run's failure is judged
-/// behind every judgment of the IPv4 listing; and an IPv6 program that
-/// exits 1 beside the admitted IPv4 listing.
+/// behind the judgment of each route line of the IPv4 listing; and an IPv6
+/// program that exits 1 beside the admitted IPv4 listing.
 #[test]
 fn a_capture_finishes_both_fed_programs_and_a_refusal_leaves_neither_to_its_drop() {
     crate::exact_child::run(

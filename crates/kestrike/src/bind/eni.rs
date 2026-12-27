@@ -1473,9 +1473,11 @@ impl Host {
         // ends within the later program's deadline and one cleanup bound for
         // each of the two. The IPv6
         // run's failure is judged where its listing is read: behind the
-        // judgment of each address and each route of the IPv4 listing, and
-        // ahead of the judgment of the IPv4 rules, of the words `ip -batch`
-        // takes and of the tables. Each answer of the capture waits for
+        // judgment of each address and each route line of the IPv4 listing,
+        // and ahead of the judgment of the IPv4 rules, of the words
+        // `ip -batch` takes, of the complete listing's copies of the
+        // device's routes against the listing by device, and of the tables.
+        // Each answer of the capture waits for
         // both programs to end: a refusal of the IPv4 listing is answered
         // behind the IPv6 program's end, and a resolution of the ENI that
         // counts the capture inside its deadline answers `deadline` ahead of
