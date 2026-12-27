@@ -58,7 +58,9 @@
 //! begins there once the record reads or is gone.
 //! A `ready` record alone, an `end` record that reads as
 //! none and a whole staged `end.tmp` are no cause of either refusal,
-//! whatever they name: a start goes on to its removal over them, where an
+//! whatever they name: a start goes on to its removal over them where no
+//! mark of the boot refuses it, which the kill that leaves a `ready`
+//! record alone behind a served start leaves as well, and an
 //! entry `end` that is a directory still ends it. The lock file of `<dir>`, and of
 //! `<bind dir>`, is its directory's owner's, with mode 0600. A step opens
 //! the lock file and makes none: where none stands, only a step that runs

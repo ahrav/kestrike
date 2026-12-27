@@ -172,9 +172,15 @@ record names a held stage. It is refused the same way, with one line that
 holds the read's error, and removes nothing; a start begins in that
 directory once the record reads or is gone. No other reading
 of the two records refuses a start, so the rest of the list is the
-operator's to hold. A start goes on over a `ready` record with no `end`
-record, which every kill of a served client leaves, and over an `end`
-record that reads as none. It sweeps a whole staged `end.tmp`, whatever
+operator's to hold. The records are not all a start reads there: a kill of
+a served client, the one at the unit's stop timeout among them, also leaves that
+client's mark of the boot in the directory of `--mappings`, and the mark
+refuses each start over that mappings' directory until the reboot, with
+the line of `cell-unstopped` that "The day's lines" has. So a start goes
+on over a `ready` record with no `end` record, which every kill of a
+served client leaves, only where no mark of the boot stands in its
+mappings' directory, and over an `end` record that reads as none the same
+way. It sweeps a whole staged `end.tmp`, whatever
 its `held` reads. It reads no journal and no other client's directory,
 and a service that links the library has no state directory.
 
@@ -237,7 +243,7 @@ ran.
 | `END ... ok=false`, behind `the start ended otherwise than at 0: <fact>` | Read the fact. Where the lines name a release that held, the stop is unresolved (see "The stop timeout"). Run `check` once the process has exited. |
 | `check: ok: the end record names run=<id> word=<word> ok=<bool> ...` | `check` judged the record that stands, with the host's count in the third count's place, and exits 0 for either answer once `RESULT` went out. Hold `run` against the `READY` or `END` line of the start you ran. With another `run`, or with no such line to hold it against, the answer says nothing of your start: read the lines that start printed. `ok=false (<fact>)` is the record's own verdict, which the start's exit status keeps. The answer is about pages and does not show the device contained. |
 | `check:record: no end record stands, and the ready record names run=<id>` | No `end` record stands for that run, and the records do not say why. Read the unit's journal. The stop is unresolved unless the journal holds that run's `END` line with no held stage. |
-| `check:record: no end record and no ready record stand` | No record stands, and that does not say why: a start that is refused behind its removal of the records, as one refused for its mappings is, has removed an earlier start's. A whole `end` record that names a held stage and an `end` entry whose read failed are the exceptions: each refuses the start ahead of the removal, and stands. Read the lines of the start you ran. Where its process is gone with neither an `END` line nor a refusal, its stop is unresolved. |
+| `check:record: no end record and no ready record stand` | No record stands, and that does not say why: a start that is refused behind its removal of the records, as one refused for its mappings is, has removed an earlier start's. A whole `end` record that names a held stage, an `end` entry whose read failed and a mark of the boot that refuses the start under its locks are the exceptions: each refuses the start ahead of the removal, and the records stand. Read the lines of the start you ran. Where its process is gone with neither an `END` line nor a refusal, its stop is unresolved. |
 | `check:record: the end record ...`, `check:record: no end record stands, and the ready record is ...` | The entry is no record the program wrote, or it could not be read, and the line names the rule it fails or the read's error. Leave the entry for whoever reads the fault, and read the journal of the start you ran. A start is refused over an `end` entry it could not read and leaves it; it goes on to its removal over one that is no record the program wrote. |
 | `check:running ...` | Another process holds the state directory's lock, and the line does not say which: a start that has not exited holds it, a parked one among them, and so does another `check` at that moment. Run one `check` at a time. Stop no unit to free the lock (see "The stop timeout"). |
 | `check:state: --state: <path> <check>` | Correct what the line names: the entry's owner, its mode, its file system or the path itself. |
