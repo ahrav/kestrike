@@ -9590,9 +9590,11 @@ fn a_mount_that_holds_a_name_looked_up_while_the_base_resolves_covers_every_entr
 /// The names of a base are walked for the second judgment as for the first. Under a table that names the base's
 /// mount at another spelling than the base's canonical name, a `tmpfs` at that spelling that holds a link on the
 /// way to the base covers the boot ID, and the same links read with no record for it. The link stands under the
-/// base's canonical name in one layout and under the table's spelling in the other: the fixture folds no case, so
-/// the two spellings are two directories, and the second judgment counts a place of the base's walk under
-/// either.
+/// base's canonical name in one layout and under the table's spelling in the other: the fixture folds no case,
+/// so the two spellings are two directories, and the second judgment counts a place of the base's walk under
+/// either. The first judgment counts such a place under the canonical name alone: a `tmpfs` over the directory
+/// `fs` below the canonical name covers the boot ID where the link stands in that directory, and where the link
+/// stands in the directory `fs` below the table's spelling that `tmpfs` is on no lookup and the boot ID reads.
 #[test]
 fn a_mount_on_a_base_s_way_covers_from_the_place_the_table_names_the_base_s_mount_at() {
     for (spelling, place) in [
@@ -9604,6 +9606,7 @@ fn a_mount_on_a_base_s_way_covers_from_the_place_the_table_names_the_base_s_moun
         let held = fixture.root.join("host/PROC");
         let link = fixture.root.join(spelling).join("fs/base");
         fs::create_dir_all(link.parent().unwrap()).unwrap();
+        fs::create_dir_all(held.join("fs")).unwrap();
         symlink(&held, &link).unwrap();
         fs::remove_file(&host.proc).unwrap();
         symlink(&link, &host.proc).unwrap();
@@ -9614,6 +9617,11 @@ fn a_mount_on_a_base_s_way_covers_from_the_place_the_table_names_the_base_s_moun
                 "24 22 0:40 / /host/proc/fs rw - tmpfs tmpfs rw\n",
                 None,
                 "a mount that holds a link of the base",
+            ),
+            (
+                "24 20 0:40 / /host/PROC/fs rw - tmpfs tmpfs rw\n",
+                (spelling == "host/proc").then_some(BOOT),
+                "a mount over the directory fs below the canonical name",
             ),
             ("", Some(BOOT), "no mount on the base's way"),
         ] {
