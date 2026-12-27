@@ -1155,7 +1155,7 @@ pub(crate) fn overflow_uid() -> io::Result<u32> {
     if let Some(path) = STAND_IN_OVERFLOW.with_borrow(Clone::clone) {
         return overflow_uid_at(&path);
     }
-    overflow_uid_held(Path::new(OVERFLOW_UID), Some(libc::PROC_SUPER_MAGIC))
+    overflow_uid_held(Path::new(OVERFLOW_UID))
 }
 
 #[cfg(test)]
@@ -1168,21 +1168,22 @@ thread_local! {
 
 #[cfg(test)]
 pub(super) fn overflow_uid_at(path: &Path) -> io::Result<u32> {
-    overflow_uid_held(path, None)
+    overflow_uid_read(path, None)
 }
 
-/// `overflow_uid_held` reads the overflow user ID from the regular file at `path`. With `Some(kind)`, the opened
-/// file's `fstatfs` type must equal `kind`.
+/// `overflow_uid_held` reads the overflow user ID from `path`. The opened file's `fstatfs` type must be procfs.
 ///
 /// # Errors
 ///
 /// `overflow_uid_held` reports both failures through [`OverflowUserRefusal`]. A filesystem type mismatch sets
 /// the cause to `OverflowUserCause::Unread(io::ErrorKind::InvalidData)`; an `fstatfs` error sets it to
 /// `OverflowUserCause::Unread(error.kind())`.
-pub(super) fn overflow_uid_held(
-    path: &Path,
-    kind: Option<super::local_fs::Magic>,
-) -> io::Result<u32> {
+pub(super) fn overflow_uid_held(path: &Path) -> io::Result<u32> {
+    overflow_uid_read(path, Some(libc::PROC_SUPER_MAGIC))
+}
+
+/// With `Some(kind)`, the opened file's `fstatfs` type must equal `kind`.
+fn overflow_uid_read(path: &Path, kind: Option<super::local_fs::Magic>) -> io::Result<u32> {
     let unread = |error: io::Error| {
         OverflowUserRefusal::error(
             path,

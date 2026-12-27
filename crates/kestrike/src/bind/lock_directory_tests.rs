@@ -1211,17 +1211,16 @@ fn acquire_refuses_a_directory_another_user_owns_where_the_host_shows_one() {
     assert_eq!(observed, expected);
 }
 
-/// `overflow_uid_held` requires the opened file to reside on procfs (`0x9fa0`) when called with
-/// `Some(libc::PROC_SUPER_MAGIC)`. A scratch file with a well-formed ID returns `InvalidData` under that
-/// requirement, and `/proc/sys/kernel/overflowuid` returns its ID.
+/// `overflow_uid_held` requires the opened file to reside on procfs (`0x9fa0`). For a scratch file outside procfs,
+/// `overflow_uid_held` returns `InvalidData` even when the file contains a well-formed ID. For
+/// `/proc/sys/kernel/overflowuid`, `overflow_uid_held` returns the overflow UID.
 #[test]
 fn the_overflow_user_id_is_read_from_a_file_of_a_proc_file_system_alone() {
     let dir = scratch("lock-directory-overflow-kind");
     let path = dir.join("overflowuid");
     fs::write(&path, "65534\n").unwrap();
     let held_to_proc = |path: &Path| {
-        super::lock::overflow_uid_held(path, Some(libc::PROC_SUPER_MAGIC))
-            .map_err(|error| (error.kind(), error.to_string()))
+        super::lock::overflow_uid_held(path).map_err(|error| (error.kind(), error.to_string()))
     };
     let held = held_to_proc(&path);
     let unheld = overflow_uid_at(&path).map_err(|error| error.kind());
