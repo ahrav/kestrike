@@ -103,6 +103,41 @@ pub const fn fence_fits(pages: NonZeroU16) -> bool {
     fence_calls(pages) * FENCE_CALL_US <= FENCE_SPAN_US
 }
 
+pub fn capacity(record: &ShardRecord) -> u64 {
+    let cap = u64::from(record.page_cap.get());
+    let page = cap.saturating_sub(page_len(0) as u64) / ENTRY_LEN as u64;
+    u64::from(record.pages.get()) * page
+}
+
+/// The table for `entries` fits when its group count times `GROUP_BYTES` fits in `usize` and is at most `room`.
+const fn table_within(entries: usize, room: usize) -> bool {
+    match groups_for(entries).checked_mul(GROUP_BYTES) {
+        Some(table) => table <= room,
+        None => false,
+    }
+}
+
+/// Returns the largest entry count that fits in `bytes` after budgeting for the per-page vectors of `u16::MAX`
+/// pages, or 0 when no count fits.
+pub const fn loaded_within(bytes: usize) -> usize {
+    let pages = u16::MAX as usize * (size_of::<usize>() + size_of::<bool>());
+    let room = bytes.saturating_sub(pages);
+    if !table_within(0, room) {
+        return 0;
+    }
+    let (mut within, mut past) = (0, room / size_of::<Entry>() + 1);
+    assert!(!table_within(past, room));
+    while past - within > 1 {
+        let entries = within + (past - within) / 2;
+        if table_within(entries, room) {
+            within = entries;
+        } else {
+            past = entries;
+        }
+    }
+    within
+}
+
 /// An inclusive interval of one key's versions, with `low <= high`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Interval {
@@ -703,11 +738,14 @@ const DELETED: u8 = 0x80;
 const LANES: u64 = 0x0101_0101_0101_0101;
 const HIGH: u64 = 0x8080_8080_8080_8080;
 const REMOVAL_SHARE: usize = 16;
+/// The heap bytes of one table group: one control word and eight slots.
+const GROUP_BYTES: usize = size_of::<u64>() + 8 * size_of::<Entry>();
 
 /// `groups_for` returns the group count, a power of two of at least 2, whose slots hold `entries` entries within
 /// seven eighths.
-fn groups_for(entries: usize) -> usize {
-    (entries * 8 / 7 + 1).div_ceil(8).next_power_of_two().max(2)
+const fn groups_for(entries: usize) -> usize {
+    let groups = (entries * 8 / 7 + 1).div_ceil(8).next_power_of_two();
+    if groups < 2 { 2 } else { groups }
 }
 
 /// The 64-bit keyed hash of a key: its top 32 bits choose the key's first group and bits 24 to 30 are its control
@@ -1497,7 +1535,8 @@ pub enum Withdraw {
     Store(StoreError),
     /// Page `page` holds entry bytes that do not decode, an entry whose key lies on another page, an encoding longer
     /// than `C_page`, more intervals of one key than the tenure's interval bound, or a set saturation flag beside
-    /// entries.
+    /// entries; or the fence step read it under a fence below the tenure's session whose epoch is not zero and that
+    /// is no activated session ([`Session::is_activated`]): neither a tenure's fence nor a seal.
     Malformed { page: u16 },
     /// The caller named page `page`, at or past the shard's page count `B`.
     NoPage { page: u16 },
@@ -2102,13 +2141,21 @@ impl Fencing {
     /// Fences page `page`: reads it and writes it back with the tenure's session as its fence by an exact-version
     /// compare-and-swap on the read version, which confirms the fence when the read already shows it. The page's
     /// blocked set enters the coverage only on that write's acknowledged success. A fenced page returns
-    /// [`Progress::Done`] with no request.
+    /// [`Progress::Done`] with no request. The step fences a read page whose fence holds epoch zero or is an
+    /// activated session at or below the tenure's ([`Session::is_activated`]): a predecessor's or the tenure's own.
+    /// Epoch zero is the fence of an empty page, which is zero, and of a seal: a generation at epoch zero, the value
+    /// by which the replacement of a generation that no session fenced orders its read of page 0 ahead of the new
+    /// generation's first fence (`quint/unfenced.qnt`). Every tenure writes its activated session as its fence, so
+    /// any other fence below the tenure's session is neither a tenure's fence nor a seal, and the step refuses that
+    /// page before its write.
     ///
     /// # Errors
     ///
     /// [`Fencing::fence`] returns a latched withdrawal before issuing any request. Otherwise, it returns
-    /// [`Withdraw::NoPage`] when `page` is at or past `B`, and [`Fencing::checked`]'s errors before issuing a write;
-    /// where the client's log write for the mark the read raised fails, [`Withdraw::Store`] answers ahead of them.
+    /// [`Withdraw::NoPage`] when `page` is at or past `B`, and, before issuing a write, [`Fencing::checked`]'s errors
+    /// and then [`Withdraw::Malformed`] for a read page whose fence holds an epoch other than zero and is no
+    /// activated session ([`Session::is_activated`]); where the client's log write for the mark the read raised fails,
+    /// [`Withdraw::Store`] answers ahead of them.
     /// A failed condition, an unknown outcome and [`Refusal::Unsent`] leave the page unresolved; [`Fencing`]
     /// latches and returns every other write error as [`Withdraw::Store`].
     pub fn fence<S: Store, L: WatermarkLog>(
@@ -2136,10 +2183,12 @@ impl Fencing {
     /// # Errors
     ///
     /// A latched withdrawal returns before requests begin. Otherwise, [`Fencing`] latches and returns the first
-    /// withdrawal in page order: [`Fencing::checked`]'s errors, before any write is issued, then [`Withdraw::Store`]
-    /// for any other write error. No page is read behind one whose check withdraws. Where the client's log write for
-    /// the marks the reads raised fails, [`Withdraw::Store`] answers for the first page whose mark rose, ahead of
-    /// the withdrawal of the check that ended the reads, and no page write is issued.
+    /// withdrawal in page order: [`Fencing::checked`]'s errors and, behind them, [`Withdraw::Malformed`] for a read
+    /// page whose fence holds an epoch other than zero and is no activated session, before any write is issued, then
+    /// [`Withdraw::Store`] for any other write error. The reads go out a group of pages at a time, and no group is
+    /// read behind the one that held a page whose check withdraws. Where the
+    /// client's log write for the marks the reads raised fails, [`Withdraw::Store`] answers for the first page whose
+    /// mark rose, ahead of the withdrawal of the check that ended the reads, and no page write is issued.
     pub fn fence_all<S: Store, L: WatermarkLog>(
         &mut self,
         client: &mut Client<S, L>,
@@ -2152,9 +2201,17 @@ impl Fencing {
     }
 
     /// Each page in `pages` must index `self.known`. Reads the unfenced ones in page order and checks each as its
-    /// read returns ([`Fencing::checked`]), so the first page that withdraws ends the reads and no later page is
-    /// read; then writes each read page back with the tenure's session as its fence by an exact-version
-    /// compare-and-swap on its read version. Returns [`Progress::Done`] when every page in `pages` is fenced.
+    /// read returns: [`Fencing::checked`] first, and then the fence of a page that passed, which must hold epoch
+    /// zero, as an empty page's fence and a seal do, or be an activated session ([`Session::is_activated`]); any
+    /// other fence refuses the page as [`Withdraw::Malformed`].
+    /// The first page that withdraws ends the reads: [`Client::read_until`] reads a group of pages at a time, and no
+    /// group is read behind the one that held that page. The step then writes each read page back with
+    /// the tenure's session as its fence by an exact-version compare-and-swap on its read version. Returns
+    /// [`Progress::Done`] when every page in `pages` is fenced.
+    ///
+    /// The fence step alone takes a page under a fence below the tenure's session, so the test of that fence stands
+    /// here: a re-read answers every such fence as a store regression ([`Fencing::reread`]) before it calls
+    /// [`Fencing::checked`].
     ///
     /// The client's log write for the marks the reads raised follows the last read. Where it fails, the log's error
     /// stands in place of each read whose mark rose and answers in page order, ahead of the withdrawal that ended
@@ -2179,7 +2236,16 @@ impl Fencing {
             let page = *shown
                 .next()
                 .expect("the client shows one read for each key");
-            refusal = self.checked(page, read).err();
+            refusal = match self.checked(page, read) {
+                // A fence that passed the check is at or below the tenure's session. Every tenure writes its
+                // activated session, an empty page holds zero and a seal holds a generation at epoch zero, so a
+                // fence of another epoch that is no activated session is none of the three: the page is refused
+                // before its write, and nothing of it is adopted.
+                Ok(Some(read)) if read.fence as u32 != 0 && !Session::is_activated(read.fence) => {
+                    Some(Withdraw::Malformed { page })
+                }
+                checked => checked.err(),
+            };
             refusal.is_some()
         });
         // A read whose mark the client's log write failed to record returns the log's error, which answers here as

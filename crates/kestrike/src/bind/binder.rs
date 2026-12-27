@@ -21,6 +21,17 @@
 //! it decoded under the owner lock, taken in the call that decoded them, and
 //! of no earlier and no later read of the record. `release`, `release_kept`
 //! and `kestrike-bind` report no digest.
+//!
+//! A caller inside the crate can give that call the digest of the record it
+//! expects. The release compares it with the digest of its locked read
+//! directly behind that read. Where the two differ, the release returns
+//! `BindError::RecordChanged` with its own state directory, ahead of every
+//! device lock, driver write, network restore and the record's unlink: a
+//! release that is given an expected digest changes no driver, network
+//! state or record unless the record it decoded under the owner lock has
+//! that digest. `release`, `release_kept` and `kestrike-bind` give no
+//! expected digest, and each releases the record its state directory holds
+//! at its locked read.
 
 use std::cell::{Cell, RefCell};
 use std::ffi::{OsStr, OsString};
@@ -224,6 +235,15 @@ pub enum BindError {
     /// The first or the confirming lookup of another owner's mappings record
     /// finds an entry, and the read returns `NotFound`. `state_dir` is the
     /// path supplied in `others`.
+    ///
+    /// A release that its caller inside the crate gave an expected digest
+    /// (`Binder::release_digested`) also returns it, with the binder's own
+    /// state directory as `state_dir`, where the record it decoded under the
+    /// owner lock has another SHA-256 (THE RELEASE'S RECORD). That release
+    /// took no device lock, wrote no driver file, restored no network state
+    /// and kept the record. No public call gives an expected digest, so
+    /// `release`, `release_kept` and `kestrike-bind` return the variant for
+    /// another owner's record alone.
     RecordChanged {
         state_dir: PathBuf,
     },
@@ -1554,8 +1574,8 @@ impl<K: Kernel> Binder<K> {
     ) -> Result<Mappings, BindError> {
         let unread = |error| BindError::Mappings(MappingsError::Io(error));
         let owner = lock.directory().metadata().map_err(unread)?.uid();
-        let trusted = Trusted::read(owner).map_err(unread)?;
         let record = checkpoint::step("readRecord", "", || {
+            let trusted = Trusted::read(owner).map_err(MappingsError::Io)?;
             lock.mappings_where(|entry| trusted.admits(entry.uid()) && entry.mode() & 0o022 == 0)
         })
         .map_err(BindError::Mappings)?;
@@ -2562,26 +2582,37 @@ impl<K: Kernel> Binder<K> {
         &self,
         others: &[PathBuf],
     ) -> (Result<Released, BindError>, Vec<super::KeptStaging>) {
-        let (released, kept) = self.release_digested(others);
+        let (released, kept) = self.release_digested(others, None);
         (released.map(|(released, _)| released), kept)
     }
 
     /// [`release_kept`](Self::release_kept) with the digest of the record the release consumed beside its
-    /// outcome. Every release runs through this call, and a caller that wants no digest drops it.
+    /// outcome, for the record of the digest `expected` alone where the caller gives one. Every release
+    /// runs through this call; a caller that wants no digest drops it, and `release_kept` gives no
+    /// expected digest.
     ///
     /// THE RELEASE'S RECORD: the digest of a successful release is the SHA-256, as 64 lowercase hexadecimal
     /// digits, of exactly the bytes that its one read of the record decoded under the owner lock, taken in
     /// the call that decoded them. The release reads the record for the digest at no other time, ahead of
     /// the lock or behind that read. A caller that read the record ahead of the release holds the digest of
     /// its own read, and the two are equal only where the release consumed the bytes that caller read.
+    ///
+    /// A caller that gives the digest of its own read as `expected` has the release hold the two equal:
+    /// the release compares `expected` with the digest of its locked read directly behind that read, ahead
+    /// of the host's instance and boot, of every device lock, driver write and network restore and of the
+    /// record's unlink. Where they differ it returns `RecordChanged` with this binder's state directory and
+    /// leaves each driver, the network state and the record as they were, so it restores or clears no
+    /// record but the one its caller read. The owner lock's sweep of staging entries stands ahead of that
+    /// read, as for every release, so a release that refuses here has made it.
     pub(crate) fn release_digested(
         &self,
         others: &[PathBuf],
+        expected: Option<&str>,
     ) -> (
         Result<(Released, String), BindError>,
         Vec<super::KeptStaging>,
     ) {
-        let (ended, kept) = self.release_read(others);
+        let (ended, kept) = self.release_read(others, expected);
         let absent = |absent| BindError::Mappings(MappingsError::Io(absent));
         (ended.and_then(|found| found.map_err(absent)), kept)
     }
@@ -2592,7 +2623,7 @@ impl<K: Kernel> Binder<K> {
         &self,
         others: &[PathBuf],
     ) -> (Result<Option<Released>, BindError>, Vec<super::KeptStaging>) {
-        let (ended, kept) = self.release_read(others);
+        let (ended, kept) = self.release_read(others, None);
         let found = ended.map(|found| found.ok().map(|(released, _)| released));
         (found, kept)
     }
@@ -2600,6 +2631,7 @@ impl<K: Kernel> Binder<K> {
     fn release_read(
         &self,
         others: &[PathBuf],
+        expected: Option<&str>,
     ) -> (Result<ReleaseRead, BindError>, Vec<super::KeptStaging>) {
         match checkpoint::step("owner", "", || OwnerLock::acquire(&self.state_dir)) {
             Ok(mut lock) => {
@@ -2608,7 +2640,9 @@ impl<K: Kernel> Binder<K> {
                 let looked = || lock.directory().link_metadata(OsStr::new(MAPPINGS_NAME));
                 let unrecorded = |error: &io::Error| error.kind() == io::ErrorKind::NotFound;
                 let ended = match read {
-                    Ok((mappings, digest)) => self.released(others, lock, mappings, digest).map(Ok),
+                    Ok((mappings, digest)) => self
+                        .released(others, expected, lock, mappings, digest)
+                        .map(Ok),
                     Err(MappingsError::Io(absent))
                         if unrecorded(&absent) && looked().is_err_and(|look| unrecorded(&look)) =>
                     {
@@ -2625,10 +2659,16 @@ impl<K: Kernel> Binder<K> {
     fn released(
         &self,
         others: &[PathBuf],
+        expected: Option<&str>,
         lock: OwnerLock,
         mappings: Mappings,
         record_sha256: String,
     ) -> Result<(Released, String), BindError> {
+        if expected.is_some_and(|expected| expected != record_sha256) {
+            return Err(BindError::RecordChanged {
+                state_dir: self.state_dir.clone(),
+            });
+        }
         let (instance, boot) = self.host.shown_instance_and_boot().ok_or(BindError::Host)?;
         let earlier = match mappings.check_current(&instance, &boot) {
             Ok(()) => false,

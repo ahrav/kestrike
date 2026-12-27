@@ -1481,7 +1481,8 @@ reaches this far for each kind a bind takes:
   the label that an owner reads at its open, in every build: the mode
   reads no label. A verdict of `accepted` states that
   the four supplies judged the device. It does not state that a build
-  serves it: no shipped build serves either.
+  serves it: the soak run opens kind `nvme` alone, and no other
+  shipped program serves either.
 - `hdd` on a directly attached disk (PCI pair `1d0f:cd02`): it judges
   S1, S2 and, of S3, `shared_namespace=`. S4 refuses for want of a
   mechanism in every shipped build, so no attach of such a disk reads
