@@ -1465,6 +1465,7 @@ enum Answers {
     Each,
     NoPageWrite,
     Throttled { share: u64 },
+    First { most: usize },
 }
 
 #[derive(Clone, Copy)]
@@ -1480,6 +1481,8 @@ struct Timed {
     now: Rc<Cell<u64>>,
     answers: Rc<Cell<Answers>>,
     drawn: Rc<Cell<u64>>,
+    /// `asked` counts page writes that reach `written` during the current call under [`Answers::First`].
+    asked: Rc<Cell<usize>>,
     calls: Rc<RefCell<Vec<(u64, usize)>>>,
 }
 
@@ -1508,6 +1511,14 @@ impl Timed {
             (Answers::Throttled { share }, Key::Page(..)) if self.draw() % 1_000 < share => {
                 Outcome::Throttled
             }
+            (Answers::First { most }, Key::Page(..)) => {
+                let asked = self.asked.get();
+                self.asked.set(asked + 1);
+                match asked < most {
+                    true => self.inner.write(key, write),
+                    false => Outcome::Throttled,
+                }
+            }
             _ => self.inner.write(key, write),
         }
     }
@@ -1526,6 +1537,7 @@ impl Store for Timed {
 
     fn write(&mut self, key: &Key, write: &Write) -> Outcome {
         self.charge(usize::from(matches!(key, Key::Page(..))));
+        self.asked.set(0);
         self.written(key, write)
     }
 
@@ -1540,6 +1552,7 @@ impl Store for Timed {
         pages.sort_unstable();
         pages.dedup();
         assert_eq!(pages.len(), sent, "one request of a page in a call");
+        self.asked.set(0);
         let written = writes.iter().map(|(key, write)| self.written(key, write));
         written.collect()
     }
@@ -1583,6 +1596,7 @@ fn paced(pages: u16, answers: Answers, load: Load, run_us: u64) -> Paced {
             now: Rc::default(),
             answers: Rc::new(Cell::new(Answers::Each)),
             drawn: Rc::new(Cell::new(0x9e37_79b9_7f4a_7c15)),
+            asked: Rc::default(),
             calls: Rc::default(),
         };
         let lane = Lane::inline(
@@ -1754,6 +1768,37 @@ fn a_hundred_invalidates_a_second_with_one_page_write_in_ten_throttled_wait_unde
         median < 100_000,
         "the median wait is {median} us, and the largest {} us",
         paced.waits[paced.waits.len() - 1]
+    );
+}
+
+#[test]
+fn a_store_that_admits_one_page_write_a_call_is_sent_sixteen_and_then_one_or_two_a_call() {
+    let at_once = Load::Every { us: 0, most: 64 };
+    let paced = paced(64, Answers::First { most: 1 }, at_once, 5_000_000);
+    assert_eq!(paced.waits.len(), 64, "every INVALIDATE is acknowledged");
+    let sizes: Vec<usize> = paced.calls.iter().map(|&(_, pages)| pages).collect();
+    assert_eq!(sizes[..7], [16, 1, 2, 1, 2, 1, 2], "{sizes:?}");
+    assert!(sizes[1..].iter().all(|&pages| pages <= 2), "{sizes:?}");
+    let sent: usize = sizes.iter().sum();
+    assert!(sent <= 16 + 2 * 63, "{sent} page writes for 64 commits");
+}
+
+#[test]
+fn a_hundred_invalidates_a_second_over_1024_pages_with_one_page_write_in_ten_throttled_wait_under_a_second()
+ {
+    let every = Load::Every {
+        us: 10_000,
+        most: 3_000,
+    };
+    let mut paced = paced(1024, Answers::Throttled { share: 100 }, every, 40_000_000);
+    assert_eq!(paced.arrivals, 3_000);
+    assert_eq!(paced.waits.len(), 3_000, "every INVALIDATE is acknowledged");
+    paced.waits.sort_unstable();
+    let longest = paced.waits[paced.waits.len() - 1];
+    assert!(
+        longest < 1_000_000,
+        "the longest wait is {longest} us, and the median {} us",
+        paced.waits[paced.waits.len() / 2]
     );
 }
 
