@@ -184,6 +184,8 @@ fn only_eviction_and_the_return_name_the_visited_bit() {
             "evict.rs: use super::word::{self, ABANDONED, ANCHORED, RESERVED, STATE, VISITED, WRITE_MARKS};",
             "reserve.rs: !(FLAGS | VISITED | STATE | POLICY | MARKER | WRITE_MARKS),",
             "reserve.rs: self, FLAGS, INCARNATION, MARKER, POLICY, RANGE_DROPPED, STATE, VISITED, WRITE_FAILED,",
+            "window.rs: if current & VISITED != 0 {",
+            "window.rs: use super::word::{self, ABANDONED, RESERVED, STATE, VISITED, WRITE_MARKS};",
         ]
     );
 }
