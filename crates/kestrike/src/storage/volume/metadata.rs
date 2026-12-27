@@ -28,7 +28,7 @@ use super::super::readiness::{Event, ReadinessError};
 use super::super::recovery::{
     Area, Decision, Elsewhere, FormatId, IoClass, Labeled, LoadRefusal, MetadataOutcome, Persisted,
     Probe, Probed, ROOT_AREA, Recorded, Root, Slot, UNIT_BYTES, Undecodable, Wide, beside,
-    candidates, decide, decide_under, elsewhere, encode_in, probe, unowned, warm_format,
+    candidates, damaged, decide, decide_under, elsewhere, encode_in, probe, unowned, warm_format,
     warm_gate_under,
 };
 use super::attach::{Owner, Volume, map_token};
@@ -187,6 +187,8 @@ pub(super) struct Copies {
     pub(super) root_read: u64,
     /// `nominal` stores the checksums of the nominal slots' probe reads.
     pub(super) nominal: [u32; 2],
+    /// During `Phase::Scan`, a wide slot B probe had a unit before `feed` returned `Probe::Decoded(Err(Undecodable::Invalid))`.
+    pub(super) torn: bool,
 }
 
 impl Copies {
@@ -450,6 +452,7 @@ impl<'a> Metadata<'a> {
                 root_area: (root_area > 0).then(|| vec![0; root_area].into_boxed_slice()),
                 root_read: 0,
                 nominal: [0; 2],
+                torn: false,
             }),
             unit_unwound: false,
             delta: None,
@@ -1086,7 +1089,14 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 }
                 let nominal = metadata.wider.is_none();
                 let step = match metadata.wider.take() {
-                    Some(wide) => wide.feed(self.crc, &metadata.area, block),
+                    Some(wide) => {
+                        let begun = wide.unit().is_some();
+                        let step = wide.feed(self.crc, &metadata.area, block);
+                        let failed = matches!(step, Probe::Decoded(Err(Undecodable::Invalid)));
+                        metadata.copies.torn |=
+                            begun && failed && matches!(metadata.phase, Phase::Scan { .. });
+                        step
+                    }
                     None => match probe(self.crc, &metadata.area, block, slot, true) {
                         // The warm gate judges slot A on the one block this read holds.
                         Probe::Read(wide) if !cold => {
@@ -1405,13 +1415,19 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     }
 
     fn scan(&mut self, pair: (Probed, Probed), after: u64) {
-        if self.metadata.area.block_write() == BlockWrite::Atomic
-            && let Some(outcome) = self.other_root(&pair, after)
-        {
-            return self.end(outcome);
-        }
+        let other = match self.metadata.area.block_write() {
+            BlockWrite::Atomic => self.other_root(&pair, after),
+            BlockWrite::Sealed => None,
+        };
         let torn = self.metadata.wide_a.filter(|_| invalid(&pair.0));
         let next = candidates(&self.metadata.area, torn).find(|&block| block > after);
+        let ends = next.is_none() && matches!(other, None | Some(MetadataOutcome::OtherDevice));
+        if ends && self.damaged_elsewhere(&pair) {
+            return self.end(MetadataOutcome::SlotUnreadable { slot: Slot::B });
+        }
+        if let Some(outcome) = other {
+            return self.end(outcome);
+        }
         if let Some(block) = next {
             if self.metadata.area.block_write() == BlockWrite::Sealed {
                 self.metadata.wider = Some(Wide::candidate(block));
@@ -1432,6 +1448,21 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 self.rooted(!sealed && writes)
             }
             ScanEnd::Decide => self.decided(&pair.0, &pair.1),
+        }
+    }
+
+    fn damaged_elsewhere(&self, pair: &(Probed, Probed)) -> bool {
+        let Labeled::Committed(id) = self.authority.label else {
+            return false;
+        };
+        let lost = matches!(
+            unowned(&pair.0, &pair.1, id),
+            MetadataOutcome::BlankDevice | MetadataOutcome::OtherDevice
+        );
+        let copies = &self.metadata.copies;
+        lost && match copies.root_area.as_deref() {
+            Some(read) => damaged(self.crc, &self.metadata.area, read, id),
+            None => copies.torn,
         }
     }
 

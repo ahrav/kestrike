@@ -1,7 +1,7 @@
 //! The simulation runs one [`Agent`] per host on a simulated network.
 
 use super::HostGate;
-use super::agent::tests::{keys, record, reporting};
+use super::agent::tests::{directory, keys, record, reporting};
 use super::agent::{Agent, HostSample, Inputs, Synced};
 use super::link::tests::run;
 use super::link::{Inbound, Status};
@@ -15,6 +15,7 @@ use crate::failover::records::{Host, ShardRecord, VolumeId};
 use crate::failover::report::Phase;
 use crate::failover::sim::host;
 use crate::failover::withhold::{W_US, Withhold};
+use crate::failover::zone_loop::directory::{Directory, HostProjection};
 use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration};
 use crate::storage::seeded::SplitMix64;
 
@@ -163,7 +164,7 @@ pub(crate) struct Hosts {
     pub(crate) now: u64,
     pub(crate) nodes: Vec<Node>,
     pub(crate) records: Vec<ShardRecord>,
-    placement: Vec<(Host, Partition)>,
+    directory: Directory<HostProjection>,
     pub(crate) delivery_delays: Box<dyn FnMut(Sent) -> Vec<u64>>,
     pub(crate) cut_from_every_peer: Vec<(usize, std::ops::Range<u64>)>,
     pub(crate) witnesses: Vec<Witness>,
@@ -174,17 +175,14 @@ pub(crate) struct Hosts {
     pub(crate) view_us: u64,
 }
 
-fn agent_of(own: Host, boots: u8, peers: &[Host]) -> Agent {
+fn agent_of(own: Host, boots: u8) -> Agent {
     let mut boot = [0x40 | own.get() as u8; 16];
     boot[0] = boots;
-    let peers: Vec<Host> = (peers.iter().copied())
-        .filter(|peer| *peer != own)
-        .collect();
     Agent::new(
         (&HostGate::qualified(), &Source::INITIAL),
         (own, boot, u64::from(boots) * 1_000),
         watch_bounds(),
-        keys(own, &peers),
+        keys(own),
         reporting(own, 3 * H),
     )
     .unwrap()
@@ -199,7 +197,7 @@ impl Hosts {
         let nodes = (peers.iter().enumerate())
             .map(|(at, &own)| Node {
                 host: own,
-                agent: agent_of(own, 1, &peers),
+                agent: agent_of(own, 1),
                 boots: 1,
                 clock_skew: at as u64 * 7 * H,
                 reads_store: true,
@@ -219,7 +217,7 @@ impl Hosts {
             now: 0,
             nodes,
             records,
-            placement,
+            directory: directory(1, &placement),
             delivery_delays: Box::new(|_| vec![0]),
             cut_from_every_peer: Vec::new(),
             witnesses: Vec::new(),
@@ -338,7 +336,7 @@ impl Hosts {
         }
         let sync = node.reads_store.then_some(Synced {
             records: &self.records,
-            placement: &self.placement,
+            directory: &self.directory,
         });
         let inputs = Inputs {
             statuses: &statuses,
@@ -439,10 +437,9 @@ impl Hosts {
     }
 
     pub(crate) fn restart_agent(&mut self, at: usize) {
-        let peers: Vec<Host> = self.placement.iter().map(|(peer, _)| *peer).collect();
         let node = &mut self.nodes[at];
         node.boots += 1;
-        node.agent = agent_of(node.host, node.boots, &peers);
+        node.agent = agent_of(node.host, node.boots);
     }
 
     fn name_standby(&mut self, shard: u32, at: usize) {

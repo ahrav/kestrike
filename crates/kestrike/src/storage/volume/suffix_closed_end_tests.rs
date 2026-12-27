@@ -305,8 +305,7 @@ impl Stage {
         let (read, mut possible) = tenured(&self.records);
         let own = Target::of(read.value());
         let mut client = client(&self.records);
-        let end = (self.owner, END);
-        let certified = certify(&mut client, &mut possible, (&read, own), end);
+        let certified = certify(&mut client, &mut possible, (&read, own), END);
         certified.expect("premise: the owner certifies its suffix");
     }
 

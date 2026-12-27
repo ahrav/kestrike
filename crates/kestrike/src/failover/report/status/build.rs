@@ -48,8 +48,8 @@ use super::MAX_ROWS;
 use super::events::{at, count_one};
 use super::part::{
     ALARMS, Alarmed, Budgets, CLASSES, Class, Events, ExceptionRow, Flags, GENERATION_MAX,
-    LSN_END_MAX, RECEIPTS, ReceiptCount, STANDBYS, Standby, StoreState, ZonePart, closed_at,
-    health_at, need_at, verdict_at,
+    HoldAlarm, LSN_END_MAX, RECEIPTS, ReceiptCount, STANDBYS, Standby, StoreState, ZonePart,
+    closed_at, health_at, need_at, verdict_at,
 };
 use crate::failover::assignment::hmac;
 use crate::failover::bounds::Bounds;
@@ -377,8 +377,12 @@ impl<'a> Builder<'a> {
         };
         part.hosts.verdicts = counts;
         part.unnamed_volumes = zone_status.unnamed.map(u64::from);
-        part.gate_state = zone_status.gate.map(|(state, _)| state);
-        part.gate_reason = zone_status.gate.and_then(|(_, reason)| reason);
+        if let Some(gate) = &zone_status.gate {
+            (part.gate_state, part.gate_reason) = (Some(gate.state), gate.reason);
+            if gate.hold_alarm {
+                part.gate_hold_alarm = HoldAlarm::Raised;
+            }
+        }
         let mut enrolling = std::mem::take(&mut memory.spare);
         enrolling.clear();
         let mut builder = Self {
@@ -495,6 +499,9 @@ impl<'a> Builder<'a> {
         if let Some(unserved) = status.unserved.filter(|unserved| unserved.past) {
             let at = (self.part.tick, self.clock.now_us);
             (self.memory).alarmed((Alarmed::Unserved, status.shard), at, unserved.judged);
+        }
+        if status.moved.is_some() {
+            count_one(&mut self.part.moved_unserved);
         }
         let unread = matches!(status.state, ShardState::Unobserved(_));
         let exposed = standby == Standby::Enrolling && status.exposure_us.is_some();
@@ -662,9 +669,10 @@ impl<'a> Builder<'a> {
         }
     }
 
-    /// The shard's class (ONE-CLASSIFICATION): the survey's fixed classes first; then a lost owner reads `Fresh`;
-    /// then, while the owner's report is fresh, a held restart's diagnostic entry in it ([`held_entry`]) reads
-    /// `Blocked` and otherwise the owner's entry at the record's tenure decides; every other shard reads `Silent`.
+    /// Under ONE-CLASSIFICATION, a fixed survey class takes precedence. For a lost owner, the shard's class is
+    /// `Blocked` where the row is `StandbyUnknown` with `LossUnconfirmed`, and `Fresh` otherwise. Then, while the owner's report is fresh, a held restart's diagnostic entry in it
+    /// ([`held_entry`]) reads `Blocked` and otherwise the owner's entry at the record's tenure decides; every other
+    /// shard reads `Silent`.
     fn class(&self, status: &ShardStatus, records: Option<&ShardRecords>) -> Class {
         let replacing = matches!(status.state, ShardState::Replacing { .. });
         if replacing && status.blocker == Some(Blocker::NoEligibleHost) {
@@ -679,7 +687,12 @@ impl<'a> Builder<'a> {
         let owner = records.record.owner;
         let seen = self.hosts.get(&owner);
         if seen.is_some_and(|seen| seen.verdict == HostEvidence::Lost) {
-            return Class::Fresh;
+            let stranded = (status.state, status.blocker)
+                == (ShardState::StandbyUnknown, Some(Blocker::LossUnconfirmed));
+            return match stranded {
+                true => Class::Blocked,
+                false => Class::Fresh,
+            };
         }
         let Some(report) = seen.and_then(|seen| seen.fresh) else {
             return Class::Silent;
