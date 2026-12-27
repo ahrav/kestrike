@@ -263,6 +263,7 @@ pub(super) fn row(row: &PeerRow) -> abi::PeerRow {
                 activations,
                 active,
             },
+        other_version: _,
     } = *row;
     let (owner_nonce, shard, generation, epoch, host) = match active {
         Some(ActiveSession {
