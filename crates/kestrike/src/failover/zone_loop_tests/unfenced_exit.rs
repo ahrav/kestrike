@@ -557,6 +557,7 @@ fn a_volume_loss_behind_the_exit_s_start_keeps_the_seal_ahead_of_every_detach() 
     let mut sealed = false;
     for _ in 0..FLIP_TICKS {
         let (tick, outcomes) = round(&mut cell);
+        assert!(sealed || detaches(&cell, &named) == 0, "{outcomes:?}");
         if effects(&outcomes).contains(&Replaced::Sealed) {
             let judged = read(&tick, 1).judgement;
             assert_eq!(
@@ -565,7 +566,6 @@ fn a_volume_loss_behind_the_exit_s_start_keeps_the_seal_ahead_of_every_detach() 
             );
             sealed = true;
         }
-        assert!(sealed || detaches(&cell, &named) == 0, "{outcomes:?}");
         if cell.shard(1).generation > named.generation {
             break;
         }
@@ -1354,7 +1354,7 @@ fn an_exit_starts_unheld_only_once_every_other_owner_reads_live_or_lost() {
 }
 
 #[test]
-fn a_retained_exit_advances_under_neither_closed_gate_at_a_confirmed_volume_loss() {
+fn a_retained_exit_waits_under_a_closed_gate_and_ends_at_a_confirmed_volume_loss() {
     for lowered in [false, true] {
         let (raised, _granted) = open();
         let (mut cell, named) = unfenced_zone(released());
@@ -1368,18 +1368,20 @@ fn a_retained_exit_advances_under_neither_closed_gate_at_a_confirmed_volume_loss
             }
         }
         assert!(cell.bounds.unfenced_exit().is_none(), "lowered {lowered}");
-        let stood = (creates(&cell), page_fence(&cell, 1));
-        cell.fixture.world.volume(named.active, error());
-        let mut confirmed = false;
-        for _ in 0..60 {
-            let (tick, _) = round(&mut cell);
-            let judged = read(&tick, 1).judgement;
-            confirmed |= judged.health == Some(Health::Lost) && judged.confirmed;
+        let stood = (creates(&cell), page_fence(&cell, 1), page_writes(&cell, 1));
+        for _ in 0..12 {
+            round(&mut cell);
+            let waits = (pending(&cell, 1), creates(&cell), cell.shard(1));
+            assert_eq!(waits, (Some(started.clone()), stood.0, named), "{lowered}");
         }
-        assert!(confirmed, "the survey read the loss confirmed");
-        assert_eq!(pending(&cell, 1), Some(started), "lowered {lowered}");
-        assert_eq!((creates(&cell), page_fence(&cell, 1)), stood);
-        assert_eq!(cell.shard(1), named);
+        cell.fixture.world.volume(named.active, error());
+        cell.run_until(2 * FLIP_TICKS, |cell| {
+            cell.shard(1).generation > named.generation
+        });
+        let kept = receipt(&cell, 1).unwrap();
+        assert_eq!((kept.cause, kept.attempt), (Cause::Loss, started.attempt));
+        let ended = (creates(&cell), page_fence(&cell, 1), page_writes(&cell, 1));
+        assert_eq!(ended, (stood.0 + 1, stood.1, stood.2), "lowered {lowered}");
     }
 }
 

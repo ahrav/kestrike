@@ -996,6 +996,30 @@ fn a_seal_parked_behind_a_withdrawal_s_page_write_is_refused_on_its_version() {
 }
 
 #[test]
+fn a_seal_reads_the_spare_s_name_behind_its_page_read() {
+    use super::retire::{Retirement, Role, Trigger};
+    let (store, _raised) = replaced();
+    let record = shard_now(&store);
+    let (spare, _) = record.spare.unwrap();
+    let target = Target::of(&record);
+    let request = Retirement::new(shard(), spare, Role::Spare, target, Trigger::VolumeState);
+    let request = request.expect("a retiring trigger");
+    let unsealed = page_now(&store).fence;
+    let inner = store.clone();
+    let hook = hooked(&store, Key::Shard(shard()), Point::AfterRead, move || {
+        assert_eq!(bar(&inner), Ok(PageZero::Unfenced));
+        let retired = reconciler(&inner).retire_spare(shard(), &request);
+        assert!(retired.is_ok(), "the withdrawal behind its page write");
+    });
+    let sealed = seal_through(hook, &store);
+    assert!(sealed.is_err(), "{sealed:?}");
+    assert_eq!(
+        (page_now(&store).fence, shard_now(&store).spare),
+        (unsealed, None)
+    );
+}
+
+#[test]
 fn a_start_writes_at_the_receipt_it_judged_and_latches_no_receipt_that_moved_behind_it() {
     let _raised = WriterHeld::caused();
     let store = completed();
@@ -1036,6 +1060,13 @@ fn a_release_and_a_latch_are_stale_over_a_receipt_that_states_another_cause() {
     let stale = Some(ReconcileError::Stale);
     assert_eq!(reconciler(&store).latch(&gate, exit.request).err(), stale);
     let released = reconciler(&store).release_hold(&release, exit.request);
+    assert_eq!(released.err(), stale);
+    let later = Receipt {
+        attempt: exit.attempt + 1,
+        ..exit.clone()
+    };
+    assert_eq!(reconciler(&store).latch(&gate, &later).err(), stale);
+    let released = reconciler(&store).release_hold(&release, &later);
     assert_eq!(released.err(), stale);
     assert_eq!((receipt_now(&store), versions(&store)), before);
     let held = reconciler(&store).latch(&gate, &exit).unwrap();
@@ -1182,7 +1213,7 @@ fn an_open_exit_ends_as_a_volume_loss_only_behind_a_fence_or_under_another_owner
     let open = start(&store).unwrap().expect("a start");
     let gate = StandbyGate::qualified();
     let before = (receipt_now(&store), versions(&store));
-    let kept = reconciler(&store).end_exit(&gate, shard(), &open);
+    let kept = reconciler(&store).end_exit(&gate, shard(), &open, false);
     assert_eq!(kept.err(), Some(ReconcileError::Conflict));
     assert_eq!((receipt_now(&store), versions(&store)), before);
     let other = super::records::Host::new(shard_record(0).owner.get() + 1).unwrap();
@@ -1193,13 +1224,24 @@ fn an_open_exit_ends_as_a_volume_loss_only_behind_a_fence_or_under_another_owner
     };
     plant_cause(&store, renamed);
     let moved = receipt_now(&store).into_value();
-    let stale = reconciler(&store).end_exit(&gate, shard(), &open);
+    let stale = reconciler(&store).end_exit(&gate, shard(), &open, false);
     assert_eq!(stale.err(), Some(ReconcileError::Stale));
-    let ended = reconciler(&store).end_exit(&gate, shard(), &moved).unwrap();
+    let ended = reconciler(&store)
+        .end_exit(&gate, shard(), &moved, false)
+        .unwrap();
     let ended = ended.into_value();
     let read = (ended.attempt, ended.phase, ended.held, ended.released);
     assert_eq!(
         (read, ended.cause),
         ((1, Phase::Open, false, false), Cause::Loss)
+    );
+    let store = completed();
+    let open = start(&store).unwrap().expect("a start");
+    let lost = reconciler(&store)
+        .end_exit(&gate, shard(), &open, true)
+        .unwrap();
+    assert_eq!(
+        (lost.value().phase, lost.value().cause),
+        (Phase::Open, Cause::Loss)
     );
 }
