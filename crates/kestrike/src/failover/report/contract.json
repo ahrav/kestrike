@@ -1220,7 +1220,7 @@
     "writer.host"
   ],
   "units": {
-    "schema": "report schema version; schema 10 fixes the layout, the label tables, the unavailable encodings, the decoder's field rules and every unit, rate window and counter reset point below; a production build's first sealed report freezes them, and after that a change to any of them, an appended label included, takes a new version; a reader of this build also accepts a schema-9 report, which it reads by the contract of the build that seals it",
+    "schema": "report schema version; schema 10 fixes the layout, the label tables, the unavailable encodings, the decoder's field rules and every unit, rate window and counter reset point below; a production build's first sealed report freezes them, and after that a change to any of them, an appended label included, takes a new version; a reader of this build also accepts a schema-9 report, which it reads under the layout and the label tables of schema 9 as that schema's first contract lists them, with 15 exit labels, 47 recovery checks and 8 end labels; it refuses the whole report of a host for an entry whose label code lies past those tables, the recovery check window at code 48 among them, whichever build sealed it",
     "writer.host": "fleet host identifier",
     "writer.boot": "16-byte nonce, hex, drawn when the writer starts; a new value restarts the sequence and every count whose reset identity is writer.boot",
     "sequence": "reports this writer boot sealed, counting from 1",
