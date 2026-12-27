@@ -9863,6 +9863,12 @@ fn a_lookup_through_a_descriptor_link_is_refused_on_the_kernel_s_word() {
 /// `NotFound` as absence reads none. The rule makes one `openat2` call for an entry that stands under `proc`, a
 /// second for one that both lookups find absent, and none for the asset tag, which reads under each answer: an
 /// entry under `sys` is not opened.
+///
+/// The rows of a refusing answer on the boot ID cannot tell that answer from an absence, since the plain lookup
+/// finds the boot ID under either reading. So each such answer is also given for an absent name, on the rule's
+/// first call alone: read as an absence it would pass, by a second call that the kernel answers, and it is
+/// refused behind one call. `ENOENT` and `ENOTDIR` for a link to itself, whose plain lookup fails with `ELOOP`,
+/// are refused the same way: an error of the plain lookup other than absence vouches for nothing.
 #[test]
 fn an_entry_under_proc_whose_lookup_the_kernel_does_not_vouch_for_counts_as_covered() {
     exact_child::run(
@@ -9990,6 +9996,59 @@ fn an_entry_under_proc_whose_lookup_the_kernel_does_not_vouch_for_counts_as_cove
                     Err(io::ErrorKind::Other),
                     "the probe of a name the plain lookup finds absent, answered a number below -1, with \
                      error number {stale} left by an earlier call"
+                );
+            }
+            for (answer, what) in [
+                (Err(libc::ELOOP), "ELOOP"),
+                (Err(libc::ENOSYS), "ENOSYS"),
+                (Err(libc::EACCES), "EACCES"),
+                (Err(libc::EPERM), "EPERM"),
+                (Err(libc::EMFILE), "EMFILE"),
+                (Err(0), "0, no descriptor of the call's"),
+            ] {
+                let mut asked = 0;
+                let shown = super::fixture::answered(
+                    &filter,
+                    || {
+                        let shown = host.kernel(&absent).map(Host::read);
+                        shown.map_err(|refused| refused.kind())
+                    },
+                    |_call| {
+                        asked += 1;
+                        (asked == 1).then_some(answer)
+                    },
+                );
+                assert_eq!(
+                    (shown, asked),
+                    (Err(io::ErrorKind::Other), 1),
+                    "an absent name and the rule's calls of openat2, the first answered {what} and a \
+                     second left to the kernel"
+                );
+            }
+            let looped = host.proc.join("looped");
+            symlink("looped", &looped).unwrap();
+            assert_eq!(
+                fs::metadata(&looped)
+                    .map(drop)
+                    .map_err(|refused| refused.raw_os_error()),
+                Err(Some(libc::ELOOP)),
+                "premise: the plain lookup of a link to itself fails with another error than absence"
+            );
+            for errno in [libc::ENOENT, libc::ENOTDIR] {
+                let mut asked = 0;
+                let probed = super::fixture::answered(
+                    &filter,
+                    || Host::unheld(&looped).map_err(|refused| refused.kind()),
+                    |_call| {
+                        asked += 1;
+                        (asked == 1).then_some(Err(errno))
+                    },
+                );
+                assert_eq!(
+                    (probed, asked),
+                    (Err(io::ErrorKind::Other), 1),
+                    "the probe of a name whose plain lookup fails with ELOOP, and its calls of openat2, \
+                     the first answered error number {errno} and a second left to the kernel"
                 );
             }
         },
