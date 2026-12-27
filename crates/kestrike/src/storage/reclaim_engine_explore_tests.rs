@@ -319,10 +319,9 @@ impl Driver<'_> {
                 };
             let locator = allocation.locator();
             allocation.mark_written();
-            let completed = allocation
-                .complete(key, u64::MAX, &mut generous())
-                .ok()
-                .expect("a reserved fill completes");
+            let Ok(completed) = allocation.complete(key, u64::MAX, &mut generous()) else {
+                panic!("a reserved fill completes");
+            };
             let id = completed
                 .publish(TRIES, &mut generous())
                 .expect("a completed fill publishes");
@@ -392,7 +391,7 @@ fn run(shape: Shape, seed: u64) -> Vec<String> {
         let domain = storage.domain_report().expect("premise: a live domain");
         let now = (
             driver.fills,
-            storage.maintain_totals().evicted as u64,
+            storage.maintain_totals().evicted,
             driver.taken,
             driver.neighbours,
         );

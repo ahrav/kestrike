@@ -127,6 +127,15 @@ enum Policy {
     /// As `Demand`, with neighbours taken as `Lumpy` takes them for the
     /// first `cold` victims of one fill and as `LumpyHot` from then on.
     DemandThen { extra: u32, cold: u32 },
+    /// The watermark follows the demand, as a reclaim daemon woken for an
+    /// order keeps that order's watermark and falls back to single pages.
+    /// A fill whose first extent charges at least half the charge arms the
+    /// placeable watermark for the next `quiet` fills. While armed,
+    /// headroom is the engine's with `Escalate`'s neighbours past `after`
+    /// victims, cold ones for sixteen victims more and any from then on.
+    /// While not armed, headroom counts free units. A placement with no run
+    /// is served as `DemandThen` serves it, cold for sixteen victims.
+    Armed { after: u32, extra: u32, quiet: u64 },
 }
 
 /// One catalog object: its payload bytes and, while resident, its extents,
@@ -175,6 +184,9 @@ struct Model<'t> {
     policy: Policy,
     /// Victims of the fill in hand.
     episode: u32,
+    /// Fills so far, and the fill at which an `Armed` watermark disarms.
+    clock: u64,
+    armed_until: u64,
     counts: Counts,
 }
 
@@ -312,6 +324,13 @@ impl Model<'_> {
             Policy::Lumpy { extra } => self.evict_lumpy(first, extra, false, self.charge),
             Policy::LumpyHot { extra } => self.evict_lumpy(first, extra, true, self.charge),
             Policy::Demand { .. } | Policy::DemandThen { .. } => self.evict_at_hand(first),
+            Policy::Armed { after, extra, .. } => {
+                if self.clock < self.armed_until && self.episode > after {
+                    self.evict_lumpy(first, extra, self.episode > after + 16, self.charge);
+                } else {
+                    self.evict_at_hand(first);
+                }
+            }
             Policy::Escalate { after, extra, hot } => {
                 if self.episode > after {
                     self.evict_lumpy(first, extra, hot, self.charge);
@@ -389,6 +408,9 @@ impl Model<'_> {
             Policy::Demand { .. } | Policy::DemandThen { .. } => {
                 self.owner.len() as u64 - self.resident_units < self.low_units
             }
+            Policy::Armed { .. } if self.clock >= self.armed_until => {
+                self.owner.len() as u64 - self.resident_units < self.low_units
+            }
             _ => self.alloc.placeable() < self.low_units,
         }
     }
@@ -396,6 +418,12 @@ impl Model<'_> {
     /// One more victim for a placement that found no run of `units` units.
     fn evict_for(&mut self, units: u64) {
         match self.policy {
+            Policy::Armed { extra, .. } => {
+                let first = self.candidate();
+                self.counts.victims += 1;
+                self.episode += 1;
+                self.evict_lumpy(first, extra, self.episode > 16, units);
+            }
             Policy::DemandThen { extra, cold } => {
                 let first = self.candidate();
                 self.counts.victims += 1;
@@ -415,10 +443,16 @@ impl Model<'_> {
     /// placement, with one more victim for each run the placement lacks.
     fn fill(&mut self, key: u32) {
         self.episode = 0;
+        self.clock += 1;
+        let geometry = self.geometry(key);
+        if let Policy::Armed { quiet, .. } = self.policy
+            && geometry.units(0) * 2 >= self.charge
+        {
+            self.armed_until = self.clock + quiet;
+        }
         while self.short() && self.members > 0 {
             self.evict_one();
         }
-        let geometry = self.geometry(key);
         let count = geometry.extents();
         let last = geometry.extent(count - 1).units as u32;
         let mut extents = Vec::with_capacity(count as usize);
@@ -615,6 +649,8 @@ impl Tables {
             low_units: CLEAN_RESERVE + catalog.largest,
             policy,
             episode: 0,
+            clock: 0,
+            armed_until: 0,
             counts: Counts::default(),
         };
         (model, catalog.populations)
@@ -772,7 +808,7 @@ fn shift(shape: Shift, policy: Policy, seed: u64) -> Vec<String> {
 
 const SEEDS: [u64; 8] = [1, 2, 3, 4, 5, 6, 7, 8];
 
-const POLICIES: [Policy; 13] = [
+const POLICIES: [Policy; 15] = [
     Policy::Sieve,
     Policy::Lumpy { extra: 8 },
     Policy::Lumpy { extra: 64 },
@@ -806,6 +842,16 @@ const POLICIES: [Policy; 13] = [
     Policy::DemandThen {
         extra: 64,
         cold: 16,
+    },
+    Policy::Armed {
+        after: 8,
+        extra: 64,
+        quiet: 4096,
+    },
+    Policy::Armed {
+        after: 32,
+        extra: 64,
+        quiet: 4096,
     },
 ];
 
