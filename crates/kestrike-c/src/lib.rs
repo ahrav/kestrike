@@ -36,6 +36,10 @@ use kestrike::native::hosted::boundary;
 #[cfg(not(panic = "unwind"))]
 compile_error!("the C interface's library needs panics that unwind");
 
+/// Returns the generation of the interface's ABI, the header's
+/// `KESTRIKE_ABI_VERSION`, or 0, a number no generation holds, where the call
+/// panicked.
+///
 /// In C: `uint32_t kestrike_version(void)`. The call takes nothing and reads
 /// no state, so a program may make it at any time and from any thread.
 #[unsafe(no_mangle)]

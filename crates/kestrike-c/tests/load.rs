@@ -25,6 +25,9 @@ use std::process::Command;
 
 use shipped::output;
 
+/// What a probe prints where it loaded the library, read the interface's
+/// generation from the version call and found no shared SPDK or DPDK library
+/// in its map.
 const LOADED: &str = "version 3\nmapped 0\n";
 
 /// The opening of a shared SPDK or DPDK library's file name.
