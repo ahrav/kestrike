@@ -1,0 +1,40 @@
+{
+  "key": {
+    "row": "s2-hdd-acceptance-atomic-unit",
+    "mode": "live",
+    "command": [
+      "scripts/tool.sh",
+      "verify-receipts",
+      "row",
+      "--ledger",
+      "verification/invariants/ledger.json",
+      "--project",
+      "verification/invariants/project.yaml",
+      "--row",
+      "s2-hdd-acceptance-atomic-unit",
+      "--job",
+      "workspace",
+      "--package",
+      "kestrike",
+      "--target",
+      "storage_unit",
+      "--test",
+      "storage::device::acceptance_tests::a_sealed_verdict_holds_a_derived_unit_of_whole_512_byte_sectors_below_4096_bytes"
+    ],
+    "inputs": {
+      "crates/kestrike/src/storage/device/acceptance_tests.rs": "e0e14fc01e8959e2f86075a2e48aca2f9e5e7bf5df8818a6e248fcdf1cc195a2"
+    },
+    "tool": {
+      "name": "verify-receipts",
+      "version": null,
+      "sha256": "c77bf70234882f87a9698d9407dd8d8c287c71081354837884ca2347c031548e"
+    },
+    "outcome": "credited",
+    "detail": "kestrike storage_unit: workspace credited at 37cc527b861dc8a150ad585aacc113697c1cf932; storage::device::acceptance_tests::a_sealed_verdict_holds_a_derived_unit_of_whole_512_byte_sectors_below_4096_bytes ... ok"
+  },
+  "run": {
+    "started": "2026-12-27T23:16:51Z",
+    "seconds": 69.939,
+    "commit": "37cc527b861dc8a150ad585aacc113697c1cf932"
+  }
+}

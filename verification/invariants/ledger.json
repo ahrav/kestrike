@@ -39,7 +39,7 @@
         "expect": "a fill of a version invalidated at g is admitted at g + 1"
       },
       "oracle": "The test's expected refusal is the fill of the version the earlier tenure acknowledged, read from coverage admission after the successor's fence, not from the fill's own return alone.",
-      "status": "open"
+      "status": "credited"
     },
     {
       "id": "i2-hdd-invalidation-across-generation",
@@ -78,7 +78,7 @@
         "expect": "a fill of a version invalidated at g is admitted at g + 1"
       },
       "oracle": "The test's expected refusal is the fill of the version the earlier tenure acknowledged, read from coverage admission after the successor's fence, not from the fill's own return alone.",
-      "status": "open"
+      "status": "credited"
     },
     {
       "id": "i3-ebs-deposed-page-write-withdraws",
@@ -116,7 +116,7 @@
         "expect": "the buffered reply is dropped"
       },
       "oracle": "The fixture chooses the two sessions and records the held invalidation and send count independently of the old owner’s page-write result.",
-      "status": "open"
+      "status": "credited"
     },
     {
       "id": "i3-hdd-non-naming-read-withdraws",
@@ -154,7 +154,7 @@
         "expect": "an owner the record no longer names admits nothing"
       },
       "oracle": "Each case writes a known independent record change and observes the resulting state, admission and flip fields. The expected order is generation before attempt; an admitted read after the owner field changed violates the same oracle.",
-      "status": "open"
+      "status": "credited"
     },
     {
       "id": "i4-ebs-checkpoint-chunk-damage-is-local",
@@ -192,7 +192,7 @@
         "expect": "a row changed under its unit's chunk crc loads with its unit"
       },
       "oracle": "The fixture starts from the captured pre-fault list and removes entries whose rows span the independently selected unit. Resealing supplies counterfeit checksum evidence for the changed row and leaves the expected pre-fault set unchanged.",
-      "status": "open"
+      "status": "credited"
     },
     {
       "id": "i4-nvme-mixed-sectors-refuse-on-identity",
@@ -230,7 +230,7 @@
         "expect": "the root block's reader reads the mixed landing as Ok("
       },
       "oracle": "The fixture constructs CRC-valid mixtures from differing write identities and records their origin independently of the readers. No complete source write holds the hybrid bytes, and each reader has a fixed refusal for them.",
-      "status": "open"
+      "status": "credited"
     },
     {
       "id": "i4-hdd-mixed-sectors-refuse-on-identity",
@@ -268,7 +268,7 @@
         "expect": "the root block's reader reads the mixed landing as Ok("
       },
       "oracle": "The fixture constructs CRC-valid mixtures from differing write identities and records their origin independently of the readers. No complete source write holds the hybrid bytes, and each reader has a fixed refusal for them.",
-      "status": "open"
+      "status": "credited"
     },
     {
       "id": "i6-ebs-warm-after-simulated-process-death",
@@ -307,7 +307,7 @@
         "expect": "left: Err(\"RetainedSetServed\")"
       },
       "oracle": "The object numbers independently generate S and each payload, with object 5 selected as the sole exclusion. The frozen input mutant withholds the warm source despite unchanged media, as in the adjacent control, and should fail assert_retained with RetainedSetServed.",
-      "status": "open"
+      "status": "credited"
     },
     {
       "id": "s2-ebs-acceptance-atomic-unit",
@@ -345,7 +345,7 @@
         "expect": "lbads 9, standard 0 on ebs: S2 is Sealed exactly for a unit of whole 512-byte sectors below 4,096 bytes on nvme and hdd"
       },
       "oracle": "The test computes the allowed byte interval and sector multiple independently of block_write, and checks literal byte counts and S2 verdicts in the second pass. The first pass also checks typed malformed readings and requires the 4096-byte boundary to be reached.",
-      "status": "open"
+      "status": "credited"
     },
     {
       "id": "s2-nvme-acceptance-atomic-unit",
@@ -383,7 +383,7 @@
         "expect": "lbads 9, standard 0 on nvme: S2 is Sealed exactly for a unit of whole 512-byte sectors below 4,096 bytes on nvme and hdd"
       },
       "oracle": "The test computes the allowed byte interval and sector multiple independently of block_write, and checks literal byte counts and S2 verdicts in the second pass. The first pass also checks typed malformed readings and requires the 4096-byte boundary to be reached.",
-      "status": "open"
+      "status": "credited"
     },
     {
       "id": "s2-hdd-acceptance-atomic-unit",
@@ -421,7 +421,7 @@
         "expect": "lbads 9, standard 0 on hdd: S2 is Sealed exactly for a unit of whole 512-byte sectors below 4,096 bytes on nvme and hdd"
       },
       "oracle": "The test computes the allowed byte interval and sector multiple independently of block_write, and checks literal byte counts and S2 verdicts in the second pass. The first pass also checks typed malformed readings and requires the 4096-byte boundary to be reached.",
-      "status": "open"
+      "status": "credited"
     },
     {
       "id": "s3-nvme-shared-namespace-refuses",
@@ -459,7 +459,7 @@
         "expect": "nvme on 1d0f:cd01: with the sharing bit set S3 reads Accepted(SingleReach)"
       },
       "oracle": "The test sets NMIC bit 0 and independently specifies a SingleReach verdict for the clear control, SharedNamespace for the set case, and equality for the remaining slots.",
-      "status": "open"
+      "status": "credited"
     },
     {
       "id": "s3-hdd-shared-namespace-refuses",
@@ -497,7 +497,7 @@
         "expect": "hdd on 1d0f:8061: with the sharing bit set S3 reads Accepted(SingleReach)"
       },
       "oracle": "The test sets NMIC bit 0 and independently specifies a SingleReach verdict for the clear control, SharedNamespace for the set case, and equality for the remaining slots.",
-      "status": "open"
+      "status": "credited"
     }
   ],
   "excluded": [

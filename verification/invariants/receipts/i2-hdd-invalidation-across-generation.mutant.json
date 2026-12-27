@@ -1,0 +1,40 @@
+{
+  "key": {
+    "row": "i2-hdd-invalidation-across-generation",
+    "mode": "mutant",
+    "command": [
+      "scripts/tool.sh",
+      "verify-receipts",
+      "row",
+      "--ledger",
+      "verification/invariants/ledger.json",
+      "--project",
+      "verification/invariants/project.yaml",
+      "--row",
+      "i2-hdd-invalidation-across-generation",
+      "--job",
+      "workspace",
+      "--package",
+      "kestrike",
+      "--target",
+      "failover_unit",
+      "--test",
+      "host::serve::record_tests::label_tests::generation_tests::an_invalidation_acknowledged_at_g_refuses_its_fill_at_g_plus_one"
+    ],
+    "inputs": {
+      "crates/kestrike/src/host/serve_generation_tests.rs": "d32b5299bde8debebbe50336e2a658564416e9679ddecd4bd287abf93fcc65a7"
+    },
+    "tool": {
+      "name": "verify-receipts",
+      "version": null,
+      "sha256": "c77bf70234882f87a9698d9407dd8d8c287c71081354837884ca2347c031548e"
+    },
+    "outcome": "mismatch",
+    "detail": "host::serve::record_tests::label_tests::generation_tests::an_invalidation_acknowledged_at_g_refuses_its_fill_at_g_plus_one FAILED: a fill of a version invalidated at g is admitted at g + 1"
+  },
+  "run": {
+    "started": "2026-12-27T19:36:33Z",
+    "seconds": 399.506,
+    "commit": "37cc527b861dc8a150ad585aacc113697c1cf932"
+  }
+}

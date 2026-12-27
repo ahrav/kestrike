@@ -1,0 +1,40 @@
+{
+  "key": {
+    "row": "i4-nvme-mixed-sectors-refuse-on-identity",
+    "mode": "live",
+    "command": [
+      "scripts/tool.sh",
+      "verify-receipts",
+      "row",
+      "--ledger",
+      "verification/invariants/ledger.json",
+      "--project",
+      "verification/invariants/project.yaml",
+      "--row",
+      "i4-nvme-mixed-sectors-refuse-on-identity",
+      "--job",
+      "workspace",
+      "--package",
+      "kestrike",
+      "--target",
+      "storage_unit",
+      "--test",
+      "storage::recovery::sector_tests::a_crc_keeping_landing_whose_later_sectors_all_carry_another_write_s_identity_takes_its_tear_row"
+    ],
+    "inputs": {
+      "crates/kestrike/src/storage/recovery/sector_tests.rs": "b2ed54d5590452c3ac54004ff53c6da64103267e22c6a5e6df9c2be8d5549196"
+    },
+    "tool": {
+      "name": "verify-receipts",
+      "version": null,
+      "sha256": "c77bf70234882f87a9698d9407dd8d8c287c71081354837884ca2347c031548e"
+    },
+    "outcome": "credited",
+    "detail": "kestrike storage_unit: workspace credited at 37cc527b861dc8a150ad585aacc113697c1cf932; storage::recovery::sector_tests::a_crc_keeping_landing_whose_later_sectors_all_carry_another_write_s_identity_takes_its_tear_row ... ok"
+  },
+  "run": {
+    "started": "2026-12-27T19:20:30Z",
+    "seconds": 70.562,
+    "commit": "37cc527b861dc8a150ad585aacc113697c1cf932"
+  }
+}
