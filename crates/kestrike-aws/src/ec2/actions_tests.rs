@@ -2258,16 +2258,23 @@ fn the_adapter_builds_only_for_its_zone_and_an_io2_spec_and_creates_only_a_layou
         iops: 4_000,
         kms_key: None,
     };
-    let mut adapter = VolumeActions::new(offline("us-east-1"), &bounds, four).unwrap();
-    for units in [(4 << 18) - 1, 4 << 18] {
+    // A volume of 4 GiB holds 4 << 18 units, and a layout fits it with two payload units left.
+    for (units, sends) in [(4 << 18, 0), ((4 << 18) - 1, 0), ((4 << 18) - 2, 1)] {
+        let replay = Replay::new([ok(&fixture("create-volume.xml"))]);
+        let mut adapter = actions_with(client(replay.clone(), "fake", DEADLINE), four.clone());
         let layout = Layout {
             units,
             slots: 3,
             slot_units: 3,
             entries: 64,
         };
-        let refused = adapter.create(TOKEN, layout);
-        assert_eq!(refused, Err(CreateError::Unknown), "{units} units");
+        let created = adapter.create(TOKEN, layout);
+        let expected = match sends {
+            0 => Err(CreateError::Unknown),
+            _ => Ok(VolumeId::new(CREATED).unwrap()),
+        };
+        assert_eq!(created, expected, "{units} units");
+        assert_eq!(replay.count(), sends, "{units} units");
     }
 }
 

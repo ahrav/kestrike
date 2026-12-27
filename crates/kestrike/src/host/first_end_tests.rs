@@ -13,7 +13,10 @@ use super::duties::STATUS_US;
 use super::duties::step_tests::fill;
 use super::duties::tests::{Filling, periods};
 use super::fencer::Release;
-use super::fencer_tests::{Driving, commands, connected, fencer_of, shared_table, stop};
+use super::fencer_tests::{
+    Driving, LOOK_READS, SLOT_READS, behind_the_look, commands, connected, fencer_of, shared_table,
+    stop,
+};
 use super::incarnation::{
     Announce, Composition, Device, Held, Opening, Serving, Stopped, incarnate,
 };
@@ -85,6 +88,15 @@ impl<F: fresh::Device> fresh::Device for Exiting<'_, F> {
 
     fn report(&mut self) -> Result<Vec<u8>, Failed> {
         self.device.report()
+    }
+
+    fn look(
+        &mut self,
+        fenced: &Fenced,
+        units: u64,
+        session: &crate::storage::Session,
+    ) -> Result<Option<crate::storage::Unwritten>, Failed> {
+        self.device.look(fenced, units, session)
     }
 
     fn write(
@@ -163,10 +175,14 @@ fn first_start(exits: Exits) -> Volume {
                 Written::Failed => Fault::Status(FAILING),
                 Written::Outstanding => Fault::DropCommand,
             };
-            (Some(fault), &["register", "acquire", "report"], 1)
+            (
+                Some(fault),
+                &["register", "acquire", "report"],
+                LOOK_READS + 1,
+            )
         }
     };
-    let clock = Driving::new(&control, [fault]);
+    let clock = Driving::new(&control, behind_the_look([fault]));
     let mut fencer = fencer_of(disk, own, &arena, &clock);
     let run = catch_unwind(AssertUnwindSafe(|| {
         fresh_tests::fresh_of(shard(), fresh_tests::holder())
@@ -221,8 +237,8 @@ fn first_start(exits: Exits) -> Volume {
     let submitted = submitted.get();
     assert_eq!(
         submitted.is_some(),
-        medium == 1,
-        "{exits:?}: the activation write is the one medium command"
+        medium == LOOK_READS + 1,
+        "{exits:?}: the activation write is the one medium command behind the look's reads"
     );
     if let Some((unit, bytes)) = submitted {
         assert_eq!(unit, ACTIVATION_UNIT, "{exits:?}");

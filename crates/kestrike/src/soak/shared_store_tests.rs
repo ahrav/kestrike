@@ -35,6 +35,7 @@ pub(super) struct Run {
     pub(super) writes: usize,
     pub(super) format: Option<FormatId>,
     pub(super) attempts: u32,
+    pub(super) session: u64,
     pub(super) label: String,
 }
 
@@ -89,6 +90,7 @@ pub(super) fn run_as(
         label,
     } = open(lock, &bound).unwrap();
     let attempts = read.read().value().attempts;
+    let tenured = session.get();
     let records = renewing(&mut client, read);
     assert!(records.is_none(), "a shared run holds no store handle");
     let (storage, _) = fixture();
@@ -142,6 +144,7 @@ pub(super) fn run_as(
         writes: control.accepted(Operation::Write),
         format,
         attempts,
+        session: tenured,
         label: std::fs::read_to_string(label_path(lock.state_dir())).unwrap_or_default(),
     }
 }
@@ -170,12 +173,13 @@ fn refused_unchanged(
     device: &Media,
     table: &Control,
     outcome: MetadataOutcome,
-) {
+) -> Run {
     let before = device.borrow().clone();
     let run = run(lock, device, table);
     assert_eq!(run.failure, refused(outcome), "{run:?}");
     assert_eq!(run.writes, 0, "{run:?}");
     assert!(*device.borrow() == before, "a byte changed: {run:?}");
+    run
 }
 
 #[test]
@@ -560,6 +564,46 @@ fn an_earlier_form_store_refused_once_is_refused_at_every_later_run() {
     drop((first, second));
     remove(&first_state);
     remove(&second_state);
+}
+
+#[test]
+fn an_earlier_form_store_ends_format_mismatch_over_two_format_ids_at_every_run_while_its_session_passes_both_roots()
+ {
+    let (device, other) = (media(MEDIA), media(MEDIA));
+    let (table, apart) = (registry(), registry());
+    let (first_state, mut first) = scratch("shared-two-ids-first");
+    let (second_state, mut second) = scratch("shared-two-ids-second");
+    let lower = run(&mut first, &device, &table);
+    let _ = run(&mut second, &other, &apart);
+    let higher = run(&mut second, &other, &apart);
+    assert_eq!((lower.failure, higher.failure), (None, None));
+    assert!(
+        lower.format.is_some() && higher.format.is_some() && lower.format != higher.format,
+        "premise: two format IDs: {lower:?} {higher:?}"
+    );
+    assert!(
+        lower.session < higher.session,
+        "premise: two sessions: {lower:?} {higher:?}"
+    );
+    device.borrow_mut()[4096..8192].copy_from_slice(&other.borrow()[4096..8192]);
+    let (state, mut lock) = scratch("shared-two-ids-earlier");
+    let mismatch = MetadataOutcome::FormatMismatch;
+    refused_unchanged(&mut lock, &device, &table, mismatch);
+    std::fs::remove_file(label_path(&state)).unwrap();
+    let mut past = 0;
+    for _ in 0..6 {
+        let held = refused_unchanged(&mut lock, &device, &table, mismatch);
+        assert_eq!(held.label, "", "the store holds no label record: {held:?}");
+        past += u32::from(held.session > higher.session);
+    }
+    assert!(
+        past >= 2,
+        "premise: two runs or more under a session above both roots, {past} seen"
+    );
+    drop((first, second, lock));
+    remove(&first_state);
+    remove(&second_state);
+    remove(&state);
 }
 
 #[test]

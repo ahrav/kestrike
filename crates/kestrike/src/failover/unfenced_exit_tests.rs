@@ -693,6 +693,15 @@ impl Device for Tap<'_> {
         Device::report(self.card)
     }
 
+    fn look(
+        &mut self,
+        fenced: &Fenced,
+        units: u64,
+        session: &crate::storage::Session,
+    ) -> Result<Option<crate::storage::Unwritten>, Failed> {
+        self.card.look(fenced, units, session)
+    }
+
     fn write(
         &mut self,
         fenced: &Fenced,
@@ -733,7 +742,7 @@ fn the_activation_record_behind_the_report_holds_the_volume_and_the_session_alon
         .encode(Crc32c::detect(), &mut expected);
     assert_eq!(tap.written, [expected]);
     let commands = [
-        "record", "host", "register", "acquire", "report", "write", "read",
+        "record", "host", "register", "acquire", "report", "look", "write", "read",
     ];
     assert_eq!(host.commands(), commands);
     let record = shard_now(&store);
@@ -818,7 +827,7 @@ fn a_host_refused_at_the_seal_pays_one_bump_an_attempt_and_none_behind_the_detac
     let sealed = versions(&store);
     assert_eq!(host.acquire(store.clone()).unwrap_err(), sealed_refusal());
     assert_eq!(versions(&store), [sealed[0] + 2, sealed[1]]);
-    assert_eq!((shard_now(&store).attempts, host.commands().len()), (1, 7));
+    assert_eq!((shard_now(&store).attempts, host.commands().len()), (1, 8));
     let fence = seal_over(GENERATION);
     for attempt in 2..=4_u32 {
         let held = host.restart(&store).unwrap_err();
@@ -828,7 +837,7 @@ fn a_host_refused_at_the_seal_pays_one_bump_an_attempt_and_none_behind_the_detac
         let now = [sealed[0] + 1 + u64::from(attempt), sealed[1]];
         assert_eq!(versions(&store), now);
         assert_eq!(shard_now(&store).attempts, attempt);
-        assert_eq!(host.commands().len(), 7 + 6 * (attempt as usize - 1));
+        assert_eq!(host.commands().len(), 8 + 6 * (attempt as usize - 1));
         assert_eq!(flip(&store, &read), Err(ReconcileError::Stale));
     }
     detach(&mut host.plane);
@@ -852,7 +861,7 @@ fn page_0_reads_by_its_fence_and_an_earlier_generation_s_seal_is_no_fence_of_thi
         (EARLIER, PageZero::Unfenced),
         (own - (1 << 32), PageZero::Unfenced),
         (own, PageZero::Unfenced),
-        (OWN, PageZero::Fenced),
+        (OWN, PageZero::Unjudged),
         (seal_over(GENERATION), PageZero::Sealed),
         (own | 1, PageZero::Unjudged),
         (seal_over(GENERATION) | 2, PageZero::Unjudged),
@@ -861,9 +870,18 @@ fn page_0_reads_by_its_fence_and_an_earlier_generation_s_seal_is_no_fence_of_thi
     let served = ShardRecord { cut: 1, ..record };
     for (fence, reading) in table {
         assert_eq!(PageZero::read(fence, &record), reading, "{fence:#x}");
-        let kept = reading == PageZero::Fenced;
-        let behind = if kept { reading } else { PageZero::Unjudged };
-        assert_eq!(PageZero::read(fence, &served), behind, "{fence:#x}");
+        assert_eq!(
+            PageZero::read(fence, &served),
+            PageZero::Unjudged,
+            "{fence:#x}"
+        );
+    }
+    let bumped = ShardRecord {
+        attempts: 1,
+        ..record
+    };
+    for tenure in [bumped, ShardRecord { cut: 1, ..bumped }] {
+        assert_eq!(PageZero::read(OWN, &tenure), PageZero::Fenced);
     }
 }
 
