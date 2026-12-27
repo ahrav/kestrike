@@ -4,7 +4,9 @@
 //! [`DmaMode::select`] admits two postures: VA IOVAs with a guest IOMMU and
 //! VFIO in IOMMU mode, or PA IOVAs on an allowlisted host with no guest IOMMU
 //! and VFIO in no-IOMMU mode. Every other combination is contradictory or
-//! unsupported and refused, so the mode is observed, never inferred.
+//! unsupported and refused, so the mode is observed, never inferred. A start
+//! reads the rule's two host observations ahead of its environment as well
+//! ([`DmaObserved`]), through the port's own readers.
 
 use std::ffi::c_void;
 use std::fs::{self, File};
@@ -135,10 +137,14 @@ impl DmaMode {
 /// registration acts on, so an implementation reports exactly what the
 /// native layer returned. Native call errors carry the error number;
 /// [`physical_addresses`](Self::physical_addresses) reports the failing page index.
+/// A start calls [`guest_iommu`](Self::guest_iommu) and
+/// [`vfio_no_iommu`](Self::vfio_no_iommu) ahead of its environment as well
+/// ([`DmaObserved::read`]), so an implementation of those two needs no
+/// initialized environment and acquires nothing.
 pub(crate) trait DmaPort {
     fn iova_mode(&self) -> IovaMode;
     /// Whether the kernel's IOMMU class lists a guest IOMMU unit; `None`
-    /// when the class cannot be read.
+    /// when the class cannot be read or a mount covers it.
     fn guest_iommu(&self) -> Option<bool>;
     /// Whether VFIO runs in no-IOMMU mode; `None` when the mode cannot be read.
     fn vfio_no_iommu(&self) -> Option<bool>;
