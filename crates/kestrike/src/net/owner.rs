@@ -5149,7 +5149,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     fn withdrawal_event(&mut self, withdraw: Withdraw, now_us: u64) {
         use crate::failover::serving::{Cause, Event};
         let cause = match withdraw {
-            Withdraw::NewerFence { page, fence } => Some(Cause::NewerFence { page, fence }),
+            Withdraw::NewerFence { page, fence } => reported!(Cause::NewerFence { page, fence }),
             Withdraw::Store(StoreError::Regression(_)) => Some(Cause::Regression),
             _ => None,
         };
@@ -6620,3 +6620,28 @@ fn transmit<'a, T: Datagrams<'a>>(
         Err(_) => Sent::Failed,
     }
 }
+
+#[cfg(test)]
+thread_local! {
+    /// When `FENCE_UNREPORTED` is true, `Owner::withdrawal_event` resets the flag on the next `Withdraw::NewerFence` and suppresses its event for the serving authority.
+    pub(super) static FENCE_UNREPORTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(not(test))]
+macro_rules! reported {
+    ($cause:expr) => {
+        Some($cause)
+    };
+}
+
+#[cfg(test)]
+macro_rules! reported {
+    ($cause:expr) => {
+        match FENCE_UNREPORTED.take() {
+            true => None,
+            false => Some($cause),
+        }
+    };
+}
+
+use reported;
