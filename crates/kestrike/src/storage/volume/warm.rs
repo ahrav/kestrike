@@ -538,6 +538,7 @@ pub(super) struct Converted {
 }
 
 impl Converted {
+    /// If `cause` is `Some(c)` and `c.droppable()` is true, `refuse` stores the refusal and cause only in an empty refusal slot and returns `false`. Otherwise, `refuse` stores both unconditionally and returns `true`.
     fn refuse(&mut self, refusal: LoadRefusal, cause: Option<LoadCause>) -> bool {
         let holds = !cause.is_some_and(LoadCause::droppable);
         if holds || self.refusal.is_none() {
@@ -1289,6 +1290,7 @@ pub(super) struct Warm {
     sample: (Option<u64>, Reading),
     /// Conversions dispatched and not yet landed.
     converting: usize,
+    /// `deferred` retains the first `Unloadable` piece refusal with a droppable cause, along with that cause.
     deferred: Option<(LoadRefusal, Option<LoadCause>)>,
     units: usize,
     payload: usize,

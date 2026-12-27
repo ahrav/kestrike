@@ -115,12 +115,11 @@ fn under_header(version: u16, digest: &str) -> Vec<u8> {
     file
 }
 
-const MOVE_ASIDE: &str = "with the service stopped, move each kept staging entry aside by hand, put no staging \
-                          entry in the place of `watermark`, restore a missing or damaged `watermark` as the \
-                          store-degraded runbook states, and open the directory again";
+const KEPT_STEP: &str = "with the service stopped, move no kept staging entry and put no file in the place of \
+                         `watermark` or under a staging name; see RB-control-plane step 3";
 const WRITER_FIRST: &str = "with the service stopped, keep the `watermark` and each kept staging entry in place \
                             and run the binary that wrote the `watermark`, which reads it or names its damage; \
-                            move aside by hand only a staging entry that binary keeps as well";
+                            a staging entry that binary keeps as well goes by that binary's own line";
 const KEPT_FAILED: &str = "with the service stopped, keep the `watermark` and each kept staging entry in place \
                            and restore nothing: the read of the `watermark` failed and told no format version: \
                            Too many levels of symbolic links (os error 40)";
@@ -764,7 +763,8 @@ mod init {
         assert_eq!(second.status.code(), Some(4), "{}", stderr(&second));
         let named = format!(
             "kept the staging entry \"watermark.tmp\" in {}: bytes its record's proof refuses; with the \
-             service stopped, move each kept staging entry aside by hand",
+             service stopped, move no kept staging entry and put no file in the place of `watermark` or under a \
+             staging name; see RB-control-plane step 3",
             state.display()
         );
         assert!(stderr(&second).contains(&named), "{}", stderr(&second));
@@ -871,7 +871,7 @@ mod init {
             "the file `watermark` states format version 4, this build reads versions 2 and 3; {WRITER_FIRST}"
         );
         let rows = [
-            ("a watermark this build reads", Some(MARKED), MOVE_ASIDE),
+            ("a watermark this build reads", Some(MARKED), KEPT_STEP),
             ("a watermark of version 4", Some(&unread[..]), &writer[..]),
             ("a symbolic link at the watermark's name", None, KEPT_FAILED),
         ];
@@ -2764,7 +2764,7 @@ mod runs {
             let unread = cause.starts_with("format version");
             let step = match unread {
                 true => format!("the file `watermark` states {cause}; {WRITER_FIRST}"),
-                false => MOVE_ASIDE.to_owned(),
+                false => KEPT_STEP.to_owned(),
             };
             let stand = (
                 fs::read(&watermark).unwrap() == file,
