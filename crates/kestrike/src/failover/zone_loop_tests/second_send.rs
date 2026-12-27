@@ -389,7 +389,7 @@ impl VolumeSource for Clocked<'_> {
 }
 
 #[test]
-fn a_shard_whose_reads_start_behind_half_a_tick_takes_no_second_send() {
+fn the_second_sends_of_a_tick_end_once_their_shards_reads_have_taken_half_a_tick() {
     const SHARDS: u32 = 20;
     let mut fixture = Fixture::new(2, SHARDS);
     let (mut zone, script) = scripted(&fixture, SHARDS);
@@ -404,11 +404,29 @@ fn a_shard_whose_reads_start_behind_half_a_tick_takes_no_second_send() {
     assert!((0..SHARDS as usize).all(|at| failed(&observation, at) == Some(UNAVAILABLE)));
     assert_eq!(
         sends(&script),
-        lost_tick(1..=SHARDS, 2),
-        "the census answers at 1 s, shards 1 and 2 start at 1 s and 3 s, and shard 3 at 5 s of a tick of 10 s"
+        lost_tick(1..=SHARDS, 3),
+        "each of shards 1 to 3 takes 2 s with its second send, and the third brings their sum to 6 s of a tick of 10 s"
     );
-    assert_eq!(zone.resent(), 2);
-    assert_eq!(script.borrow().spent_us, 23 * S);
+    assert_eq!(zone.resent(), 3);
+    assert_eq!(script.borrow().spent_us, 24 * S);
+    drop(sources);
+
+    let mut fixture = Fixture::new(2, SHARDS);
+    let (mut zone, script) = scripted(&fixture, SHARDS);
+    script.borrow_mut().took_us = S;
+    lose(&script, shard_record(SHARDS), &[Fault::Transport]);
+    let directory = Ok(fixture.directory());
+    let mut sources = Clocked {
+        world: &mut fixture.world,
+        script: Rc::clone(&script),
+    };
+    let observation = zone.observe(directory, &mut sources, START);
+    assert!(observation.complete.store);
+    assert_eq!(
+        zone.resent(),
+        1,
+        "a read lost once behind 58 s of answered reads takes its second send"
+    );
 }
 
 fn open_receipt(fixture: &Fixture, shard: u32) {

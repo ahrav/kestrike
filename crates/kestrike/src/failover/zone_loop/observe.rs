@@ -656,6 +656,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let id = ObservationId::issue();
         self.latest = Some(id.clone());
         self.unread_now.clear();
+        self.marked = None;
         self.named.clear();
         let floor_us = self.bounds.config().tick_us.div_ceil(2);
         let advanced = (self.counted_us)
@@ -664,6 +665,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             self.ticks = self.ticks.saturating_add(1);
             self.counted_us = Some(now_us);
             self.resends = RESENDS_A_TICK;
+            self.resent_us = 0;
         }
         let tick = self.ticks;
         let tick_us = self.bounds.config().tick_us;
@@ -991,23 +993,32 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     }
 
     pub(super) fn clocked(&mut self, sources: &mut impl VolumeSource) {
-        let half_us = self.bounds.config().tick_us / 2;
-        let spent_us = sources.spent_us();
-        self.late = spent_us.is_some_and(|spent_us| spent_us >= half_us);
+        let read = sources.spent_us().map(|spent_us| (spent_us, self.resends));
+        if let (Some((before_us, left)), Some((spent_us, _))) = (self.marked, read)
+            && self.resends < left
+        {
+            let took_us = spent_us.saturating_sub(before_us);
+            self.resent_us = self.resent_us.saturating_add(took_us);
+        }
+        self.marked = read;
+    }
+
+    fn spent(&self) -> bool {
+        self.resent_us >= self.bounds.config().tick_us / 2
     }
 
     fn census(
         &mut self,
         zone: crate::failover::standbys::Zone,
     ) -> Result<Read<Census>, StoreError> {
-        match self.late {
+        match self.spent() {
             true => self.reconciler.read_census_resent(zone, &mut 0),
             false => (self.reconciler).read_census_resent(zone, &mut self.resends),
         }
     }
 
     pub(super) fn read<R: Tracked>(&mut self, key: Key) -> Result<Read<R>, StoreError> {
-        match self.late {
+        match self.spent() {
             true => self.reconciler.read_resent(key, &mut 0),
             false => self.reconciler.read_resent(key, &mut self.resends),
         }
