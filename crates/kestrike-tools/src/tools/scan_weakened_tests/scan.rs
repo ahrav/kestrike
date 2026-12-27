@@ -338,7 +338,6 @@ struct Scan {
     head: String,
     found: Vec<Finding>,
     reasons: HashMap<String, String>,
-    unheld: Option<String>,
 }
 
 /// `scan` compares `head` with the merge base of `base` and `head`, and reads acknowledgements from the
@@ -359,7 +358,6 @@ fn scan(environ: &Environ, base: &OsStr, head: &OsStr) -> Result<Option<Scan>, F
         )));
     };
     let found = findings(environ, &fork, &head)?;
-    let unheld = super::landed::held(environ, &head)?;
     let mut keys: Vec<String> = Vec::new();
     for key in found
         .iter()
@@ -377,7 +375,6 @@ fn scan(environ: &Environ, base: &OsStr, head: &OsStr) -> Result<Option<Scan>, F
         head,
         found,
         reasons,
-        unheld,
     }))
 }
 
@@ -466,9 +463,6 @@ pub fn scan_range(environ: &Environ, base: &OsStr, head: &OsStr, lines: Borrowed
 /// `report` writes each field of a line through [`escaped`], and the lines to `stream`. It returns `Err` when
 /// standard error cannot be written.
 fn report(scanned: &Scan, stream: BorrowedFd<'_>) -> Result<u8, io::Error> {
-    if let Some(notice) = &scanned.unheld {
-        complain(&format!("{TOOL}: {}\n", escaped(notice)))?;
-    }
     let mut lines = String::new();
     let mut unacknowledged: Vec<String> = Vec::new();
     for found in &scanned.found {

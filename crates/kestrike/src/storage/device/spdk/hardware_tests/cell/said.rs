@@ -1,5 +1,4 @@
-//! Cell commands can defer stderr output on a per-thread basis. Dropping the [`Deferred`] that opened a thread's
-//! queue writes the queued lines, and so does dropping any [`Deferred`] of that thread during an unwind.
+//! Cell commands can defer stderr output on a per-thread basis.
 //!
 //! A libtest harness that runs a selection of cases writes a case's name and its outcome to standard output in
 //! separate writes, and a write of another thread between the two splits that line for a reader of the stream. In
@@ -10,13 +9,10 @@
 //! [`entered`], so its lines reach its descriptors under any words.
 
 use std::cell::RefCell;
-use std::fs::{File, OpenOptions};
-use std::io::{self, Write};
+use std::io::Write;
 use std::marker::PhantomData;
-use std::os::unix::fs::OpenOptionsExt;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU8, Ordering};
-use std::time::{Duration, Instant};
 
 thread_local! {
     static QUEUED: RefCell<Option<Vec<String>>> = const { RefCell::new(None) };
@@ -99,147 +95,9 @@ pub(crate) fn written(line: &dyn std::fmt::Display) {
     let _ = writeln!(err, "{line}").and_then(|()| err.flush());
 }
 
-/// Nested `Deferred` scopes share the outer scope's queue, which holds its lines in memory until the outer scope drops
-/// or a scope drops during an unwind.
 pub(crate) struct Deferred {
     outer: bool,
     _thread: PhantomData<*const ()>,
-}
-
-/// During unwind, a scope shares one stderr poll budget across its entire queue.
-pub(crate) const UNWIND_WAIT: Duration = Duration::from_secs(1);
-
-#[cfg(test)]
-thread_local! {
-    /// The callback lets tests consume pipe capacity after `poll` reports an event but before `sent` writes.
-    pub(crate) static POLLED: RefCell<Option<Box<dyn FnMut()>>> = const { RefCell::new(None) };
-    pub(crate) static UNFLAGGED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-enum Sent {
-    Wrote(usize),
-    Full,
-    Failed,
-}
-
-enum Second {
-    Direct,
-    Own(File),
-}
-
-/// After `out` rejects `RWF_NOWAIT`, regular-file writes use `out` so successful writes advance its offset. For a character device or FIFO, `second` sets `O_NONBLOCK` on a separate open file description to preserve `out`'s status flags.
-fn second(out: libc::c_int) -> Option<Second> {
-    let mut found = std::mem::MaybeUninit::<libc::stat>::uninit();
-    // SAFETY: `found` is writable for one `stat` record.
-    if unsafe { libc::fstat(out, found.as_mut_ptr()) } != 0 {
-        return None;
-    }
-    // SAFETY: a zero result means the kernel filled the whole record.
-    let kind = unsafe { found.assume_init() }.st_mode & libc::S_IFMT;
-    match kind {
-        libc::S_IFREG => Some(Second::Direct),
-        libc::S_IFCHR | libc::S_IFIFO => {
-            let flags = libc::O_NONBLOCK | libc::O_NOCTTY;
-            let again = format!("/proc/self/fd/{out}");
-            let opened = OpenOptions::new()
-                .write(true)
-                .custom_flags(flags)
-                .open(again);
-            opened.ok().map(Second::Own)
-        }
-        _ => None,
-    }
-}
-
-fn sent(out: libc::c_int, own: &mut Option<Second>, bytes: &[u8]) -> Sent {
-    let retried = |error: &io::Error| {
-        matches!(
-            error.kind(),
-            io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
-        )
-    };
-    #[cfg(test)]
-    let flagged = !UNFLAGGED.get();
-    #[cfg(not(test))]
-    let flagged = true;
-    if own.is_none() && flagged {
-        let part = libc::iovec {
-            iov_base: bytes.as_ptr().cast_mut().cast(),
-            iov_len: bytes.len(),
-        };
-        // SAFETY: `part` names the readable range of `bytes` for the duration of the call, and the call reads that range alone.
-        let wrote = unsafe { libc::pwritev2(out, &part, 1, -1, libc::RWF_NOWAIT) };
-        match (usize::try_from(wrote), io::Error::last_os_error()) {
-            (Ok(0), _) => return Sent::Failed,
-            (Ok(wrote), _) => return Sent::Wrote(wrote),
-            (Err(_), error) if retried(&error) => return Sent::Full,
-            (Err(_), error) if error.raw_os_error() != Some(libc::EOPNOTSUPP) => {
-                return Sent::Failed;
-            }
-            _ => {}
-        }
-    }
-    if own.is_none() {
-        *own = second(out);
-    }
-    let wrote = match own {
-        Some(Second::Own(file)) => file.write(bytes),
-        Some(Second::Direct) => {
-            // SAFETY: `bytes` is readable for `bytes.len()` bytes through the call, and `write` reads that range alone.
-            let wrote = unsafe { libc::write(out, bytes.as_ptr().cast(), bytes.len()) };
-            usize::try_from(wrote).map_err(|_| io::Error::last_os_error())
-        }
-        None => return Sent::Failed,
-    };
-    match wrote {
-        Ok(wrote) if wrote > 0 => Sent::Wrote(wrote),
-        Err(error) if retried(&error) => Sent::Full,
-        _ => Sent::Failed,
-    }
-}
-
-/// `wait` sets one poll budget for all lines. Each poll event permits one write attempt of at most `PIPE_BUF` bytes. The return value counts each line with at least one byte written, including a partially written final line.
-pub(crate) fn written_until(out: libc::c_int, lines: &[String], wait: Duration) -> usize {
-    let began = Instant::now();
-    let mut own = None;
-    for (whole, line) in lines.iter().enumerate() {
-        let text = format!("{line}\n");
-        let mut left = text.as_bytes();
-        let taken = |left: &[u8]| whole + usize::from(left.len() < text.len());
-        while !left.is_empty() {
-            let room = wait.saturating_sub(began.elapsed());
-            if room.is_zero() {
-                return taken(left);
-            }
-            match super::tools::polled(out, libc::POLLOUT, room) {
-                Ok(true) => {}
-                Ok(false) => continue,
-                Err(_) => return taken(left),
-            }
-            #[cfg(test)]
-            if let Some(mut between) = POLLED.take() {
-                between();
-                POLLED.set(Some(between));
-            }
-            let most = &left[..left.len().min(libc::PIPE_BUF)];
-            match sent(out, &mut own, most) {
-                Sent::Wrote(wrote) => left = &left[wrote..],
-                Sent::Full => std::thread::sleep(room.min(Duration::from_millis(1))),
-                Sent::Failed => return taken(left),
-            }
-        }
-    }
-    lines.len()
-}
-fn unwound(mut lines: Vec<String>) -> Vec<String> {
-    if harness() {
-        for line in &lines {
-            let _ = kept(format_args!("{line}\n"));
-        }
-        return Vec::new();
-    }
-    let whole = written_until(libc::STDERR_FILENO, &lines, UNWIND_WAIT);
-    lines.split_off(whole)
 }
 
 impl Deferred {
@@ -260,30 +118,14 @@ impl Deferred {
 
 impl Drop for Deferred {
     fn drop(&mut self) {
-        let unwinding = std::thread::panicking();
-        if !(self.outer || unwinding) {
-            return;
-        }
-        let lines = match self.outer {
-            true => QUEUED.take(),
-            false => QUEUED.with_borrow_mut(|queued| queued.as_mut().map(std::mem::take)),
-        };
-        let lines = lines.unwrap_or_default();
-        if !unwinding {
-            for line in lines {
+        if self.outer || std::thread::panicking() {
+            let lines = match self.outer {
+                true => QUEUED.take(),
+                false => QUEUED.with_borrow_mut(|queued| queued.as_mut().map(std::mem::take)),
+            };
+            for line in lines.unwrap_or_default() {
                 written(&line);
             }
-            return;
-        }
-        // A nested scope returns the unwritten lines to the head of the queue; the outer scope drops them.
-        let unwritten = unwound(lines);
-        if !self.outer {
-            QUEUED.with_borrow_mut(|queued| {
-                if let Some(queued) = queued {
-                    let later = std::mem::replace(queued, unwritten);
-                    queued.extend(later);
-                }
-            });
         }
     }
 }
