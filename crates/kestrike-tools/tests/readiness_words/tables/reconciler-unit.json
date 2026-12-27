@@ -154,6 +154,66 @@
    ]
   },
   {
+   "case": "a_stop_of_the_reconciler_unit_sends_sigterm_and_is_bounded_by_the_300_s_step_r1_states",
+   "document": "docs/agents/reconciler.md",
+   "region": [{"flat": true}],
+   "in": [
+    "past it the service manager kills the run in the tick",
+    "the unit then reads `failed` with the result `timeout`",
+    "A stop that outlasts `TimeoutStopSec` leaves `State 'stop-sigterm' timed out. Killing.`, then `Main process exited, code=killed, status=9/KILL` and `Failed with result 'timeout'.`"
+   ]
+  },
+  {
+   "case": "a_stop_of_the_reconciler_unit_sends_sigterm_and_is_bounded_by_the_300_s_step_r1_states",
+   "document": "docs/runbooks/failover/RB-store-degraded.md",
+   "region": [{"step": "1", "field": "Deviation"}],
+   "in": [
+    "it reads `failed` after exit 2, 4 or 126 and after a stop that outlasted `TimeoutStopSec`, `inactive` after any other stop"
+   ],
+   "out": ["`inactive` after a stop,"]
+  },
+  {
+   "case": "a_stop_of_the_reconciler_unit_sends_sigterm_and_is_bounded_by_the_300_s_step_r1_states",
+   "document": "docs/runbooks/failover/RB-control-plane.md",
+   "region": [{"section": "## What the code does"}],
+   "in": [
+    "on a unit that ended `failed`, as exit 2, 3, 4 or 126 leaves it and as a stop that outlasted `TimeoutStopSec` does",
+    "Behind such a stop the service manager kills the run, the journal reads `Main process exited, code=killed, status=9/KILL` and `Failed with result 'timeout'.`, and step 3 takes its branch for a death by a signal."
+   ]
+  },
+  {
+   "case": "a_stop_of_the_reconciler_unit_sends_sigterm_and_is_bounded_by_the_300_s_step_r1_states",
+   "document": "docs/runbooks/failover/RB-control-plane.md",
+   "region": [{"step": "3", "field": "Action"}],
+   "in": [
+    "`Main process exited, code=killed` or `code=dumped`: a death by a signal, row 8.",
+    "| 8 | `ExecMainCode=1` with another `ExecMainStatus`, or an `ExecMainCode` of 2 or 3 |"
+   ]
+  },
+  {
+   "case": "a_restart_by_hand_of_the_reconciler_unit_is_held_against_the_window_of_a_late_status",
+   "document": "docs/runbooks/failover/RB-control-plane.md",
+   "region": [{"section": "### The status-absent window"}],
+   "in": [
+    "A restart by hand leaves the 75 s out of that sum. What is left is the time from the last publish to the exit, up to one tick period where no tick runs over, the start, whose open of the store table ends inside 1.5 s ([the reconciler guide](../../agents/reconciler.md#credential-read)), the first tick and the two collection delays.",
+    "In a zone whose ticks keep their period that stays inside this window; it passes the 20 s of `status-late`, which then fires once, where the start and the first tick take longer than 20 s less the time from the last publish to the exit."
+   ]
+  },
+  {
+   "case": "a_restart_by_hand_of_the_reconciler_unit_is_held_against_the_window_of_a_late_status",
+   "document": "docs/agents/reconciler.md",
+   "region": [{"section": "## Credential read"}],
+   "in": [
+    "an open ends inside 1.5 s, the first call's wait of 500 ms and the second call's deadline of 1 s"
+   ]
+  },
+  {
+   "case": "a_restart_by_hand_of_the_reconciler_unit_is_held_against_the_window_of_a_late_status",
+   "document": "crates/kestrike/src/failover/report/alarms.json",
+   "region": [{"member": ["rows", {"id": "status-late"}, "window", "us"]}],
+   "equals": 20000000
+  },
+  {
    "case": "the_reconciler_unit_starts_the_run_command_as_the_user_and_over_the_files_the_guide_names",
    "document": "crates/kestrike-reconciler/kestrike-reconciler.service",
    "region": [],
