@@ -17,7 +17,7 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[path = "../src/scratch.rs"]
 #[allow(
@@ -187,20 +187,54 @@ fn ran(command: &mut Command) -> Output {
 enum Inherited {
     /// The default action, unblocked.
     Default,
-    /// The signal ignored.
+    /// The child ignores SIGTERM and leaves it unblocked.
     Ignored,
-    /// The signal blocked on the child's one thread.
+    /// The child keeps the default action and blocks SIGTERM.
     Blocked,
+}
+
+/// A case's child process. Dropping it kills the child and waits for it.
+struct Started(Option<Child>);
+
+impl Started {
+    /// As [`Child::wait_with_output`].
+    fn wait_with_output(mut self) -> std::io::Result<Output> {
+        let child = self.0.take().expect("the child stands until this call");
+        child.wait_with_output()
+    }
+}
+
+impl std::ops::Deref for Started {
+    type Target = Child;
+
+    fn deref(&self) -> &Child {
+        self.0.as_ref().expect("the child stands until its output")
+    }
+}
+
+impl std::ops::DerefMut for Started {
+    fn deref_mut(&mut self) -> &mut Child {
+        self.0.as_mut().expect("the child stands until its output")
+    }
+}
+
+impl Drop for Started {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.0.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
 }
 
 /// Starts the program with `args` and its output streams piped, and
 /// returns at once. `inherited` is the child's disposition and mask of
 /// SIGTERM, which stand across its `exec`. The caller runs inside
 /// [`alone`]: it holds a lock while the child runs.
-fn spawned_as(args: &[&OsStr], inherited: Inherited) -> Child {
+fn spawned_as(program: &OsStr, args: &[&OsStr], inherited: Inherited) -> Started {
     use std::os::unix::process::CommandExt;
     assert!(ALONE.get(), "a child beside a held lock is spawned alone");
-    let mut command = Command::new(env!("CARGO_BIN_EXE_kestrike-client"));
+    let mut command = Command::new(program);
     command
         .env_clear()
         .args(args)
@@ -210,22 +244,62 @@ fn spawned_as(args: &[&OsStr], inherited: Inherited) -> Child {
     let prepared = move || {
         // SAFETY: `signal` changes the calling process's disposition of SIGTERM alone; the set is zeroed storage that `sigemptyset` initializes ahead of its use, and a null old mask is valid.
         let done = unsafe {
-            match inherited {
-                Inherited::Default => true,
-                Inherited::Ignored => libc::signal(libc::SIGTERM, libc::SIG_IGN) != libc::SIG_ERR,
-                Inherited::Blocked => {
-                    let mut term: libc::sigset_t = std::mem::zeroed();
-                    libc::sigemptyset(&raw mut term);
-                    libc::sigaddset(&raw mut term, libc::SIGTERM);
-                    libc::sigprocmask(libc::SIG_BLOCK, &raw const term, std::ptr::null_mut()) == 0
-                }
-            }
+            let (action, how) = match inherited {
+                Inherited::Default => (libc::SIG_DFL, libc::SIG_UNBLOCK),
+                Inherited::Ignored => (libc::SIG_IGN, libc::SIG_UNBLOCK),
+                Inherited::Blocked => (libc::SIG_DFL, libc::SIG_BLOCK),
+            };
+            let mut term: libc::sigset_t = std::mem::zeroed();
+            libc::sigemptyset(&raw mut term);
+            libc::sigaddset(&raw mut term, libc::SIGTERM);
+            libc::signal(libc::SIGTERM, action) != libc::SIG_ERR
+                && libc::sigprocmask(how, &raw const term, std::ptr::null_mut()) == 0
         };
         done.then_some(()).ok_or_else(std::io::Error::last_os_error)
     };
     // SAFETY: between `fork` and `exec` the closure calls `signal` or `sigprocmask`, which change the child's disposition or mask of SIGTERM and nothing of this process.
     unsafe { command.pre_exec(prepared) };
-    command.spawn().unwrap()
+    Started(Some(command.spawn().unwrap()))
+}
+
+#[test]
+fn a_child_is_given_sigterm_as_asked_whatever_this_process_was_given() {
+    const CASE: &str = "a_child_is_given_sigterm_as_asked_whatever_this_process_was_given";
+    let listed = |status: &str| {
+        ["SigIgn:", "SigBlk:"].map(|field| {
+            let mask = status.lines().find_map(|line| line.strip_prefix(field));
+            let mask = u64::from_str_radix(mask.expect(field).trim(), 16).unwrap();
+            mask & (1 << (libc::SIGTERM - 1)) != 0
+        })
+    };
+    alone(|| {
+        for (inherited, given) in [
+            (Inherited::Default, [false, false]),
+            (Inherited::Ignored, [true, false]),
+            (Inherited::Blocked, [false, true]),
+        ] {
+            let shown = ["/proc/self/status".as_ref()];
+            let child = spawned_as("/bin/cat".as_ref(), &shown, inherited);
+            let status = child.wait_with_output().unwrap().stdout;
+            let status = String::from_utf8_lossy(&status);
+            assert_eq!(listed(&status), given, "{inherited:?}: ignored, blocked");
+        }
+        let own = fs::read_to_string("/proc/thread-self/status").unwrap();
+        if listed(&own) != [false, false] {
+            return;
+        }
+        let again = std::env::current_exe().unwrap();
+        for inherited in [Inherited::Ignored, Inherited::Blocked] {
+            let exact = ["--exact".as_ref(), CASE.as_ref()];
+            let child = spawned_as(again.as_os_str(), &exact, inherited);
+            let output = child.wait_with_output().unwrap();
+            let printed = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && printed.contains("test result: ok. 1 passed"),
+                "in a process given SIGTERM {inherited:?}: {printed}"
+            );
+        }
+    });
 }
 
 /// Pauses the calling case for `span`.
@@ -247,6 +321,46 @@ fn until(what: &str, met: impl Fn() -> bool) {
         pause(Duration::from_millis(2));
     }
     panic!("{what}");
+}
+
+/// The program waits up to two seconds for the state directory's lock.
+const LOCK_WAIT: Duration = Duration::from_secs(2);
+/// A start waits two seconds for stalled output, including a blocked flush.
+const STREAM_WAIT: Duration = Duration::from_secs(2);
+/// The elapsed-time check allows less than one second for work outside the wait.
+const BESIDE: Duration = Duration::from_secs(1);
+
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the cases of the program's bounds time the built program's process, which runs on the host and outside the simulation"
+)]
+fn now() -> Instant {
+    Instant::now()
+}
+
+/// The bounds assume one wait of `wait` between the child's spawn and its end.
+fn held_to(wait: Duration, waited: Duration) {
+    assert!(
+        waited >= wait && waited < wait + BESIDE,
+        "the child ended {waited:?} after its spawn, and the program's wait is {wait:?}"
+    );
+}
+
+/// Returns `None` as the status of a child it killed.
+fn ended_or_killed(mut child: Started) -> (Option<std::process::ExitStatus>, Output) {
+    let mut ended = None;
+    // On polling exhaustion, the requested pauses total thirty seconds.
+    for _ in 0..15_000 {
+        ended = child.try_wait().unwrap();
+        if ended.is_some() {
+            break;
+        }
+        pause(Duration::from_millis(2));
+    }
+    if ended.is_none() {
+        child.kill().unwrap();
+    }
+    (ended, child.wait_with_output().unwrap())
 }
 
 /// The words of `step` for the client `state` addresses, with `mappings`, one routed peer and the client's identity under [`key_file`].
@@ -1661,25 +1775,34 @@ impl Locked {
         );
     }
 
+    fn mappings(&self, one: bool) -> PathBuf {
+        let directory = if one { &self.state } else { &self.bound };
+        directory.join("mappings")
+    }
+
     /// Starts `step` while this process holds the state directory's lock,
-    /// and returns the child once it holds the lock of its mappings'
-    /// directory, which a start takes ahead of the state directory's: the
-    /// child then stands at the held lock. It is still running a moment
-    /// later, with the records as they were.
-    fn waiting(&self, step: &str) -> Child {
-        self.waiting_as(step, Inherited::Default)
+    /// and returns the child that waits for that lock.
+    fn waiting(&self, step: &str) -> Started {
+        self.waiting_as(step, false, Inherited::Default)
     }
 
     /// [`waiting`](Self::waiting) for a child started with `inherited`.
-    fn waiting_as(&self, step: &str, inherited: Inherited) -> Child {
+    fn waiting_as(&self, step: &str, one: bool, inherited: Inherited) -> Started {
         let stood = files(&self.state);
-        let mappings = self.bound.join("mappings");
-        let mut child = spawned_as(&start(step, &self.state, &mappings), inherited);
-        let entry = self.bound.join("bind.lock");
-        until("the start takes its mappings' lock", || entry.exists());
+        let mappings = self.mappings(one);
+        let lock = self.state.join("bind.lock");
+        mode(&lock, 0o640);
+        let program: &OsStr = env!("CARGO_BIN_EXE_kestrike-client").as_ref();
+        let mut child = spawned_as(program, &start(step, &self.state, &mappings), inherited);
+        until(
+            "the start tries the held lock, and that try sets the lock file's mode to 0600",
+            || fs::metadata(&lock).unwrap().mode() & 0o777 == 0o600,
+        );
         pause(Duration::from_millis(50));
         let ended = child.try_wait().unwrap();
         assert_eq!(ended, None, "{step}: the start waits for the held lock");
+        let writes = stands_in_a_write(child.id());
+        assert!(!writes, "{step}: the waiting start stands in no write");
         assert_eq!(files(&self.state), stood, "{step}: the records stand");
         child
     }
@@ -1726,20 +1849,65 @@ fn a_start_waits_for_the_state_directory_s_lock_and_goes_on_once_its_holder_lets
     }
 }
 
+#[test]
+fn a_start_is_refused_once_a_holder_has_kept_the_state_directory_s_lock_for_two_seconds() {
+    let client = Locked::new("kept");
+    client.plant();
+    let (ended, output, waited, stood) = alone(|| {
+        let _held = kestrike::bind::OwnerLock::acquire(&client.state).unwrap();
+        let stood = files(&client.state);
+        let began = now();
+        let (ended, output) = ended_or_killed(client.waiting("serve"));
+        let waited = began.elapsed();
+        let back = kestrike::bind::OwnerLock::acquire(&client.bound).map(drop);
+        assert!(back.is_ok(), "the mappings' lock has no holder");
+        (ended, output, waited, stood)
+    });
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(ended.and_then(|ended| ended.code()), Some(1), "{stderr}");
+    let line = "kestrike-client: another holder has the lock of the state directory\n";
+    assert_eq!(stderr, line);
+    assert!(output.stdout.is_empty(), "standard output");
+    assert_eq!(files(&client.state), stood, "the records stand");
+    held_to(LOCK_WAIT, waited);
+}
+
+fn stays(action: libc::sighandler_t, flags: libc::c_int) -> bool {
+    action == libc::SIG_DFL && flags & libc::SA_NOCLDWAIT == 0
+}
+
+#[test]
+fn only_the_default_action_of_sigchld_keeps_a_child_until_its_parent_waits() {
+    extern "C" fn handled(_: libc::c_int) {}
+    assert!(stays(libc::SIG_DFL, 0), "the default action");
+    assert!(!stays(libc::SIG_DFL, libc::SA_NOCLDWAIT), "SA_NOCLDWAIT");
+    assert!(!stays(libc::SIG_IGN, 0), "the signal ignored");
+    let handler = handled as extern "C" fn(libc::c_int) as libc::sighandler_t;
+    assert!(
+        !stays(handler, 0),
+        "a handler, which can wait for the child"
+    );
+}
+
 /// Whether a child of this process stays, as a zombie once it has exited,
-/// until this process waits for it: SIGCHLD is neither ignored nor set
-/// with `SA_NOCLDWAIT`. Under either the kernel reaps a child at its exit
-/// with no wait, and the child's id is then free for another process
-/// while a case still holds it as a number.
+/// until this process waits for it: SIGCHLD has its default action and
+/// the `SA_NOCLDWAIT` flag is clear. The kernel reaps the child of a
+/// process that ignores SIGCHLD or set `SA_NOCLDWAIT`, and a handler can
+/// reap it by calling `wait`. The kernel can then reuse the PID while a
+/// case still holds it as a number.
 fn children_stay_until_waited_for() -> bool {
-    // SAFETY: all-zero bytes are a valid `sigaction`; a null new action changes nothing, and `standing` is writable storage for the one action the call writes.
-    let standing = unsafe {
-        let mut standing: libc::sigaction = std::mem::zeroed();
-        let read = libc::sigaction(libc::SIGCHLD, std::ptr::null(), &raw mut standing);
+    let mut standing = std::mem::MaybeUninit::<libc::sigaction>::zeroed();
+    // SAFETY: With a null new-action pointer, `sigaction` queries the `SIGCHLD` disposition. `standing` provides zeroed, writable `libc::sigaction` storage. A return value of 0 guarantees that `sa_sigaction` and `sa_flags` are initialized for the raw field reads.
+    let (action, flags) = unsafe {
+        let read = libc::sigaction(libc::SIGCHLD, std::ptr::null(), standing.as_mut_ptr());
         assert_eq!(read, 0, "the action of SIGCHLD reads");
-        standing
+        let standing = standing.as_ptr();
+        (
+            (&raw const (*standing).sa_sigaction).read(),
+            (&raw const (*standing).sa_flags).read(),
+        )
     };
-    standing.sa_sigaction != libc::SIG_IGN && standing.sa_flags & libc::SA_NOCLDWAIT == 0
+    stays(action, flags)
 }
 
 /// A stop that arrives while a start waits for the state directory's lock
@@ -1760,27 +1928,50 @@ fn a_stop_inside_the_wait_for_the_state_directory_s_lock_ends_the_start_by_the_s
     let client = Locked::new("stopped");
     let given = [Inherited::Default, Inherited::Ignored, Inherited::Blocked];
     let starts = ["serve", "start-fail"].map(|word| given.map(|given| (word, given)));
-    for (word, inherited) in starts.into_iter().flatten() {
-        let step = format!("{word} given SIGTERM {inherited:?}");
+    let starts =
+        [false, true].map(|one| starts.map(|of| of.map(|(word, given)| (one, word, given))));
+    for (one, word, inherited) in starts.into_iter().flatten().flatten() {
+        let held = if one { "first and only" } else { "second" };
+        let step = format!("{word} given SIGTERM {inherited:?}, at its {held} lock");
         client.plant();
         let (output, stood) = alone(|| {
             let _held = kestrike::bind::OwnerLock::acquire(&client.state).unwrap();
             let stood = files(&client.state);
-            let child = client.waiting_as(word, inherited);
+            let child = client.waiting_as(word, one, inherited);
             let id = libc::pid_t::try_from(child.id()).unwrap();
             // SAFETY: `kill` takes a process id and a valid signal number, and reads no memory. The id names the child: this process reaps a child only by a wait of its own, as the case read at its start, and no wait has reaped this child, so the kernel keeps the id for it whether it runs or has exited.
             assert_eq!(unsafe { libc::kill(id, libc::SIGTERM) }, 0);
             let output = child.wait_with_output().unwrap();
-            let back = kestrike::bind::OwnerLock::acquire(&client.bound).map(drop);
-            assert!(back.is_ok(), "{step}: the mappings' lock has no holder");
+            if !one {
+                let back = kestrike::bind::OwnerLock::acquire(&client.bound).map(drop);
+                assert!(back.is_ok(), "{step}: the mappings' lock has no holder");
+            }
             (output, stood)
         });
         assert_eq!(output.status.signal(), Some(libc::SIGTERM), "{step}");
         assert!(output.stdout.is_empty(), "{step}");
         assert!(output.stderr.is_empty(), "{step}");
         assert_eq!(files(&client.state), stood, "{step}: the records stand");
-        fs::remove_file(client.bound.join("bind.lock")).unwrap();
+        if !one {
+            fs::remove_file(client.bound.join("bind.lock")).unwrap();
+        }
     }
+}
+
+#[test]
+fn a_child_of_a_case_that_unwinds_is_killed_and_waited_for() {
+    let client = Locked::new("unwound");
+    client.plant();
+    let id = alone(|| {
+        let _held = kestrike::bind::OwnerLock::acquire(&client.state).unwrap();
+        let unwound = std::panic::catch_unwind(|| {
+            let child = client.waiting("serve");
+            std::panic::resume_unwind(Box::new(child.id()));
+        });
+        *unwound.unwrap_err().downcast::<u32>().unwrap()
+    });
+    let left = Path::new("/proc").join(id.to_string()).exists();
+    assert!(!left, "the child {id} runs on, or stands unwaited");
 }
 
 /// A pipe with room for no byte: its read end, and its write end, which
@@ -1807,6 +1998,12 @@ fn full_pipe() -> (fs::File, fs::File) {
     (reader, writer)
 }
 
+/// `/proc/<id>/syscall` identifies the process's current system call by number.
+fn stands_in_a_write(id: u32) -> bool {
+    let call = fs::read_to_string(format!("/proc/{id}/syscall")).unwrap_or_default();
+    call.split(' ').next() == Some(libc::SYS_write.to_string().as_str())
+}
+
 /// A `check` whose standard output takes no byte holds no lock. It renders
 /// its line under the state directory's lock, gives the lock back and only
 /// then writes, so a start that begins while the check stands at its write
@@ -1828,17 +2025,15 @@ fn a_check_whose_output_takes_no_byte_holds_no_lock_against_a_start() {
             .stdin(Stdio::null())
             .stdout(writer)
             .stderr(Stdio::piped());
-        let mut check = command.spawn().unwrap();
+        let check = Started(Some(command.spawn().unwrap()));
         // The command's own handle of the write end goes here, so the pipe ends with the child.
         drop(command);
-        // The check makes the lock's entry where it takes the lock; a moment later it stands at its write, which the full pipe holds.
-        let entry = client.state.join("bind.lock");
-        until("the check takes the state directory's lock", || {
-            entry.exists()
+        let id = check.id();
+        until("the check stands in its write to the full pipe", || {
+            stands_in_a_write(id)
         });
-        pause(Duration::from_millis(50));
-        let ended = check.try_wait().unwrap();
-        assert_eq!(ended, None, "the check stands at its write");
+        let free = kestrike::bind::OwnerLock::acquire(&client.state).map(drop);
+        assert!(free.is_ok(), "the check holds no lock at its write");
         let started = self::client(&start("serve", &client.state, &mappings));
         (check, started)
     });
@@ -1876,7 +2071,7 @@ fn a_refused_command_line_whose_error_stream_takes_no_byte_still_exits_two() {
     let word = line.iter().position(|word| *word == "--recovery-ms");
     line[word.unwrap() + 1] = "0".as_ref();
     let (mut reader, writer) = full_pipe();
-    let (ended, output) = alone(|| {
+    let (ended, output, waited) = alone(|| {
         let mut command = Command::new(env!("CARGO_BIN_EXE_kestrike-client"));
         command
             .env_clear()
@@ -1884,32 +2079,65 @@ fn a_refused_command_line_whose_error_stream_takes_no_byte_still_exits_two() {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(writer);
-        let mut refused = command.spawn().unwrap();
+        let began = now();
+        let refused = Started(Some(command.spawn().unwrap()));
         // The command's own handle of the write end goes here, so the pipe ends with the child.
         drop(command);
-        // Fifteen thousand pauses of two milliseconds: thirty seconds, fifteen times the bound the program gives the line.
-        let mut ended = None;
-        for _ in 0..15_000 {
-            ended = refused.try_wait().unwrap();
-            if ended.is_some() {
-                break;
-            }
-            pause(Duration::from_millis(2));
-        }
-        // A child that still stands at its write is ended here, so the case fails by its assertion and leaves no process.
-        if ended.is_none() {
-            refused.kill().unwrap();
-        }
-        (ended, refused.wait_with_output().unwrap())
+        let (ended, output) = ended_or_killed(refused);
+        (ended, output, began.elapsed())
     });
     let status = ended.and_then(|ended| ended.code());
     assert_eq!(status, Some(2), "the refused line inside the bound");
+    held_to(STREAM_WAIT, waited);
     assert!(output.stdout.is_empty(), "standard output");
     assert!(entries(&dir).is_empty(), "the state directory");
     let mut taken = Vec::new();
     reader.read_to_end(&mut taken).unwrap();
     assert!(taken.iter().all(|byte| *byte == b'.'), "the pipe's fill");
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_start_whose_error_stream_takes_no_byte_ends_at_one_two_seconds_behind_its_spawn() {
+    use std::io::Read;
+    let root = scratch("unsaid");
+    let [state, bound] = ["state", "bound"].map(|name| root.join(name));
+    for made in [&state, &bound] {
+        fs::create_dir(made).unwrap();
+        mode(made, 0o700);
+    }
+    let mappings = bound.join("mappings");
+    foreign_mappings(&mappings);
+    let (mut reader, writer) = full_pipe();
+    let (ended, output, waited) = alone(|| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_kestrike-client"));
+        command
+            .env_clear()
+            .args(start("serve", &state, &mappings))
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(writer);
+        let began = now();
+        let child = Started(Some(command.spawn().unwrap()));
+        // Dropping `command` closes the parent's pipe writer, so `reader.read_to_end` can reach EOF after the child exits.
+        drop(command);
+        let (ended, output) = ended_or_killed(child);
+        (ended, output, began.elapsed())
+    });
+    let status = ended.and_then(|ended| ended.code());
+    assert_eq!(status, Some(1), "the start inside the case's bound");
+    let end = fs::read_to_string(state.join("end")).unwrap();
+    assert!(end.contains("\nfailed=unstarted\n"), "{end}");
+    held_to(STREAM_WAIT, waited);
+    let printed = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(
+        printed, "",
+        "the end line waits behind the error stream's lines"
+    );
+    let mut taken = Vec::new();
+    reader.read_to_end(&mut taken).unwrap();
+    assert!(taken.iter().all(|byte| *byte == b'.'), "the pipe's fill");
+    let _ = fs::remove_dir_all(&root);
 }
 
 /// A state directory or a mappings' directory named through a
