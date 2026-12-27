@@ -1399,9 +1399,11 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         record: ShardRecord,
         layout: Layout,
         era: u32,
+        instance: Option<InstanceId>,
     ) -> Result<Read<ShardRecord>, ReconcileError> {
         clean(&record)?;
         creatable(&layout, era)?;
+        first_instance(record.reach, instance)?;
         self.client.check_shard(&record)?;
         match self.client.read::<ShardRecord>(Key::Shard(record.shard)) {
             Err(StoreError::Absent) => {}
@@ -1409,7 +1411,14 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         }
         let volume = record.active;
         let first = self
-            .provision_first(record.shard, volume, layout, record.owner, era)
+            .provision_first(
+                record.shard,
+                volume,
+                layout,
+                (record.owner, era),
+                record.reach,
+                instance,
+            )
             .map_err(|error| match error {
                 ReconcileError::Conflict => ReconcileError::VolumeRecorded(volume),
                 error => error,
@@ -1434,14 +1443,16 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         shard: Shard,
         volume: VolumeId,
         layout: Layout,
-        host: Host,
-        era: u32,
+        (host, era): (Host, u32),
+        reach: Reach,
+        instance: Option<InstanceId>,
     ) -> Result<FirstProvisioned, ReconcileError> {
         layout.check_floor().map_err(ReconcileError::Layout)?;
+        first_instance(reach, instance)?;
         let record = VolumeRecord {
             state: VolumeState::Fresh,
             next: 1,
-            events: Vec::from([first_attach(host, era, None)]),
+            events: Vec::from([first_attach(host, era, instance)]),
             ..provisioning(shard, volume, layout)
         };
         match self.client.create(Key::Volume(volume), record) {
@@ -4539,11 +4550,7 @@ fn created(
 /// Whether `held` keeps the state the cache's provisioning path wrote, lineage and modification included, with its
 /// whole attachment history, no recorded pair, a zero fence and a layout [`Layout::check_floor`] admits.
 fn provisioned(held: &VolumeRecord) -> bool {
-    unfenced(held) && held.pairs.is_empty()
-}
-
-fn unfenced(held: &VolumeRecord) -> bool {
-    held.uncompacted() && held.fence == 0 && origin_intact(held)
+    held.pairs.is_empty() && held.uncompacted() && held.fence == 0 && origin_intact(held)
 }
 
 /// NAMED-AT-CREATE: a volume record created by `provisioning` names its shard from its first version.
@@ -4572,6 +4579,12 @@ fn first_attach(host: Host, era: u32, instance: Option<InstanceId>) -> Attachmen
         era,
         instance,
     }
+}
+
+fn first_instance(reach: Reach, instance: Option<InstanceId>) -> Result<(), ReconcileError> {
+    (reach == Reach::Shared || instance.is_some())
+        .then_some(())
+        .ok_or(ReconcileError::Conflict)
 }
 
 fn clean(record: &ShardRecord) -> Result<(), ReconcileError> {

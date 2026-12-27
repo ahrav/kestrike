@@ -3435,7 +3435,7 @@ fn a_shard_created_at_the_coverage_ceiling_loads_every_page_full_inside_a_warm_s
         let limit = store.0.borrow().limit.max(page_len(entries));
         store.0.borrow_mut().limit = limit;
         let provisioner = StoreClient::open(AsProvisioner(store.clone()), MemLog::default());
-        let created = Reconciler::new(provisioner.unwrap()).create_first(record, layout, ERA);
+        let created = Reconciler::new(provisioner.unwrap()).create_first(record, layout, ERA, None);
         let created = created.map(|read| *read.value());
         let mut raw = store.clone();
         let mut commit = |key, write: Write| {

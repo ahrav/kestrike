@@ -429,7 +429,7 @@ fn page_cap(record: &ShardRecord) -> Result<(), SingleReachCheck> {
 }
 
 /// An entry that binds no instance passes, as in the restart's enrollment check.
-fn other_instance(holder: &Holder, volume: &VolumeRecord) -> bool {
+pub(super) fn other_instance(holder: &Holder, volume: &VolumeRecord) -> bool {
     volume
         .live(holder.host)
         .and_then(|live| volume.event(live))

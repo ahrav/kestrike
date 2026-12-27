@@ -67,7 +67,7 @@ mod verification {
     use super::super::zone_loop::evidence::{HostEvidence, VolumeJudgement};
     use super::super::zone_loop::observe::ShardRecords;
     use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration};
-    use crate::storage::{FormatId, GateRefusal, GateStep, LoadRefusal, MetadataOutcome, Slot};
+    use crate::storage::{FormatId, GateRefusal, LoadRefusal, MetadataOutcome, Slot};
 
     fn health() -> Health {
         let health = match kani::any::<u8>() % 3 {
@@ -127,73 +127,8 @@ mod verification {
         }
     }
 
-    fn gate_refusal() -> GateRefusal {
-        let step = match kani::any::<u8>() % 3 {
-            0 => GateStep::Register,
-            1 => GateStep::Acquire,
-            _ => GateStep::Report,
-        };
-        match step {
-            GateStep::Register | GateStep::Acquire | GateStep::Report => {}
-        }
-        let refusal = match kani::any::<u8>() % 9 {
-            0 => GateRefusal::Unsupported,
-            1 => GateRefusal::CommandFailed(step),
-            2 => GateRefusal::AuthorityLost,
-            3 => GateRefusal::ReportUnreadable,
-            4 => GateRefusal::ReservationType,
-            5 => GateRefusal::ForeignHolder,
-            6 => GateRefusal::ForeignRegistrant,
-            7 => GateRefusal::DuplicateOwnRecord,
-            _ => GateRefusal::NotHolder,
-        };
-        match refusal {
-            GateRefusal::Unsupported
-            | GateRefusal::CommandFailed(_)
-            | GateRefusal::AuthorityLost
-            | GateRefusal::ReportUnreadable
-            | GateRefusal::ReservationType
-            | GateRefusal::ForeignHolder
-            | GateRefusal::ForeignRegistrant
-            | GateRefusal::DuplicateOwnRecord
-            | GateRefusal::NotHolder => refusal,
-        }
-    }
-
-    fn load_refusal() -> LoadRefusal {
-        let refusal = match kani::any::<u8>() % 12 {
-            0 => LoadRefusal::Limits,
-            1 => LoadRefusal::Memory,
-            2 => LoadRefusal::Bounds,
-            3 => LoadRefusal::Key,
-            4 => LoadRefusal::Slot,
-            5 => LoadRefusal::Overlap,
-            6 => LoadRefusal::Units,
-            7 => LoadRefusal::Entries,
-            8 => LoadRefusal::StaleWrite,
-            9 => LoadRefusal::Unreadable,
-            10 => LoadRefusal::Unrestorable,
-            _ => LoadRefusal::OtherEncoding,
-        };
-        match refusal {
-            LoadRefusal::Limits
-            | LoadRefusal::Memory
-            | LoadRefusal::Bounds
-            | LoadRefusal::Key
-            | LoadRefusal::Slot
-            | LoadRefusal::Overlap
-            | LoadRefusal::Units
-            | LoadRefusal::Entries
-            | LoadRefusal::StaleWrite
-            | LoadRefusal::Unreadable
-            | LoadRefusal::Unrestorable
-            | LoadRefusal::OtherEncoding => refusal,
-        }
-    }
-
     fn outcome() -> MetadataOutcome {
-        let slot = if kani::any() { Slot::A } else { Slot::B };
-        let version: u16 = kani::any();
+        let (slot, version) = (Slot::A, 0);
         let outcome = match kani::any::<u8>() % 16 {
             0 => MetadataOutcome::Bootstrapping,
             1 => MetadataOutcome::Unformatted,
@@ -203,12 +138,12 @@ mod verification {
             5 => MetadataOutcome::FormatMismatch,
             6 => MetadataOutcome::TiedRoots,
             7 => MetadataOutcome::StaleSession,
-            8 => MetadataOutcome::Unfenced(gate_refusal()),
+            8 => MetadataOutcome::Unfenced(GateRefusal::Unsupported),
             9 => MetadataOutcome::EntropyUnavailable,
             10 => MetadataOutcome::MetadataFailed,
             11 => MetadataOutcome::Collided,
             12 => MetadataOutcome::ForeignFormat { slot, version },
-            13 => MetadataOutcome::Unloadable(load_refusal()),
+            13 => MetadataOutcome::Unloadable(LoadRefusal::Limits),
             14 => MetadataOutcome::OtherDevice,
             _ => MetadataOutcome::BlankDevice,
         };

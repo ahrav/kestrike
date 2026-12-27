@@ -106,10 +106,9 @@ impl Crossing {
 }
 
 pub(super) fn destined(view: &ZoneView, records: &ShardRecords) -> Option<Host> {
-    let Drive::Runs(phase) = drive(view, records)? else {
-        return None;
-    };
-    let (record, layout) = (&records.record, pending(records)?.layout);
+    let record = &records.record;
+    let receipt = pending(records).filter(|receipt| marks(receipt, record).is_ok())?;
+    let (phase, layout) = (receipt.phase, receipt.layout);
     let left = |disk: &DiskEntry| match view.disks.get(&disk.volume) {
         Some(Ok(Some(held))) => left_by_create(held, record.shard, layout),
         _ => false,
