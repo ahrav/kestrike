@@ -3156,6 +3156,8 @@
           "As it parks it makes at most one attempt at one of two lines on its error stream, which a unit's journal can hold where the attempt was made and the stream took it.",
           "Each line is best effort, and even a write that the error stream took need not appear in the unit's journal.",
           "The first, `kestrike: a stop of the client's dataplane stayed unproven or passed its deadline; custody stays held until the host is contained`, is the line of a client asked to contain",
+          "Ahead of that line `kestrike-client` writes the native log of its environment's start, the drivers' probe report, on the error stream, as a best effort of at most two seconds: the journal can hold that log whole, in part or not at all, and the park follows in each case, with its one attempt at that line.",
+          "The client begins no line of the log past those two seconds; the one line the stream was taking then can stand behind the park's line or inside it.",
           "The second, `kestrike: the client's network function may still reach memory: no stop of its port is proven, and the clear of its bus mastering did not read back; custody stays held until the host is contained`, is the line of a client that ended with no stop of its port proven and could not show its network function's bus mastering off.",
           "`kestrike-client` attempts its `end` record ahead of this park where its starter did not unwind, and the park stands also where the record's publication failed; a starter that unwinds parks with no attempt at the record.",
           "So a missing record shows either no attempt or a failed publication, and the custody is the same.",
