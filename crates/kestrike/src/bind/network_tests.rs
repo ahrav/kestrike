@@ -1233,11 +1233,7 @@ fn snapshot(eni: &str, before: bool) -> Vec<String> {
         ("route4", &["-j", "-4", "route", "show", "table", "all"]),
         ("route6", &["-j", "-6", "route", "show", "table", "all"]),
     ] {
-        let output = run("ip", args);
-        let Ok(Value::Array(items)) = serde_json::from_str(&output) else {
-            panic!("ip {args:?} prints a JSON array: {output}");
-        };
-        for item in items {
+        for item in dumped(args) {
             entries.push(format!("{kind} {}", normalize(item, eni, before)));
         }
     }
@@ -1357,20 +1353,19 @@ fn holders(routes: &[Value], destination: &str, metric: u64) -> Vec<(String, Opt
         .collect()
 }
 
-/// The routes one `ip -j` dump of `listing` prints, where `listing` holds
-/// the words of a route listing behind `ip -j`.
-fn dumped_routes(listing: &[&str]) -> Vec<Value> {
-    let args: Vec<&str> = ["-j"].iter().chain(listing).copied().collect();
-    let output = run("ip", &args);
-    let Ok(Value::Array(routes)) = serde_json::from_str(&output) else {
-        panic!("ip prints a JSON array: {output}");
+/// The entries one `ip -j` dump prints, where `args` holds every word
+/// behind `ip`, `-j` among them.
+fn dumped(args: &[&str]) -> Vec<Value> {
+    let output = run("ip", args);
+    let Ok(Value::Array(entries)) = serde_json::from_str(&output) else {
+        panic!("ip {args:?} prints a JSON array: {output}");
     };
-    routes
+    entries
 }
 
 /// The namespace's main-table IPv4 routes, as one `ip -j` dump prints them.
 fn main_routes() -> Vec<Value> {
-    dumped_routes(&["-4", "route", "show", "table", "main"])
+    dumped(&["-j", "-4", "route", "show", "table", "main"])
 }
 
 /// What `ip` prints on standard error for `command`, which must fail.
@@ -2065,7 +2060,7 @@ fn a_namespace_refuses_each_unrepresented_attribute() {
 /// The IPv6 routes of every table of the child's namespace, as one `ip -j`
 /// dump prints them: a route outside the main table holds a `table` member.
 fn routes6() -> Vec<Value> {
-    dumped_routes(&["-6", "route", "show", "table", "all"])
+    dumped(&["-j", "-6", "route", "show", "table", "all"])
 }
 
 /// The lines of the kernel's own listing of the routes of every IPv6 table
