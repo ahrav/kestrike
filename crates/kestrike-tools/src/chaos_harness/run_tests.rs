@@ -1150,6 +1150,28 @@ fn the_usage_and_the_help_wrap_at_the_width_columns_names_as_the_script_wraps_th
 }
 
 #[test]
+fn a_fault_s_text_in_the_record_is_placed_and_redacted_whole_and_cut_last() {
+    let places = [(Text::from("/mnt/campaigns/place/"), Text::new())];
+    let fault = |words: String| Fault::from(crate::chaos_harness::files::RunError::new(words));
+    let filler = "y".repeat(1970);
+    let across = fault(format!(
+        "{filler} cannot read /mnt/campaigns/place/roots/run-1/sweep.json"
+    ));
+    assert_eq!(
+        error_of(&across.shown(), &places).to_string(),
+        format!("RunError: {filler} cannot read roots/r"),
+        "the place's text stands across code point 2,000 of the fault's text"
+    );
+    let outside = fault(String::from(
+        "cannot read /mnt/campaigns/place/campaign: held by /home/someone/lock, uid=1000",
+    ));
+    assert_eq!(
+        error_of(&outside.shown(), &places).to_string(),
+        "RunError: cannot read campaign: held by <path> uid=<user>"
+    );
+}
+
+#[test]
 fn the_width_is_the_terminals_where_columns_names_no_whole_number_above_0() {
     let columns = |value: &str| vec![(OsString::from("COLUMNS"), OsString::from(value))];
     assert_eq!(width(&Vec::new(), None), 78);
