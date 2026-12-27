@@ -295,22 +295,27 @@ impl Dispatch {
     }
 
     /// A replay's command depends on its case alone, so `replay_test` passes empty tool arguments.
-    pub(super) fn replay_test(&self, case: &Case) -> Option<String> {
+    /// `replay_test` returns the refusal of [`Self::command`] for a replay whose command is refused.
+    pub(super) fn replay_test(&self, case: &Case) -> Result<Option<String>, Refusal> {
         self.operand(case, Command::Replay, "--exact")
     }
 
     pub(super) fn main_module(&self, case: &Case) -> Option<String> {
-        self.operand(case, Command::Tlc, "--main")
+        self.operand(case, Command::Tlc, "--main").ok()?
     }
 
-    fn operand(&self, case: &Case, command: Command, option: &str) -> Option<String> {
+    fn operand(
+        &self,
+        case: &Case,
+        command: Command,
+        option: &str,
+    ) -> Result<Option<String>, Refusal> {
         if case.fields().command != command {
-            return None;
+            return Ok(None);
         }
-        let argv = self.command(case, OsStr::new(""), Path::new(""), None, None);
-        let argv = argv.ok()?;
-        let named = argv.iter().position(|argument| argument == option)?;
-        argv.get(named + 1)?.to_str().map(str::to_owned)
+        let argv = self.command(case, OsStr::new(""), Path::new(""), None, None)?;
+        let named = argv.iter().position(|argument| argument == option);
+        Ok(named.and_then(|named| argv.get(named + 1)?.to_str().map(str::to_owned)))
     }
 
     /// Lists the named family's cases from its own module using caller-supplied normalized text,

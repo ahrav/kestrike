@@ -227,13 +227,19 @@ pub(super) fn unaltered(replay: &Case) -> Result<(), Refusal> {
             f.name
         )));
     }
-    if f.expected != Expected::Ok || f.depth.is_some() || f.lasso {
+    if declares_more_than_agreement(replay) {
         return Err(Refusal(format!(
             "{}: a replay of committed traces shows no violation, depth or lasso",
             f.name
         )));
     }
     Ok(())
+}
+
+/// Holds where `case` declares an outcome that an agreement of traces does not show: a violation, a depth or a lasso.
+pub(super) fn declares_more_than_agreement(case: &Case) -> bool {
+    let f = case.fields();
+    f.expected != Expected::Ok || f.depth.is_some() || f.lasso
 }
 
 /// `verify_fixtures` binds the traces in `directory` to `declared`, reading each model under `source` and

@@ -110,17 +110,31 @@ fn replay_instance(text: String) -> Result<String, Refusal> {
     )))
 }
 
-/// The session replay's Cargo test reads the checkout's model and no staged copy, so a replay that carries a mutation
-/// or extra text is refused before a model file is read or the test is named.
+/// The session replay's Cargo test reads the checkout's model and no staged copy, and it reports the agreement of its
+/// traces alone. So `inputs` refuses a replay that carries a setting, a mutation or extra text, or that declares a
+/// violation, a depth or a lasso, ahead of its reads of a model file, and `command` refuses it ahead of naming the
+/// test.
 pub(super) fn unaltered_replay(case: &Case) -> Result<(), Refusal> {
     let f = case.fields();
-    if f.command != Command::Replay || (f.mutations.is_empty() && f.extra.is_empty()) {
+    if f.command != Command::Replay {
         return Ok(());
     }
-    Err(Refusal(format!(
-        "{}: the session replay's test reads the checkout's model, so the replay applies no mutation and no extra text",
-        f.name
-    )))
+    if !f.settings.entries().is_empty() {
+        return Err(Refusal(format!("{}: a replay applies no settings", f.name)));
+    }
+    if !(f.mutations.is_empty() && f.extra.is_empty()) {
+        return Err(Refusal(format!(
+            "{}: the session replay's test reads the checkout's model, so the replay applies no mutation and no extra text",
+            f.name
+        )));
+    }
+    if super::traces::declares_more_than_agreement(case) {
+        return Err(Refusal(format!(
+            "{}: the session replay's verdict is the agreement of its traces, which shows no violation, depth or lasso",
+            f.name
+        )));
+    }
+    Ok(())
 }
 
 fn inputs(case: &Case, source: &Path) -> Result<InputTexts, Refusal> {
