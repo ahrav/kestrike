@@ -3964,7 +3964,7 @@ impl<'a, R: CellRig<'a>, W: Inside<'a, R>> Inside<'a, R> for Attached<'a, W> {
         self.inner.unwrap(disk)
     }
 
-    fn single(&self, rig: &R) -> Option<crate::bind::NvmeBinding> {
+    fn single(&self, rig: &R) -> Result<Option<crate::bind::NvmeBinding>, String> {
         self.inner.single(rig)
     }
 }

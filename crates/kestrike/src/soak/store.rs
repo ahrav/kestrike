@@ -171,6 +171,14 @@ const STORE_RECORDS: [Family<'static>; 1] = [Family {
     },
 }];
 
+pub(crate) fn shard_record() -> String {
+    name_of(&Key::Shard(Shard::new(SHARD).expect("nonzero shard")))
+}
+
+pub(crate) fn store_record(name: &[u8]) -> bool {
+    STORE_RECORDS.iter().any(|family| (family.names)(name)) || name == b"watermark"
+}
+
 /// For `Key::Page(..)`, `names_key` validates only that `value` decodes as a `CoveragePage`.
 fn names_key(key: &Key, value: &[u8]) -> bool {
     use crate::failover::records::{CoveragePage, VolumeRecord};
@@ -272,24 +280,20 @@ impl HeldDir {
     /// When `name` is not one plain path component: empty, `.` or `..`, or holding `/` or a NUL byte. Every caller
     /// passes a constant or a name built from a typed key, so such a name is a defect of this module.
     #[cfg(test)]
-    fn at(&self, name: &str) -> PathBuf {
-        let plain = !matches!(name, "" | "." | "..") && !name.contains(['/', '\0']);
+    fn at(&self, name: impl AsRef<OsStr>) -> PathBuf {
+        use std::os::unix::ffi::OsStrExt;
+        let name = name.as_ref();
+        let bytes = name.as_bytes();
+        let plain =
+            !matches!(bytes, b"" | b"." | b"..") && !bytes.contains(&b'/') && !bytes.contains(&0);
         assert!(plain, "{name:?} is not one path component");
         self.itself().join(name)
     }
 
     /// The names of this directory's entries.
-    ///
-    /// # Errors
-    ///
-    /// The listing's error, and `InvalidData` for an entry whose name is no text.
     #[cfg(any(test, kestrike_lab))]
-    fn names(&self) -> io::Result<Vec<String>> {
-        let named = |name: OsString| {
-            name.into_string()
-                .map_err(|_| io::Error::from(io::ErrorKind::InvalidData))
-        };
-        self.held()?.names()?.into_iter().map(named).collect()
+    fn names(&self) -> io::Result<Vec<OsString>> {
+        self.held()?.names()
     }
 }
 
@@ -415,7 +419,7 @@ impl LocalStore {
 
     #[cfg(test)]
     fn path(&self, key: &Key) -> PathBuf {
-        self.dir.at(&name_of(key))
+        self.dir.at(name_of(key))
     }
 
     /// DIRECTORY-LOCK: `swept` sweeps the records' staging files while this value holds the directory lock.
@@ -737,22 +741,44 @@ impl std::fmt::Display for UnfitRecord {
 impl std::error::Error for UnfitRecord {}
 
 /// DIRECTORY-LOCK: `flock` associates the exclusive lock with the store directory's open file description.
-struct DirectoryLock(File);
+pub(crate) struct DirectoryLock(File);
 
 impl DirectoryLock {
     /// # Errors
     ///
-    /// `of` propagates errors from opening [`HeldDir::itself`], reading either file's metadata and `try_lock`. It
-    /// returns `InvalidData` when the two opens differ in device or inode, and `WouldBlock` carrying [`Taken`]
-    /// when another open of the directory holds the lock.
+    /// `of` has the error conditions of [`Self::through`]. On lock contention, [`Taken`] contains
+    /// [`HeldDir::shown`] of `dir`.
     fn of(dir: &HeldDir, held: &crate::bind::HeldDirectory) -> io::Result<Self> {
+        Self::through(held, || dir.shown())
+    }
+
+    /// DIRECTORY-LOCK: `held` takes the lock through `store`'s descriptor of the store directory.
+    ///
+    /// # Errors
+    ///
+    /// `held` has the error conditions of [`Self::through`]. On lock contention, [`Taken`] contains the link
+    /// target of `store.anchored()` if `read_link` succeeds, or the anchored path if it fails.
+    pub(crate) fn held(store: &crate::bind::HeldDirectory) -> io::Result<Self> {
+        Self::through(store, || {
+            let held = store.anchored();
+            std::fs::read_link(&held).unwrap_or(held)
+        })
+    }
+
+    /// # Errors
+    ///
+    /// `through` propagates errors from [`crate::bind::HeldDirectory::readable`] and `try_lock`. When `try_lock`
+    /// returns `WouldBlock`, `through` returns `WouldBlock` carrying [`Taken`] with the path `shown` returns.
+    fn through(
+        held: &crate::bind::HeldDirectory,
+        shown: impl FnOnce() -> PathBuf,
+    ) -> io::Result<Self> {
         let file = held.readable()?;
         match file.try_lock() {
             Ok(()) => Ok(Self(file)),
-            Err(TryLockError::WouldBlock) => Err(io::Error::new(
-                io::ErrorKind::WouldBlock,
-                Taken(dir.shown()),
-            )),
+            Err(TryLockError::WouldBlock) => {
+                Err(io::Error::new(io::ErrorKind::WouldBlock, Taken(shown())))
+            }
             Err(TryLockError::Error(error)) => Err(error),
         }
     }
@@ -1304,7 +1330,8 @@ impl HeldLog {
     /// [`FileLog::new`]'s, and an error of kind `Other` that lists the entries the sweep kept.
     fn in_dir(dir: &HeldDir) -> io::Result<Self> {
         let log = FileLog::in_dir(dir.0.as_fd(), "watermark")?;
-        let kept = log.swept(dir.0.as_fd());
+        let (removed, kept) = log.swept(dir.0.as_fd());
+        reported(&removed, dir);
         if !kept.is_empty() {
             let placed = !kept.iter().any(KeptStaging::misplaced);
             let reading = log.load().err();
@@ -2211,7 +2238,7 @@ fn local_record(name: &std::ffi::OsStr) -> bool {
 /// which entry the next open reads.
 #[cfg(any(test, kestrike_lab))]
 fn reset_order(
-    names: &mut [String],
+    names: &mut [std::ffi::OsString],
     listed: &[(u64, u64)],
     shard: Option<(u64, u64)>,
     watermark: Option<(u64, u64)>,
@@ -2228,7 +2255,7 @@ fn reset_order(
             _ => match held.iter().find(|at| names[**at] == own) {
                 Some(at) => Ok(Some(*at)),
                 None => {
-                    let entries: Vec<&String> = held.iter().map(|at| &names[*at]).collect();
+                    let entries: Vec<_> = held.iter().map(|at| &names[*at]).collect();
                     Err(format!(
                         "soak store: the name {own:?} resolves to one file that the entries {entries:?} all are, none of them under that name, and nothing is removed"
                     ))
@@ -2242,7 +2269,7 @@ fn reset_order(
         Some(_) => (watermark, shard),
         None => (None, watermark),
     };
-    let mut ranked: Vec<(u8, String)> = (names.iter().enumerate())
+    let mut ranked: Vec<(u8, std::ffi::OsString)> = (names.iter().enumerate())
         .map(|(at, name)| match (Some(at) == guard, Some(at) == first) {
             (true, _) => (2, name.clone()),
             (false, true) => (0, name.clone()),
@@ -2325,9 +2352,11 @@ fn reset_order(
 fn unguarded(
     store: &LocalStore,
     watermark: Option<(u64, u64)>,
-    stored: (&[String], &[(u64, u64)]),
+    stored: (&[std::ffi::OsString], &[(u64, u64)]),
     recorded: &[(std::ffi::OsString, (u64, u64))],
 ) -> Result<(), String> {
+    use std::os::unix::ffi::OsStrExt;
+
     use crate::failover::records::{CoveragePage, Record};
 
     /// Whether `name`, an entry of the store directory, is a staging entry of the watermark's that the sweep
@@ -2349,7 +2378,11 @@ fn unguarded(
     /// [`FileLog::judged`] tells the sweep and the look whether the adjacent log accounts for the marks of an entry.
     /// Before the sweep removes a marked entry, the sweep writes the log's bytes back and syncs the log.
     /// The look counts a marked entry as removed only where `loads` is true.
-    fn staging_kept(store: &LocalStore, name: &str, loads: bool) -> Result<Staging, String> {
+    fn staging_kept(
+        store: &LocalStore,
+        (name, listed): (&std::ffi::OsStr, (u64, u64)),
+        loads: bool,
+    ) -> Result<Staging, String> {
         let log = |record: &[u8]| record.eq_ignore_ascii_case(b"watermark");
         if !staged_record(name.as_bytes()).is_some_and(log) {
             return Ok(Staging {
@@ -2357,7 +2390,7 @@ fn unguarded(
                 nonempty: false,
             });
         }
-        if name.strip_suffix(STAGING_SUFFIX) != Some("watermark") {
+        if name.as_bytes().strip_suffix(STAGING_SUFFIX.as_bytes()) != Some(&b"watermark"[..]) {
             return Ok(Staging {
                 kept: true,
                 nonempty: false,
@@ -2370,12 +2403,21 @@ fn unguarded(
         {
             return Err(unheld(error));
         }
+        if let Ok(file) = &opened
+            && let Ok(entry) = file.metadata()
+            && (entry.dev(), entry.ino()) != listed
+        {
+            return Err(changed(name));
+        }
         let read = opened.and_then(|file| FileLog::staged_bytes(&file, own));
         let nonempty = !read.as_ref().is_ok_and(Vec::is_empty);
         let judged = read.and_then(|bytes| match bytes.is_empty() {
             true => Ok(Some(None)),
-            false => FileLog::in_dir(store.dir.0.as_fd(), "watermark")?
-                .judged(store.dir.0.as_fd(), bytes),
+            false => FileLog::in_dir(store.dir.0.as_fd(), "watermark")?.judged(
+                store.dir.0.as_fd(),
+                bytes,
+                true,
+            ),
         });
         match judged {
             Err(error) if Misplaced::of(&error).is_some() => Err(unplaced(&error)),
@@ -2409,6 +2451,12 @@ fn unguarded(
         )
     }
 
+    fn changed(name: &std::ffi::OsStr) -> String {
+        format!(
+            "soak store: the entry {name:?} is another file than the one the reset listed under that name, and nothing is removed"
+        )
+    }
+
     /// The staging name of the store record `record`, where the store directory holds an entry under it that
     /// the sweep of the store's records keeps ([`LocalStore::swept`]): a create of that record cannot link
     /// its staging name over such an entry and answers `Unknown`. The judgment is that sweep's, by the proof
@@ -2422,7 +2470,7 @@ fn unguarded(
     fn stage_kept(
         store: &LocalStore,
         record: &str,
-        (names, listed): (&[String], &[(u64, u64)]),
+        (names, listed): (&[std::ffi::OsString], &[(u64, u64)]),
     ) -> io::Result<Option<String>> {
         let [family] = &STORE_RECORDS;
         let name = format!("{record}{STAGING_SUFFIX}");
@@ -2434,7 +2482,8 @@ fn unguarded(
         };
         let removed = file.metadata().and_then(|entry| {
             let opened = (entry.dev(), entry.ino());
-            let exact = |(held, at): (&String, &(u64, u64))| *held == name && *at == opened;
+            let exact =
+                |(held, at): (&std::ffi::OsString, &(u64, u64))| **held == *name && *at == opened;
             let spelled = names.iter().zip(listed).any(exact);
             let own = entry.uid() == store.owner && entry.nlink() == 1;
             let whole = spelled && own && entry.len() <= family.bound;
@@ -2461,11 +2510,16 @@ fn unguarded(
         }
     };
     let held = entry.as_ref().map(|(_, held, _)| held);
+    if let Some(held) = held
+        && !stored.1.contains(&(held.dev(), held.ino()))
+    {
+        return Err(changed(OsStr::new("watermark")));
+    }
     let second = held.and_then(|held| {
         let file = (held.dev(), held.ino());
         let (names, listed) = stored;
         let stored = (names.iter().zip(listed))
-            .find(|(name, entry)| **entry == file && name.as_str() != "watermark")
+            .find(|(name, entry)| **entry == file && **name != *"watermark")
             .map(|(name, _)| format!("the entry {name:?} of the store directory"));
         let record = (recorded.iter())
             .find(|(_, entry)| *entry == file)
@@ -2528,16 +2582,17 @@ fn unguarded(
         )),
         _ => None,
     };
-    let staging_entry = |name: &str| format!("the staging entry {name:?} of the watermark");
+    let staging_entry =
+        |name: &std::ffi::OsStr| format!("the staging entry {name:?} of the watermark");
     if kept && held_back("").is_none() {
         return Ok(());
     }
     let loads = matches!(loaded, Some(Ok(_)));
-    for name in stored.0 {
+    for (name, listed) in stored.0.iter().zip(stored.1) {
         let Staging {
             kept: staged,
             nonempty,
-        } = staging_kept(store, name, loads)?;
+        } = staging_kept(store, (name, *listed), loads)?;
         if (staged || nonempty)
             && let Some(line) = held_back(&staging_entry(name))
         {
@@ -2561,9 +2616,11 @@ fn unguarded(
         Ok(entry) => {
             let file = (entry.dev(), entry.ino());
             let (names, listed) = stored;
-            let exact = |(name, entry): (&String, &(u64, u64))| *name == staging && *entry == file;
+            let exact = |(name, entry): (&std::ffi::OsString, &(u64, u64))| {
+                **name == *staging && *entry == file
+            };
             if !names.iter().zip(listed).any(exact) {
-                return Err(held_back(&staging_entry(&staging)).unwrap_or_else(|| format!(
+                return Err(held_back(&staging_entry(staging.as_ref())).unwrap_or_else(|| format!(
                     "soak store: with no shard record the staging name {staging:?} of the watermark resolves to an entry that the store directory lists under no such name, over which the next open cannot stage a record of the watermark; {stopped}: remove that entry, with no owner started over the store meanwhile, and run the reset again"
                 )));
             }
@@ -2580,7 +2637,7 @@ fn unguarded(
     }) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Ok(_) => {
-            let copied = || -> io::Result<bool> {
+            let copied = || -> io::Result<Option<(u64, u64)>> {
                 let owner = FileLog::user()?;
                 match &entry {
                     Some((pinned, _, log)) => Ok(log.clears(&log.loaded(pinned, owner)?, owner)),
@@ -2588,13 +2645,21 @@ fn unguarded(
                         .clears(&Watermark::default(), owner)),
                 }
             };
-            if !copied().is_ok_and(|copied| copied) {
+            let copy = copied().ok().flatten();
+            if copy.is_none() {
                 let named = format!(
                     "the entry that the displaced name {displaced:?} of the watermark resolves to"
                 );
                 return Err(held_back(&named).unwrap_or_else(|| format!(
                     "soak store: with no shard record the next open refuses this store for the entry that the displaced name {displaced:?} of its watermark resolves to, over which the reload of the watermark refuses; {stopped}: with no owner started over the store, move that entry out of the store directory, to a place this reset does not empty, where the watermark is the file the store's owner last wrote and holds every mark that owner raised, and run the reset again; where that is not shown, keep both files"
                 )));
+            }
+            let (names, listed) = stored;
+            let exact = |(name, entry): (&std::ffi::OsString, &(u64, u64))| {
+                **name == *displaced && Some(*entry) == copy
+            };
+            if !names.iter().zip(listed).any(exact) {
+                return Err(changed(displaced.as_ref()));
             }
         }
         Err(error) => {
@@ -2619,11 +2684,25 @@ fn unguarded(
     let page = record_name(&Key::Page(shard, 0));
     // The page as the create of the shard opens it, for reading and writing: a page that takes no such open
     // is one the create refuses, whatever a read of it returns. The look writes nothing through the open.
-    let opened = store.open(&page, true).and_then(|file| {
+    let opened = store.open(&page, true);
+    if let Ok(Some(file)) = &opened
+        && let Ok(entry) = file.metadata()
+    {
+        let at = (entry.dev(), entry.ino());
+        let (names, listed) = stored;
+        if !(names.iter().zip(listed)).any(|(name, held)| *name == page && *held == at) {
+            return Err(changed(&page));
+        }
+    }
+    let opened = opened.and_then(|file| {
         file.map(|file| current(&file).map(|(_, item)| item))
             .transpose()
     });
-    let refused = match opened {
+    let removal =
+        "remove that page, with no owner started over the store meanwhile, and run the reset again";
+    let unread = "the failed open or read shows nothing of what the page holds: keep the page, end what refused the open, and run the reset again";
+    let denied = "the refused open shows nothing of what the page holds: where the page's own mode or attributes refuse the open, remove that page, with no owner started over the store meanwhile; otherwise keep the page and end what refused the open; then run the reset again";
+    let (refused, act) = match opened {
         Ok(None) => return staged(Key::Page(shard, 0)),
         Ok(Some(Item { version, value })) => {
             let empty =
@@ -2631,16 +2710,26 @@ fn unguarded(
             if version == Version::FIRST && empty {
                 return staged(Key::Page(shard, 0));
             }
-            "it is no empty page at its first version".to_owned()
+            (
+                "it is no empty page at its first version".to_owned(),
+                removal,
+            )
         }
         Err(error) if Misplaced::of(&error).is_some() => return Err(unheld(&error)),
         Err(error) => {
-            format!("the store does not open it for writing or does not load it: {error}")
+            let act = match error.kind() {
+                io::ErrorKind::InvalidData => removal,
+                io::ErrorKind::PermissionDenied => denied,
+                _ => unread,
+            };
+            let refused =
+                format!("the store does not open it for writing or does not load it: {error}");
+            (refused, act)
         }
     };
     let name = page.to_string_lossy();
     Err(format!(
-        "soak store: with no shard record the next open refuses this store for its first coverage page {name:?}, which the create of the shard does not take ({refused}); {stopped}: remove that page, with no owner started over the store meanwhile, and run the reset again"
+        "soak store: with no shard record the next open refuses this store for its first coverage page {name:?}, which the create of the shard does not take ({refused}); {stopped}: {act}"
     ))
 }
 
@@ -2700,8 +2789,9 @@ fn unguarded(
 /// inode numbers, with each file of `kept`, which a caller names by what it is, and one that is such a file
 /// ends the reset with every entry as it stood and a line that names the entry and the file. A second name
 /// of a file, as a hard link or a file system's alias gives one, is told by those numbers whatever its
-/// spelling. The numbers are read once, with the entries: an entry exchanged behind that read, which the
-/// directory's user or root can do, is not compared again.
+/// spelling. Each removal checks whether the name refers to the pinned file before unlinking. If the lookup
+/// finds a different file, the reset stops before unlinking the name. The lookup and the unlink are separate
+/// calls.
 /// Returns the count of entries removed.
 ///
 /// # Errors
@@ -2735,19 +2825,19 @@ pub(crate) fn emptied(lock: &mut OwnerLock, kept: &[((u64, u64), &str)]) -> Resu
     })?;
     // The device and inode of each entry, in the listing's order, by which the reset's order tells its guard.
     let mut listed = Vec::with_capacity(names.len());
+    let mut judged = std::collections::BTreeMap::new();
     for name in &names {
-        let entry = held
-            .placed(OsStr::new(name))
-            .and_then(|pinned| pinned.metadata())
-            .map_err(|error| match Misplaced::of(&error) {
-                Some(_) => format!(
-                    "soak store: the entry {name:?} cannot be held to the store directory's mount, and nothing is removed: {}",
-                    worded(&error)
-                ),
-                None => format!(
-                    "soak store: the entry {name:?} cannot be read, and nothing is removed: {error}"
-                ),
-            })?;
+        let pinned = held.placed(name);
+        let read = pinned.and_then(|pinned| Ok((pinned.metadata()?, pinned)));
+        let (entry, pinned) = read.map_err(|error| match Misplaced::of(&error) {
+            Some(_) => format!(
+                "soak store: the entry {name:?} cannot be held to the store directory's mount, and nothing is removed: {}",
+                worded(&error)
+            ),
+            None => format!(
+                "soak store: the entry {name:?} cannot be read, and nothing is removed: {error}"
+            ),
+        })?;
         if !entry.file_type().is_file() {
             return Err(format!(
                 "soak store: the entry {name:?} of the store directory is no regular file, and a reset removes records alone"
@@ -2759,6 +2849,7 @@ pub(crate) fn emptied(lock: &mut OwnerLock, kept: &[((u64, u64), &str)]) -> Resu
             ));
         }
         listed.push((entry.dev(), entry.ino()));
+        judged.insert(name.clone(), pinned);
     }
     // The local records are read ahead of the first removal, each through the held directory with no link
     // followed.
@@ -2772,19 +2863,19 @@ pub(crate) fn emptied(lock: &mut OwnerLock, kept: &[((u64, u64), &str)]) -> Resu
     // Each local record with its device and inode, by which a second name of the watermark's file among
     // them is told.
     let mut recorded = Vec::with_capacity(local.len());
+    let mut judged_local = std::collections::BTreeMap::new();
     for name in &local {
-        let entry = state
-            .placed(name)
-            .and_then(|pinned| pinned.metadata())
-            .map_err(|error| match Misplaced::of(&error) {
-                Some(_) => format!(
-                    "local records: the entry {name:?} cannot be held to the state directory's mount, and nothing is removed: {}",
-                    worded(&error)
-                ),
-                None => format!(
-                    "local records: the entry {name:?} cannot be read, and nothing is removed: {error}"
-                ),
-            })?;
+        let pinned = state.placed(name);
+        let read = pinned.and_then(|pinned| Ok((pinned.metadata()?, pinned)));
+        let (entry, pinned) = read.map_err(|error| match Misplaced::of(&error) {
+            Some(_) => format!(
+                "local records: the entry {name:?} cannot be held to the state directory's mount, and nothing is removed: {}",
+                worded(&error)
+            ),
+            None => format!(
+                "local records: the entry {name:?} cannot be read, and nothing is removed: {error}"
+            ),
+        })?;
         if !entry.file_type().is_file() {
             return Err(format!(
                 "local records: the entry {name:?} of the state directory is no regular file, and a reset removes records alone; nothing is removed"
@@ -2796,6 +2887,7 @@ pub(crate) fn emptied(lock: &mut OwnerLock, kept: &[((u64, u64), &str)]) -> Resu
             ));
         }
         recorded.push((name.clone(), (entry.dev(), entry.ino())));
+        judged_local.insert(name.clone(), pinned);
     }
     // The authority record and its staging entry, and what was retained for the record.
     let (records, retained): (Vec<_>, Vec<_>) =
@@ -2832,8 +2924,19 @@ pub(crate) fn emptied(lock: &mut OwnerLock, kept: &[((u64, u64), &str)]) -> Resu
             )
         })
     };
-    let unlinked = |name: &String| {
-        step(RecordStep::Unlink, || held.unlink(OsStr::new(name))).map_err(|error| {
+    let pinned_unlink =
+        |directory: &crate::bind::HeldDirectory, name: &std::ffi::OsStr, pinned: &File| {
+            step(RecordStep::Unlink, || {
+                match directory.links(name, pinned)? {
+                    true => directory.unlink(name),
+                    false => Err(io::Error::other(
+                        "its name links another file than the one pinned",
+                    )),
+                }
+            })
+        };
+    let unlinked = |name: &std::ffi::OsString| {
+        pinned_unlink(&held, name, &judged[name]).map_err(|error| {
             format!(
                 "soak store: the entry {name:?} is not removed, and a further reset removes it and the entries behind it: {error}"
             )
@@ -2856,7 +2959,9 @@ pub(crate) fn emptied(lock: &mut OwnerLock, kept: &[((u64, u64), &str)]) -> Resu
         None => "the store directory is empty".to_owned(),
     };
     let gone = |name: &std::ffi::OsString| {
-        Mappings::remove_in(state, name).map_err(|error| {
+        let removed =
+            pinned_unlink(state, name, &judged_local[name]).and_then(|()| Mappings::sync_in(state));
+        removed.map_err(|error| {
             format!(
                 "local records: the entry {name:?} is not removed or its removal is unconfirmed, and {stands}; a further reset removes what stands and proves nothing of a removal whose sync failed, which the next mount of the file system shows: {error}"
             )

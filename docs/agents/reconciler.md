@@ -62,11 +62,29 @@ version word is answered ahead of the parse.
   and the open refuses with that line. Behind a kept entry the open loads the
   `watermark` once, and that one load picks the line's step. Where the load
   returns a watermark, finds no file, or refuses the file for what it is or
-  holds as this build reads it, the step is the move: with the service
-  stopped, the operator
-  moves that entry aside by hand and puts no staging entry in the place of
-  `watermark`; a missing or damaged `watermark` is restored as
-  [RB-store-degraded](../runbooks/failover/RB-store-degraded.md) states. A
+  holds as this build reads it, the line's act names a move of that
+  entry aside by hand, with the service stopped and no staging entry put in
+  the place of `watermark`.
+  [RB-control-plane](../runbooks/failover/RB-control-plane.md) step 3 holds
+  over that act: it keeps the service stopped, moves nothing and escalates
+  with the line, and the entry moves on the escalation's word alone. The
+  command of the item on a kept staging entry in
+  [RB-bind-volume](../runbooks/failover/RB-bind-volume.md) step 3,
+  `kestrike-bind --move-kept`, takes a directory that holds a `bind.lock`,
+  and the state directory holds none. A missing or damaged `watermark` is
+  restored as
+  [RB-store-degraded](../runbooks/failover/RB-store-degraded.md) states. The
+  move is for a line
+  whose act says to move each kept staging entry aside; a line whose act says
+  to keep the `watermark` and each kept staging entry in place asks for no
+  move, whether or not it names a format version. Behind the move, an `init`
+  over a directory that holds no `watermark` still refuses, since the moved
+  entry stands in the directory: it ends with the line of a directory that
+  holds another entry, which states its own act. Each open also prints one
+  line on standard error for each `watermark.tmp` it removed,
+  `removed the staging entry "watermark.tmp" in <directory>: a file of user <uid> with one name, empty`,
+  or with `<n> bytes that its record's proof accepts` in the place of
+  `empty`; that line reports a removal and asks no act. A
   line whose cause is the mount of the `watermark` or of the kept entry
   itself gives no such step
   ([State directory](#state-directory)), and a line whose kept entry stands
@@ -825,8 +843,10 @@ on a refusal with no age. The reading (`Watch::stands` in
 `crates/kestrike/src/failover/detect/host.rs`) asks what a new witness asks,
 with one difference: where the quorum of the probers has lapsed, the
 nomination stands while the probe cycle that reached the quorum holds, the
-host reads itself healthy, its clock is trusted, neither the agent's own
-suspicion of the owner nor a vote that still counts needs a second observer
+host does not suspect itself, its
+clock is trusted, each vote that still counts confirms the agent's own
+suspicion of the owner (a vote that reads declared confirms no silent
+suspicion), neither that suspicion nor such a vote needs a second observer
 class, and the owner is not heard (`Watch::heard_within_return`). The owner is
 heard while its newest heartbeat reads healthy and fewer than two empty
 detector windows stand behind it, or as many as a heartbeat's delivery bound
@@ -3067,7 +3087,7 @@ columns read this way:
 | `.part.gate.state` | is one of ["halted"] | 1 | - | - | - | `wave-halted` (page) | the condition on this tick: the evaluator fires the row at one accepted status that meets it, where no firing stands | the zone's deploy gate: `.gate.state` and `.gate.reason` | decision table of RB-route-deploy: read gate, then RB-wave step 5 (a halted wave) |
 | `.part.hosts.self_suspect` | > 0 | 1 | - | - | - | `self-suspect-zone` (ticket) | the condition on this tick: the evaluator fires the row at one accepted status that meets it, where no firing stands | none: the document prints the count and no host | decision table of RB-route-network: record the count with the tick, then each host's report |
 | `.part.hosts.silent` | used / limit > 0 | 1 | `.part.flags["warm-up"]` true | - | - | `host-silent` (ticket) | the condition on this tick: the evaluator fires the row at one accepted status that meets it, where no firing stands | none: the document prints `used` and `limit` and no host | decision table of RB-route-telemetry: record the gauge with the tick; an observation |
-| `.part.moved_unserved` | > 0 | 1 | - | - | - | `moved-unserved` (ticket) | the condition on this tick: the evaluator fires the row at one accepted status that meets it, where no firing stands | `.shards[] \| select(.moved != null) \| {shard, moved, blocker, class}` | decision table of RB-route-standby-capacity: read the shard rows whose moved is an object, with each row's blocker and class, then the shard record and the owner host's entry of the shard; an observation |
+| `.part.moved_unserved` | > 0 | 1 | - | - | - | `moved-unserved` (page) | the condition on this tick: the evaluator fires the row at one accepted status that meets it, where no firing stands | `.shards[] \| select(.moved != null) \| {shard, moved, blocker, class}` | decision table of RB-route-standby-capacity: read the shard rows whose moved is an object, each row's blocker and class, then the shard record and the report of the owner's host; the owner's entry goes to RB-blocker |
 | `.part.needs.fresh` | > 0 | 3 | - | `.part.flags.store` false | - | `need-fresh` (ticket) | the condition on this tick. The row needs 3 accepted statuses in a row that meet it: read 2 more documents one tick apart | near: `.shards[] \| select(.state == "Enrolling" and .need == "Fresh")`; a row in another state prints no `need` | decision table of RB-route-standby-capacity: record .part.needs.fresh with the tick, then the shard rows' state and blocker |
 | `.part.needs.fresh` | > 0 | 3 | `.part.flags["warm-up"]` true | `.part.flags.store` false | `.part.flags["zone-host"]` true | `fresh-held-zone-host` (ticket) | the condition on this tick. The row needs 3 accepted statuses in a row that meet it: read 2 more documents one tick apart | near: `.shards[] \| select(.state == "Enrolling" and .need == "Fresh")`; a row in another state prints no `need` | decision table of RB-route-standby-capacity: read holds.zone_host, verdicts and complete.instances |
 | `.part.needs.fresh` | > 0 | 3 | `.part.flags["warm-up"]` true | `.part.flags.store` false | `.part.flags.operator` true | `fresh-held-operator` (ticket) | the condition on this tick. The row needs 3 accepted statuses in a row that meet it: read 2 more documents one tick apart | near: `.shards[] \| select(.state == "Enrolling" and .need == "Fresh")`; a row in another state prints no `need` | decision table of RB-route-standby-capacity: read holds.operator, then RB-zone-hold |
