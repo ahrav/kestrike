@@ -93,7 +93,8 @@
 //!   where the start ends ([`Custody`]).
 //! - One start per process: a start reserves the process's one environment
 //!   through the environment's own latch ahead of the arena's stage, so a
-//!   start in a process whose latch is set, by an earlier start's
+//!   start that passed the inventory's check, the value check and its
+//!   caller's claim in a process whose latch is set, by an earlier start's
 //!   environment or by a start that holds its reservation at that moment,
 //!   returns [`StartError::Second`] and reaches no stage. The environment's
 //!   stage spends the reservation once its configuration checks pass. A
@@ -114,6 +115,14 @@
 //!   nothing reserved and nothing acquired. The environment's probe maps,
 //!   enables and resets each device the inventory names, so the check
 //!   stands ahead of it; the port's attach checks again.
+//! - After the inventory's check, the coordinator calls
+//!   [`DataplaneConfig::check_values`] before the caller's claim and the
+//!   reservation: a start whose reserve, payload descriptor count or batch
+//!   the check refuses returns [`StartError::Value`] with nothing acquired.
+//!   When the coordinator takes the reservation itself, it calls the check
+//!   before reading the process's latch, so the start returns `Value` in a
+//!   process whose latch is set as well. A caller that already holds the
+//!   reservation handles a second start before invoking the coordinator.
 //!
 //! [`Stages`] binds each acquisition and release. [`Native`] binds the
 //! process's SPDK and DPDK calls; a test binds a script, so every branch of
@@ -508,6 +517,8 @@ pub trait CallerStage<P: Platform> {
     /// The default claims nothing. A stage that claims nothing leaves the inventory's addresses on the
     /// environment's list as they are: a client's stage attaches no controller, and a stage that attaches one
     /// without this claim has its address given to the environment with no look at its pair ahead of it.
+    /// The coordinator calls `claim` after the inventory check and [`DataplaneConfig::check_values`] and before
+    /// the first acquisition.
     ///
     /// # Errors
     ///
