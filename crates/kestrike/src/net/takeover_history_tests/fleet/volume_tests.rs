@@ -1092,6 +1092,62 @@ fn control_an_extra_read_beside_a_stall_on_a_host_that_owns_other_shards_fails_t
     );
 }
 
+/// The `untouched` rule exempts a shard only during its own volume's fault.
+#[test]
+fn a_get_a_shard_left_unserved_ahead_of_its_own_stall_fails_the_untouched_rule() {
+    use super::volumes::Device;
+    const LATER: usize = 0;
+    let stalls = |refuses: bool| {
+        let config = Config::host_loss(1);
+        let mut draws = Draws::record(config.root);
+        let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
+        let mut fleet = seeded.expect("a recorded topology");
+        fleet.faults = super::faults::Faults::new(Vec::new(), fleet.topology.members.len());
+        fleet.alarms.scripted = true;
+        let _inline = Inline::set();
+        let ran = fleet.play_script_with(draws, |fleet, live, slots| {
+            for _ in 0..hosts::TAIL_ROUNDS {
+                fleet.turn(live);
+            }
+            fleet.fail_volume(live, slots, FAULTED, Device::Stalled)?;
+            if refuses {
+                fleet.settle(LATER, (Purpose::Neighbour, None), Got::default());
+            }
+            let refused = fleet.round;
+            fleet.unstall(FAULTED);
+            fleet.run_hosts(live, slots)?;
+            assert!(live[FAULTED].is_some(), "a tenure serves s3 again");
+            assert!(
+                fleet.round > refused,
+                "the second episode follows the first"
+            );
+            let after = fleet.round + 1;
+            assert!(
+                fleet.faulted_during(S3, (refused, refused))
+                    && !fleet.faulted_during(S3, (after, after)),
+                "s3's fault holds the round of its stall and ends with s3 served again"
+            );
+            fleet.fail_volume(live, slots, LATER, Device::Stalled)?;
+            assert!(
+                !fleet.log.exempt.contains(&(LATER as u32 + 1)),
+                "s0 is exempt by its volume's fault alone"
+            );
+            Ok(())
+        });
+        let report = ran.expect("a run inside the limits");
+        assert_eq!(report.volumes.stalled, [S3, LATER as u32 + 1]);
+        let gets = &report.evidence.neighbour_gets;
+        let beside = |&(shard, served): &(crate::net::ownership::Shard, bool)| {
+            served && ![S3, LATER as u32 + 1].contains(&shard.get())
+        };
+        assert!(gets.iter().any(beside), "another shard serves: {gets:?}");
+        report.verdicts.untouched
+    };
+    assert_eq!(stalls(false), Verdict::Pass);
+    let at = format!("shard {}", LATER + 1);
+    assert_eq!(stalls(true), Verdict::Fail(oracles::REFUSED, at));
+}
+
 fn receipt(report: &Report, shard: u32) -> Receipt {
     report.evidence.receipts[shard as usize - 1]
         .clone()
@@ -2915,6 +2971,7 @@ fn a_damaged_root_plant_at_a_cell_that_holds_no_earlier_format_plants_nothing() 
     assert_eq!(hosts::expected(&report), Verdict::Pass);
 }
 
+/// Each volume has its own per-member attempt counts.
 #[test]
 fn a_hold_on_a_replacement_volume_counts_from_its_fresh_activation() {
     use crate::failover::report::RecoveryRefusal;
@@ -2927,13 +2984,17 @@ fn a_hold_on_a_replacement_volume_counts_from_its_fresh_activation() {
     let _agent = super::AgentPlant::set(&config);
     let _inline = Inline::set();
     let ran = fleet.play_script_with(draws, |fleet, live, slots| {
+        let future = (fleet.topology.members.iter())
+            .position(|of| of.host.get() == H1)
+            .expect("H1's member");
+        assert_eq!(
+            fleet.cells[FAULTED].attempt(future),
+            1,
+            "H1's one attempt on the volume s3 loses"
+        );
         fleet.run_hosts(live, slots)?;
         let member = fleet.cells[FAULTED].holder;
-        assert_eq!(
-            fleet.topology.members[member].host.get(),
-            H1,
-            "the loop's Replace names H1"
-        );
+        assert_eq!(member, future, "the loop's Replace names H1");
         let held_on_the_lost_volume =
             (fleet.log.held.iter()).any(|&(_, host, shard)| (host, shard) == (H3, S3));
         assert!(held_on_the_lost_volume, "{:?}", fleet.log.held);

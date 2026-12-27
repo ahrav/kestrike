@@ -475,6 +475,7 @@ impl Fleet<'_> {
         self.cells[at].device = device;
         self.cells[at].lost_at = Some(self.round);
         self.volumes.faulted_at = Some(self.round);
+        self.open_fault(shard);
         match device {
             Device::Lost => {
                 self.volumes.lost.push(shard.get());
@@ -592,6 +593,35 @@ impl Fleet<'_> {
         if let Some((_, _, until)) = open {
             *until = Some(versions);
         }
+    }
+
+    /// Opening a fault records `self.round` as its start. Reopening it preserves the original start round.
+    fn open_fault(&mut self, shard: crate::net::ownership::Shard) {
+        let shard = shard.get();
+        let mut faults = self.volume_faults.iter();
+        if !faults.any(|&(of, _, ended)| of == shard && ended.is_none()) {
+            self.volume_faults.push((shard, self.round, None));
+        }
+    }
+
+    /// A stall's fault ends at `self.round`. The fault stays open if `self.volumes.lost` contains the shard.
+    pub(super) fn close_fault(&mut self, shard: crate::net::ownership::Shard) {
+        let (shard, round) = (shard.get(), self.round);
+        if self.volumes.lost.contains(&shard) {
+            return;
+        }
+        let faults = self.volume_faults.iter_mut();
+        for (_, _, ended) in faults.filter(|(of, _, ended)| *of == shard && ended.is_none()) {
+            *ended = Some(round);
+        }
+    }
+
+    /// Whether the fleet rounds `from..=to` overlap a fault of `shard`'s volume. A closed stall interval includes its
+    /// start and end rounds. An open fault overlaps any range whose `to` is at or after its start round.
+    pub(super) fn faulted_during(&self, shard: u32, (from, to): (u64, u64)) -> bool {
+        self.volume_faults.iter().any(|&(of, began, ended)| {
+            of == shard && began <= to && ended.is_none_or(|ended| from <= ended)
+        })
     }
 
     /// The stall of cell `at`'s volume cleared: the host the shard record names owner is due its restart.
@@ -739,6 +769,7 @@ impl Fleet<'_> {
         // the shard as one whose volume was replaced: by the created volume, and by the whole volume's damage in the
         // shard's history.
         self.volumes.lost.push(shard.get());
+        self.open_fault(shard);
         let spare = spare.as_str().to_owned();
         self.volumes.created.push((shard.get(), spare));
         self.cells[at].world.events.push(Event::VolumeLost);

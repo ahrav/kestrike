@@ -4055,6 +4055,7 @@ struct Episode {
 
 struct Settled {
     at: usize,
+    round: u64,
     served: bool,
     inside: bool,
     beside: bool,
@@ -4082,7 +4083,10 @@ struct Fleet<'c> {
     window: bool,
     /// The cell whose restarted tenure has not yet an active client session.
     recovering: Option<usize>,
-    watched: Vec<Watched>,
+    /// Each entry pairs a watch with its first and last fleet rounds.
+    watched: Vec<(Watched, (u64, u64))>,
+    /// Each entry identifies a volume fault by shard, start round, and optional end round.
+    volume_faults: Vec<(u32, u64, Option<u64>)>,
     activations: Vec<(usize, Tenure, Host, BringUp)>,
     crashes: u32,
     reconciled: Reconciled,
@@ -4531,6 +4535,7 @@ impl<'c> Fleet<'c> {
             window: false,
             recovering: None,
             watched: Vec::new(),
+            volume_faults: Vec::new(),
             activations: Vec::new(),
             crashes: 0,
             reconciled: Reconciled::default(),
@@ -5534,10 +5539,16 @@ impl<'c> Fleet<'c> {
             Purpose::Degraded => self.served(at, (served, missing)),
             Purpose::Background => self.cycles.work.served += u32::from(served),
             Purpose::Neighbour | Purpose::Beside => {
+                let rising = self.rises.iter().any(|rise| {
+                    rise.at != at
+                        && rise.active_at.is_none()
+                        && self.cells[rise.at].holder == rise.member
+                });
                 self.neighbours.push(Settled {
                     at,
+                    round: self.round,
                     served,
-                    inside: self.window || !self.rises.is_empty(),
+                    inside: self.window || rising,
                     beside: purpose == Purpose::Beside,
                     loss,
                 });
@@ -6472,7 +6483,7 @@ impl<'c> Fleet<'c> {
                 .as_ref()
                 .is_some_and(|serving| serving.owner.authority_report().state == State::Serving);
             let (now, then) = (self.duty_views(neighbor.at), neighbor.duty);
-            self.watched.push(Watched {
+            let watched = Watched {
                 shard: cell.placement.shard,
                 requested: self.hosts_requests(neighbor.at) != neighbor.requests,
                 moved: cell.seen(&self.store) != neighbor.seen || !serves,
@@ -6488,7 +6499,8 @@ impl<'c> Fleet<'c> {
                 },
                 waits: (!self.hosts.is_empty())
                     .then(|| oracles::Waits::of(&cell.judged_waits(neighbor.waits))),
-            });
+            };
+            self.watched.push((watched, (neighbor.round, self.round)));
         }
     }
 
@@ -6550,15 +6562,17 @@ impl<'c> Fleet<'c> {
         };
         (self.neighbours.iter())
             .filter(|settled| (!settled.beside && covered(settled)) || !settled.served)
-            .filter(|settled| !self.exempt(self.cells[settled.at].placement.shard.get()))
+            .filter(|settled| {
+                let shard = self.cells[settled.at].placement.shard.get();
+                !self.exempt(shard, (settled.round, settled.round))
+            })
             .collect()
     }
 
-    fn exempt(&self, shard: u32) -> bool {
-        let volumes = &self.volumes;
-        self.log.exempt.contains(&shard)
-            || volumes.stalled.contains(&shard)
-            || volumes.lost.contains(&shard)
+    /// [`HostLog::exempt`] excuses a shard for the whole run, and a fault of its volume excuses an observation whose
+    /// fleet-round interval `rounds` overlaps the fault interval ([`Fleet::faulted_during`]).
+    fn exempt(&self, shard: u32, rounds: (u64, u64)) -> bool {
+        self.log.exempt.contains(&shard) || self.faulted_during(shard, rounds)
     }
 
     fn reconcile(&mut self) {
@@ -6718,8 +6732,8 @@ impl<'c> Fleet<'c> {
             false => Vec::new(),
         };
         let watched: Vec<Watched> = (self.watched.iter())
-            .filter(|watch| !self.exempt(watch.shard.get()))
-            .copied()
+            .filter(|(watch, rounds)| !self.exempt(watch.shard.get(), *rounds))
+            .map(|&(watch, _)| watch)
             .collect();
         let judged = self.judged_neighbours(&watched);
         let neighbour_gets: Vec<_> = (judged.iter())
