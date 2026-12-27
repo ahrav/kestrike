@@ -134,6 +134,7 @@ pub(super) struct Pool {
     /// `suffix_due` encodes when the delta writer must next check the suffix, in nanoseconds: `0` while a sealed
     /// block waits, the open block's flush time, and `u64::MAX` while nothing waits.
     pub(super) suffix_due: std::sync::atomic::AtomicU64,
+    pub(super) suffix_stamp: std::sync::atomic::AtomicU64,
     /// The [`CaptureEpoch`](super::recovery::CaptureEpoch): the count of wholesale membership replacements.
     pub(super) capture_epoch: std::sync::atomic::AtomicU64,
     /// Tries of the capture mutex that takers on the owner thread found held ([`PoolReport::capture_lost`]). A

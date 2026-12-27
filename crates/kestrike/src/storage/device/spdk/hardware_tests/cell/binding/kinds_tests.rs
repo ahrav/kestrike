@@ -390,7 +390,7 @@ fn a_changed_serial_address_namespace_boot_or_driver_reuses_and_restores_no_reco
     record.write_in_the_other_format(&cell.held());
     let before = unmoved();
     let lock = cell.lock();
-    let unread = "the mappings file: Version".to_owned();
+    let unread = "the mappings file: OtherVersion { record: 3, build: 4 }".to_owned();
     assert_eq!(local.held(&lock, pair), Err(unread.clone()));
     assert_eq!(probed(&base, &local, &lock), Err(unread));
     let admitted = local.admitted(&lock, pair, LOCAL_SERIAL, None);
@@ -802,6 +802,19 @@ fn a_refused_attach_ends_with_its_code_and_one_release_and_an_unproven_stop_hold
     assert!(
         matches!(&bound, Err(untenured) if untenured.is_marked()),
         "{bound:?}"
+    );
+    let proof = "no proof of a quiet controller lifts its mark";
+    assert!(
+        matches!(&bound, Err(untenured) if untenured.why().contains(proof)),
+        "the start's read of a mark of this boot is the proof's: {bound:?}"
+    );
+    let mark = std::fs::read_to_string(state.join("cell-unstopped")).unwrap();
+    assert_eq!(mark, handed.boot, "the mark behind the refused proof");
+    let start = "let start = pooled(self.host(), no_iommu_allowed(), started(cpus));";
+    let pooled = include_str!("kinds.rs").matches(start).count();
+    assert_eq!(
+        pooled, 1,
+        "the environment's start behind the hugepage counts"
     );
     assert_eq!(handed.device(), held);
 }

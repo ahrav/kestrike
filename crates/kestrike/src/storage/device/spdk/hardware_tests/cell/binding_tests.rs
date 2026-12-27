@@ -1452,6 +1452,7 @@ const RECORD: &str = "record";
 const TENURE: &str = "tenure";
 const PEAK: &str = "peak";
 const RETURNED: &str = "returned";
+const QUIET: &str = "quiet";
 
 /// The start form supplies stand-ins for the soak items the head form re-exports.
 const SOAK_START: &str = concat!(
@@ -1577,8 +1578,8 @@ const FIXTURE_START: &str = concat!(
     "    }\n",
 );
 
-/// Each `(category, head_text, start_text)` entry replaces one or more complete lines of `binding.rs` with `start_text` to produce `binding_start.rs`. Entries follow file order. `adapter` covers `bind` API differences; `attach` covers driver attachment and detachment; `verdict` covers block-write verdicts in checkpoint seals, metadata areas, and their tests; `forward` covers the capped driver's forwards of `single_reach`, `drained`, `lost` and `loss_word` and the `mod` line of their cases' file `binding/forward_tests.rs`; `install` covers the install of a thread's seccomp filter; `fixture` covers the fixture volume built on a given CPU set, whose fixture entry the start commit lacks; `soak` covers the soak items the start commit lacks and the head form's macro; `refusal` covers the macro around the cases that arm the test allocator's refusal; `run` covers the checkpoint-unit write join, run and run staging, which the start commit's volume lacks; `held` covers the hold on the lines SPDK and DPDK log, which the start form declares as a type with no value, and the owner's SIGTERM guard and banner, which the start form takes from `Serving::start`; `tenure` covers the layout a cold open's authority carries to its attach and the settled try of the capture mutex, neither of which the start commit's crate holds under the head's name; `record` covers the shard record and the session the cell plans with, which the start form takes from the start commit's store and recovery fixtures; `peak` covers the most slot and suffix reads a warm open held outstanding at once, which the start form reads as `None`.
-const REPLACEMENTS: [(&str, &str, &str); 65] = [
+/// Each `(category, head_text, start_text)` entry replaces one or more complete lines of `binding.rs` with `start_text` to produce `binding_start.rs`. Entries follow file order. `adapter` covers `bind` API differences; `attach` covers driver attachment and detachment; `verdict` covers block-write verdicts in checkpoint seals, metadata areas, and their tests; `forward` covers the capped driver's forwards of `single_reach`, `drained`, `lost` and `loss_word` and the `mod` line of their cases' file `binding/forward_tests.rs`; `install` covers the install of a thread's seccomp filter; `fixture` covers the fixture volume built on a given CPU set, whose fixture entry the start commit lacks; `soak` covers the soak items the start commit lacks and the head form's macro; `refusal` covers the macro around the cases that arm the test allocator's refusal; `run` covers the checkpoint-unit write join, run and run staging, which the start commit's volume lacks; `held` covers the hold on the lines SPDK and DPDK log, which the start form declares as a type with no value, and the owner's SIGTERM guard and banner, which the start form takes from `Serving::start`; `tenure` covers the layout a cold open's authority carries to its attach and the settled try of the capture mutex, neither of which the start commit's crate holds under the head's name; `record` covers the shard record and the session the cell plans with, which the start form takes from the start commit's store and recovery fixtures; `peak` covers the most slot and suffix reads a warm open held outstanding at once, which the start form reads as `None`; `quiet` covers the read of the stop mark ahead of an environment, which the head form takes from `binding/proof.rs` beside the `mod` line of its cases' file `binding/quiet_tests.rs`, and which the start form holds as the standing read.
+const REPLACEMENTS: [(&str, &str, &str); 66] = [
     (
         ADAPTER,
         "//! Cell commands check the recorded EBS volume against the admitted serial through the owner lock, and name an EBS volume in each resolution and bind request.\n",
@@ -1618,6 +1619,21 @@ const REPLACEMENTS: [(&str, &str, &str); 65] = [
             "    std::process::exit(super::subcommands::LISTED)\n",
             "}\n",
             "\n",
+        ),
+    ),
+    (
+        QUIET,
+        concat!(
+            "pub(crate) mod proof;\n",
+            "pub(crate) use proof::quiet;\n",
+            "#[cfg(test)]\n",
+            "mod quiet_tests;\n",
+        ),
+        concat!(
+            "/// `quiet` is the read of the stop mark ahead of an environment. The start commit holds no proof of a quiet controller, so the start form's read is [`marked`]'s whole, and a mark of this boot refuses the start.\n",
+            "pub(crate) fn quiet(_: &Host, _: &Recorded, state: &Path, boot: &str) -> Result<(), String> {\n",
+            "    marked(state, boot)\n",
+            "}\n",
         ),
     ),
     (
@@ -11259,14 +11275,18 @@ fn a_mappings_file_of_the_other_format_is_refused_and_left_in_place() {
     let path = mappings_path(&state);
     let lock = locked(&state);
     let before = (std::fs::read(&path).unwrap(), listing(&state));
+    let unread = match before.0.starts_with(b"format=3\n") {
+        true => "the mappings file: OtherVersion { record: 3, build: 4 }",
+        false => "the mappings file: Version",
+    };
     let read = held(&lock, pair).unwrap_err();
-    assert_eq!(read, "the mappings file: Version");
+    assert_eq!(read, unread);
     let admitted = admitted_volume(&lock, pair, SERIAL, None);
     assert_eq!(admitted, Err(Refused::new("mappings")));
     let inputs = inputs(&state);
     let host = made_host(scratch.path(), pair.0, pair.1);
     let probe = probed(&inputs.base(), &host, &lock).unwrap_err();
-    assert_eq!(probe, "the mappings file: Version");
+    assert_eq!(probe, unread);
     drop(lock);
     let binder = Binder::new(host, state.clone());
     let released = freed(|| release(SERIAL, None, &binder, || u64::MAX));
@@ -11371,7 +11391,18 @@ fn a_standing_binding_under_its_manifest_on_a_matching_host_is_reused() {
     assert!(unstopped.contains("reboot the host"), "{unstopped}");
     assert_eq!(std::fs::read(&mark).unwrap(), b"");
     assert_eq!(std::fs::read(&path).unwrap(), before.0);
-    drop(lock);
+    std::fs::write(&mark, &device.boot).unwrap();
+    let mut now = clock();
+    let limit: (&mut dyn FnMut() -> Option<u64>, u64) = (&mut now, u64::MAX);
+    let under = bind(&device, &manifest, &binder, lock, limit, &inputs.base());
+    let unproven =
+        "a driver's stop was unproven in this boot: reboot the host before the next bind";
+    let refused = Err((unproven.to_owned(), Standing::Unrestored));
+    assert_eq!(
+        under, refused,
+        "the standing bind step under a mark of this boot"
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), before.0);
     std::fs::remove_file(&mark).unwrap();
 
     let release = host.proc().join("sys/kernel/osrelease");

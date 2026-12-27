@@ -10,7 +10,8 @@ row's `runbook` is the `id` of an index entry. A paging alarm is a row with
 
 Read [the header and step contract](#header-and-step-contract) before you write
 or change a runbook. Read [the rules every runbook follows](#rules-every-runbook-follows)
-before you execute one.
+before you execute one. With a host and no page or planned action in hand, start at
+[reading a host you were just given](#reading-a-host-you-were-just-given).
 
 ## Kinds of runbook
 
@@ -66,7 +67,7 @@ Each runbook starts with its title, then a header table with these rows:
 | Row | Content |
 | --- | --- |
 | Owner | The owning role, a parameter. |
-| Revision | The runbook's revision, raised on every change. |
+| Revision | The runbook's revision, raised on every change. A change of a step that another runbook delegates to raises the revision of each runbook that delegates to it as well. |
 | Status | `DRAFT` until someone other than its author rehearses it; the index entry holds the same status. Write the cell as the plain word: `readiness check` refuses a cell that is, whole, `DRAFT`, `VERIFIED` or `VERIFIED WITH LIMITATIONS` and is not the entry's status, and compares no other cell. |
 | Outcome | The state the procedure ends in. |
 | Applies to / excludes | The conditions it covers, and the nearby ones it hands to another runbook. |
@@ -97,9 +98,22 @@ Each step is a heading `### Step N: <name>` followed by these fields:
 - **Rollback or roll-forward**: how the step is undone, or why it cannot be.
 - **Evidence**: what to record.
 
-Effect classes: READ-ONLY reads state and changes nothing. REVERSIBLE changes
+Effect classes: READ-ONLY reads state and changes no state of the system; where such a step
+saves what it read, its Evidence row names the new private file. REVERSIBLE changes
 state that a later step or a second run can return. IRREVERSIBLE changes state
 that nothing returns, such as a released replacement or a deleted volume.
+
+A REVERSIBLE or IRREVERSIBLE step is an acting step, and its one Effect holds for
+all its lines. **In the Action and the Deviation of an acting step, a line marked
+"Read:" changes nothing, also when it is run alone.** The mark stands directly
+ahead of the command it covers and covers that one command, so a sentence can hold
+a marked read beside an act. A line there with no mark
+counts as an act, and a command that makes a private copy, takes a lock or creates a
+file carries no mark. The fields Target proof, Expected invariant and Evidence hold
+observations by their definition, so their lines take no mark, and a command of
+any other field counts under the step's Effect. RB-bind-volume
+carries the marks. No other runbook carries one, so each command of an Action or a
+Deviation of an acting step counts as an act there.
 
 ## Rehearsal
 
@@ -480,6 +494,48 @@ names the member at fault as a path from the index's top.
 
 Procedures name these reads instead of repeating them.
 
+### Reading a host you were just given
+
+These reads change nothing on the host. Take them in this order.
+
+1. **The control plane.** The unit's state and its journal come ahead of any read
+   of `status.json`, as
+   [RB-control-plane step 1](RB-control-plane.md#step-1-tell-an-outage-from-a-stopped-service)
+   reads them. Where the run that is read has published nothing, by the match
+   that [reading the reconciler status](#reading-the-reconciler-status) states,
+   or where the journal gives no answer, make no read of `status.json` or of any
+   other name in `{state_dir}`, and go by that runbook. Elsewhere take that
+   section's first read of the document twice, over one
+   `tick_us` apart, 10 s by default: a second document that differs from the first
+   shows a service that publishes, and an equal one shows nothing.
+2. **The volume's driver.** As root, the first block of
+   [RB-bind-volume step 1](RB-bind-volume.md#step-1-read-the-volumes-type-and-name-the-controller-and-the-namespace)
+   with `{volume_id}`. A driver link that ends in `/nvme`: the volume is on the
+   kernel's driver. `stop: no controller carries the serial`: it is not
+   attached, or it is bound already. Behind either, that step's Deviation holds
+   the two reads of a standing bind: the addresses on `vfio-pci`, and the state
+   directory's record through `kestrike-inspect bind-record`. A record of another
+   state directory stays unseen.
+3. **The store.** The commands of [reading a store record](#reading-a-store-record)
+   with the key `volume#{volume_id}`: its `shard:` line names the
+   shard. Then with `shard#<shard>`: `owner:` names the owner by its fleet number.
+4. **The clock.** [The clock probe](#reading-the-clock-probe) is the read. Check 12.12
+   of [RB-activation step 12](RB-activation.md#step-12-a-warm-restart-reads-a-trusted-clock)
+   states what a reader trusts on each architecture.
+5. **The programs that run.**
+   `ps -ww -C kestrike-bind,kestrike-client,kestrike-soak -o pid,user,lstart,args`
+   prints one line for each, and its heading alone where none runs. Save or send a
+   `kestrike-client` line up to its `--` alone, as RB-bind-volume's entry
+   conditions state.
+6. **The soak's receipt and the device's acceptance record.** No runbook names
+   where a site keeps them: its operator file names the place, `{soak_receipts}`
+   for its soak receipts and `{acceptance_records}` for its acceptance outputs,
+   and where it names none, ask `{escalation_owner}`.
+   [RB-bind-volume](RB-bind-volume.md#the-soaks-inputs-refusals-and-verdict)
+   states how a receipt is read, and
+   [RB-hold-device](RB-hold-device.md#a-recorded-acceptance-output) how an
+   acceptance output is, which routes no hold.
+
 ### Reading the reconciler status
 
 The zone reconciler service replaces `status.json` in its state directory on
@@ -491,7 +547,7 @@ document holds the zone's fields, among them `tick`, `observed_us`,
 `store_alarm`, `census`, `cap`, `cap_below`, `inflight`, `unit_holders`, `owed`, `holds`, `verdicts`,
 `complete`, `unnamed_volumes`, `gate` and `part`, and one row per shard under `shards`
 (`shard`, `state` and its fields, `blocker`, `limit`, `closed`, `target`,
-`exposure_us`, `overdue`, `unserved_us`, `unserved_past`, `class`). The state and blocker names are those of
+`exposure_us`, `overdue`, `unserved_us`, `unserved_past`, `moved`, `class`). The state and blocker names are those of
 `ShardState` and `Blocker` in
 `crates/kestrike/src/failover/zone_loop/status.rs`. A row's `class` is the
 serving class its tick counted for the shard: `Served`, `Recovering`,
@@ -519,7 +575,10 @@ every other row. `unit_holders` lists the shard and host of each unit the
 tick's admission counted against `enroll_inflight_max`
 ([the reconciler guide](../../agents/reconciler.md#status-output) states both
 members). A document carries `limit` and
-`unit_holders` from `"format": 9` on. `status.json` prints variant names
+`unit_holders` from `"format": 9` on. A row's `moved` is `null`, or, while the loop holds the
+shard as moved and unserved, the `count` of owner changes the loop counts for it and the loop time `last_us` of
+the last one (the `moved-unserved` row of [RB-route-standby-capacity](RB-route-standby-capacity.md)); a document
+carries `moved` from `"format": 10` on. `status.json` prints variant names
 (`StoreUnavailable`, `Halted`, `ProgressUnverified`, `Blocked`); the sealed
 status and the alarm rows read the same values as kebab-case labels
 (`store-unavailable`, `halted`, `progress-unverified`, `blocked`). A runbook
@@ -634,6 +693,36 @@ run, by the unit's `InvocationID` as
 [RB-control-plane step 1](RB-control-plane.md#step-1-tell-an-outage-from-a-stopped-service)
 reads it; a count that fell is a new run's count and shows nothing of the
 events between.
+
+`gate` holds one tick's reading of the deploy gate, or `null` while the loop
+holds no open deploy phase. From `"format": 8` on it carries, beside `state`
+and `reason`: `hold_alarm`, `unreleased`, `transfers`, `moves`, `rebuilt`, `halt`,
+`abandoned` with `abandoned_omitted`, and `release` with its `id`, `target`,
+`until_us`, `on_target`, `canary_released`, `color` and `done`, each as
+[the reconciler guide](../../agents/reconciler.md#status-output) defines it.
+Every member is of the tick that gave `state`, and that tick is the last
+deploy phase, or unread survey, before the document's own tick: a command
+that the document's tick decides shows from the next document on. A phase
+that has run neither prints `Held` with `Rebuilding` beside the gate's
+members as they stand. Five rules bound what a
+member shows. Beside `rebuilt` false, a zero in `unreleased`, `transfers`
+or `moves`, an empty `abandoned` and a `null` `release` show nothing of the
+controller's log, which that gate has not taken: record them as unread. A
+document below format 11 holds `state` and `reason` alone:
+read `format` first, and record each other member as unread, never as
+zero, false or empty. `release.on_target` and an operation's `exiting` read
+`null` where the tick read no zone or holds no fresh report of the host,
+which is unknown and neither zero nor false. `abandoned` lists at most 32
+operations: where `abandoned_omitted` is above zero the list is cut, and
+the operations it leaves out are read from the controller's action log.
+`abandoned` holds the abandons of the gate that published it and of each
+gate whose record it took: a gate that took the record of the gate before it
+lists that gate's abandons too, and an abandon of a gate whose record was not
+handed on stands in the controller's action log alone.
+
+```sh
+sudo -u {reconciler_user} /usr/bin/dd if={state_dir}/status.json iflag=nofollow status=none | jq '{format, zone, tick, observed_us, gate}'
+```
 
 ### Reading a host report
 
@@ -865,7 +954,7 @@ link's text in quotes, `time-ns=absent` where its process's `ns` directory holds
 `time-ns=unreadable` where the link cannot be read for another cause. The operator compares the link the
 probe printed, and no link of a shell, with the link `ns/time` that `readlink` gives under the process
 directory of the clock daemon, and with the
-link `ns/time_for_children` under that of the process that starts the owner, whose child the owner is; a link
+link `ns/time_for_children` of the process that starts the owner, whose child the owner is, read as RB-activation step 1 reads a starter's link; a link
 that cannot be read, the probe's `time-ns=unreadable` among them, reads the run blocked. An absent `ns/time`
 entry counts as one time namespace only on evidence: where the `ns` directory of the process lists another
 namespace entry and no `time`, which the probe prints for its own process as `time-ns=absent` and the
@@ -1022,6 +1111,90 @@ Three rules hold for every runbook:
   a link in any component, and the deployed unit adds no mount of its own over either path.
   `run.directory` of `status.json` is text: it names
   to the operator the file that the unit rereads only under this rule.
+
+Three files go by the words operator file. The operator file of this section
+is the one the runbooks' names resolve from: `activation-records check` reads
+the two role slots' members in it and no other member. The host stop
+controller's `--operator` file and the FIS controller's operator contract are
+two other files, each written for its tool with keys of its own
+([the CI guide](../../agents/ci.md#the-host-stop-controller)); all three tools
+take their file under `--operator`. The game-day catalog
+`verification/readiness/gamedays.json` uses the words in the prerequisite line
+`a staging environment with its accounts, hosts and principals named in the operator file outside the repository`
+and names no file further; for GD-2 the host stop controller's file names the
+caller and the declared instances.
+
+The table lists every parameter the runbooks name. `Kept` says where a value
+comes from. `site`: the site fixes it, and the operator file holds it. `run`:
+one page or one planned action gives it, so the operator file holds no value
+for it and it resolves from that page or action. `record`: it is a reading the
+operator takes and keeps current, on record outside the operator file. A
+length of time, a window, an interval and a deadline are written with their
+unit; a name that ends in `_us` counts microseconds. In a command, a name in
+braces behind `$` or `%` is the shell's or curl's own and no parameter.
+`{directory_edit}` stands in this README alone, which states it where
+[Editing the directory file](#editing-the-directory-file) uses it. So do
+`{soak_receipts}` and `{acceptance_records}`, which
+[reading a host you were just given](#reading-a-host-you-were-just-given)
+states.
+
+Some `site` values are one zone's or one host's, and the operator file holds a
+value for each zone or host. A zone's: `{config}` and the five names of its
+fields, `{zone_name}` among them, `{directory_lock}`, `{reconciler_host}` with
+its `{reconciler_user}` and its `{hold_file}`, `{stall_window}` and, for a zone's return,
+`{instance_control}`, which is one host's for a stop of that host's instance.
+A host's: the names of the two rows on a host that binds a volume. The page or
+the planned action names the zone or the host, and each of these names
+resolves for that one.
+
+A row lifts no block. `{handoff_deadline}`, `{restart_wait}`, `{return_batch}`
+and the three controller names read `TBD - BLOCKS EXECUTION` in their runbooks
+until the owner sets the deadline, the supervisor's rerun period and the batch
+size and fixes the controller's contract: none has a value before that, and a
+step that needs one stops.
+
+| Parameter | What it is | Kept |
+| --- | --- | --- |
+| `{oncall}` | The person on call, who requests and executes. | site |
+| `{approver}` | The second person of a two-person step, a person other than the requester. A role slot of RB-activation's step 13: the help of `activation-records check` states its member of the operator file. | site |
+| `{runbook_owner}` | The owner of the runbooks, each runbook's row Owner, who executes [RB-activation](RB-activation.md). | site |
+| `{escalation_owner}` | The escalation contact for the service. A role slot of RB-activation's step 13 as well, with its member stated by the same help. | site |
+| `{escalation_provider}`, `{escalation_store}`, `{escalation_security}`, `{escalation_network}` | The escalation contacts for the provider, the store, security and the network. | site |
+| `{key_custodian}` | The custodian of the keys, who supplies a host's report and request keys and confirms a key replaced. | site |
+| `{reconciler_host}`, `{reconciler_user}` | The host that runs the zone's reconciler service, and the user that service runs as. | site |
+| `{config}` | The reconciler's configuration file ([the reconciler guide](../../agents/reconciler.md#configuration-file)). | site |
+| `{state_dir}`, `{directory_file}`, `{region}`, `{zone_name}`, `{store_table}` | The reconciler's state directory, the fleet directory file, the AWS region, the availability zone's name and the store's table: the fields `state`, `directory`, `region`, `name` and `table` of `{config}`. | site |
+| `{directory_lock}` | The zone's directory lock: the lock file an edit of `{directory_file}` takes. | site |
+| `{hold_file}` | The lock and the record of the holds of the unit `kestrike-reconciler` on `{reconciler_host}`, which the text below the table provisions. | site |
+| `{store_read_role}`, `{ec2_read_role}` | The read-only roles for the store and for EC2. | site |
+| `{store_read_profile}`, `{ec2_read_profile}` | The AWS CLI profiles that reach those roles, the value of `--profile`. | site |
+| `{evidence_store}` | Where evidence is recorded. Step C1 of [RB-route-recovery](RB-route-recovery.md) keeps a record there only where the operator file states the store's search by key, its three writes, its record version and its refusals, as that runbook's row Required access names them. | site |
+| `{report_viewer}` | The tool that shows an operator a host report. | site |
+| `{instance_control}` | The instance control of a host or of a zone, which a stop of a host's instance and a zone's return use. | site |
+| `{origin_rate_source}` | The reader of the origin's request rate. | site |
+| `{deploy_controller}`, `{controller_stop}`, `{controller_abandon}` | The deploy controller, its command that stops a zone's deploy dispatch and its command that abandons an action. | site |
+| `{bind_state_dir}`, `{other_state_dir}`, `{client_state_dir}`, `{stray_state_dir}` | On a host that binds a volume: the bind's state directory (`--state-dir`), each other owner's state directory (`--other-state-dir`), where the operator file names one, a client's state directory, and the state directory that the bind of a stray volume was made with, which the evidence of that bind gives as well (step 7 of [RB-retirement](RB-retirement.md)). | site |
+| `{wc_manifest}`, `{bind_checkout}`, `{client_unit}`, `{lock_units}`, `{namespace_units}` | On the same host: the write-combining manifest (`--wc-manifest`), the checkout that holds the commit `kestrike-bind` was built from, a client's unit where the operator file names one, the units that start a process that takes the owner lock of `{bind_state_dir}`, and the units that start the owner of that directory, a hosted client or another process that opens the namespace of `{volume_id}`. | site |
+| `{no_iommu_allowlist}` | The no-IOMMU allowlist: the hosts that bind with no guest IOMMU, for which the bind takes `--allow-no-iommu`. | site |
+| `{bind_host}`, `{volume_id}`, `{since}` | The host and the volume of one bind, and the time a journal read starts from. | run |
+| `{disk_name}`, `{disk_serial}`, `{disk_controller}` | For the bind of an instance's NVMe disk: the name that the operator gives the disk (`--volume`), the serial that the disk's controller reports (`--serial`), and the controller's name under `/sys/class/nvme`. | run |
+| `{bind_wait}`, `{control_plane_wait}`, `{detach_wait}`, `{diagnosis_wait}`, `{recovery_wait}`, `{replacement_wait}`, `{restart_wait}`, `{stale_wait}`, `{store_wait}`, `{warm_up_wait}` | A wait: how long a step that names it waits, and for `{bind_wait}` the bound on each read that RB-bind-volume makes by it as well. A site sets `{bind_wait}` at or above the fit of four checks and three waits for the largest process table of its hosts, which the Deviation of [RB-bind-volume](RB-bind-volume.md)'s step 3 states. | site |
+| `{answer_wait}` | The bound on one answer in step C1 of [RB-route-recovery](RB-route-recovery.md): how long each read, question, search, write and send waits for its answer, and the interval at which a joining handler reads the record. | site |
+| `{completion_wait}` | How long one handler's naming stands in step C1 of RB-route-recovery, and the most a joining handler waits on other handlers' namings. It is set at or above the bound of the host reads and of the read of the deployment's records and five times `{answer_wait}` together. | site |
+| `{bypass_review_wait}` | The time within which `{approver}` reviews what `{oncall}` executed in [RB-emergency-stop](RB-emergency-stop.md), whose steps 1 and 2 one person may run under EMERGENCY-BYPASS. | site |
+| `{takeover_wait}` | The wait for a standby's takeover: the whole Timeout of step H1 of [RB-blocker](RB-blocker.md), and the time added to `RESTART_GRACE_US` behind a stop in its steps T2 and V2 and in step K2 of [RB-attach-slots](RB-attach-slots.md). | site |
+| `{store_poll}`, `{zone_hold_review}` | Two intervals: between the reads of RB-store-degraded's step 2, and between the reviews of a zone hold. | site |
+| `{handoff_deadline}`, `{stall_window}` | The deadline of a handoff request, and the stall row's window for a zone: six times the zone's configured `report_period_us`, and with another span step 5 of [RB-activation](RB-activation.md) keeps the gate closed. | site |
+| `{wave_hosts}`, `{wave_handoffs}`, `{wave_window_us}`, `{wave_progress_us}`, `{wave_hold_alarm_us}`, `{wave_retry_us}`, `{wave_spacing_us}`, `{wave_authorization_us}` | The wave values of [RB-wave](RB-wave.md): the two caps, the observation window, the progress bound, the bounds of the hold alarm, the retry and the spacing, and the longest life of an authorization. `rollout::Bounds::new` refuses a zero for each but `{wave_spacing_us}`, and a `{wave_progress_us}` at or below `{wave_window_us}`. | site |
+| `{stall_stop_max}`, `{return_batch}` | Counts: the most other shards of a host that a stop of its owner process may list, and the hosts a zone return starts at a time. | site |
+| `{origin_load_budget}` | The origin request rate a returning zone may add above `{origin_baseline}`. | site |
+| `{security_owner}` | The person who decides that a principal's key is revoked in [RB-client-key](RB-client-key.md), and who holds the principal's new key. | site |
+| `{owner_inventory}`, `{owner_config}` | The operator file's list of the owner configurations that name a client's principal, each with its host, its path and its shard, and the path of one of them on its host. | site |
+| `{client_host}`, `{client_state}` | The host of a principal's service, and the state directory of its `kestrike-client` there (`--state`). `{client_unit}` of RB-client-key is the unit on that host. | site |
+| `{standby_wait}`, `{owner_wait}` | Two waits of RB-client-key: for a restarted standby to wait again, and for the shard of a restarted owner to serve again. | site |
+| `{limit_ms}` | The deadline of a `kestrike-client` request word's request, in milliseconds (`--limit-ms`). The word itself waits up to one minute longer. | site |
+| `{principal}`, `{seed}` | The number of the principal whose key is revoked, and the number that gives a `kestrike-client` request word its keys (`--seed`). | run |
+| `{origin_baseline}`, `{zone_baseline}` | Two readings from before an outage: the zone's origin request rate with its window, and the zone's shard records, with the instance id and the launch time of the owner's host for each record of `Instance` reach and the time of the provider listing that gave them. | record |
 
 `{hold_file}` stands on a local file system that survives a boot, outside
 every directory that a cleaner empties, in a directory that root alone can
@@ -1180,6 +1353,12 @@ which can quote a key, go nowhere. The `sh -c` takes `{directory_file}` as `"$1"
 `$new` as `"$3"`. Where the part prints no `prepared`, the name that this edit made is the one that `echo "$new"`
 prints: stop.
 
+An edit of `disks` keeps two rules that no check of the file holds. A disk's `units`, of 4,096 bytes each, come to no
+less than the `volume_bytes` that the owner of a shard on it is configured with. Each volume of reach `instance` or
+`attached` in the zone, in service or free, stays in the list until its volume record reads `Retired`, since a disk
+that a create left for a shard is found among the listed disks alone. Step 3 of RB-control-plane still takes entries
+out to repair a refused file, and a later edit lists them again.
+
 Go on from part 4 only behind exit 0 and a first line that holds both of these:
 
 - It names `{directory_file}` as the file last admitted, behind the words `a loop that last admitted directory file`.
@@ -1329,21 +1508,32 @@ plans. It writes no store record and makes no mutating provider call, as
 [the reconciler guide](../../agents/reconciler.md) states. The reconciler's
 gated steps take a gate (`StandbyGate`, `OperatorRelease`) that test builds
 construct; a lab build under the lab cfg `kestrike_lab`, which no shipped
-binary is, constructs a `StandbyGate` as well. Six of its write steps take no
-gate (`Reconciler::create_shard`,
-`provision`, `record_attach`, `add_spare`, `retire` and `retire_spare`), and
-the service calls none of them. So every step here that drives a reconciler
+binary is, constructs a `StandbyGate` as well. Nine of its write steps take no
+gate (`Reconciler::create_first`, `provision_first`, `create_shard`,
+`provision`, `record_attach`, `record_attach_bound`, `add_spare`, `retire`
+and `retire_spare`), and the service calls none of them. So every step here that drives a reconciler
 write reads `TBD - BLOCKS EXECUTION` until a change adds its command. For a
-gated step that is the change that opens the production gate. Four of the six
+gated step that is the change that opens the production gate. Seven of the nine
 writes that take no gate take a volume and a shard from their caller as
-separate inputs: `retire`, `retire_spare`, `add_spare` and `create_shard`.
-`retire`, `retire_spare` for a volume short of retired and for a volume its
-shard record names in no role, and
+separate inputs. `create_first`, the act that creates a shard's first records,
+takes both in the shard record it is given: it creates the volume's record
+through `provision_first`, then the coverage pages and the shard record, last,
+through `create_shard`, and where its volume create meets a record it returns
+`VolumeRecorded` with the volume's name and writes nothing. `provision_first`
+names the shard on a volume record it
+creates, on an absent record alone. `provision` names the shard on a record
+it creates and, on shared reach, on a stored record that names no shard and
+equals the record it creates in every other field. Five act on a volume that
+the store already holds: `record_attach_bound`, `retire`, `retire_spare`, `add_spare` and `create_shard`.
+`record_attach_bound`, `retire`, `retire_spare` for a volume short of retired
+and for a volume its shard record names in no role, and
 `add_spare` write only where the volume's own record names that shard;
-`create_shard` pairs the two on its caller's word. For a step that
-drives one of the four it is any change that gives that write a caller outside
+`create_shard` creates a shard record only under the witness of
+`provision_first` for that shard and volume. For a step that
+drives one of the seven it is any change that gives that write a caller outside
 the zone loop's actuation, an operator's retire command among them, whether
-or not it opens a gate.
+or not it opens a gate. A caller of `create_first` is such a caller of
+`provision_first` and of `create_shard`.
 [RB-activation](RB-activation.md) lists the conditions each of those changes
 must meet, and its
 [step 8](RB-activation.md#step-8-a-retirement-proves-that-its-volume-is-its-shards)

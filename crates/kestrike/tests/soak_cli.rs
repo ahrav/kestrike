@@ -1167,16 +1167,152 @@ fn a_bare_mappings_name_locks_the_working_directory_in_both_runs() {
 fn a_missing_state_directory_refuses_both_runs_at_the_owner_lock() {
     let dir = scratch("missing-state");
     let mappings = dir.join("absent/mappings");
-    let expected = "kestrike-soak: owner lock: No such file or directory (os error 2)\n";
+    let expected = "kestrike-soak: owner lock: No such file or directory (os error 2)";
+    for output in [
+        soak(&mappings, &dir.join("receipt"), "1"),
+        acceptance("1", Some(&mappings)),
+    ] {
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(stderr.lines().next(), Some(expected), "{stderr}");
+        assert!(output.stdout.is_empty(), "{output:?}");
+    }
+    assert!(entries(&dir).is_empty(), "a refused run created a file");
+}
+
+const BIND_FIRST: &str = "kestrike-soak: remedy: give KESTRIKE_MAPPINGS the mappings path of the state directory that the bind of this volume was made with, the bind's --state-dir; where no bind was made with it, make the bind first: see RB-bind-volume step 1\n";
+
+#[test]
+fn a_missing_state_directory_names_the_directory_and_the_bind_s_state_directory_as_the_act() {
+    let dir = scratch("missing-state-cause");
+    let absent = dir.join("absent");
+    let mappings = absent.join("mappings");
+    let expected = format!(
+        "kestrike-soak: owner lock: No such file or directory (os error 2)\n\
+         kestrike-soak: cause: no directory stands at {}, the state directory that KESTRIKE_MAPPINGS names\n\
+         {BIND_FIRST}",
+        absent.display()
+    );
     for output in [
         soak(&mappings, &dir.join("receipt"), "1"),
         acceptance("1", Some(&mappings)),
     ] {
         assert_eq!(output.status.code(), Some(2), "{output:?}");
         assert_eq!(String::from_utf8_lossy(&output.stderr), expected);
-        assert!(output.stdout.is_empty(), "{output:?}");
     }
     assert!(entries(&dir).is_empty(), "a refused run created a file");
+}
+
+#[test]
+fn a_state_directory_with_no_record_names_the_directory_and_the_bind_s_state_directory_as_the_act()
+{
+    let dir = scratch("no-record-cause");
+    let state = fs::canonicalize(&*dir).unwrap();
+    let mappings = dir.join("mappings");
+    let expected = format!(
+        "kestrike-soak: mappings: Io(Os {{ code: 2, kind: NotFound, message: \"No such file or directory\" }})\n\
+         kestrike-soak: cause: the state directory {} holds no record named mappings\n\
+         {BIND_FIRST}",
+        state.display()
+    );
+    let run = soak(&mappings, &dir.join("receipt"), "1");
+    assert_eq!(run.status.code(), Some(2), "{run:?}");
+    assert_eq!(
+        after_inputs(&String::from_utf8_lossy(&run.stderr)),
+        expected
+    );
+    let accepted = acceptance("1", Some(&mappings));
+    assert_eq!(accepted.status.code(), Some(2), "{accepted:?}");
+    assert_eq!(String::from_utf8_lossy(&accepted.stderr), expected);
+    assert_eq!(
+        entries(&dir),
+        ["bind.lock", "receipt"],
+        "a refused run made the lock file and the receipt its open created"
+    );
+    assert_eq!(fs::read(dir.join("receipt")).unwrap(), b"");
+}
+
+#[test]
+fn a_refusal_of_another_kind_than_a_missing_entry_keeps_its_one_line() {
+    let dir = scratch("other-kind");
+    fs::write(dir.join("notes"), b"").unwrap();
+    let through = dir.join("notes/state/mappings");
+    let through_a_file = format!(
+        "kestrike-soak: state directory: {:?}: Not a directory (os error 20)\n",
+        dir.join("notes/state")
+    );
+    for output in [
+        soak(&through, &dir.join("receipt"), "1"),
+        acceptance("1", Some(&through)),
+    ] {
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert_eq!(String::from_utf8_lossy(&output.stderr), through_a_file);
+    }
+    let state = scratch("other-kind-record");
+    let mappings = state.join("mappings");
+    fs::create_dir(&mappings).unwrap();
+    let run = soak(&mappings, &dir.join("receipt"), "1");
+    let accepted = acceptance("1", Some(&mappings));
+    for (output, stderr) in [
+        (
+            &run,
+            after_inputs(&String::from_utf8_lossy(&run.stderr)).to_owned(),
+        ),
+        (
+            &accepted,
+            String::from_utf8_lossy(&accepted.stderr).into_owned(),
+        ),
+    ] {
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert_eq!(stderr.lines().count(), 1, "{stderr}");
+        assert!(stderr.starts_with("kestrike-soak: mappings: "), "{stderr}");
+        assert!(!stderr.contains("NotFound"), "{stderr}");
+    }
+}
+
+#[test]
+fn a_record_of_another_format_names_its_format_this_build_s_and_the_build_that_wrote_it() {
+    for (name, first, stated) in [
+        ("below", "format=3\n", Some(3)),
+        ("above", "format=5\n", Some(5)),
+        ("unstated", "", None),
+        ("zero", "format=0\n", None),
+        ("second-line", "boot=b\nformat=3\n", Some(3)),
+    ] {
+        let dir = scratch(&format!("other-format-{name}"));
+        let mappings = dir.join("mappings");
+        let text = format!("{first}instance=i-0\n");
+        fs::write(&mappings, &text).unwrap();
+        let expected = match stated {
+            Some(format) => other_format_refusal(&dir, format),
+            None => "kestrike-soak: mappings: Version\n".to_owned(),
+        };
+        let run = soak(&mappings, &dir.join("receipt"), "1");
+        assert_eq!(run.status.code(), Some(2), "{name}: {run:?}");
+        assert_eq!(
+            after_inputs(&String::from_utf8_lossy(&run.stderr)),
+            expected,
+            "{name}"
+        );
+        let accepted = acceptance("1", Some(&mappings));
+        assert_eq!(accepted.status.code(), Some(2), "{name}: {accepted:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&accepted.stderr),
+            expected,
+            "{name}"
+        );
+        assert_eq!(fs::read_to_string(&mappings).unwrap(), text, "{name}");
+    }
+    let own = Command::new(env!("CARGO_BIN_EXE_kestrike-soak"))
+        .env_clear()
+        .arg("--version")
+        .output()
+        .unwrap();
+    let own = String::from_utf8_lossy(&own.stdout);
+    assert!(
+        own.lines().any(|line| line == "family=Mappings reads=4-4"),
+        "this build's own answer names the format the remedy states: {own}"
+    );
 }
 
 #[test]
@@ -1249,9 +1385,13 @@ fn a_record_of_an_earlier_boot_of_this_instance_ends_the_run_with_status_2_and_n
                 "kestrike-soak: remedy: the record is of an earlier boot of this instance; ";
             assert!(printed[1].starts_with(opening), "{stderr}");
             let hold = "keep every other bind, release and client start off the directory until the \
-                        release has returned; where a bind or a release has run there since this soak \
-                        run started, or that hold cannot be kept, release nothing";
+                        release has returned";
             assert!(printed[1].contains(hold), "{stderr}");
+            let barred = "where a hosted client ran on this boot, as the entry conditions of \
+                          RB-bind-volume state, where a bind or a release has run there since this \
+                          soak run started, or where that hold cannot be kept, release nothing and \
+                          escalate with this output to the owner of the host's bindings";
+            assert!(printed[1].contains(barred), "{stderr}");
             assert!(
                 !printed[1].contains("this line"),
                 "the run read the record ahead of its line, so no span of the remedy starts at the line: {stderr}"
@@ -1271,9 +1411,83 @@ fn a_record_of_an_earlier_boot_of_this_instance_ends_the_run_with_status_2_and_n
 
 const HELP: &str = include_str!("../help/kestrike-soak.txt");
 
+#[test]
+fn the_clock_reading_word_prints_one_line_and_leaves_the_state_directory_unchanged() {
+    let dir = scratch("clock-reading");
+    fs::write(dir.join("mappings"), b"not a mappings record").unwrap();
+    let before = entries(&dir);
+    let output = Command::new(env!("CARGO_BIN_EXE_kestrike-soak"))
+        .env_clear()
+        .arg("clock-reading")
+        .current_dir(&*dir)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    let code = output.status.code();
+    assert!(
+        code == Some(0) || code == Some(1),
+        "exit {code:?}\n{stderr}{stdout}"
+    );
+    assert!(stderr.is_empty(), "{stderr}");
+    let line = stdout
+        .strip_suffix('\n')
+        .unwrap_or_else(|| panic!("the word prints one line and its newline: {stdout:?}"));
+    assert!(!line.contains('\n'), "{stdout:?}");
+    let fields: Vec<&str> = line.split_whitespace().collect();
+    let keys = [
+        "trust=",
+        "reason=",
+        "earliest=",
+        "latest=",
+        "max_uncertainty_ns=",
+        "sample=",
+        "digest=",
+    ];
+    for key in keys {
+        assert!(
+            fields.iter().any(|field| field.starts_with(key)),
+            "{key} missing from {line}"
+        );
+    }
+    match code {
+        Some(0) => {
+            assert!(line.contains("reason=none"), "{line}");
+            assert_eq!(fields.len(), 7, "{line}");
+        }
+        Some(1) => {
+            assert!(line.contains("sub_reason="), "{line}");
+            assert_eq!(fields.len(), 8, "{line}");
+        }
+        _ => unreachable!(),
+    }
+    assert_eq!(entries(&dir), before);
+}
+
+/// When `printed` returns `Unjudged::Undelivered`, `kestrike-soak` reports the write error on standard error and exits with status 3.
+#[test]
+fn a_clock_reading_whose_line_standard_output_refuses_exits_3_and_names_the_refusal() {
+    let full = fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/full")
+        .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_kestrike-soak"))
+        .env_clear()
+        .arg("clock-reading")
+        .stdout(full)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(output.status.code(), Some(3), "{stderr}");
+    assert!(
+        stderr.starts_with("kestrike-soak: standard output:"),
+        "{stderr:?}"
+    );
+}
+
 fn refused_word(quoted: &str) -> String {
     format!(
-        "kestrike-soak: the command line holds {quoted}, and it takes --help or -h alone, or --version or -V; the program reads its inputs from the environment, which kestrike-soak --help lists\n"
+        "kestrike-soak: the command line holds {quoted}, and it takes --help or -h alone, or --version or -V, or clock-reading alone; the program reads its inputs from the environment, which kestrike-soak --help lists\n"
     )
 }
 
@@ -2120,6 +2334,40 @@ fn the_acceptance_selector_beside_an_input_of_the_soak_run_is_a_usage_error_that
     );
 }
 
+fn other_format_refusal(state: &std::path::Path, format: u32) -> String {
+    let state = fs::canonicalize(state).unwrap();
+    format!(
+        "kestrike-soak: mappings: OtherVersion {{ record: {format}, build: 4 }}\n\
+         kestrike-soak: remedy: the record holds mappings format {format} in its format= line, and this build \
+         reads and writes format 4 alone; this line clears no release and no bind: run no reset and take no \
+         other state directory to get past it; step 9 of RB-wave states when a host crosses and when it is \
+         withheld, a host on which a hosted client ran on this boot and a host whose record names a network \
+         interface among them; this build did not write the record, and that step withholds a host whose \
+         installed build is not the writer: release nothing, install nothing and escalate with this \
+         output and a listing of the state directory to the owner of the host's bindings; within that \
+         step the release is the act of the build that wrote the record, and the escalation rules \
+         whether that build is installed again; the record is {}/mappings, and a kestrike-bind that writes \
+         format {format} and answers --version prints family=Mappings with writes={format}-{format}, and a \
+         build from before that answer refuses --version with a usage line and exit status 2\n",
+        state.display()
+    )
+}
+
+#[test]
+fn the_device_acceptance_mode_refuses_a_record_of_another_format_as_the_soak_run_does() {
+    let dir = scratch("acceptance-other-format");
+    let record = dir.join("mappings");
+    let text = "format=3\nan earlier build's mappings record\n";
+    fs::write(&record, text).unwrap();
+    let output = acceptance("1", Some(&record));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "{stderr}");
+    assert_eq!(stderr, other_format_refusal(&dir, 3));
+    assert!(output.stdout.is_empty());
+    assert_eq!(fs::read_to_string(&record).unwrap(), text);
+    assert_eq!(entries(&dir), ["bind.lock", "mappings"]);
+}
+
 #[test]
 fn a_run_past_its_owner_lock_prints_its_inputs_in_force_and_a_refused_one_keeps_an_earlier_receipt()
 {
@@ -2134,6 +2382,10 @@ fn a_run_past_its_owner_lock_prints_its_inputs_in_force_and_a_refused_one_keeps_
         (
             Some("format=0\nnot this build's mappings record\n"),
             "kestrike-soak: mappings: Version\n",
+        ),
+        (
+            Some("format=3\nan earlier build's mappings record\n"),
+            &*other_format_refusal(&dir, 3),
         ),
     ] {
         if let Some(text) = text {

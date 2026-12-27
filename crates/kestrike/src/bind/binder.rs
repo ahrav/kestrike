@@ -21,6 +21,17 @@
 //! it decoded under the owner lock, taken in the call that decoded them, and
 //! of no earlier and no later read of the record. `release`, `release_kept`
 //! and `kestrike-bind` report no digest.
+//!
+//! A caller inside the crate can give that call the digest of the record it
+//! expects. The release compares it with the digest of its locked read
+//! directly behind that read. Where the two differ, the release returns
+//! `BindError::RecordChanged` with its own state directory, ahead of every
+//! device lock, driver write, network restore and the record's unlink: a
+//! release that is given an expected digest changes no driver, network
+//! state or record unless the record it decoded under the owner lock has
+//! that digest. `release`, `release_kept` and `kestrike-bind` give no
+//! expected digest, and each releases the record its state directory holds
+//! at its locked read.
 
 use std::cell::{Cell, RefCell};
 use std::ffi::{OsStr, OsString};
@@ -35,6 +46,7 @@ use std::path::{Component, Path, PathBuf};
 use std::thread;
 use std::time::Duration;
 
+use super::behind_open::Opened;
 use super::checkpoint;
 use super::count::recount;
 use super::eni::{
@@ -221,6 +233,15 @@ pub enum BindError {
     /// The first or the confirming lookup of another owner's mappings record
     /// finds an entry, and the read returns `NotFound`. `state_dir` is the
     /// path supplied in `others`.
+    ///
+    /// A release that its caller inside the crate gave an expected digest
+    /// (`Binder::release_digested`) also returns it, with the binder's own
+    /// state directory as `state_dir`, where the record it decoded under the
+    /// owner lock has another SHA-256 (THE RELEASE'S RECORD). That release
+    /// took no device lock, wrote no driver file, restored no network state
+    /// and kept the record. No public call gives an expected digest, so
+    /// `release`, `release_kept` and `kestrike-bind` return the variant for
+    /// another owner's record alone.
     RecordChanged {
         state_dir: PathBuf,
     },
@@ -463,6 +484,7 @@ pub(crate) fn private_canonical(state_dir: &Path, owner: u32) -> Result<PathBuf,
 /// canonical form, and refuses each path the walk reads at or below `/proc`
 /// or a mount point in `proc_mounts`, naming that path, ahead of its owner
 /// and mode check.
+#[cfg(any(test, kestrike_lab))]
 pub(crate) fn private_canonical_outside_proc(
     state_dir: &Path,
     owner: u32,
@@ -525,15 +547,11 @@ impl Trusted {
     /// names `component`, a symlink included, so both checks examine the same object even if the
     /// path changes. `fstatfs` on a symlink's `O_PATH` descriptor reports the
     /// file system of the directory that holds the link.
-    fn private(self, component: &Path, opened: Option<&Entry>) -> Result<(), Untrusted> {
+    fn private(self, component: &Path, opened: Result<&Entry, Untrusted>) -> Result<(), Untrusted> {
         let refused = |fault| Untrusted::at(component, fault);
-        let Some(Entry { meta, kind, .. }) = opened else {
-            return Err(refused(PathFault::Unread));
-        };
-        match kind {
-            Ok(kind) if local_fs::local(*kind) => {}
-            Ok(kind) => return Err(refused(PathFault::FileSystem(*kind))),
-            Err(_) => return Err(refused(PathFault::Unread)),
+        let Entry { meta, kind, .. } = opened?;
+        if !local_fs::local(*kind) {
+            return Err(refused(PathFault::FileSystem(*kind)));
         }
         let uid = meta.uid();
         if !self.admits(uid) {
@@ -588,6 +606,9 @@ pub enum PathFault {
 pub(crate) struct Untrusted {
     pub(crate) path: PathBuf,
     pub(crate) fault: PathFault,
+    /// `cause` holds the error of the call that failed to examine `path`.
+    /// It is `None` when `path` fails a rule.
+    pub(crate) cause: Option<io::Error>,
 }
 
 impl Untrusted {
@@ -595,6 +616,15 @@ impl Untrusted {
         Self {
             path: path.to_owned(),
             fault,
+            cause: None,
+        }
+    }
+
+    fn unexamined(path: &Path, fault: PathFault, error: io::Error) -> Self {
+        Self {
+            path: path.to_owned(),
+            fault,
+            cause: Some(error),
         }
     }
 }
@@ -603,6 +633,7 @@ impl Untrusted {
 #[derive(Debug)]
 pub enum StateDirFault {
     Untrusted(PathFault),
+    Unexamined(PathFault, io::Error),
     Create(io::Error),
 }
 
@@ -643,6 +674,7 @@ impl fmt::Display for StateDirRefusal {
                 "{} must be root's or the owner's, writable by them alone, on a local file system type",
                 self.path.display()
             ),
+            StateDirFault::Unexamined(_, error) => write!(f, "{}: {error}", self.path.display()),
             StateDirFault::Create(error) => write!(f, "{error}"),
         }
     }
@@ -652,7 +684,7 @@ impl std::error::Error for StateDirRefusal {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match &self.fault {
             StateDirFault::Untrusted(_) => None,
-            StateDirFault::Create(error) => Some(error),
+            StateDirFault::Unexamined(_, error) | StateDirFault::Create(error) => Some(error),
         }
     }
 }
@@ -661,7 +693,7 @@ impl From<StateDirRefusal> for io::Error {
     fn from(refusal: StateDirRefusal) -> Self {
         let kind = match &refusal.fault {
             StateDirFault::Untrusted(_) => io::ErrorKind::PermissionDenied,
-            StateDirFault::Create(error) => error.kind(),
+            StateDirFault::Unexamined(_, error) | StateDirFault::Create(error) => error.kind(),
         };
         io::Error::new(kind, refusal)
     }
@@ -677,11 +709,11 @@ thread_local! {
 pub(crate) type TypeReader = fn(BorrowedFd<'_>) -> io::Result<local_fs::Magic>;
 
 #[cfg(test)]
-type Opened = Box<dyn FnMut(&Path)>;
+type EntryHook = Box<dyn FnMut(&Path)>;
 
 #[cfg(test)]
 thread_local! {
-    pub(crate) static OPENED: std::cell::RefCell<Option<Opened>> =
+    pub(crate) static OPENED: std::cell::RefCell<Option<EntryHook>> =
         const { std::cell::RefCell::new(None) };
 }
 
@@ -695,13 +727,33 @@ pub(super) fn file_system_type(held: BorrowedFd<'_>) -> io::Result<local_fs::Mag
     local_fs::type_of(held)
 }
 
+#[cfg(test)]
+thread_local! {
+    /// `EIO_AFTER` counts the calls that [`examined`] passes on this test thread before one answers `EIO`.
+    pub(crate) static EIO_AFTER: Cell<Option<usize>> = const { Cell::new(None) };
+}
+
+/// `examined` returns `answer`. On a test thread with [`EIO_AFTER`] at zero, `examined` clears it and returns `EIO`.
+fn examined<T>(answer: io::Result<T>) -> io::Result<T> {
+    #[cfg(test)]
+    match EIO_AFTER.get() {
+        Some(0) => {
+            EIO_AFTER.set(None);
+            return Err(io::Error::from_raw_os_error(libc::EIO));
+        }
+        Some(left) => EIO_AFTER.set(Some(left - 1)),
+        None => {}
+    }
+    answer
+}
+
 /// `path` is `/` for the root and the resolved parent's path joined with the name for each child. The walk
 /// reads `meta` and `kind` from the descriptor it opened for the entry. For a link, the walk reads `target` from
 /// that same descriptor.
 struct Entry {
     path: PathBuf,
     meta: fs::Metadata,
-    kind: io::Result<local_fs::Magic>,
+    kind: local_fs::Magic,
     target: Option<io::Result<PathBuf>>,
 }
 
@@ -726,7 +778,7 @@ impl Resolution {
                 let path = PathBuf::from("/");
                 self.current = None;
                 self.chain.clear();
-                let held = opened_path(&path, pin | libc::O_DIRECTORY, 0)?;
+                let held = examined(opened_path(&path, pin | libc::O_DIRECTORY, 0))?;
                 return self.enter(path, held);
             }
             Some(Component::Normal(name)) => {
@@ -734,11 +786,11 @@ impl Resolution {
                 // `O_DIRECTORY` makes the kernel trigger an automount at the entry, as it does for a name
                 // with more of the path behind it. On `ENOTDIR` or `ELOOP`, `take` retries with `pin` so it
                 // can open a non-directory child, including a symlink.
-                let held = match entry_of(above, name, pin | libc::O_DIRECTORY) {
+                let held = match examined(entry_of(above, name, pin | libc::O_DIRECTORY)) {
                     Err(error)
                         if matches!(error.raw_os_error(), Some(libc::ENOTDIR | libc::ELOOP)) =>
                     {
-                        entry_of(above, name, pin)?
+                        examined(entry_of(above, name, pin))?
                     }
                     opened => opened?,
                 };
@@ -753,8 +805,9 @@ impl Resolution {
                 if let (Component::ParentDir, [.., above, _]) = (parent, &self.chain[..]) {
                     let above = &self.opened[*above];
                     let below = self.current.as_ref().ok_or_else(not_a_directory)?;
-                    let held = parent_of(below)?;
-                    let reached = held.metadata()?;
+                    let held = examined(parent_of(below))?;
+                    let opened = Opened::Named(above.path.as_os_str());
+                    let reached = examined(opened.read("fstat", || held.metadata()))?;
                     // `..` must reach the inode the walk descended through, whose ancestors `chain` holds.
                     if (reached.dev(), reached.ino()) != (above.meta.dev(), above.meta.ino()) {
                         return Err(io::Error::from_raw_os_error(libc::ESTALE));
@@ -770,16 +823,17 @@ impl Resolution {
     }
 
     fn enter(&mut self, path: PathBuf, held: File) -> io::Result<usize> {
-        let meta = held.metadata()?;
+        let opened = Opened::Named(path.as_os_str());
+        let meta = examined(opened.read("fstat", || held.metadata()))?;
         #[cfg(test)]
         OPENED.with_borrow_mut(|hook| hook.iter_mut().for_each(|hook| hook(&path)));
-        let kind = file_system_type(held.as_fd());
+        let kind = examined(opened.read("fstatfs", || file_system_type(held.as_fd())))?;
         let mut target = None;
         if meta.file_type().is_symlink() {
             self.links += 1;
             target = Some(match self.links > LINKS_FOLLOWED {
                 true => Err(io::Error::from_raw_os_error(libc::ELOOP)),
-                false => link_target(&held),
+                false => examined(opened.read("readlink", || link_target(&held))),
             });
         } else {
             self.chain.push(self.opened.len());
@@ -803,13 +857,14 @@ impl Resolution {
 /// entry, so the returned descriptor ends the chain `check` admitted.
 fn canonical_where(
     state_dir: &Path,
-    check: impl Fn(&Path, Option<&Entry>) -> Result<(), Untrusted>,
+    check: impl Fn(&Path, Result<&Entry, Untrusted>) -> Result<(), Untrusted>,
 ) -> Result<(PathBuf, File), Untrusted> {
     fn unfollowed(path: &Path) -> impl Iterator<Item = (OsString, bool)> + '_ {
         let components = path.components().rev();
         components.map(|component| (component.as_os_str().to_owned(), false))
     }
     let unresolved = || Untrusted::at(state_dir, PathFault::Unresolved);
+    let unexamined = |fault, error| Untrusted::unexamined(state_dir, fault, error);
     let spelled: Vec<&OsStr> = state_dir.components().map(Component::as_os_str).collect();
     let last = spelled.last().ok_or_else(unresolved)?;
     let trailing = !state_dir.as_os_str().as_bytes().ends_with(last.as_bytes());
@@ -817,22 +872,30 @@ fn canonical_where(
     pending.extend(trailing.then(|| (OsString::from("."), true)));
     pending.extend(spelled.iter().rev().map(|name| ((*name).to_owned(), true)));
     if state_dir.is_relative() {
-        let start = std::env::current_dir().map_err(|_| unresolved())?;
+        let start = examined(std::env::current_dir())
+            .map_err(|error| unexamined(PathFault::Unresolved, error))?;
         pending.extend(unfollowed(&start));
     }
     let mut walk = Resolution::default();
     let mut named = Vec::with_capacity(pending.len());
-    let mut followed = true;
+    let mut stopped = None;
     while let Some((name, marked)) = pending.pop() {
-        let Ok(at) = walk.take(&name) else {
-            followed = false;
-            break;
+        let at = match walk.take(&name) {
+            Ok(at) => at,
+            Err(error) => {
+                let fault = match marked {
+                    true => PathFault::Unread,
+                    false => PathFault::Unresolved,
+                };
+                stopped = Some(unexamined(fault, error));
+                break;
+            }
         };
         named.extend(marked.then_some(at));
         match walk.opened[at].target.take() {
             Some(Ok(target)) => pending.extend(unfollowed(&target)),
-            Some(Err(_)) => {
-                followed = false;
+            Some(Err(error)) => {
+                stopped = Some(unexamined(PathFault::Unresolved, error));
                 break;
             }
             None => {}
@@ -840,8 +903,10 @@ fn canonical_where(
     }
     let count = spelled.len() + usize::from(trailing);
     let (true, Some(own)) = (named.len() == count, named.last().copied()) else {
-        let unread = Untrusted::at(state_dir, PathFault::Unread);
-        return Err(check(state_dir, None).err().unwrap_or(unread));
+        let stopped = stopped.unwrap_or_else(unresolved);
+        return Err(check(state_dir, Err(stopped))
+            .err()
+            .unwrap_or_else(unresolved));
     };
     let mut judged = vec![false; walk.opened.len()];
     let mut judge = |path: Option<&Path>, at: usize| {
@@ -850,15 +915,15 @@ fn canonical_where(
         if path == entry.path && std::mem::replace(&mut judged[at], true) {
             return Ok(());
         }
-        check(path, Some(entry))
+        check(path, Ok(entry))
     };
     judge(Some(state_dir), own)?;
     let above = state_dir.ancestors().skip(1);
     for ancestor in above.filter(|ancestor| !ancestor.as_os_str().is_empty()) {
         judge(Some(ancestor), named[ancestor.components().count() - 1])?;
     }
-    if !followed {
-        return Err(unresolved());
+    if let Some(stopped) = stopped {
+        return Err(stopped);
     }
     for at in walk.chain.iter().rev().copied().chain(0..walk.opened.len()) {
         judge(None, at)?;
@@ -869,12 +934,12 @@ fn canonical_where(
     Ok((walk.opened.swap_remove(*end).path, held))
 }
 
-pub(super) fn pinned(path: &Path) -> Option<(PathBuf, File)> {
-    let opened = |entry: &Path, opened: Option<&Entry>| match opened {
-        Some(_) => Ok(()),
-        None => Err(Untrusted::at(entry, PathFault::Unread)),
-    };
-    canonical_where(path, opened).ok()
+pub(super) fn pinned(path: &Path) -> io::Result<(PathBuf, File)> {
+    let opened = |_: &Path, opened: Result<&Entry, Untrusted>| opened.map(drop);
+    canonical_where(path, opened).map_err(|refused| {
+        let unnamed = || io::Error::from_raw_os_error(libc::ENOENT);
+        refused.cause.unwrap_or_else(unnamed)
+    })
 }
 
 /// Creates `state_dir` where it is missing and checks that only root or
@@ -890,17 +955,20 @@ pub(super) fn pinned(path: &Path) -> Option<(PathBuf, File)> {
 ///
 /// `prepare_state_dir` propagates errors from `Trusted::read(owner)` before
 /// creating any directory. Every other error carries a [`StateDirRefusal`],
-/// which identifies the refused path. A failed path check returns a
-/// `PermissionDenied` error with the [`PathFault`] of that check; a failed
-/// directory creation returns an error of the creation error's kind that
-/// holds the creation error.
-/// For a failed path check, the message states the rule's owner, write-bit
-/// and file system type requirements for the failing component.
+/// which identifies the refused path. A path that fails a rule returns a
+/// `PermissionDenied` error with the [`PathFault`] of that rule, and its
+/// message states the rule's owner, write-bit and file system type
+/// requirements for the failing component. A failed directory creation
+/// returns an error of the creation error's kind that holds the creation
+/// error.
 pub fn prepare_state_dir(state_dir: &Path, owner: u32) -> io::Result<()> {
     use std::os::unix::fs::DirBuilderExt;
     let trusted = Trusted::read(owner)?;
     let shared = |refused: Untrusted| {
-        let fault = StateDirFault::Untrusted(refused.fault);
+        let fault = match refused.cause {
+            Some(error) => StateDirFault::Unexamined(refused.fault, error),
+            None => StateDirFault::Untrusted(refused.fault),
+        };
         io::Error::from(StateDirRefusal::new(refused.path, fault))
     };
     let unmade = |path: &Path, error: io::Error| {
@@ -920,10 +988,20 @@ pub fn prepare_state_dir(state_dir: &Path, owner: u32) -> io::Result<()> {
             }
         })
         .collect();
-    let missing = levels
-        .iter()
-        .take_while(|level| fs::symlink_metadata(level).is_err())
-        .count();
+    let mut missing = 0;
+    for level in &levels {
+        match examined(fs::symlink_metadata(level)) {
+            Ok(_) => break,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => missing += 1,
+            Err(error) => {
+                return Err(shared(Untrusted::unexamined(
+                    level,
+                    PathFault::Unread,
+                    error,
+                )));
+            }
+        }
+    }
     let existing = levels.get(missing).copied().unwrap_or(Path::new("/"));
     private(existing)?;
     if missing == 0 {
@@ -1433,8 +1511,8 @@ impl<K: Kernel> Binder<K> {
     ) -> Result<Mappings, BindError> {
         let unread = |error| BindError::Mappings(MappingsError::Io(error));
         let owner = lock.directory().metadata().map_err(unread)?.uid();
-        let trusted = Trusted::read(owner).map_err(unread)?;
         let record = checkpoint::step("readRecord", "", || {
+            let trusted = Trusted::read(owner).map_err(MappingsError::Io)?;
             lock.mappings_where(|entry| trusted.admits(entry.uid()) && entry.mode() & 0o022 == 0)
         })
         .map_err(BindError::Mappings)?;
@@ -2441,21 +2519,32 @@ impl<K: Kernel> Binder<K> {
         &self,
         others: &[PathBuf],
     ) -> (Result<Released, BindError>, Vec<super::KeptStaging>) {
-        let (released, kept) = self.release_digested(others);
+        let (released, kept) = self.release_digested(others, None);
         (released.map(|(released, _)| released), kept)
     }
 
     /// [`release_kept`](Self::release_kept) with the digest of the record the release consumed beside its
-    /// outcome. Every release runs through this call, and a caller that wants no digest drops it.
+    /// outcome, for the record of the digest `expected` alone where the caller gives one. Every release
+    /// runs through this call; a caller that wants no digest drops it, and `release_kept` gives no
+    /// expected digest.
     ///
     /// THE RELEASE'S RECORD: the digest of a successful release is the SHA-256, as 64 lowercase hexadecimal
     /// digits, of exactly the bytes that its one read of the record decoded under the owner lock, taken in
     /// the call that decoded them. The release reads the record for the digest at no other time, ahead of
     /// the lock or behind that read. A caller that read the record ahead of the release holds the digest of
     /// its own read, and the two are equal only where the release consumed the bytes that caller read.
+    ///
+    /// A caller that gives the digest of its own read as `expected` has the release hold the two equal:
+    /// the release compares `expected` with the digest of its locked read directly behind that read, ahead
+    /// of the host's instance and boot, of every device lock, driver write and network restore and of the
+    /// record's unlink. Where they differ it returns `RecordChanged` with this binder's state directory and
+    /// leaves each driver, the network state and the record as they were, so it restores or clears no
+    /// record but the one its caller read. The owner lock's sweep of staging entries stands ahead of that
+    /// read, as for every release, so a release that refuses here has made it.
     pub(crate) fn release_digested(
         &self,
         others: &[PathBuf],
+        expected: Option<&str>,
     ) -> (
         Result<(Released, String), BindError>,
         Vec<super::KeptStaging>,
@@ -2463,7 +2552,7 @@ impl<K: Kernel> Binder<K> {
         match checkpoint::step("owner", "", || OwnerLock::acquire(&self.state_dir)) {
             Ok(mut lock) => {
                 let kept = lock.take_kept();
-                (self.released(others, lock), kept)
+                (self.released(others, expected, lock), kept)
             }
             Err(error) => (Err(BindError::Lock(error)), Vec::new()),
         }
@@ -2472,11 +2561,17 @@ impl<K: Kernel> Binder<K> {
     fn released(
         &self,
         others: &[PathBuf],
+        expected: Option<&str>,
         lock: OwnerLock,
     ) -> Result<(Released, String), BindError> {
         let (mappings, record_sha256) =
             checkpoint::step("readRecord", "", || lock.mappings_digested())
                 .map_err(BindError::Mappings)?;
+        if expected.is_some_and(|expected| expected != record_sha256) {
+            return Err(BindError::RecordChanged {
+                state_dir: self.state_dir.clone(),
+            });
+        }
         let (instance, boot) = self.host.shown_instance_and_boot().ok_or(BindError::Host)?;
         let earlier = match mappings.check_current(&instance, &boot) {
             Ok(()) => false,

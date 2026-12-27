@@ -20,11 +20,12 @@ use super::output::{Sink, Threaded, sink};
 use crate::bind::{DeviceLock, Host, NvmeBinding, OwnerLock, format_pci};
 use crate::native::{
     ArenaRegistration, Disarm, DmaPolicy, EnvConfig, Environment, Reserved, Watchdog, pci_address,
+    write_signals_blocked,
 };
 use crate::net::serving::Serving;
 use crate::storage::device::connect::{
-    Inspected, TEARDOWN, TEARDOWN_EXPIRED, Within, attach_or_hold, file_size_signal_blocked,
-    parking_reserved, teardown_watchdog, unregistered,
+    Inspected, TEARDOWN, TEARDOWN_EXPIRED, Within, attach_or_hold, parking_reserved,
+    teardown_watchdog, unregistered,
 };
 use crate::storage::device::{DeviceClaim, Spdk};
 use crate::storage::{
@@ -112,8 +113,7 @@ fn stopped() -> Unjudged {
     format!("{}: {STOPPED}", Serving::asked()).into()
 }
 
-pub(super) const UNBLOCKED: &str =
-    "SIGXFSZ: the acceptance mode could not block the signal on its owner thread";
+pub(super) const UNBLOCKED: &str = "SIGXFSZ, SIGPIPE and SIGTTOU: the acceptance mode could not block the signals on its owner thread";
 
 /// Attach and stop each start a separate `PHASE` deadline.
 pub(super) const PHASE: Duration = SMOKE.patience;
@@ -148,6 +148,7 @@ pub enum Selected<T> {
     Version,
     /// `Help` requires `words` to contain exactly `--help` or `-h` as its sole element.
     Help,
+    Clock,
     /// `Refused` stores a lossy string conversion of the second word if the first is `--help` or `-h`, and of the
     /// first word otherwise.
     Refused(String),
@@ -185,9 +186,11 @@ pub(super) fn selected_behind<T>(
         }));
     };
     let help = first == "--help" || first == "-h";
+    let clock = first == "clock-reading";
     Ok(match words.next() {
         None if help => Selected::Help,
-        Some(second) if help => Selected::Refused(second.to_string_lossy().into_owned()),
+        None if clock => Selected::Clock,
+        Some(second) if help || clock => Selected::Refused(second.to_string_lossy().into_owned()),
         _ => Selected::Refused(first.to_string_lossy().into_owned()),
     })
 }
@@ -233,7 +236,7 @@ pub(super) fn ordered<L: std::borrow::Borrow<OwnerLock>>(
 }
 
 pub fn device_acceptance(mappings: &Path, allow_no_iommu: Given<bool>) -> Result<Judged, Unjudged> {
-    if !file_size_signal_blocked() {
+    if !write_signals_blocked() {
         return Err(UNBLOCKED.into());
     }
     let host = Host::system();
@@ -268,6 +271,13 @@ pub(super) fn claimed(
     })
 }
 
+pub(super) fn environment<T, E: std::fmt::Debug>(
+    initialize: impl FnOnce(&mut String) -> Result<T, E>,
+) -> Result<T, String> {
+    started_within(std::io::stderr().as_fd(), SMOKE.patience, initialize)
+        .map_err(|error| format!("environment: {error:?}"))
+}
+
 pub(super) fn opened(
     host: &Host,
     lock: &OwnerLock,
@@ -289,14 +299,9 @@ pub(super) fn opened(
         hugepage_dir: Path::new("/dev/hugepages"),
         allowed: &allowed,
     };
-    let initialized = started_within(std::io::stderr().as_fd(), SMOKE.patience, |log| {
-        Environment::initialize_reserved(&config, &mut None, Some(log))
-    });
-    let env = match initialized {
+    let env = match environment(|log| Environment::initialize_held(&config, log)) {
         Ok(env) => env,
-        Err(error) => {
-            return Err(behind(format!("environment: {error:?}"), release(arena)).into());
-        }
+        Err(error) => return Err(behind(error, release(arena)).into()),
     };
     let registration = match ArenaRegistration::register(&env, &arena, DmaPolicy { allow_no_iommu })
     {

@@ -154,7 +154,7 @@ fn resumed_start<R>(
             let mut attempts = RecoveryStatus::NO_ATTEMPT;
             let _resuming = Resuming::set();
             let recovery = recover(
-                &HostGate::qualified(),
+                (&HostGate::qualified(), &Source::INITIAL),
                 (Role::Restart, reached_over(&store)),
                 (&inputs(), &[]),
                 Sources {
@@ -292,7 +292,7 @@ fn with_the_switch_off_each_gate_parks_unheld_with_the_refusal_the_status_and_th
             false => HostGate::qualified(),
         };
         let recovery = recover(
-            &gate,
+            (&gate, &Source::INITIAL),
             (Role::Restart, reached_over(&volume.store)),
             (&inputs(), &[]),
             Sources {
@@ -361,7 +361,7 @@ fn a_resume_whose_activation_write_fails_ends_the_recovery_with_the_fresh_refusa
     let mut refusals = Refusals::default();
     let _resuming = Resuming::set();
     let recovery = recover(
-        &HostGate::qualified(),
+        (&HostGate::qualified(), &Source::INITIAL),
         (Role::Restart, reached_over(&volume.store)),
         (&inputs(), &[]),
         Sources {
@@ -452,7 +452,7 @@ fn a_page_read_of_the_resume_that_withdraws_the_client_ends_the_recovery_on_that
     let (issued, asked) = (commands(&volume.registry).len(), requests(&volume));
     let _resuming = Resuming::set();
     let recovery = recover(
-        &HostGate::qualified(),
+        (&HostGate::qualified(), &Source::INITIAL),
         (Role::Restart, reached_over(&volume.store)),
         (&inputs(), &[]),
         Sources {
@@ -544,7 +544,7 @@ fn a_page_read_of_the_resume_that_fails_over_a_usable_client_parks_unheld_with_t
         let (issued, asked) = (commands(&volume.registry).len(), requests(&volume));
         let _resuming = resumes.then(Resuming::set);
         let recovery = recover(
-            &HostGate::qualified(),
+            (&HostGate::qualified(), &Source::INITIAL),
             (Role::Restart, reached_over(&volume.store)),
             (&inputs(), &[]),
             Sources {
@@ -636,7 +636,7 @@ fn a_restart_whose_self_preempt_unregisters_its_caller_is_resumed_cold_at_the_ne
         let issued = commands(&volume.registry).len();
         let _resuming = Resuming::set();
         let recovery = recover(
-            &HostGate::qualified(),
+            (&HostGate::qualified(), &Source::INITIAL),
             (Role::Restart, reached_over(&volume.store)),
             (&inputs(), &[]),
             Sources {
