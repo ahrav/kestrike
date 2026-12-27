@@ -1753,7 +1753,7 @@ fn a_report_under_an_earlier_request_s_key_reaches_no_later_request() {
     let (b, result) = start(&mut table, 21, Outcome::Complete);
     assert_eq!((b.entry, b.generation), (a.entry, a.generation + 1));
     table.admitted(a, 22);
-    // The entry, its debt and the buffer are B's, as the publication under B's key below shows: the generation alone tells A's key from B's.
+    // The entry, its debt and the buffer are B's, as the publication under B's key below shows: A's key differs from B's by its generation and by its dispatch number, and either one refuses the report.
     let result = (table.publish(a, result, 23)).expect_err("B's result under A's key");
     assert!(
         matches!(table.take(second, 24), Taken::Pending { .. }),
