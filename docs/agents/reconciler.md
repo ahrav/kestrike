@@ -3515,7 +3515,23 @@ that host's `watermark`, as its
 last run left it, into the new host's state directory, owned by the
 service's user with mode 0600 in a directory of mode 0700, and run no
 `init`: `init` records an empty watermark, and a run over an empty watermark
-accepts a store that has gone back to any version. A `run` over a state
+accepts a store that has gone back to any version. Make the file there as
+a file of its own, from a copy that stands outside the state directory:
+`install -o kestrike-reconciler -g kestrike-reconciler -m 0600 <copy> /var/lib/kestrike-reconciler/watermark`.
+A copy written there through a pipe or by `dd` takes its mode from the
+shell's umask, a copy that root wrote belongs to root, and `ln` and `ln -s`
+make no file of its own. A start refuses each with exit 4, on the line that
+[Exit codes](#exit-codes) gives a `watermark` of another owner or mode or
+with a second name, or on
+``the file `watermark`: `` with an error of the operating system behind it,
+and it refuses a directory of another mode than 0700 on the directory's
+line. Each such file holds the former host's bytes, so its digest reads as
+a sound copy's does. Read the file and its directory back, and make the
+file again where either reads otherwise:
+`stat -c '%U %G %a %h %F' -- /var/lib/kestrike-reconciler/watermark` prints
+`kestrike-reconciler kestrike-reconciler 600 1 regular file`, and
+`stat -c '%U %G %a %F' -- /var/lib/kestrike-reconciler` prints
+`kestrike-reconciler kestrike-reconciler 700 directory`. A `run` over a state
 directory that holds no watermark exits 4, and its line says the same:
 ``no watermark is recorded; run `init` only for the first reconciler the zone has had, and bring the recorded watermark into a directory whose zone has run before, on this host or another``.
 An executable of an earlier build prints
@@ -3594,7 +3610,10 @@ and start, beside the new host's own lock. Under those locks:
    `sync -- /var/lib/kestrike-reconciler/watermark && sync -- /var/lib/kestrike-reconciler && sha256sum -- /var/lib/kestrike-reconciler/watermark`
    exits 0 and prints the digest that
    `sha256sum -- /var/lib/kestrike-reconciler/watermark` prints on the
-   former host.
+   former host. The digest reads the bytes alone, so the two `stat` reads
+   of the copy's paragraph above are made once more here and print the
+   same two lines: the owner, the mode, the link count and the type that
+   the start holds the file and its directory to.
 
 A restore's hold in part 1 or part 3 is waited out. Every other part that
 does not read so stops the takeover, which escalates as stated above for
