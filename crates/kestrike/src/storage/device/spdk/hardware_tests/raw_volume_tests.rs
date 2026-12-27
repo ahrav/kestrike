@@ -3353,6 +3353,33 @@ fn the_minute_of_patience_runs_from_the_last_completion() {
     );
 }
 
+/// SPAN: the minute of patience counts one unbroken wait of a command. A read completes at once. The queue
+/// then stands idle for 40 seconds, until the next row is due, and that row's read is outstanding for 40
+/// seconds more. From the first read's completion to the second's, 80 seconds pass, and neither the idle
+/// queue nor the second read's wait reaches the minute: the wait runs from the submit that ended the idle
+/// queue, so the part ends with both rows complete. A minute counted from the last completion alone would
+/// end the case 60 seconds behind the first read's completion, with the second read 20 seconds old.
+#[test]
+fn the_minute_of_patience_runs_from_the_submit_that_ends_an_idle_queue() {
+    let (arena, mut disk) = scripted("idle", 256 << 10);
+    let mut rig = rigged(&mut disk, &arena, 8);
+    SCRIPT.with_borrow_mut(|script| {
+        // The first turn's pick returns the first read. With no command outstanding the driver polls nothing,
+        // so the 39,996 idle turns behind it take no entry. The pick of the second row's turn and the picks of
+        // the 39,999 turns behind that one return nothing; the next returns the read.
+        script.finished.push_back(1);
+        script.finished.extend(std::iter::repeat_n(0, 1 + 39_999));
+    });
+    rig.open(4, &[row(0, 0, 0), row(40_000_000, 3, 0)], &stepped())
+        .unwrap();
+    let rows: Vec<_> = rig
+        .rows
+        .iter()
+        .map(|row| (row.start_us, row.span_us, row.failed))
+        .collect();
+    assert_eq!(rows, [(2000, 1000, false), (40_001_000, 40_001_000, false)]);
+}
+
 /// SPAN: a row's end is the clock read behind its last completion, so a row whose span its stamp's `u32` of
 /// microseconds does not hold ends the case and is not written with an earlier end. The clock's fourth read,
 /// behind the pick that returned the read's completion, stands 2^32 microseconds behind the row's start.

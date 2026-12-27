@@ -3561,6 +3561,50 @@ fn a_row_that_ends_further_behind_its_send_than_its_stamp_holds_ends_the_run_wit
     );
 }
 
+/// SPAN: a rate part whose row its stamp does not hold is refused as the open part is, with its own name and
+/// none of its rows written. The run's clock rises a millisecond a read, against a responder that answers,
+/// through the open part and the opening ask of the part `hit-1`. From the read behind the send of that
+/// part's first request it stands 2^32 microseconds further: the turn that finds the exchange lost ends it
+/// more than a stamp holds behind its send. The run ends with that part's sentence, and the samples hold the
+/// header and the open part's ten lines alone. A run that refused the open part alone would write the part
+/// `hit-1` with that row and go on.
+#[test]
+fn a_row_of_a_rate_part_that_its_stamp_does_not_hold_ends_the_run_with_that_part() {
+    let ((mut pinger, responder), probes) = ends();
+    let responder = RefCell::new(responder);
+    let reads = Cell::new(0_u64);
+    let clock = || {
+        responder.borrow_mut().answer();
+        let stamps = probes[0].stamps.borrow();
+        let asked = stamps.iter().position(|stamp| stamp.0 == ASK);
+        // Whether the pinger has sent a request of a rate part: one behind its first ask.
+        let rated = asked.is_some_and(|at| {
+            let behind = &stamps[at..];
+            behind.iter().any(|stamp| matches!(stamp.0, HIT | HELD))
+        });
+        let read = reads.replace(reads.get() + 1) * 1000;
+        if rated { read + (1 << 32) } else { read }
+    };
+    let mut out = Vec::new();
+    let inputs = (&plan(), &tape(), COMMIT);
+    let rows = reserved(&plan(), &tape()).unwrap();
+    let ended = run(&mut pinger, inputs, rows, &clock, scripted, &mut out);
+    assert_eq!(
+        ended.unwrap_err(),
+        "a row of the part hit-1 ended below its send or more than 4294967295 microseconds behind it, a span its stamp does not hold"
+    );
+    let text = String::from_utf8(out).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.len(), 11, "the header and the open part's ten lines");
+    assert_eq!(lines[0], header(PLAN_SHA256, TAPE_SHA256));
+    assert!(lines[1].starts_with("{\"part\":\"open\",\"depth\":0,"));
+    assert!(lines[10].starts_with("{\"part\":\"open\",\"end_us\":"));
+    assert!(!text.contains("hit-1") && text.ends_with('\n'));
+    let asks = probes[0].stamps.borrow();
+    let asks = asks.iter().filter(|stamp| stamp.0 == ASK).count();
+    assert_eq!(asks, 1, "the part's opening ask and no ask behind it");
+}
+
 /// EXCHANGE: a second copy of a request starts no run again behind another pinger's request. A pinger's hit of
 /// 30 DATA datagrams is under way, four places sent, when another pinger's request takes the slot. The path
 /// then delivers a second copy of the first pinger's request. The responder keeps the replaced exchange's word
@@ -3973,6 +4017,47 @@ fn the_open_part_ends_where_a_due_request_is_not_taken_for_a_minute_with_none_in
 {"part":"open","end_us":91000000}
 "#;
     assert_eq!(String::from_utf8(out).unwrap(), expected);
+}
+
+/// SPAN: the minute counts one unbroken wait with no exchange in flight. Over a transport that takes nothing at
+/// its first 80 sends, 40 seconds of turns, the first request is taken then and answered. The second request
+/// is due 45 seconds behind the part's begin, and the transport takes nothing at the 80 sends from there, 40
+/// seconds more, and takes the request then. The two waits hold 79 seconds together and fewer than 40 each,
+/// with an exchange and turns that owe no request between them, so the part ends with both rows. A minute
+/// counted from the first wait's first turn would end the part inside the second wait.
+#[test]
+fn the_minute_with_none_in_flight_counts_one_unbroken_wait() {
+    let ((mut near, far), probes) = ends();
+    let far = RefCell::new(far);
+    probes[0].caps.borrow_mut().extend([0; 80]);
+    let now = Cell::new(0_u64);
+    // Each clock read stands a quarter of a second behind the one before, and the responder takes its turn
+    // ahead of it. At the read of 44 seconds, with nothing in flight and no request due, the transport is set
+    // to take nothing at its next 80 sends.
+    let clock = || {
+        if now.get() == 44_000_000 {
+            probes[0].caps.borrow_mut().extend([0; 80]);
+        }
+        far.borrow_mut().answer();
+        assert!(now.get() < 120_000_000, "the part goes on past two minutes");
+        now.replace(now.get() + 250_000)
+    };
+    let mut pinger = Pinger::new(&mut near, vec![8076], storage(4));
+    let rows = [row(0, 0, 0), row(45_000_000, 1, 0)];
+    let span = pinger.open(4, &rows, &clock).unwrap();
+    let mut out = Vec::new();
+    let open = Beside::Open(&rows);
+    part(&mut out, ("open", 0), span, &pinger.rows, &open).unwrap();
+    let expected = r#"{"part":"open","depth":0,"begin_us":0}
+[0,40500000,41000000,"hit",0,"ok"]
+[45000000,85250000,85750000,"hit",0,"ok"]
+{"part":"open","end_us":86000000}
+"#;
+    assert_eq!(String::from_utf8(out).unwrap(), expected);
+    assert!(
+        probes[0].caps.borrow().is_empty(),
+        "the transport refused 80 sends in each wait"
+    );
 }
 
 /// One storage holds a part's rows: the rows of `saturation_s` at 300,000 a second or the open part's rows,
