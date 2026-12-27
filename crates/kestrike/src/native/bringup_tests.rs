@@ -2407,7 +2407,7 @@ fn a_stale_inventory_refuses_the_start_ahead_of_every_stage() {
     assert!(!process.latched(), "the start reserved nothing");
     let recorded = mappings(false);
     let recorded = Some((recorded.instance, recorded.boot));
-    for (state, enter) in UNSHOWN {
+    for (state, _, enter) in UNSHOWN {
         let mut process = Process::new();
         enter(&process.stages.host.0);
         let files = process.stages.host.0.instance_and_boot();
