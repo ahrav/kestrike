@@ -41,8 +41,7 @@ A build needs Linux on x86-64 or AArch64 and, on the host:
 - `rustup` with the toolchain that `STABLE` of
   `.github/workflows/agent-checks.yml` names, as rustup's default or selected
   through `RUSTUP_TOOLCHAIN`. The commands below name no toolchain.
-  `grep -m 1 'STABLE:' .github/workflows/agent-checks.yml` prints the line
-  that holds that name,
+  `grep -m 1 'STABLE:' .github/workflows/agent-checks.yml` prints that name,
   a version number, and `rustup show active-toolchain` prints the toolchain a
   build here takes, whose name opens with that number where the two agree.
 - The pinned SPDK install with its bundled DPDK, which
@@ -197,7 +196,7 @@ maps the calling user alone, root's `/home` reads so. `namei -l "$DIR"`
 prints the owner and the mode of each directory on the way. Remove the
 refused directory with `rmdir "$DIR"`, make `DIR` with `mktemp -d` below
 another directory, one whose path meets the rule, and run `check` again.
-`findmnt -n -o TARGET,FSTYPE,OPTIONS -T <directory>` prints the mount a
+`findmnt -n -o TARGET,FSTYPE,OPTIONS -T <directory>` prints each mount a
 directory stands on, with its file system type and with `rw` where it may be
 written, and a run that still reads `check:state` names the directory that
 breaks the rule there.
