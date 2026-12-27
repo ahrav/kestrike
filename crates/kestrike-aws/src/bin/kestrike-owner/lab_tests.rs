@@ -562,14 +562,6 @@ const UNREAD: &str = "soak watermark: invalid data; restore the soak store that 
 /// Bytes no watermark log decodes from.
 const DAMAGED: &[u8] = b"damaged";
 
-/// The file store's lab client serves the shared mapping its locked directory records and no other. Of the
-/// nine pairs of a kind and a controller of Amazon's, the EBS volume's yields a client; the three of single
-/// reach are refused with the bound soak's text and code, and the five that state no ownership mechanism with
-/// the driver's. A shared mapping with another volume's serial, with no namespace or with no sector size is
-/// refused by the driver's rule; a mapping that breaks the reach's rule and the driver's by the reach's; and a
-/// shared mapping its directory does not record, or records with another address, as another kind of
-/// controller at the same address, or as a network interface with no controller, by the comparison with the
-/// directory's record. Each refusal's whole text is compared, and each stands ahead of the store directory.
 /// Behind the admitted open, whose view reads the directory's record while a lane thread of a scope the lock
 /// outlives owns the client, the store holds
 /// the watermark and no record; a second open leaves the store's names and the watermark's bytes as they

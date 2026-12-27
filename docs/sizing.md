@@ -217,6 +217,36 @@ No document gives the time an owner is dark across a restart:
 [Silence does not name a successor](agents/hosted-client.md#silence-does-not-name-a-successor)
 promises a client no time to service.
 
+Two rules for a planner follow from the two bounds:
+
+- **Size an owner by its keys times its changes.** A tenure takes about
+  1,027 changes that arrive apart, and where it rolls, the roll that ends
+  it runs a checkpoint pass over every resident. Over `n` residents the pass writes
+  and reads back `1 + ceil(n / 41)` units with one command in flight, which
+  is `2 * (1 + ceil(n / 41))` commands (the module text of
+  `crates/kestrike/src/host/duties_capture.rs`; `UNIT_ENTRIES` in
+  `crates/kestrike/src/failover/records.rs`). The roll stops fills while
+  its pass runs, so the share of changes that an owner refuses grows with
+  its keys times its changes a second times the device's answer time. This
+  page gives a pass no length in seconds, since the plan holds no answer
+  time of a device. A roll that has not withdrawn the tenure inside 10
+  seconds resumes it in place, and the next roll of the tenure takes that
+  pass's checkpoint.
+- **The store's answer time for a suffix step bounds the changes a
+  second.** A suffix step reserves the log 64 blocks above its head, and
+  the owner sends a step ahead of its period once the head stands within
+  32 blocks of the reserved end (`SUFFIX` in
+  `crates/kestrike/src/host/plan.rs`; `Duties::needed` in
+  `crates/kestrike/src/host/duties.rs`). A change that arrives alone takes
+  a block, and the log admits a change only up to the reserved end. So
+  from that step's submit to its commit the log admits at most 32 such
+  changes, and an owner whose changes arrive apart faster than about 32 for
+  each store request of a step has the rest refused until the step
+  commits. `view_us` paces the steps where the step by need is held: behind
+  an early step that stored nothing, and behind the second store error of a
+  run, the next step waits for its period (`Duties::stepped`). No case
+  holds a figure of this rate on a device or against a real store.
+
 ## Invalidated keys
 
 A shard's coverage keeps the key and the version interval of each

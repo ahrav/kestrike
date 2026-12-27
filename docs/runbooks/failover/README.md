@@ -1211,7 +1211,8 @@ Every name in braces is a parameter, resolved from the operator file outside
 this repository: people and roles (`{oncall}`, `{approver}`, a person other than
 the requester, `{runbook_owner}`, the `{escalation_*}` contacts), places
 (`{reconciler_host}`, `{state_dir}`, `{config}`, `{directory_file}`,
-`{region}`, `{zone_name}`, `{store_table}`, `{evidence_store}`), access
+`{region}`, `{zone_name}`, `{store_table}`, `{evidence_store}`,
+`{host_change_record}`), access
 (`{store_read_role}` and `{ec2_read_role}`, used through the AWS CLI profiles
 `{store_read_profile}` and `{ec2_read_profile}`, `{directory_lock}`, a
 lock file the operator file names for one zone's directory file, which an
@@ -1305,6 +1306,7 @@ step that needs one stops.
 | `{state_dir}`, `{directory_file}`, `{region}`, `{zone_name}`, `{store_table}` | The reconciler's state directory, the fleet directory file, the AWS region, the availability zone's name and the name of the store's table: the fields `state`, `directory`, `region`, `name` and `table` of `{config}`. | site |
 | `{directory_lock}` | The zone's directory lock: the lock file an edit of `{directory_file}` takes. | site |
 | `{hold_file}` | The lock and the record of the holds of the unit `kestrike-reconciler` on `{reconciler_host}`, which the text below the table provisions. | site |
+| `{host_change_record}` | The site's record of the changes made on `{reconciler_host}`: each mount and each unmount there, and each first start of the unit `kestrike-reconciler` for a zone, with its time. A step that reads it names a span of time and what that span must not hold. The reading meets the step's condition only where the record covers the whole span and no entry of the span names what the step rules out. A record that does not cover the span, and a site that keeps no such record, leave the condition open, and the step takes its stop. | site |
 | `{store_read_role}`, `{ec2_read_role}` | The read-only roles for the store and for EC2. | site |
 | `{store_read_profile}`, `{ec2_read_profile}` | The AWS CLI profiles that reach those roles, the value of `--profile`. | site |
 | `{evidence_store}` | Where evidence is recorded. Step C1 of [RB-route-recovery](RB-route-recovery.md) keeps a record there only where the operator file states the store's search by key, its three writes, its record version and its refusals, as that runbook's row Required access names them. | site |
@@ -1388,7 +1390,7 @@ two cases apart ahead of part 1:
 
 - **An edit under a running unit** goes by the six parts below, one proof ahead of the change and one end behind it.
 - **The zone's first file** goes by [its own rule](#the-zones-first-file), and only where both of its conditions are
-  shown: the unit has never started on this host for this zone, by the host's change record, and `{state_dir}` holds
+  shown: the unit has never started on this host for this zone, by `{host_change_record}`, and `{state_dir}` holds
   no `status.json`. A file that is missing under a running unit reads `unread` with `kind` `NotFound` and is never a
   first file: change nothing and escalate.
 
