@@ -85,7 +85,7 @@ the cache's own owner.
   behind `wipe` and ahead of the first `start`. A gated open reads the state directory's host-local record in its
   preflight and is refused `local` without it; this case lays that record for the cycle's first volume, and
   `replace` lays it again for a spare.
-  Both starts of a cycle run with one list of words, so the writer is a step of its own. Its inputs:
+  Both starts of a cycle with no `replace` run with one list of words, so the writer is a step of its own. Its inputs:
 
   | Variable | Value |
   | --- | --- |
@@ -2386,7 +2386,8 @@ stands, where the copied shard record names another active volume, where the pro
 over the store of a gated tenure of shared reach, which it names, where the product refuses for another
 cause, as with `Conflict` over the store of the cell's own owner of shared reach, which it names, where
 nobody listens at the owner's socket, and where the owner does not hold the key ahead of the fill. It exits
-1 with the record as first created, with no reply and a null `seq`, where a reply fails otherwise or stands
+1 with the record as first created, with no reply and a null `seq`, where the fill's reply fails otherwise,
+or either reply stands
 under another session than the open's; the ledger then holds the fill's line where the fill was
 acknowledged first. It exits 1 with the final record standing where the line `BOUNDARY` cannot be written
 to its output. `probe` takes no record of this form.
@@ -2415,7 +2416,8 @@ and rules 1 to 3 pass:
 While the ledger lacks the probe's line, `check` refills no key, under either arm, so that no repair of its
 own stands where the case's line is asked for. `fill` exits 2 on a record of this form. Rules 1 to 3 judge
 the owner as a check with no event does. A pass shows, on this host, that the product refused the standby
-over a copy of this owner's shard record, that the owner held the asked key ahead of the case's fill, and
+over a copy of this owner's shard record, that the owner held the asked key ahead of the case's fill or,
+behind a cold open, missed it, and
 that it acknowledged that fill and served it behind the product's answer under the same open. It does not
 show the provider's refusal, which is the caller's word, nor the product's answer over the owner's live
 store, nor a new publication by the owner: the fill repeats a version the ledger already held, and the
