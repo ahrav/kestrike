@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 158 |
+| Revision | 159 |
 | Status | DRAFT |
 | Outcome | The operator knows which check holds the shard, the hold ends by the event the code names for it, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the volume retained. For a host that serves below the record's tenure, the stale process stops serving or the procedure ends at its blocked stop; for a host that suspects itself, the reach of the suspicion is read and the network repair is escalated. For a tenure withdrawn on an unverified registrant, the poll's judgment is watched to one of its three ends, or the wait is escalated at its timeout. For a tenure withdrawn with no flip request and no hold, the operator knows how the tenure ended: a retirement request, a later tenure, the next incarnation's restart, or a stop, which only a planned transfer brings: its commit, or a stop request that finds it outstanding. For a lost owner whose standby cannot gather a quorum, the operator knows the premise the loop read, and the return of the standby's probers is escalated. For a held owner whose volume's stored format this build refuses, the refusal and its reach are read; a volume another build formatted (`foreign-format`) on a shard of shared reach is retired to the spare through [RB-retirement](RB-retirement.md) exit B, unless [step M1](#step-m1-recognise-the-refusal) holds its request, which is then escalated; every other refusal is escalated, with the volume retained and unchanged. For a single-reach open that ends parked `other-device` or `blank-device`, or held `format-mismatch`, the operator retains both root slots (on an atomic area the whole root area, the device's first 32,768 bytes) and the shard record and escalates to `{escalation_owner}` with the owner entry and the shard record item, and for `format-mismatch` also with the device's persistence unit where read and the last serving build's `build.digest`. The record's label prints in the `label:` line of `kestrike-record 'shard#<shard>'` ([reading a store record](README.md#reading-a-store-record)), by its state and its format ID in hexadecimal; reading a root's format ID from the device waits for its command (`TBD - BLOCKS EXECUTION`), as [the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one) states. |
 | Applies to / excludes | A restart or takeover that refused and holds or parks, a tenure withdrawn on an unverified registrant, a lost owner whose standby cannot gather a quorum, a tenure withdrawn with no flip request and no hold under a foreign registrant label or under an attachment listing that reads `foreign` or `duplicate`, a shard the reconciler reads blocked, a single-reach shard whose owner's host does not answer, a stopped takeover, a held owner on a live host, a held owner whose volume's stored format this build refuses, an owner that stalls while its health bit reads true, a host that serves below the record's tenure and a host that suspects itself. Excludes a device hold or an impaired volume ([RB-hold-device](RB-hold-device.md)), a retirement request ([RB-retirement](RB-retirement.md)) and a write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). It also applies to a parked owner over a single-reach device whose entry reads `entries.metadata` `other-device` or `blank-device` ([the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one)). No alarm row reads the label; at `E > 0` a held or parked owner entry at the record's tenure on a fresh owner report classes its shard blocked where the shard's state fixes no class and the loop does not read the owner lost (step 1's Action states the order), so `shard-blocked` can ticket it through step 1. One such entry is the exception: the entry of a restart held on a bump that was not sent ([A restart held on a store error](#a-restart-held-on-a-store-error)) gives its shard no class, so the shard reads `silent` unless its state, a lost owner or a successor's entry fixes another class, and `hold-store` is its page. |
@@ -2682,9 +2682,24 @@ holds no label of the volume's format. At a replacement by the zone loop the vol
 the loop's create step made, and the entry shows that it does not read as a new volume reads.
 
 Start no zeroing, format, detach or delete of your own, and escalate to `{escalation_owner}` with the entry, the
-shard record item and the volume's ID. A detach is the zone loop's alone to order. The held-back owner's host
-reads unhealthy, so the shard's standby takes the volume over, and its bring-up is held back as well: a rise of
-the shard record's `E` with no data written, and behind it a detach of the first host with its two listings 300
+shard record item and the volume's ID. A detach is the zone loop's alone to order. The zone loop keeps the shard
+with the host whose report held the entry. From each report of a host that it accepts, the loop remembers the
+volume of an owner entry that reads `entries.ended` `held` and `entries.metadata` `unformatted`
+(`ReportMemory::unformatted`, the loop's memory of its hosts' reports). While the shard record names that host the
+owner of that volume and the host reads live, the loop reserves and designates no standby for the shard and ends
+no attach of the owner, also behind a named standby's nomination (`Zone::assess` and `Zone::fences` in
+`failover/zone_loop/plan.rs`), and the shard's row in `status.json` reads the blocker `DeviceFailureHold`: in
+state `NoCandidate` where the shard needs a standby, and in state `Protected` where the record names an enrolled
+one. No alarm row pages on that reading at once: `shard-unserved` pages the shard once nobody has served it for
+1,083 seconds at the default configuration, and step D1 of [RB-hold-device](RB-hold-device.md#step-d1-read-the-hold)
+sends the blocker back to this section. The loop drops the volume at an accepted report of that host whose entry
+for the shard and the volume carries another `entries.metadata` label, as a bring-up that opened the volume
+publishes, and with the host's record in the loop's memory, which a restart of the loop and another instance of
+the host end; a shard record that names another active volume ends the hold as well. An owner's host that reads
+lost loses the shard as before. Where the loop has accepted no report that held the entry by the time a named
+standby nominates the shard, the owner's host reads unhealthy, that standby takes the volume over, and its
+bring-up is held back as well: a rise of the shard record's `E` with no data written, and behind it a detach of
+the first host with its two listings 300
 seconds apart (`DETACH_SETTLE_US`). Behind that one takeover the walk stops. The successor's agent keeps the
 volume out of its host's health bit until the volume serves (`Agent::healthy` in `host/agent.rs`), so the host
 reads healthy and no standby takes the shard from it while that host lives and its agent runs. Once a report
