@@ -1584,7 +1584,8 @@
     ([the reconciler guide](../../agents/reconciler.md#state-directory)); this step installs no build, so
     escalate to `{escalation_owner}` with the journal's line.
   - 4 with `kept the staging entry "<name>" in <directory>: <cause>;` and, behind it, an act that opens
-    `with the service stopped, move each kept staging entry aside by hand`: the open's sweep found an entry
+    `with the service stopped, move no kept staging entry` and ends `see RB-control-plane step 3`: the open's
+    sweep found an entry
     at the watermark's staging name, or under another spelling of it, that it could not show to be the
     service's own whole or empty leftover, and left that entry and the `watermark` as they stood
     ([the reconciler guide](../../agents/reconciler.md#commands)). A kept line that ends otherwise is not this
@@ -1593,8 +1594,8 @@
     nothing. A kept line whose cause ends with `Too many open files (os error 24)` is this branch's, and no
     start follows it: a start needs the descriptors that the line says are gone. Keep the unit
     stopped: it reads `failed` behind exit 4, and the unit file restarts no run that ends so. Each start
-    of the unit ends at exit 4 with this line while the entry stands, and this branch's act holds over the
-    act the line gives. Move nothing:
+    of the unit ends at exit 4 with this line while the entry stands, and this branch is the act the line
+    names. Move nothing:
     the item on a kept staging entry in [RB-bind-volume](RB-bind-volume.md) step 3's Deviation moves an entry
     with `kestrike-bind --move-kept`, which takes a directory that holds a `bind.lock`, and this directory
     holds none. Escalate to `{escalation_owner}` with the journal's line.

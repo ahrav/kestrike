@@ -11630,7 +11630,7 @@ fn a_ready_record_whose_confirmation_fails_ends_the_owner_unless_the_confirmed_t
         (
             "a socket",
             |path, _| drop(std::os::unix::net::UnixListener::bind(path).unwrap()),
-            os(libc::ENXIO),
+            data,
         ),
     ];
     fn settled(dir: &Path) -> Tree {

@@ -1213,6 +1213,7 @@ pub(crate) fn reusing<C: Call>(
     connect: impl FnOnce(&Exercise, &Pattern, &Opening) -> Result<C, String>,
     clock: &mut dyn FnMut() -> Option<u64>,
 ) -> i32 {
+    let _said = super::super::cell::said::Deferred::begin();
     let input = [("WORKLOAD", exercise.workload.as_path())];
     let hold = outside_state(&exercise.base.state, &input)
         .and_then(|()| commands::state_held(&exercise.base.state, owner));
@@ -2339,7 +2340,11 @@ fn unended(pattern: &Pattern, ledger: &Ledger, session: u64) -> Option<String> {
 fn scanned(exercise: &Exercise) -> Result<Ledger, String> {
     let unread = |error: std::io::Error| format!("the ledger: {:?}", error.kind());
     let file = state::unfollowed(&exercise.base.state, LEDGER).map_err(unread)?;
-    let rows = std::io::BufReader::new(file.ok_or("the cycle holds no ledger")?);
+    let file = file.ok_or("the cycle holds no ledger")?;
+    if !file.metadata().map_err(unread)?.is_file() {
+        return Err("the ledger is no regular file".to_owned());
+    }
+    let rows = std::io::BufReader::new(file);
     let header = exercise.header();
     let read = super::super::cell::ledger::streamed(rows, Some(&header), BOUNDS, &mut Vec::new());
     read.map(|read| read.ledger).map_err(refusal)
@@ -3154,6 +3159,7 @@ pub(crate) fn checking<C: Call>(
     clock: &mut dyn FnMut() -> Option<u64>,
     out: &mut impl Write,
 ) -> i32 {
+    let _said = super::super::cell::said::Deferred::begin();
     let held = {
         let mut inputs = vec![("WORKLOAD", exercise.workload.as_path())];
         if let Some((open, ledger)) = &exercise.peer {

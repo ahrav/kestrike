@@ -818,7 +818,7 @@ apart:
 | 0 | go | A bind or a release that completes, a release whose state directory holds no mappings record, which prints `nothing to release: the state directory "<directory>" holds no mappings record` on standard output, `--help` that prints the help text, and `--version` that prints the answer of a build that recorded its revision. |
 | 1 | stop | Every refusal and failure the other rows leave. No caller starts the command again on this status: the printed line names the check or the repair. `AlreadyBound` is among them, for a record of the running boot and of an earlier one alike, since the bind reports it before it reads the record, and so is a release that a held lock refuses. |
 | 2 | usage | A request the parser refuses, with the usage line. |
-| 75 | again | A bind that `Lock(Kind(WouldBlock))` refuses, where another holder has a lock the tool takes, and `instance metadata: <error>` where the connection for the token request timed out, was refused, found the host or the network unreachable or found the network down. The refusal comes ahead of every record and driver write, and the same command may pass later. Status 75 is necessary for a new start and does not permit one by itself: a caller waits between starts, bounds them, and makes the reads that RB-bind-volume's item for the line states. |
+| 75 | again | A bind that `Lock(Kind(WouldBlock))` refuses, where another holder has a lock the tool takes, and `instance metadata: <error>` where the connection for the token request timed out, was refused, found the host or the network unreachable or found the network down. The refusal comes ahead of every record and driver write, and the same command may pass later. At a bind with `--earlier-boot`, also `identity: not-found`, `identity: namespaces count=0`, `identity: unverifiable what=rings-listing` and `identity: unverifiable what=processes-listing`, which a bind without the word ends at status 1: the run made no driver write and no count of the namespace's open files, the state directory holds the record of the earlier boot behind it, and the same command may pass later, as for a volume whose controller or namespace appears behind the run. Where the command names a volume that is never attached, each run ends so, and a unit that starts again on this status runs its bounded starts and ends failed. Status 75 is necessary for a new start and does not permit one by itself: a caller waits between starts, bounds them, and makes the reads that RB-bind-volume's item for the line states. |
 
 A `--move-kept` run ends at 0, 1 or 3, as stated below. Its status 1
 behind `Lock(Kind(WouldBlock))` is the one status 1 that is run again,
@@ -1062,9 +1062,15 @@ prints one line on standard output:
 moved the staging entry "<name>" to "<new name>" in "<directory>": <type>, user <uid>, names <count>, bytes <size>, device <number>, inode <number>, sha256 <hex>
 ```
 
-Both names and the directory print as a kept line prints a name: inside
+Both names print as a kept line prints a name: inside
 quotation marks, with a byte outside UTF-8 as `\x` and two hexadecimal
-digits and a control character as its escape. `<type>` is `regular file`,
+digits and a control character as its escape. The directory prints
+inside quotation marks with its bytes escaped as the lines of a bind and
+of a release escape a state directory's: `\t`, `\r` and `\n` for a tab, a
+carriage return and a line feed, a backslash ahead of a quote, an
+apostrophe and a backslash, and `\x` with two hexadecimal digits for
+every other byte outside printable ASCII. The line of the path rule
+shows its path so escaped, with no marks. `<type>` is `regular file`,
 also for an empty one, `directory`, `symbolic link`, `FIFO`, `socket`,
 `block device` or `character device`. The line holds no `sha256` for an
 entry that is no regular file, and `sha256 unread (<why>)` for a regular
@@ -1168,7 +1174,9 @@ each name's bytes, so it takes a `.legacy` name that keeps a byte outside
 UTF-8.
 
 The first line of a bind or a release that refused or failed names one of
-these codes:
+these codes. Behind the code of `Lock(<error>)` and of
+`Mappings(Io(<error>))` the line carries a colon and the error's own
+text, as in `Lock(Kind(WouldBlock)): operation would block`:
 
 - `Lock(<error>)`: the state directory's lock or a device's lock was not
   taken. `Lock(Kind(WouldBlock))` stands for a bind, a release or an owner
@@ -1326,9 +1334,14 @@ record then names a bind of an earlier boot, and a bind without
 `--earlier-boot` in that directory refuses with `AlreadyBound`.
 
 A release of a state directory that holds no mappings record restores
-nothing. The release takes the state directory's lock and reads the
+nothing. Where the directory holds no `bind.lock` and no entry at
+`<state-dir>/mappings`, by two lookups of which the lock file's is the
+first, the release takes no lock, sweeps no staging entry and makes no
+file, a `bind.lock` among them. Every other release takes the state
+directory's lock and reads the
 record under it. Where that read finds no entry at `<state-dir>/mappings`,
-and the lookup of that name under the same lock finds none, the tool
+and the lookup of that name under the same lock finds none, or where the
+two lookups found neither entry, the tool
 prints
 `nothing to release: the state directory "<directory>" holds no mappings record`
 on standard output and exits 0, with the directory's bytes outside
