@@ -142,6 +142,9 @@ pub(super) struct Roll {
     ask_at: u64,
     attempt: u64,
     pub(super) capture: Option<Asked>,
+    /// `pass` holds the counter of the capture pass that the running exit started.
+    pass: Option<u32>,
+    late_pass: Option<u32>,
     pub(super) published: Option<Published>,
     /// A seal the machine asked for and the capture mutex has yet to admit.
     seal: bool,
@@ -196,6 +199,8 @@ impl Roll {
             ask_at: 0,
             attempt: 0,
             capture: None,
+            pass: None,
+            late_pass: None,
             published: None,
             seal: false,
             certify: None,
@@ -549,6 +554,7 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
             (self.rolling.as_mut()).filter(|roll| roll.capture == Some(Asked::Start))
         {
             roll.capture = Some(Asked::Pass(counter));
+            roll.pass = Some(counter);
         }
     }
 
@@ -800,6 +806,9 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
             return None;
         }
         let record = roll.viewed.take()?;
+        let session = owner.tenure().get();
+        self.roll_unpublished |= (record.checkpoint)
+            .is_some_and(|named| named.session == session && Some(named.capture) == roll.late_pass);
         let publish = !self.roll_unpublished && !self.open_again;
         #[cfg(test)]
         super::roll_tests::started(crate::failover::planned::ExitKind::Roll { publish });
@@ -1036,11 +1045,17 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
                         None => ledger.roll_resumed(),
                     }
                 }
+                let rolled = (roll.planned.as_ref())
+                    .is_some_and(|planned| matches!(planned.kind(), ExitKind::Roll { .. }));
+                let late_pass = (roll.pass)
+                    .filter(|_| rolled && reason == Resume::Deadline)
+                    .or(roll.late_pass);
                 *roll = Roll {
                     roll_deadline: roll.roll_deadline,
                     least_us: roll.least_us,
                     start_at: now.saturating_add(self.periods.view_us),
                     attempt: roll.attempt,
+                    late_pass,
                     certifying: roll.certifying,
                     volume_read: roll.volume_read,
                     standby_enrolled: roll.standby_enrolled,
