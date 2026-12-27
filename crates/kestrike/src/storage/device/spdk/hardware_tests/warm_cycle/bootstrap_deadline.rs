@@ -47,7 +47,7 @@ use super::super::cell::shape::{
 };
 use super::super::cell::timed::{self, Bounds, Ends, Mode, Row};
 use crate::bind::{DeviceKind, NvmeBinding, format_pci};
-use crate::failover::records::MAX_ROOT_UNIT;
+use crate::failover::records::{MAX_ROOT_UNIT, delta_blocks};
 use crate::native::Environment;
 use crate::storage::device::{BlockWrite, assume_label, connect};
 use crate::storage::gate_fixture::BOOTSTRAP_COMMAND_BOUND_NS;
@@ -95,6 +95,7 @@ struct Span {
     failed_loads: u64,
     refused_loads: u64,
     queue: u32,
+    transfer: u32,
     area: Option<(BlockWrite, u64)>,
     submitted: u64,
     throttled: u64,
@@ -164,6 +165,7 @@ impl<'a, D: Disk> Timing<'a, D> {
         let DeviceGeometry {
             queue_depth: queue,
             block_size,
+            max_transfer,
             ..
         } = disk.geometry();
         assert!(
@@ -187,6 +189,7 @@ impl<'a, D: Disk> Timing<'a, D> {
             picked: Vec::with_capacity(usize::from(QUEUE)),
             span: Rc::new(RefCell::new(Span {
                 queue,
+                transfer: max_transfer - max_transfer % block_size,
                 area,
                 ..Span::default()
             })),
@@ -921,12 +924,18 @@ const RETRIES: u64 = 1;
 const HEADS: [u64; 3] = [2, 3, 4];
 
 /// The first count is for a cold open; the second is for a fallback open.
-fn counts(kind: DeviceKind, (write, unit): (BlockWrite, u64)) -> Result<(u64, u64), String> {
+fn counts(
+    kind: DeviceKind,
+    (write, unit): (BlockWrite, u64),
+    clears: u64,
+) -> Result<(u64, u64), String> {
+    let rereads = if kind == DeviceKind::Ebs { 0 } else { PROBES };
+    let format = rereads + clears + RESETS + RETRIES;
     match (kind, write) {
         (DeviceKind::Nvme, BlockWrite::Atomic) => Err(format!("an atomic area of {unit} bytes")),
         (_, BlockWrite::Sealed) => {
             let (blank, planted) = (HEADS.len() as u64, HEADS.iter().sum::<u64>());
-            Ok((PROBES + blank + RESETS + RETRIES, PROBES + planted + RESETS))
+            Ok((PROBES + blank + format, PROBES + planted + RESETS))
         }
         (_, BlockWrite::Atomic) => {
             let area = (2 * MAX_ROOT_UNIT).div_ceil(unit);
@@ -935,12 +944,12 @@ fn counts(kind: DeviceKind, (write, unit): (BlockWrite, u64)) -> Result<(u64, u6
             } else {
                 area
             };
-            Ok((roots + RESETS + RETRIES, roots + RESETS))
+            Ok((roots + format, roots + RESETS))
         }
     }
 }
 
-fn judged(kind: DeviceKind, spans: &[Span]) -> Result<(), String> {
+fn judged(kind: DeviceKind, (region, buffer): (u64, u32), spans: &[Span]) -> Result<(), String> {
     if spans.len() != Attach::ALL.len() {
         return Err(format!("{} attaches", spans.len()));
     }
@@ -949,7 +958,9 @@ fn judged(kind: DeviceKind, spans: &[Span]) -> Result<(), String> {
         let area = span
             .area
             .ok_or_else(|| format!("{name}: no attach facts"))?;
-        let (cold, fallback) = counts(kind, area).map_err(|why| format!("{name}: {why}"))?;
+        let clears = region.div_ceil(u64::from(buffer.min(span.transfer)));
+        let (cold, fallback) =
+            counts(kind, area, clears).map_err(|why| format!("{name}: {why}"))?;
         let (count, loaded, confirms) = match attach {
             Attach::Cold => (Some(cold), false, false),
             Attach::Warm => (None, true, false),
@@ -1016,7 +1027,13 @@ fn run<'a, R: Start<'a>>(
 ) -> (Vec<Span>, Result<(), String>) {
     let ended = measured(rig, held, shape).map_err(|cut| cut.what);
     let spans = rig.spans();
-    let verdict = ended.and_then(|()| judged(kind, &spans));
+    let buffer = (rig.arena().config())
+        .pool(PoolKind::Maintenance)
+        .buffer_len;
+    let verdict = ended.and_then(|()| {
+        let region = delta_blocks(&shape.layout()?) * IO_UNIT as u64;
+        judged(kind, (region, buffer), &spans)
+    });
     (spans, verdict)
 }
 
