@@ -86,8 +86,8 @@
 //! (see `settled_table`), which no table's name narrows and which rests
 //! on the state of no one device. Where that listing holds a route, or
 //! cannot be read, the capture refuses with `"tables"`, as beside an
-//! address; where it holds nothing but the entry the kernel keeps at each
-//! table's root (see `null_entry6`), the namespace holds no IPv6 route for
+//! address; where it holds nothing but the entries the kernel lists for
+//! the roots of its tables (see `null_entry6`), the namespace holds no IPv6 route for
 //! a listing to have left out, and the capture asks no witness of the
 //! IPv6 listings. A namespace with no IPv6 address
 //! that holds an IPv6 route and none outside the main table therefore
@@ -267,7 +267,8 @@ fn settled_table(net: &Path, table: &str) -> io::Result<String> {
 }
 
 /// Whether `line` of `ipv6_route` under `proc/thread-self/net` reads as the entry the kernel keeps at the root of
-/// each IPv6 table and lists with the table's routes: the destination `::/0` from no source at the metric
+/// an IPv6 table and lists with the table's routes while the table holds no route to `::/0`: the destination
+/// `::/0` from no source at the metric
 /// `ffffffff` with the flags `00200200`, those of a reject route with no next hop. Beside that entry the kernel
 /// gives those flags to a route it holds as a reject route, whose next hop it puts on the loopback device. A
 /// reject route to `::/0` with no source at that metric, which a caller wrote, therefore lists in the root's

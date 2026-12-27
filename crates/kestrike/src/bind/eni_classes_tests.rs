@@ -852,8 +852,9 @@ fn management_over_a_route_to_0_0_0_0_that_is_no_default_route_lists_no_default(
 
 #[test]
 fn ipv6_routes_in_a_namespace_with_no_ipv6_address_need_their_table_witness() {
-    // The entry the kernel lists at the root of an IPv6 table. A namespace with no IPv6 route lists
-    // one for the main table and one for the local table, and nothing else.
+    // The entry the kernel lists at the root of an IPv6 table that holds no route to `::/0`. The
+    // fixture's namespace holds two tables with no route, the main one and the local one, and lists
+    // one such entry for each and nothing else.
     const ROOT6: &str = "00000000000000000000000000000000 00 00000000000000000000000000000000 00 \
                          00000000000000000000000000000000 ffffffff 00000001 00000000 00200200       lo\n";
     let default6 = "default via fe80::1 metric 5 pref medium";

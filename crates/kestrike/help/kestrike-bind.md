@@ -240,7 +240,8 @@ bind judges its IPv6 listings by a route of their own that lists a
 `table`, where the network namespace holds an IPv6 address, and, on a
 host with IPv6, where it holds none and the kernel's own listing of its
 IPv6 routes, `/proc/net/ipv6_route`, cannot be read or holds a route: a
-line other than the one the kernel keeps for each table's root, whose
+line other than the one the kernel lists for the root of a table that
+holds no route to `::/0`, whose
 destination and source read zero at the prefix length zero, whose
 metric reads `ffffffff` and whose flags read `00200200`. A reject route
 to `::/0` with no source at the metric `ffffffff`, which a caller
