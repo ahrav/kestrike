@@ -1100,7 +1100,8 @@ fn seed<S: Store, L: WatermarkLog>(
     }
 }
 
-/// Binds the volume record's first attach to the holder's instance. `expected` is the volume record the caller
+/// Binds the volume record's first attach to the holder's instance; the seed of a disk that one host reaches
+/// has named it already. `expected` is the volume record the caller
 /// holds the write to: the one the seed wrote, as [`records`] states it, for the seeding start, and the one the
 /// survey read and [`unbound`] judged for a later start. The read that the write is conditioned on is held to
 /// its shard and its events: a record that names another shard or holds other events was replaced behind the
@@ -1485,7 +1486,9 @@ fn prepared(
             )?;
             started(&seeded, false)?;
             client = (crate::soak::gated_client(lock).map_err(Ending::named("store"))?).0;
-            bind(&mut client, &holder, &provisioned)?;
+            if reach == Reach::Shared {
+                bind(&mut client, &holder, &provisioned)?;
+            }
             (false, seeded, Some(storage))
         }
         Err(error) => return Err(Ending::clean(store_code(&error))),
