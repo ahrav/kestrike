@@ -60,6 +60,7 @@ mod verification {
         Ended, Metadata, Phase as OwnerPhase, RecordedRole, VolumeEntry, held_tenure,
     };
     use super::super::retire::Target;
+    use super::super::serving;
     use super::super::symbolic_kani::values::{
         binding_of_either_instance, generation, host, namespace, shard, shard_record, volume,
     };
@@ -283,6 +284,8 @@ mod verification {
                 1 => OwnerPhase::Held,
                 _ => OwnerPhase::Serving,
             }),
+            serving: kani::any::<bool>().then_some(serving::State::Serving),
+            readiness: kani::any::<bool>().then_some(crate::storage::Readiness::ALL_STATES[0]),
             ended: match kani::any::<u8>() % 3 {
                 0 => Some(Ended::Refused),
                 1 => Some(Ended::Retire),
@@ -382,7 +385,8 @@ mod verification {
         });
         let refused = own.phase == Some(OwnerPhase::Parked) && own.ended == Some(Ended::Refused);
         let device = own.metadata == Some(Metadata::OtherDevice)
-            || own.metadata == Some(Metadata::BlankDevice);
+            || (committed && own.metadata == Some(Metadata::BlankDevice));
+        let stopped = own.serving.is_none() && own.readiness.is_none();
         let of_owner = *host == record.owner && own.role == Some(RecordedRole::Owner);
         let of_shard = own.volume == record.active && own.shard == record.shard;
         let unfailed = rows.error_views.is_some() && views == 0;
@@ -394,6 +398,7 @@ mod verification {
             && at_tenure
             && refused
             && device
+            && stopped
             && rows.owner == Some(HostEvidence::Live)
             && (!committed || rows.known_us >= rows.dwell_us);
         assert_eq!(opened.is_some(), parked);

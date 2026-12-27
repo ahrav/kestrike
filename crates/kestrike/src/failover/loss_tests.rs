@@ -708,7 +708,7 @@ pub(crate) mod single_reach {
     }
 
     pub(crate) fn opened(record: &ShardRecord) -> Evidence {
-        let tick = Tick::parked(*record, Metadata::BlankDevice);
+        let tick = Tick::parked(*record, Metadata::OtherDevice);
         tick.evidence().unwrap()
     }
 
@@ -801,13 +801,37 @@ pub(crate) mod single_reach {
             ("a tenure known for less", short(blank(instance)), Nothing),
             (
                 "a pending label waits for nothing",
-                blank(labeled(pending)).with(|tick| tick.known_us = 0),
+                Tick::parked(labeled(pending), OtherDevice).with(|tick| tick.known_us = 0),
                 Lost,
             ),
             (
                 "no label waits for nothing",
-                blank(labeled(None)).with(|tick| tick.known_us = 0),
+                Tick::parked(labeled(None), OtherDevice).with(|tick| tick.known_us = 0),
                 Lost,
+            ),
+            (
+                "a blank device under a pending label",
+                blank(labeled(pending)),
+                Nothing,
+            ),
+            (
+                "a blank device under no label",
+                blank(labeled(None)),
+                Nothing,
+            ),
+            (
+                "a parked entry that states a serving state",
+                blank(instance).entry(|entry| {
+                    entry.serving = Some(crate::failover::serving::State::Serving);
+                }),
+                Nothing,
+            ),
+            (
+                "a parked entry that states its readiness",
+                blank(instance).entry(|entry| {
+                    entry.readiness = Some(crate::storage::Readiness::ALL_STATES[0]);
+                }),
+                Nothing,
             ),
             ("shared reach", blank(with_reach(Reach::Shared)), Nothing),
             (
