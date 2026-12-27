@@ -1115,3 +1115,199 @@ fn a_reservation_completion_a_full_pick_left_out_goes_out_first_in_the_next_pick
     );
     assert_eq!(pick(&mut driver), (Vec::new(), true));
 }
+
+/// One pick of `room` places: the tokens of the completions it returns, in their order, and the double's answer to
+/// `drained` behind it.
+#[cfg(test)]
+fn picked(driver: &mut Reserving, room: usize) -> (Vec<u64>, bool) {
+    let mut out = Vec::with_capacity(room);
+    driver.pick_completions(&mut CompletionSink::new(&mut out, room));
+    let tokens = out.iter().map(|completion: &Completion| completion.token);
+    (tokens.map(CommandToken::raw).collect(), driver.drained())
+}
+
+/// A reservation command submitted behind a pick takes no place ahead of the simulated device's completions: no
+/// pick left it out. A first pick of two places takes two of three ready reads and leaves a ready Report out for
+/// want of room; a second Report is then submitted. The next pick hands the first Report over first, the third
+/// read takes the place behind it, and the second Report goes out in the pick behind. A double that marks its
+/// queue with one flag, at which the next pick hands every pending reservation completion over first, returns
+/// the second Report in the third read's place.
+#[test]
+fn a_reservation_command_submitted_behind_a_pick_takes_no_place_ahead_of_the_device() {
+    use super::super::volume_fixture::{BUFFER, device_with};
+    const ROOM: usize = 2;
+    let mut pages = [[0u8; 4096]; 5];
+    let device = DeviceRange::new(0, 4096).unwrap();
+    let (disk, control) = device_with(7, BUFFER);
+    let (mut driver, _registry) = reserving(disk);
+    let limits = driver
+        .reservation_limits()
+        .expect("premise: the double advertises reservation limits");
+    // Ranges 0 and 1 back one Report each, in the length the double's limits give a Report; ranges 2 to 4 back one
+    // read each.
+    let memory: [DmaRange; 5] = std::array::from_fn(|n| {
+        let len = if n < 2 { limits.report_bytes() } else { 4096 };
+        DmaRange::new(std::ptr::NonNull::from(&mut pages[n]).cast(), 0, len)
+    });
+    let report = ReservationCommand::Report { not_before: 0 };
+    // SAFETY: page 0 backs this Report alone, no reference to `pages` is live, and the pages outlive `driver`,
+    // whose second pick below delivers the Report's completion.
+    unsafe { driver.submit_reservation(CommandToken::from_raw(100), report, memory[0]) }
+        .expect("premise: the driver accepts a Report");
+    for read in 1..=3 {
+        let token = CommandToken::from_raw(read);
+        // SAFETY: page `read + 1` backs this read alone, no reference to `pages` is live, and the pages outlive
+        // `driver`, whose picks below deliver every read's completion.
+        unsafe { driver.submit_read(token, device, memory[read as usize + 1]) }
+            .expect("premise: the driver accepts a read");
+        control.post(token);
+    }
+    assert_eq!(
+        picked(&mut driver, ROOM),
+        (vec![1, 2], false),
+        "premise: three reads stand ready for the pick's two places, and the Report finds no room behind them"
+    );
+    // SAFETY: page 1 backs this Report alone, no reference to `pages` is live, and the pages outlive `driver`,
+    // whose third pick below delivers the Report's completion.
+    unsafe { driver.submit_reservation(CommandToken::from_raw(101), report, memory[1]) }
+        .expect("premise: the driver accepts a second Report");
+    assert_eq!(
+        picked(&mut driver, ROOM),
+        (vec![100, 3], false),
+        "the Report the pick before left out goes out first and the ready read behind it; no pick left the second Report out"
+    );
+    assert_eq!(
+        picked(&mut driver, ROOM),
+        (vec![101], true),
+        "the second Report, which the pick before left out for want of room, goes out, and nothing goes out twice"
+    );
+    assert_eq!(picked(&mut driver, ROOM), (Vec::new(), true));
+}
+
+/// Two reservation completions that one pick left out for want of room alone, more than the next pick has places
+/// for, go out first, in the order of their submits, pick by pick: a first pick of one place takes a ready read
+/// and leaves two ready Reports out, the second pick takes the first Report, and the third takes the second Report
+/// ahead of a read that stands ready by then, which goes out in the pick behind. A double that spends a pick's
+/// mark whole at the next pick's first hand-over, and marks anew only what the device's completions crowded out,
+/// returns the read at the third pick and leaves the second Report out for want of room a second time.
+#[test]
+fn reservation_completions_a_pick_left_out_beyond_the_next_pick_s_room_go_out_first_pick_by_pick() {
+    use super::super::volume_fixture::{BUFFER, device_with};
+    const ROOM: usize = 1;
+    let mut pages = [[0u8; 4096]; 4];
+    let device = DeviceRange::new(0, 4096).unwrap();
+    let (disk, control) = device_with(7, BUFFER);
+    let (mut driver, _registry) = reserving(disk);
+    let limits = driver
+        .reservation_limits()
+        .expect("premise: the double advertises reservation limits");
+    // Ranges 0 and 1 back one Report each, in the length the double's limits give a Report; ranges 2 and 3 back one
+    // read each.
+    let memory: [DmaRange; 4] = std::array::from_fn(|n| {
+        let len = if n < 2 { limits.report_bytes() } else { 4096 };
+        DmaRange::new(std::ptr::NonNull::from(&mut pages[n]).cast(), 0, len)
+    });
+    let report = ReservationCommand::Report { not_before: 0 };
+    for page in [0, 1] {
+        let token = CommandToken::from_raw(100 + page as u64);
+        // SAFETY: page `page` backs this Report alone, no reference to `pages` is live, and the pages outlive
+        // `driver`, whose second and third picks below deliver the two Reports' completions.
+        unsafe { driver.submit_reservation(token, report, memory[page]) }
+            .expect("premise: the driver accepts a Report");
+    }
+    let post_read = |driver: &mut Reserving, read: u64| {
+        let token = CommandToken::from_raw(read);
+        // SAFETY: page `read + 1` backs this read alone, no reference to `pages` is live, and the pages outlive
+        // `driver`, whose picks below deliver this read's completion.
+        unsafe { driver.submit_read(token, device, memory[read as usize + 1]) }
+            .expect("premise: the driver accepts a read");
+        control.post(token);
+    };
+    post_read(&mut driver, 1);
+    assert_eq!(
+        picked(&mut driver, ROOM),
+        (vec![1], false),
+        "premise: the ready read takes the pick's one place, and the two Reports find no room behind it"
+    );
+    assert_eq!(
+        picked(&mut driver, ROOM),
+        (vec![100], false),
+        "the first of the two Reports the pick before left out goes out first, and the pick has no place for the second"
+    );
+    post_read(&mut driver, 2);
+    assert_eq!(
+        picked(&mut driver, ROOM),
+        (vec![101], false),
+        "the second Report, left out for want of room alone, keeps its place ahead of the read that stands ready"
+    );
+    assert_eq!(
+        picked(&mut driver, ROOM),
+        (vec![2], true),
+        "the read the second Report displaced goes out in the next pick, and nothing goes out twice"
+    );
+    assert_eq!(picked(&mut driver, ROOM), (Vec::new(), true));
+}
+
+/// A reservation completion that a pick left out for want of room alone keeps its place through a pick at which
+/// the registry's `budget` holds it. A first pick of one place takes a ready read and leaves a ready Report out;
+/// the budget then holds the Report through a second pick, which takes a second read; with the budget lifted, the
+/// third pick hands the Report over ahead of a third read that stands ready, which goes out in the pick behind. A
+/// double that marks its queue with one flag, which a pick under a held budget takes down, returns the third read
+/// at the third pick and leaves the Report out for want of room a second time, and so does a count that each
+/// pick's end sets anew from what the budget lets out then.
+#[test]
+fn a_left_out_reservation_completion_keeps_its_place_through_a_pick_the_budget_holds_it_at() {
+    use super::super::volume_fixture::{BUFFER, device_with};
+    const ROOM: usize = 1;
+    let mut pages = [[0u8; 4096]; 4];
+    let device = DeviceRange::new(0, 4096).unwrap();
+    let (disk, control) = device_with(7, BUFFER);
+    let (mut driver, registry) = reserving(disk);
+    let limits = driver
+        .reservation_limits()
+        .expect("premise: the double advertises reservation limits");
+    // Range 0 backs the Report, in the length the double's limits give a Report; ranges 1 to 3 back one read each.
+    let memory: [DmaRange; 4] = std::array::from_fn(|n| {
+        let len = if n == 0 { limits.report_bytes() } else { 4096 };
+        DmaRange::new(std::ptr::NonNull::from(&mut pages[n]).cast(), 0, len)
+    });
+    let report = ReservationCommand::Report { not_before: 0 };
+    // SAFETY: page 0 backs this Report alone, no reference to `pages` is live, and the pages outlive `driver`,
+    // whose third pick below delivers the Report's completion.
+    unsafe { driver.submit_reservation(CommandToken::from_raw(100), report, memory[0]) }
+        .expect("premise: the driver accepts a Report");
+    let post_read = |driver: &mut Reserving, read: u64| {
+        let token = CommandToken::from_raw(read);
+        // SAFETY: page `read` backs this read alone, no reference to `pages` is live, and the pages outlive
+        // `driver`, whose picks below deliver this read's completion.
+        unsafe { driver.submit_read(token, device, memory[read as usize]) }
+            .expect("premise: the driver accepts a read");
+        control.post(token);
+    };
+    post_read(&mut driver, 1);
+    assert_eq!(
+        picked(&mut driver, ROOM),
+        (vec![1], false),
+        "premise: the ready read takes the pick's one place, and the Report the budget lets out finds no room"
+    );
+    registry.borrow_mut().budget = Some(0);
+    post_read(&mut driver, 2);
+    assert_eq!(
+        picked(&mut driver, ROOM),
+        (vec![2], true),
+        "premise: the budget holds the Report at this pick, which takes the second read and reads drained"
+    );
+    registry.borrow_mut().budget = None;
+    post_read(&mut driver, 3);
+    assert_eq!(
+        picked(&mut driver, ROOM),
+        (vec![100], false),
+        "the Report the first pick left out for want of room alone goes out ahead of the read that stands ready"
+    );
+    assert_eq!(
+        picked(&mut driver, ROOM),
+        (vec![3], true),
+        "the read the Report displaced goes out in the next pick, and nothing goes out twice"
+    );
+    assert_eq!(picked(&mut driver, ROOM), (Vec::new(), true));
+}
