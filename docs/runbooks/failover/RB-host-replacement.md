@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 81 |
+| Revision | 82 |
 | Status | DRAFT |
 | Outcome | The old host owns no shard, it reads `retired` in the directory, the shards it stood by for get new standbys once the loop's enrollment runs, and, in a replacement, its replacement is eligible capacity of the zone under a new host number: it reports and passes the planner's filters. The loop does not rebalance roles onto it, so the procedure ends without waiting for it to take one. |
 | Applies to / excludes | A planned replacement or decommission of one host. Excludes a host lost without notice (its standbys take over; [RB-blocker](RB-blocker.md); a shard of single reach has none, and [step I1 of RB-blocker](RB-blocker.md#step-i1-read-the-owners-instance) takes it) and a volume replacement ([RB-correlated-hold](RB-correlated-hold.md)). |
@@ -123,8 +123,9 @@
 - **Target proof:** the shard records that name the host owner.
 - **Action:** hand off each one with [RB-handoff](RB-handoff.md) steps 1 to 4, one at a time, step C1 among
   them: each moved shard answers at its target's address from its handoff on, and the old host takes no shard
-  back, so each client process of a moved shard is started toward the target, or a second client process of its
-  service stood ready toward it. What that start needs, and which of it reads `TBD - BLOCKS EXECUTION`, stands
+  back, so each client process of a moved shard is started toward the target, or lists the target in its slot, or
+  a second client process of its service stood ready toward it. What that start needs, what a client whose slot
+  lists the target needs of its own host and of the target's, and which of it reads `TBD - BLOCKS EXECUTION`, stands
   in step C1; wait for the moved
   shard's new standby (its row `Protected`) and for the release of the moved shard's action, which needs every
   condition of [RB-handoff](RB-handoff.md) step 4, before the next handoff from the host: the gate refuses that handoff `busy` until the release, and `spacing` until `{wave_spacing_us}` has passed since the earlier handoff's admission and, where a gate opened anew first rebuilt behind that admission, since that rebuild (`Gate::check`).

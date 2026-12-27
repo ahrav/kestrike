@@ -157,7 +157,8 @@ states a figure for the network traffic of a role.
 
 ## What a client reaches
 
-A client process reaches one owner
+A client process reaches the hosts its one slot lists, an owner and where
+listed its standby, of one shard
 ([One owner a process](agents/hosted-client.md#one-owner-a-process-and-what-one-owner-holds)),
 and an owner's plan admits 2 clients, so at most 2 client processes read one
 owner. Two is a value of this plan and no limit of the product: the plan
@@ -174,7 +175,7 @@ So a service whose hosts each read every key does not fit. The service
 routes each key to a process of that key's owner: which owner holds a key is
 the service's to decide, and the shard number a client declares places no
 key. A zone of N owners is read by at most 2 client processes for each
-owner, each on one owner's share of the keys. A host that reads N owners
+owner, each on one owner's share of the keys. A host that reads N shards
 runs N client processes, each with a network interface, an arena and a
 polling CPU of its own, and no more than 2 hosts read a whole zone that way.
 
@@ -268,8 +269,9 @@ whoever creates a shard needs that figure first.
 
   From the takeover on the shard answers at its standby's address, and so it
   does behind a planned handoff and a drain of its owner's host. A client
-  process names one owner's address, so each client process of the shard
-  reads nothing until the shard returns, the process is started again
+  process whose slot lists the standby reads on there, with what step C1 of
+  RB-handoff states it needs. A client process whose slot lists the owner
+  alone reads nothing until the shard returns, the process is started again
   toward the successor, or a second client process stood ready toward the
   standby; no record prints the successor's address
   ([RB-handoff](runbooks/failover/RB-handoff.md), step C1).
@@ -285,8 +287,8 @@ steps for both.
 
 ## What a zone cannot do
 
-- Serve a service as one cache: a client process reaches one owner, and the
-  service places each key.
+- Serve a service as one cache: a client process reaches the hosts of one
+  shard, and the service places each key.
 - Serve more than 2 client processes from one owner under this plan, so no
   more than 2 hosts read a whole zone.
 - Hold an object above 253,952 bytes with its metadata, whatever the count

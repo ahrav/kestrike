@@ -40,6 +40,10 @@ pub(crate) const OWN: u64 = 1;
 const BOOT: [u8; 16] = [0xA1; 16];
 
 /// The boot nonce of the test agent of host `h`; [`BOOT`] is the observer's.
+pub(crate) fn own_entry(status: &Status) -> Option<VolumeEntry> {
+    Agent::own_entry(status)
+}
+
 pub(crate) fn boot_of(h: Host) -> [u8; 16] {
     [h.get() as u8 | 0xA0; 16]
 }
