@@ -2096,9 +2096,10 @@ unsafe fn timed<D: Disk>(
 /// INPUTS: the most bytes the file of the tape holds that a plan of `population` objects runs, a working
 /// value: [`TAPE_LINES_BYTES`], a row of the load and of the saturation section for each object, and
 /// [`PART_ROWS_MAX`] rows of the open section, each row at its [`TAPE_ROW_BYTES`]. The tape's reader takes
-/// an open section of more rows than that where no more of them lie inside `steady_s`, and this bound
-/// refuses such a tape by its length. The tool prints no plan beside such a tape: it prints a plan only for
-/// a workload whose tape holds [`PART_ROWS_MAX`] rows at the most in each section.
+/// an open section of more rows than that where no more of them lie inside `steady_s`; this bound refuses
+/// such a tape only where its bytes pass it, and counts no rows. The tool prints no plan beside such a
+/// tape: it prints a plan only for a workload whose tape holds [`PART_ROWS_MAX`] rows at the most in each
+/// section.
 ///
 /// # Errors
 ///
