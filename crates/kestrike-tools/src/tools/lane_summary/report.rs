@@ -22,7 +22,8 @@ use crate::json::{self, Value};
 use crate::python::{returncode, truthy};
 use crate::text::{Text, newlines, text};
 use crate::tools::json_field::document::{Stop, get, members, printing, utf8};
-use crate::verify_receipts::{Link, READ_LIMIT, Unread, bounded_read, open_nowait};
+use crate::verify_receipts::walk;
+use crate::verify_receipts::{Link, READ_LIMIT, Unread, bounded_read, open_named, open_nowait};
 
 /// How a command the summary started ended.
 pub struct Ran {
@@ -147,13 +148,19 @@ pub(super) fn spelled(path: &Path) -> PathBuf {
 }
 
 impl<'h> Summary<'h> {
-    pub(super) fn new(host: &'h Host<'h>, lane: &Text, evidence: PathBuf, module: &Text) -> Self {
+    pub(super) fn new(
+        host: &'h Host<'h>,
+        lane: &Text,
+        evidence: PathBuf,
+        module: &Text,
+        failure: Option<Text>,
+    ) -> Self {
         Self {
             host,
             lane: lane.clone(),
             evidence,
             module: module.clone(),
-            failure: None,
+            failure,
             revision: Text::new(),
             withheld: Cell::new(false),
         }
@@ -267,8 +274,9 @@ impl<'h> Summary<'h> {
     }
 }
 
-/// [`failure`] refuses a `failure.txt` of more than `FAILURE_LIMIT` bytes.
-const FAILURE_LIMIT: u64 = 1 << 16;
+/// [`failure`] returns at most `REASON_LIMIT` bytes of the reason in `failure.txt`, with a mark
+/// behind a reason it cut.
+const REASON_LIMIT: usize = 1 << 16;
 
 /// `vacant` uses the open error and subsequent metadata lookups to distinguish a missing entry
 /// from a missing evidence directory.
@@ -325,14 +333,44 @@ fn recorded(evidence: &Path, name: &str, limit: u64) -> Result<Option<Vec<u8>>, 
 
 fn failure(evidence: &Path) -> Result<Option<Text>, Stop> {
     let path = evidence.join("failure.txt");
-    let read = recorded(evidence, "failure.txt", FAILURE_LIMIT);
-    let Some(bytes) = read.map_err(|unopened| unopened.stop(&path))? else {
-        return Ok(None);
+    let file = match open_named(evidence, "failure.txt") {
+        Ok(file) => file,
+        Err(unopened) => {
+            let error = match unopened {
+                walk::Unopened::Linked(_) => io::Error::from_raw_os_error(libc::ELOOP),
+                walk::Unopened::Unnamed => io::Error::from(io::ErrorKind::InvalidInput),
+                walk::Unopened::System(error)
+                | walk::Unopened::Status(error)
+                | walk::Unopened::Reopened(error) => error,
+            };
+            if vacant(evidence, &path, &error) {
+                return Ok(None);
+            }
+            return Err(Unopened::Open(error).stop(&path));
+        }
     };
+    let mut bytes =
+        bounded_read(file, READ_LIMIT).map_err(|unread| Unopened::Read(unread).stop(&path))?;
+    let held = bytes.len();
+    if held > REASON_LIMIT {
+        let mut end = REASON_LIMIT;
+        while end > 0 && bytes[end] & 0xC0 == 0x80 {
+            end -= 1;
+        }
+        bytes.truncate(end);
+    }
     let text = String::from_utf8(bytes)
         .map(newlines)
         .map_err(|_| Stop::refused(format!("{}: bytes that are no UTF-8", path.display())))?;
-    Ok(Some(Text::from(text).strip()))
+    let reason = Text::from(text).strip();
+    if held <= REASON_LIMIT {
+        return Ok(Some(reason));
+    }
+    let mark = format!(
+        " [the reason is cut here: failure.txt holds {held} bytes, and the summary prints at most \
+         its first {REASON_LIMIT}]"
+    );
+    Ok(Some(text!(reason, mark.as_str())))
 }
 
 /// `text` without the white space at its end, as Python's `str.rstrip()` leaves it.
@@ -371,8 +409,8 @@ pub fn report(
     module: &Text,
 ) -> Result<String, Stop> {
     let evidence = host.top.join(spelled(Path::new(evidence)));
-    let mut summary = Summary::new(host, lane, evidence, module);
-    summary.failure = failure(&summary.evidence)?;
+    let failure = failure(&evidence)?;
+    let mut summary = Summary::new(host, lane, evidence, module, failure);
     let git = (host.run)(&[
         OsStr::new("git"),
         OsStr::new("rev-parse"),

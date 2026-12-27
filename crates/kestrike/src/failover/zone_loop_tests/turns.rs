@@ -22,7 +22,7 @@ use crate::storage::store::sim::Arm;
 use super::actuate::{Cell, owner, plant_record, plant_volume, reconciler_client, relist, shard};
 use super::config::config_of;
 use super::directory::instance;
-use super::observe::{S, ZONE, error, in_use, volume};
+use super::observe::{S, ZONE, error, in_use, unvalued, volume};
 use super::reclaim::{record_entry, record_on, release_named, spread_partitions};
 use super::replace::{issued_at, open_at, open_with, peer, receipt, record_of, warning};
 use super::units::{empty_census, slot_host};
@@ -38,7 +38,7 @@ pub(super) fn replace_of(outcomes: &[Outcome], number: u32) -> Option<Outcome> {
 /// Stores a released open receipt of the configured layout for the loss of `lost`'s active volume and lists that
 /// volume in error.
 fn lose_volume(cell: &mut Cell, lost: &ShardRecord) {
-    let layout = cell.bounds.config().replacement;
+    let layout = crate::failover::sim::layout();
     open_with(cell, lost, layout, true);
     cell.fixture.world.volume(lost.active, error());
 }
@@ -219,7 +219,7 @@ fn a_shard_whose_end_fails_on_every_tick_keeps_its_replacement_s_attach_request_
     });
     let replacement = made(&cell, 1).unwrap();
     cell.fixture.world.faults.attachments = true;
-    let held = cell.bounds.config().replacement;
+    let held = crate::failover::sim::layout();
     let wide = Layout {
         units: held.units + 1,
         ..held
@@ -308,7 +308,7 @@ fn a_replace_step_that_alarms_on_every_tick_stops_no_yielding_step_of_its_shard(
         .map(crate::failover::sim::host)
         .find(|host| !named(host));
     let third = third.unwrap();
-    let layout = cell.bounds.config().replacement;
+    let layout = crate::failover::sim::layout();
     let limit = cell.bounds.config().create_attempts_max;
     open_at(&mut cell, &before[0], (layout, limit + 1), true);
     cell.fixture.world.volume(before[0].active, error());
@@ -399,7 +399,7 @@ fn a_token_the_loop_never_called_for_reads_ahead_of_two_relisted_replacements_it
         "both relisted replacements reach their attachment listing"
     );
     assert_eq!([requests(&cell, 1), requests(&cell, 2)], sent);
-    let held = cell.bounds.config().replacement;
+    let held = crate::failover::sim::layout();
     let wide = Layout {
         units: held.units + 1,
         ..held
@@ -539,7 +539,7 @@ fn two_attach_requests_on_every_tick_leave_a_replacement_s_create_a_call() {
 #[test]
 fn two_attach_requests_on_every_tick_leave_a_confirming_settling_read_its_call() {
     let (mut cell, before, _) = two_attaches_requesting();
-    let layout = cell.bounds.config().replacement;
+    let layout = crate::failover::sim::layout();
     cell.fixture.world.volume(before.active, error());
     let issued = issued_at(&mut cell, &before, layout, true);
     cell.fixture.world.provider.volume_units = Some(layout.units + 1);
@@ -615,7 +615,7 @@ fn a_replace_step_the_clock_refused_behind_the_attach_steps_takes_the_next_tick_
 #[test]
 fn an_open_receipt_over_a_volume_that_reads_in_use_keeps_no_call_from_the_attach_steps() {
     let (mut cell, before, _) = two_attaches_requesting();
-    let layout = cell.bounds.config().replacement;
+    let layout = crate::failover::sim::layout();
     open_with(&mut cell, &before, layout, true);
     for tick in 1..=6 {
         let (_, outcomes) = cell.tick();
@@ -641,7 +641,7 @@ fn an_open_receipt_over_a_volume_that_reads_in_use_keeps_no_call_from_the_attach
 #[test]
 fn an_issued_receipt_of_an_admitted_layout_over_a_volume_that_reads_in_use_keeps_no_call() {
     let (mut cell, before, _) = two_attaches_requesting();
-    let layout = cell.bounds.config().replacement;
+    let layout = crate::failover::sim::layout();
     issued_at(&mut cell, &before, layout, true);
     for tick in 1..=6 {
         let (_, outcomes) = cell.tick();
@@ -665,7 +665,7 @@ fn an_issued_receipt_of_an_admitted_layout_over_a_volume_that_reads_in_use_keeps
 #[test]
 fn two_attach_requests_on_every_tick_leave_an_issued_receipt_s_repeated_create_a_call() {
     let (mut cell, before, _) = two_attaches_requesting();
-    let layout = cell.bounds.config().replacement;
+    let layout = crate::failover::sim::layout();
     issued_at(&mut cell, &before, layout, true);
     cell.fixture.world.volume(before.active, error());
     let (mut created, mut waits) = (None, 0);
@@ -724,7 +724,7 @@ fn a_replace_step_the_survey_reads_short_of_a_call_keeps_none_from_the_attach_st
     for (short, wanted) in cases {
         let (mut cell, before, _) = two_attaches_requesting();
         cell.fixture.world.volume(before.active, error());
-        let layout = cell.bounds.config().replacement;
+        let layout = crate::failover::sim::layout();
         let mut client = reconciler_client(cell.store());
         if short == Short::Ahead {
             let generation = ShardGeneration::new(before.generation.get() + 2).unwrap();
@@ -740,6 +740,7 @@ fn a_replace_step_the_survey_reads_short_of_a_call_keeps_none_from_the_attach_st
                 held: false,
                 released: true,
                 fence: None,
+                judged: None,
             };
             client.create(Key::Replacement(shard(3)), ahead).unwrap();
         } else {
@@ -755,7 +756,14 @@ fn a_replace_step_the_survey_reads_short_of_a_call_keeps_none_from_the_attach_st
                 Short::Spare => {
                     let spare = VolumeId::new("vol-0f").unwrap();
                     let mut reconciler = Reconciler::new(reconciler_client(cell.store()));
-                    reconciler.provision_for(shard(3), spare, layout).unwrap();
+                    reconciler
+                        .provision(
+                            shard(3),
+                            spare,
+                            layout,
+                            crate::failover::records::Reach::Shared,
+                        )
+                        .unwrap();
                     let attached = reconciler.record_attach(spare, event.host, event.era);
                     let target = Target::of(&cell.shard(3));
                     let named = reconciler.add_spare(shard(3), target, &attached.unwrap());
@@ -942,7 +950,7 @@ fn a_hold_released_between_two_surveys_leaves_the_replace_step_its_call_in_the_r
             .filter(|(volume, _)| Some(*volume) == made)
             .count()
     };
-    let layout = cell.bounds.config().replacement;
+    let layout = crate::failover::sim::layout();
     open_with(&mut cell, &before[0], layout, false);
     cell.fixture.world.volume(before[0].active, error());
     cell.run_until(60, |cell| requests(cell, 1) > 0);
@@ -950,7 +958,9 @@ fn a_hold_released_between_two_surveys_leaves_the_replace_step_its_call_in_the_r
     cell.tick();
     lose_volume(&mut cell, &before[1]);
     cell.run_until(60, |cell| requests(cell, 2) > 0);
-    cell.fixture.world.volume(before[1].active, in_use());
+    for record in &before {
+        cell.fixture.world.volume(record.active, unvalued());
+    }
     cell.lose(fresh.owner.get());
     cell.lose(fresh.standby.unwrap().get());
     (cell.faults.borrow_mut().unwritten).push(Key::Standbys(ZONE));
@@ -1057,6 +1067,9 @@ fn three_detaches_that_stay_listed_take_the_tick_s_one_call_in_turn() {
     cell.drops = true;
     let held = cell.fixture.listing.as_mut().unwrap();
     (held.version, held.zone_hold) = (held.version + 1, true);
+    for number in 1..=3 {
+        drop_pairs(&cell, number);
+    }
     let mut turns: Vec<Vec<u32>> = Vec::new();
     for _ in 0..60 {
         let from = cell.fixture.world.events().len();
@@ -1127,7 +1140,7 @@ fn attach_and_release_in_one_call(behind: impl Fn(&mut Cell, Host)) -> (Option<R
     let second = cell.shard(1).standby.unwrap();
     assert_ne!(second, first);
     cell.lose(second.get());
-    let held = cell.bounds.config().replacement;
+    let held = crate::failover::sim::layout();
     let wide = Layout {
         units: held.units + 1,
         ..held
@@ -1285,7 +1298,7 @@ fn five_detaches_that_stay_listed_leave_a_standby_need_s_attach_its_turn_at_one_
 #[test]
 fn a_replacement_s_kept_call_leaves_five_listed_detaches_one_request_a_tick() {
     let mut cell = five_detaches_listed(2);
-    let held = cell.bounds.config().replacement;
+    let held = crate::failover::sim::layout();
     let wide = Layout {
         units: held.units + 1,
         ..held
@@ -1775,6 +1788,7 @@ fn drop_pairs(cell: &Cell, number: u32) {
 fn a_release_reads_the_listing_its_volume_s_attach_step_left_unread_at_a_spent_call_budget() {
     let bounds = config_of(8).validate().unwrap().with_calls(1);
     let mut cell = Cell::with(12, 2, true, bounds);
+    cell.fixture.waiting = true;
     spread_partitions(&mut cell);
     cell.run_until(400, Cell::designated);
     let left = cell.shard(2).standby.unwrap();
@@ -1848,7 +1862,7 @@ fn a_release_reads_the_listing_its_volume_s_attach_step_left_unread_at_a_spent_c
 fn a_replacement_s_attachment_that_ends_behind_the_survey_takes_its_request_on_the_next_tick() {
     let (mut cell, before, _) = two_attaches_requesting();
     cell.fixture.world.volume(before.active, error());
-    let layout = cell.bounds.config().replacement;
+    let layout = crate::failover::sim::layout();
     open_with(&mut cell, &before, layout, true);
     let replacement = recorded_third(&mut cell);
     let attacher = instance(record_of(&cell, replacement).events[0].host.get());
@@ -2049,7 +2063,7 @@ fn a_latch_that_failed_for_a_hold_no_longer_due_leaves_the_attach_request_its_tu
     let before = [cell.shard(1), cell.shard(2), cell.shard(3)];
     let unknown = AttachFault::Unknown { attached: false };
     cell.fixture.world.faults.attach.extend([unknown; 256]);
-    let layout = cell.bounds.config().replacement;
+    let layout = crate::failover::sim::layout();
     open_with(&mut cell, &before[1], layout, false);
     cell.fixture.world.volume(before[1].active, error());
     cell.run_until(60, |cell| replacement_requests(cell, 2) > 0);

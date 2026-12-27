@@ -24,6 +24,9 @@
 //! with the header's names for its parameters in the header's order. The
 //! ladder case holds the four numbers of the fetch ladder to the engine's
 //! own constants, as each of the two compilers reads them from the header. The
+//! members case reads the comment ahead of a put's record for each member's
+//! name. The statuses case checks each header wire status number against
+//! its engine `Status` name. The
 //! control case plants a defect for each check and shows that it then
 //! fails.
 //!
@@ -46,7 +49,7 @@ use kestrike::net::FetchConfig;
 use languages::{LANGUAGES, STRICT, compiled, include, uncommented};
 
 /// The names of the probe's lines, in the order it prints them.
-const LINES: [&str; 29] = [
+const LINES: [&str; 31] = [
     "version",
     "initializer-size",
     "initializer-version",
@@ -62,6 +65,7 @@ const LINES: [&str; 29] = [
     "handle-nothing",
     "now-nothing",
     "counters-nothing",
+    "peers-nothing",
     "get-nothing",
     "invalidate-nothing",
     "lend-nothing",
@@ -75,6 +79,7 @@ const LINES: [&str; 29] = [
     "submit-entry",
     "lending-slot",
     "written",
+    "count",
     "ended",
 ];
 
@@ -405,6 +410,40 @@ fn exported(root: &str) -> Result<Vec<Call>, String> {
     Ok(names)
 }
 
+/// `unnamed` returns the names of undocumented members of `record`.
+fn unnamed(header: &str, record: &str) -> Result<Vec<String>, String> {
+    let other = || format!("no struct `{record}` behind a comment of its own");
+    let opening = format!("typedef struct {record} {{");
+    let (ahead, behind) = header.split_once(&opening).ok_or_else(other)?;
+    let comment = ahead.trim_end().strip_suffix("*/");
+    let (_, comment) = (comment.and_then(|text| text.rsplit_once("/*"))).ok_or_else(other)?;
+    let (body, _) = behind.split_once('}').ok_or_else(other)?;
+    let body = uncommented(body)?;
+    let name = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let named = |member: &str| {
+        let member = member.split('[').next().unwrap_or_default().trim_end();
+        member[member.rfind(|c| !name(c)).map_or(0, |at| at + 1)..].to_owned()
+    };
+    let members = body
+        .split(';')
+        .map(str::trim)
+        .filter(|text| !text.is_empty());
+    let lacking = |member: &String| !comment.contains(&format!("`{member}`"));
+    Ok(members.map(named).filter(lacking).collect())
+}
+
+fn listed(header: &str) -> Vec<(u16, String)> {
+    let comment = header.split_once("Each row pairs a completion's wire `status` number");
+    let comment = comment.and_then(|(_, behind)| behind.split_once("*/"));
+    let row = |line: &str| {
+        let mut words = line.trim_start_matches(" *").split_whitespace();
+        let (number, name) = (words.next()?.parse().ok()?, words.next()?);
+        let named = words.next().is_none() && name.chars().all(|c| c.is_ascii_alphabetic());
+        named.then(|| (number, name.to_owned()))
+    };
+    comment.map_or_else(Vec::new, |(rows, _)| rows.lines().filter_map(row).collect())
+}
+
 /// The cases stand in a module of their own, so the test inventory names
 /// them as cases the target must hold.
 mod interface {
@@ -412,8 +451,9 @@ mod interface {
 
     use super::{
         FIRST, LADDER, LANGUAGES, LINES, SCRIPTS, UNGUARDED, agreed, compiled, copied, declared,
-        exported, include, ladder, probe, program, scripted, shipped, unbudgeted,
+        exported, include, ladder, listed, probe, program, scripted, shipped, unbudgeted, unnamed,
     };
+    use kestrike::net::Status;
 
     /// The crate's root, as the checkout under test holds it: read where the
     /// header is read, so the rule judges the root of the library the other
@@ -519,6 +559,20 @@ mod interface {
         assert_eq!(ladder(&header), [Ok(()), Ok(())]);
     }
 
+    #[test]
+    fn each_member_of_a_put_is_named_in_the_comment_ahead_of_its_record() {
+        let header = fs::read_to_string(include().join("kestrike.h")).expect("the header");
+        assert_eq!(unnamed(&header, "kestrike_put"), Ok(Vec::new()));
+    }
+
+    #[test]
+    fn the_header_s_list_of_wire_statuses_is_the_engine_s_own() {
+        let header = fs::read_to_string(include().join("kestrike.h")).expect("the header");
+        let engine = |number| Some((number, format!("{:?}", Status::from_wire(number)?)));
+        let engine: Vec<(u16, String)> = (0..=u16::MAX).filter_map(engine).collect();
+        assert_eq!(listed(&header), engine);
+    }
+
     /// Each check fails on its planted defect. A header with a member named
     /// by a C++ keyword is refused as C++ and taken as C; one with a C++
     /// namespace is refused as C and taken as C++; one with an array of no
@@ -549,6 +603,10 @@ mod interface {
     /// signal ignored, as every run does, and ends with the stand-in's
     /// status all the same. The copy with no budget of a first program whose
     /// mappings' path counts its NUL prints two numbers that differ.
+    /// `unnamed` counts a member name only in the comment preceding
+    /// `kestrike_put`.
+    /// Renaming a header status row changes the name `listed` reads from that
+    /// row.
     #[test]
     fn control_each_check_fails_on_its_planted_defect() {
         let header = fs::read_to_string(include().join("kestrike.h")).expect("the header");
@@ -734,5 +792,20 @@ mod interface {
             &unbudgeted(&counted),
         );
         assert!(agreed(&printed, &FIRST).is_err(), "{printed:?}");
+
+        let last = "\tuint32_t ttl_ms;\n} kestrike_put;";
+        assert!(header.contains(last), "the header states `{last}`");
+        assert!(header.contains("`held`"), "a comment names `held`");
+        let more = header.replacen(
+            last,
+            "\tuint32_t ttl_ms;\n\tuint32_t held;\n} kestrike_put;",
+            1,
+        );
+        assert_eq!(unnamed(&more, "kestrike_put"), Ok(vec!["held".to_owned()]));
+
+        let row = " *    3  Contended\n";
+        assert!(header.contains(row), "the header states `{row}`");
+        let renamed = listed(&header.replacen(row, " *    3  Planted\n", 1));
+        assert_eq!(renamed.get(2), Some(&(3, "Planted".to_owned())));
     }
 }

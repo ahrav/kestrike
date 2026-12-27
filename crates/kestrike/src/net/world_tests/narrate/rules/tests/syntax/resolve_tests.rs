@@ -528,3 +528,68 @@ fn raise() {
     // neither constant and fails the scan.
     assert_ast_refusals(&report, &["lib.rs:5:5: unsupported named rule source"]);
 }
+
+#[test]
+fn a_type_parameter_cannot_credit_a_module_constant() {
+    let source = r#"
+        trait Labels { const RULE_TEXT: &'static str; }
+        mod labels { pub const RULE_TEXT: &str = "unraised"; }
+        fn run<labels: Labels>() { Failure::Violation(0, labels::RULE_TEXT); }
+    "#;
+    let report = ast_fixture(&[("lib.rs", source)], false).scan();
+    assert_ast_refusal(
+        &report,
+        "a type parameter of the file can bind labels in rule constant path labels::RULE_TEXT",
+    );
+    let unbound = source.replace("<labels: Labels>", "<other: Labels>");
+    let report = ast_fixture(&[("lib.rs", &unbound)], false).scan();
+    assert_eq!(report.rules, ["unraised".into()].into(), "{report:?}");
+    assert!(report.failures.is_empty(), "{report:?}");
+}
+
+#[test]
+fn an_item_macro_given_the_wrapper_s_name_cannot_supply_the_standard_constructor() {
+    let source = r#"
+        macro_rules! make { ($name:ident) => { fn $name(_: &str) -> Option<&'static str> { None } }; }
+        make!(Some);
+        impl Cluster {
+            fn binding_rule(&self) -> Option<&'static str> { Some("unraised") }
+            fn check(&self) {
+                if let Option::Some(rule) = self.binding_rule() { Failure::Violation(0, rule); }
+            }
+        }
+    "#;
+    let file = "net/world_tests/cluster.rs";
+    let report = ast_fixture(&[(file, source)], false).scan();
+    assert!(report.rules.is_empty(), "{report:?}");
+    assert!(
+        (report.failures.iter()).any(|error| error.ends_with("unsupported forwarded return")),
+        "{report:?}"
+    );
+    let unnamed = source.replace("make!(Some);", "make!(Other);");
+    let report = ast_fixture(&[(file, &unnamed)], false).scan();
+    assert_eq!(report.rules, ["unraised".into()].into(), "{report:?}");
+    assert!(report.failures.is_empty(), "{report:?}");
+}
+
+#[test]
+fn disabled_parameters_supply_no_pruning_words() {
+    for holder in [
+        "pub struct Row<#[cfg(any())] cold>(u8);",
+        "pub type Ptr = fn(#[cfg(any())] cold: u8);",
+    ] {
+        let source = format!("fn cold() {{ Failure::Violation(0, \"unraised\"); }} {holder}");
+        let report = ast_fixture(&[("lib.rs", &source)], true).scan();
+        assert!(
+            report.rules.is_empty() && report.failures.is_empty(),
+            "{holder}: {report:?}"
+        );
+        let enabled = source.replace("#[cfg(any())] ", "");
+        let report = ast_fixture(&[("lib.rs", &enabled)], true).scan();
+        assert_eq!(
+            report.rules,
+            ["unraised".into()].into(),
+            "{holder}: {report:?}"
+        );
+    }
+}

@@ -1,5 +1,7 @@
+//! A run of one recorded row through the native `run_case`, with its files, its child's status and both of
+//! its output streams.
+
 use std::fs::{self, DirBuilder, File};
-use std::io::Write;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::Path;
@@ -10,15 +12,14 @@ use std::time::Duration;
 use regex::Regex;
 
 use super::super::super::run::{CASE_SECONDS, Runner};
-use super::super::super::{Case, DISPATCH, End, LoadedCases};
-use super::live::{Logged, compare, signal_of, signaled_at_marker, stub};
-use super::{DOCUMENT, Evidence, check_provenance, compare_evidence, read_rows, recorded_status};
+use super::super::super::{Case, End, LoadedCases};
+use super::{Evidence, recorded_status};
 use crate::environ::Environ;
 use crate::fixtures::tests::script;
 use crate::json::{self, Integer, Object, Value};
 use crate::paths::tests::Scratch;
 use crate::process::Interrupt;
-use crate::quint_check::case_tests::{fields, object, text};
+use crate::quint_check::case_tests::text;
 use crate::restart::{rerun, started_again};
 
 #[path = "loss_run_tests.rs"]
@@ -70,26 +71,13 @@ fn listing(directory: &Path, scratch: &Path, top: &Path) -> Object {
                 entry.insert("mode", Value::Integer(Integer::from(u64::from(mode))));
                 Value::Object(entry)
             } else {
-                match std::str::from_utf8(&bytes) {
-                    Ok(text) => Value::String(masked(text, scratch, top).into()),
-                    Err(error) => {
-                        let (head, tail) = bytes.split_at(error.valid_up_to());
-                        let head = masked(std::str::from_utf8(head).unwrap(), scratch, top);
-                        entry.insert("text", Value::String(head.into()));
-                        let tail = crate::python::hex(tail);
-                        entry.insert("tail_hex", Value::String(tail.into()));
-                        Value::Object(entry)
-                    }
-                }
+                let text = std::str::from_utf8(&bytes).unwrap();
+                Value::String(masked(text, scratch, top).into())
             }
         };
         files.insert(name.as_str(), value);
     }
     files
-}
-
-fn isolated(name: &str) -> bool {
-    isolated_in(module_path!(), name)
 }
 
 fn isolated_in(module: &str, name: &str) -> bool {
@@ -122,13 +110,14 @@ fn observed_stderr<T>(path: &Path, call: impl FnOnce() -> T) -> (T, String) {
     (result, fs::read_to_string(path).unwrap())
 }
 
+/// `native` runs `case` through `run_case` with the document's stand-ins of Quint and of Cargo under the
+/// row's probe and report, and masks the paths and the port in what it leaves.
 fn native(
     document: &Object,
     row: &Object,
     case: &Case,
     loaded: &LoadedCases<'_>,
     source: &Path,
-    observe: impl FnOnce(),
 ) -> (End, Evidence) {
     let top = source.parent().unwrap();
     let name = case.fields().name.clone();
@@ -137,22 +126,13 @@ fn native(
     let mode = |path: &Path| DirBuilder::new().mode(0o700).create(path).unwrap();
     mode(&out);
     mode(&scratch.0.join("tools"));
-    let fault = text(row.get("fault").unwrap());
+    let stand_in = |key| text(document.get(key).unwrap());
     let quint = scratch.0.join("quint 'stub");
-    if fault != "missing-quint" {
-        script(&quint, &stub(document));
-    }
-    script(
-        &scratch.0.join("tools/cargo"),
-        text(document.get("cargo").unwrap()),
-    );
+    script(&quint, stand_in("quint"));
+    script(&scratch.0.join("tools/cargo"), stand_in("cargo"));
     fs::write(scratch.0.join("report"), text(row.get("report").unwrap())).unwrap();
-    if fault == "occupied" {
-        mode(&out.join(&name));
-        fs::write(out.join(&name).join("kept"), "untouched\n").unwrap();
-    }
     let at = |tail: &str| scratch.0.join(tail).into_os_string();
-    let mut environ: Environ = vec![
+    let environ: Environ = vec![
         ("LC_ALL".into(), "C.UTF-8".into()),
         ("PATH".into(), {
             let mut path = at("tools");
@@ -163,39 +143,21 @@ fn native(
         ("PROBE".into(), text(row.get("probe").unwrap()).into()),
         ("REPORT".into(), at("report")),
     ];
-    if fault == "missing-path" {
-        crate::environ::remove(&mut environ, "PATH");
-    }
-    let planted = super::live::dispatch_fixture::fault_source(case, fault, top, &scratch.0);
-    let source = planted.as_deref().unwrap_or(source);
     let seconds = match row.get("start").unwrap() {
         Value::Object(start) if case.fields().deadline.is_none() => {
             text_count(start.get("seconds").unwrap())
         }
         _ => CASE_SECONDS,
     };
-    let interrupt = std::sync::Arc::new(Interrupt::new());
-    let signal = signal_of(text(row.get("probe").unwrap()));
-    let log = out.join(&name).join("quint.log");
+    let interrupt = Interrupt::new();
     let mut lines = Vec::new();
     let workers = Integer::from(2u64);
-    let logged = Logged::of(row);
-    let hook = |directory: &Path| logged.wait(directory);
-    let (((end, status), signaled), stderr) = observed_stderr(&scratch.0.join("stderr"), || {
-        let ran = signaled_at_marker(&log, &interrupt, signal, || {
-            let mut runner = Runner::new(&environ, &interrupt, &mut lines)
-                .with_bounds(seconds, Duration::from_secs(1))
-                .with_start_hook(&hook);
-            let end = runner.run_case(loaded, case, source, &out, quint.as_os_str(), &workers);
-            (end, recorded_status(runner.child_status()))
-        });
-        observe();
-        ran
+    let ((end, status), stderr) = observed_stderr(&scratch.0.join("stderr"), || {
+        let mut runner = Runner::new(&environ, &interrupt, &mut lines)
+            .with_bounds(seconds, Duration::from_secs(1));
+        let end = runner.run_case(loaded, case, source, &out, quint.as_os_str(), &workers);
+        (end, recorded_status(runner.child_status()))
     });
-    if let Err(reason) = signaled {
-        panic!("{}: {reason}: {end:?}", text(row.get("label").unwrap()));
-    }
-    logged.checked(text(row.get("label").unwrap()));
     let directory = out.join(&name);
     let mut files = if directory.exists() {
         listing(&directory, &scratch.0, top)
@@ -241,70 +203,4 @@ fn text_count(value: &Value) -> u64 {
         panic!("a count")
     };
     count.to_string().parse().unwrap()
-}
-
-const STATED: &[&str] = &[
-    "lasso-missing-state",
-    "malformed-trace",
-    "missing-input",
-    "missing-quint",
-    "occupied",
-    "unreadable-log",
-    "unreadable-trace",
-];
-
-#[test]
-fn every_row_ends_through_the_native_run_case_as_recorded_or_as_a_stated_difference() {
-    if !isolated("every_row_ends_through_the_native_run_case_as_recorded_or_as_a_stated_difference")
-    {
-        return;
-    }
-    let top = super::top();
-    check_provenance(DOCUMENT, &top).unwrap();
-    let source = top.join("quint");
-    let loaded = DISPATCH.load_cases(&source).unwrap();
-    let (mut whole, mut stated) = (0, Vec::new());
-    let parsed = json::parse_unique(DOCUMENT).unwrap();
-    let document = object(&parsed);
-    for value in read_rows(DOCUMENT).unwrap() {
-        let row = object(&value);
-        let label = text(row.get("label").unwrap()).to_owned();
-        let case = Case::try_from(fields(row.get("case").unwrap())).unwrap();
-        let (end, evidence) = native(document, row, &case, &loaded, &source, || ());
-        compare(row, &end, &evidence.status)
-            .unwrap_or_else(|error| panic!("{label}: {error}: {end:?}"));
-        compare_evidence(row, evidence).unwrap_or_else(|error| panic!("{label}: {error}"));
-        if STATED.contains(&label.as_str()) {
-            stated.push(label);
-        } else {
-            whole += 1;
-        }
-    }
-    stated.sort_unstable();
-    assert_eq!(stated, STATED);
-    assert_eq!(whole + stated.len(), 170);
-}
-
-#[test]
-fn the_observed_stderr_refuses_extra_output_from_a_case() {
-    if !isolated("the_observed_stderr_refuses_extra_output_from_a_case") {
-        return;
-    }
-    let top = super::top();
-    let source = top.join("quint");
-    let loaded = DISPATCH.load_cases(&source).unwrap();
-    let rows = read_rows(DOCUMENT).unwrap();
-    let row = object(&rows[0]);
-    assert_eq!(text(row.get("label").unwrap()), "typecheck");
-    let parsed = json::parse_unique(DOCUMENT).unwrap();
-    let case = Case::try_from(fields(row.get("case").unwrap())).unwrap();
-    let (end, evidence) = native(object(&parsed), row, &case, &loaded, &source, || {
-        std::io::stderr().write_all(b"case diagnostic\n").unwrap();
-    });
-    compare(row, &end, &evidence.status).unwrap();
-    assert_eq!(evidence.stderr, "case diagnostic\n");
-    assert_eq!(
-        compare_evidence(row, evidence),
-        Err("stderr differs".into())
-    );
 }

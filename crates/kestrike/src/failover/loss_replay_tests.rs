@@ -468,6 +468,7 @@ fn token_of(s: u64, attempt: u64) -> Result<String, String> {
         held: false,
         released: false,
         fence: None,
+        judged: None,
     };
     Ok(receipt.token())
 }
@@ -686,21 +687,17 @@ impl Replay {
         }
     }
 
-    /// Stores each shard's record and the record of its first volume, which names no shard. Volume 1's is the
-    /// record `Reconciler::provision` creates, the model's `PROVISIONED`; volume 2's reads active.
     fn seed(&self) -> Result<(), String> {
         for s in SHARDS {
             self.put(Key::Shard(shard_of(s)?), first(s)?.encode())?;
             let volume = volume_of(s)?;
-            if s == 1 {
-                Reconciler::new(open(AsReconciler(self.store.clone())))
-                    .provision(volume, layout())
-                    .map_err(|error| format!("the driver's provision of volume {s}: {error:?}"))?;
-                continue;
-            }
+            let state = match s {
+                1 => VolumeState::Provisioning,
+                _ => VolumeState::Active,
+            };
             let held = VolumeRecord {
                 volume,
-                state: VolumeState::Active,
+                state,
                 source: CreationSource::Provisioned,
                 lineage: Lineage::None,
                 modification: None,

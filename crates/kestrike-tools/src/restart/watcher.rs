@@ -829,14 +829,28 @@ fn watcher(reports: &OwnedFd, parent: &OwnedFd) -> ! {
 ///   process's group leaves the watcher running.
 /// - `secluded` continues after `chdir` or `setrlimit` fails. If `open` or `dup2` fails for a
 ///   standard stream, `secluded` closes that stream.
-/// - The closes release the watcher's copies of the test run's locks and pipes.
+/// - The closes release the watcher's copies of the test run's locks and pipes. They run ahead of
+///   the `open`, so a full descriptor table leaves the null device a slot.
 fn secluded(kept: [RawFd; 2]) -> bool {
+    // SAFETY: `setsid` takes no argument.
+    if unsafe { libc::setsid() } == -1 {
+        return false;
+    }
+    let [Ok(low), Ok(high)] = kept.map(libc::c_uint::try_from) else {
+        return false;
+    };
+    let (low, high) = (low.min(high), low.max(high));
+    // Both values come from non-negative `c_int`s, so each `+ 1` stays in range.
+    let closed = [
+        (3, low.saturating_sub(1)),
+        (low + 1, high.saturating_sub(1)),
+        (high + 1, libc::c_uint::MAX),
+    ]
+    .into_iter()
+    .all(|(first, last)| first > last || close_range(first, last, 0));
     // SAFETY: `chdir` and `open` read a C string literal. All-zero bytes are a valid `rlimit`;
     // `getrlimit` writes into `limit` and `setrlimit` reads it.
     unsafe {
-        if libc::setsid() == -1 {
-            return false;
-        }
         libc::chdir(c"/".as_ptr());
         let null = libc::open(c"/dev/null".as_ptr(), libc::O_RDWR | libc::O_CLOEXEC);
         for stream in 0..3 {
@@ -844,24 +858,16 @@ fn secluded(kept: [RawFd; 2]) -> bool {
                 libc::close(stream);
             }
         }
+        if null > 2 {
+            libc::close(null);
+        }
         let mut limit: libc::rlimit = std::mem::zeroed();
         if libc::getrlimit(libc::RLIMIT_NOFILE, &raw mut limit) == 0 {
             limit.rlim_cur = limit.rlim_max;
             libc::setrlimit(libc::RLIMIT_NOFILE, &raw const limit);
         }
     }
-    let [Ok(low), Ok(high)] = kept.map(libc::c_uint::try_from) else {
-        return false;
-    };
-    let (low, high) = (low.min(high), low.max(high));
-    // Both values come from non-negative `c_int`s, so each `+ 1` stays in range.
-    [
-        (3, low.saturating_sub(1)),
-        (low + 1, high.saturating_sub(1)),
-        (high + 1, libc::c_uint::MAX),
-    ]
-    .into_iter()
-    .all(|(first, last)| first > last || close_range(first, last, 0))
+    closed
 }
 
 fn look(descriptor: RawFd) -> libc::pollfd {

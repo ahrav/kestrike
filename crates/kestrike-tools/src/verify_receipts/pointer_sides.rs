@@ -11,7 +11,7 @@ use std::ffi::{CString, OsStr};
 use std::fs::OpenOptions;
 use std::io;
 use std::os::fd::{AsFd, AsRawFd, OwnedFd};
-use std::os::unix::ffi::OsStrExt;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
@@ -99,7 +99,7 @@ fn absent(error: &io::Error) -> bool {
 /// is UTF-8, and for any other the same quoted and cut form with each byte that is no printable
 /// ASCII character as `\x` and its two digits. Either form holds no control character, and the
 /// second is no lossy spelling of the name.
-fn spelled(name: &[u8]) -> String {
+pub(super) fn spelled(name: &[u8]) -> String {
     if let Ok(name) = str::from_utf8(name) {
         return shown(name);
     }
@@ -369,6 +369,34 @@ impl Side<'_> {
         }
         let blob = bound_blob(self.top, &self.own()?, commit, path, entry)?;
         Ok(Some(blob))
+    }
+
+    /// `regulars` returns the raw path of each regular file directly in `directory` of this
+    /// side's commit, and no path for the working tree's side.
+    ///
+    /// # Errors
+    ///
+    /// `regulars` returns a crash where Git cannot list the directory, and where the tree
+    /// lists a path twice.
+    pub(super) fn regulars(&self, directory: &str) -> Result<Vec<Vec<u8>>, Fault> {
+        let Some(commit) = self.commit else {
+            return Ok(Vec::new());
+        };
+        let unread = |cause: &str| {
+            Crash::new(Text::from(format!(
+                "unreadable {directory} at {commit}{cause}"
+            )))
+        };
+        let below = format!("{directory}/");
+        let listing = [&LISTING[..], &[commit, "--", &below]].concat();
+        let entries = tree_entries(&self.git(&listing)?.ok_or_else(|| unread(""))?);
+        let mut paths: Vec<&[u8]> = entries.iter().map(|entry| &entry.path[..]).collect();
+        paths.sort_unstable();
+        if paths.windows(2).any(|pair| pair[0] == pair[1]) {
+            return Err(unread(&format!(": {LISTED_TWICE}")).into());
+        }
+        let regular = entries.into_iter().filter(|entry| entry.regular);
+        Ok(regular.map(|entry| entry.path).collect())
     }
 
     /// `working` is the bytes of the working tree's regular file at `path`, an [`enclosed`] name
@@ -789,6 +817,29 @@ impl<'a> Tree<'a> {
         !matches!(reached, Ok(Reached::Absent))
     }
 
+    /// `listed` returns each direct entry's raw name bytes and regular-file flag in bytewise
+    /// name order. A symlink's flag is false even when its target is a regular file.
+    ///
+    /// # Errors
+    ///
+    /// `listed` returns a crash for a directory it cannot open or list.
+    pub(super) fn listed(&self, directory: &str) -> Result<Vec<(Vec<u8>, bool)>, Fault> {
+        let unread = |error: &io::Error| {
+            let sentence = format!("unreadable directory {}: {error}", shown(directory));
+            Fault::from(Crash::new(Text::from(sentence)))
+        };
+        let opened = folder(self.side.top, directory.as_bytes()).map_err(|error| unread(&error))?;
+        let listed = std::fs::read_dir(through(&opened, OsStr::new(".")));
+        let mut found = Vec::new();
+        for entry in listed.map_err(|error| unread(&error))? {
+            let entry = entry.map_err(|error| unread(&error))?;
+            let regular = entry.file_type().map_err(|error| unread(&error))?.is_file();
+            found.push((entry.file_name().into_vec(), regular));
+        }
+        found.sort();
+        Ok(found)
+    }
+
     /// `irregular` names the first entry directly in `directory`, by the order of the names,
     /// whose name ends in `suffix` and that is no regular file: a link, whatever it leads to,
     /// a directory or a special file. The directory is opened by [`folder`], through no link,
@@ -799,22 +850,10 @@ impl<'a> Tree<'a> {
     ///
     /// `irregular` returns a crash for a directory it cannot open or list.
     pub(super) fn irregular(&self, directory: &str, suffix: &str) -> Result<Option<String>, Fault> {
-        let unread = |error: &io::Error| {
-            let sentence = format!("unreadable directory {}: {error}", shown(directory));
-            Fault::from(Crash::new(Text::from(sentence)))
-        };
-        let opened = folder(self.side.top, directory.as_bytes()).map_err(|error| unread(&error))?;
-        let listed = std::fs::read_dir(through(&opened, OsStr::new(".")));
-        let mut found = Vec::new();
-        for entry in listed.map_err(|error| unread(&error))? {
-            let entry = entry.map_err(|error| unread(&error))?;
-            let name = entry.file_name();
-            let regular = entry.file_type().map_err(|error| unread(&error))?.is_file();
-            if !regular && name.as_bytes().ends_with(suffix.as_bytes()) {
-                found.push([directory.as_bytes(), b"/", name.as_bytes()].concat());
-            }
-        }
-        found.sort();
-        Ok(found.first().map(|path| spelled(path)))
+        let listed = self.listed(directory)?;
+        let found = listed
+            .iter()
+            .find(|(name, regular)| !regular && name.ends_with(suffix.as_bytes()));
+        Ok(found.map(|(name, _)| spelled(&[directory.as_bytes(), b"/", name].concat())))
     }
 }

@@ -169,6 +169,7 @@ int main(void)
 	config.clients_count = 1;
 	config.slots = slots;
 	config.slots_count = 1;
+	config.key_function = KESTRIKE_KEY_FUNCTION_KEY_NUMBER;
 	config.hugepage_dir = (const uint8_t *)hugepage_dir;
 	config.hugepage_dir_len = (uint32_t)(sizeof hugepage_dir - 1);
 	config.mappings = (const uint8_t *)mappings;
@@ -238,7 +239,8 @@ int main(void)
 	 * Every refusal that a first start returns lets the process end: one
 	 * ahead of any native step, and a stage's number, which the start
 	 * returns only where its call did not enter the environment's native
-	 * initialization or the network function's bus mastering read off.
+	 * initialization or the network function's bus mastering read off
+	 * with no request of its own pending.
 	 */
 	if (answer != KESTRIKE_OK)
 		return 0;

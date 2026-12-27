@@ -286,7 +286,7 @@ const RETRIES: &str = "the failure branch retries and returns no outcome";
 /// `IncrementError::Contended` when its budget ends after a failed exchange,
 /// the outcome of the `exchange-lost` point.
 #[cfg(test)]
-pub(crate) const DECLINED: [Candidate; 49] = [
+pub(crate) const DECLINED: [Candidate; 50] = [
     Candidate {
         function: "TableImage::try_lock",
         file: "storage/tables.rs",
@@ -464,9 +464,10 @@ pub(crate) const DECLINED: [Candidate; 49] = [
                   and `TimedOut` where the wait reaches its bound",
         disposition: Disposition::Declined(
             "no profile enters the function: by the callers in the source, only \
-             `RouteStepLock::acquire_within` calls it, and only `Binder::restore_net_at`, \
+             `RouteStepLock::acquire_within` calls it, and only `Binder::route_step`, \
              through `RouteStepLock::acquire`, and the crate's tests call that; the binder \
-             replays an ENI's network state in a release and in a failed bind's rollback, \
+             takes the lock there for a replay of an ENI's network state, in a release and \
+             in a failed bind's rollback, and for a bind's last capture and move of an ENI, \
              and no profile's plan runs them",
         ),
     },
@@ -479,7 +480,8 @@ pub(crate) const DECLINED: [Candidate; 49] = [
         disposition: Disposition::Declined(
             "no profile enters the function: by the callers in the source, only `supervise` of \
              `bind/supervise/shell.rs` and the cases of `bind::supervise` call it, and only \
-             those cases call `supervise`, whose module compiles for tests and under the lab \
+             those cases and the word `supervise` of a lab build of the owner binary call \
+             `supervise`, whose module compiles for tests and under the lab \
              cfg alone; the supervisor's shell is the loop of a parent process that starts each \
              incarnation of a volume's owner as its child, and no profile's plan runs it",
         ),
@@ -672,6 +674,19 @@ pub(crate) const DECLINED: [Candidate; 49] = [
         outcome: "retries once on a revoked word; `false` for a word that carries \
                   another serial or already carries `DEPARTED`",
         disposition: Disposition::Declined(RETRIES),
+    },
+    Candidate {
+        function: "request_close",
+        file: "net/serving.rs",
+        kind: Attempt::CompareExchange,
+        outcome: "keeps the number an earlier signal's handler recorded, and sets the close \
+                  request as that handler did",
+        disposition: Disposition::Declined(
+            "no profile enters the function: by the source, only a signal's delivery runs it, \
+             as the action a `Serving` guard installs, and only the soak's run, its acceptance \
+             mode, the client program's start, the lab guard and the crate's tests install \
+             that guard; no profile's plan runs them or sends a signal",
+        ),
     },
     // exchange-lost stands at the credit words' exchanges in
     // `update_after`, the loop that makes them and returns their outcome.

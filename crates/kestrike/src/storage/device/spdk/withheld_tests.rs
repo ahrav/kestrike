@@ -2320,16 +2320,15 @@ fn the_install_and_the_standing_attach_share_one_admission_and_one_mappings_chec
     );
     assert_eq!(disk.matches(".restart_authority(host, record)").count(), 1);
     assert!(disk.contains(
-        "        let authority = fresh_authority(host, lock, metadata, expected, limited)?;\n        Self::connect_admitted("
+        "        let authority = fresh_authority(host, lock, metadata, expected, limited, rule)?;\n        Self::connect_admitted("
     ));
     assert!(
         disk.contains("        let authority = restart_authority(host, lock, record, single)?;\n")
     );
     assert!(withheld.contains("super::disk::restart_authority(&host, lock, record, None)"));
-    assert!(
-        withheld
-            .contains("super::disk::fresh_authority(&host, lock, metadata, Some(&entry), true)")
-    );
+    assert!(withheld.contains(
+        "            let rule = super::disk::Rule::Serving;\n            super::disk::fresh_authority(&host, lock, metadata, Some(&entry), true, rule)"
+    ));
     assert!(!withheld.contains("prepare_authority(") && !withheld.contains(".restart_authority("));
     assert_eq!(disk.matches("Self::current_entry(host, lock, ").count(), 2);
     assert!(disk.contains("        let binding = &Self::current_entry(host, lock, checked)?;\n"));

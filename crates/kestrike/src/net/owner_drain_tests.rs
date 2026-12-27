@@ -21,7 +21,7 @@ use super::put_tests::{
 use crate::failover::report::{ExitOperation, ExitStatus, Observed, Resume};
 use crate::failover::serving::{Cause, Event};
 use crate::net::PeerId;
-use crate::storage::page_coverage::{Cover, Withdraw, page_of};
+use crate::storage::page_coverage::{Cover, PageRequest, Withdraw, page_of};
 use crate::storage::store::sim::{MemLog, Shared};
 use crate::storage::store::{Client, Key};
 use crate::storage::store_tests::{record, shard};
@@ -41,6 +41,7 @@ pub(crate) enum Plant {
     ReplaysCounted,
     /// `Owner::cover_end` keeps no INVALIDATED that its asker's full reply ring refuses.
     RefusedAnswerDropped,
+    RepeatFromCoverage,
 }
 
 thread_local! {
@@ -57,6 +58,48 @@ pub(crate) fn with_plant<T>(plant: Plant, f: impl FnOnce() -> T) -> T {
     let out = f();
     PLANTED.with(|cell| cell.set(None));
     out
+}
+
+thread_local! {
+    static GATE_READS_TO_LOSS: Cell<Option<u32>> = const { Cell::new(None) };
+}
+
+/// For `reads > 0`, the `reads`-th subsequent call to `gate_read_loses()` on this thread returns `true` and clears
+/// the countdown. A zero count disables the trigger.
+pub(crate) fn lose_at_gate_read(reads: u32) {
+    GATE_READS_TO_LOSS.with(|left| left.set(Some(reads)));
+}
+
+pub(crate) fn gate_reads_to_loss() -> Option<u32> {
+    GATE_READS_TO_LOSS.with(Cell::get)
+}
+
+pub(crate) fn gate_read_loses() -> bool {
+    GATE_READS_TO_LOSS.with(|left| {
+        let lost = left.get() == Some(1);
+        left.set(
+            left.get()
+                .and_then(|reads| reads.checked_sub(1))
+                .filter(|&reads| reads > 0),
+        );
+        lost
+    })
+}
+
+thread_local! {
+    static LEFT_OPEN: Cell<u32> = const { Cell::new(0) };
+}
+
+pub(crate) fn left_open() {
+    LEFT_OPEN.with(|cell| cell.set(cell.get() + 1));
+}
+
+pub(crate) fn drains_begun() -> u32 {
+    LEFT_OPEN.with(Cell::get)
+}
+
+pub(crate) fn reset_drains() {
+    LEFT_OPEN.with(|cell| cell.set(0));
 }
 
 /// The status a refused PUT BEGIN answers, or `None` when the owner grants it authority.
@@ -79,32 +122,50 @@ fn hit(scene: &mut Scene<'_, '_>) -> bool {
 type Lane = Client<Shared, MemLog>;
 
 /// Installs a fencing over a fresh store seeded under the owner's tenure.
-fn fenced(scene: &mut Scene<'_, '_>) -> (Shared, Lane) {
+pub(super) fn fenced(scene: &mut Scene<'_, '_>) -> (Shared, Lane) {
     let store = crate::storage::store_tests::seeded_under(scene.owner.tenure());
     let (fencing, client) = fenced_coverage(&store, scene.owner.tenure());
     scene.owner.install_coverage(fencing).unwrap();
     (store, client)
 }
 
-fn commits(store: &Shared, name: u8) -> usize {
+pub(super) fn commits(store: &Shared, name: u8) -> usize {
     let page = Key::Page(shard(), page_of(&key(name), record().pages));
     store.0.borrow().commit_count(&page)
 }
 
 /// Sends an authenticated INVALIDATE of key `name` over `[3, 5]` from client 1 at slot `slot`.
 pub(super) fn wire_invalidate(scene: &mut Scene<'_, '_>, slot: u16, name: u8) -> Header {
-    let frame = scene.frame(1, Kind::Invalidate, request(slot, 1), name, |header| {
-        header.allocation = 3;
-        header.offset = 5;
+    wire_invalidate_over(scene, 1, slot, name, (3, 5))
+}
+
+/// Client `peer` sends an INVALIDATE for key `name` and version interval `[low, high]` at slot `slot`; the scene
+/// then advances four turns.
+pub(super) fn wire_invalidate_over(
+    scene: &mut Scene<'_, '_>,
+    peer: usize,
+    slot: u16,
+    name: u8,
+    (low, high): (u64, u64),
+) -> Header {
+    let frame = scene.frame(peer, Kind::Invalidate, request(slot, 1), name, |header| {
+        header.allocation = low;
+        header.offset = high;
     });
-    scene.inject(1, &frame);
+    scene.inject(peer, &frame);
     scene.turns(4);
     frame
 }
 
 /// The INVALIDATED frames the owner sent toward client 1 since the last read of its link, as their requests.
 pub(super) fn invalidated(scene: &mut Scene<'_, '_>) -> Vec<u64> {
-    let sent = scene.sent(1);
+    invalidated_toward(scene, 1)
+}
+
+/// `invalidated_toward` returns the `request` values from INVALIDATED frames the owner sent to client `peer` since
+/// the last read of that client's link.
+pub(super) fn invalidated_toward(scene: &mut Scene<'_, '_>, peer: usize) -> Vec<u64> {
+    let sent = scene.sent(peer);
     let acknowledged = sent.iter().filter(|frame| frame.kind == Kind::Invalidated);
     acknowledged.map(|frame| frame.request).collect()
 }
@@ -597,9 +658,9 @@ enum Reply {
 /// A coverage write in flight across `drain(Mutations)` commits, and its reply acknowledges nothing and sends no
 /// INVALIDATED. A coverage call in stage 2 starts no write. After the resume the old reply acknowledges neither the
 /// entry held on another page nor the retry of the old write's key and interval. Before a later write starts,
-/// `cover_end` returns `Done` for the old reply and acknowledges nothing. Once a later write starts, `cover_end`
-/// refuses the old reply `Unpaired`, while that write is in flight and after it ends. Each later entry's own page
-/// commit acknowledges that entry. Only the retry's request receives INVALIDATED.
+/// `cover_end` returns `Done` for the old reply and acknowledges nothing. Once a later write of the old write's page
+/// starts, `cover_end` refuses the old reply `Unpaired`, while that write is in flight and after it ends. Each later
+/// entry's own page commit acknowledges that entry. Only the retry's request receives INVALIDATED.
 #[test]
 fn a_coverage_write_in_flight_across_a_drain_acknowledges_nothing() {
     for order in [
@@ -639,8 +700,15 @@ fn a_coverage_write_in_flight_across_a_drain_acknowledges_nothing() {
             let mut acknowledged = Vec::new();
             let mut reply = Some(reply);
             if order == Reply::LaterWriteInFlight {
-                let later = scene.owner.cover_begin(None, now).unwrap();
+                let page = |name| page_of(&key(name), record().pages);
+                let after = (page(other) < page(5)).then_some(page(other));
+                let later = scene.owner.cover_begin(after, now).unwrap();
                 let later = later.expect("a later write starts");
+                assert_eq!(
+                    later.page(),
+                    page(5),
+                    "the later write is of the old write's page"
+                );
                 let refused = scene
                     .owner
                     .cover_end(reply.take().unwrap(), &mut acknowledged, now);
@@ -718,6 +786,108 @@ fn control_an_unbound_coverage_reply_acknowledges_a_later_entry_before_its_commi
     use crate::storage::page_coverage::UNBOUND_REPLIES;
     UNBOUND_REPLIES.with(|plant| plant.set(true));
     a_coverage_write_in_flight_across_a_drain_acknowledges_nothing();
+}
+
+/// While another page's write is in flight, `cover_end` returns `Done` for the pre-drain reply and leaves both
+/// invalidations held for their own page commits.
+#[test]
+fn an_ended_writes_reply_beside_another_pages_write_acknowledges_nothing() {
+    scene(&PRINCIPALS, |mut scene| {
+        let (store, mut client) = fenced(&mut scene);
+        let _ended = wire_invalidate(&mut scene, 2, 5);
+        let other = on_another_page(5);
+        let page = |name| page_of(&key(name), record().pages);
+        let now = scene.turn * 100;
+        let write = scene.owner.cover_begin(None, now).unwrap().unwrap();
+        let reply = write.run(&mut client);
+        scene.owner.drain(DrainStage::Mutations, now);
+        assert!(scene.owner.resume(Resume::Cut));
+        let mut budget = WorkBudget::new(1 << 12);
+        (scene.owner)
+            .invalidate_interval(&key(other), versions(3, 5), 4, &mut budget)
+            .unwrap();
+        let retry = wire_invalidate(&mut scene, 3, 5);
+        let after = (page(5) < page(other)).then_some(page(5));
+        let later = scene.owner.cover_begin(after, now).unwrap();
+        let later = later.expect("a later write starts");
+        assert_eq!(later.page(), page(other));
+        let mut acknowledged = Vec::new();
+        let ended = scene.owner.cover_end(reply, &mut acknowledged, now);
+        assert!(matches!(ended, Ok(Cover::Done)), "{ended:?}");
+        assert!(acknowledged.is_empty(), "{acknowledged:?}");
+        assert_eq!(scene.owner.held_invalidations(), 2);
+        let before = commits(&store, 5);
+        let ended = scene
+            .owner
+            .cover_end(later.run(&mut client), &mut acknowledged, now);
+        assert!(matches!(ended, Ok(Cover::Done)), "{ended:?}");
+        assert_eq!(acknowledged, [(key(other), versions(3, 5))]);
+        scene
+            .owner
+            .cover_pending(&mut client, &mut acknowledged, now)
+            .unwrap();
+        assert_eq!(
+            commits(&store, 5),
+            before + 1,
+            "the retry's own page commit"
+        );
+        scene.turns(4);
+        assert_eq!(invalidated(&mut scene), [retry.request]);
+    });
+}
+
+/// A follow-up request belongs to the write that produced it. Once a drain ended that write, `cover_continues`
+/// answers `false` for the request while a later write of the same page is in flight, and `true` for that write's
+/// own request.
+#[test]
+fn a_saved_follow_up_of_an_ended_write_is_dropped_behind_a_new_write_of_its_page() {
+    scene(&PRINCIPALS, |mut scene| {
+        let (store, mut client) = fenced(&mut scene);
+        let on = page_of(&key(5), record().pages);
+        let page = Key::Page(shard(), on);
+        let current = store.0.borrow().current(&page).cloned().unwrap();
+        store.0.borrow_mut().limit = current.value.len() + 8;
+        let _ended = wire_invalidate(&mut scene, 2, 5);
+        let now = scene.turn * 100;
+        let asked = store.0.borrow().requests(&page);
+        let mut acknowledged = Vec::new();
+        let mut request = scene.owner.cover_begin(None, now).unwrap().unwrap();
+        for step in ["the re-read", "the saturated write"] {
+            let reply = request.run(&mut client);
+            request = match scene.owner.cover_end(reply, &mut acknowledged, now) {
+                Ok(Cover::Next(next)) => next,
+                ended => panic!("{step} does not follow: {ended:?}"),
+            };
+        }
+        let saved = request;
+        store.0.borrow_mut().limit = usize::MAX;
+        assert!(
+            scene.owner.cover_continues(&saved),
+            "its write is in flight"
+        );
+        scene.owner.drain(DrainStage::Mutations, now);
+        assert!(scene.owner.resume(Resume::Cut));
+        let retry = wire_invalidate(&mut scene, 3, 5);
+        let later = scene.owner.cover_begin(None, now).unwrap();
+        let later = later.expect("the page's next write starts");
+        assert_eq!(later.page(), on);
+        let mut requests = vec![saved, later];
+        requests.retain(|request| scene.owner.cover_continues(request));
+        let replies = PageRequest::run_all(requests, &mut client);
+        assert_eq!(
+            store.0.borrow().requests(&page),
+            asked + 3,
+            "the rejected write, its re-read and the new write; a fourth is the ended write's saturated write"
+        );
+        assert!(!crate::storage::store_tests::page(&store, on).saturated);
+        for reply in replies {
+            let ended = scene.owner.cover_end(reply, &mut acknowledged, now);
+            assert!(matches!(ended, Ok(Cover::Done)), "{ended:?}");
+        }
+        assert_eq!(acknowledged, [(key(5), versions(3, 5))]);
+        scene.turns(4);
+        assert_eq!(invalidated(&mut scene), [retry.request]);
+    });
 }
 
 /// A coverage write the size limit rejects, with its reply delivered across `drain(Mutations)`, ends `Unresolved`

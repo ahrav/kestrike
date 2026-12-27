@@ -51,6 +51,17 @@ pub struct RecoveryLimits {
     pub io: super::super::recovery::HostShare,
 }
 
+impl RecoveryLimits {
+    /// `decodes` returns the maximum number of concurrent decode jobs for `read_len`-byte reads.
+    pub(super) fn decodes(&self, read_len: usize) -> usize {
+        let charge = Charge::decode(read_len);
+        let whole = |bound: usize, each: usize| bound.checked_div(each).unwrap_or(0);
+        (self.jobs as usize)
+            .min(whole(self.input_bytes, charge.input))
+            .min(whole(self.output_bytes, charge.output))
+    }
+}
+
 /// Whether the planted defect that admits a reservation past the pool's bounds is set; false outside tests.
 fn over_reserve() -> bool {
     #[cfg(test)]

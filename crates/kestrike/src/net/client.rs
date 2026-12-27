@@ -145,6 +145,21 @@ pub enum ClientError {
     Pool,
 }
 
+/// A refused initialization: why, and the transport it was given. The initializer read the transport's receive ring size and nothing else of it, so the caller holds it as it stood before the call. It may own a started port, which the caller reuses or stops.
+#[must_use = "the refusal holds the transport the caller must reuse or stop"]
+pub struct ClientRefusal<D> {
+    pub error: ClientError,
+    pub transport: D,
+}
+
+impl<D> std::fmt::Debug for ClientRefusal<D> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ClientRefusal")
+            .field("error", &self.error)
+            .finish_non_exhaustive()
+    }
+}
+
 /// Where the client's session stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SessionState {
@@ -274,13 +289,22 @@ pub struct Client<'m, D> {
     invalidated: VecDeque<Invalidated>,
 }
 
-/// An INVALIDATED the owner sent: the key and the inclusive version interval of the INVALIDATE it acknowledges.
+/// An INVALIDATED the owner sent: the key and the inclusive version interval of the INVALIDATE it acknowledges, with the epoch of the session that admitted it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Invalidated {
     pub request: u64,
     pub key: [u8; 32],
     pub low: u64,
     pub high: u64,
+    /// The epoch of the session the frame was admitted under, read from the frame's header: the admission held that header's epoch and both boot nonces to the client's active session, so the frame came under the session that stood when it arrived. An epoch names a session inside one owner boot, and the session an owner opens behind its restart can bear an epoch an earlier boot's session bore.
+    pub epoch: u64,
+}
+
+/// What [`Client::invalidate_under`] returns for an INVALIDATE the transport took: the request field the call took, and the epoch of the session that sent the frame, which an [`Invalidated`] admitted under that session repeats.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InvalidateSent {
+    pub request: u64,
+    pub epoch: u64,
 }
 
 /// What [`Client::observe`] reads of the client's session.
@@ -309,7 +333,9 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
     ///
     /// # Errors
     ///
-    /// `Config` for a fetch or an upload retry interval under one microsecond, naming its field, as [`ClientConfig::check_retry_intervals`] judges the two ahead of every other check, `Batch` for a zero batch, `Caps` for a session cap outside the wire's range, `Pool` for a receive pool whose data cap is below `fetch.boxes`, whose control reserve is below the transport's [`rx_ring`](Datagrams::rx_ring) plus `batch`, or whose data room is shorter than [`MAX_DATAGRAM`], `Entropy` when no boot nonce is available, `Keys` for a refused key set, `Fetch` when the request structures are refused, or `Budget`; `budget` is unchanged on every error.
+    /// A [`ClientRefusal`] that holds the cause and `transport`: `Config` for a fetch or an upload retry interval under one microsecond, naming its field, as [`ClientConfig::check_retry_intervals`] judges the two ahead of every other check, `Batch` for a zero batch, `Caps` for a session cap outside the wire's range, `Pool` for a receive pool whose data cap is below `fetch.boxes`, whose control reserve is below the transport's [`rx_ring`](Datagrams::rx_ring) plus `batch`, or whose data room is shorter than [`MAX_DATAGRAM`], `Entropy` when no boot nonce is available, `Keys` for a refused key set, `Fetch` when the request structures are refused, or `Budget`. On every error `budget` is unchanged, `memory` is consumed, and the refusal returns `transport` as it was given, read through its `rx_ring` alone.
+    ///
+    /// The caller builds again over the returned transport, with a new [`ClientMemory`], or ends the transport's use. To end a native [`Burst`](crate::native::Burst) it takes the port back with [`Burst::into_port`](crate::native::Burst::into_port), stops the port for the device's stop proof, releases each packet mempool with that proof and then undoes the arena's registration.
     pub fn initialize(
         config: ClientConfig,
         memory: ClientMemory<'m>,
@@ -317,7 +343,7 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
         keys: &[KeyEntry<'_>],
         key_epoch: u32,
         budget: &mut EngineBudget,
-    ) -> Result<Self, ClientError> {
+    ) -> Result<Self, ClientRefusal<D>> {
         Self::initialize_with_nonce(
             config, memory, transport, keys, key_epoch, budget, os_entropy,
         )
@@ -330,7 +356,7 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
     ///
     /// # Errors
     ///
-    /// As [`initialize`](Self::initialize).
+    /// As [`initialize`](Self::initialize): a [`ClientRefusal`] that holds the cause and `transport` as it was given, for the caller to build over again or to stop.
     pub(super) fn initialize_with_nonce(
         config: ClientConfig,
         memory: ClientMemory<'m>,
@@ -339,47 +365,55 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
         key_epoch: u32,
         budget: &mut EngineBudget,
         nonce: impl FnOnce(&mut [u8; 16]) -> Result<(), EntropyError>,
-    ) -> Result<Self, ClientError> {
-        config
-            .check_retry_intervals()
-            .map_err(ClientError::Config)?;
-        if config.batch == 0 {
-            return Err(ClientError::Batch);
-        }
-        if !(1..=MAX_SLOT_CAP).contains(&config.caps.slots)
-            || !(1..=MAX_WINDOW).contains(&config.caps.window)
-        {
-            return Err(ClientError::Caps);
-        }
-        let pool = memory.receive.report();
-        if memory.receive.data_cap() < config.fetch.boxes
-            || u64::from(memory.receive.control_reserve())
-                < u64::from(transport.rx_ring()) + u64::from(config.batch)
-            || (pool.data_room as usize) < MAX_DATAGRAM
-        {
-            return Err(ClientError::Pool);
-        }
-        let nonce = nonce_from(nonce).map_err(ClientError::Entropy)?;
-        let mut staged = *budget;
-        let ring = KeyRing::load(&[config.principal], keys, key_epoch, &mut staged)
-            .map_err(ClientError::Keys)?;
-        let sessions = Sessions::new(Role::Client, nonce, config.caps, 1, &mut staged)
-            .map_err(ClientError::Budget)?;
+    ) -> Result<Self, ClientRefusal<D>> {
         let batch = config.batch as usize;
-        let scratch_bytes = batch
-            * (size_of::<Option<PacketLease<'m>>>()
-                + size_of::<Received>()
-                + HEADER_LEN
-                + size_of::<Asked>()
-                + size_of::<Staged>())
-            + INVALIDATED_INBOX * size_of::<Invalidated>();
-        staged.charge(scratch_bytes).map_err(ClientError::Budget)?;
-        let mut requests = ClientRequests::new(memory.requests, memory.releases, &mut staged)
-            .map_err(ClientError::Fetch)?;
-        let fetch =
-            FetchCore::new(config.fetch, &mut requests, &mut staged).map_err(ClientError::Fetch)?;
-        let upload = UploadCore::new(config.upload, memory.sources, &mut requests, &mut staged)
-            .map_err(ClientError::Fetch)?;
+        // Every check and every charged build runs here, once, over a borrow of the transport that reads its receive ring alone. The transport is whole at their end and moves to the client or to the refusal. The checks stand in this function, in a closure called at once, because the reach register `verification/reach/net.json` names this function as the site of each cause.
+        let built = (|| {
+            config
+                .check_retry_intervals()
+                .map_err(ClientError::Config)?;
+            if config.batch == 0 {
+                return Err(ClientError::Batch);
+            }
+            if !(1..=MAX_SLOT_CAP).contains(&config.caps.slots)
+                || !(1..=MAX_WINDOW).contains(&config.caps.window)
+            {
+                return Err(ClientError::Caps);
+            }
+            let pool = memory.receive.report();
+            if memory.receive.data_cap() < config.fetch.boxes
+                || u64::from(memory.receive.control_reserve())
+                    < u64::from(transport.rx_ring()) + u64::from(config.batch)
+                || (pool.data_room as usize) < MAX_DATAGRAM
+            {
+                return Err(ClientError::Pool);
+            }
+            let nonce = nonce_from(nonce).map_err(ClientError::Entropy)?;
+            let mut staged = *budget;
+            let ring = KeyRing::load(&[config.principal], keys, key_epoch, &mut staged)
+                .map_err(ClientError::Keys)?;
+            let sessions = Sessions::new(Role::Client, nonce, config.caps, 1, &mut staged)
+                .map_err(ClientError::Budget)?;
+            let scratch_bytes = batch
+                * (size_of::<Option<PacketLease<'m>>>()
+                    + size_of::<Received>()
+                    + HEADER_LEN
+                    + size_of::<Asked>()
+                    + size_of::<Staged>())
+                + INVALIDATED_INBOX * size_of::<Invalidated>();
+            staged.charge(scratch_bytes).map_err(ClientError::Budget)?;
+            let mut requests = ClientRequests::new(memory.requests, memory.releases, &mut staged)
+                .map_err(ClientError::Fetch)?;
+            let fetch = FetchCore::new(config.fetch, &mut requests, &mut staged)
+                .map_err(ClientError::Fetch)?;
+            let upload = UploadCore::new(config.upload, memory.sources, &mut requests, &mut staged)
+                .map_err(ClientError::Fetch)?;
+            Ok((staged, ring, sessions, requests, fetch, upload))
+        })();
+        let (staged, ring, sessions, requests, fetch, upload) = match built {
+            Ok(built) => built,
+            Err(error) => return Err(ClientRefusal { error, transport }),
+        };
         *budget = staged;
         Ok(Self {
             config,
@@ -577,6 +611,8 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
     ///
     /// The owner rejects a version 0 upload with [`Status::Contended`](super::Status::Contended), reported as [`UploadOutcome::Failed`], when its coverage holds any interval of `key`, including intervals above 0. For a nonzero version, coverage causes rejection when an interval contains the upload's version.
     ///
+    /// The owner rejects every version with [`Status::AttemptExhausted`](super::Status::AttemptExhausted) when it knows `key`'s coverage page is saturated.
+    ///
     /// # Errors
     ///
     /// `NoSession` without an active owner session, `Unrouted` as for [`get`](Self::get), and `RequestPressure` when the session's slot cap, the request table or the wire generations refuse the request.
@@ -646,6 +682,28 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
             Sent::Taken => Ok(self.invalidate_request),
             _ => Err(PutRefused::RequestPressure),
         }
+    }
+
+    /// [`invalidate`](Self::invalidate), returning beside the request field the epoch of the session that sent the frame. The session is read ahead of the call, and nothing between that read and the send changes the client's active session, so a call that returns a request field sent its frame under the epoch returned with it.
+    ///
+    /// # Errors
+    ///
+    /// As [`invalidate`](Self::invalidate).
+    pub fn invalidate_under(
+        &mut self,
+        key: [u8; 32],
+        low: u64,
+        high: u64,
+    ) -> Result<InvalidateSent, PutRefused> {
+        let active = self.sessions.active(OWNER).ok_or(PutRefused::NoSession)?;
+        let request = self.invalidate(key, low, high)?;
+        let epoch = active.epoch;
+        Ok(InvalidateSent { request, epoch })
+    }
+
+    /// The interval, in microseconds, at which a caller offers again a request that waited for local buffer capacity no datagram brings back: the lesser of the fetch and the upload retry interval of the client's configuration.
+    pub fn capacity_interval_us(&self) -> u64 {
+        self.config.fetch.retry_us.min(self.config.upload.retry_us)
     }
 
     /// The oldest INVALIDATED received and not yet taken. The inbox holds `INVALIDATED_INBOX` untaken acknowledgments and drops the next one to arrive.
@@ -795,7 +853,8 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
         self.receive_batch(now_us, report);
         self.withhold_unrouted();
         self.fetch.tick(&mut self.requests, now_us);
-        self.upload.tick(&mut self.requests, now_us);
+        self.upload
+            .tick(&mut self.requests, now_us, &report.accepted);
         self.bootstrap_tick(now_us);
         // A send sequence that ran out during the turn's sends deleted its session from the session table, so the session's requests end as a replaced session's do.
         if let Some(epoch) = self.send_batch(now_us, report) {
@@ -1062,48 +1121,54 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
         let mut block = 0..0;
         if fetch.marked() {
             let mut get_staged = false;
-            fetch.poll(requests, now_us, fetch_budget, |ask| {
-                let live = of_session(sessions, *session_wires, ask.epoch, ask.header.request);
-                // A frame whose session ended goes unsent; its request ended with it.
-                let Some((owner_nonce, client_nonce)) = live else {
-                    report.dropped += 1;
-                    return true;
-                };
-                // A frame whose send sequence ran out goes unsent; the poll ends its session's requests after the sends.
-                let Ok(sequence) = sessions.next_sequence(OWNER) else {
-                    report.dropped += 1;
-                    spent = Some(ask.epoch);
-                    return true;
-                };
-                let header = Header {
-                    principal: config.principal,
-                    key_epoch: ring.epoch(),
-                    owner_nonce,
-                    client_nonce,
-                    sequence,
-                    epoch: ask.epoch,
-                    ..ask.header
-                };
-                // The fetch core hands out at most `fetch_budget` frames, so a box is left for each.
-                let Some(encoded) = frames.get_mut(asked.len()) else {
-                    return false;
-                };
-                if encode(*crc, &header, [&[], &[]], encoded).is_ok() {
-                    if ask.header.kind == Kind::Get {
-                        // The fetch core hands out a poll's GET frames with no other frame between them, so each staged GET extends the block by one frame.
-                        if !get_staged {
-                            get_staged = true;
-                            block = asked.len()..asked.len();
+            fetch.poll(
+                requests,
+                now_us,
+                fetch_budget,
+                #[inline(always)]
+                |ask| {
+                    let live = of_session(sessions, *session_wires, ask.epoch, ask.header.request);
+                    // A frame whose session ended goes unsent; its request ended with it.
+                    let Some((owner_nonce, client_nonce)) = live else {
+                        report.dropped += 1;
+                        return true;
+                    };
+                    // A frame whose send sequence ran out goes unsent; the poll ends its session's requests after the sends.
+                    let Ok(sequence) = sessions.next_sequence(OWNER) else {
+                        report.dropped += 1;
+                        spent = Some(ask.epoch);
+                        return true;
+                    };
+                    let header = Header {
+                        principal: config.principal,
+                        key_epoch: ring.epoch(),
+                        owner_nonce,
+                        client_nonce,
+                        sequence,
+                        epoch: ask.epoch,
+                        ..ask.header
+                    };
+                    // The fetch core hands out at most `fetch_budget` frames, so a box is left for each.
+                    let Some(encoded) = frames.get_mut(asked.len()) else {
+                        return false;
+                    };
+                    if encode(*crc, &header, [&[], &[]], encoded).is_ok() {
+                        if ask.header.kind == Kind::Get {
+                            // The fetch core hands out a poll's GET frames with no other frame between them, so each staged GET extends the block by one frame.
+                            if !get_staged {
+                                get_staged = true;
+                                block = asked.len()..asked.len();
+                            }
+                            debug_assert_eq!(block.end, asked.len());
+                            block.end += 1;
                         }
-                        debug_assert_eq!(block.end, asked.len());
-                        block.end += 1;
+                        asked.push(Asked::from(&ask));
+                    } else {
+                        Sent::Failed(None).record(report);
                     }
-                    asked.push(Asked::from(&ask));
-                } else {
-                    Sent::Failed(None).record(report);
-                }
-                true
-            });
+                    true
+                },
+            );
         }
         staged.clear();
         // `frames` holds, in wire order: the fetch frames handed out ahead of the first GET, the GET block at `block`,
@@ -1275,7 +1340,6 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
         // Only a refusal during this close stops the drain; an earlier poll's refusal has no bearing on it.
         self.refused_retry_us = None;
         let mut report = PollReport::default();
-        // Each turn sends or drops at least one due CANCEL unless the transport refuses, so the loop ends within one turn per live request.
         while self.fetch.due(&self.requests) && self.refused_retry_us.is_none() {
             self.send_batch(now_us, &mut report);
         }
@@ -1859,6 +1923,7 @@ fn received_invalidated(invalidated: &mut VecDeque<Invalidated>, header: &Header
         key: header.key,
         low: header.allocation,
         high: header.offset,
+        epoch: header.epoch,
     });
     Taken::Accepted
 }

@@ -1330,11 +1330,12 @@ fn a_takeover_that_unwinds_inside_the_standbys_view_period_fails_the_period() {
         cell.placement.shard,
         standby
     ));
+    let mut plane = fleet.takeover_plane(0, member);
     let _ = owners::stand_by(
         (cell, fleet.topology.members[member], pair),
         ((fleet.round, fleet.run_or_start(member, 0)), &fleet.store),
         &grounds,
-        (&mut client, &local),
+        (&mut client, &mut plane, &local),
         (Some((witness, 0)), false, Some(&acked)),
         persist,
     );
@@ -5970,6 +5971,16 @@ fn a_hold_is_built_from_no_waiting_role() {
     let _ = super::volumes::Held::of_role(crate::host::Role::Unnamed, None);
 }
 
+/// Both scripts use `s3_fresh_held_by_h1` to trigger the rerun and the zone loop crash in the same round.
+fn loop_crash_at_h1_s_hold() -> Episode {
+    Episode {
+        trigger: Trigger::When(s3_fresh_held_by_h1),
+        scope: Vec::new(),
+        action: Action::ReconcilerCrash(0),
+        heal: None,
+    }
+}
+
 #[test]
 fn a_fresh_activation_that_succeeds_with_a_kept_command_holds_and_its_rerun_serves_cold() {
     let mut script = Scenario::LostAlone.episodes(false);
@@ -5985,7 +5996,9 @@ fn a_fresh_activation_that_succeeds_with_a_kept_command_holds_and_its_rerun_serv
         action: Action::Rerun(hosts::FAULTED),
         heal: None,
     });
+    script.push(loop_crash_at_h1_s_hold());
     let report = scripted(&Config::lost_alone(1), script);
+    assert_eq!(report.recon.restarts, 1);
     assert_eq!(replacement_held(&report, H1, 4), []);
     assert!(
         slot_held(&report, H1),
@@ -6564,7 +6577,9 @@ fn a_retry_whose_restart_bump_is_unknown_holds_as_a_restart_and_its_rerun_serves
         action: Action::Rerun(hosts::FAULTED),
         heal: None,
     });
+    script.push(loop_crash_at_h1_s_hold());
     let report = scripted(&Config::lost_alone(1), script);
+    assert_eq!(report.recon.restarts, 1);
     let held = replacement_held(&report, H1, 4);
     let [(_, recovery, slot)] = held[..] else {
         panic!("one start of H1's held entry for s3: {held:?}")
@@ -6963,8 +6978,9 @@ fn checkpoints_on_the_replacement(report: &Report) -> Vec<(u32, Option<(Tenure, 
 
 /// A replacement's first tenure publishes a checkpoint, and a restart over the replacement loads it warm. s3's
 /// volume is lost alone and H0's fresh activation serves the replacement cold at `E = 1`. Its duties hold a capture
-/// policy whose first pass is due at the tenure's open, so the record, which named no checkpoint at the flip, names
-/// capture 1 of that tenure. H0 then crashes and returns. Its restart reads the restart role, bumps to `E = 2` over
+/// policy, and the open of a cold tenure makes its first pass due (`Duties::settle`), so the record, which named no
+/// checkpoint at the flip, names capture 1 of that tenure. H0 then crashes and returns. Its restart reads the
+/// restart role, bumps to `E = 2` over
 /// the record that names the checkpoint, carries a warm source of it and loads with no device write. The
 /// checkpoint holds no entry, since the tenure cached nothing before its pass walked, so the restart's sweep counts
 /// no retained object; the cold start is counted once, and every named verdict passes.
@@ -7423,6 +7439,7 @@ fn control_a_loop_that_never_ends_a_down_host_s_attach_and_writes_nothing_meets_
 
 #[test]
 fn a_version_list_that_pairs_with_no_history_proves_no_publication_and_scripts_no_roll() {
+    let _owing = super::super::Owing::set();
     let mut script = Scenario::LostAlone.episodes(false);
     script.push(Episode {
         trigger: Trigger::When(the_replacement_s_first_tenure_rolled),
@@ -7514,8 +7531,9 @@ fn the_replacement_s_first_tenure_rolled(fleet: &Fleet<'_>) -> bool {
 
 /// A replacement's first tenure rolls at its bound, and its restart loads the last checkpoint it published. s3's
 /// volume is lost alone and H0's fresh activation serves the replacement cold at `E = 1`, with the scenario's
-/// script held open until the roll. The tenure's capture policy is due at its open and again each time it has
-/// served as long as the run had run then. The layout holds three checkpoint slots and a tenure writes each once,
+/// script held open until the roll. The open of the cold tenure makes its first pass due (`Duties::settle`), and
+/// the capture policy's time ceiling places a later pass each time the tenure has served as long as the run had
+/// run then. The layout holds three checkpoint slots and a tenure writes each once,
 /// so the tenure publishes captures 1, 2 and 3 and its fourth start finds no free slot, which sets its roll due.
 /// The duties hold a roll cap, so they roll: they end `Rerun(Planned)`, and H0's next incarnation restarts s3 in
 /// place at `E = 2` with a warm source of capture 3. The exit is scripted by the roll the duties read due and by
@@ -7558,6 +7576,7 @@ fn the_replacement_s_first_tenure_rolled(fleet: &Fleet<'_>) -> bool {
 #[test]
 fn a_replacement_s_first_tenure_rolls_at_its_fourth_capture_start_and_restarts_warm() {
     use crate::host::{Exit, Rerun};
+    let _owing = super::super::Owing::set();
     let mut script = Scenario::LostAlone.episodes(false);
     script.push(Episode {
         trigger: Trigger::When(the_replacement_s_first_tenure_rolled),
@@ -8674,11 +8693,18 @@ fn a_recovery_load_above_its_part_of_a_small_host_share_meets_a_refused_charge_a
         let booted = scripted(&whole, Vec::new());
         let within = &booted.verdicts.within_share;
         assert_eq!(within, &Verdict::Pass, "root {root}");
+        let retained = &booted.verdicts.retained;
+        assert_eq!(retained, &Verdict::Pass, "root {root}: the boot run");
         for (at, host) in [(4, H2), (5, H4)] {
             let boot = booted.shards[at].recoveries[0];
             let alone = (boot.host.get(), boot.share.bytes, boot.share.owners);
             assert_eq!(alone, (host, BOOT_SHARE, 1), "root {root} s{at}");
             assert!(boot.saturated > 0, "root {root} s{at}: {boot:?}");
+            assert!(
+                boot.sweep
+                    .is_some_and(|(of, served)| of > 0 && of == served),
+                "root {root} s{at}: {boot:?}"
+            );
         }
     }
 }
@@ -15511,7 +15537,11 @@ fn a_parked_designation_is_its_tick_s_one_write_of_the_shard_record_and_commits_
                 let rows = rows.map(|row| (row.step, row.verdict)).collect();
                 Ok::<Tick, Stopped>((rows, sent.since(before).writes, waiting))
             };
-            let mut ticks = vec![tick(fleet)?];
+            let mut first = tick(fleet)?;
+            if first.1 == 0 {
+                first = tick(fleet)?;
+            }
+            let mut ticks = vec![first];
             assert_eq!(ticks[0].1, 1, "one write of the record while it is parked");
             let held: Vec<(Key, Write)> = fleet.store.0.borrow().parked().iter().cloned().collect();
             let [(of, Write::Exact { expect, value })] = &held[..] else {
@@ -15611,12 +15641,16 @@ fn a_bump_released_behind_a_mark_with_no_write_back_is_taken_over_at_the_mark_s_
                 store.schedule(Arm::Reorder);
             }
         });
+        let settles: Box<dyn FnOnce()> = Box::new({
+            let effects = effects.clone();
+            move || effects.borrow_mut().before = Some((volume, marks))
+        });
         let ends: Box<dyn FnOnce()> = Box::new({
             let effects = effects.clone();
             move || {
                 store.schedule(Arm::Pass);
                 store.schedule(Arm::Timeout { commit: false });
-                effects.borrow_mut().before = Some((volume, marks));
+                effects.borrow_mut().before = Some((volume, settles));
             }
         });
         effects.borrow_mut().before = Some((volume, ends));
@@ -19152,7 +19186,7 @@ enum Cut {
 /// it fails by its shard rows (`oracles::SHARD_ROWS`), and cut to five rows, which keeps the row, it passes. The
 /// earlier format's, the planned handoffs' and the withdrawn transfer's cuts also drop the histories of the cut
 /// shards: with those histories the checkpoint rule fails the report ahead of the witnesses. An impairment
-/// scenario's cut removes the stalled shard's row, and the stall rule (`hosts::MOVED_TWICE`) fails the report
+/// scenario's cut removes the stalled shard's row, so the missing-row rule (`hosts::UNROWED`) fails the report
 /// before and after the settled rows are cut.
 #[test]
 fn a_report_cut_to_fewer_shards_and_rows_reads_the_witness_of_the_cut_row_unreached() {

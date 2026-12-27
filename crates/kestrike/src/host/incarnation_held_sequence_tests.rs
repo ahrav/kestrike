@@ -30,12 +30,11 @@ struct Watcher {
 impl Watcher {
     fn over(world: &World, period_us: u64) -> Self {
         let own = shard_now(&world.store).owner;
-        let peers = [c_host(), host(21), host(22)];
         let agent = Agent::new(
-            &HostGate::qualified(),
+            (&HostGate::qualified(), &Source::INITIAL),
             (own, boot_of(own), 1_000),
             watch_bounds(),
-            keys(own, &peers),
+            keys(own),
             reporting(own, period_us),
         )
         .unwrap();
@@ -54,7 +53,7 @@ impl Watcher {
         let records = self.records;
         let synced = Synced {
             records: &records,
-            placement: &self.placement,
+            directory: &directory(1, &self.placement),
         };
         let inputs = Turn {
             statuses,

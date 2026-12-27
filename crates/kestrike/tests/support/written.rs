@@ -6,7 +6,7 @@ use std::num::{NonZeroU16, NonZeroU32};
 use kestrike::failover::attachments::InstanceId;
 use kestrike::failover::evidence::Pair;
 use kestrike::failover::identity::{Exhid, Incarnation, Key};
-use kestrike::failover::loss::{Phase, Receipt, Request};
+use kestrike::failover::loss::{JudgedTenure, Phase, Receipt, Request};
 use kestrike::failover::records::{
     Ancestry, AttachmentEvent, CoveragePage, CreationSource, EventKind, Execution, Host, Layout,
     Lineage, NamedCheckpoint, Namespace, Reach, Record, RecordedPair, ShardRecord, Suffix,
@@ -90,7 +90,10 @@ pub fn written(family: Family) -> Option<Vec<Written>> {
         }
         Family::CoveragePage => vec![stored("page#7#1", page().encode())],
         Family::Census => vec![stored("standbys#3", census_value())],
-        Family::Receipt => vec![stored("replacement#7", receipt().encode())],
+        Family::Receipt => vec![
+            stored("replacement#7", receipt().encode()),
+            stored("replacement#7", judged_receipt().encode()),
+        ],
         Family::AttachmentEra => [1, 2, 3, u32::MAX]
             .into_iter()
             .map(|era| {
@@ -241,6 +244,18 @@ pub fn receipt() -> Receipt {
         held: true,
         released: false,
         fence: None,
+        judged: None,
+    }
+}
+
+pub fn judged_receipt() -> Receipt {
+    Receipt {
+        judged: Some(JudgedTenure {
+            owner: host(11),
+            attempts: 4,
+            committed: true,
+        }),
+        ..receipt()
     }
 }
 

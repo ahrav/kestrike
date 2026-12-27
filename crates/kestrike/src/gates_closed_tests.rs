@@ -369,6 +369,7 @@ const METHODS: [(&str, &str, &[&str]); 2] = [
 const LAB_SOURCES: [&str; 19] = [
     "crates/kestrike-aws/src/bin/kestrike-owner/main.rs",
     BIND_MOD,
+    "crates/kestrike/src/bind/binder.rs",
     ASSIGNMENT,
     RECONCILE,
     RULE,
@@ -379,7 +380,6 @@ const LAB_SOURCES: [&str; 19] = [
     SERVING,
     "crates/kestrike/src/oracle/reach_guard_tests.rs",
     STORE,
-    WATERMARK,
     DEVICE_MOD,
     PORTABLE,
     SCRIPTED,
@@ -396,7 +396,6 @@ const HOST_MOD: &str = "crates/kestrike/src/host/mod.rs";
 const PROVISION: &str = "crates/kestrike/src/host/provision.rs";
 const SERVING: &str = "crates/kestrike/src/net/serving.rs";
 const STORE: &str = "crates/kestrike/src/soak/store.rs";
-const WATERMARK: &str = "crates/kestrike/src/storage/store/watermark.rs";
 const PORTABLE: &str = "crates/kestrike/src/storage/portable/mod.rs";
 const SCRIPTED: &str = "crates/kestrike/src/storage/portable/scripted.rs";
 /// The storage driver's files that name the lab cfg: the module that declares the withheld attach's lab items,
@@ -3176,7 +3175,7 @@ fn each_planted_opening_fails_its_own_clause() {
         (
             BIND_MOD,
             SHELL_DECLARED,
-            "pub mod supervise;",
+            "// #[cfg(any(test, kestrike_lab))]\npub mod supervise;",
             SHELL_FINDING,
         ),
         (
@@ -4821,8 +4820,9 @@ const HOST_LAB: &str = concat!(
     "    /// default build compiles it. The crate's source rule (`gates_closed_tests`) holds the attribute to that one\n",
     "    /// predicate, so a test build without the lab cfg compiles no lab constructor. A build without `test` has\n",
     "    /// the unit as the gate's one value. A test build under the lab cfg gives the gate the value of\n",
-    "    /// `HostGate::serving`, so in every build `HostGate::admit` holds a lab gate to the shape the device's grant\n",
-    "    /// selects.\n",
+    "    /// `HostGate::serving`.\n",
+    "    /// `HostGate::admit` holds a lab gate to the shape [`AttachShape::granted`] returns: the device-kind shape\n",
+    "    /// when attach facts supply the kind and `granted >= shape.buffer_bytes`, else `AttachShape::select(granted, chunk)`.\n",
     "    #[cfg(kestrike_lab)]\n",
     "    pub fn lab(_qualification: &LabQualification) -> Self {\n",
     "        Self(\n",

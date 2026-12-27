@@ -515,6 +515,8 @@ fn the_status_counts_attempts_and_keeps_the_last_outcome() {
         last: None,
         fell_back: None,
         dropped: None,
+        refusals: 0,
+        barrier: None,
     };
     full.start(RecoveryKind::Takeover, 0);
     let saturated = full.recovery(0);
@@ -983,6 +985,7 @@ fn each_single_reach_check_reports_its_label_and_store_class() {
             C::Records(_) => (RecoveryCheck::Records, Some(StoreClass::Unavailable)),
             C::Deposed => (RecoveryCheck::Deposed, None),
             C::Reach(_) | C::PastLimit(_) => (RecoveryCheck::Records, None),
+            C::Window(_) => (RecoveryCheck::Window, None),
             C::Fresh => (RecoveryCheck::Fresh, None),
             C::Restart => (RecoveryCheck::Restart, None),
             C::Volume(_) | C::AttachPending => (RecoveryCheck::Volume, None),

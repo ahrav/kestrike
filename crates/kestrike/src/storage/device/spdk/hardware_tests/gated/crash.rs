@@ -110,14 +110,16 @@ use super::super::cell::exercise::{
 use super::super::cell::inputs::{Base, Reader};
 use super::super::cell::ledger::{BOUNDS, Book, LEDGER, Ledger, Line, refusal};
 use super::super::cell::measure::{clock_us, inside, marked, tagged};
-use super::super::cell::ops::{Op, Request};
+use super::super::cell::ops::{Op, Request, key_bytes};
 use super::super::cell::owner::{FORM, Opened};
 use super::super::cell::pattern::Pattern;
 use super::super::cell::rules::{Opening, follows, unwritten};
 use super::super::cell::state;
-use super::super::cell::tools::{Clock, Printed};
+use super::super::cell::tools::{Clock, Printed, hex};
 use super::super::cell::units::{Live, Stopped, Systemd, Units, ended};
 use super::commands::usage;
+use super::hold::Removed;
+use super::instant::Instant as State;
 use super::instants::{self, Armed, Given, Instant, Record};
 
 /// The period at which a command reads the state directory for the owner's record.
@@ -180,7 +182,7 @@ fn domain(ledger: &Ledger) -> BTreeSet<u64> {
 }
 
 /// `sessioned` requires the owner's reply to stand under `session`, the session of the open record.
-fn sessioned(reply: &Reply, session: u64) -> Result<(), String> {
+pub(super) fn sessioned(reply: &Reply, session: u64) -> Result<(), String> {
     match reply.session == session {
         true => Ok(()),
         false => Err(format!(
@@ -378,12 +380,14 @@ fn watched(
             };
             named && Some(record.session) == session
         };
-        let read = match sent.load(Ordering::Acquire) {
-            true => Record::read(dir, base, ordinal)?.filter(fits),
-            false => None,
+        let read = match (sent.load(Ordering::Acquire), instant.point()) {
+            (false, _) => None,
+            (true, None) => (Record::read(dir, base, ordinal)?.filter(fits))
+                .map(|record| instants::line(&record)),
+            (true, Some(point)) => super::point::held(dir, (base, ordinal), point)?,
         };
         if let Some(record) = read {
-            let written = tagged(out, "HELD", instants::line(&record).trim_end())
+            let written = tagged(out, "HELD", record.trim_end())
                 .and_then(|()| tagged(out, "INSTANT", instant.word()));
             return match written {
                 Ok(()) => {
@@ -579,6 +583,36 @@ pub(crate) fn filling<C: Call>(
     filling_with(exercise, owner, given, connect, (clock, pause), out, system)
 }
 
+fn worded(given: &Given, armed: Option<&Armed>) -> String {
+    let pointed = |instant: Instant| instant.point().is_some();
+    let armed = armed.map(|armed| armed.instant);
+    match given.instant.is_some_and(pointed) || armed.is_some_and(pointed) {
+        true => Reader::name(instants::POINT),
+        false => Reader::name(instants::INSTANT),
+    }
+}
+
+pub(super) fn unarmed_behind(given: &Given, armed: Option<&Armed>, last: u64) -> String {
+    let name = worded(given, armed);
+    format!("{name}: start {last} stands behind an earlier start of the cycle and arms no hold")
+}
+
+pub(super) fn armed_as(given: &Given, armed: Option<&Armed>) -> Result<(), String> {
+    let same = match armed {
+        None => given.instant.is_none(),
+        Some(armed) => armed.holds(given),
+    };
+    if same {
+        return Ok(());
+    }
+    let name = worded(given, armed);
+    let other = match name == Reader::name(instants::POINT) {
+        true => "another point, with an instant or with none",
+        false => "another instant or stream, or with none",
+    };
+    Err(format!("{name}: the last start was armed with {other}"))
+}
+
 /// `Spawner` starts the fill's watcher on a thread of the fill's scope, or returns the system's refusal.
 type Spawner =
     for<'s> fn(
@@ -620,25 +654,15 @@ pub(super) fn filling_with<C: Call>(
         Ok(armed) => armed,
         Err(why) => return usage(&why),
     };
-    let same = match &armed {
-        None => given.instant.is_none(),
-        Some(armed) => armed.holds(given),
-    };
-    if !same {
-        let name = Reader::name(instants::INSTANT);
-        return usage(&format!(
-            "{name}: the last start was armed with another instant or stream, or with none"
-        ));
+    if let Err(why) = armed_as(given, armed.as_ref()) {
+        return usage(&why);
     }
     let behind_earlier = match instants::earlier(dir, base, last) {
         Ok(earlier) => earlier.is_some(),
         Err(why) => return usage(&why),
     };
     if behind_earlier && given.instant.is_some_and(Instant::held) {
-        let name = Reader::name(instants::INSTANT);
-        return usage(&format!(
-            "{name}: start {last} stands behind an earlier start of the cycle and arms no hold"
-        ));
+        return usage(&unarmed_behind(given, armed.as_ref(), last));
     }
     let noted = Noted {
         call: RefCell::new(None),
@@ -1353,6 +1377,7 @@ pub(crate) fn reusing<C: Call>(
 struct Reads {
     read: BTreeSet<u64>,
     missed: BTreeSet<u64>,
+    hit: BTreeSet<u64>,
     session: Option<u64>,
     adopted: bool,
     refilled: Vec<(u64, u64, u64)>,
@@ -1374,6 +1399,9 @@ impl<C: Call> Call for Tap<'_, C> {
         let first = request.op == Op::Get && reads.read.insert(request.key);
         if first && reply.replied == Replied::Miss {
             reads.missed.insert(request.key);
+        }
+        if first && matches!(reply.replied, Replied::Hit { .. }) {
+            reads.hit.insert(request.key);
         }
         if request.op == Op::Fill && reply.replied == Replied::Acked {
             let refill = (request.key, request.version, reply.session);
@@ -1571,8 +1599,10 @@ pub(super) fn unreached(
     Stream { acts, refilled, .. }: Stream,
     ledger: &Ledger,
 ) -> Option<String> {
-    let (start, instant) = (interrupted.ordinal, interrupted.instant()?);
-    let word = instant.word();
+    let instant = interrupted
+        .instant()
+        .filter(|instant| instant.point().is_none())?;
+    let (start, word) = (interrupted.ordinal, instant.word());
     let Some(record) = &interrupted.record else {
         return Some(format!(
             "start {start} was armed with {word} and its owner left no record"
@@ -2597,6 +2627,30 @@ fn judged(
             missed,
             (result, report),
         );
+        let pointed =
+            (interrupted.last()).and_then(|latest| Some((latest, latest.instant()?.point()?)));
+        let (report, verdict) = match pointed {
+            None => (report, verdict),
+            Some((latest, point)) => {
+                let met = super::point::met(dir, (base, last), (latest.ordinal, point));
+                let filled = domain(ledger);
+                let own = admitted(latest, reused.as_ref(), Some(&filled));
+                let judged = |line: &&Line| Some(line.session) == opening.session;
+                let refills = ledger.lines.iter().filter(judged).count() as u64;
+                let removal = [State::InvalidationWrite, State::InvalidationLanded];
+                let described =
+                    |met: &super::point::Met| invalidated(&pattern, ledger, reads, &met.removed);
+                let invalidated = (met.as_ref().ok()).filter(|_| removal.contains(&point));
+                let invalidated = invalidated.map(described);
+                super::point::ruled(
+                    (latest.ordinal, point, met),
+                    &opening,
+                    (own.ok().flatten(), refills),
+                    invalidated,
+                    (report, verdict),
+                )
+            }
+        };
         Ok((report, verdict, clock))
     });
     let (mut report, verdict, clock) = match ruling {
@@ -2622,6 +2676,46 @@ fn judged(
         report["missed_carried"] = carried.into();
     }
     Ok(Some((report, verdict.map(|result| (result, clock)))))
+}
+
+fn invalidated(
+    pattern: &Pattern,
+    ledger: &Ledger,
+    reads: &Reads,
+    removed: &[Removed],
+) -> Vec<super::point::Invalidated> {
+    let lacking = unwritten(pattern, ledger)
+        .and_then(|lacking| pattern.steps().position(|step| step == lacking));
+    let described = |removal: &Removed| {
+        let named = |key: u64| hex(&key_bytes(key)) == removal.key;
+        let key = pattern.steps().map(|act| act.key).find(|key| named(*key));
+        let asked: Vec<usize> = (pattern.steps().enumerate())
+            .filter(|(_, act)| act.op == Op::Invalidate && named(act.key))
+            .filter(|(_, act)| removal.version <= act.version)
+            .map(|(at, _)| at)
+            .collect();
+        let ahead = |within: bool| {
+            let reached = |at: &usize| {
+                lacking.is_none_or(|lacking| *at < lacking || within && *at == lacking)
+            };
+            asked.iter().any(reached)
+        };
+        let read = |key: &u64| (reads.missed.contains(key), reads.hit.contains(key));
+        let answer = match key.as_ref().map(read) {
+            Some((true, _)) => Some("miss"),
+            Some((false, true)) => Some("hit"),
+            Some((false, false)) | None => None,
+        };
+        super::point::Invalidated {
+            key,
+            named: removal.key.clone(),
+            version: removal.version,
+            sent: ahead(true),
+            acknowledged: ahead(false),
+            answer,
+        }
+    };
+    removed.iter().map(described).collect()
 }
 
 /// `ledger_named` refuses a cycle whose ledger has left its name in `dir`: the crash's rules judge the ledger
@@ -2663,7 +2757,10 @@ fn withheld(
     let unrecorded = || {
         let silent = interrupted.iter().find(|start| {
             let acted = |line: &Line| Some(line.session) == start.session;
-            start.record.is_none() && ledger.lines.iter().any(acted)
+            let pointed = start
+                .instant()
+                .is_some_and(|instant| instant.point().is_some());
+            start.record.is_none() && !pointed && ledger.lines.iter().any(acted)
         });
         silent.map(|start| {
             let ordinal = start.ordinal;
@@ -3319,19 +3416,7 @@ pub(crate) fn kill_command(var: Var<'_>) -> i32 {
         Reader(var).stop_base()?;
         let binder = Binder::new(Host::system(), base.state.clone());
         Ok(move |serial: &str, limit: u64, line: &mut Vec<u8>| {
-            let reads = (
-                super::super::cell::measure::kernel_read,
-                super::super::cell::measure::unrecorded_read,
-            );
-            let timed: Clock<'_> = (&mut clock_us, limit);
-            let settled = commands::settled_on(&binder, serial, None, timed, reads);
-            let refused = settled.0.1.as_ref().err().cloned();
-            let (freed, held) = commands::released_by(settled, line);
-            let answer = match freed {
-                true => Ok(()),
-                false => Err(refused.unwrap_or_else(|| "the RELEASE line".to_owned())),
-            };
-            (answer, held)
+            released_into(&binder, serial, limit, line)
         })
     };
     let units = Systemd::new(base.limit_s);
@@ -3344,6 +3429,27 @@ pub(crate) fn kill_command(var: Var<'_>) -> i32 {
         custody,
         &mut Printed,
     )
+}
+
+pub(crate) fn released_into(
+    binder: &dyn commands::Owner,
+    serial: &str,
+    limit: u64,
+    line: &mut Vec<u8>,
+) -> (Result<(), String>, Option<(u64, u64)>) {
+    let reads = (
+        super::super::cell::measure::kernel_read,
+        super::super::cell::measure::unrecorded_read,
+    );
+    let timed: Clock<'_> = (&mut clock_us, limit);
+    let settled = commands::settled_on(binder, serial, None, timed, reads);
+    let refused = settled.0.1.as_ref().err().cloned();
+    let (freed, held) = commands::released_by(settled, line);
+    let answer = match freed {
+        true => Ok(()),
+        false => Err(refused.unwrap_or_else(|| "the RELEASE line".to_owned())),
+    };
+    (answer, held)
 }
 
 /// `identified` makes the one read of the identity record that `kill_run` makes under the lifecycle lock: the
@@ -3438,6 +3544,24 @@ pub(crate) fn kill_run<S: Signals, R>(
     units: S,
     clock: &mut dyn FnMut() -> Option<u64>,
     own: impl FnOnce() -> Result<R, String>,
+    custody: (Option<&str>, bool),
+    out: &mut dyn Write,
+) -> i32
+where
+    R: FnOnce(&str, u64, &mut Vec<u8>) -> (Result<(), String>, Option<(u64, u64)>),
+{
+    kill_by(base, held, units, clock, (compared, own), custody, out)
+}
+
+pub(crate) fn kill_by<S: Signals, R>(
+    base: &Base,
+    held: &std::fs::File,
+    units: S,
+    clock: &mut dyn FnMut() -> Option<u64>,
+    (compared, own): (
+        impl FnOnce(&Path, Option<&str>) -> Result<(), String>,
+        impl FnOnce() -> Result<R, String>,
+    ),
     (boot, no_iommu): (Option<&str>, bool),
     out: &mut dyn Write,
 ) -> i32

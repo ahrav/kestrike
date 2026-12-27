@@ -472,6 +472,8 @@ pub struct Burst<'a, P: Port> {
     quarantine: Option<Quarantined>,
     /// The deadline and supervisor of the watchdog worker each recovery episode arms.
     watch: RecoveryWatch,
+    /// Whether the latest service, the reclaim's first half, ran a recovery that left the link up: true exactly where that service added one to the report's `recoveries`. Such a recovery held its caller for its pause and restarted the device. A recovery that left the link down or lost leaves it false: that transport is closed.
+    recovered: bool,
     report: BurstReport,
 }
 
@@ -625,6 +627,7 @@ impl<'a, P: Port> Burst<'a, P> {
             posted: iter::repeat_n(0, batch).collect(),
             quarantine: None,
             watch,
+            recovered: false,
             report: BurstReport::default(),
         };
         *budget = staged;
@@ -733,11 +736,13 @@ impl<'a, P: Port> Burst<'a, P> {
     /// left them, so it can reach a port whose pending reset no service has
     /// read yet, as a send of the same poll does.
     pub(crate) fn service(&mut self) -> bool {
+        self.recovered = false;
         if self.link != Link::Up {
             return false;
         }
         if self.port.service() == Health::Reset || self.poisoned() {
             self.recover();
+            self.recovered = self.link == Link::Up;
             return false;
         }
         true
@@ -1350,6 +1355,11 @@ impl<'a, P: Port> Datagrams<'a> for Burst<'a, P> {
         self.port.rx_ring()
     }
 
+    /// The report's count of the frames the port returned, which a receive raises ahead of its checks of the frames. A receive that the link, the view or the registration refuses asks the port for none and leaves the count.
+    fn rx_drawn(&self) -> u64 {
+        self.report.received
+    }
+
     fn egress_exceeded(&mut self) -> Option<u64> {
         self.port.egress_exceeded()
     }
@@ -1358,11 +1368,18 @@ impl<'a, P: Port> Datagrams<'a> for Burst<'a, P> {
     /// a reset is pending or a post was uncertain. Otherwise, while the device
     /// holds a transmit segment, a header buffer or a payload descriptor, asks
     /// it to return finished transmits within one turn's budget, whose returns
-    /// release their tokens through the ops.
+    /// release their tokens through the ops. A reclaim whose recovery left the
+    /// link up reads as [`recovered`](Datagrams::recovered) until the next
+    /// reclaim; one whose recovery left the link down or lost does not, since
+    /// its receive and its sends return the transport closed.
     fn reclaim(&mut self) {
         if self.service() {
             self.cleanup();
         }
+    }
+
+    fn recovered(&self) -> bool {
+        self.recovered
     }
 
     fn send(&mut self, batch: &[Outgoing<'_, 'a>]) -> Result<usize, DatagramError> {
