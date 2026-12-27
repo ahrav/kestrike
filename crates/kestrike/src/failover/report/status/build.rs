@@ -4,7 +4,8 @@
 //! - ONE-CLASSIFICATION: a shard's serving class derives from the survey's `ShardState` and the owner's accepted
 //!   entry at the shard record's tenure; the builder adds no second state table. The survey's state decides first,
 //!   through the one state the survey's ONE-STATE order gives the shard: an unread shard is `Silent`; a record at
-//!   `E = 0` is `Fresh`; a retirement request, an impaired volume or an unconfirmed loss is `Blocked`; a replacement
+//!   `E = 0` is `Fresh`; a retirement request, an impaired volume, an unconfirmed loss or a replacement in progress
+//!   with `Blocker::NoEligibleHost` is `Blocked`; any other replacement
 //!   in progress, held or exhausted is `Cold`. Then a lost owner reads `Fresh`; then, while the owner's report is fresh,
 //!   a held restart's diagnostic entry in that report (`observe::held_entry`) is `Blocked`, whatever verdict short of
 //!   lost the owner has, and otherwise its entry decides: held or parked, a held tenure, or an unloadable metadata
@@ -62,8 +63,10 @@ use crate::failover::standbys::{self, Zone};
 use crate::failover::zone_loop::directory::DirectoryState;
 use crate::failover::zone_loop::evidence::HostEvidence;
 use crate::failover::zone_loop::observe::{HostView, ShardRecords, held_entry};
-use crate::failover::zone_loop::plan::need_of;
-use crate::failover::zone_loop::status::{EnrollPhase, ShardState, ShardStatus, ZoneStatus};
+use crate::failover::zone_loop::plan::{attempt_serves, need_of};
+use crate::failover::zone_loop::status::{
+    Blocker, EnrollPhase, ShardState, ShardStatus, ZoneStatus,
+};
 use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration};
 use crate::storage::checkpoint::suffix_start;
 use crate::storage::store::{Alarm, Tally};
@@ -511,7 +514,7 @@ impl<'a> Builder<'a> {
         let unfenced = matches!(class, Class::Fresh | Class::Blocked)
             && lost(record.owner)
             && self.unfenced(status.shard, record);
-        if let Some(need) = need_of(records, lost) {
+        if let Some(need) = need_of(records, lost).filter(|_| !attempt_serves(records)) {
             count_one(&mut self.part.needs[need_at(need)]);
         }
         if unfenced {
@@ -647,6 +650,10 @@ impl<'a> Builder<'a> {
     /// then, while the owner's report is fresh, a held restart's diagnostic entry in it ([`held_entry`]) reads
     /// `Blocked` and otherwise the owner's entry at the record's tenure decides; every other shard reads `Silent`.
     fn class(&self, status: &ShardStatus, records: Option<&ShardRecords>) -> Class {
+        let replacing = matches!(status.state, ShardState::Replacing { .. });
+        if replacing && status.blocker == Some(Blocker::NoEligibleHost) {
+            return Class::Blocked;
+        }
         if let Some(class) = status.state.class() {
             return class;
         }

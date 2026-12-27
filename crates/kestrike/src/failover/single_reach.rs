@@ -127,7 +127,7 @@ pub enum Start {
 pub trait Device {
     fn built(&self) -> Statement;
 
-    fn admit(&mut self, reach: Reach) -> Result<(), Start>;
+    fn admit(&mut self, own: Pair, reach: Reach) -> Result<(), Start>;
 
     fn start(&mut self, reach: Reach) -> Result<(), Start>;
 
@@ -571,7 +571,8 @@ impl Fresh {
                 recovery: Some(read),
             });
         }
-        device.admit(shard.value().reach).map_err(|start| Refused {
+        let admitted = device.admit(own, shard.value().reach);
+        admitted.map_err(|start| Refused {
             check: start.into(),
             recovery: Some(read),
         })?;
