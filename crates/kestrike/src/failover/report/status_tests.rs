@@ -1162,7 +1162,7 @@ fn each_non_canonical_byte_refuses_with_its_rule() {
     let verifying = State::Verifying.position() as u8 + 1;
     let ended = alarms - 8;
     let enrolling = alarms - 4;
-    let cases: [Edit<'_>; 37] = [
+    let cases: [Edit<'_>; 38] = [
         ("a flag byte of 2", &[(stale, 2)], 0, ReportError::Flag),
         (
             "a count of lost owners at unfenced generations past the census bound",
@@ -1209,6 +1209,12 @@ fn each_non_canonical_byte_refuses_with_its_rule() {
         (
             "the gate reason owns, a command's decision",
             &[(gate + 1, code(Reason::Owns))],
+            0,
+            ReportError::Field,
+        ),
+        (
+            "the gate reason overtaken, a command's decision",
+            &[(gate + 1, code(Reason::Overtaken))],
             0,
             ReportError::Field,
         ),
@@ -1693,4 +1699,23 @@ fn the_gate_state_seals_only_beside_a_reason_it_can_carry() {
         }
     }
     assert_eq!(sealed, 45, "the 44 pairs and the closed phase");
+}
+
+const TABLES: (u16, &str) = (
+    10,
+    "e8be08e0b15d15b6717f8348d2fdb67adb4ac063b84cd3cba50eb3d6486822a9",
+);
+
+#[test]
+fn the_status_s_label_tables_and_wire_table_change_only_with_its_schema() {
+    use crate::failover::report::tests::tables_digest;
+    let contract: Value = serde_json::from_str(CONTRACT).unwrap();
+    assert!(contract["label_first_code"].is_null());
+    let digest = tables_digest(&contract);
+    assert_eq!(
+        (SCHEMA, digest.as_str()),
+        TABLES,
+        "a label table or a wire row of the status changed: the schema's number moves with it, and this pin moves \
+         with the schema"
+    );
 }

@@ -21,7 +21,7 @@ impl From<io::Error> for Refusal {
     }
 }
 
-fn mutation(member: &Member, seed: u64, i: u64) -> Option<(&'static str, u64)> {
+pub(super) fn mutation(member: &Member, seed: u64, i: u64) -> Option<(&'static str, u64)> {
     let (invalidate, replace) = (member.invalidate_share, member.replace_share);
     let scale = invalidate.1.max(replace.1);
     let part = |share: Share| share.0 * (scale / share.1);

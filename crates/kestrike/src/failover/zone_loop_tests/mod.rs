@@ -45,6 +45,7 @@ mod takeover_set;
 mod tick;
 mod turns;
 mod unfenced;
+mod unfenced_exit;
 mod unhealthy;
 mod units;
 mod units_held;

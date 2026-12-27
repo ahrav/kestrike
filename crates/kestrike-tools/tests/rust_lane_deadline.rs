@@ -946,6 +946,14 @@ fn a_limit_in_another_form_than_the_tool_s_starts_no_command() {
     assert!(!mark.exists(), "the command ran");
 }
 
+/// The line that the command of the grace case writes to its standard error when the tool's
+/// `TERM` reaches it.
+const TERMED: &str = "the command took its TERM";
+
+/// The command's `TERM` trap writes [`TERMED`] to the pipe the case reads, so that line shows
+/// that the tool passed the limit and that the grace has begun. The tool gives the write of its
+/// limit line one second and goes on to its stop, so the lines ahead of [`TERMED`] hold that
+/// line or no line of the tool's.
 #[test]
 fn a_stop_inside_the_grace_of_a_command_past_its_limit_leaves_no_process_behind_the_lane() {
     if crate::rust_lane::tool::host().is_none() {
@@ -954,7 +962,8 @@ fn a_stop_inside_the_grace_of_a_command_past_its_limit_leaves_no_process_behind_
     let lane = Lane::new();
     let bodies = cut(&lane_script(), &["on_signal", "deadline"]);
     let text = format!(
-        "{}deadline 1 bash -c 'trap \"sleep 3; exit 0\" TERM; while :; do sleep 0.1; done'\n",
+        "{}deadline 1 bash -c 'trap \"echo {TERMED} >&2; sleep 3; exit 0\" TERM; \
+         while :; do sleep 0.1; done'\n",
         prelude(&lane, &bodies)
     );
     let mut command = bash(&lane, &text);
@@ -966,10 +975,25 @@ fn a_stop_inside_the_grace_of_a_command_past_its_limit_leaves_no_process_behind_
         .take()
         .expect("the shell's standard error is a pipe");
     let mut lines = io::BufReader::new(stderr).lines();
-    let first = lines.next().expect("the shell wrote a line");
-    assert_eq!(
-        first.expect("the line reads"),
-        "deadline: bash passed 1; stopping it"
+    let mut ahead = Vec::new();
+    loop {
+        let line = lines
+            .next()
+            .unwrap_or_else(|| panic!("the command wrote no line at its TERM: {ahead:?}"));
+        let line = line.expect("the line reads");
+        if line == TERMED {
+            break;
+        }
+        ahead.push(line);
+    }
+    let said: Vec<&str> = ahead
+        .iter()
+        .map(String::as_str)
+        .filter(|line| line.starts_with("deadline: "))
+        .collect();
+    assert!(
+        said.is_empty() || said == ["deadline: bash passed 1; stopping it"],
+        "{ahead:?}"
     );
     thread::sleep(Duration::from_millis(500));
     signal(shell.0.id(), libc::SIGTERM);
@@ -1634,9 +1658,13 @@ fn a_limit_counts_on_no_clock_of_the_shell() {
         prelude(&lane, &bodies)
     );
     let ran = waited(bash(&lane, &text), Streams::Piped, PAUSED, "deadline");
-    assert_eq!(
-        (ran.code, ran.stderr.as_str()),
-        (Some(124), "deadline: sleep passed 1; stopping it\n")
+    // The tool gives the write of its limit line one second and goes on to its stop, so the
+    // shell's standard error holds that line or nothing. The shell's exit status holds the stop.
+    assert_eq!(ran.code, Some(124), "{}", ran.stderr);
+    assert!(
+        ["", "deadline: sleep passed 1; stopping it\n"].contains(&ran.stderr.as_str()),
+        "{}",
+        ran.stderr
     );
     let stamps: Vec<f64> = ran
         .stdout

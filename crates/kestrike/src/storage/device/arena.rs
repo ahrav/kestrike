@@ -295,7 +295,7 @@ impl ArenaBacking<'_> {
 /// # Errors
 ///
 /// `charged` returns `InitError::Envelope` on the first failed charge.
-pub(crate) fn charged(
+fn charged(
     config: &ValidatedBufferConfig,
     budget: &EngineBudget,
 ) -> Result<[EngineBudget; 2], InitError> {
@@ -305,6 +305,25 @@ pub(crate) fn charged(
     let backing_charged = charged;
     charged.charge(metadata).map_err(InitError::Envelope)?;
     Ok([backing_charged, charged])
+}
+
+/// # Errors
+///
+/// `admitted` returns the first error in this order: `PageSizeUnavailable`, `TopologyUnavailable`, `Placement` for
+/// `Region::Buffers`, or the error from `charged`.
+pub(crate) fn admitted<P: Platform>(
+    config: &ValidatedBufferConfig,
+    platform: &P,
+    budget: &EngineBudget,
+) -> Result<(usize, [EngineBudget; 2]), InitError> {
+    let page_size = platform
+        .page_size()
+        .map_err(InitError::PageSizeUnavailable)?;
+    let topology = platform
+        .topology()
+        .map_err(InitError::TopologyUnavailable)?;
+    check_nodes(Region::Buffers, config.nodes(), &topology).map_err(InitError::Placement)?;
+    Ok((page_size, charged(config, budget)?))
 }
 
 impl<P: Platform> BufferArena<P> {
@@ -334,15 +353,8 @@ impl<P: Platform> BufferArena<P> {
             error,
             retained: None,
         };
-        let page_size = platform
-            .page_size()
-            .map_err(|code| refused(InitError::PageSizeUnavailable(code)))?;
-        let topology = platform
-            .topology()
-            .map_err(|code| refused(InitError::TopologyUnavailable(code)))?;
-        check_nodes(Region::Buffers, config.nodes(), &topology)
-            .map_err(|error| refused(InitError::Placement(error)))?;
-        let [backing_charged, charged] = charged(config, budget).map_err(refused)?;
+        let (page_size, [backing_charged, charged]) =
+            admitted(config, &platform, budget).map_err(refused)?;
         let pools = Pools::with_capacity(config);
         let base = platform
             .map_hugepages(config.backing_len(), config.hugepage())
@@ -556,6 +568,10 @@ impl<P: Platform> BufferArena<P> {
 
     pub fn config(&self) -> &ValidatedBufferConfig {
         &self.config
+    }
+
+    pub(crate) fn platform(&self) -> &P {
+        &self.platform
     }
 }
 

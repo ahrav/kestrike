@@ -70,8 +70,8 @@ pub enum FileError {
     /// [`private_state_dir`] refused the file's parent, and this is the path that rule refused: the parent, a
     /// directory above it, or an entry the resolution of the parent's path reads. The causes are that rule's:
     /// another user than root and the caller's can write or retarget the path; the path cannot be read, as
-    /// that of a parent that does not exist; it stands on a file system outside the rule's list; or the rule's
-    /// own read of the overflow user ID fails.
+    /// that of a parent that does not exist; it stands on a file system of another type than the rule accepts;
+    /// or the rule's own read of the overflow user ID fails.
     Above(PathBuf),
     /// The path's last component is a symbolic link, which the loader does not follow.
     Link,

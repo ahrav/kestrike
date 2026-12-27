@@ -177,7 +177,8 @@ Pull requests and pushes to `main` run, in dependency order:
    `EVIDENCE`: the probe refuses a `TMPDIR` that is one, and a `TMPDIR`
    or a home directory that is `EVIDENCE` or below it, and a held lane
    makes `~/.tmp` before the suite, under which the bind, SPDK connect
-   and soak tests keep their state, and, where no entry stands under
+   and soak tests keep their state and the measurement cell's cases make
+   a scratch root where their two earlier bases refuse one, and, where no entry stands under
    that name, `target` at the checkout's top, below which the tools'
    launcher builds.
    Kestrike's unit tests build as five test targets from one module
@@ -191,7 +192,7 @@ Pull requests and pushes to `main` run, in dependency order:
    which those lanes run in the library's target by name, and the tests of
    `host`, whose `mod.rs` hands them to that target with no module that
    defines its own; and
-   `storage_unit`, which holds the tests of `storage` but those of the 36
+   `storage_unit`, which holds the tests of `storage` but those of the 37
    modules that define their own `unit_test!`: the SPDK hardware tests with
    the measurement cell and `warm_cycle`, which the hardware lane runs, and
    whose commands the binary `kestrike-measure` runs in each measurement once
@@ -208,7 +209,7 @@ Pull requests and pushes to `main` run, in dependency order:
    SPDK hardware tests, `batch`, `cell` and `gated`,
    each of whose `mod.rs` defines the tree's `unit_test!`. Nine modules of
    those trees define their own and hand their tests to
-   `command_unit_test!`: they hold the 35 ignored commands a cell starts
+   `command_unit_test!`: they hold the 43 ignored commands a cell starts
    by name, `cell::commands::*`, `cell::measure::*`, `cell::merge::merge`,
    `cell::binding::kinds::*`, `cell::plan_tests::composed::measure::measure`,
    `gated::commands::*`, `gated::crash::*`,
@@ -540,8 +541,9 @@ Pull requests and pushes to `main` run, in dependency order:
    behind it 17; the step's 2 minutes hold above three times their sum. The
    suite's watchdog and `fmt` each gave the step one of its 2 minutes, so the lane's
    deadlines then still summed to 298 minutes. The census tool's check ahead of `clippy`
-   has 3 minutes for the same check and the start of
-   `classify-atomics --help`.
+   has 1 minute for the same check and the start of
+   `classify-atomics --help`; it gave the step `campaign-perf` 2 of the 3
+   minutes it had.
    The suite runs under a watchdog of 123 minutes. In a run on
    2026-12-11 on an aarch64 host of 32 CPUs, in a cgroup with a runner
    service's four-CPU quota and 12 GiB memory maximum and no swap, on
@@ -674,10 +676,41 @@ Pull requests and pushes to `main` run, in dependency order:
    pull request and `kestrike-ci-heavy` on the schedule and a dispatch,
    as [Runner roles](#runner-roles) lists them.
 
+   The step `campaign-perf` stands behind the census check and the
+   suite's peak bound. It runs, for `campaign-perf/bench/Cargo.toml` and
+   then for `campaign-perf/bench/check/Cargo.toml`,
+   `cargo clippy --locked --manifest-path <manifest> --all-targets -- -D warnings`
+   and `cargo test --locked --manifest-path <manifest>`: four commands in
+   one shell under the step's one deadline, started as the step `measure`
+   starts its two. The two packages are the driver and the check of the
+   performance contract `campaign-perf/`. Each is a Cargo workspace of its
+   own, so `clippy --workspace` and `test --workspace` build neither. A
+   case of the check holds `campaign-perf/bench/workload.json` to the
+   sealed `verification/measurement/targets/workload-ebs.json` but for
+   five values, so a change to that file's `inputs` fails the step until
+   the copy follows. The step's `env` unsets
+   `CARGO_PROFILE_DEV_BUILD_OVERRIDE_DEBUG`, which the lane exports: the
+   check's build refuses an environment that sets a `CARGO_PROFILE_`
+   variable other than the two profile values, and a case of the check
+   runs that build under the environment of its test process. Neither
+   package holds a build script or a procedural macro, so the variable
+   changes no unit of theirs. In three runs of the step's text from an
+   empty target directory, on an aarch64 host of 32 CPUs (Neoverse V2),
+   at two Cargo jobs and four test threads in a cgroup with a four-CPU
+   quota, a 16 GiB memory maximum and no swap, the four commands took 22
+   seconds each time (22.2 to 22.5); the step's 2 minutes hold five
+   times that. The figure is an aarch64 host's, and neither x64 runner
+   class of the lane is measured.
+   The census tool's check ahead of `clippy` gave the step both minutes,
+   so the step adds nothing to the sum of the lane's deadlines. No
+   pre-push row starts the four commands: run them before pushing a
+   change under `campaign-perf/` or to that sealed file.
+
    The protocol contract case's target directory holds nothing the
    build steps built, so where that directory is empty the `contract`
    step compiles the worker's dependencies, the library and the worker.
-   In a hand run on the same host, from an empty directory at two Cargo
+   In a hand run on an m8g.4xlarge aarch64 host (Neoverse V2, 16 CPUs),
+   from an empty directory at two Cargo
    jobs, the step took 275 seconds, 264 of them its compile, at a peak
    of 5.1 GiB resident in its largest process. Its 10 minutes held
    twice that until 2026-12-26; the record of the steps behind the
@@ -2160,6 +2193,10 @@ when the step's test selection or the nightly pin changes.
   workers and 239 in the three witnesses and the variant
   `tenure-mutant-resume-ignores-page-fence` at eight workers, all four on
   shard 0, the variant taking 164,
+  the two tenure cases that read the takeover fence from the attach entries,
+  which took 389 case-seconds one case at a time at eight workers on that
+  host under those builds, beside a build: 383 in the search and 6 in its
+  control,
   the `creation-replay` and
   `detect-witness-replay` cases, whose tests took 21 and 18 seconds on 16
   cores of a 96-vCPU Graviton4 (Neoverse V2) host under Quint 0.33.0 and
@@ -4611,9 +4648,13 @@ owner cases of the gated hardware tests, which build in `cell_unit`, include `ho
 `bind::authority_tests` reads `host/fencer.rs` and the simulation's source guard
 `sim::chaos_guard_tests` reads each source of the crate for a `chaos!` call and for a nonblocking
 attempt, of which its table of declined attempts names one in `host/link.rs` and one in
-`host/lane.rs`;
+`host/lane.rs`, and the case
+`program::each_value_the_programs_state_again_stands_once_in_its_rust_source_and_once_in_c` of
+`crates/kestrike-c/tests/c_client.rs`, which `cargo test -p kestrike-c --test c_client` runs, asserts
+one whole line of `host/keys.rs`, the declaration of `EPOCH`, and one of `host/config.rs`, the
+declaration of `FILE_BYTES`;
 each path here that opens with `host/` stands under `crates/kestrike/src/`,
-and the crate is `kestrike`.
+and the crate of every case but the last is `kestrike`.
 
 ## The test inventory and the obligation catalog
 
@@ -4758,7 +4799,13 @@ a ledger that comes to hold the other kind of entries over an
 entry under a credit; a row or a lane-backed property that enters above
 `open` or `unchecked`; a row of the base that comes to read neither `open`
 nor `credited`; and a status that rises beside another edit of an
-entry of a ledger the run reads. A property with no link is the formal
+entry of a ledger the run reads. A held property's compared items hold its
+`text`, `form`, `intent.kind` and `statement`, a member that a side lacks
+reading as `null`, at the commit its `check` names and against the merge
+base alike, so a change of one of them is refused by the property's id and
+the member's name unless the head resets the property to `unchecked` or
+brings a check at a commit that holds the change. A property with no link
+is the formal
 validator's where its `intent.ref` does not name the catalog and its `check`
 has no lane's form; one that does either is refused. A verification ledger
 is read with the `project.yaml` beside
@@ -4775,8 +4822,8 @@ name one on a row of another strength than `sampled`, or
 are no list of texts, is refused by name, and under a standing credit a
 `credited` row keeps each record its `assumptions` name as the base has
 it. A row whose judge holds an absolute path among its words, as the id
-of a record or of a row that opens with `/` or holds a `/` behind a `:`,
-is refused by name, and so is a row of exact tests of a `lib` for whose
+of a record or of a row that opens with `/` or holds a `/` directly behind
+a `:`, is refused by name, and so is a row of exact tests of a `lib` for whose
 package `scripts/test-inventory.json` lists no target of its own:
 the command `row` gives no verdict on either. The rule holds a row to
 that command's reading of its five members and of its mutant's one line:
@@ -4809,16 +4856,21 @@ the verification contract's specification by which a judge string keeps
 its form: the judge of a keyed job names its record's own module, and the
 judge of any other job names none. `row` refuses a keyed job with no
 module or an empty one, another job with a module and a second `--module`
-at exit 2 with no receipt, and hands the module to the read-only path of
-`credit`; `admit` refuses a row whose judge's module misfits its job or
+at exit 2 ahead of the receipt's placement, so it writes no receipt and a
+receipt of an earlier run at that path stays, and hands the module to the
+read-only path of `credit`; `admit` refuses a row whose judge's module
+misfits its job or
 is not its record's own. An arm of `row` serves each of the jobs `loom`
 and `tlc`, and none serves `genmc` or `kani`, so `row` ends on a row of
-one of those two at exit 2, and `admit` reads no link of a row to a
-record of one. `row` reads the lane run whose evidence
+one of those two at exit 2, and `admit` reads no link of a row's judge to
+a record of one; it does resolve such a record where the row's
+`assumptions` name it. `row` reads the lane run whose evidence
 directory `EVIDENCE` names, with the receipt the lane's receipt step saved
 there, through the read-only path of `credit`; with no `EVIDENCE` it runs
 the lane's own recipe in a clean scratch copy of `HEAD`, which takes the
-lane's whole time. A stored run of the `workspace` lane is made outside
+lane's whole time, but for a row of the job `quint`: that arm runs no
+recipe, and the command refuses the row and asks for the evidence
+directory of a stored lane run. A stored run of the `workspace` lane is made outside
 the workflow at the commit that `row` judges, in a clean checkout, by the
 commands of the workflow's `workspace` job under one `EVIDENCE` and the
 workflow's `env` values, with `SPDK_PKG_CONFIG_PATH` naming the host's own
@@ -7581,10 +7633,16 @@ pull request that cites a mutation report, follow
   because the base crashes as the declared defect, the pull request cites the
   `red-green refused:` line, or the `red-green rejected:` line when the fixed
   file is the only changed path, and states the red and green runs in prose.
-- Every ignored test has one row in `scripts/test-registry.json` with a class
+- Every ignored test of a target that `scripts/test-inventory.json` declares
+  has one row in `scripts/test-registry.json` with a class
   and a cause that repeats the source attribute's text;
   `bash scripts/tool.sh select-tests check` checks the match and the registry's
-  `baseline` revision. A flaky ignore needs a reviewed tracker ticket, an
+  `baseline` revision. The driver and the check of `campaign-perf/bench/`
+  are packages outside the workspace and the inventory, and the selector
+  refuses a row for a target the inventory does not declare: an ignored
+  case of theirs states its cause in its attribute, and the commit that
+  ignores it carries the `Weakens-Test` line of
+  [the pre-push checks](#pre-push-checks). A flaky ignore needs a reviewed tracker ticket, an
   expiry at most 90 days from the row's date, the reproducer recipe, and the
   first-failure reference. Its row has the class `flaky-quarantine` and
   the five members `ticket`, `date`, `expiry`, `recipe` and `first_failure`,

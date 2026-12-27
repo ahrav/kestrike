@@ -325,6 +325,10 @@ impl Peer {
         self.empty >= b.d || self.stalled >= b.d
     }
 
+    pub fn silent(&self, b: &DetectBounds) -> bool {
+        self.empty >= b.d
+    }
+
     pub fn empty(&self) -> u32 {
         self.empty
     }

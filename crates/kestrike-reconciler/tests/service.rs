@@ -667,6 +667,89 @@ mod init {
     }
 
     #[test]
+    fn an_init_over_an_empty_staged_watermark_names_its_removal_on_standard_error() {
+        use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
+        let scratch = Scratch::new("init-swept");
+        let config = scratch.config(|_| {});
+        let state = scratch.path().join("state");
+        fs::DirBuilder::new().mode(0o700).create(&state).unwrap();
+        let staged = state.join("watermark.tmp");
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true).mode(0o600);
+        drop(options.open(&staged).unwrap());
+        let init = command("init", &config);
+        assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
+        let removed = format!(
+            "kestrike-reconciler: removed the staging entry \"watermark.tmp\" in {}: a file of user {} with one \
+             name, empty\n",
+            state.display(),
+            fs::metadata("/proc/self").unwrap().uid()
+        );
+        assert!(stderr(&init).starts_with(&removed), "{}", stderr(&init));
+        assert!(!staged.exists(), "the sweep removed the empty stage");
+        let recorded = fs::metadata(state.join("watermark")).map(|meta| meta.len() > 0);
+        assert_eq!(recorded.ok(), Some(true), "the init recorded its watermark");
+    }
+
+    #[test]
+    fn an_init_whose_standard_error_stalls_at_a_removal_line_holds_no_lock_of_the_state_directory()
+    {
+        use std::io::{Read, Write};
+        use std::os::fd::OwnedFd;
+        use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
+        use std::os::unix::net::UnixStream;
+        let scratch = Scratch::new("init-swept-stalled");
+        let config = scratch.config(|_| {});
+        let state = scratch.path().join("state");
+        fs::DirBuilder::new().mode(0o700).create(&state).unwrap();
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true).mode(0o600);
+        drop(options.open(state.join("watermark.tmp")).unwrap());
+        let (mut reader, mut writer) = UnixStream::pair().unwrap();
+        writer.set_nonblocking(true).unwrap();
+        for piece in [&[b'.'; 4096][..], b"."] {
+            while writer.write(piece).is_ok() {}
+        }
+        writer.set_nonblocking(false).unwrap();
+        let mut child = Command::new(env!("CARGO_BIN_EXE_kestrike-reconciler"))
+            .args(["init".as_ref(), "--config".as_ref(), config.as_os_str()])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::from(OwnedFd::from(writer)))
+            .spawn()
+            .unwrap();
+        let until = Instant::now() + Duration::from_secs(20);
+        let recorded = || fs::metadata(state.join("watermark")).is_ok_and(|meta| meta.len() > 0);
+        let directory = fs::File::open(&state).unwrap();
+        let mut free = false;
+        while !free && Instant::now() < until {
+            free = recorded() && directory.try_lock().is_ok();
+            if !free {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+        let recorded = recorded();
+        let waits = child.try_wait().unwrap().is_none();
+        drop(directory);
+        let mut filler = Vec::new();
+        let drained = std::thread::spawn(move || reader.read_to_end(&mut filler).map(|_| filler));
+        let output = child.wait_with_output().unwrap();
+        let said = drained.join().unwrap().unwrap();
+        let said = String::from_utf8_lossy(&said);
+        let removed = format!(
+            "kestrike-reconciler: removed the staging entry \"watermark.tmp\" in {}: a file of user {} with one \
+             name, empty\n",
+            state.display(),
+            fs::metadata("/proc/self").unwrap().uid()
+        );
+        assert_eq!(
+            (recorded, free, waits, output.status.code()),
+            (true, true, true, Some(0)),
+            "(the watermark is recorded, the directory's lock is free, the init waits on its stream, its exit)"
+        );
+        assert_eq!(said.trim_start_matches('.'), removed);
+    }
+
+    #[test]
     fn an_open_over_a_stage_kept_for_its_own_bytes_takes_its_step_from_one_load_of_the_watermark_beside_it()
      {
         let (version, digest) = runs::UNREAD_HEADERS[1];
@@ -2710,7 +2793,7 @@ mod runs {
             let sealed = fs::read(sealed).unwrap();
             let status =
                 (reader.accept(&sealed, |host| (host.get() == 900).then_some(key))).unwrap();
-            assert_eq!(document["format"], json!(11));
+            assert_eq!(document["format"], json!(12));
             assert_eq!(
                 document["unit_holders"].as_array().map(Vec::len),
                 document["inflight"].as_u64().map(|_| 0),
