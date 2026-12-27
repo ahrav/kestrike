@@ -1907,6 +1907,7 @@ fn two_pages_throttled_without_end_leave_1000_acknowledged_invalidates_a_second_
     let below = Answers::Below { page: 2 };
     let paced = paced(1024, below, Load::Scattered(64), run_us);
     let acknowledged = paced.waits.len() as u64;
+    assert!(paced.throttled >= 100, "{} throttled", paced.throttled);
     assert!(
         acknowledged >= 1_000 * run_us / 1_000_000,
         "{acknowledged} acknowledged in 10 s over {} page write calls",
