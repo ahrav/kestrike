@@ -4,6 +4,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use crate::storage::device::stamps::{self, Point};
 use crate::storage::owner_fixture::{
     Device, Shape, SimControl, SimDisk, TestPlatform, publish, storage_for_fills,
 };
@@ -15,6 +16,7 @@ use super::fetch::{Outcome, Releases};
 use super::frame::{Kind, Status};
 use super::link::{Faults, LinkEnd, Net, network};
 use super::outside_hit_path_tests::setting;
+use super::outside_put_path_tests::Stamping;
 use super::owner::{Bundle, Keys, Owner, OwnerConfig};
 use super::owner_tests::{Mux, OWNER, PRINCIPALS, client_config, entries, key, payload, pool};
 use super::requests::{RequestId, RequestTable};
@@ -37,7 +39,7 @@ const TAPPED: Manifest = Manifest {
     records: 65_536,
 };
 
-type WireOwner<'s, 'm> = Owner<'s, 'm, 'm, TestPlatform, SimDisk, Mux<'m>>;
+type WireOwner<'s, 'm> = Owner<'s, 'm, 'm, TestPlatform, SimDisk, Stamping<Mux<'m>>>;
 
 fn config(flight: u32, window: u32) -> OwnerConfig {
     let put = super::put::PutConfig {
@@ -143,7 +145,9 @@ impl Scene<'_, '_> {
         }
         let from_client = self.captured();
         self.control.tick(64);
+        stamps::turn(Point::TurnBegins);
         self.owner.poll(now);
+        stamps::turn(Point::TurnEnds);
         let from_owner = self.captured();
         self.sends.resize(from_client, (self.turn, 0));
         self.sends.resize(from_owner, (self.turn, 1));
@@ -269,7 +273,10 @@ fn with_scene(flight: u32, run: impl FnOnce(&mut Scene<'_, '_>)) {
         registration,
         volume,
     };
-    let transport = Mux::new(vec![owner_end]);
+    let transport = Stamping {
+        inner: Mux::new(vec![owner_end]),
+        live: true,
+    };
     let mut budget = EngineBudget::new(1 << 26);
     let owner = Owner::start(
         config(flight, window),
@@ -597,3 +604,6 @@ fn outside_probe_prints_a_get_s_turns_by_delay() {
         }
     });
 }
+
+#[path = "outside_plan_values_tests.rs"]
+mod plan_values;

@@ -27,9 +27,9 @@ const CLASSES: [(usize, usize); 4] = [(3_900, 48), (8_076, 0), (15_743, 48), (24
 const FRAGMENT: usize = super::geometry::FRAGMENT_LEN as usize;
 const TTL_MS: u32 = 60_000;
 
-struct Stamping<T> {
-    inner: T,
-    live: bool,
+pub(super) struct Stamping<T> {
+    pub(super) inner: T,
+    pub(super) live: bool,
 }
 
 impl<'a, T: Datagrams<'a>> Datagrams<'a> for Stamping<T> {
