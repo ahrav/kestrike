@@ -2949,6 +2949,8 @@ impl<'a> Zone<'a> {
             .collect()
     }
 
+    /// `newly_serves` is `true` while the owner's entry reads serving and the last advance of the standby's report
+    /// lies at or before [`Exposure::served_us`](super::status::Exposure::served_us).
     fn newly_serves(&self, records: &ShardRecords, standby: Host) -> bool {
         let record = &records.record;
         let (shard, target) = (record.shard, Target::of(record));
