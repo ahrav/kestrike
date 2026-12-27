@@ -181,7 +181,7 @@ pub enum Check {
     Named,
     Fencing(FencingRefusal),
     Fence(Withdraw),
-    /// Page `page` remains unresolved after [`FENCE_ROUNDS`] fencing rounds.
+    /// Page `page` remains unfenced when `Fencing::fenced` ends.
     UnresolvedPage {
         page: u16,
     },

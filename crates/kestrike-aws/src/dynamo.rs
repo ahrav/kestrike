@@ -49,6 +49,7 @@
 
 use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
@@ -93,6 +94,7 @@ pub struct Table<W, C = SystemClock> {
     nonce: [u8; 8],
     writes: u64,
     faults: Faults,
+    opened: Instant,
 }
 
 impl<W, C> fmt::Debug for Table<W, C> {
@@ -262,6 +264,7 @@ impl<W: Wire, C: Clock> Table<W, C> {
             nonce,
             writes: 0,
             faults: Faults::default(),
+            opened: Instant::now(),
         })
     }
 
@@ -316,6 +319,11 @@ impl<W: Wire, C: Clock> Exchange for Table<W, C> {
 
     fn namespace(&self) -> Namespace {
         self.namespace
+    }
+
+    fn pause(&mut self, us: u64) -> Option<u64> {
+        std::thread::sleep(Duration::from_micros(us));
+        Some(u64::try_from(self.opened.elapsed().as_micros()).unwrap_or(u64::MAX))
     }
 }
 
