@@ -1089,6 +1089,8 @@ struct Admitted {
     latched: Latched,
     rebooted: bool,
     owes: bool,
+    /// UNSENT: this gate admitted the restart and the phase has attempted no copy of it.
+    unsent: bool,
 }
 
 /// - Taken: `read` sets it when the grade is `Grade::Unhealthy(Reason::Takeover)`, over any earlier value, and
@@ -2083,6 +2085,7 @@ impl Gate {
                 latched: Latched::default(),
                 rebooted: false,
                 owes: self.seeded.is_some(),
+                unsent: false,
             });
         }
         if actions.iter().any(|admitted| admitted.action.retry > 0) {
@@ -2831,16 +2834,8 @@ impl Gate {
         if transfer {
             self.dispatched.insert(id.bytes());
         }
-    }
-
-    pub fn unsent(&mut self, id: ExitOperation, now_us: u64) {
-        let unreleased = |admitted: &&mut Admitted| {
-            admitted.action.id == id && admitted.progress == Progress::Unverified
-        };
-        if let Some(admitted) = self.actions.iter_mut().find(unreleased) {
-            admitted.action.admitted_us = now_us;
-            admitted.begun_us = Some(now_us);
-            admitted.stood_us = 0;
+        if let Some(row) = self.actions.iter_mut().find(|row| row.action.id == id) {
+            row.unsent = false;
         }
     }
 
@@ -3451,6 +3446,15 @@ impl Gate {
             Command::Resume => {
                 if self.unsurveyed() {
                     return (Decision::Refused(Reason::Rebuilding), None);
+                }
+                // UNSENT: a `Resume` that ends a halt starts the progress bound of each such restart anew, at the
+                // first tick that can deliver its copy (`Gate::deliverable`). Its evidence window stands.
+                if self.halt.is_some() {
+                    let unsent =
+                        |row: &&mut Admitted| row.unsent && row.progress == Progress::Unverified;
+                    for row in self.actions.iter_mut().filter(unsent) {
+                        (row.begun_us, row.stood_us) = (None, 0);
+                    }
                 }
                 self.halt = None;
                 self.changed |= self.began.against;
@@ -4427,6 +4431,7 @@ impl Gate {
             latched: Latched::default(),
             rebooted: false,
             owes: false,
+            unsent: target(&action).is_none(),
         });
         out.push(action);
     }

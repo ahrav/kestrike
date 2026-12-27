@@ -5938,25 +5938,77 @@ fn a_canary_whose_first_copy_its_host_s_health_withholds_past_the_progress_bound
 }
 
 #[test]
-fn the_status_names_the_host_s_health_while_it_withholds_a_canary_s_first_copy() {
+fn a_canary_whose_first_copy_its_host_s_health_withholds_seals_verifying_with_no_reason_up_to_the_halt()
+ {
     let (mut zone, _) = canary_admitted_under_a_short_bound();
     let unhealthy = crate::failover::report::Health::Unhealthy;
     zone.fixture.health.insert(OWNER, unhealthy);
-    let withheld = Some((State::Verifying, Some(Reason::HostUnhealthy)));
-    let read = |zone: &mut Zone| {
-        let survey = zone.survey();
-        let gate = survey.status().gate.as_ref();
-        gate.map(|gate| (gate.state, gate.reason))
-    };
-    for _ in 0..2 {
-        zone.step();
-        assert_eq!(zone.requests().len(), 0);
-        assert_eq!(read(&mut zone), withheld);
+    let mut read = Vec::new();
+    for tick in 1..=9 {
+        let part = zone.sealed();
+        let mut writer = crate::failover::report::status::tests::writer();
+        let sealed = writer.seal(core::slice::from_ref(&part), 1_750_000_000_000_000, 0);
+        assert!(sealed.is_ok(), "{tick}0 s: {:?}", sealed.err());
+        assert_eq!(zone.requests().len(), 0, "{tick}0 s");
+        read.push((part.gate_state, part.gate_reason));
     }
+    let halted = (Some(State::Halted), Some(Reason::ProgressUnverified));
+    let at = read.iter().position(|pair| *pair == halted);
+    let at = at.expect("the gate halts at the progress bound");
+    assert!(at >= 6, "{read:?}");
+    // The part of a tick is the status ahead of its actuation, so the first reads the admission.
+    assert_eq!(read[0], (Some(State::Admitting), None));
+    let verifying = (Some(State::Verifying), None);
+    assert!(
+        read[1..at].iter().all(|pair| *pair == verifying),
+        "{read:?}"
+    );
+    assert!(read[at..].iter().all(|pair| *pair == halted), "{read:?}");
+}
+
+#[test]
+fn a_resume_under_an_operator_s_hold_longer_than_the_progress_bound_halts_nothing_and_the_copy_leaves_behind_it()
+ {
+    let (mut zone, id) = canary_admitted_under_a_short_bound();
+    let unhealthy = crate::failover::report::Health::Unhealthy;
+    zone.fixture.health.insert(OWNER, unhealthy);
+    let mut halted = false;
+    for _ in 1..=9 {
+        halted = zone.decided(Vec::new()).2 == State::Halted;
+        if halted {
+            break;
+        }
+    }
+    assert!(halted, "the gate halts at the progress bound");
     zone.fixture.health.remove(&OWNER);
-    zone.step();
-    assert_eq!(zone.requests().len(), 1);
-    assert_eq!(read(&mut zone), Some((State::Verifying, None)));
+    zone.hold(true);
+    let (sent, decisions, state, _) = zone.decided(vec![Command::Resume]);
+    assert_eq!((sent, decisions), (0, vec![Decision::Accepted]));
+    assert_ne!(state, State::Halted, "the resume's tick");
+    // The bound of the fixture is 60 s: ten ticks under the hold pass it.
+    for tick in 1..=10 {
+        let (sent, _, state, reason) = zone.decided(Vec::new());
+        let held = (0, State::Held, Some(Reason::OperatorHold));
+        assert_eq!((sent, state, reason), held, "{tick}0 s under the hold");
+    }
+    zone.hold(false);
+    let mut left = None;
+    for tick in 1..=3 {
+        let (sent, _, state, reason) = zone.decided(Vec::new());
+        assert_ne!(
+            state,
+            State::Halted,
+            "{tick}0 s behind the hold: {reason:?}"
+        );
+        if sent == 1 {
+            left = Some(tick);
+            break;
+        }
+    }
+    assert!(left.is_some(), "the copy leaves behind the hold");
+    let request = zone.requests()[0];
+    let delivered = (request.kind, request.operation, request.owner);
+    assert_eq!(delivered, (Kind::Restart, id, host(OWNER)));
 }
 
 #[test]
