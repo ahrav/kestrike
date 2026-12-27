@@ -1213,6 +1213,7 @@ pub(crate) fn reusing<C: Call>(
     connect: impl FnOnce(&Exercise, &Pattern, &Opening) -> Result<C, String>,
     clock: &mut dyn FnMut() -> Option<u64>,
 ) -> i32 {
+    let _said = super::super::cell::said::Deferred::begin();
     let input = [("WORKLOAD", exercise.workload.as_path())];
     let hold = outside_state(&exercise.base.state, &input)
         .and_then(|()| commands::state_held(&exercise.base.state, owner));
@@ -3275,6 +3276,7 @@ fn concluded(
     book: Book,
     out: &mut impl Write,
 ) -> i32 {
+    let _said = super::super::cell::said::Deferred::begin();
     let witnesses = (reads.session, reads.adopted);
     let judgment = read_start(exercise, sampled, witnesses, handed)
         .map_err(|why| (None, why))

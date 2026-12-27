@@ -9199,6 +9199,32 @@ fn a_start_refused_for_its_reserve_frees_the_lifecycle_lock_ahead_of_a_stalled_d
 }
 
 #[test]
+fn a_gated_probe_whose_owner_ends_the_connection_frees_the_lifecycle_lock_ahead_of_a_stalled_diagnostic()
+ {
+    use std::os::unix::ffi::OsStringExt;
+    const ROOT: &str = "KESTRIKE_CELL_CASE_STALLED_PROBE";
+    if let Some(root) = stalled_child_root(ROOT) {
+        super::super::gated::boundary_tests::probed_an_owner_that_ends_the_connection(&root);
+        return;
+    }
+    let case = concat!(
+        "storage::device::spdk::hardware_tests::cell::commands_tests::",
+        "a_gated_probe_whose_owner_ends_the_connection_frees_the_lifecycle_lock_ahead_of_a_stalled_diagnostic",
+    );
+    let scratch = Scratch::new();
+    let root = scratch.path();
+    let state = || {
+        let path = std::fs::read(root.join("state"))?;
+        Ok::<_, std::io::Error>(std::path::PathBuf::from(std::ffi::OsString::from_vec(path)))
+    };
+    let (text, ended) = stalled(case, (ROOT, root), || lifecycle(&state()?));
+    assert_eq!(text, "cell: the owner ended the connection\n");
+    let exit = std::fs::read_to_string(root.join("ended"));
+    assert_eq!(exit.as_deref().ok(), Some("1"), "the child's end: {ended}");
+    assert!(ended.success(), "{ended}");
+}
+
+#[test]
 fn an_owner_refused_at_its_entry_frees_the_owner_lock_ahead_of_a_stalled_diagnostic() {
     use super::exercise::{OWNER_LOCK, OWNER_RESERVE, SCAN_ENTRIES};
     const ROOT: &str = "KESTRIKE_CELL_CASE_STALLED_ENTRY";
