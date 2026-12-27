@@ -1116,8 +1116,9 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   the open it sent to this process of the loop, and from no published status: a status published ahead of an
   open still reads no `gate`, and one an earlier process published still reads that process's gate. It sends no
   command and no rebuild as a probe: `ZoneLoop::rebuild_deploy` answers `None` for a loop with no open phase,
-  and on an open phase whose gate has not rebuilt it succeeds and gives the loop the moves of the lists it
-  carries, an empty list included. A read of the loop that tells a closed phase from an open one and changes
+  and on an open phase whose gate has not rebuilt it is a rebuild as any other: one that the gate refuses
+  (`RebuildError`) changes no row or move and leaves the gate in its rebuild wait, and one that the gate takes
+  gives the loop the moves of the lists it carries, an empty list included. A read of the loop that tells a closed phase from an open one and changes
   nothing is `TBD - BLOCKS EXECUTION`. A loop in a new process holds a halt of the gate its predecessor lost only where the record it takes holds it or its open names that gate unread: with neither, behind a halt latched later than the record, a rebuild restores the unreleased actions without it, and the loop sends a restored action again where its delivery checks pass. A status the loop publishes shows no halt that the
   deploy phase behind its survey latches: `ZoneLoop::actuate` runs the deploy phase behind the survey it
   actuates, and the survey's status reads the gate ahead of that phase (`status` in
