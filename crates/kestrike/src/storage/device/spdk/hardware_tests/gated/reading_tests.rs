@@ -9383,11 +9383,7 @@ fn a_start_past_its_activation_refuses_an_earlier_cycle_s_roots_and_formats_over
     assert_eq!(trip, None, "the start that zeroed a unit writes no root");
     assert_eq!(
         (ended.open, ended.code.as_str(), ended.reason.as_deref()),
-        (
-            Opened::Refused,
-            "MetadataOutcome::Bootstrapping",
-            Some("Exit::Rerun Cleared")
-        ),
+        (Opened::Refused, "Exit::Rerun Cleared", None),
         "{ended:?}"
     );
     let block = left.start as usize..left.start as usize + left.len as usize;
