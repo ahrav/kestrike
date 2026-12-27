@@ -53,6 +53,10 @@ const FORMATS: [Format; 10] = [
 ];
 
 fn main() -> ExitCode {
+    if let Err(error) = kestrike::soak::limits_as_errors() {
+        cli::report(format_args!("signal handlers: {error}"));
+        return ExitCode::from(cli::EXIT_OPEN);
+    }
     let words: Vec<OsString> = std::env::args_os().skip(1).collect();
     if version::asked(&words) || words.first().is_some_and(|word| word == "version") {
         return ExitCode::from(version::answer("kestrike-reconciler", REVISION, &FORMATS));
@@ -147,10 +151,6 @@ fn check(config: &Path, candidate: &Path, words: &Words) -> u8 {
 }
 
 fn install(order: &Order<'_>) -> u8 {
-    if let Err(error) = kestrike::soak::limits_as_errors() {
-        cli::report(format_args!("signal handlers: {error}"));
-        return cli::EXIT_OPEN;
-    }
     let shown = order.candidate.display();
     match install::install(order, &mut Real) {
         Ok(installed) => {
@@ -173,10 +173,6 @@ fn install(order: &Order<'_>) -> u8 {
 }
 
 fn init(service: &Service) -> u8 {
-    if let Err(error) = kestrike::soak::limits_as_errors() {
-        cli::report(format_args!("signal handlers: {error}"));
-        return cli::EXIT_OPEN;
-    }
     let locked = LockedState::create(service.state());
     match locked
         .as_ref()

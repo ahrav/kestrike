@@ -39,7 +39,11 @@ keeps its 5. The command's work stands as it stands at exit 0. The line of
 `install` ends `; candidate <path>: installed as directory file ...`, the
 text of its second report line, with the kept copy and both digests. `run`
 prints a status line each tick and no report: a status line that standard
-output refuses is dropped, and the run goes on.
+output refuses is dropped, and the run goes on. Every command ignores
+`SIGXFSZ` from its start, ahead of its first line, so a standard error at
+the process's file size limit takes no line, the exit status stays what
+the command's work gives, as the 2 of a refused command line or
+configuration, and no command ends by that signal.
 
 - `init` validates the configuration and every file it names, creates the
   state directory with mode 0700 when it is absent (its parent must exist),

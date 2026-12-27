@@ -849,6 +849,54 @@ mod init {
         }
     }
 
+    #[test]
+    fn a_refusal_with_standard_error_at_the_file_size_limit_exits_2_and_by_no_signal() {
+        use std::os::unix::process::ExitStatusExt;
+        let scratch = Scratch::new("refusal-limit");
+        let config = scratch.config(|config| config["format"] = json!(1));
+        let candidate = scratch.path().join("directory.json");
+        let full = "x".repeat(LIMIT as usize);
+        let loaded = |name: &'static str| -> (&str, Vec<&std::ffi::OsStr>) {
+            (
+                name,
+                vec![name.as_ref(), "--config".as_ref(), config.as_os_str()],
+            )
+        };
+        let mut checked = loaded("check");
+        checked
+            .1
+            .extend(["--candidate".as_ref(), candidate.as_os_str()]);
+        let unworded = ("check with no candidate", loaded("check").1);
+        let rows = [
+            loaded("init"),
+            loaded("run"),
+            loaded("verdict"),
+            checked,
+            unworded,
+        ];
+        for (row, (name, args)) in rows.into_iter().enumerate() {
+            let plain = binary(&args);
+            assert_eq!(plain.status.code(), Some(2), "{name}");
+            assert!(
+                !plain.stderr.is_empty(),
+                "{name}: the run owes standard error a line"
+            );
+            let log = scratch.write(&format!("refusal-{row}"), &full);
+            let at_limit = fs::OpenOptions::new().append(true).open(&log).unwrap();
+            let mut limited = Command::new(env!("CARGO_BIN_EXE_kestrike-reconciler"));
+            limited.args(&args);
+            limit_child(&mut limited);
+            let limited = limited.stderr(at_limit).output().unwrap();
+            assert_eq!(
+                (limited.status.signal(), limited.status.code()),
+                (None, Some(2)),
+                "{name}"
+            );
+            assert!(limited.stdout.is_empty(), "{name}: {limited:?}");
+            assert_eq!(fs::read_to_string(&log).unwrap(), full, "{name}");
+        }
+    }
+
     /// `/proc/self/root` names the process's root, so the path reaches the configuration file through links of
     /// procfs. `init` and `run` load by the walk, which refuses such a link by name, ahead of the state
     /// directory's creation. `verdict` loads as the kernel resolves the path, so it reads the file and refuses
