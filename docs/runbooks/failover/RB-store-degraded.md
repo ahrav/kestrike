@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 36 |
+| Revision | 37 |
 | Status | DRAFT |
 | Outcome | Outage: the store answers again and the held work drains with no operator write. Restore: the reconciler stays stopped and the case is escalated with one of two statements. Either the fleet is closed on the restored table: no process that opened `{store_table}` before the restore runs on it, by step R2's evidence or because the name was never rebound. Or the fleet is not shown closed. This runbook has no reopen step. A host owner's failed watermark log: the withdrawal is read and the repair is escalated, and the log is neither deleted nor reset. |
 | Applies to / excludes | A store that fails or times out requests (an outage), and a store table that was restored, recreated or went back (a restore), and a host owner's store client that withdrew because its own watermark log failed. Excludes one shard whose records do not decode (the store guide's entry for `store-unread`), a restart hold on one store error other than `unknown` ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)) and a recovery write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). |
@@ -436,7 +436,16 @@ of each shard's generation above every generation issued before the restore.
   `exec 8<{hold_file} && flock --nonblock 8 && [ /dev/fd/8 -ef {hold_file} ] && echo locked`. Read no hold and write no line without `locked`. Where the open
   fails, the file stands as a hold, as the rule below states, and so does a name that no longer names
   the locked file, where the comparison behind the `flock` fails. Where the `flock` exits 1,
-  take the lock again until the Timeout has passed. A run makes an act on a unit only behind its own
+  take the lock again until the Timeout has passed. A `flock` that exits 1 and a comparison that fails print
+  no word: a lock line that prints no error and no `locked` ended at one of them, and no line of the file
+  names a process that holds the lock. Find the holder: behind `exec 8<&-`, `lsof {hold_file}` lists each
+  process that has the file open and exits 1 with no row where none has, and
+  `ps -ww -o pid,user,lstart,tty,args -p <pid>` prints the user, the start, the terminal and the command
+  of each. The lock is held through a descriptor of the file, by a shell that took it, of another run or
+  of this run where the shell was lost and still runs, or by a command that such a shell started and that
+  still runs with that descriptor. `lslocks` of util-linux 2.37.4 lists the lock under the process ID of
+  the `flock` command, which has ended, with no path, and prints no row for a process that holds it.
+  Record the listing in the Evidence. A holder of another run is that run's to release. A run makes an act on a unit only behind its own
   `hold` line shown written, as the rule below states: a unit whose lock is not taken inside the Timeout,
   and a unit whose file took no `hold` line of this run, is disabled by nothing and stopped by nothing
   here, and counts as not shown held (the Deviation).
@@ -489,7 +498,8 @@ of each shard's generation above every generation issued before the restore.
   word that no other run in the file uses, the operator's login joined by `-` to the run's start time,
   behind `to:<host>:` for a takeover's run alone. A run whose
   name already stands in the file from another run takes another name ahead of its `hold` line, and a run
-  uses one name in its `hold`, `held` and `end` lines, also where it resumes from a lost shell. `<time>` is
+  uses one name in its `hold`, `held` and `end` lines, also where it resumes from a lost shell. A lost
+  shell that still runs keeps the lock it took, and this step's Retry or reconcile ends it first. `<time>` is
   the word that `date -u +%Y-%m-%dT%H:%M:%SZ` prints. A reading of `is-enabled` or `is-active` that printed
   nothing is written `unknown`. A line of another form keeps every start blocked until `{escalation_store}`
   resolves it.
@@ -652,7 +662,9 @@ of each shard's generation above every generation issued before the restore.
   a second unit, a trigger or a link, or whose start paths were not read; and for a host whose processes list a run of the
   program behind the stop, or were not listed.
 - **Retry or reconcile:** a run that lost its shell takes the unit's lock again, cuts a torn tail and reads
-  the holds. Its
+  the holds. Where that lock is not taken and the Action's listing shows the lost shell, by its user, its
+  start, its terminal and its command, the run ends that shell first, `kill -HUP <pid>`, and makes the
+  listing again: the lock is free once the listing exits 1 with no row. Its
   `hold` line with no `held` line: make the disable and the stop of the Action and write the `held` line.
   No `hold` line of its own: it made no act on the unit, since each act stands behind that line's
   `written`, so take the Action from its first read of the unit.

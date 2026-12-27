@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 44 |
+| Revision | 45 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -781,7 +781,9 @@
   among them. Make that one repair or that one start under the lock and release the lock behind it. Where a
   hold stands at that read, or the lock is not taken, start
   nothing and repair nothing, whatever the exit status reads: a repair that this step made earlier stays as it
-  was made, and no start follows it. A hold that stands shows that this unit starts nothing. It can be a
+  was made, and no start follows it. Where the lock is not taken, find its holder by the listing of
+  [step R1's Action](RB-store-degraded.md#step-r1-stop-the-reconciler-before-the-restore), record the
+  listing and escalate to `{escalation_owner}` with it. A hold that stands shows that this unit starts nothing. It can be a
   takeover's: the `<run>` word of its `hold` line then opens with `to:<host>:` and names the host the zone
   was going to. It does not show that the zone's reconciler runs there, since the takeover writes the line
   ahead of that host's first start, and a takeover that was cut leaves it standing as a completed one
