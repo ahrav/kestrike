@@ -2,7 +2,11 @@
 
 use std::io::Write;
 
-use super::{Entry, Line, Row, Schedule, Section, Unbuilt, line, open_rows, open_rows_within};
+use super::{
+    Entry, LINES_BYTES, Line, ROW_BYTES, Row, Schedule, Section, Text, Unbuilt, line, open_rows,
+    open_rows_within, room, text_bound,
+};
+use crate::heap::{asked, limited};
 use crate::measure::bounds::COUNT_MAX;
 use crate::measure::tape::{self, TapeError};
 use crate::measure::workload::Workload;
@@ -489,4 +493,134 @@ fn the_schedule_of_the_fixture_workload_is_the_fixture_reader_s() {
     }
     let (first, other) = (taped(3), taped(5));
     assert_ne!(first.open, other.open, "each seed has its own tape");
+}
+
+/// Each list of a schedule and the text of its tape take their room through one reservation that can fail. A
+/// reservation of more bytes than `isize::MAX` is refused with its name and its bytes and asks the allocator
+/// for nothing: 2^59 open rows of 16 bytes each, and 2^63 classes of a section or bytes of the text, one byte
+/// above `isize::MAX`. A reservation that cannot fail panics on each of them. A reservation the allocator
+/// takes gives a list of no member with room for its count, asked for once.
+#[test]
+fn a_reservation_of_more_bytes_than_isize_max_is_refused_with_nothing_asked_of_the_allocator() {
+    assert_eq!(size_of::<Entry>(), 16);
+    let over = isize::MAX as u128 + 1;
+    let open = "the schedule's open section";
+    let (refused, bytes) = asked(|| room::<Entry>(open, over / 16));
+    assert!(matches!(refused, Err(Unbuilt::Room(of, room)) if of == open && room == over));
+    assert_eq!(bytes, 0, "nothing is asked of the allocator");
+    for of in [
+        "the schedule's load section",
+        "the schedule's saturation section",
+        "the tape's text",
+    ] {
+        let (refused, bytes) = asked(|| room::<u8>(of, over));
+        let refused = refused.unwrap_err();
+        assert!(matches!(refused, Unbuilt::Room(named, room) if named == of && room == over));
+        assert_eq!(bytes, 0, "nothing is asked of the allocator");
+        assert_eq!(
+            refused.to_string(),
+            format!("{of} finds no memory for its 9223372036854775808 bytes")
+        );
+    }
+    let (taken, bytes) = asked(|| room::<Entry>(open, 3000));
+    let taken = taken.expect("room for 3,000 rows");
+    assert_eq!((taken.len(), bytes), (0, 48_000));
+    assert!(taken.capacity() >= 3000);
+}
+
+/// A schedule whose room the allocator refuses is unbuilt ahead of its tape. The fixture workload's schedule
+/// asks for the 48,000 bytes of its open rows, 3,000 of 16 bytes, and for the 105,800 bytes that bound its
+/// tape's text: the 280 of the header's and the openings' lines, 64 rows of 55 bytes and 3,000 of 34. Under an
+/// allocator that refuses a request of the open rows' bytes, and under one that takes them and refuses the
+/// text's, the schedule is refused with what found no memory and the tape's writer is not called, where a
+/// reservation that cannot fail would end the process. Under an allocator that takes the text's bytes the
+/// schedule is the one built under no limit: the text asks for no room beyond its bound.
+#[test]
+fn a_schedule_whose_room_the_allocator_refuses_is_unbuilt_ahead_of_its_tape() {
+    let workload = workload();
+    assert_eq!(text_bound(&workload), 280 + 64 * 55 + 3000 * 34);
+    assert_eq!(text_bound(&workload), 105_800);
+    let unprinted = |_: &mut dyn Write| -> Result<(), TapeError> { panic!("the tape is printed") };
+    let refused = |limit: usize| {
+        let built = limited(limit, || {
+            Schedule::built(&workload, 3, COUNT_MAX, unprinted)
+        });
+        built.unwrap_err().to_string()
+    };
+    assert_eq!(
+        refused(47_999),
+        "the schedule's open section finds no memory for its 48000 bytes"
+    );
+    assert_eq!(
+        refused(105_799),
+        "the tape's text finds no memory for its 105800 bytes"
+    );
+    let whole = Schedule::of(&workload, 3).expect("the schedule is built");
+    let built = limited(105_800, || Schedule::of(&workload, 3));
+    assert_eq!(built.ok(), Some(whole));
+}
+
+/// The text of a tape takes no byte beyond its bound. A writer that prints the fixture's bound of 105,800
+/// bytes and one byte more ends the schedule's building with the refusal of a tape that is not written. A
+/// text with room for eight bytes takes eight and refuses the ninth with its buffer as it was: the buffer
+/// does not grow.
+///
+/// The bound holds the widest lines the tape's writer prints for a workload the tool builds a tape of: a
+/// header's line of 154 bytes, opening lines of 35, 50 and 41, and rows of 28, 34 and 27. The tape of the
+/// smallest workload the form admits under the widest header, a kind of 32 bytes and a seed of eight digits,
+/// holds 308 bytes, its header's line the 154, and is built inside its bound of 369.
+#[test]
+fn a_tape_s_text_takes_no_byte_beyond_its_bound() {
+    let over = Schedule::printed(&workload(), 3, |out| {
+        out.write_all(&[b'x'; 105_800])?;
+        Ok(out.write_all(b"x")?)
+    });
+    let unwritten = over.unwrap_err();
+    assert!(matches!(unwritten, Unbuilt::Tape(TapeError::Write(_))));
+    assert_eq!(
+        unwritten.to_string(),
+        "the tape is not written: its text passes the 105800 bytes that bound the tape of its workload"
+    );
+    let mut text = Text {
+        bytes: room("the tape's text", 8).expect("room for eight bytes"),
+        bound: 8,
+    };
+    text.write_all(b"12345678").expect("the bound's bytes");
+    let held = text.bytes.capacity();
+    let ninth = text.write_all(b"9").unwrap_err();
+    assert_eq!(
+        ninth.to_string(),
+        "its text passes the 8 bytes that bound the tape of its workload"
+    );
+    assert_eq!(
+        (text.bytes.as_slice(), text.bytes.capacity()),
+        (&b"12345678"[..], held)
+    );
+
+    let widest = [
+        "{\"form\":1,\"kind\":\"kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk\",\"seed\":16777215,\"workload_sha256\":\"0000000000000000000000000000000000000000000000000000000000000000\"}\n",
+        "{\"section\":\"load\",\"rows\":33554432}\n",
+        "{\"section\":\"open\",\"rows\":33554432,\"rate\":1000000}\n",
+        "{\"section\":\"saturation\",\"rows\":33554432}\n",
+        "[null,\"fill\",33554431,63,1]\n",
+        "[86399999999,\"get\",67108863,63,1]\n",
+        "[null,\"get\",33554431,63,1]\n",
+    ];
+    assert_eq!(widest.map(str::len), [154, 35, 50, 41, 28, 34, 27]);
+    assert_eq!((LINES_BYTES, ROW_BYTES), (154 + 35 + 50 + 41, [28, 34, 27]));
+    let kind = "k".repeat(32);
+    let smallest = format!(
+        r#"{{"kind":"{kind}","inputs":[],"sizes":{{"object_bytes":[1],"metadata_bytes":[0],"weights":[1],"large_object_bytes":1,"volume_gib":1,"population_objects":1,"keys":"uniform"}},"rates":{{"concurrency":1,"requests_per_second":1,"miss_share":0.25,"raw_flush":false}},"durations":{{"steady_s":1,"saturation_s":1,"restart_span_s":1,"refill_cap_s":1}},"seeds":[16777215]}}"#
+    );
+    let smallest = Workload::read(smallest.as_bytes()).expect("the smallest workload reads");
+    let mut tape = Vec::new();
+    tape::write(&smallest, 16_777_215, &mut tape).expect("the tape is written");
+    let header = tape.iter().position(|byte| *byte == b'\n');
+    assert_eq!((header, tape.len()), (Some(153), 308));
+    assert_eq!(text_bound(&smallest), 369);
+    let built = Schedule::of(&smallest, 16_777_215).expect("the smallest tape is inside its bound");
+    assert_eq!(
+        (built.open().len(), built.load(), built.saturation()),
+        (1, &[0][..], &[0][..])
+    );
 }
