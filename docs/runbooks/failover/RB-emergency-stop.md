@@ -63,18 +63,11 @@ flight beside it (`room`); a gate rebuilt with no record of the abandoned action
 able to take over while the owner restarts. Step 4 therefore keeps the zone's dispatch stopped until each
 abandoned action is accounted for.
 
-### The code at step 1
-
-- **Action:** `gate.abandoned` in `status.json` lists the abandons that the gate now open holds and whose request can still run, the controller's own among them (step 4).
-  A gate that took the record of the gate before it lists that gate's abandons too, and an abandon of a gate whose record was not handed on stands in that log alone.
-
 ### The code at step 2
 
 - **Precondition:** `ZoneLoop::command` refuses a command, in this order, `Closed` while no deploy phase is open, `Ahead` for a `Start`, a `Rollback` or a `Resume` whose order carries a `started_s` above the open phase's, `Full` when `COMMANDS_MAX` (64) commands wait for the next phase, and `Oversized` for a `Start` or a `Rollback` whose release lists more than `MAX_HOSTS` (4,096) colors or more than 4,097 format sets (`failover/zone_loop/deploy.rs`).
   A refused command was never queued and takes no decision; a queued command waits for its decision on a later deploy phase, across ticks that read no zone.
-- **Action:** Once `observed_us` reads at or above the `until_us` of the authorization the gate holds, with the decision of every command sent before the stop read (the Precondition), the gate admits no wave action and delivers no restart request of that release (`Authorization` and `fn deliverable` in `failover/rollout/gate.rs`).
-  A copy of a command that the gate already decided installs nothing: it reads its first answer, or `overtaken` once the gate decided a later order ([RB-wave](RB-wave.md), ORDERED).
-  A `Start` or a `Rollback` of the held release for the held color that left before the stop under an order the gate had not yet decided installs under the expiry it carries, one below the held one included (`Gate::start_head`), so the end is the expiry of the present installation, with its renewals.
+- **Action:** A copy of a command that the gate already decided installs nothing: it reads its first answer, or `overtaken` once the gate decided a later order ([RB-wave](RB-wave.md), ORDERED).
   The loop's clock starts again with each run of the reconciler's process, and `status.json` stays as the last tick that published left it (`fn publish` in `crates/kestrike-reconciler/src/status.rs`), so a document that an earlier run or a stopped loop left can read at or above an `until_us` that the live loop's clock has not reached.
   A document's `gate` is the outcome of the last deploy phase that ran before its tick (`fn status` in `failover/zone_loop/deploy.rs`), and a tick runs a deploy phase only inside a `ZoneLoop::actuate` call the loop accepts: `fn admits` refuses a call a tick period or more behind its survey.
   A tick with a refused call, or with none, leaves the earlier outcome in the documents that follow; a survey that could not read the zone puts `Held` or the latched `Halted` in its place.
@@ -83,8 +76,6 @@ abandoned action is accounted for.
   The gate then reads `Held` with `Resumed` during the retry's backoff, `Held` with `Moved` or the reason of a refused admission check, `Verifying` under a refusal the gate waits out (`Busy`, `HostCap`, `HandoffCap` or `Spacing`), and `Admitting` on the tick that admits the retry.
   A `Busy` for another unreleased action of the gate on the handoff's host or on its target reads `Held`, not `Verifying` ([RB-wave](RB-wave.md) step 4).
   The retry is an unreleased action under a new id; an `Abandon` of the handoff it replaced abandons the retry.
-  An abandon under a current authorization ends its action, and the wave can fill the action's slot again once a tick reads an end of its request.
-- **Expected invariant:** **Limit:** no command of the gate stops admissions sooner than the authorization's end, an `Abandon` of the release's canary excepted, behind which the release admits no further action in the zone (Rollback or roll-forward), so the stop is as fast as the controller is and no faster than the authorization's remaining life.
 - **Timeout:** An `Abandon` that `ZoneLoop::command` refuses was never queued, and its resend meets the queue as it then stands: `Closed` until a deploy phase opens, and `Full` until the next deploy phase takes the queue.
   `Oversized` answers a `Start` or a `Rollback` alone, where neither `Closed` nor `Full` answers first, until the release is cut to its bounds.
   `Ahead` answers a `Start`, a `Rollback` or a `Resume` alone, where `Closed` does not answer first, until the command carries an order of the open phase's `started_s` ([RB-wave](RB-wave.md), ORDERED).
@@ -96,13 +87,11 @@ abandoned action is accounted for.
 - **Action:** The send needs no command and no authorization, so it goes on under the controller's stop, under a latched halt and under a hold.
   No copy leaves where no deploy phase runs over a zone view, which is while the loop's actuation is stopped, while the deploy phase is closed and on a tick whose zone view is unread; on a tick that reads no record of the shard at the action's tenure; and in the rebuild wait of a gate that a reopen over no halt made new, which holds no row until its rebuild takes the handed record.
   A later deploy phase sends again once none of these holds and the interval has passed.
-- **Timeout:** A deploy phase sends a copy of an action only while its gate holds the action unreleased, with the shard record at the action's tenure and no entry of the owner for the action's shard at that tenure naming the operation (`ZoneLoop::deploy` and `Deploy::resend` in `failover/zone_loop/deploy.rs`).
-  `Gate::tick` takes a queued `Abandon` ahead of that phase's sends, so the phase whose decision of the `Abandon` reads `Accepted` and each later phase of that gate send none; a `Refused` decision releases nothing and starts no bound.
 - **Deviation:** The takeover of the shard's standby, or the bump of the process that starts next on the host, moves the record past the action's tenure, and the gate reads that end and frees the slot, behind the host's own bump once a fresh report of the host shows the shard serving at the new tenure.
 
 ### Step 1: Stop the wave's dispatch at the controller
 
-Beside this step: [the controller's rules](../../agents/deploy-controller.md#step-1-of-rb-emergency-stop-stop-the-waves-dispatch-at-the-controller) and [what the code does](#the-code-at-step-1).
+Beside this step: [the controller's rules](../../agents/deploy-controller.md#step-1-of-rb-emergency-stop-stop-the-waves-dispatch-at-the-controller).
 
 - **Effect:** REVERSIBLE, HIGH-BLAST-RADIUS; EMERGENCY-BYPASS while its gate holds, otherwise TWO-PERSON-REQUIRED
 - **Precondition:** the entry conditions; the qualifying page is recorded with its alarm id, or `{approver}`, not
@@ -134,7 +123,10 @@ Beside this step: [the controller's rules](../../agents/deploy-controller.md#ste
   under this wave's authorization or an earlier one: each is an abandoned action of step 4, since a request sent
   for an action abandoned in an earlier wave can still reach its owner. That readback is `TBD - BLOCKS EXECUTION`,
   as step 2's target proof states; until it exists the controller's own abandons cannot be listed, so step 4
-  cannot let dispatch resume: keep it stopped and escalate to `{escalation_owner}`.
+  cannot let dispatch resume: keep it stopped and escalate to `{escalation_owner}`. `gate.abandoned` in
+  `status.json` lists the abandons that the gate now open holds and whose request can still run, the
+  controller's own among them (step 4). A gate that took the record of the gate before it lists that gate's
+  abandons too, and an abandon of a gate whose record was not handed on stands in that log alone.
 - **Expected invariant:** the controller sends no new renewal of the wave's authorization, and no deploy command
   of the zone leaves the controller. A `Start` or a `Rollback` of the release that the controller sent before
   the stop and whose decision is unread can still install a later authorization (`Gate::start`).
@@ -170,8 +162,11 @@ Beside this step: [what the code does](#the-code-at-step-2).
   (`fn document` in `crates/kestrike-reconciler/src/status.rs`); the deploy phase of that tick hands the gate a
   reading of the same clock at or above it (`fn admits` in `failover/zone_loop/actuate.rs`). `observed_at_us` is
   the wall clock, in microseconds since the Unix epoch, and no input of the gate: the loop's clock counts from the
-  run's start, so against an `until_us` minted on it the wall clock shows a current authorization as ended. Where a `Start`
-  or a `Rollback` of the release sent before the stop installed a later authorization (`Gate::start`), the gate holds that one, and the `until_us` step 1 recorded is not the end. Where the gate holds no wave of any release, as behind a stop for a queued `Start` or `Rollback` that then read `Refused`, there is no `until_us` to wait for: the abandons go out behind the decisions of the Precondition and the readback that the gate holds no wave: from format 11 on, `gate.release` `null` beside `gate.rebuilt` true in a document taken under the rule of this field's next sentences; below format 11, `Idle` with `NoWave` in a document behind the deciding phase, with no action left to abandon, and `TBD - BLOCKS EXECUTION` under any other pair of such a document, which prints `state` and `reason` alone. From format 11 on a document prints, as
+  run's start, so against an `until_us` minted on it the wall clock shows a current authorization as ended. Once
+  `observed_us` reads at or above the `until_us` of the authorization the gate holds, with the decision of every
+  command sent before the stop read (the Precondition), the gate admits no wave action and delivers no restart
+  request of that release (`Authorization` and `fn deliverable` in `failover/rollout/gate.rs`). Where a `Start`
+  or a `Rollback` of the release sent before the stop installed a later authorization (`Gate::start`), the gate holds that one, and the `until_us` step 1 recorded is not the end. A `Start` or a `Rollback` of the held release for the held color that left before the stop under an order the gate had not yet decided installs under the expiry it carries, one below the held one included (`Gate::start_head`), so the end is the expiry of the present installation, with its renewals. Where the gate holds no wave of any release, as behind a stop for a queued `Start` or `Rollback` that then read `Refused`, there is no `until_us` to wait for: the abandons go out behind the decisions of the Precondition and the readback that the gate holds no wave: from format 11 on, `gate.release` `null` beside `gate.rebuilt` true in a document taken under the rule of this field's next sentences; below format 11, `Idle` with `NoWave` in a document behind the deciding phase, with no action left to abandon, and `TBD - BLOCKS EXECUTION` under any other pair of such a document, which prints `state` and `reason` alone. From format 11 on a document prints, as
   `gate.release.until_us`, the end the gate held at the last deploy phase before the document's tick, so the
   document of the tick whose deploy phase accepts a renewal still prints the earlier end. Take the end from a
   document of the same run whose `tick` is above the tick whose deploy phase decided the last command sent
@@ -189,10 +184,16 @@ Beside this step: [what the code does](#the-code-at-step-2).
   Timeout states for such a gate, and stays unsent without it. The gate
   reads `Held` with reason `Authorization` only when nothing earlier masks it: a latched `Halted`, another `Held`
   reason or `Done` can show instead; do not send `Resume` to reveal the reason. If neither proof
-  shows the end, and no readback shows that the gate holds no wave, keep dispatch stopped and escalate. Then, and not before, send `Abandon { id }` for each unreleased action through the controller's command path (`{controller_abandon}`; the path into `ZoneLoop::command` has no production caller on this tree: `TBD - BLOCKS EXECUTION`). A request already sent for an abandoned action may still
+  shows the end, and no readback shows that the gate holds no wave, keep dispatch stopped and escalate. Then, and not before, send `Abandon { id }` for each
+  unreleased action through the controller's command path (`{controller_abandon}`; the path into
+  `ZoneLoop::command` has no production caller on this tree: `TBD - BLOCKS EXECUTION`): an abandon under a current
+  authorization ends its action, and the wave can fill the action's slot again once a tick reads an end of its request. A request already sent for an abandoned action may still
   reach its owner and start its exit; [step 4](#step-4-account-for-each-abandoned-action-then-decide-the-way-forward)
   keeps the zone's dispatch stopped until that is ruled out.
-- **Expected invariant:** no wave admission after the authorization's end. The operator's zone hold stops the gate's admissions and sends from the tick
+- **Expected invariant:** no wave admission after the authorization's end. **Limit:** no command of the gate stops
+  admissions sooner than the authorization's end, an `Abandon` of the release's canary excepted, behind which the
+  release admits no further action in the zone (Rollback or roll-forward), so the stop is as fast as the controller is and no faster than
+  the authorization's remaining life. The operator's zone hold stops the gate's admissions and sends from the tick
   that admits it and withholds each new attach of the zone as well; it is set by [RB-zone-hold](RB-zone-hold.md)
   under that runbook's approvals and is no step of this one. A `Handoff` command needs no authorization, and an unreleased transfer keeps
   its deliveries; step 1 keeps the controller from sending new ones, and its abandon here drops it.
@@ -260,7 +261,7 @@ Beside this step: [what the code does](#the-code-at-step-2).
 
 ### Step 4: Account for each abandoned action, then decide the way forward
 
-Beside this step: [the controller's rules](../../agents/deploy-controller.md#step-4-of-rb-emergency-stop-account-for-each-abandoned-action-then-decide-the-way-forward) and [what the code does](#the-code-at-step-4).
+Beside this step: [what the code does](#the-code-at-step-4).
 
 - **Effect:** READ-ONLY
 - **Precondition:** steps 1 and 2, whether or not step 3 ran; the controller's dispatch is still stopped for the
@@ -330,7 +331,8 @@ Beside this step: [the controller's rules](../../agents/deploy-controller.md#ste
   two checks and its read of the same two lists and of the shard records. A `Start` that renews a held rollback release on a gate that took its wave at a rebuild goes through RB-rollback step 2 as well, whose precondition takes it by the held release and not by the command.
 - **Expected invariant:** every in-flight action ends by its evidence or an `Abandon`, and no deploy command is
   sent in the zone while an abandoned action's request can still withdraw its owner or an abandoned transfer's
-  write can still commit.
+  write can still commit. The gate keeps each abandoned action's host out of every admission until a tick reads an end of its request, and would accept
+  a command for another host after the abandons: the controller's stop is the hold for the zone.
 - **Timeout:** none for the three proofs. The bound on a copy that never arrives: `TBD - BLOCKS EXECUTION` (no
   production request transport exists on this tree; `RequestSink` in `failover/zone_loop/sources.rs`).
   [RB-activation](RB-activation.md#step-7-a-planned-request-in-transit-has-a-bound) keeps the production gate
@@ -349,7 +351,12 @@ Beside this step: [the controller's rules](../../agents/deploy-controller.md#ste
   ([RB-activation](RB-activation.md#step-7-a-planned-request-in-transit-has-a-bound)): until it exists, and
   wherever the entry's session is unread, the three
   proofs alone end the wait.
-  The bound counts from the last copy of the operation that a loop can still send. A rebuild that takes a controller's log that still counts the action in flight, and no handover that holds its row abandoned, on a gate without that row, makes it unreleased again (`Gate::rebuild`), and so does a rebuild that takes a handover read ahead of that `Abandon` and leaves the action's row unreleased, which the rebuild of a record from a reopen's rebuild wait under a log that leaves the action out does not ([RB-wave](RB-wave.md) step 3): the action returns to step 2 for a new `Abandon`, and its copies can leave
+  The bound counts from the last copy of the operation that a loop can still send. A deploy phase sends a copy
+  of an action only while its gate holds the action unreleased, with the shard record at the action's tenure
+  and no entry of the owner for the action's shard at that tenure naming the operation (`ZoneLoop::deploy` and `Deploy::resend` in
+  `failover/zone_loop/deploy.rs`). `Gate::tick` takes a queued `Abandon` ahead of that phase's sends, so the
+  phase whose decision of the `Abandon` reads `Accepted` and each later phase of that gate send none; a
+  `Refused` decision releases nothing and starts no bound. A rebuild that takes a controller's log that still counts the action in flight, and no handover that holds its row abandoned, on a gate without that row, makes it unreleased again (`Gate::rebuild`), and so does a rebuild that takes a handover read ahead of that `Abandon` and leaves the action's row unreleased, which the rebuild of a record from a reopen's rebuild wait under a log that leaves the action out does not ([RB-wave](RB-wave.md) step 3): the action returns to step 2 for a new `Abandon`, and its copies can leave
   again, a restored first copy that waits behind a hold among them. A new gate, a successor's or that of a
   reopen over a gate with no halt, whose rebuild took no wave with a handover holds no wave and no
   authorization until a `Start` or a `Rollback` is decided `Accepted` on it (`Gate::rebuild` installs a wave
