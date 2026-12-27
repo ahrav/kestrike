@@ -494,3 +494,29 @@ fn a_fold_turns_the_list_to_the_tail_its_writer_session_draws() {
         );
     }
 }
+
+#[test]
+fn a_fold_raises_the_kept_run_to_the_longest_extent_its_lanes_installed() {
+    let storage = storage(SLOTS);
+    let live = storage.live_pool().unwrap();
+    let mut restored = bindings(&mut SplitMix64::new(5), 6, SLOTS);
+    let folds = [(&[2_u32, 5, 3][..], 5), (&[4, 1][..], 5), (&[7][..], 7)];
+    assert_eq!(live.telemetry().kept_run(), 0, "new tables keep no run");
+    for (units, kept) in folds {
+        let round: Vec<Restored> = restored.drain(..units.len()).collect();
+        let sized: Vec<Restored> = (round.iter().zip(units))
+            .map(|(binding, &units)| Restored {
+                locator: ExtentLocator::new(binding.id.slot_index() as u64, units).unwrap(),
+                ..*binding
+            })
+            .collect();
+        let mut access = live.lock().unwrap();
+        parallel(&mut access.tables(), live, &sized, 4, (Plant::None, None));
+        access.release();
+        assert_eq!(
+            live.telemetry().kept_run(),
+            kept,
+            "a fold of extents of {units:?} units"
+        );
+    }
+}

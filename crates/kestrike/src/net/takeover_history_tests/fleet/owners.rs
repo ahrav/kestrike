@@ -1229,6 +1229,7 @@ impl Fleet<'_> {
         // cleared stall queued, and that restart then finds its owner serving and runs nothing.
         if self.cells[at].device == super::volumes::Device::Up {
             self.close_stall(self.cells[at].placement.shard);
+            self.close_fault(self.cells[at].placement.shard);
         }
         if let Some((member, from)) = returned {
             self.restart_served(live, at, member, (tenure, from));

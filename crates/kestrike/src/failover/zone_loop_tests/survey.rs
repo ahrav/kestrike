@@ -333,6 +333,7 @@ impl Scene {
             }),
             dropped: 0,
             refused: Vec::new(),
+            absent: Vec::new(),
         }
     }
 
@@ -369,6 +370,7 @@ fn plan_holding(
         overdue: &BTreeSet::new(),
         silent: &BTreeSet::new(),
         orphaned: &BTreeSet::new(),
+        due: &BTreeSet::new(),
         slots: &Slots::default(),
         units,
         withheld: &BTreeMap::new(),
@@ -380,6 +382,7 @@ fn plan_holding(
         replacing: &BTreeSet::new(),
         stalled: &BTreeSet::new(),
         fenced: &BTreeSet::new(),
+        taking: &BTreeSet::new(),
     };
     plan(observation, &context)
 }
@@ -418,6 +421,7 @@ fn plan_at(
         overdue: &BTreeSet::new(),
         silent: &BTreeSet::new(),
         orphaned: &BTreeSet::new(),
+        due: &BTreeSet::new(),
         slots: &Slots::default(),
         units: &counted(observation),
         withheld: &BTreeMap::new(),
@@ -429,6 +433,7 @@ fn plan_at(
         replacing: &BTreeSet::new(),
         stalled: &BTreeSet::new(),
         fenced: &BTreeSet::new(),
+        taking: &BTreeSet::new(),
     };
     plan(observation, &context)
 }
@@ -461,6 +466,7 @@ fn plan_withheld(scene: &Scene, bounds: &ZoneBounds, withheld: &[(u32, u64)]) ->
         overdue: &BTreeSet::new(),
         silent: &BTreeSet::new(),
         orphaned: &BTreeSet::new(),
+        due: &BTreeSet::new(),
         slots: &Slots::default(),
         units: &counted(&scene.observation()),
         withheld: &withheld,
@@ -472,6 +478,7 @@ fn plan_withheld(scene: &Scene, bounds: &ZoneBounds, withheld: &[(u32, u64)]) ->
         replacing: &BTreeSet::new(),
         stalled: &BTreeSet::new(),
         fenced: &BTreeSet::new(),
+        taking: &BTreeSet::new(),
     };
     plan(&scene.observation(), &context)
 }
@@ -496,6 +503,7 @@ fn plan_under_moves(scene: &Scene, bounds: &ZoneBounds, moving: &Moves) -> Plan 
         overdue: &BTreeSet::new(),
         silent: &BTreeSet::new(),
         orphaned: &BTreeSet::new(),
+        due: &BTreeSet::new(),
         slots: &Slots::default(),
         units: &counted(&scene.observation()),
         withheld: &BTreeMap::new(),
@@ -507,6 +515,7 @@ fn plan_under_moves(scene: &Scene, bounds: &ZoneBounds, moving: &Moves) -> Plan 
         replacing: &BTreeSet::new(),
         stalled: &BTreeSet::new(),
         fenced: &BTreeSet::new(),
+        taking: &BTreeSet::new(),
     };
     plan(&scene.observation(), &context)
 }
@@ -699,6 +708,42 @@ fn a_standby_need_reserves_the_best_candidate_of_another_partition_and_color() {
     assert_eq!((state, blocker), (enrolling, None));
 }
 
+fn needing(lost: &[u64]) -> Scene {
+    let mut scene = Scene::standby_needs(1);
+    for &number in lost {
+        scene.verdicts.insert(number, HostEvidence::Lost);
+    }
+    scene
+}
+
+/// Hosts 15 and 18 read lost, so host 12's possible probers span one partition and host 16's span two.
+#[test]
+fn a_need_reserves_a_candidate_whose_probers_span_two_partitions_ahead_of_one_that_keeps_one() {
+    assert_eq!(reserves(&needing(&[15, 18]).plan()), [(1, 16)]);
+    assert_eq!(reserves(&needing(&[OWNER, 15, 18]).plan()), [(1, 13)]);
+}
+
+/// With hosts 13, 15, 18 and 19 lost, hosts 12 and 16 each keep one prober partition and the need reserves host 12.
+/// With hosts 15 and 18 lost and host 16 at its recovery limit, the need reserves host 12, which keeps one.
+#[test]
+fn a_need_whose_candidates_that_keep_two_partitions_are_refused_reserves_one_that_keeps_one() {
+    assert_eq!(reserves(&needing(&[13, 15, 18, 19]).plan()), [(1, 12)]);
+    let mut scene = needing(&[15, 18]);
+    let full = report_of(host(16), Gauge::known(0, 64), Gauge::known(2, 2));
+    scene.reports.insert(16, full);
+    assert_eq!(reserves(&scene.plan()), [(1, 12)]);
+}
+
+/// Host 12 is the one host the start may reserve, and its possible probers span one partition beside host 16's two.
+#[test]
+fn a_fixed_host_whose_probers_span_one_partition_keeps_its_shard_s_start() {
+    let mut scene = Scene::new(vec![reattached(1, 12)]);
+    for lost in [15, 18] {
+        scene.verdicts.insert(lost, HostEvidence::Lost);
+    }
+    assert_eq!(reserves(&scene.plan()), [(1, 12)]);
+}
+
 #[test]
 fn the_plan_is_identical_under_any_host_order() {
     let scene = Scene::standby_needs(3);
@@ -795,6 +840,7 @@ fn plan_owing(scene: &Scene, bounds: &ZoneBounds, debts: &Debts) -> Plan {
         overdue: &BTreeSet::new(),
         silent: &BTreeSet::new(),
         orphaned: &BTreeSet::new(),
+        due: &BTreeSet::new(),
         slots: &Slots::default(),
         units: &counted(&observation),
         withheld: &BTreeMap::new(),
@@ -806,6 +852,7 @@ fn plan_owing(scene: &Scene, bounds: &ZoneBounds, debts: &Debts) -> Plan {
         replacing: &BTreeSet::new(),
         stalled: &BTreeSet::new(),
         fenced: &BTreeSet::new(),
+        taking: &BTreeSet::new(),
     };
     plan(&observation, &context)
 }
@@ -1394,6 +1441,7 @@ fn at_most_sixteen_new_attach_starts_are_admitted_in_any_window() {
             overdue: &BTreeSet::new(),
             silent: &BTreeSet::new(),
             orphaned: &BTreeSet::new(),
+            due: &BTreeSet::new(),
             slots: &Slots::default(),
             units: &counted(&observation),
             withheld: &BTreeMap::new(),
@@ -1405,6 +1453,7 @@ fn at_most_sixteen_new_attach_starts_are_admitted_in_any_window() {
             replacing: &BTreeSet::new(),
             stalled: &BTreeSet::new(),
             fenced: &BTreeSet::new(),
+            taking: &BTreeSet::new(),
         };
         let plan = plan(&observation, &context);
         for start in plan.starts {
@@ -1691,6 +1740,46 @@ fn a_predecessor_s_sealed_store_refusal_gates_no_standby_reservation() {
         assert_eq!(state_of(&plan, 1), state_of(&absent, 1), "{check:?}");
     }
     let device = beside(sealed(Check::FirstReport(Failed(None))));
+    assert!(guarded(&device), "a device step's entry keeps the guard");
+}
+
+/// DEVICE-HOLD-GUARD applies the same rule to owner and predecessor entries: a sealed refusal at the bump or the
+/// coverage check permits standby reservation; a sealed refusal at a device step keeps the guard.
+#[test]
+fn an_owner_s_sealed_store_refusal_beside_a_predecessor_s_device_hold_reserves_the_standby() {
+    use crate::failover::restart::{Check, Failed};
+    use crate::storage::page_coverage::FenceRefused;
+    let beside = |check: Check| {
+        let mut scene = guard_scene(true, true);
+        scene.shards[0].record.attempts = 2;
+        let run = crate::host::link::tests::run(7);
+        let last = crate::host::agent::tests::refused_final(&scene.shards[0].record, run, check);
+        let sealed = last.entry.expect("the refusal's entry");
+        let tenure = crate::failover::report::held_tenure(Target::of(&scene.shards[0].record));
+        assert_eq!(sealed.tenure, tenure);
+        let owner = &mut scene.shards[0].entries[0].1;
+        *owner = VolumeEntry {
+            volume: owner.volume,
+            shard: owner.shard,
+            ..sealed
+        };
+        scene.plan()
+    };
+    let mut serving = guard_scene(false, true);
+    serving.shards[0].record.attempts = 2;
+    let serving = serving.plan();
+    assert_eq!(reserves(&serving), [(1, 16)]);
+    let store = [
+        Check::Bump(StoreError::Unavailable),
+        Check::Coverage(FenceRefused::Unresolved { page: 0 }),
+    ];
+    for check in store {
+        let plan = beside(check.clone());
+        assert_eq!(reserves(&plan), reserves(&serving), "{check:?}");
+        let (_, blocker) = state_of(&plan, 1);
+        assert_eq!(blocker, Some(Blocker::DeviceFailureHold), "{check:?}");
+    }
+    let device = beside(Check::FirstReport(Failed(None)));
     assert!(guarded(&device), "a device step's entry keeps the guard");
 }
 
@@ -2626,6 +2715,7 @@ fn new_reservations_order_by_need_then_exposure_then_owner_then_shard() {
         overdue: &BTreeSet::new(),
         silent: &BTreeSet::new(),
         orphaned: &BTreeSet::new(),
+        due: &BTreeSet::new(),
         slots: &Slots::default(),
         units: &counted(&scene.observation()),
         withheld: &BTreeMap::new(),
@@ -2637,6 +2727,7 @@ fn new_reservations_order_by_need_then_exposure_then_owner_then_shard() {
         replacing: &BTreeSet::new(),
         stalled: &BTreeSet::new(),
         fenced: &BTreeSet::new(),
+        taking: &BTreeSet::new(),
     };
     let plan = plan(&scene.observation(), &context);
     let order: Vec<u32> = reserves(&plan).iter().map(|(shard, _)| *shard).collect();
@@ -3411,6 +3502,7 @@ fn a_stuck_or_overdue_named_standby_slot_leaves_its_inflight_unit_to_another_sta
             overdue,
             silent: &BTreeSet::new(),
             orphaned: &BTreeSet::new(),
+            due: &BTreeSet::new(),
             slots: &Slots::default(),
             units: &counted(&scene.observation()),
             withheld: &BTreeMap::new(),
@@ -3422,6 +3514,7 @@ fn a_stuck_or_overdue_named_standby_slot_leaves_its_inflight_unit_to_another_sta
             replacing: &BTreeSet::new(),
             stalled: &BTreeSet::new(),
             fenced: &BTreeSet::new(),
+            taking: &BTreeSet::new(),
         };
         plan(&scene.observation(), &context)
     };
@@ -4947,6 +5040,7 @@ fn plan_seen(
         overdue: &BTreeSet::new(),
         silent,
         orphaned: &BTreeSet::new(),
+        due: &BTreeSet::new(),
         slots,
         units,
         withheld: &withheld,
@@ -4958,6 +5052,7 @@ fn plan_seen(
         replacing: &BTreeSet::new(),
         stalled: &BTreeSet::new(),
         fenced: &BTreeSet::new(),
+        taking: &BTreeSet::new(),
     };
     plan(observed, &context)
 }
@@ -5645,6 +5740,7 @@ fn plan_exposed(scene: &Scene, bounds: &ZoneBounds, exposure: &Exposure) -> Plan
         overdue: &BTreeSet::new(),
         silent: &BTreeSet::new(),
         orphaned: &BTreeSet::new(),
+        due: &BTreeSet::new(),
         slots: &Slots::default(),
         units: &counted(&scene.observation()),
         withheld: &BTreeMap::new(),
@@ -5656,6 +5752,7 @@ fn plan_exposed(scene: &Scene, bounds: &ZoneBounds, exposure: &Exposure) -> Plan
         replacing: &BTreeSet::new(),
         stalled: &BTreeSet::new(),
         fenced: &BTreeSet::new(),
+        taking: &BTreeSet::new(),
     };
     plan(&scene.observation(), &context)
 }
@@ -7572,7 +7669,7 @@ fn a_displaced_shards_reservation_follows_the_start_of_a_shard_with_no_standby()
 
 #[test]
 fn a_displaced_standby_reads_each_unconfirmed_or_stale_role_as_the_ordinary_plan_does() {
-    let displaced = |slot_owner: u64, change: &dyn Fn(&mut Scene)| {
+    let scene_of = |slot_owner: u64, change: &dyn Fn(&mut Scene)| {
         let mut scene = Scene::new(vec![records(
             1,
             OWNER,
@@ -7585,8 +7682,10 @@ fn a_displaced_standby_reads_each_unconfirmed_or_stale_role_as_the_ordinary_plan
         let waiting = wait_entry(1, volume(1));
         scene.reports.get_mut(&12).unwrap().entries.push(waiting);
         change(&mut scene);
-        scene.plan()
+        scene
     };
+    let displaced =
+        |slot_owner: u64, change: &dyn Fn(&mut Scene)| scene_of(slot_owner, change).plan();
     let designate = Step::Designate {
         shard: shard(1),
         host: host(12),
@@ -7606,12 +7705,37 @@ fn a_displaced_standby_reads_each_unconfirmed_or_stale_role_as_the_ordinary_plan
     };
     assert_eq!(state_of(&plan, 1), (enrolled, Some(Blocker::Headroom)));
     assert!(plan.steps.is_empty() && plan.shards[0].protected);
-    let plan = displaced(OWNER, &|scene| {
+    // The survey reads the unknown standby silent (QUIET-HOST): the entry host takes the designation. With the
+    // shard outside the silent set the same scene plans no step, which a plan that asks the owner's verdict alone
+    // fails.
+    let silent = BTreeSet::from([shard(1)]);
+    let quiet = scene_of(OWNER, &|scene| {
         scene.verdicts.insert(13, HostEvidence::Unknown);
     });
+    let plan = plan_silent(&quiet, &silent);
+    assert_eq!(state_of(&plan, 1), (enrolled, Some(Blocker::StandbySilent)));
+    assert_eq!(plan.steps, [designate], "an unknown standby read silent");
+    assert!(!plan.shards[0].protected);
     let unknown = (ShardState::StandbyUnknown, Some(Blocker::LossUnconfirmed));
-    assert_eq!(state_of(&plan, 1), unknown);
+    let plan = quiet.plan();
+    assert_eq!(
+        state_of(&plan, 1),
+        unknown,
+        "an unknown standby not read silent"
+    );
     assert!(plan.steps.is_empty() && !plan.shards[0].protected);
+    for (standby, owner) in [
+        (HostEvidence::Conflict, HostEvidence::Live),
+        (HostEvidence::Unknown, HostEvidence::Unknown),
+        (HostEvidence::Unknown, HostEvidence::Lost),
+    ] {
+        let plan = displaced(OWNER, &|scene| {
+            scene.verdicts.insert(13, standby);
+            scene.verdicts.insert(OWNER, owner);
+        });
+        assert_eq!(state_of(&plan, 1), unknown, "{standby:?} {owner:?}");
+        assert!(plan.steps.is_empty() && !plan.shards[0].protected);
+    }
     let plan = displaced(OWNER, &|scene| {
         scene.verdicts.insert(OWNER, HostEvidence::Unknown);
     });
@@ -7777,7 +7901,8 @@ fn an_enrolled_slot_host_whose_report_reads_its_volume_detached_takes_no_designa
         for role in [RecordedRole::Standby, RecordedRole::Unrecorded] {
             let held = plan(detached_entry(role));
             assert!(held.steps.is_empty(), "{road}, {role:?}: {:?}", held.steps);
-            assert_eq!(state_of(&held, 1).0, enrolled, "{road}, {role:?}");
+            let unseen = (enrolled, Some(Blocker::NoEligibleHost));
+            assert_eq!(state_of(&held, 1), unseen, "{road}, {role:?}");
         }
     }
 }
@@ -8215,6 +8340,7 @@ fn plan_on_tick(scene: &Scene, tick: u64) -> Plan {
         overdue: &BTreeSet::new(),
         silent: &BTreeSet::new(),
         orphaned: &BTreeSet::new(),
+        due: &BTreeSet::new(),
         slots: &Slots::default(),
         units: &counted(&scene.observation()),
         withheld: &BTreeMap::new(),
@@ -8226,6 +8352,7 @@ fn plan_on_tick(scene: &Scene, tick: u64) -> Plan {
         replacing: &BTreeSet::new(),
         stalled: &BTreeSet::new(),
         fenced: &BTreeSet::new(),
+        taking: &BTreeSet::new(),
     };
     plan(&scene.observation(), &context)
 }
@@ -8444,6 +8571,7 @@ fn a_stuck_entry_is_ended_only_while_it_holds_no_enrolled_pair() {
             overdue: &BTreeSet::new(),
             silent: &BTreeSet::new(),
             orphaned: &BTreeSet::new(),
+            due: &BTreeSet::new(),
             slots: &Slots::default(),
             units: &counted(&scene.observation()),
             withheld: &BTreeMap::new(),
@@ -8455,6 +8583,7 @@ fn a_stuck_entry_is_ended_only_while_it_holds_no_enrolled_pair() {
             replacing: &BTreeSet::new(),
             stalled: &BTreeSet::new(),
             fenced: &BTreeSet::new(),
+            taking: &BTreeSet::new(),
         };
         plan(&scene.observation(), &context)
     };
@@ -11272,6 +11401,7 @@ fn an_unenrolled_named_standby_without_a_census_entry_is_the_only_host_its_shard
         overdue: &BTreeSet::new(),
         silent: &BTreeSet::new(),
         orphaned: &BTreeSet::new(),
+        due: &BTreeSet::new(),
         slots: &Slots::default(),
         units: &counted(&scene.observation()),
         withheld: &BTreeMap::new(),
@@ -11283,6 +11413,7 @@ fn an_unenrolled_named_standby_without_a_census_entry_is_the_only_host_its_shard
         replacing: &BTreeSet::new(),
         stalled: &BTreeSet::new(),
         fenced: &BTreeSet::new(),
+        taking: &BTreeSet::new(),
     };
     let plan = plan(&scene.observation(), &context);
     assert_eq!(reserves(&plan), [(1, 13)], "{:?}", plan.shards);
@@ -11745,6 +11876,7 @@ fn plan_stuck_of(
         overdue: &BTreeSet::new(),
         silent: &BTreeSet::new(),
         orphaned: &BTreeSet::new(),
+        due: &BTreeSet::new(),
         slots: &Slots::default(),
         units: &counted(observation),
         withheld: &withheld,
@@ -11756,6 +11888,7 @@ fn plan_stuck_of(
         replacing: &BTreeSet::new(),
         stalled: &BTreeSet::new(),
         fenced: &BTreeSet::new(),
+        taking: &BTreeSet::new(),
     };
     plan(observation, &context)
 }
@@ -12671,6 +12804,7 @@ fn a_standby_read_silent_deposes_its_owner_only_where_no_successor_comes() {
     let mut scene = Scene::new(vec![records(1, OWNER, Some(12), volume_record())]);
     let nomination = nominating(&scene.shards[0].record, FRESH_US);
     scene.reports.get_mut(&12).unwrap().entries.push(nomination);
+    scene.advanced.insert(OWNER, Some(START));
     let units = counted(&scene.observation());
     let bounds = bounds_with(|_| {});
     let mut observed = scene.observation();

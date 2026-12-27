@@ -27,7 +27,7 @@ use super::bringup::{Native, ReleaseStage, Stage, Stages};
 use super::bringup_tests::{
     self, Hooks, Plant, Process, Seen, Steps, hosted_guarded, hosted_started, run_in_scratch,
 };
-use super::dataplane_tests::{COVERS, MOUNTS, REFUSED_VALUES, mappings, written_with};
+use super::dataplane_tests::{COVERS, MOUNTS, REFUSED_VALUES, SHARED_ID, mappings, written_with};
 use super::ena::PortError;
 use super::hosted::runtime::HELD_IN_REACH;
 use super::hosted::{
@@ -2430,6 +2430,11 @@ fn a_start_over_a_stale_inventory_ends_unstarted_with_no_stage_called() {
     }
 }
 
+/// A start that its host's check refuses says which readings can have
+/// failed, and calls no stage. The line is one line under a mount over
+/// either ID's file, under a table whose records all parse and whose
+/// check fails ([`SHARED_ID`]), and with no table: it names the two files,
+/// and a table that is unreadable beside one that fails its check.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -2438,11 +2443,12 @@ fn a_start_over_a_stale_inventory_ends_unstarted_with_no_stage_called() {
 fn a_start_that_cannot_read_its_host_s_identities_says_which_reading_failed() {
     let file = "/var/lib/kestrike/client/mappings";
     let failed = format!(
-        "the start failed: the host: its instance and boot identities could not be read as `kestrike-bind` reads them: the board asset tag's file or the boot ID's is unreadable or stands under a mount, or the mount table is unreadable; the mappings \"{file}\" were held against no identity: Config(Mappings(\"\\\"{file}\\\": Inventory(\\\"host\\\")\"))"
+        "the start failed: the host: its instance and boot identities could not be read as `kestrike-bind` reads them: the board asset tag's file or the boot ID's is unreadable or stands under a mount, or the mount table is unreadable or fails its check; the mappings \"{file}\" were held against no identity: Config(Mappings(\"\\\"{file}\\\": Inventory(\\\"host\\\")\"))"
     );
     let unmet = "the start ended otherwise than at 0: ready went unreported";
     let tables = COVERS.map(|(_, cover)| Some(format!("{MOUNTS}{cover}")));
-    for table in tables.into_iter().chain([None]) {
+    let unchecked = Some(format!("{MOUNTS}{SHARED_ID}"));
+    for table in tables.into_iter().chain([unchecked, None]) {
         let state = scratch("unidentified");
         let (kind, start) = start_of("serve", &state, ROUTED);
         let two = [free(10), free(10)];

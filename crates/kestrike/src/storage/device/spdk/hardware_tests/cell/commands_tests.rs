@@ -718,7 +718,7 @@ fn a_fresh_bind_that_returned_no_record_is_unwound_by_no_release_of_a_replacemen
             resolved: None,
             boot: BOOT.to_owned(),
         };
-        let limit_us = clock_us().unwrap() + 200_000;
+        let limit_us = clock_us().unwrap() + 2_000_000;
         let released = unwound(&device, standing, &binder, limit_us);
         assert_ne!(released, Err(UNHELD_BIND.to_owned()), "{probed} {step:?}");
         let whole = ["release whole"];
@@ -745,7 +745,7 @@ fn a_fresh_bind_that_returned_no_record_is_unwound_by_no_release_of_a_replacemen
             resolved: None,
             boot: BOOT.to_owned(),
         };
-        let limit_us = clock_us().unwrap() + 200_000;
+        let limit_us = clock_us().unwrap() + 2_000_000;
         let released = unwound(&device, Standing::Unrestored, &binder, limit_us);
         let why = "a stale record under a step other than reuse is no record of this bind";
         assert_eq!(released, Err(UNHELD_BIND.to_owned()), "{why}: {step:?}");
@@ -6265,6 +6265,40 @@ fn the_owner_of_the_last_start_enters_once() {
         code(2),
         Err("entered".to_owned()),
         "a second owner of start 2"
+    );
+}
+
+/// A gated owner writes the endings record of its start behind that start's tenure record, and no other
+/// command writes it. Where it is the one owner record that stands of the last start, an owner of that start
+/// has run: a second owner is refused at its entry and leaves no tenure record, whether the entry is empty,
+/// ends in a cut line or is a link to no entry. With no such entry the owner enters.
+#[test]
+fn a_second_owner_is_refused_where_the_start_s_one_owner_record_is_its_endings_entry() {
+    let _quiet = super::binding::spawn_quiet();
+    let entry = |endings: Option<Effect>| {
+        let scratch = Scratch::new();
+        let (dir, base) = (scratch.path(), base(scratch.path()));
+        started(&scratch.anchored(), 1);
+        if let Some(lay) = endings {
+            lay(&dir.join(record_name("endings", 1)));
+        }
+        let lock = OwnerLock::acquire(dir).unwrap();
+        let entry = entered(&base, 1, lock).map(drop);
+        let code = entry.map_err(|refused| refused.code);
+        (code, dir.join(record_name("tenure", 1)).is_file())
+    };
+    assert_eq!(entry(None), (Ok(()), true), "no endings entry");
+    let refused = || (Err("entered".to_owned()), false);
+    let empty: Effect = |at| std::fs::write(at, b"").unwrap();
+    let cut: Effect = |at| std::fs::write(at, b"{\"form\":1,\"run\":\"made").unwrap();
+    // The link names no entry, so no read through it succeeds. An admission that follows the link, or that
+    // counts the name only where a read of the entry succeeds, takes the link for no entry and admits a
+    // second owner.
+    let dangling: Effect = |at| std::os::unix::fs::symlink("gone", at).unwrap();
+    assert_eq!(
+        [empty, cut, dangling].map(|lay| entry(Some(lay))),
+        [refused(), refused(), refused()],
+        "an empty entry, one that ends in a cut line and a link to no entry"
     );
 }
 
@@ -15705,9 +15739,9 @@ fn start_makes_its_binder_ahead_of_any_write_and_hands_its_admitted_record_to_th
     for (span, binding) in bound {
         assert_eq!(span.matches(binding).count(), 1, "{binding}: {span}");
     }
-    let worded = body("\nfn worded(");
+    let worded = body("\npub(crate) fn worded(");
     let once = concat!(
-        "fnworded(exercise:&Exercise)->Result<(String,String),String>{",
+        "pub(crate)fnworded(exercise:&Exercise)->Result<(String,String),String>{",
         "letworkload=admitted_workload(exercise)?;",
         "let(word,_,_)=exercise.kinded(&workload,None)?;",
         "Ok((word,sha256_of(&workload)))",

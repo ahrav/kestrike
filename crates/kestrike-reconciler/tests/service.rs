@@ -2878,8 +2878,15 @@ mod runs {
         let both = |faults: [&str; 2], sends: u8| {
             [1, 2].map(|shard| {
                 let fault = faults[shard - 1];
+                let (later, differs) = (3 - shard, faults[2 - shard]);
+                let other = match differs == fault {
+                    true => String::new(),
+                    false => format!(
+                        "; the first with another fault: GetItem of shard#{later} returned {differs}"
+                    ),
+                };
                 format!(
-                    "store: GetItem of shard#{shard} returned {fault}; {sends} reads of this source failed in the tick"
+                    "store: GetItem of shard#{shard} returned {fault}; {sends} reads of this source failed in the tick{other}"
                 )
             })
         };
@@ -2950,8 +2957,6 @@ mod runs {
                         .map(move |line| format!("kestrike-reconciler: tick {tick}: {line}"))
                 })
                 .collect();
-            // A failure line reads `tick <n>: <source>: ...`; the lines on a tick's length or late start hold
-            // no `: ` behind the prefix, so a slow host adds none of them here.
             let numbered = |rest: &str| {
                 (rest.split_once(": "))
                     .is_some_and(|(tick, _)| tick.bytes().all(|b| b.is_ascii_digit()))
@@ -3242,7 +3247,8 @@ mod runs {
             let sealed = fs::read(sealed).unwrap();
             let status =
                 (reader.accept(&sealed, |host| (host.get() == 900).then_some(key))).unwrap();
-            assert_eq!(document["format"], json!(12));
+            assert_eq!(document["format"], json!(13));
+            assert_eq!(document["status_schema"], json!(SCHEMA), "{document}");
             assert_eq!(
                 document["unit_holders"].as_array().map(Vec::len),
                 document["inflight"].as_u64().map(|_| 0),

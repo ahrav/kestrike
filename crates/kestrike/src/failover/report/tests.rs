@@ -690,7 +690,7 @@ fn entry_view(e: &VolumeEntry) -> Value {
 pub(crate) fn view(report: &HostReport) -> Value {
     let (h, d) = (report.host.headroom, report.host.detector);
     json!({
-        "schema": SCHEMA,
+        "schema": report.schema,
         "writer": { "host": report.writer.host.get(), "boot": hex(&report.writer.boot) },
         "sequence": report.sequence,
         "sealed_at_us": report.sealed_at_us,
@@ -2756,7 +2756,7 @@ fn mac_and_bounds() {
     assert_eq!(refused, Err(SealError::Entries));
     let mut counted = body(&writer(1), &state, &full, SEALED);
     counted.extend([0; TAG_LEN]);
-    assert_eq!(counted.len(), report_len(MAX_ENTRIES + 1, SCHEMA));
+    assert_eq!(Some(counted.len()), report_len(MAX_ENTRIES + 1, SCHEMA));
     let calls = Cell::new(0);
     let refused = Reader::default().accept(&retagged(counted), |host| {
         calls.set(calls.get() + 1);
@@ -3272,11 +3272,12 @@ fn write_paths(sources: &[(String, String)]) -> Vec<(String, &'static str)> {
 /// that build a candidate's report, the host agent and link that build and carry a host's entries, the standby's
 /// wait that builds its own entry, and the deploy gate and its phase, which grade admitted actions from accepted
 /// reports.
-const READERS: [&str; 18] = [
+const READERS: [&str; 19] = [
     "failover/report.rs",
     "failover/report/status/build.rs",
     "failover/standbys.rs",
     "failover/standbys/population_kani.rs",
+    "failover/loss.rs",
     "failover/loss_kani.rs",
     "failover/reconcile.rs",
     "net/owner.rs",
@@ -6854,43 +6855,20 @@ fn an_entry_serves_from_its_serving_state_under_no_phase_and_under_each_phase_bu
 
 /// The digest of `contract`'s label tables, their first codes and its wire table, in that order.
 pub(crate) fn tables_digest(contract: &Value) -> String {
-    fn canonical(value: &Value, out: &mut String) {
-        match value {
-            Value::Object(map) => {
-                let mut keys: Vec<&String> = map.keys().collect();
-                keys.sort_unstable();
-                out.push('{');
-                for key in keys {
-                    out.push_str(&Value::from(key.as_str()).to_string());
-                    out.push(':');
-                    canonical(&map[key], out);
-                    out.push(',');
-                }
-                out.push('}');
-            }
-            Value::Array(items) => {
-                out.push('[');
-                for item in items {
-                    canonical(item, out);
-                    out.push(',');
-                }
-                out.push(']');
-            }
-            scalar => out.push_str(&scalar.to_string()),
-        }
-    }
-    let mut text = String::new();
-    for part in ["labels", "label_first_code", "wire"] {
-        canonical(&contract[part], &mut text);
-    }
-    (Sha256::digest(text.as_bytes()).iter())
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
+    let text: String = ["labels", "label_first_code", "wire"]
+        .iter()
+        .map(|part| {
+            let mut part = contract[*part].clone();
+            part.sort_all_objects();
+            part.to_string()
+        })
+        .collect();
+    hex(&Sha256::digest(text.as_bytes()))
 }
 
 const TABLES: (u16, &str) = (
     11,
-    "25a393123e09908cb839e75eda0b27c96581ddc6b7c5f2265ae4a897c3bb3ae4",
+    "f4e80727505040f3584faf051a52aa1c62925d27e622c231a899ee42ab8b3397",
 );
 
 #[test]

@@ -688,7 +688,10 @@ A stop that stays unproven keeps the process parked with its mappings and
 outstanding commands held, so the run returns no exit status. A proven stop
 can end the same way: the unregistration, the detach and the environment's
 finish run under one deadline of 30 seconds, and a teardown that passes it
-parks the process, which then returns no exit status either. Where the
+parks the process, which then returns no exit status either. Behind that
+deadline's disarm the environment's finish waits up to two seconds more
+for the native libraries' queued log lines to reach standard error, a time
+the deadline does not count. Where the
 volume's stop stays unproven or the quiesced volume keeps its driver, the
 run prints, ahead of the park's notice, the failure it recorded with its
 cause, or that it recorded none, and then the park's own act. The driver's

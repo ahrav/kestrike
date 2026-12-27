@@ -14,7 +14,7 @@ use kestrike::failover::loss::Phase;
 use kestrike::failover::records::{Host, LayoutRefusal, VolumeId};
 use kestrike::failover::report::ReportError;
 use kestrike::failover::report::status::{
-    CLASSES, Class, MAX_LEN, MAX_ROWS, StatusKey, StatusWriter, StoreAlarm, ZonePart,
+    CLASSES, Class, MAX_LEN, MAX_ROWS, SCHEMA, StatusKey, StatusWriter, StoreAlarm, ZonePart,
 };
 use kestrike::failover::retire::Target;
 use kestrike::failover::standbys::{Closed, Need, Zone};
@@ -254,7 +254,8 @@ fn the_document_renders_the_zone_status_states_and_blockers_by_name() {
     assert_eq!(
         rendered,
         json!({
-            "format": 12, "zone": 1, "tick": 5, "started_us": 10, "ended_us": 140, "overran": false,
+            "format": 13, "status_schema": SCHEMA, "zone": 1, "tick": 5, "started_us": 10,
+            "ended_us": 140, "overran": false,
             "observed_us": 90, "observed_at_us": 1_000,
             "run": {
                 "invocation": INVOCATION, "directory": DIRECTORY,

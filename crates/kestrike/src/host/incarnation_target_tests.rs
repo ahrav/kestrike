@@ -77,14 +77,11 @@ enum Ahead {
     Nothing,
     UnchangedReads,
     OwnerWrite,
+    OwnerBump,
+    ParkedWrite,
 }
 
-fn waits(
-    world: &World,
-    link: &'static Link,
-    started: &Started,
-    ahead: Ahead,
-) -> (Exit, Vec<Status>) {
+fn waits(world: &World, link: &Link, started: &Started, ahead: Ahead) -> (Exit, Vec<Status>) {
     let seen = RefCell::new(Vec::new());
     let mut calls = 0;
     let mut park = || {
@@ -95,8 +92,16 @@ fn waits(
                 standby: None,
                 ..record
             }),
-            (Ahead::OwnerWrite | Ahead::UnchangedReads, 3) | (Ahead::Nothing, 1) => {
+            (Ahead::OwnerBump, 2) => rewrite(&world.store, |record| ShardRecord {
+                attempts: record.attempts + 1,
+                ..record
+            }),
+            (Ahead::OwnerWrite | Ahead::OwnerBump | Ahead::UnchangedReads, 3)
+            | (Ahead::Nothing, 1) => {
                 rewrite(&world.store, |record| taken(&record, c_host()));
+            }
+            (Ahead::ParkedWrite, 1) => {
+                assert_eq!(world.store.release().len(), 1, "the parked write");
             }
             _ => {}
         }
@@ -116,7 +121,7 @@ fn waits(
     (exit, seen.into_inner())
 }
 
-fn serves(world: &World, link: &'static Link, started: &Started) -> (Exit, Status) {
+fn serves(world: &World, link: &Link, started: &Started) -> (Exit, Status) {
     let drive = Drive {
         holder: c_holder(),
         run: started.run,
@@ -142,10 +147,11 @@ fn a_wait_that_began_unsettled_ends_role_changed_only_behind_a_write_of_the_owne
         (true, Ahead::Nothing, Rerun::RoleUnsettled),
         (true, Ahead::UnchangedReads, Rerun::RoleUnsettled),
         (true, Ahead::OwnerWrite, Rerun::RoleChanged),
+        (true, Ahead::OwnerBump, Rerun::RoleUnsettled),
     ];
     for (unsettled, ahead, rerun) in rows {
         let world = World::standby();
-        let link: &'static Link = Box::leak(Box::default());
+        let link = &Link::default();
         let started = Started {
             run: run(5),
             ended: None,
@@ -159,7 +165,7 @@ fn a_wait_that_began_unsettled_ends_role_changed_only_behind_a_write_of_the_owne
 #[test]
 fn the_target_of_a_handoff_serves_under_role_changed_behind_a_settled_wait() {
     let world = World::standby();
-    let link: &'static Link = Box::leak(Box::default());
+    let link = &Link::default();
     let mut supervisor = Supervisor::new();
     let first = supervisor.start();
     assert!(first.unsettled, "a supervisor's start is unsettled");
@@ -181,7 +187,7 @@ fn the_target_of_a_handoff_serves_under_role_changed_behind_a_settled_wait() {
 #[test]
 fn the_target_of_a_handoff_behind_a_supervisor_s_start_serves_under_rerun() {
     let world = World::standby();
-    let link: &'static Link = Box::leak(Box::default());
+    let link = &Link::default();
     let mut supervisor = Supervisor::new();
     let first = supervisor.start();
     let (waited, statuses) = waits(&world, link, &first, Ahead::Nothing);
@@ -205,7 +211,7 @@ fn the_target_of_a_handoff_behind_a_supervisor_s_start_serves_under_rerun() {
 
 fn reads_behind_the_nomination() -> usize {
     let world = World::fenced();
-    let link: &'static Link = Box::leak(Box::default());
+    let link = &Link::default();
     let witness = witness_of(&world.store);
     let mut deliver = || {
         let _ = link.inbox.deliver(Inbound::Nominate(witness));
@@ -231,12 +237,7 @@ fn reads_behind_the_nomination() -> usize {
     behind.len()
 }
 
-fn takes_over(
-    world: &World,
-    link: &'static Link,
-    started: &Started,
-    parked: bool,
-) -> (Exit, Vec<Status>) {
+fn takes_over(world: &World, link: &Link, started: &Started, parked: bool) -> (Exit, Vec<Status>) {
     let reads = reads_behind_the_nomination();
     let witness = witness_of(&world.store);
     let seen = RefCell::new(Vec::new());
@@ -265,39 +266,10 @@ fn takes_over(
     (exit, seen.into_inner())
 }
 
-fn waits_while_the_write_applies(
-    world: &World,
-    link: &'static Link,
-    started: &Started,
-) -> (Exit, Vec<Status>) {
-    let seen = RefCell::new(Vec::new());
-    let mut calls = 0;
-    let mut park = || {
-        calls += 1;
-        seen.borrow_mut().extend(link.status.take());
-        if calls == 1 {
-            assert_eq!(world.store.release().len(), 1, "the parked write");
-        }
-    };
-    let drive = Drive {
-        holder: c_holder(),
-        run: started.run,
-        ended: started.ended,
-        unsettled: started.unsettled,
-        park: &mut park,
-        park_periods: 6,
-        ..Drive::plain()
-    };
-    let ran = incarnation(world, link, drive);
-    let exit = ran.ending.expect("the wait ends").exit;
-    seen.borrow_mut().extend(link.status.take());
-    (exit, seen.into_inner())
-}
-
 #[test]
 fn the_target_behind_its_own_committed_takeover_serves_under_takeover() {
     let world = World::fenced();
-    let link: &'static Link = Box::leak(Box::default());
+    let link = &Link::default();
     let before = shard_now(&world.store);
     let mut supervisor = Supervisor::new();
     let first = supervisor.start();
@@ -329,7 +301,7 @@ fn the_target_behind_its_own_committed_takeover_serves_under_takeover() {
 fn a_takeover_write_that_applies_in_the_next_wait_keeps_the_label_takeover() {
     for told in [true, false] {
         let world = World::fenced();
-        let link: &'static Link = Box::leak(Box::default());
+        let link = &Link::default();
         let before = shard_now(&world.store);
         let mut supervisor = Supervisor::new();
         let first = supervisor.start();
@@ -343,7 +315,7 @@ fn a_takeover_write_that_applies_in_the_next_wait_keeps_the_label_takeover() {
             ..supervisor.start()
         };
         assert_eq!(second.ended, Some(Label::Takeover));
-        let (waited, statuses) = waits_while_the_write_applies(&world, link, &second);
+        let (waited, statuses) = waits(&world, link, &second, Ahead::ParkedWrite);
         assert_eq!(shard_now(&world.store), taken(&before, c_host()));
         let expected = match told {
             true => Rerun::RoleUnsettled,
@@ -377,7 +349,7 @@ fn a_takeover_run_that_ends_with_no_label_leaves_no_role_changed_in_either_order
     for (within, seen, ended) in rows {
         let row = format!("within {within}, seen {seen}, ended {ended:?}");
         let world = World::fenced();
-        let link: &'static Link = Box::leak(Box::default());
+        let link = &Link::default();
         let before = shard_now(&world.store);
         let mut supervisor = Supervisor::new();
         let settling = supervisor.start();
@@ -403,7 +375,7 @@ fn a_takeover_run_that_ends_with_no_label_leaves_no_role_changed_in_either_order
         let mut next = supervisor.start();
         assert_eq!((next.ended, next.unsettled), (ended, true), "{row}");
         if within {
-            let (waited, statuses) = waits_while_the_write_applies(&world, link, &next);
+            let (waited, statuses) = waits(&world, link, &next, Ahead::ParkedWrite);
             assert_eq!(waited, Exit::Rerun(Rerun::RoleUnsettled), "{row}");
             supervisor.saw(&statuses);
             supervisor.ended(next.run, Some(Label::from(&waited)));

@@ -43,6 +43,7 @@
    "crates/kestrike/src/failover/loss.rs",
    "crates/kestrike/src/failover/reconcile.rs",
    "crates/kestrike/src/failover/records.rs",
+   "crates/kestrike/src/failover/report.rs",
    "crates/kestrike/src/failover/retire.rs",
    "crates/kestrike/src/failover/symbolic_kani.rs",
    "crates/kestrike/src/failover/zone_loop/evidence.rs",

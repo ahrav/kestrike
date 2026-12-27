@@ -127,7 +127,9 @@ fn picks_of(view: &ZoneView, moving: &Moves, read: &DiskRecords, due: &[Due]) ->
         replacing: &BTreeSet::new(),
         stalled: &BTreeSet::new(),
         orphaned: &BTreeSet::new(),
+        due: &BTreeSet::new(),
         fenced: &BTreeSet::new(),
+        taking: &BTreeSet::new(),
     };
     let zone = Zone::new(view, &ordered, view.census.as_ref().unwrap(), &context);
     let (mut hosts, mut disks) = (BTreeMap::new(), BTreeSet::new());
