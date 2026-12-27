@@ -1,9 +1,10 @@
-//! The `bash` runs of the review workflow cases. Each call of [`fetch`], [`first_step`] and [`tree`]
-//! builds a new [`Tree`] and writes each stand-in of its `bin/` with [`executable`]; before a child
-//! starts, each of those it needs must be the first program of its name on the child's `PATH` that this
-//! process may execute. [`first_step`] writes its body and [`tree`] the stand-in of `scripts/tool.sh` as
-//! a plain file, which `bash` reads by its path. [`bounded`] starts the child with the null device as
-//! standard input, pipes for both output streams and a process group of its own.
+//! The `bash` runs of the review workflow cases. Each call of [`fetch`], [`first_step`], [`classed`]
+//! and [`tree`] builds a new [`Tree`] and writes each stand-in of its `bin/` with [`executable`];
+//! before a child starts, each of those it needs must be the first program of its name on the
+//! child's `PATH` that this process may execute. [`first_step`] and [`classed`] write the body and
+//! [`tree`] the stand-in of `scripts/tool.sh` as a plain file, which `bash` reads by its path.
+//! [`bounded`] starts the child with the null device as standard input, pipes for both output
+//! streams and a process group of its own.
 
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};

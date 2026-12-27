@@ -1564,8 +1564,8 @@ fn a_failed_compare_left_of_a_pipeline_passes_and_one_on_its_own_ends_the_first_
 /// `SHELLOPTS` holds the name of each option that `set -o` reports as on. A noninteractive Bash
 /// turns `braceexpand`, `hashall` and `interactive-comments` on by itself and no other option. The
 /// runner's `bash -e` adds `errexit` alone, so the first step's body runs under those four: under
-/// `nounset` a name that the step's `env` lacks would end a body that the runner runs on. The other
-/// steps' bodies keep `pipefail` beside the four.
+/// `nounset` a name that the step's `env` lacks would end a body that the runner runs on. A body
+/// that [`children::fetch`] runs keeps `pipefail` beside the four.
 #[cfg(target_os = "linux")]
 #[test]
 fn the_first_steps_body_runs_under_errexit_alone_and_another_steps_body_under_pipefail_as_well() {
