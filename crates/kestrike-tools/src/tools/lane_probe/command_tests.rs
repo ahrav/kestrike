@@ -172,10 +172,10 @@ fn the_relay_ends_at_a_failed_read_with_what_it_read_ahead_of_it() {
     assert_eq!(first.end(), Found::Line);
 }
 
-/// The relay's third answer is whether its copy ends inside a line. It follows the last piece the
-/// copy took whole: a line feed at the end of a later piece ends a line that an earlier piece left
-/// open, a line feed inside the last piece ends nothing, and a piece the copy refused changes
-/// nothing, whether it ends with a line feed or not. A copy of no byte ends inside no line.
+/// The relay's third answer is whether its copy ends inside a line. It is of the last byte the
+/// copy took: a line feed at the end of a later piece ends a line that an earlier piece left
+/// open, a line feed inside the last piece ends nothing, and a piece the copy refused whole
+/// changes nothing, whether it ends with a line feed or not. A copy of no byte ends inside no line.
 #[test]
 fn the_relay_says_whether_its_copy_ends_inside_a_line() {
     let rows: [(&[&str], usize, &str, bool); 7] = [

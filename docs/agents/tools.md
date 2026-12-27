@@ -4211,8 +4211,8 @@ It reads the line from the command's pipe and from no file.
 Every other run exits 1 with one line on standard error, `lane-probe: ` and each fault, joined by
 `, and `: an ending other than an exit with `STATUS`, another first line or none, a failed read of the
 command's standard error, and a failed write of its copy. The line stands behind the copy. Where the
-last piece the copy took ends with another byte than a line feed, the tool writes one line feed ahead of
-its line, so a fault stands on no line of the command's; a run that passes writes no byte of the tool's.
+last byte the copy took is another byte than a line feed, the tool writes one line feed ahead of its
+line, so a fault stands on no line of the command's; a run that passes writes no byte of the tool's.
 A command that does not start, or whose exit the tool cannot read, exits 1 with one line that gives the
 system's reason. The tool exits 120
 where its line cannot be written, and 2 with the usage for words it cannot read, ahead of any start.

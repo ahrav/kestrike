@@ -28,33 +28,51 @@ fn status(word: &OsStr) -> Option<u8> {
     plain.then(|| digits.parse().ok()).flatten()
 }
 
+/// `Ending` is a copy that remembers where it ends: `open` says whether the last byte the copy took
+/// is another byte than a line feed, and is `false` while it has taken none. A write that takes
+/// nothing, or fails, leaves it as it was.
+struct Ending<W> {
+    copy: W,
+    open: bool,
+}
+
+impl<W: Write> Write for Ending<W> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let taken = self.copy.write(bytes)?;
+        if let Some(last) = bytes.get(..taken).and_then(<[u8]>::last) {
+            self.open = *last != b'\n';
+        }
+        Ok(taken)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.copy.flush()
+    }
+}
+
 /// `relay` reads `stream` to its end, hands each piece to `first` and writes it to `copy`. It
 /// returns the first error of the read, the first of the writes, and whether the copy ends inside
-/// a line: whether the last piece that `copy` took whole ends with another byte than a line feed.
-/// Behind a failed write it reads on and writes nothing more, so the writer of `stream` meets no
-/// full pipe, and the piece of that write is no part of the third answer, though `copy` may hold
-/// a part of it; a failed read ends it.
+/// a line: whether the last byte that `copy` took is another byte than a line feed ([`Ending`]),
+/// a byte of a write that then failed among them. Behind a failed write it reads on and writes
+/// nothing more, so the writer of `stream` meets no full pipe; a failed read ends it.
 fn relay(
     mut stream: impl Read,
-    mut copy: impl Write,
+    copy: impl Write,
     first: &mut First<'_>,
 ) -> (Option<io::Error>, Option<io::Error>, bool) {
+    let mut copy = Ending { copy, open: false };
     let mut unwritten = None;
-    let mut open = false;
     let mut bytes = [0; 8192];
     loop {
         let piece = match stream.read(&mut bytes) {
-            Ok(0) => return (None, unwritten, open),
+            Ok(0) => return (None, unwritten, copy.open),
             Ok(count) => &bytes[..count],
             Err(error) if error.kind() == ErrorKind::Interrupted => continue,
-            Err(error) => return (Some(error), unwritten, open),
+            Err(error) => return (Some(error), unwritten, copy.open),
         };
         first.take(piece);
         if unwritten.is_none() {
             unwritten = copy.write_all(piece).err();
-            if unwritten.is_none() {
-                open = !piece.ends_with(b"\n");
-            }
         }
     }
 }
