@@ -74,11 +74,11 @@ size, the count stood.
 
 | Volume | Most `keys_max` | 4,096 | 20,000 | 65,536 | 253,888 |
 | --- | --- | --- | --- | --- | --- |
-| 4 GiB | 1,834,944 | 434,249 | 173,696 | 51,083 | 13,780 |
-| 16 GiB | 1,831,802 | 1,831,802 | 802,903 | 236,144 | 63,717 |
-| 20 GiB | 1,830,628 | 1,830,628 | 1,012,641 | 297,832 | 80,363 |
-| 64 GiB | 1,817,612 | 1,817,612 | 1,817,612 | 976,397 | 263,468 |
-| 256 GiB | 1,760,860 | 1,760,860 | 1,760,860 | 1,760,860 | 1,062,471 |
+| 4 GiB | 1,834,944 | 434,247 | 173,694 | 51,081 | 13,778 |
+| 16 GiB | 1,831,802 | 1,831,802 | 802,901 | 236,142 | 63,715 |
+| 20 GiB | 1,830,628 | 1,830,628 | 1,012,639 | 297,830 | 80,361 |
+| 64 GiB | 1,817,612 | 1,817,612 | 1,817,612 | 976,395 | 263,466 |
+| 256 GiB | 1,760,860 | 1,760,860 | 1,760,860 | 1,760,860 | 1,062,469 |
 | 1 TiB | 1,533,858 | 1,533,858 | 1,533,858 | 1,533,858 | 1,533,858 |
 
 - **The plan admits a `keys_max` under two million, and a lower one on a
@@ -122,7 +122,9 @@ each takes:
   hugepages for an arena of 39,845,888 bytes, 19 pages of 2 MiB at a
   `registrant_max` of 8. The engine budget and the two budgets of that size
   bound a role's charges at 2,415,919,104 bytes together, and the hugepages
-  stand beside that sum.
+  stand beside that sum. An owner's coverage stands beside both: at most
+  208 bytes for each entry of its shard's pages, which no budget holds
+  ([Invalidated keys](#invalidated-keys)).
 
 The 19 pages are the arena's alone. The native environment takes hugepages
 beyond them, and no document states their count for an owner's host;
@@ -312,7 +314,9 @@ each shard, on 23 hosts or more at a `host_roles_max` of 10. 4 volumes of
 - **Hosts.** 23 hosts leave 8 roles free. To keep a standby for each shard
   with one host lost takes 24. A host of 10 roles takes 11 network
   interfaces, 11 CPUs, 10 volume attachments, 24,159,191,040 bytes of memory
-  and 190 hugepages of 2 MiB, beside what the native environment takes.
+  and 190 hugepages of 2 MiB, beside what the native environment takes. The
+  coverage of 10 owners adds at most 7,633,631,200 bytes where each shard's
+  pages stand at the create's ceiling.
 - **Volumes.** An `io2` volume is created with a provisioned IOPS count
   from 100 to 256,000 and at most 1,000 for each GiB
   (`crates/kestrike-aws/src/ec2/actions.rs`), so at most 64,000 on 64 GiB.

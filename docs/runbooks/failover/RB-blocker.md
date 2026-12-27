@@ -3139,10 +3139,10 @@ step and refused (`takeover::Check::Unvetted`): the shard record's reach or the 
 the plan's (`Plan::vet`, module `host::plan`). That takeover wrote nothing and issued no device command, so the shard
 record names the owner it named before. While the records still differ, the standby's process ends as a fault at the
 next role read that would start a takeover, and at a role read that would enroll its pair, with the text
-`incarnation: the caller's vetting step refused the records of the role read` and both values behind it. Read the
+`incarnation: the caller's vetting step refused the records of the role read` and both values behind it; for a layout the text ends with the `keys_max` that plans the recorded one, or says that none does. Read the
 shard record's `reach:` line and the volume record's `layout` line
 ([reading a store record](README.md#reading-a-store-record)) and escalate to `{escalation_owner}` with the entry and
-both lines: the repair of a host whose configuration plans another reach or another layout is
+both lines. Where the text names a `keys_max`, the host's owner file takes that key as [RB-activation step 3](RB-activation.md#step-3-every-host-runs-on-storage-with-no-sequence-arena) states the change; the repair of a host whose configuration plans another reach, or a layout that no `keys_max` plans, is
 `TBD - BLOCKS EXECUTION`. `Check::PastLimit` has the class `records` with no store label as well, and its owner
 process parks: the shard record's cut or a suffix end lies more than one past the last LSN of the build that read
 it. A build of this revision ends its journal at `2^48 - 2`, one below the highest cut or suffix end its decoder

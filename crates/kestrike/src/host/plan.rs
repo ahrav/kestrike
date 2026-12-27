@@ -518,10 +518,6 @@ fn owner(endpoint: u32) -> OwnerConfig {
 
 /// `config` with the maintenance watermarks of an owner whose PUT cap is `puts`, over `keys` keys, validated.
 ///
-/// - The retired allowance is `puts` charges of the largest object. The storage refuses every claim while the
-///   retired units stand at the allowance or above, so a claim passes beside one retired victim of the largest
-///   size fewer than the cap's PUTs.
-///
 /// The low-unit mark is the structural floor the storage states for that cap and that allowance, found by the
 /// procedure that floor's own text gives a deployer ([`ValidatedConfig::structural_floor`]), which the storage
 /// holds as text and as no function.
@@ -541,7 +537,9 @@ fn watermarked(
     let refused = |error| format!("storage config: {error:?}");
     let bare = config.validate().map_err(refused)?;
     let largest = bare.largest_geometry().total_units();
-    let retired = u64::from(puts).checked_mul(largest);
+    let retired = (u64::from(puts).checked_mul(2))
+        .and_then(|victims| victims.checked_mul(largest))
+        .and_then(|units| units.checked_add(1));
     let apart = (u64::from(REQUESTS) + 1).checked_mul(largest);
     let free = config.volume.slot_count.checked_sub(keys);
     let (Some(retired_units), Some(apart_units), Some(min_free_slots)) = (retired, apart, free)

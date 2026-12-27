@@ -457,6 +457,17 @@ free of a `0x8005` root.
   same way: no declared set names the rule, and
   no read of this step shows that every shard's checkpoint has ended that state. A source revision that is unread,
   the artifact's or a listed build's, ends the procedure too.
+  The stop on the index's chain depth, which no format shows: where a volume record of the zone holds more than
+  14,336 entries and the earlier artifact is not shown to plan two overflow links for its index, the procedure
+  ends here the same way ([What the code does](#what-the-code-does)).
+  The owner file's `keys_max` changes with the build, on each host just ahead of its restart: an earlier artifact
+  whose plan lays out two entries a key vets a volume record against twice its `keys_max`, where a build of this
+  revision vets it against its `keys_max` and 64
+  ([RB-activation step 3](RB-activation.md#step-3-every-host-runs-on-storage-with-no-sequence-arena)). The gate
+  restarts a host and changes no owner file, so a host restarted with its file unchanged ends its start as a fault
+  at the vetting of the volume record. Over a volume that a build of this revision laid out, the earlier
+  artifact's key is half of the record's `entries`, a record with an odd count of entries has no such key, and
+  that artifact's maintenance evicts down to its key.
   Where a listed build's declared format set cannot be read, the procedure ends here the same way: a set that
   was not read shows none of that build's writes. The stop on a list that cannot be read holds whatever the
   earlier artifact's set declares, also for an artifact that reads volume format 4, receipt formats up to 4, shard record formats up to 7

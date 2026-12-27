@@ -468,6 +468,7 @@ Outcome numbers and wire status numbers are two lists. Outcome 3 is `Published` 
 | 3 | `Contended` | A failed put; a get refused under pressure |
 | 5 | `ObjectPressure` | A failed put; a get refused under pressure |
 | 7 | `RequestPressure` | A failed put; a get refused under pressure |
+| 9 | `StoragePressure` | A failed put whose reservation found no free object slot or too few free units, also while evicted objects wait for the journal's block |
 | 11 | `TooLarge` | A get whose object is above either byte limit; a put the store refused for size |
 | 16 | `IntegrityError` | A failed get that ends with the integrity status; its caller refills it as for a miss |
 | 17, 18 | `TimedOut`, `Cancelled` | 17: a get the owner ended at its own longest wait. Both: the statuses a settled give-up of a put can carry, which is stated ahead of its code |
@@ -619,6 +620,7 @@ In this engine, an upload that has offered a frame can spend its retries and rep
 | --- | --- |
 | 3 `Contended` | A busy gate, a spent work budget, a volume starting up, a superseded attempt, an invalidate covering the version, a coverage page that saturates behind the put's BEGIN, or a coverage page saturated in the owner's memory alone, with no write of it acknowledged |
 | 5 `ObjectPressure` | A suffix log that refuses publication, a full key chain, or a terminal shard |
+| 9 `StoragePressure` | A reservation that finds no free object slot or too few free units, also while evicted objects wait for the journal's block; nothing is published, and a later put can pass |
 | 27 `AttemptExhausted` | An index shard whose fill serials are spent, or a BEGIN of a key whose coverage page the owner knows saturated |
 
 - These are examples and no diagnosis. Statuses 3 and 5 each group causes a fresh put can clear with causes it cannot, and the number does not tell the caller which it faces. Status 27 holds only causes that no fresh put of the key clears.

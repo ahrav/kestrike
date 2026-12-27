@@ -53,7 +53,7 @@ fn a_sizing_s_figures_are_those_worked_by_hand_and_the_charge_of_its_initialized
     assert_eq!(storage.init_peak(), keys_bind.engine_bytes);
 
     let units_bind = sized(GIB, 8192, 253_888);
-    assert_eq!(units_bind.rest, 4126);
+    assert_eq!(units_bind.rest, 4124);
 }
 
 #[test]
@@ -506,6 +506,12 @@ fn the_sizing_page_states_the_plan_s_figures() {
         max + 1,
         grouped(max * role),
         max * (backing / huge)
+    ));
+    page.states("An owner's coverage stands beside both: at most 208 bytes for each entry of its shard's pages");
+    page.states(&format!(
+        "The coverage of {max} owners adds at most {} bytes where each shard's pages stand at the create's \
+         ceiling.",
+        grouped(max * 208 * ceiling)
     ));
     page.states(&format!(
         "from 100 to 256,000 and at most 1,000 for each GiB (`crates/kestrike-aws/src/ec2/actions.rs`), \

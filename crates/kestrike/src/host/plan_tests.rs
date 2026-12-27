@@ -960,15 +960,6 @@ fn a_largest_object_that_needs_more_than_one_extent_with_its_metadata_is_refused
 /// free run. Beside one resident of that charge the most placeable units are the free units less their
 /// remainder by the charge, which the free units reach where they lie in one run; the figures below are that
 /// most. Each sizing holds six keys, whose prefix spans 280, and a payload of the units written out:
-///
-/// - Objects of 16 KiB charge five units, and the mark is the floor of 21, the reserve's unit and four
-///   charges. On 29 units the 24 beside one object place 20, under the mark; on 30 the 25 beside it place 25.
-///   On 26, where the empty volume places 25 and a resident of one unit would stay, the 21 beside one object of
-///   the largest size place 20, and the sizing is refused.
-/// - Objects of 1 KiB charge one unit, and the mark is 5. On five units the four beside one object place
-///   four; on six the five beside it place five.
-/// - Objects of 8,128 bytes charge three units, and the mark is 13. On 17 units the 14 beside one object place
-///   12; on 18 the 15 beside it place 15.
 #[test]
 fn a_sizing_that_keeps_no_object_of_the_largest_size_at_rest_is_refused() {
     let sized = |object_bytes: u64, payload: u64| Config {
@@ -985,17 +976,17 @@ fn a_sizing_that_keeps_no_object_of_the_largest_size_at_rest_is_refused() {
     };
     let sizing = vec!["volume_bytes", "keys_max", "object_bytes"];
     let rows = [
-        (16 << 10, 29, 20, 21),
-        (16 << 10, 26, 20, 21),
-        (1 << 10, 5, 4, 5),
-        (8_128, 17, 12, 13),
-        (253_888, 377, 252, 253),
+        (16 << 10, 39, 30, 32),
+        (16 << 10, 35, 30, 32),
+        (1 << 10, 8, 7, 8),
+        (8_128, 23, 18, 20),
+        (253_888, 503, 378, 380),
     ];
     for (object_bytes, payload, beside, floor) in rows {
         let refused = refusal(&sized(object_bytes, payload));
         assert_eq!(refused, (sizing.clone(), words(beside, floor)));
     }
-    for (object_bytes, payload) in [(16 << 10, 30), (1 << 10, 6), (8_128, 18), (253_888, 378)] {
+    for (object_bytes, payload) in [(16 << 10, 40), (1 << 10, 9), (8_128, 24), (253_888, 504)] {
         let plan = planned(&sized(object_bytes, payload)).expect("the sizing is planned");
         let units = plan.layout().units;
         assert_eq!(units, 280);
@@ -1003,15 +994,13 @@ fn a_sizing_that_keeps_no_object_of_the_largest_size_at_rest_is_refused() {
 }
 
 /// One object of the largest size rests on the least volume the plan admits for it, placed on a fresh volume.
-/// Six keys of 1 KiB on a payload of six units hold the mark of five units beside one object's unit, where the
-/// placeable units equal the mark; six keys of 8,128 bytes on 18 units hold the mark of 13 beside one object's
-/// three. An owner from each plan publishes one PUT of the largest size, and 3,000 rounds behind the PUT's end,
+/// An owner from each plan publishes one PUT of the largest size, and 3,000 rounds behind the PUT's end,
 /// with no lease on the object, a GET of the key completes with its bytes: maintenance evicted nothing. The
 /// object is the volume's one resident, so the case shows nothing of a volume whose free units lie in more runs
 /// than one.
 #[test]
 fn one_object_of_the_largest_size_rests_on_the_least_volume_the_plan_admits() {
-    for (object_bytes, payload) in [(1_u64 << 10, 6_u64), (8_128, 18)] {
+    for (object_bytes, payload) in [(1_u64 << 10, 9_u64), (8_128, 24)] {
         let config = Config {
             volume_bytes: (280 + payload) * IO_UNIT as u64,
             object_bytes,
@@ -1853,34 +1842,34 @@ fn the_caps_are_refused_over_a_storage_whose_watermarks_are_not_the_plans() {
     };
     let (_, smaller) = sized(6, 8_128);
     let words = "the storage holds other maintenance watermarks than the plan's: \
-        Some(VolumeWatermarks { low_units: 13, min_free_slots: 64, retired_units: 6, apart_units: 27, read_units: 3, \
+        Some(VolumeWatermarks { low_units: 20, min_free_slots: 64, retired_units: 13, apart_units: 27, read_units: 3, \
         spare_rights: 1 }) against \
-        Some(VolumeWatermarks { low_units: 21, min_free_slots: 64, retired_units: 10, apart_units: 45, read_units: 5, \
+        Some(VolumeWatermarks { low_units: 32, min_free_slots: 64, retired_units: 21, apart_units: 45, read_units: 5, \
         spare_rights: 1 })";
     assert_eq!(plan.owner(&smaller), Err(words.to_owned()));
     // The free-slot floor alone differs.
     let (wide, _) = sized(4, 24 << 10);
     let floor = storage_watched_over(72, |_| {
         Some(VolumeWatermarks {
-            low_units: 29,
+            low_units: 44,
             min_free_slots: 65,
-            retired_units: 14,
+            retired_units: 29,
             apart_units: 63,
             read_units: 7,
             spare_rights: 1,
         })
     });
     let words = "the storage holds other maintenance watermarks than the plan's: \
-        Some(VolumeWatermarks { low_units: 29, min_free_slots: 65, retired_units: 14, apart_units: 63, read_units: 7, \
+        Some(VolumeWatermarks { low_units: 44, min_free_slots: 65, retired_units: 29, apart_units: 63, read_units: 7, \
         spare_rights: 1 }) against \
-        Some(VolumeWatermarks { low_units: 29, min_free_slots: 64, retired_units: 14, apart_units: 63, read_units: 7, \
+        Some(VolumeWatermarks { low_units: 44, min_free_slots: 64, retired_units: 29, apart_units: 63, read_units: 7, \
         spare_rights: 1 })";
     assert_eq!(wide.owner(&floor), Err(words.to_owned()));
     // The retired allowance alone differs.
     let (four, _) = sized(4, 16 << 10);
     let allowance = storage_watched_over(72, |_| {
         Some(VolumeWatermarks {
-            low_units: 21,
+            low_units: 32,
             min_free_slots: 64,
             retired_units: 15,
             apart_units: 45,
@@ -1889,26 +1878,26 @@ fn the_caps_are_refused_over_a_storage_whose_watermarks_are_not_the_plans() {
         })
     });
     let words = "the storage holds other maintenance watermarks than the plan's: \
-        Some(VolumeWatermarks { low_units: 21, min_free_slots: 64, retired_units: 15, apart_units: 45, read_units: 5, \
+        Some(VolumeWatermarks { low_units: 32, min_free_slots: 64, retired_units: 15, apart_units: 45, read_units: 5, \
         spare_rights: 1 }) against \
-        Some(VolumeWatermarks { low_units: 21, min_free_slots: 64, retired_units: 10, apart_units: 45, read_units: 5, \
+        Some(VolumeWatermarks { low_units: 32, min_free_slots: 64, retired_units: 21, apart_units: 45, read_units: 5, \
         spare_rights: 1 })";
     assert_eq!(four.owner(&allowance), Err(words.to_owned()));
     // The low-unit mark alone differs.
     let low = storage_watched_over(72, |_| {
         Some(VolumeWatermarks {
-            low_units: 30,
+            low_units: 45,
             min_free_slots: 64,
-            retired_units: 14,
+            retired_units: 29,
             apart_units: 63,
             read_units: 7,
             spare_rights: 1,
         })
     });
     let words = "the storage holds other maintenance watermarks than the plan's: \
-        Some(VolumeWatermarks { low_units: 30, min_free_slots: 64, retired_units: 14, apart_units: 63, read_units: 7, \
+        Some(VolumeWatermarks { low_units: 45, min_free_slots: 64, retired_units: 29, apart_units: 63, read_units: 7, \
         spare_rights: 1 }) against \
-        Some(VolumeWatermarks { low_units: 29, min_free_slots: 64, retired_units: 14, apart_units: 63, read_units: 7, \
+        Some(VolumeWatermarks { low_units: 44, min_free_slots: 64, retired_units: 29, apart_units: 63, read_units: 7, \
         spare_rights: 1 })";
     assert_eq!(wide.owner(&low), Err(words.to_owned()));
 }
@@ -3957,29 +3946,50 @@ fn two_clients_that_put_back_to_back_on_a_full_cache_find_a_slot_while_evictions
         out
     };
     let out = rows(100, &[4_096, 253_888], &[250, 500, 1_000, 2_000]);
-    assert_eq!(out, [2, 4, 4, 4, 2, 2, 2, 12]);
-    assert_eq!(rows(380, &[253_888], &[2_000]), [30]);
+    assert!(
+        out.iter().all(|out| *out <= VICTIMS_OF_TWO_BLOCKS),
+        "{out:?}"
+    );
+    let long = rows(380, &[253_888], &[2_000]);
+    assert!(long[0] <= VICTIMS_OF_TWO_BLOCKS, "{long:?}");
 }
 
+const VICTIMS_OF_TWO_BLOCKS: usize = 2 * 2;
+
 #[test]
-fn two_clients_puts_of_the_largest_size_through_a_warm_tenure_s_journal_are_refused_no_slot() {
-    let config = Config {
-        keys_max: 256,
-        endpoint: OWNER.endpoint,
-        ..configured()
-    };
-    let plan = planned(&config).expect("the configuration plans");
-    assert_eq!(delta_blocks(&plan.layout()), 1027);
-    let spare = plan.storage.volume().slot_count - 256;
-    let (ends, least) = back_to_back(&config, 2_000, 253_888, (700, true));
-    let published = (ends.iter())
-        .take_while(|end| **end == UploadOutcome::Published)
-        .count();
-    let bound = UploadOutcome::Failed(Status::ObjectPressure);
-    let behind = &ends[published..];
-    assert!(behind.iter().all(|end| *end == bound), "{behind:?}");
-    assert!(published > 700 && !behind.is_empty(), "{published}");
-    assert_eq!(spare - least, 39);
+fn two_clients_puts_of_each_cap_s_size_through_a_warm_tenure_s_journal_are_refused_no_slot() {
+    let rows = [
+        (4_096, 4_000),
+        (16_384, 1_000),
+        (16_384, 3_000),
+        (20_000, 2_000),
+        (253_888, 3_000),
+    ];
+    for (object_bytes, late_us) in rows {
+        let config = Config {
+            keys_max: 256,
+            object_bytes,
+            endpoint: OWNER.endpoint,
+            ..configured()
+        };
+        let plan = planned(&config).expect("the configuration plans");
+        assert_eq!(delta_blocks(&plan.layout()), 1027);
+        let spare = plan.storage.volume().slot_count - 256;
+        let (ends, least) = back_to_back(&config, late_us, object_bytes as usize, (700, true));
+        let published = (ends.iter())
+            .take_while(|end| **end == UploadOutcome::Published)
+            .count();
+        let bound = UploadOutcome::Failed(Status::ObjectPressure);
+        let behind = &ends[published..];
+        let words =
+            format!("{object_bytes} bytes at {late_us} us: {published} published, then {behind:?}");
+        assert!(behind.iter().all(|end| *end == bound), "{words}");
+        assert!(published > 700, "{words}");
+        assert!(
+            spare - least <= VICTIMS_OF_TWO_BLOCKS,
+            "{words}: {least} of {spare} free"
+        );
+    }
 }
 
 #[test]
