@@ -2308,7 +2308,7 @@ mod field_by_field {
         );
         let no_flip = matches!(
             withdrawal,
-            Some(Withdrawal::Unverified | Withdrawal::HolderVolume)
+            Some(Withdrawal::Unverified | Withdrawal::HolderVolume | Withdrawal::Suspend)
         );
         if no_flip && !(withdrawn && flags & 4 == 0) {
             return Err(ReportError::Field);
@@ -2852,16 +2852,18 @@ fn mac_and_bounds() {
     let checked = LABELS.iter().chain(&[
         0, 25, 34, 50, 55, 60, 85, 94, 103, 120, 129, 137, 206, 215, 224, 270, 343, 351, 412, 508,
     ]);
-    // The four values every byte takes hold neither the flip bit nor the `unverified` withdrawal code, so two more
-    // edits write them: each kind then pairs the label with every serving, flag and refusal byte, and the withdrawn
-    // kind pairs it with the flip bit.
-    let unverified = WITHDRAWALS
-        .iter()
-        .position(|&label| label == Withdrawal::Unverified)
-        .expect("a listed label");
+    // Three more edits write the flip bit and the codes of `unverified` and `suspend`. Each kind then pairs each
+    // label with every serving, flag and refusal byte, and the withdrawn kind pairs it with the flip bit.
+    let code = |label| {
+        let at = WITHDRAWALS.iter().position(|&listed| listed == label);
+        at.expect("a listed label") as u8 + 1
+    };
+    let no_flip =
+        [Withdrawal::Unverified, Withdrawal::Suspend].map(|label| (ENTRY + 38, code(label)));
     let edits: Vec<(usize, u8)> = checked
         .flat_map(|&at| [0, 1, 2, u8::MAX].map(|value| (ENTRY + at, value)))
-        .chain([(ENTRY + 37, 4), (ENTRY + 38, unverified as u8 + 1)])
+        .chain([(ENTRY + 37, 4)])
+        .chain(no_flip)
         .collect();
     for (kind, entry) in kinds.iter().enumerate() {
         let body = sealed(1, &state, &[*entry]);
@@ -4127,7 +4129,11 @@ fn a_maximum_report_seals_and_accepts_at_max_len() {
 #[test]
 fn an_unverified_withdrawal_decodes_only_withdrawn_or_closed_with_no_flip() {
     let (state, entries) = owner_serving();
-    for label in [Withdrawal::Unverified, Withdrawal::HolderVolume] {
+    for label in [
+        Withdrawal::Unverified,
+        Withdrawal::HolderVolume,
+        Withdrawal::Suspend,
+    ] {
         let base = match label {
             Withdrawal::HolderVolume => record_basis(entries[0]),
             _ => entries[0],
