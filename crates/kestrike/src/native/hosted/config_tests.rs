@@ -539,7 +539,7 @@ fn the_bytes_charged_are_the_bytes_of_the_buffers_the_table_allocates() {
     );
 }
 
-/// THE TABLE'S BUFFERS ARE POPULATED AT ITS BUILD, by the kernel's own report. Each of the table's two buffers is larger than the largest block the C library serves from memory it already holds, so each is a mapping of its own that no call has written. Behind the build every page that lies wholly inside either buffer is resident, and every byte of both reads zero. A build that leaves the buffers as the allocator returned them reads none of those pages resident, and one that populates the first entry's alone fails on the second.
+/// THE TABLE'S BUFFERS ARE POPULATED AT ITS BUILD, by the kernel's own report. Behind the build of a table of two buffers, every page that lies wholly inside either buffer is resident, and every byte of both reads zero. Each buffer is above 32 MiB, the largest value the C library's mapping threshold reaches, so the allocator maps each afresh unless its arena holds a free block of that size. Over fresh mappings, a build that leaves the buffers as the allocator returned them reads none of those pages resident, and one that populates the first entry's alone fails on the second. A block the arena held is cleared by the allocator, so its pages read resident under any build.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -547,7 +547,6 @@ fn the_bytes_charged_are_the_bytes_of_the_buffers_the_table_allocates() {
 #[test]
 fn a_built_table_s_buffers_are_resident_ahead_of_their_first_request() {
     let mut config = config();
-    // 32 MiB is the largest value glibc's mapping threshold reaches, so a buffer above it is a fresh mapping whatever an earlier case of the process freed.
     (config.entries, config.metadata_cap, config.body_cap) = (2, 64, 1 << 25);
     config.dataplane.engine_bytes = 1 << 27;
     let valid = config.validate().expect("the configuration is valid");
