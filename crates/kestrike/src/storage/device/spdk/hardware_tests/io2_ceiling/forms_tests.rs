@@ -22,7 +22,12 @@ const CALLS: [(&str, &str); 5] = [
 ];
 
 /// The places where the copy departs from the kind's driver to cure a fault of it, each with the kind's text and the text here. The kind's driver keeps them while its files are sealed.
-const CURED: [(&str, &str); 3] = [
+const CURED: [(&str, &str); 4] = [
+    // The type of the entry at fio's path is read ahead of its open for data, which runs a device's driver.
+    (
+        "let opened = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(path);",
+        "if !std::fs::metadata(path).ok()?.is_file() { return None; } let opened = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(path);",
+    ),
     // The node's type and number are read with no open for data, which could wait on the device under both locks.
     (
         "libc::O_NOFOLLOW | libc::O_NONBLOCK; let mut options = std::fs::OpenOptions::new(); let opened",
@@ -166,15 +171,20 @@ fn each_function_of_the_driver_is_the_io2_kind_s_but_for_the_listed_calls() {
     }
 }
 
-/// The two forms hold the same functions with the same signatures. The start form names none of the three cell items that the start commit's cell lacks. As controls, a start form with a function commented out or doubled differs from the compiled one.
+/// The two forms hold the same functions with the same signatures. The start form names none of the four items that the start commit lacks. As controls, a start form with a function commented out or doubled differs from the compiled one.
 #[test]
 fn the_two_forms_of_the_cell_s_calls_hold_the_same_functions_with_the_same_signatures() {
     let forms = [COMPILED, START];
     let [compiled, start] = forms.map(|form| form_functions(form).unwrap());
     assert_eq!(compiled, start);
     let names: Vec<&str> = start.iter().map(|(name, _)| name.as_str()).collect();
-    assert_eq!(names, ["refused", "misplaced", "fitted"]);
-    for lacked in ["Reader::refused", "Reader::misplaced", "measure::fitted"] {
+    assert_eq!(names, ["refused", "misplaced", "fitted", "data_opened"]);
+    for lacked in [
+        "Reader::refused",
+        "Reader::misplaced",
+        "measure::fitted",
+        "fixture::data_opened",
+    ] {
         assert!(!START.contains(lacked), "the start form names {lacked}");
     }
     for changed in [block_commented(START, "fitted"), doubled(START, "fitted")] {

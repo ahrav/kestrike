@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::ffi::OsString;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use super::super::cell::binding::{BOOT, Host, INSTANCE, OwnerLock};
@@ -11,7 +11,8 @@ use super::super::cell::tools::children_awaited;
 use super::super::io2::measure::AdmittedDir;
 use super::super::io2::tenure_tests::{Dir, names};
 use super::admission::admission;
-use super::fio::{fio_named, fio_placed};
+use super::cell_form::data_opened;
+use super::fio::{fio_named, fio_of, fio_placed};
 use super::held::guarded_lock_beside;
 use super::node::{node_of, node_opened, serial_shown, volume_admitted};
 use crate::storage::CpuSet;
@@ -196,6 +197,37 @@ fn an_attribute_is_opened_with_its_root_held_open() {
         let shown = serial_shown(root.path(), Path::new(&through));
         assert_eq!(shown.as_deref(), Some("vol0123456789abcdef"));
     });
+}
+
+/// What the admission reads of the program at `path`, with a state directory that the path stands apart from and a limit that does not pass.
+fn program(path: &Path) -> Result<(PathBuf, String), String> {
+    let state = Dir::new();
+    let named = |_: &str| Some(path.as_os_str().to_owned());
+    fio_of(&named, state.path(), (&mut || Some(0), 1))
+}
+
+/// The entry at fio's path is held to a regular file ahead of its open for data, so no device's driver runs for a path that is then refused. The refused entry of the case is a directory, which an open for data takes. The read of an executable file shows that the watch tells such an open.
+#[test]
+fn an_entry_that_is_no_regular_file_is_refused_as_fio_s_program_unopened() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = Dir::new();
+    let (other, file) = (dir.path().join("other"), dir.path().join("fio"));
+    std::fs::create_dir(&other).unwrap();
+    std::fs::write(&file, "").unwrap();
+    std::fs::set_permissions(&file, PermissionsExt::from_mode(0o755)).unwrap();
+    let mut read = None;
+    let opened = data_opened(&other, || read = Some(program(&other)));
+    let refused = read.expect("the read").expect_err("a directory");
+    let refusal = format!(
+        "KESTRIKE_CELL_FIO: {}: a regular file with an execute bit",
+        other.display()
+    );
+    assert!(refused.starts_with(&refusal), "{refused}");
+    assert!(!opened, "an open for data ahead of the refusal");
+    assert!(
+        data_opened(&file, || drop(program(&file))),
+        "premise: an open"
+    );
 }
 
 /// A refusal of a path states its variable, the path and the rule it breaks: fio's for a path that `/usr/bin/env` reads as an assignment, and the state's for a state directory that does not resolve, with what the read gave.

@@ -24,3 +24,26 @@ pub(super) fn fitted(bytes: u64, size: u64) -> Result<(), String> {
         false => Err(refused("BYTES", &bytes.to_string(), &rule)),
     }
 }
+
+/// Whether an open for data of the entry at `path` is seen while `act` runs. The cases alone call it. This tree's fixtures hold no such watch, so it is stated here.
+pub(super) fn data_opened(path: &Path, act: impl FnOnce()) -> bool {
+    use std::io::Read;
+    use std::os::fd::{AsRawFd, FromRawFd};
+    use std::os::unix::ffi::OsStrExt;
+    let name = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
+    // SAFETY: `inotify_init1` takes flags alone.
+    let made = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
+    assert!(made >= 0, "{}", std::io::Error::last_os_error());
+    // SAFETY: a nonnegative result is an open descriptor that nothing else owns.
+    let mut watch = unsafe { std::fs::File::from_raw_fd(made) };
+    // SAFETY: `name` ends in NUL and outlives the call, and `watch` is an open inotify descriptor.
+    let added = unsafe { libc::inotify_add_watch(watch.as_raw_fd(), name.as_ptr(), libc::IN_OPEN) };
+    assert!(added >= 0, "{}", std::io::Error::last_os_error());
+    act();
+    // The watch asks for opens alone, so a queue that holds a record holds one.
+    match watch.read(&mut [0; 4096]) {
+        Ok(read) => read > 0,
+        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => false,
+        Err(error) => panic!("the watch's read: {error}"),
+    }
+}

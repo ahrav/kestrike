@@ -13,9 +13,13 @@ use super::reserved::reserved;
 /// The most bytes of fio's program that a read hashes. A longer file is refused from its length, with no byte read.
 const FIO_BYTES: u64 = 1 << 28;
 
-/// The digest of the regular file with an execute bit at `path`, read through one descriptor to at most the file's length at its opening, with `timely` asked ahead of each block. [`Hashed::Longer`] is a file that gave a byte past that length, which enters no digest, and [`Hashed::Late`] a read that `timely` ended. `None` for another entry, for a file above [`FIO_BYTES`] and for one that cannot be read.
+/// The digest of the regular file with an execute bit at `path`, whose type is read ahead of its open for data, and which is read through one descriptor to at most the file's length at its opening, with `timely` asked ahead of each block. [`Hashed::Longer`] is a file that gave a byte past that length, which enters no digest, and [`Hashed::Late`] a read that `timely` ended. `None` for another entry, for a file above [`FIO_BYTES`] and for one that cannot be read.
 fn executable_sha256(path: &Path, timely: &mut dyn FnMut() -> bool) -> Option<Hashed> {
-    // A FIFO at the name does not hold the open.
+    // An open for data runs a device's driver, so the entry's type is read first.
+    if !std::fs::metadata(path).ok()?.is_file() {
+        return None;
+    }
+    // A FIFO that takes the name behind that read does not hold the open.
     let opened = std::fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NONBLOCK)

@@ -1,4 +1,4 @@
-//! The module's calls of cell items that the io2 kind's start commit lacks, each as one function. `cell_form.start.rs` holds the same functions over that commit's cell.
+//! The module's calls of items that the io2 kind's start commit lacks, each as one function. `cell_form.start.rs` holds the same functions over that commit's tree.
 
 use std::path::Path;
 
@@ -18,4 +18,9 @@ pub(super) fn misplaced(state: &Path, unread: std::io::ErrorKind) -> String {
 /// Holds the span of `bytes` to a volume of `size` bytes with one block of 4,096 bytes behind it.
 pub(super) fn fitted(bytes: u64, size: u64) -> Result<(), String> {
     measure::fitted(bytes, size)
+}
+
+/// Whether an open for data of the entry at `path` is seen while `act` runs. The cases alone call it.
+pub(super) fn data_opened(path: &Path, act: impl FnOnce()) -> bool {
+    crate::bind::fixture::data_opened(path, act)
 }
