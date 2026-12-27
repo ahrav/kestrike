@@ -1736,6 +1736,46 @@ fn a_predecessor_s_sealed_store_refusal_gates_no_standby_reservation() {
     assert!(guarded(&device), "a device step's entry keeps the guard");
 }
 
+/// DEVICE-HOLD-GUARD applies the same rule to owner and predecessor entries: a sealed refusal at the bump or the
+/// coverage check permits standby reservation; a sealed refusal at a device step keeps the guard.
+#[test]
+fn an_owner_s_sealed_store_refusal_beside_a_predecessor_s_device_hold_reserves_the_standby() {
+    use crate::failover::restart::{Check, Failed};
+    use crate::storage::page_coverage::FenceRefused;
+    let beside = |check: Check| {
+        let mut scene = guard_scene(true, true);
+        scene.shards[0].record.attempts = 2;
+        let run = crate::host::link::tests::run(7);
+        let last = crate::host::agent::tests::refused_final(&scene.shards[0].record, run, check);
+        let sealed = last.entry.expect("the refusal's entry");
+        let tenure = crate::failover::report::held_tenure(Target::of(&scene.shards[0].record));
+        assert_eq!(sealed.tenure, tenure);
+        let owner = &mut scene.shards[0].entries[0].1;
+        *owner = VolumeEntry {
+            volume: owner.volume,
+            shard: owner.shard,
+            ..sealed
+        };
+        scene.plan()
+    };
+    let mut serving = guard_scene(false, true);
+    serving.shards[0].record.attempts = 2;
+    let serving = serving.plan();
+    assert_eq!(reserves(&serving), [(1, 16)]);
+    let store = [
+        Check::Bump(StoreError::Unavailable),
+        Check::Coverage(FenceRefused::Unresolved { page: 0 }),
+    ];
+    for check in store {
+        let plan = beside(check.clone());
+        assert_eq!(reserves(&plan), reserves(&serving), "{check:?}");
+        let (_, blocker) = state_of(&plan, 1);
+        assert_eq!(blocker, Some(Blocker::DeviceFailureHold), "{check:?}");
+    }
+    let device = beside(Check::FirstReport(Failed(None)));
+    assert!(guarded(&device), "a device step's entry keeps the guard");
+}
+
 #[test]
 fn a_device_hold_on_both_sides_of_a_takeover_plans_no_standby() {
     assert!(guarded(&guard_scene(true, true).plan()));

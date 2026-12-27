@@ -62,6 +62,7 @@
 //!   displaces a live named standby holds no in-flight unit while the hold stands.
 //!   `Zone::crowded` defers the capacity end while the current entry host reports a device-failure hold on the
 //!   shard's active volume.
+//!   `holds_at_device` classifies a reported entry for this rule and for DEVICE-HOLD-GUARD.
 //! - DEPOSED-WAITS: `Zone::choose` excludes a host while its last accepted report shows a serving machine that
 //!   stands on the shard's active volume (`Zone::unwithdrawn`). `Zone::unwithdrawn` also applies to hosts named
 //!   by a census entry or the record's standby field.
@@ -862,13 +863,26 @@ pub(super) fn device_hold(entry: &VolumeEntry) -> bool {
         && !entry.held_unrefused_load()
 }
 
-pub(super) fn short_of_service(entry: &VolumeEntry) -> bool {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Short {
+    Held,
+    Began,
+    Refused,
+}
+
+pub(super) fn short_of_service(entry: &VolumeEntry) -> Option<Short> {
     let early = matches!(
         entry.phase,
         Some(OwnerPhase::Starting | OwnerPhase::Recovering)
     );
     let unobserved = entry.tenure.is_none() && entry.role.is_none() && entry.serving.is_none();
-    device_hold(entry) || (early && unobserved)
+    if holds_at_device(entry) {
+        Some(Short::Held)
+    } else if device_hold(entry) {
+        Some(Short::Refused)
+    } else {
+        (early && unobserved).then_some(Short::Began)
+    }
 }
 
 /// The hold an owner's entry shows: its recorded-holder hold, else its device hold.
@@ -879,6 +893,18 @@ fn entry_hold(entry: &VolumeEntry) -> Option<Blocker> {
     } else {
         device_hold(entry).then_some(Blocker::DeviceFailureHold)
     }
+}
+
+/// Classifies a reported entry for the reservation rules DEVICE-HOLD and DEVICE-HOLD-GUARD: true for a
+/// [`device_hold`] entry whose process can hold a device command. A held restart's refusal at `Bump` or `Coverage`
+/// returns false because both checks are store steps.
+fn holds_at_device(entry: &VolumeEntry) -> bool {
+    let store_step = || {
+        let check = entry.recovery.check;
+        entry.held_shape() == Some(HeldShape::Refusal)
+            && matches!(check, Some(RecoveryCheck::Bump | RecoveryCheck::Coverage))
+    };
+    device_hold(entry) && !store_step()
 }
 
 /// The owner's hold on `records`' shard, given the owner's entry: `RestartHeld` for a HELD-RESTART-MATCH, then the
@@ -1915,21 +1941,23 @@ impl<'a> Zone<'a> {
             && !reconcile::mark_room(volume, (standby, owner), own, &self.peers, listing)
     }
 
-    /// DEVICE-HOLD-GUARD: true while another attached host reports the device-failure hold for the shard's active
-    /// volume and the owner's entry is absent, has a device hold, is the final entry of a hold on a `collided` or
-    /// `metadata-failed` load, which serves nothing, or is non-serving with phase `None`, `Starting`,
-    /// or `Recovering`. A lost predecessor's device hold blocks standby reservation when the owner also has a device
-    /// hold. The guard still checks a deposed host for a device hold after the takeover fence ends its entry and
-    /// records the mark's `Detach`.
+    /// DEVICE-HOLD-GUARD: true while another attached host reports a device hold ([`holds_at_device`]) for the shard's
+    /// active volume and the owner is unresolved. A matched hold (`ShardRecords::held` or `ShardRecords::unsent`)
+    /// resolves the owner. Every other owner is unresolved while its entry is absent, is a device hold under
+    /// [`holds_at_device`], is the final entry of a hold on a `collided` or `metadata-failed` load, or is non-serving
+    /// with phase `None`, `Starting` or `Recovering`. The guard still checks a deposed host for a device hold after
+    /// the takeover fence ends its entry and records the mark's `Detach`.
     fn device_guard(&self, records: &ShardRecords, owner: Option<&VolumeEntry>) -> bool {
         let record = &records.record;
-        let unresolved = owner.is_none_or(|entry| {
-            let early = matches!(
-                entry.phase,
-                None | Some(OwnerPhase::Starting | OwnerPhase::Recovering)
-            );
-            device_hold(entry) || entry.held_unrefused_load() || (early && !serving(entry))
-        });
+        let matched = records.held || records.unsent;
+        let unresolved = !matched
+            && owner.is_none_or(|entry| {
+                let early = matches!(
+                    entry.phase,
+                    None | Some(OwnerPhase::Starting | OwnerPhase::Recovering)
+                );
+                holds_at_device(entry) || entry.held_unrefused_load() || (early && !serving(entry))
+            });
         let active = &records.active;
         let attached = (active.hosts_with_attach_event())
             .filter(|&host| active.live(host).is_some() || active.deposed(host).is_some());
@@ -1942,16 +1970,8 @@ impl<'a> Zone<'a> {
         let record = &records.record;
         let report = self.hosts.get(&host).and_then(|view| view.report.as_ref());
         let mut entries = report.into_iter().flat_map(|report| report.entries.iter());
-        let store_step = |entry: &VolumeEntry| {
-            let check = entry.recovery.check;
-            entry.held_shape() == Some(HeldShape::Refusal)
-                && matches!(check, Some(RecoveryCheck::Bump | RecoveryCheck::Coverage))
-        };
         entries.any(|entry| {
-            entry.shard == record.shard
-                && entry.volume == record.active
-                && device_hold(entry)
-                && !store_step(entry)
+            entry.shard == record.shard && entry.volume == record.active && holds_at_device(entry)
         })
     }
 

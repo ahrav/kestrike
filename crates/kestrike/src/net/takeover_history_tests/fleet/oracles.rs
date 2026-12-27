@@ -4469,8 +4469,7 @@ pub(super) fn stopped_read(of: &super::restarting::Incarnation) -> bool {
 /// The takeover a held restart caused, if the run holds one. A restart that ends `Exit::Held` publishes its hold, and
 /// the standby the shard record names then takes the shard over on its agent's nomination. The takeover counts when
 /// it ran in that standby's process on its host, at or after the first restart of `restarts` held at its recovery
-/// target under the record it read, which in the lost-write cell is a hold at the coverage check of a restart that
-/// sent its bump ([`wrote_record`]), and inside the
+/// target under the record it read, and inside the
 /// cell's store window `during`, read the attempt count the held restart read, and returned a tenure by one write of
 /// the shard record ([`swapped`]) that the shard activated ([`opened`]). The first such takeover counts; the cell's
 /// shard moves once.
@@ -4501,20 +4500,10 @@ fn superseding<'a>(
             read.owner.get() == of.host && at == held
         })
     };
-    // The lost-write cell's restart holds at its coverage fencing, which reads the record its bump left unchanged.
-    // A restart reaches that check only after its bump returned, so the hold is of a restart that sent the bump.
-    let lost = report.config.scenario.restart_cell() == Some(super::restarting::Cell::LostWrite);
-    let scripted = |of: &super::restarting::Incarnation| {
-        let coverage = Some(crate::failover::report::RecoveryCheck::Coverage);
-        let fenced = matches!(of.ending, Ending::Refused { check, .. } if check == coverage);
-        !lost || (wrote_record(of) && fenced)
-    };
     let mut held = restarts.iter();
-    let held = held.find(|of| {
-        let holds =
-            matches!(of.ending, Ending::Refused { held: Some(held), .. } if holds(of, held));
-        holds && scripted(of)
-    })?;
+    let held = held.find(
+        |of| matches!(of.ending, Ending::Refused { held: Some(held), .. } if holds(of, held)),
+    )?;
     let own = own_incarnations(report, (faulted, standby), |cell| cell.standby);
     own.into_iter().find(|of| {
         let caused = of.round >= held.round && of.from == held.from;
@@ -4809,7 +4798,24 @@ pub(crate) fn restart_witnesses(
             });
             witnesses.push((deferred, RESTART_DEFERRED));
         }
-        Cell::LostWrite | Cell::StaleCurrentRead => {
+        Cell::LostWrite => {
+            let dropped = restarts.first().is_some_and(|of| {
+                let coverage = Some(crate::failover::report::RecoveryCheck::Coverage);
+                let above = 2 * (u64::from(of.from) + 1);
+                let fenced = matches!(
+                    of.ending,
+                    Ending::Refused { check, held: Some(held), .. } if check == coverage && held.a == above
+                );
+                inside(of.round) && fenced && wrote_record(of) && of.to == of.from
+            });
+            let later = restarts.get(1..).unwrap_or_default();
+            let regressed = !later.is_empty()
+                && later
+                    .iter()
+                    .all(|of| of.ending.store() == Some(StoreClass::Regression) && role_reads(of));
+            witnesses.push((dropped && regressed, RESTART_REGRESSED));
+        }
+        Cell::StaleCurrentRead => {
             // A regressed read ends a role read that sent both of its reads.
             let regressed = restarts
                 .iter()
@@ -6355,7 +6361,7 @@ pub(crate) fn successive_witnesses(
 }
 
 pub(crate) const CYCLE_TRANSIENT: &str = "a quiescent boundary held a filling slot, reserved bytes, a pending ledger mark, escrowed units, an unacknowledged INVALIDATE or a quarantined slot";
-pub(crate) const RESTART_RERUN: &str = "an incarnation of a restart cell's restarting process for its shard ran as a takeover; or the cell's host returned other than once, at or before its first incarnation, and once more after it where the cell's script returns the host twice; or an incarnation after the first ran other than one round after one a failed record read ended, and other than on that second return; or the host returned after an incarnation a failed record read ended and at or before the next one; or the fleet counted other than one rerun for each incarnation that followed a failed record read; or the last incarnation was one such a read ended in a cell whose store window healed, or in a cell with no store window, other than the lost-write cell";
+pub(crate) const RESTART_RERUN: &str = "an incarnation of a restart cell's restarting process for its shard ran as a takeover; or the cell's host returned other than once, at or before its first incarnation, and once more after it where the cell's script returns the host twice; or an incarnation after the first ran other than one round after one a failed record read ended, and other than on that second return; or the host returned after an incarnation a failed record read ended and at or before the next one; or the fleet counted other than one rerun for each incarnation that followed a failed record read; or the last incarnation was one such a read ended in a cell whose store window healed, or in a cell with no store window, other than one of the lost-write cell that ran in the round of the host loop's last check for a due rerun";
 pub(crate) const TAKEOVER_RETAKEN: &str = "in the takeover cell whose compare-and-swap did not commit, the shard logged no takeover refused with its reply unknown, or that takeover left the record's attempt count other than it read it or returned a target; or after it and the successor's standby wait, the successor's next takeover did not take the shard over from the predecessor's record and serve, or ran no later than that wait, the first reply to its read of the shard's record was other than the last version of that record at the attempt count it read or that version named another standby than its host or another generation than the target it returned, the target it returned named another tenure or host than the one it served, the shard's activations after its boot tenure were other than that takeover's tenure on its host, or the shard's takeover attempts with their commands were other than the refused one and that takeover, or its incarnations over every host and process of the log were other than the refused takeover, that wait and that takeover; or from that wait's round to before that takeover's round, that host's agent addressed it no nomination witness for the shard that names the target of the record that takeover read, or that agent addressed it none that names that target before the refused takeover's round, or the rows of the witnesses the agents addressed numbered other than the hosts' count of them";
 pub(crate) const UNCHECKED_ENROLLMENT: &str = "a control-plane outage's listing bound allowed more enrollment checks of a host and a volume than the attachment listings the zone double logged of that volume under that host's enrollment check during the outage";
 
@@ -6388,7 +6394,6 @@ fn record_read_failed(incarnation: &super::restarting::Incarnation) -> bool {
 /// in. Nor is the last incarnation one such a read ended in a cell with no store window (`window` is
 /// `None`). A held restart (`Exit::Held`, at an unknown bump or at the coverage fencing's unknown write) is outside
 /// the rule: nothing in the fleet but a cleared stall or the script runs it again.
-/// In the lost-write cell, a failed record read may end the last incarnation.
 fn restart_rerun(
     report: &super::Report,
     window: Option<&super::faults::Window>,
@@ -6448,7 +6453,8 @@ fn restart_rerun(
         return Some(fail(RESTART_RERUN, counted));
     }
     let last = restarts.last().filter(|of| record_read_failed(of))?;
-    (!lost && (window.is_none() || healed.is_some())).then(|| {
+    let queued = lost && last.round == report.degraded.restarts.last_dispatch;
+    (!queued && (window.is_none() || healed.is_some())).then(|| {
         fail(
             RESTART_RERUN,
             format!("round {}: no next incarnation", last.round),

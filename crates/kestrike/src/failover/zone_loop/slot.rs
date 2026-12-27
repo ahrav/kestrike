@@ -28,7 +28,7 @@ use crate::failover::zone_loop::ZoneLoop;
 use crate::failover::zone_loop::actuate::{Reason, Verdict};
 use crate::failover::zone_loop::evidence::{HostEvidence, waits_on};
 use crate::failover::zone_loop::observe::{HostView, Observation, ShardRecords, ZoneView};
-use crate::failover::zone_loop::plan::{refuses, short_of_service};
+use crate::failover::zone_loop::plan::{Short, refuses, short_of_service};
 use crate::failover::zone_loop::silent::{UNHEALTHY_REPORTS, owner_serves};
 use crate::failover::zone_loop::status::Moved;
 use crate::net::ownership::Shard;
@@ -43,7 +43,7 @@ thread_local! {
     pub(crate) static UNCOUNTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// When `STALE_SERVES` is true, `served` reads the owner's report as fresh.
     pub(crate) static STALE_SERVES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    /// When `UNSHOWN` is true, `short` answers false for every owner.
+    /// When `UNSHOWN` is true, `short` returns `None` for every owner.
     pub(crate) static UNSHOWN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
@@ -87,7 +87,7 @@ struct Walk {
     last_us: u64,
     unserved: bool,
     taken: bool,
-    short: bool,
+    short: Option<Short>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -178,7 +178,7 @@ impl Slots {
 
     pub(super) fn short(&self, shard: Shard) -> bool {
         let walk = self.walks.get(&shard);
-        walk.is_some_and(|walk| walk.count > 0 && walk.short)
+        walk.is_some_and(|walk| walk.count > 0 && walk.short.is_some())
     }
 
     pub(super) fn bound(&self, shard: Shard) -> bool {
@@ -229,7 +229,7 @@ impl Slots {
             last_us: 0,
             unserved: count >= MOVES_MAX,
             taken: false,
-            short: false,
+            short: None,
         });
         Self {
             clocks: BTreeMap::new(),
@@ -241,7 +241,7 @@ impl Slots {
     #[cfg(test)]
     pub(crate) fn shown_short(mut self, shard: Shard) -> Self {
         if let Some(walk) = self.walks.get_mut(&shard) {
-            (walk.taken, walk.short, walk.unserved) = (true, true, true);
+            (walk.taken, walk.short, walk.unserved) = (true, Some(Short::Held), true);
         }
         self
     }
@@ -262,19 +262,19 @@ fn served(view: &ZoneView, records: &ShardRecords, fresh_us: u64) -> bool {
     fresh && entries.any(|(host, entry)| *host == owner && entry.phase == Some(Phase::Serving))
 }
 
-fn short(view: &ZoneView, records: &ShardRecords, fresh_us: u64) -> bool {
+fn short(view: &ZoneView, records: &ShardRecords, fresh_us: u64) -> Option<Short> {
     #[cfg(test)]
     if UNSHOWN.get() {
-        return false;
+        return None;
     }
     let record = &records.record;
     let live =
         fresh(view, record.owner, fresh_us).filter(|seen| seen.verdict == HostEvidence::Live);
     let report = live.and_then(|seen| seen.report.as_ref());
-    let mut entries = report.into_iter().flat_map(|report| report.entries.iter());
-    entries.any(|entry| {
-        (entry.shard, entry.volume) == (record.shard, record.active) && short_of_service(entry)
-    })
+    let entries = report.into_iter().flat_map(|report| report.entries.iter());
+    let mut own =
+        entries.filter(|entry| (entry.shard, entry.volume) == (record.shard, record.active));
+    own.find_map(short_of_service)
 }
 
 fn settle(
@@ -388,7 +388,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 last_us: now_us,
                 unserved: false,
                 taken: false,
-                short: false,
+                short: None,
             };
             let seen = walks.entry(held.shard).or_insert(first);
             if seen.volume != volume {
@@ -399,7 +399,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                     passed.entry((held.shard, host)).or_default().owned = true;
                 }
                 seen.taken = records.active.marked(seen.owner).is_some();
-                (seen.owner, seen.last_us, seen.short) = (owner, now_us, false);
+                (seen.owner, seen.last_us, seen.short) = (owner, now_us, None);
                 #[cfg(test)]
                 let counted = u32::from(!UNCOUNTED.get());
                 #[cfg(not(test))]
@@ -407,10 +407,16 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 seen.count = seen.count.saturating_add(counted);
             }
             if served(view, records, fresh_us) {
-                (seen.count, seen.unserved, seen.short) = (0, false, false);
+                (seen.count, seen.unserved, seen.short) = (0, false, None);
             }
-            seen.short |= seen.taken && seen.count > 0 && short(view, records, fresh_us);
-            seen.unserved |= seen.count >= MOVES_MAX || seen.short;
+            let behind = seen.taken && seen.count > 0;
+            let shows = (behind.then(|| short(view, records, fresh_us))).flatten();
+            seen.short = match (seen.short, shows) {
+                (Some(Short::Held), _) | (_, None) => seen.short,
+                (_, Some(Short::Refused)) => None,
+                (_, shows) => shows,
+            };
+            seen.unserved |= seen.count >= MOVES_MAX || shows.is_some();
         }
         settle(
             passed,
