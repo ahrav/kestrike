@@ -771,7 +771,7 @@ fn a_version_11_status_decodes_the_end_labels_of_schema_10_and_refuses_an_ended_
 }
 
 #[test]
-fn a_message_for_a_process_is_written_under_the_version_of_its_last_status() {
+fn an_inbound_message_is_written_under_each_version_the_link_reads_and_under_no_other() {
     use super::{READS, version_of};
     use crate::failover::report::{ENTRY_9, ENTRY_10};
     let status = full(Phase::Standby, None);

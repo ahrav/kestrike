@@ -14001,7 +14001,7 @@
         "host::agent::tests::a_fault_end_behind_a_kept_takeover_tickets_once_through_its_successor_s_entry",
         "host::agent::tests::a_kept_exit_outlives_a_process_that_ends_with_no_exit_of_its_own_and_seals_in_a_held_restart",
         "host::agent::tests::a_refused_transfer_tickets_once_behind_its_successor_s_status_and_again_behind_its_next_exit",
-        "host::link::tests::a_message_for_a_process_is_written_under_the_version_of_its_last_status",
+        "host::link::tests::an_inbound_message_is_written_under_each_version_the_link_reads_and_under_no_other",
         "host::link::tests::the_link_s_label_tables_and_status_length_change_only_with_its_version",
         "failover::report::tests::the_label_tables_and_the_wire_table_change_only_with_the_schema",
         "failover::report::status::tests::the_status_s_label_tables_and_wire_table_change_only_with_its_schema",
