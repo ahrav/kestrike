@@ -4337,3 +4337,36 @@ fn at_the_slot_cap_the_driver_opens_two_ladders_behind_the_owners_last_datagram(
         "the third get is admitted in the turn that ends the two gets: {dark:?}"
     );
 }
+
+#[test]
+fn a_row_names_the_other_version_of_an_owner_datagram_until_a_poll_accepts_one() {
+    use crate::net::frame::OtherVersion;
+    scene_built(0x0F9, slot_zero, &[], 0, |mut scene| {
+        scene.open(1);
+        let named = |scene: &Scene<'_, '_>| {
+            let row = scene.driver.peers().next();
+            row.expect("the one endpoint's row").other_version
+        };
+        assert_eq!(named(&scene), None);
+        let mut frame = [0; 192];
+        frame[..8].copy_from_slice(b"IMGNET01");
+        frame[8..10].copy_from_slice(&3u16.to_be_bytes());
+        frame[12..14].copy_from_slice(&192u16.to_be_bytes());
+        scene.silent = true;
+        scene.net.borrow_mut().inject(0, &frame);
+        scene.round();
+        let other = Some(OtherVersion {
+            found: 3,
+            spoken: 4,
+        });
+        assert_eq!(named(&scene), other, "the poll dropped the frame");
+        scene.round();
+        assert_eq!(named(&scene), other, "a poll that hears nothing keeps it");
+        scene.silent = false;
+        let id = scene.submit(key(1), Request::Get, &[], 40_000);
+        let answered = scene.end(id, 40);
+        assert_eq!(answered.outcome, Outcome::Missing);
+        assert_eq!(named(&scene), None, "a poll accepted the owner's answer");
+        scene.drain();
+    });
+}

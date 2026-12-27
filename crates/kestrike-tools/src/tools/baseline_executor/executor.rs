@@ -14,7 +14,7 @@
 use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use super::compiled::compiled;
 use super::environment::{children, refused, supported};
@@ -22,7 +22,7 @@ use super::kind::Kind;
 use super::overlay::laid;
 use super::published::published;
 use super::repository::{text, whole, words};
-use crate::environ::Environ;
+use crate::environ::{Environ, get};
 
 /// What one run of the tool is given.
 pub(super) struct Run<'a> {
@@ -38,11 +38,56 @@ pub(super) struct Run<'a> {
     pub(super) into: &'a OsStr,
     /// The environment the tool was started in.
     pub(super) caller: &'a Environ,
+    /// The executable image passed to `compiled` for build supervision.
+    pub(super) image: &'a OsStr,
 }
 
 /// The characters of an `into` beside letters and digits. The copy's path stands unquoted in the
 /// printed line, and a path of these characters holds no white space and nothing a shell reads.
 const PRINTED: &str = "/._-";
+
+const CONFIGURATION: [&str; 2] = ["config.toml", "config"];
+
+pub(super) fn configured(tree: &Path, children: &Environ) -> Result<Option<PathBuf>, String> {
+    let failed = |path: &Path, error: &io::Error| format!("{}: {:?}", path.display(), error.kind());
+    let mut above = tree.parent();
+    let stood = loop {
+        let Some(directory) = above else {
+            break PathBuf::from("/");
+        };
+        match fs::canonicalize(directory) {
+            Ok(stood) => break stood,
+            Err(absent) if absent.kind() == io::ErrorKind::NotFound => above = directory.parent(),
+            Err(error) => return Err(failed(directory, &error)),
+        }
+    };
+    let held = |name: &str| get(children, name).filter(|value| !value.is_empty());
+    let home = match (held("CARGO_HOME"), held("HOME")) {
+        (Some(home), _) => tree.join(home),
+        (None, Some(home)) => tree.join(home).join(".cargo"),
+        (None, None) => {
+            let unknown =
+                "the environment holds neither CARGO_HOME nor HOME, so Cargo's home is unknown";
+            return Err(unknown.to_owned());
+        }
+    };
+    let places = stood.ancestors().map(|directory| directory.join(".cargo"));
+    for place in places.chain([home]) {
+        for name in CONFIGURATION {
+            let file = place.join(name);
+            match fs::symlink_metadata(&file) {
+                Ok(_) => return Ok(Some(file)),
+                Err(absent)
+                    if matches!(
+                        absent.kind(),
+                        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                    ) => {}
+                Err(error) => return Err(failed(&file, &error)),
+            }
+        }
+    }
+    Ok(None)
+}
 
 /// Whether an entry stands at `path`, read with no link followed: `Ok(false)` for a path that names
 /// no entry, and the path with the error's kind for a lookup that fails otherwise, since an entry
@@ -117,8 +162,14 @@ pub(super) fn built(run: &Run<'_>, said: &mut dyn Write) -> Result<String, Strin
     if !whole(&children, top, &read)?.is_empty() {
         return Err(format!("the checkout of {head} is not clean"));
     }
+    if let Some(file) = configured(tree, &children)? {
+        return Err(format!(
+            "{} is a Cargo configuration file outside the start tree",
+            file.display()
+        ));
+    }
     laid(kind, top, head, tree, &children)?;
-    let compiled = compiled(kind, tree, &children, said)?;
+    let compiled = compiled(kind, [top, tree], &children, run.image, said)?;
     let sum = published(
         kind,
         &compiled.executable,

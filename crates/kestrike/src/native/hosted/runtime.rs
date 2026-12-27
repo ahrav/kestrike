@@ -71,7 +71,7 @@ use crate::net::{
     DatagramError, Datagrams, EntropyError, KeyEntry, Outgoing, PacketLease, PacketPool, Received,
     Releases, ShardRoutes, SourcesError, sources,
 };
-use crate::storage::device::connect::hold;
+use crate::storage::device::connect::hold_once;
 use crate::storage::{
     BufferArena, CpuSet, EngineBudget, EngineBudgetExceeded, LinuxPlatform, Platform, PoolKind,
 };
@@ -331,7 +331,7 @@ impl Owed {
 impl Drop for StarterHold {
     fn drop(&mut self) {
         if self.0.load(Ordering::SeqCst) {
-            hold(HELD_IN_REACH);
+            hold_once(HELD_IN_REACH);
         }
     }
 }
@@ -555,7 +555,7 @@ pub(super) fn placed(limit: u32) -> Result<(), StartError> {
     Err(StartError::stage(Stage::Thread, cause, release, Vec::new()))
 }
 
-/// The process's native rig: [`public`] over the native stages, the running host's platform and the parking supervisor, built on the polling thread once that thread is [`placed`] on a CPU the native environment can name. The stages are the client program's, [`native_stages`](super::native_stages), in the form that keeps the environment's native log: their environment stage runs on the polling thread under the start's lock and with its arena mapped, while the starter waits on that thread with no bound, so it is to wait on no reader of standard error. The public start watches nothing, so the kept log ends with the stages and no line of it is written.
+/// The process's native rig: [`public`] over the native stages, the running host's platform and the parking supervisor, built on the polling thread once that thread is [`placed`] on a CPU the native environment can name. The stages are the client program's, [`native_stages`](super::native_stages), in the form that keeps the environment's native log: their environment stage echoes none of it, and the client program writes it with its last lines. The public start watches nothing, so the kept log ends with the stages and no line of it is written. The C boundary's start puts this rig under an observer of its own, which echoes the kept log of a start whose environment's stage did not complete.
 pub(super) fn native(config: &Config) -> Result<Rig<bringup::Native, LinuxPlatform>, StartError> {
     placed(sys::RTE_MAX_LCORE)?;
     let supervisor = Arc::new(super::Parked);
@@ -947,7 +947,7 @@ where
         // THE HOLD OUTLIVES AN UNWIND: owed from here on, directly behind the reading and ahead of every call of the observer's, which can unwind. A starter that pays the hold itself finds it armed wherever it drops its half. A start with no such starter is held here, for good, with the lock of the mappings' directory in this frame: the start or the stop that waits on this thread does not return, and no refusal and no report leaves the runtime.
         match &rig.hold {
             Some(owed) => owed.arm(),
-            None => hold(HELD_IN_REACH),
+            None => hold_once(HELD_IN_REACH),
         }
     }
     // The release ran, or holds: the stages' native log, where they kept one, goes to the start's observer ahead of what the thread tells.

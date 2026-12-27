@@ -23,8 +23,9 @@ use crate::storage::store::{Key, StoreError};
 use crate::storage::store_tests::OWNER;
 
 use super::actuate::Cell;
+use super::directory::instance;
 use super::loss::garble;
-use super::observe::{START, id, owner_of, reconciler};
+use super::observe::{START, id, in_use, owner_of, reconciler};
 use super::single_reach::{attached_pair, judgement};
 use super::survey::{Scene, bounds_with, owner_entry, records};
 
@@ -443,6 +444,10 @@ fn the_create_takes_the_disk_picked_for_an_attached_shard_and_the_next_pick_give
     let ticks = 3;
     let mut cell = attached_pair(ticks);
     cell.lose(owner_of(1, 6).get());
+    for listed in [lower, free] {
+        cell.fixture.world.volume(listed.volume, in_use());
+        (cell.fixture.world).attach(listed.volume, instance(listed.host.get()));
+    }
     list(&mut cell, &[free, neighbors]);
     let made = reconciler(cell.store()).provision(id(2), neighbors.volume, layout(), Reach::Shared);
     made.unwrap();

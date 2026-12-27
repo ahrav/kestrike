@@ -161,6 +161,7 @@ const LEFT: &[Row] = &[
     ),
     ("native/hosted.rs", "kept_threads", 1, KEPT),
     ("native/hosted/words.rs", "kept_threads", 1, KEPT),
+    ("native/log.rs", "fopencookie", 1, DECLARED),
     (
         "net/geometry.rs",
         "include!(\"geometry_kani_bands.rs\")",

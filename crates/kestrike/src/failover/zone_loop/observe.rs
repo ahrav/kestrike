@@ -171,6 +171,7 @@ pub struct ShardRecords {
     /// An earlier restart's bump of unknown outcome can commit after the unsent hold, leaving `record.attempts` one
     /// higher than when the hold began.
     pub unsent: bool,
+    pub unformatted: bool,
     /// An `Instance` or `Attached` shard also owns each looked-up volume whose record names it.
     /// This shard's own volumes are its active volume and, beside a `Shared` record, the volume its receipt of a later
     /// generation records as created. `others` and `complete` assess every other volume a read record names before retirement, listed or
@@ -1047,6 +1048,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             .map(|&(host, entry)| (host, *entry))
             .collect();
         let held = held_restart(&record, held, live);
+        let kept = self.reports.unformatted(record.owner);
+        let unformatted = live.contains(&record.owner) && kept.contains(&(shard, record.active));
         let judgement = VolumeJudgement {
             health: None,
             others: 0,
@@ -1065,6 +1068,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             entries,
             held,
             unsent,
+            unformatted,
             judgement,
         }))
     }

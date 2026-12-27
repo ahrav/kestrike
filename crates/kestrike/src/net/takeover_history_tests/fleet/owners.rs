@@ -871,7 +871,13 @@ impl Fleet<'_> {
         let (client_end, owner_end, net) = network(64, 8384, 21, [Faults::default(); 2]);
         let clock = match self.clock_clear == Some(at) && tenure.warm().is_some() {
             true => crate::storage::portable::scripted::ScriptedClock::untrusted(),
-            false => crate::storage::portable::scripted::ScriptedClock::trusted(),
+            false => {
+                use crate::storage::portable::scripted::{ScriptedClock, TEST_EARLIEST};
+                let (clock, readings) = ScriptedClock::with_script();
+                let earliest = TEST_EARLIEST + self.clock_ahead_ns;
+                readings.trusted(earliest, earliest + 2_000_000);
+                clock
+            }
         };
         let attachment = host::Attachment {
             storage: &grounds.storage,
