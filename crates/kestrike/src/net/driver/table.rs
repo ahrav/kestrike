@@ -370,6 +370,13 @@ impl Table {
         self.entries.len() as u32
     }
 
+    /// The buffers that stand in their entries, at home or with a queued request, in the entries' order: of a table no call has lent from, every buffer.
+    pub(crate) fn buffers(&self) -> impl Iterator<Item = &[u8]> {
+        self.entries
+            .iter()
+            .filter_map(|entry| entry.buffer.as_deref())
+    }
+
     /// The generation and the deadline of the request entry `at` holds with no terminal written, queued or driven: the request whose ticket a [`take`](Self::take) ahead of that deadline answers `Pending`. `None` for an entry that holds no such request. It writes nothing.
     ///
     /// # Panics

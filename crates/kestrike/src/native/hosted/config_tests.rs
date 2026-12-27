@@ -539,6 +539,46 @@ fn the_bytes_charged_are_the_bytes_of_the_buffers_the_table_allocates() {
     );
 }
 
+/// THE TABLE'S BUFFERS ARE POPULATED AT ITS BUILD, by the kernel's own report. Each of the table's two buffers is larger than the largest block the C library serves from memory it already holds, so each is a mapping of its own that no call has written. Behind the build every page that lies wholly inside either buffer is resident, and every byte of both reads zero. A build that leaves the buffers as the allocator returned them reads none of those pages resident, and one that populates the first entry's alone fails on the second.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_built_table_s_buffers_are_resident_ahead_of_their_first_request() {
+    let mut config = config();
+    // 32 MiB is the largest value glibc's mapping threshold reaches, so a buffer above it is a fresh mapping whatever an earlier case of the process freed.
+    (config.entries, config.metadata_cap, config.body_cap) = (2, 64, 1 << 25);
+    config.dataplane.engine_bytes = 1 << 27;
+    let valid = config.validate().expect("the configuration is valid");
+    let (table, _) = valid.table();
+    // SAFETY: `sysconf` reads a constant.
+    let page = usize::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).unwrap();
+    let mut buffers = 0;
+    for buffer in table.buffers() {
+        buffers += 1;
+        let first = buffer.as_ptr().addr().next_multiple_of(page);
+        let pages = (buffer.as_ptr().addr() + buffer.len() - first) / page;
+        let mut resident = vec![0u8; pages];
+        // SAFETY: the range is `pages` whole pages inside the live buffer, which the call reads no byte of, and `resident` holds a byte for each.
+        let read = unsafe {
+            libc::mincore(
+                buffer.as_ptr().with_addr(first).cast_mut().cast(),
+                pages * page,
+                resident.as_mut_ptr(),
+            )
+        };
+        assert_eq!(read, 0);
+        let absent = resident.iter().filter(|state| *state & 1 == 0).count();
+        assert_eq!(
+            absent, 0,
+            "of the {pages} whole pages inside buffer {buffers}, {absent} are not resident, which needs MADV_POPULATE_WRITE (Linux 5.14)"
+        );
+        assert!(buffer.iter().all(|&byte| byte == 0));
+    }
+    assert_eq!(buffers, 2);
+}
+
 /// At the bound: a debit equal to what the budget has left passes, and a budget one byte short refuses the configuration by `dataplane.engine_bytes`, with the bytes needed, the limit and `entries` as the part past it, its use unchanged and no buffer allocated.
 #[cfg_attr(
     miri,
