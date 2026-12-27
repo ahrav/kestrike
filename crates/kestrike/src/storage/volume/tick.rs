@@ -531,6 +531,9 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
                         ReadStatus::ChunkMismatch { .. } => report.chunk_mismatch += 1,
                         ReadStatus::Complete => {
                             report.complete += 1;
+                            let expected = &record.expected;
+                            report.complete_earlier +=
+                                u64::from(expected.identity.session != expected.reader);
                             self.recovery.completed_read(&self.storage.readiness);
                         }
                         _ => {}

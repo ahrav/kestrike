@@ -19,11 +19,10 @@ use crate::json::{Text, Value};
 use crate::python;
 use crate::text::{text, words};
 
-static TEST_ID: LazyLock<Regex> = LazyLock::new(|| {
-    compiled(&format!(
-        r"\A[A-Za-z_]{WORD}{{0,199}}(?:::[A-Za-z_]{WORD}{{0,199}})*\z"
-    ))
-});
+static TEST_ID: LazyLock<Regex> =
+    LazyLock::new(|| compiled(&format!(r"\A[A-Za-z_]{WORD}*(?:::[A-Za-z_]{WORD}*)*\z")));
+
+const NAME_CHARS: usize = 200;
 
 const UNWEIGHED: &str = "stands under conditions that cannot be weighed: ";
 
@@ -58,8 +57,10 @@ impl Regressions {
     /// the walk follows, and a `ValueError` fault for a target file outside the checkout.
     pub fn regression_gap(&mut self, target: &Target, test: &Value) -> Result<Option<Text>, Fault> {
         let shown = python::repr_3_9(test);
+        let short = |name: &str| name.chars().count() <= NAME_CHARS;
+        let named = |id: &&str| TEST_ID.is_match(id) && id.split("::").all(short);
         let id = match test {
-            Value::String(id) => id.to_str().filter(|id| TEST_ID.is_match(id)),
+            Value::String(id) => id.to_str().filter(named),
             _ => None,
         };
         let Some(id) = id else {

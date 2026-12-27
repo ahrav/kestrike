@@ -17,6 +17,7 @@
 //! A fill dropped with nothing outstanding ends without the volume, so its set stays in the array until the array is full, when every set with nothing outstanding whose fill ended is reclaimed; live fills hold at most `sum(F[s])` sets and a set whose fill ended with a command outstanding holds a table slot, so the array of `sum(F[s]) + depth` records always has one to give; at a nonzero `write_join` one run's slot holds up to `write_join / IO_UNIT` such sets, and the array holds `sum(F[s]) + depth * (write_join / IO_UNIT)` records.
 //!
 //! With `write_join > 0`, payload segments join a [`Run`].
+//! `opening_claim` identifies the set with a claim on the next run opening.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -299,7 +300,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     }
 
     /// The write limit includes the write share and unclaimed metadata slots. When `read_share` is `ReadShare::Lent`, no read is live and no metadata cell is claimed, the limit gains `read_free.saturating_sub(1)` slots. `write_room` returns the limit less `write_held`, zero when `write_held` meets or exceeds it.
-    /// A metadata cell claims its slot from staging through its command's end. Staging metadata or admitting a read ends the read-slot lending for later writes; submitted writes keep their slots until their terminals, so the room reads zero while the writes already held exceed the lowered limit. [`write_at`](Self::write_at) refuses `TableFull` at zero room and runs its own authority and range checks at any room.
+    /// A metadata cell claims its slot from staging through its command's end. Staging metadata or admitting a read ends the read-slot lending for later writes; submitted writes keep their slots until their terminals, so the room reads zero while the writes already held exceed the lowered limit. [`write_at`](Self::write_at) runs its own authority check at any room, and at zero room refuses a segment sent as its own command `TableFull` ahead of its range check.
     pub(crate) fn write_room(&self) -> u32 {
         let claimed = self.metadata.commands.iter().flatten().count() as u32;
         let unclaimed = self.storage.metadata_commands.saturating_sub(claimed);
@@ -489,6 +490,10 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                     return Err((buffer, refusal));
                 }
                 if !self.open_runs.is_empty() {
+                    // With `turn_write_room` at zero and no claim standing, the refused segment's set takes the claim on the next run opening.
+                    if self.turn_write_room() == 0 && !self.claim_stands() {
+                        self.opening_claim = Some(set);
+                    }
                     return Err((
                         buffer,
                         Refusal::TableFull {
@@ -563,6 +568,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 self.report.write_members += 1;
                 self.recovery.submitted_write(&self.storage.readiness);
                 self.count_turn_write();
+                if self.opening_claim == Some(set) {
+                    self.opening_claim = None;
+                }
                 self.observe_recorded_loss();
                 Ok(())
             }
@@ -596,6 +604,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         if self.lost || self.table.recorded_loss() {
             return Err((buffer, Refusal::DeviceLost));
         }
+        let claimed = self.turn_write_room() == 0 && self.claim_stands();
         let room = self.write_room();
         let Some(record) = self.writes.get_mut(set.slot, set.generation) else {
             return Err((buffer, Refusal::Closed));
@@ -633,7 +642,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 && ((run.start + u64::from(run.len) == range.start() && held >= total)
                     || (range.end() == run.start && capacity >= total))
         });
-        if joined.is_none() && (room == 0 || self.idle_runs.is_empty()) {
+        if joined.is_none() && (claimed || room == 0 || self.idle_runs.is_empty()) {
             return Err((
                 buffer,
                 Refusal::TableFull {
@@ -887,6 +896,24 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     pub(crate) fn turn_write_room(&self) -> u32 {
         self.turn_writes
             .map_or(u32::MAX, |left| left.saturating_sub(self.waiting_runs()))
+    }
+
+    /// `claim_stands` reports whether the set in `opening_claim` retains the claim on the next run opening and clears `opening_claim` when the claim ends.
+    fn claim_stands(&mut self) -> bool {
+        let Some(set) = self.opening_claim else {
+            return false;
+        };
+        let record = self.writes.get(set.slot, set.generation);
+        let stands = record.is_some_and(|record| {
+            let word = record.attempt.load(Ordering::Relaxed);
+            record.flush_refusal == SavedRefusal::None
+                && !fill::ended(word, record.serial)
+                && !fill::revoked(word)
+        });
+        if !stands {
+            self.opening_claim = None;
+        }
+        stands
     }
 
     /// The owner flushes waiting runs after PUT progress, so runs opened during that pass can submit in the same turn while payload allowance remains. With runs pending, `flush_writes` calls `observe_unwound` before flushing to handle a tick, `close`, `write_at` or `flush_writes` that unwound while armed.

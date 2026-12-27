@@ -8,7 +8,7 @@
 //!   device, store or port, and a refusal of any of them ends the run with the status of a refusal. So is the
 //!   endpoint's caps, which the plan gives over the storage it initialized (`Plan::owner`): the engine's
 //!   memory is no device, store or port. The configuration is loaded through the admission the lab's other
-//!   two words pass (`lab_provision`), which judges its places with it: the state directory by the walk that
+//!   words pass (`lab_provision`), which judges its places with it: the state directory by the walk that
 //!   holds it private to its user, and the configuration and the key file under no name that a record write,
 //!   the lock's sweep or the mark of the boot takes. So against other users the lock is taken in an admitted
 //!   directory alone, and its sweep removes no file the run was given: the same user or root can exchange
@@ -16,12 +16,23 @@
 //!   configuration's own clients and PUT grant (`PrincipalKeys::of`). The dataplane's values come from the
 //!   judged plan alone, by one call (`Plan::dataplane`), and the endpoint's caps by no other road than
 //!   `Plan::owner`.
+//! - BUDGETS-HELD: the start checks the host's available memory after planning and before initializing the
+//!   storage, its first budgeted allocation. A failed reading, or a reading below `plan::budgets`, ends the
+//!   run with `End::Failed` before storage initialization. For a low reading, the diagnostic reports the
+//!   available and required byte counts. The check covers this owner alone.
+//! - NAMESPACE-BEFORE-STORAGE: After accepting the plan, the run checks the host time namespace before calling
+//!   `plan.storage`. On refusal, the run ends with `End::Failed` and the line
+//!   `the time namespace is refused: {refused}`.
 //! - ONE-CPU: the owner's CPU is sampled once, beside the recovery CPUs that leave it out
 //!   (`plan::recovery_cpus`), and the start binds its thread to it behind the two handoffs and ahead of
 //!   every step below. The dataplane's start pins the owner's thread to the CPU it reads the thread on, so it
 //!   pins the thread to the sampled CPU and to no CPU of the recovery set. The handoffs' drain threads are
 //!   started ahead of the bind, so they keep the thread's whole set, and the store lane sets the recovery
-//!   set.
+//!   set. The native log's queue thread and the shim's writer thread are started behind the bind, inside
+//!   the bring-up's environment stage, so they take the owner's one CPU. The queue's thread writes each
+//!   native line on that CPU, whose time the write would take with no destination as well: the owner
+//!   begins no hold of the native log, so the thread that logs a line would write it itself, inside the
+//!   logging call. Nothing in the start sets those two threads' CPU set.
 //! - MARK-BEFORE-MEMORY: the start takes the state directory's owner lock first and reads the mark of the
 //!   boot under it (`OwnerLock::admit_boot`), ahead of the bring-up, which takes the first memory of the
 //!   dataplane, its arena's hugepages, and whose environment stage is the first step that sets a
@@ -60,7 +71,7 @@
 //!   own (`lines::written`).
 
 use std::ffi::OsString;
-use std::fmt::Display;
+use std::fmt::{self, Display};
 use std::io::{self, Write};
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::PathBuf;
@@ -79,12 +90,13 @@ use kestrike::host::keys::PrincipalKeys;
 use kestrike::host::lab::{LabStop, lab_client, lab_provision};
 use kestrike::host::link::Incarnation;
 use kestrike::host::plan::{self, Plan};
+use kestrike::host::time_namespace::{self, Source};
 use kestrike::host::{HostGate, Inputs, LabQualification};
 use kestrike::native::{Ended, bring_up};
 use kestrike::net::OwnerConfig;
 use kestrike::storage::{CpuSet, EngineBudget, LinuxPlatform, Storage};
 
-use super::exits::{End, LABELS, usage, word};
+use super::exits::{End, LABELS, TAKEOVERS, takeover_word, usage, word};
 use super::hold::{Parked, hold, in_reach};
 use super::lines::{Lines, kept_panic, quiet_panics, written};
 use super::stage::Stage;
@@ -96,26 +108,58 @@ pub(crate) struct Words {
     pub(crate) config: PathBuf,
     pub(crate) incarnation: Incarnation,
     pub(crate) ended: Option<Label>,
+    pub(crate) unsettled: bool,
 }
 
 impl Words {
-    /// The words of the one form `--config FILE --incarnation N --ended LABEL`, and `None` for every
-    /// other command line: an incarnation of zero or beyond its type, and a label outside [`LABELS`].
     pub(crate) fn read(words: &[OsString]) -> Option<Self> {
-        let [config, file, incarnation, number, ended, label] = words else {
+        let [
+            config,
+            file,
+            incarnation,
+            number,
+            ended,
+            label,
+            takeover,
+            state,
+        ] = words
+        else {
             return None;
         };
-        if config != "--config" || incarnation != "--incarnation" || ended != "--ended" {
+        let flags = [(config, "--config"), (incarnation, "--incarnation")];
+        let flags = flags
+            .into_iter()
+            .chain([(ended, "--ended"), (takeover, "--takeover")]);
+        if flags.into_iter().any(|(word, flag)| word != flag) {
             return None;
         }
         let number: u64 = number.to_str()?.parse().ok()?;
-        let label = label.to_str()?;
+        let (label, state) = (label.to_str()?, state.to_str()?);
         let (_, ended) = LABELS.iter().find(|(word, _)| *word == label)?;
+        let (_, unsettled) = TAKEOVERS.iter().find(|(word, _)| *word == state)?;
         Some(Self {
             config: PathBuf::from(file),
             incarnation: Incarnation::new(number)?,
             ended: *ended,
+            unsettled: *unsettled,
         })
+    }
+
+    /// The command line of these words behind the binary's name, `run` first: the words [`read`](Self::read)
+    /// reads back, with the label by its word of [`LABELS`]. The supervisor starts each incarnation with it.
+    pub(crate) fn written(&self) -> Vec<OsString> {
+        let (config, incarnation) = (self.config.as_os_str(), self.incarnation.get());
+        vec![
+            "run".into(),
+            "--config".into(),
+            config.to_owned(),
+            "--incarnation".into(),
+            incarnation.to_string().into(),
+            "--ended".into(),
+            word(self.ended).into(),
+            "--takeover".into(),
+            takeover_word(self.unsettled).into(),
+        ]
     }
 }
 
@@ -134,6 +178,8 @@ pub(crate) struct Start<'a> {
     pub(crate) metadata: &'a dyn Metadata,
     /// The recovery CPUs and the owner's CPU they leave out (ONE-CPU), or the words of a sample that failed.
     pub(crate) cpus: &'a dyn Fn() -> Result<(CpuSet, u32), String>,
+    /// `memory` returns the host's available memory in bytes or an error message (BUDGETS-HELD).
+    pub(crate) memory: &'a dyn Fn() -> Result<u64, String>,
     pub(crate) err: &'a mut dyn Write,
     pub(crate) lines: &'a dyn Fn() -> io::Result<Lines>,
 }
@@ -200,10 +246,45 @@ pub(crate) fn on(
         identity: &|| host.shown_instance_and_boot(),
         metadata: &crate::lab::Service,
         cpus: &plan::recovery_cpus,
+        memory: &|| host.available_memory().map_err(|error| error.to_string()),
         err,
         lines,
     };
     start.run(words)
+}
+
+/// `Unheld` identifies why an owner fails the startup memory check (BUDGETS-HELD).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Unheld {
+    /// The reading failed; the field holds the error message.
+    Unread(String),
+    /// The host reports `available` bytes, fewer than the `budgets` bytes one owner needs.
+    Short { available: u64, budgets: u64 },
+}
+
+impl Display for Unheld {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unread(failed) => {
+                write!(f, "the host's available memory does not read: {failed}")
+            }
+            Self::Short { available, budgets } => write!(
+                f,
+                "the host reports {available} bytes of memory available, fewer than the {budgets} bytes the \
+                 plan's budgets admit to one owner"
+            ),
+        }
+    }
+}
+
+/// `held` checks the host's available memory against the budgets of a single owner (BUDGETS-HELD).
+pub(crate) fn held(reading: Result<u64, String>) -> Result<(), Unheld> {
+    let budgets = plan::budgets();
+    match reading {
+        Err(failed) => Err(Unheld::Unread(failed)),
+        Ok(available) if available < budgets => Err(Unheld::Short { available, budgets }),
+        Ok(_) => Ok(()),
+    }
 }
 
 /// What the dataplane's bring-up and its release left: `Released` with the end's value where no device is
@@ -352,13 +433,21 @@ impl Start<'_> {
             Ok(sampled) => sampled,
             Err(failed) => return self.ended(End::Failed, failed),
         };
-        let plan = match Plan::of(&config, cpus.0) {
+        let plan = match Plan::of(&config, cpus.0, None) {
             Ok(plan) => plan,
             Err(refused) => {
                 let line = format!("the configuration is refused: {refused}");
                 return self.ended(End::Refused, line);
             }
         };
+        if let Err(refused) = time_namespace::check(&Source::host()) {
+            let line = format!("the time namespace is refused: {refused}");
+            return self.ended(End::Failed, line);
+        }
+        // BUDGETS-HELD: storage initialization makes the first budgeted allocation.
+        if let Err(unheld) = held((self.memory)()) {
+            return self.ended(End::Failed, unheld);
+        }
         let storage = match plan.storage(LinuxPlatform) {
             Ok(storage) => storage,
             Err(failed) => return self.ended(End::Failed, failed),
@@ -378,7 +467,9 @@ impl Start<'_> {
         // The guard stands ahead of the first custody of a device and until the run's last line is drained.
         let stop = match LabStop::install() {
             Ok(stop) => stop,
-            Err(error) => return finished(End::Failed, format!("SIGTERM: {error}"), lines),
+            Err(error) => {
+                return finished(End::Failed, format!("the stop signals: {error}"), lines);
+            }
         };
         let planned = Planned {
             words: &words,
@@ -504,7 +595,7 @@ impl Start<'_> {
                 binding,
                 key: Key::attachment(assignment.fields().incarnation),
             };
-            let mut stage = Stage::new(host, lock, &mappings, limits);
+            let mut stage = Stage::new(host, lock, &mappings, plan.spdk(), limits);
             let mut budget = EngineBudget::new(plan::BUDGET);
             let custody = left(|| {
                 keys.with_view(|keys| {
@@ -517,6 +608,7 @@ impl Start<'_> {
                         keys,
                         run: (std::process::id(), words.incarnation),
                         ended: words.ended,
+                        unsettled: words.unsettled,
                         inputs,
                         client,
                         local,
@@ -532,6 +624,7 @@ impl Start<'_> {
                         &mappings,
                         lock,
                         Arc::new(Parked),
+                        &lines.err,
                         LinuxPlatform,
                         &mut budget,
                         &mut stage,

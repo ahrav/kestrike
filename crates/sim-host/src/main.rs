@@ -1,12 +1,29 @@
 //! The `sim-host` binary: parses the command line and runs one subcommand.
 //! Its exit code is the subcommand's, or [`cli::EXIT_USAGE`] for a refused
-//! command line.
+//! command line, which prints its cause and [`cli::HELP`].
 
+#![cfg_attr(not(test), deny(clippy::print_stdout, clippy::print_stderr))]
+
+use std::io::Write as _;
 use std::process::ExitCode;
 
 use sim_host::cli::{self, Command};
 
+/// `status` exits 3 when `verdict.code` is 0 and writing or flushing `verdict.report` to stdout fails.
+const EXIT_UNWRITTEN: u8 = 3;
+
+fn complain(text: std::fmt::Arguments<'_>) {
+    let _ = std::io::stderr().lock().write_fmt(text);
+}
+
+fn printed(text: std::fmt::Arguments<'_>) -> std::io::Result<()> {
+    let mut out = sim_host::standard_output()?;
+    out.write_all(text.to_string().as_bytes())?;
+    out.flush()
+}
+
 fn main() -> ExitCode {
+    let _ = sim_host::signal::catch_file_size();
     let args: Result<Vec<String>, _> = std::env::args_os()
         .skip(1)
         .map(std::ffi::OsString::into_string)
@@ -17,16 +34,23 @@ fn main() -> ExitCode {
     let command = match parsed {
         Ok(command) => command,
         Err(error) => {
-            eprint!("sim-host: {error}\n{}", cli::USAGE);
+            complain(format_args!("sim-host: {error}\n{}\n", cli::HELP));
             return ExitCode::from(cli::EXIT_USAGE);
         }
     };
     ExitCode::from(match command {
+        Command::Help => match printed(format_args!("{}", cli::USAGE)) {
+            Ok(()) => 0,
+            Err(error) => {
+                complain(format_args!("sim-host: standard output: {error}\n"));
+                2
+            }
+        },
         Command::Run(run) => sim_host::runner::run(run),
         Command::Check(check) => match run_check(&check) {
             Ok(code) => code,
             Err(error) => {
-                eprintln!("sim-host check: {error}");
+                complain(format_args!("sim-host check: {error}\n"));
                 2
             }
         },
@@ -35,8 +59,16 @@ fn main() -> ExitCode {
         Command::Watch(options) => sim_host::watch::run(&options),
         Command::Status { state } => {
             let verdict = sim_host::status::status(&state, sim_host::host::now_s());
-            println!("{:#}", verdict.report);
-            verdict.code
+            match printed(format_args!("{:#}\n", verdict.report)) {
+                Ok(()) => verdict.code,
+                Err(error) => {
+                    complain(format_args!("sim-host status: standard output: {error}\n"));
+                    match verdict.code {
+                        0 => EXIT_UNWRITTEN,
+                        code => code,
+                    }
+                }
+            }
         }
         Command::Retire(options) => sim_host::retire::run(&options),
     })
@@ -82,6 +114,6 @@ fn run_check(check: &cli::Check) -> Result<u8, String> {
         metadata: sim_host::instance::address(),
     };
     let (code, report) = sim_host::check::judge(&inputs);
-    println!("{report:#}");
+    printed(format_args!("{report:#}\n")).map_err(|error| format!("standard output: {error}"))?;
     Ok(code)
 }

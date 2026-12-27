@@ -284,7 +284,16 @@ pub(super) fn isolated_on(root: u64) {
         (Some(Cause::RecordedHolder), false),
         "{first:?}"
     );
-    assert_eq!(first.sent_on(Key::Shard(shard)), (1, 0), "{first:?}");
+    let volume_reads: u64 = (first.requests.iter())
+        .filter(|(key, _)| matches!(key, Key::Volume(_)))
+        .map(|(_, sent)| sent.0)
+        .sum();
+    assert_eq!(
+        (first.sent_on(Key::Shard(shard)), volume_reads),
+        ((2, 0), 1),
+        "the one view over the offer meets the volume record at the version of its successor's enrollment, so it \
+         reads the shard record beside the volume record and once more: {first:?}"
+    );
     for (at, of) in deposed.iter().enumerate() {
         assert_eq!(
             (of.published, of.acknowledged, of.changed()),
@@ -686,7 +695,9 @@ fn stale_view_of(isolated: &Report) -> Report {
             version: first.map(|first| stored[first]),
             closed: (next.g, next.a),
             roll_due: false,
-            fenced: false,
+            fenced: None,
+            withdrawal: of.withdrawal,
+            lapse_verified: false,
         };
         let exit = crate::host::Exit::Deposed;
         (report.duties.exits).push((of.shard, of.tenure, exit, records));
@@ -3995,6 +4006,19 @@ fn each_successive_cell_has_its_own_identity_and_name() {
     assert_ne!(earlier.identity, returning.identity());
     let stopped = replay(&returning, &earlier).unwrap_err();
     assert!(matches!(stopped, Stopped::Identity { .. }), "{stopped:?}");
+    for tag in [
+        b"fleet-v110-a-held-successor-s-label-a-drawn-stall-s-takeovers-and-a-recovery-s-second-read-of-its-suffix-s-tail"
+            .as_slice(),
+        b"fleet-v111-a-takeover-waits-for-the-fence-mark-a-held-successor-s-label-a-drawn-stall-s-takeovers-and-a-recovery-s-second-read-of-its-suffix-s-tail",
+    ] {
+        let earlier = Recording {
+            identity: returning.identity_tagged(tag),
+            tape: vec![0xff; 3],
+        };
+        assert_ne!(earlier.identity, returning.identity());
+        let stopped = replay(&returning, &earlier).unwrap_err();
+        assert!(matches!(stopped, Stopped::Identity { .. }), "{stopped:?}");
+    }
     // A recording of the stale-view cell under the tag `fleet-v59-witnesses`, whose deposed log holds no count of the
     // owner's Reports around the offer, is refused by its identity before its tape is read, an unreadable tape
     // included.

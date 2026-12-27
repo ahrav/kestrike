@@ -34,7 +34,8 @@
 //!   [`Burst`] only when its port's device lease and every pool's device
 //!   name one device that the registration leased. [`EnaPort`] runs the ENA port
 //!   only as qualified, starts it only over a verified registration, proves
-//!   its DMA stop by clearing bus mastering before the driver frees anything,
+//!   its DMA stop by clearing bus mastering and reading the function with no
+//!   request pending before the driver frees anything,
 //!   and recovers in place after a reset. The dataplane functions bring a
 //!   port up and down in registration order and report its startup settings
 //!   ([`StartupReport`]), and [`PATCHES`] states the native patch set's digest
@@ -67,6 +68,25 @@
 //!   [`ignore_write_signals`] sets ignored the three signals a write to a
 //!   descriptor can be answered with, whose default actions end or stop the
 //!   process with its custody held.
+//! - The native libraries' log lines go to one destination from ahead of
+//!   the environment's first native call on, for the life of the process:
+//!   one stream that SPDK and DPDK both log to, in front of a [`Handoff`]
+//!   over a duplicate of descriptor 2. The stream takes a line without a
+//!   wait, or drops it and counts it in its place, so no thread that polls
+//!   a port and no step of a start writes a native log line to the error
+//!   stream itself. The exception is a process whose start ran under a
+//!   hold of the native log, as the soak's acceptance mode starts: it has
+//!   no destination, and there a line SPDK logs outside the hold is still
+//!   written to the error stream on the thread that logs it (the `log`
+//!   module states what such a process has). The environment's first
+//!   pre-init hook sets the destination up, and a start that cannot set
+//!   it up is refused ([`EnvError::PreInit`]). The one wait for the
+//!   destination is bounded and stands where the calling thread polls no
+//!   port: an initialization that returns a refusal, the environment's
+//!   finish, and the C boundary's start that is refused at its
+//!   environment's stage, wait at most two seconds for the lines it holds
+//!   to be written, so a process that exits right behind one of them has
+//!   given a draining error stream the native lines the call produced.
 //! - Memory falls in three accounts:
 //!   - The engine budget holds the Rust heap state that [`PacketMempool`]'s
 //!     constructors, [`Wire::new`] and [`Burst::over`] retain:
@@ -131,10 +151,11 @@
 //!   distribution's kernel is not read. Where a hosted start's bring-up
 //!   returns at or behind its call's entry into native initialization with
 //!   no stop of its port proven, the start has the function's bus mastering
-//!   shown off, once: it clears it and reads the clear back where a port of
-//!   its environment shows it to control the function, and it reads the
-//!   function's command register, writing nothing, where none does. Where
-//!   that does not show bus mastering off, the start does not return
+//!   shown off with no request of its own pending, once: it clears it and
+//!   reads the clear back where a port of its environment shows it to
+//!   control the function, and it reads the function's command register,
+//!   writing nothing, where none does. Where
+//!   that is not shown, the start does not return
 //!   ([`hosted`]). A caller of [`bring_up`] claims nothing: behind a refused
 //!   registration, caller's attach or port's attach its release stops the
 //!   allowed functions itself, or is held there, and behind a failed
@@ -175,8 +196,12 @@ mod containment_tests;
 mod dataplane;
 #[cfg(test)]
 mod dataplane_tests;
+#[cfg(any(test, feature = "measure"))]
+mod device_file;
 mod dma;
 mod ena;
+#[cfg(test)]
+mod ena_reset_log_tests;
 #[cfg(test)]
 mod ena_tests;
 #[cfg(test)]
@@ -190,6 +215,9 @@ mod handoff;
 pub mod hosted;
 #[cfg(test)]
 mod hosted_tests;
+mod log;
+#[cfg(test)]
+mod log_tests;
 mod mempool;
 #[cfg(test)]
 mod mempool_forget_tests;
@@ -199,7 +227,7 @@ mod mempool_tests;
 pub(crate) mod mock;
 mod pci;
 #[cfg(test)]
-mod pci_tests;
+pub(crate) mod pci_tests;
 mod recovery;
 mod registration;
 #[cfg(test)]
@@ -233,12 +261,16 @@ pub use dataplane::{
 };
 #[cfg(test)]
 pub(crate) use dataplane::{StopFailure, watched};
+#[cfg(any(test, feature = "measure"))]
+pub(crate) use device_file::{DeviceFile, Unopened};
 pub use dma::{DmaMode, DmaPolicy, DmaReport, IovaMode};
 #[cfg(test)]
 pub(crate) use ena::CAUSE_TURNS;
 pub use ena::{
     ALLOWANCES, EnaConfig, EnaPort, Llq, MTU, PortError, PortReading, PortReport, Unclosed,
 };
+#[cfg(test)]
+pub(crate) use env::init_tests::held_start;
 pub use env::{Contained, EnvConfig, EnvError, Environment, PciAddress, Unfinished};
 #[cfg(test)]
 pub(crate) use env_latch_tests::refused_pre_init;
@@ -250,8 +282,8 @@ pub(crate) use hosted::runtime::{in_reach, probed};
 pub use mempool::{MempoolError, OpsReport, PacketMempool};
 #[cfg(test)]
 pub(crate) use mempool::{OpsState, Role};
-#[cfg(test)]
-pub(crate) use pci::BUS_MASTER;
+#[cfg(any(test, feature = "measure"))]
+pub(crate) use pci::{BUS_MASTER, Command, MEMORY};
 pub use recovery::{RecoveryEpisode, RecoveryStage, RecoveryWatch};
 pub use registration::{
     ArenaRegistration, Capacity, DeviceLease, DeviceStopped, Memlock, RegistrationError,

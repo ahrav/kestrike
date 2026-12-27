@@ -1,7 +1,6 @@
 //! HOST-GATE: the private tuple field of [`HostGate`] confines direct construction to the `host::gate` module and
 //! its descendants. Crate tests can call `HostGate::qualified`, whose gate admits every attach shape, and
-//! `HostGate::serving`, whose gate requires admission by the shape the device's grant selects
-//! ([`AttachShape::admit_granted`]).
+//! `HostGate::serving`.
 //! A build under the lab cfg can call `HostGate::lab`
 //! with a `LabQualification`, which names the instance and the volume of an assignment whose tag
 //! `failover::assignment::verify` accepted under the key its caller passed. No
@@ -125,7 +124,7 @@ impl HostGate {
     /// # Errors
     ///
     /// A gate from `HostGate::qualified` always returns `Ok(())`. All other gates propagate any [`ShapeRefusal`]
-    /// from [`AttachShape::admit_granted`].
+    /// from [`AttachShape::admit_serving`].
     pub(super) fn admit<P: Platform, D: Disk>(
         &self,
         storage: &Storage<P>,
@@ -133,11 +132,20 @@ impl HostGate {
         disk: &D,
         depth: u16,
     ) -> Result<(), ShapeRefusal> {
+        match self.shaped() {
+            true => AttachShape::admit_serving(storage, arena, disk, depth).map(|_| ()),
+            false => Ok(()),
+        }
+    }
+
+    /// `shaped` returns whether [`admit`](Self::admit) requires [`AttachShape::admit_serving`]: `false` for a gate
+    /// from `HostGate::qualified`, and `true` for every other gate.
+    pub(super) fn shaped(&self) -> bool {
         #[cfg(test)]
         if matches!(self.0, Held::Fixture) {
-            return Ok(());
+            return false;
         }
-        AttachShape::admit_granted(storage, arena, disk, depth).map(|_| ())
+        true
     }
 
     /// The gate of a lab build. The constructor requires a qualification as its evidence and keeps nothing of it:
@@ -146,8 +154,9 @@ impl HostGate {
     /// default build compiles it. The crate's source rule (`gates_closed_tests`) holds the attribute to that one
     /// predicate, so a test build without the lab cfg compiles no lab constructor. A build without `test` has
     /// the unit as the gate's one value. A test build under the lab cfg gives the gate the value of
-    /// `HostGate::serving`, so in every build `HostGate::admit` holds a lab gate to the shape the device's grant
-    /// selects.
+    /// `HostGate::serving`.
+    /// `HostGate::admit` holds a lab gate to the shape [`AttachShape::granted`] returns: the device-kind shape
+    /// when attach facts supply the kind and `granted >= shape.buffer_bytes`, else `AttachShape::select(granted, chunk)`.
     #[cfg(kestrike_lab)]
     pub fn lab(_qualification: &LabQualification) -> Self {
         Self(

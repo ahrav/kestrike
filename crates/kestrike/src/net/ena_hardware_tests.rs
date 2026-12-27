@@ -4,7 +4,9 @@
 //! port stop and the teardown order, and in-place recovery.
 //!
 //! The hardware tests are ignored by default and require
-//! `KESTRIKE_MAPPINGS` to name the mappings file.
+//! `KESTRIKE_MAPPINGS` to name the mappings file. A case whose stage
+//! brings no device starts over its host's record with the controller
+//! left out, whatever that record holds.
 //! Each host has hugepages reserved, its ENI bound with the approved
 //! write-combining modules, and runs as root, alone. The owner host serves
 //! for `KESTRIKE_SERVE_SECONDS` (300 by default) while the client host
@@ -60,9 +62,13 @@
 //! held release or an unwind, it has the function's bus mastering shown
 //! off before the case fails, as a hosted start does where its bring-up
 //! returns. Where that is not shown, the case's thread parks for good in
-//! place of failing, behind its attempt at one line on standard error, and
+//! place of failing, through the storage side's `hold`: the park attempts
+//! its notice on standard error at once and again 60 seconds behind the
+//! return of each attempt, for as long as the process lives, and
 //! the process keeps its memory and its lock until the host is contained
-//! from outside. The runner's claim and its reading are the network
+//! from outside. Where the host refuses the thread's timed wait, the
+//! thread keeps its custody and makes no later attempt until its park
+//! returns. The runner's claim and its reading are the network
 //! function's alone: it claims over its start's inventory with no
 //! controller recorded, a controller beside the port is its role's stage
 //! to stop, and the runner shows nothing of that stop.
@@ -76,7 +82,6 @@
 use std::cell::RefCell;
 use std::ffi::{CStr, CString};
 use std::net::Ipv4Addr;
-use std::os::unix::fs::MetadataExt;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::Path;
 use std::rc::Rc;
@@ -107,10 +112,10 @@ use crate::native::mock::{self, Forged, MockPort, iova};
 use crate::native::registration_tests::Recorder;
 use crate::native::{
     ArenaRegistration, BUS_MASTER, Burst, CAUSE_TURNS, CallerStage, Dataplane, DataplaneConfig,
-    DataplaneError, DeviceStopped, DmaPolicy, EnaPort, Ended, Link, Native, OpsReport, Port,
-    PortError, RecoveryStage, RecoveryWatch, ReleaseStage, Returned, Role, Stages, StartError,
-    StartupReport, Station, StopFailure, Supervisor, Unregistered, Watchdog, Wire, bring_up,
-    ignore_write_signals, in_reach, probed, run, watched,
+    DataplaneError, DeviceStopped, DmaPolicy, EnaPort, Ended, Handoff, Link, Native, OpsReport,
+    Port, PortError, RecoveryStage, RecoveryWatch, ReleaseStage, Returned, Role, Stages,
+    StartError, StartupReport, Station, StopFailure, Supervisor, Unregistered, Watchdog, Wire,
+    bring_up, ignore_write_signals, in_reach, probed, run, watched,
 };
 use crate::storage::device::connect::hold;
 use crate::storage::owner_fixture::{
@@ -254,8 +259,9 @@ pub(super) fn private_parent(path: &Path) -> Result<(), std::path::PathBuf> {
 ///
 /// The read admits the file it opened only where root or the running user
 /// owns it and it holds no write bit for its group or for others, the rule
-/// the hosted start holds the same file to, since the record chooses the
-/// functions the environment probes as root. This is an admission by owner
+/// the hosted start holds the same file to, through the bind module's one
+/// function, since the record chooses the functions the environment
+/// probes as root. This is an admission by owner
 /// and mode at the read: it rules out neither root, nor the file's owner,
 /// nor a writer that opened the file while its mode still let it.
 ///
@@ -272,7 +278,7 @@ fn locked(path: &Path, ahead_of_the_read: impl FnOnce()) -> (Mappings, &'static 
     ahead_of_the_read();
     let trusted = crate::bind::Trusted::read(crate::bind::fixture::euid()).unwrap();
     let mappings = lock
-        .mappings_where(|entry| trusted.admits(entry.uid()) && entry.mode() & 0o022 == 0)
+        .mappings_where(|entry| crate::bind::owned(entry, trusted))
         .unwrap();
     (mappings, Box::leak(Box::new(lock)))
 }
@@ -578,6 +584,11 @@ struct Edges<'c, C>(&'c mut C);
 impl<C: CallerStage<TestPlatform>> CallerStage<TestPlatform> for Edges<'_, C> {
     type Error = C::Error;
 
+    /// The role is the wrapped stage's: the page-edge check brings no device.
+    fn brings_device(&self) -> bool {
+        self.0.brings_device()
+    }
+
     fn attach(&mut self, registration: &mut ArenaRegistration<'_>) -> Result<(), C::Error> {
         self.0.attach(registration)
     }
@@ -607,6 +618,62 @@ impl<C: CallerStage<TestPlatform>> CallerStage<TestPlatform> for Edges<'_, C> {
     fn completed(&mut self, stage: crate::native::Stage) {
         self.0.completed(stage);
     }
+
+    fn ahead_of_arena_release(&mut self, view: bool) {
+        self.0.ahead_of_arena_release(view);
+    }
+}
+
+/// The page-edge wrapper answers for its role as the stage it wraps does:
+/// a stage that brings its device, and the unit stage, which brings none.
+/// The shared runner reads the wrapper's answer to choose the record a
+/// start is over.
+///
+/// The case rejects a wrapper that keeps the trait's default: it answers
+/// for a stage with its controller that the stage brings none, and the
+/// runner then starts an owner's stage over the record with no
+/// controller.
+#[test]
+fn the_page_edge_wrapper_answers_for_its_role_as_the_stage_it_wraps_does() {
+    /// A stage that says it brings its device and does nothing else.
+    struct Brings;
+
+    impl CallerStage<TestPlatform> for Brings {
+        type Error = std::convert::Infallible;
+
+        fn brings_device(&self) -> bool {
+            true
+        }
+
+        fn attach(&mut self, _: &mut ArenaRegistration<'_>) -> Result<(), Self::Error> {
+            Ok(())
+        }
+
+        fn check(
+            &mut self,
+            _: &ArenaRegistration<'_>,
+            _: &BufferArena<TestPlatform>,
+        ) -> Result<(), Self::Error> {
+            Ok(())
+        }
+
+        fn stop(&mut self) -> Result<Option<DeviceStopped>, Self::Error> {
+            Ok(None)
+        }
+
+        fn detach(&mut self, _: &Unregistered<'_>) -> Result<(), Self::Error> {
+            Ok(())
+        }
+    }
+
+    assert!(
+        Edges(&mut Brings).brings_device(),
+        "a stage that brings its device"
+    );
+    assert!(
+        !Edges(&mut ()).brings_device(),
+        "the unit stage brings none"
+    );
 }
 
 /// One host's dataplane through the one bring-up, with `caller` as the
@@ -642,8 +709,9 @@ impl<C: CallerStage<TestPlatform>> CallerStage<TestPlatform> for Edges<'_, C> {
 /// the body's assertions among them, unwinds out of the bring-up, which
 /// then runs no release stage. Where the start entered its environment's
 /// native initialization, each of these leaves the call only behind the
-/// function's bus mastering shown off, by [`stopped_or_held`]: where it is
-/// not shown, the call neither returns nor unwinds.
+/// function's bus mastering shown off with no request of its own pending,
+/// by [`stopped_or_held`]: where it is not shown, the call neither returns
+/// nor unwinds.
 pub(super) fn served<C>(
     mappings: &Mappings,
     lock: &OwnerLock,
@@ -714,11 +782,13 @@ pub(super) fn served_under<C>(
 }
 
 /// The notice of a case's thread that parks because its start ended with
-/// its network function in reach: the one line it attempts ahead of
-/// parking. The line is the same where no clear was made, because no port
-/// showed the start to control the function, and where a clear was made
-/// and did not read back.
-const HELD_IN_REACH: &str = "the hardware case's network function may still reach memory: no stop of its port is proven, and its bus mastering is not shown off";
+/// its network function in reach: the line its park attempts, at once and
+/// again 60 seconds behind the return of each attempt. The line is the
+/// same where no clear was made, because no port
+/// showed the start to control the function, where a clear was made
+/// and did not read back, and where bus mastering read off and a request
+/// of the function's own stayed pending or could not be read.
+const HELD_IN_REACH: &str = "the hardware case's network function may still reach memory: no stop of its port is proven, and the function is not shown stopped, its bus mastering off and no request of its own pending";
 
 /// The shared runner's one start over `stages`, with `caller` as the
 /// role's stage, for `body`: it returns the body's value behind a release
@@ -730,7 +800,10 @@ const HELD_IN_REACH: &str = "the hardware case's network function may still reac
 /// bring-up, by the stages' own claim, over a copy of the start's
 /// inventory that records no controller: that claim refuses an inventory
 /// that records a storage controller, and the runner's claim is the
-/// network function's alone. The bring-up runs over the whole inventory.
+/// network function's alone. The bring-up runs over the whole inventory
+/// where `caller` brings its device, and over that copy where it brings
+/// none, which is a client's stage: its environment is then given the
+/// port's address alone.
 /// Where the bring-up's call ends, it
 /// asks whether the function is in reach, by the reading a hosted start
 /// makes where its bring-up returns ([`in_reach`]): nothing is asked for a
@@ -786,7 +859,7 @@ where
     C::Error: std::fmt::Debug,
 {
     ignore_write_signals().expect("the write signals accept the ignore action");
-    // The claim is the network function's alone, and the stages' claim refuses an inventory that records a storage controller: the runner claims over the start's inventory with no controller recorded, and starts over the inventory whole.
+    // The claim is the network function's alone, and the stages' claim refuses an inventory that records a storage controller: the runner claims over the start's inventory with no controller recorded. A stage that brings its device starts over the inventory whole, and one that brings none over the record the claim was made over.
     let network = Mappings {
         nvme: None,
         ..mappings.clone()
@@ -794,14 +867,20 @@ where
     if let Err(refused) = Stages::<P>::claim(stages, &network) {
         panic!("the claim of the network function refused: {refused:?}");
     }
+    let inventory = if caller.brings_device() {
+        mappings
+    } else {
+        &network
+    };
     let mut budget = EngineBudget::unlimited();
     let ended = catch_unwind(AssertUnwindSafe(|| {
         run(
             &mut *stages,
             config,
-            mappings,
+            inventory,
             None,
             supervisor,
+            None,
             platform,
             &mut budget,
             caller,
@@ -1018,7 +1097,10 @@ fn check_page_edges(registration: &ArenaRegistration<'_>, arena: &BufferArena<Te
 /// Without traffic, the started port's stop clears and reads back bus
 /// mastering, its proof releases the mempools and retires the lease, the
 /// registration, the port and the environment then end in order, and the
-/// arena's release completes last.
+/// arena's release completes last. The case stops the port itself and
+/// leaves the proof with the port for the release, so that it can print
+/// how long the stop took and what the function's Transactions Pending
+/// read ahead of it.
 #[test]
 #[ignore = "needs a dataplane ENI bound by kestrike-bind, named by KESTRIKE_MAPPINGS"]
 fn the_port_stops_with_proof_and_tears_down_in_order() {
@@ -1029,8 +1111,42 @@ fn the_port_stops_with_proof_and_tears_down_in_order() {
         for _ in 0..1_000 {
             assert_eq!(port.service(), crate::native::Health::Running);
         }
+        let pending = pending_ahead_of_stop(port.bdf());
+        let began = Instant::now();
+        let stopped = port.stop();
+        eprintln!(
+            "stop took {:?}; Transactions Pending ahead of it: {pending:?}",
+            began.elapsed()
+        );
+        stopped.expect("the started port's stop is proven");
         port
     });
+}
+
+/// What the function at `bdf` shows of its Transactions Pending bit at this
+/// instant, for the line a case prints ahead of its port's stop: `None`
+/// where the case cannot read it. The read is the case's own, of the
+/// function's `config` as the bind module judges its path, and it writes
+/// nothing: it walks the capability list to the PCI Express capability and
+/// takes the bit of value 0x20 of Device Status, 0x0A bytes into it.
+fn pending_ahead_of_stop(bdf: &str) -> Option<bool> {
+    let path = crate::bind::Host::system().function_config(bdf).ok()?;
+    let config = std::fs::read(path).ok()?;
+    if config.get(6)? & 0x10 == 0 {
+        return None;
+    }
+    let mut at = usize::from(config.get(0x34)? & !3);
+    // The 48 dwords past the header bound a well-formed list.
+    for _ in 0..48 {
+        if at < 0x40 {
+            return None;
+        }
+        if *config.get(at)? == 0x10 {
+            return Some(config.get(at + 0x0A)? & 0x20 != 0);
+        }
+        at = usize::from(config.get(at + 1)? & !3);
+    }
+    None
 }
 
 /// The stages a release of a client's start runs where the start failed
@@ -1048,7 +1164,10 @@ const FAILED_BEHIND_ATTACH: [ReleaseStage; 7] = [
 ];
 
 /// A client's start of `config` over `mappings` whose body hands the
-/// transport back, under a supervisor that panics on containment. Nothing
+/// transport back, under a supervisor that panics on containment. The
+/// start is over `mappings` with the controller left out where `caller`
+/// brings no device, as the shared runner's is, and over `mappings` whole
+/// where it brings one. Nothing
 /// here shows the function's bus mastering off where the start ends, so a
 /// case starts through this only behind [`under_an_iommu`], which starts
 /// it only where the host shows the recorded function itself under an
@@ -1059,11 +1178,25 @@ fn started<C: CallerStage<TestPlatform>>(
     lock: &OwnerLock,
     caller: &mut C,
 ) -> Ended<(), C::Error> {
+    // No case that starts through this polls its port or runs a recovery, so the writer takes no line. A
+    // sink would drop the reset log of a case that did.
+    let lines =
+        Handoff::over(std::io::sink(), "hardware-case-lines", 1, 1).expect("a drain thread");
+    let network = Mappings {
+        nvme: None,
+        ..mappings.clone()
+    };
+    let inventory = if caller.brings_device() {
+        mappings
+    } else {
+        &network
+    };
     bring_up(
         config,
-        mappings,
+        inventory,
         lock,
         Arc::new(Unexpected),
+        &lines,
         TestPlatform::linux(),
         &mut EngineBudget::unlimited(),
         caller,
@@ -1705,10 +1838,15 @@ fn stop_with_put_data_outstanding<'e>(
     let releases = Releases::new(4, &mut budget).unwrap();
     let (mut requests, mut core, id) = staged_upload(arena, &releases, &mut budget, 0x5500);
     let (staged, taken) = send_data(&mut core, &mut requests, &mut burst);
+    // The count holds a frame the device may hold as well as each frame it accepted; the burst's own word tells the two apart.
+    assert!(
+        !burst.poisoned(),
+        "no post of a DATA frame was uncertain: the burst set no frame aside"
+    );
     assert_eq!(
         (staged.len(), taken),
         (2, 2),
-        "the device accepted both DATA frames"
+        "the transport took both DATA frames and set neither aside, so the device accepted both"
     );
     // The outstanding witness, before the first stop call: no reclaim ran, so the device's references stand.
     let before = outstanding(&burst, arena, &mut core, &staged);
@@ -1732,8 +1870,15 @@ fn stop_with_put_data_outstanding<'e>(
     assert_eq!(contained.requests(), 0, "no containment before the stop");
     let watchdog = Watchdog::arm(Duration::from_secs(60), contained.clone()).unwrap();
     let mut port = burst.into_port();
+    let pending = pending_ahead_of_stop(port.bdf());
+    let began = Instant::now();
+    let stopped = watched(port.stop(), &watchdog);
+    eprintln!(
+        "stop took {:?}; Transactions Pending ahead of it: {pending:?}",
+        began.elapsed()
+    );
     // The stop's proof stays with the port, for the release to take.
-    match watched(port.stop(), &watchdog) {
+    match stopped {
         Ok(()) => {}
         Err(failure) => {
             let held: Vec<_> = pools.iter().map(|pool| pool.report()).collect();
@@ -2053,6 +2198,10 @@ impl Datagrams<'_> for Slow {
         0
     }
 
+    fn rx_drawn(&self) -> u64 {
+        0
+    }
+
     fn reclaim(&mut self) {}
 
     fn send(
@@ -2240,6 +2389,11 @@ fn fetch_rounds<'e>(
     drop((held, turn));
     let (report, burst) = client.close(now_us(start));
     assert!(!report.blocked);
+    // A close frame that met an uncertain post counts as taken and leaves the report unblocked; the burst's own word tells such a post from a frame the device accepted.
+    assert!(
+        !burst.poisoned(),
+        "no post of the close was uncertain: the burst set no frame aside"
+    );
     let sent = burst.report();
     eprintln!("burst report {sent:?}");
     assert_eq!(burst.link(), Link::Up);

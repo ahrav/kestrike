@@ -466,7 +466,99 @@ fn a_pins_file_of_one_line_past_its_byte_bound_is_a_fault_and_one_at_the_bound_i
 }
 
 #[test]
+fn a_loom_lane_s_receipt_binds_the_record_of_the_loom_variables_its_environment_kept() {
+    let empty = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+    let kept = "167e19fc515ff65d72df0532cdb3e8be91a15575acce7e17c2134dce51388f6e";
+    for (record, digest) in [("", empty), ("LOOM_MAX_PERMUTATIONS=1\n", kept)] {
+        let planted = Planted::new(&[("loom-env.txt", record)]);
+        let receipt = planted.receipt("loom").unwrap();
+        assert_eq!(
+            line(&receipt, &["inputs", "loom-env.txt"]),
+            format!("\"{digest}\""),
+            "{record:?}"
+        );
+    }
+    let planted = Planted::new(&[]);
+    let receipt = planted.receipt("loom").unwrap();
+    assert!(matches!(at(&receipt, &["inputs"]), Value::Object(inputs)
+        if inputs.get("loom-env.txt").is_none()));
+}
+
+#[test]
+fn the_receipt_step_binds_the_commit_record_of_its_revision_and_refuses_another() {
+    let planted = Planted::new(&[("commit.txt", "r1\n"), ("exit.txt", "0")]);
+    let receipt = planted.receipt("workspace").unwrap();
+    let bound = "fa347eb70a4d91f765ee8d48e892e3a7e07df3d4d76d1feb2a0feea19d9c83f6";
+    assert_eq!(
+        line(&receipt, &["inputs", "commit.txt"]),
+        format!("\"{bound}\"")
+    );
+    assert_eq!(line(&receipt, &["revision"]), "\"r1\"");
+    let moved = "0123456789abcdef0123456789abcdef01234567";
+    for (record, stated) in [
+        (format!("{moved}\n"), format!("{moved}\\n")),
+        ("r1".to_owned(), "r1".to_owned()),
+        ("r1\n\n".to_owned(), "r1\\n\\n".to_owned()),
+        ("R1\n".to_owned(), "R1\\n".to_owned()),
+        (String::new(), String::new()),
+    ] {
+        let planted = Planted::new(&[("commit.txt", &record), ("exit.txt", "0")]);
+        let refused = planted.receipt("workspace").unwrap_err();
+        let reason = format!(
+            "the evidence's commit.txt holds \"{stated}\", and the receipt's revision is 'r1': the lane ran on another commit than the receipt would name"
+        );
+        assert!(refused.contains(&reason), "{record:?}: {refused}");
+    }
+    let planted = Planted::new(&[("exit.txt", "0")]);
+    let receipt = planted.receipt("workspace").unwrap();
+    assert!(matches!(at(&receipt, &["inputs"]), Value::Object(inputs)
+        if inputs.get("commit.txt").is_none()));
+}
+
+#[test]
+fn a_record_that_an_earlier_lane_left_is_bound_by_no_receipt_of_a_lane_that_writes_none() {
+    let bound = |job: &str, record: &str| {
+        let planted = Planted::new(&[
+            ("commit.txt", record),
+            ("loom-env.txt", "LOOM_LOG=1\n"),
+            ("exit.txt", "0"),
+        ]);
+        let receipt = planted.receipt(job)?;
+        let Value::Object(inputs) = at(&receipt, &["inputs"]) else {
+            panic!("the inputs are an object");
+        };
+        Ok::<_, String>(["commit.txt", "loom-env.txt"].map(|name| inputs.get(name).is_some()))
+    };
+    for job in ["miri", "asan", "sweep", "campaigns"] {
+        for record in ["r1\n", "r2\n"] {
+            assert_eq!(bound(job, record), Ok([false, false]), "{job}: {record:?}");
+        }
+    }
+    for (job, binds) in [
+        ("workspace", [true, false]),
+        ("loom", [true, true]),
+        ("tlc", [true, false]),
+    ] {
+        assert_eq!(bound(job, "r1\n"), Ok(binds), "{job}");
+        assert!(
+            bound(job, "r2\n").is_err(),
+            "{job}: a record of another commit"
+        );
+    }
+}
+
+#[test]
 fn a_linked_evidence_file_and_a_report_that_is_no_object_are_faults() {
+    for (job, name) in [("workspace", "commit.txt"), ("loom", "loom-env.txt")] {
+        let planted = Planted::new(&[("elsewhere", "r1\n"), ("exit.txt", "0")]);
+        let evidence = planted.evidence();
+        symlink(evidence.join("elsewhere"), evidence.join(name)).unwrap();
+        let fault = planted.receipt(job).unwrap_err();
+        assert!(
+            fault.contains(name) && fault.contains("is a symbolic link"),
+            "{name}: {fault}"
+        );
+    }
     for name in ["exit.txt", "failure.txt", "pins.txt", "run.txt"] {
         let planted = Planted::new(&[("report.json", CREDITED), ("elsewhere", "0")]);
         let evidence = planted.evidence();
@@ -1213,4 +1305,60 @@ fn declared_lanes_are_the_selector_s_lists_and_fault_on_a_malformed_qualified_en
             assert_eq!(refused.unwrap_err().to_string(), fault, "{targeted}");
         }
     }
+}
+
+const NO_PYTHON: &str =
+    "     Running unittests src/lib.rs (target/debug/deps/no_python-0123456789abcdef)";
+
+#[test]
+fn a_judgment_under_the_ordinary_cfg_reads_each_outcome_record_once_and_binds_its_digest() {
+    let run = format!(
+        "{NO_PYTHON}\n\nrunning 2 tests\ntest a ... ok\ntest b ... outok\n\ntest result: ok. \
+         2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n"
+    );
+    let list = format!("{NO_PYTHON}\na: test\nb: test\n\n2 tests, 0 benchmarks\n");
+    let ignored = format!("{NO_PYTHON}\n\n0 tests, 0 benchmarks\n");
+    let record = "no_python-0123456789abcdef.31.outcomes";
+    let files = [
+        ("run.txt", run.as_str()),
+        ("list.txt", list.as_str()),
+        ("ignored.txt", ignored.as_str()),
+        (record, "ok a\nok b\n"),
+    ];
+    let words =
+        |words: &[&str]| -> Vec<Text> { words.iter().map(|word| Text::from(*word)).collect() };
+    let ordinary = words(&["--cfg=ordinary", "--crate=no-python", "--today=2026-01-01"]);
+    let loom = words(&["--cfg=loom", "--module=credit_model", "--today=2026-01-01"]);
+    let judged = |files: Files<'_>, cfg: &[Text]| {
+        let planted = Planted::new(files);
+        let evidence = planted.evidence();
+        let mut held = Held::new(&evidence);
+        let run = held.selected("run.txt").unwrap();
+        let judged = super::judged_selection(&checkout(), cfg, &mut held, run.as_ref(), Some("0"));
+        let judged = judged.unwrap();
+        assert_eq!(judged.unbound, Vec::<Text>::new());
+        let report = Value::Object(judged.report.expect("the judge wrote a report"));
+        let bound = held.digests.get(record).map(json::line);
+        (report, judged.summaries.map(Value::Object), bound)
+    };
+    let (report, summaries, bound) = judged(&files, &ordinary);
+    assert_eq!(line(&report, &["reason"]), "null");
+    assert_eq!(line(&report, &["code"]), "0");
+    assert_eq!(
+        line(&report, &["targets", "no_python", "unread_lines"]),
+        "1"
+    );
+    let passed = names(&summaries.expect("the run parsed"), &["no_python", "ok"]);
+    assert_eq!(passed, ["a", "b"]);
+    let digest = python::hexdigest(b"ok a\nok b\n");
+    assert_eq!(bound, Some(format!("{digest:?}")));
+
+    let (report, _, bound) = judged(&files[..3], &ordinary);
+    let counted = r#""no_python reports 1 executed outcomes for a summary of 2""#;
+    assert_eq!(line(&report, &["reason"]), counted);
+    assert_eq!(bound, None);
+
+    let (report, _, bound) = judged(&files, &loom);
+    assert_eq!(line(&report, &["credited"]), "false");
+    assert_eq!(bound, None);
 }

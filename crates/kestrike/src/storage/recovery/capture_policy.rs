@@ -2,7 +2,7 @@
 //!
 //! # Triggers
 //!
-//! A pass is due when none is in flight and either `byte_trigger` bytes have changed since the last start, `time_ceiling_ns` has elapsed since it, or a planned restart has stopped fills.
+//! While the policy is idle, a pass is due when the byte count reaches `byte_trigger`, `time_ceiling_ns` elapses, or a planned restart stops fills. Both thresholds measure from the most recent `started` call or idle `unchanged` call, whichever came later. A caller calls `unchanged` in place of starting a pass when its membership matches the last published pass.
 //!
 //! # Pacing and the boost
 //!
@@ -27,7 +27,7 @@ pub struct CaptureConfig {
     pub slot_bound: usize,
     /// Changed bytes that make a pass due.
     pub byte_trigger: u64,
-    /// Nanoseconds since the last start that make a pass due.
+    /// Nanoseconds since the most recent `started` call or idle `unchanged` call that make a pass due.
     pub time_ceiling_ns: u64,
     /// Interval between units before the boost.
     pub paced_unit_ns: u64,
@@ -48,8 +48,9 @@ pub struct CapturePolicy {
     config: CaptureConfig,
     // Covers pressure-detection delay and the remaining fast submissions.
     reserve: usize,
-    // changed bytes since the last start
+    // bytes fed since `last_start`
     bytes: u64,
+    // the time of the most recent `started` call or idle `unchanged` call
     last_start: u64,
     // earliest time the next unit may be submitted
     next_unit: u64,
@@ -145,6 +146,13 @@ impl CapturePolicy {
             && (self.bytes >= self.config.byte_trigger
                 || now.saturating_sub(self.last_start) >= self.config.time_ceiling_ns
                 || (planned_restart && fill_stopped))
+    }
+    /// With no pass in flight, `unchanged` clears the byte count and restarts the time ceiling at `now`, as `started` does, and leaves the policy idle. During a pass, `unchanged` preserves the policy's state.
+    pub fn unchanged(&mut self, now: u64) {
+        if !self.in_flight {
+            self.bytes = 0;
+            self.last_start = now;
+        }
     }
     /// Records a pass started at `now`: clears the byte count and the boost, restarts the time ceiling, and makes the first unit due immediately.
     ///

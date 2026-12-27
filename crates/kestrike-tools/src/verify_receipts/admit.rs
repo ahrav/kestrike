@@ -11,7 +11,7 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use super::catalog::{Catalog, WorkflowJob, workflow_jobs};
+use super::catalog::{Catalog, WorkflowJob, checker_files, workflow_jobs};
 use super::census::census_judgment;
 use super::checker::QUINT_DECLARATION;
 use super::contract::contract_command;
@@ -236,6 +236,17 @@ impl<'a> Checkout<'a> {
 
     fn jobs(&self) -> Result<Vec<(Text, WorkflowJob)>, Fault> {
         workflow_jobs(&read_text(&path(self.top, WORKFLOW))?)
+    }
+
+    /// `checker_files` names the files of the checker jobs' declarations that [`Checkout::admission`] reads
+    /// by their paths in the checkout, by [`checker_files`] over the checkout's catalog and
+    /// its workflow's jobs.
+    ///
+    /// # Errors
+    ///
+    /// `checker_files` propagates the faults of the workflow's read and of [`checker_files`].
+    pub(super) fn checker_files(&self) -> Result<Vec<&'static str>, Fault> {
+        checker_files(&self.catalog, &self.jobs()?)
     }
 }
 
@@ -609,7 +620,7 @@ fn judged(
         models: Models::new(top, &checkout.quint),
     };
     let catalog = &checkout.catalog;
-    let (intake, opened) = intake_judgment(
+    let (intake, opened, rows) = intake_judgment(
         top,
         catalog,
         &top.join(INTAKE),
@@ -617,7 +628,7 @@ fn judged(
         &mut sources,
     )?;
     let (ratchet, listed) = ratchet_judgment(catalog, &path(top, CONTROL_LESS), &checkout.fuzz)?;
-    let compared = contract_command(top, catalog, base, environ, &checkout.fuzz)?;
+    let compared = contract_command(top, catalog, base, environ, &checkout.fuzz, &rows)?;
     if let Some(notice) = compared.notice {
         notices.push_str(notice);
         notices.push('\n');

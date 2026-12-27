@@ -77,9 +77,10 @@
 //!   left alone where the ENI's own listing already holds it and appended
 //!   behind the other route where it does not; every other recorded route
 //!   is replaced. Release tells the ENI's routes in the host's listing by
-//!   the name its link line gives in the same read, and writes over no
+//!   the name the link listing of the same read gives the device at its
+//!   index, and writes over no
 //!   route it read as another device's; a route gained behind the read, one
-//!   the kernel's listing left out while the route table changed, and the
+//!   that every run of the read left out, and the
 //!   route of a device that took the ENI's vacated name inside the read are
 //!   not seen as such, and a route's command can still fail on one or write
 //!   over it (`HostRoutes` in `eni.rs` lists what the read does not see). A
@@ -117,6 +118,13 @@
 //!   digest and declared `srcversion`, and each loaded module's
 //!   `srcversion`. The tool only reads module state, and runs its network
 //!   tools with a cleared environment and a fixed search path.
+//!   A bind and a release that name an ENI run under an `ip` of iproute2
+//!   6.1.0 or newer alone: a bind refuses an older one ahead of its first
+//!   other `ip` process and a release ahead of its first driver write. A
+//!   bind reads the two listings of each neighbor read, the proxy entries
+//!   of every device and the ordinary entries of the ENI's, and
+//!   a release reads each of its two link listings, in the closed form of the
+//!   tool's JSON that `listing` states, which refuses every other text.
 //!   [`Host::check_wc_mapping`] checks the ENA's write-combining BAR mapping
 //!   once `vfio-pci` holds the ENA and the poll-mode driver has probed it:
 //!   through the kernel's PAT table on x86_64, and through the loaded
@@ -158,16 +166,25 @@
 //!   lists the earlier one's routes (`HostRoutes` in `eni.rs` states what
 //!   a read can leave out). Each `ip` that writes a replay's routes holds
 //!   the lock's open file to its exit, so the lock stands until the replay
-//!   has returned and every such `ip` has exited. That lock is taken last,
-//!   behind the owner lock and the device locks, and nothing is acquired
-//!   under it. It waits for its holder, for 180 seconds at the most, where
-//!   every other lock of the module refuses at once, and a holder keeps it
-//!   for one route read and the route commands behind it. A route of the recorded key that
+//!   has returned and every such `ip` has exited. A bind of an ENI holds
+//!   that lock as well, from ahead of its last capture of the interface
+//!   to the end of the interface's move, so no replay of another owner
+//!   writes a route between that capture and the detach, which takes the
+//!   interface's addresses off the host and, where no other interface of
+//!   the host holds them, each main-table route whose preferred source is
+//!   one of them. That lock is taken last, behind the owner lock and the
+//!   device locks, and nothing is acquired under it.
+//!   It waits for its holder, for 180 seconds at the most, where every
+//!   other lock of the module refuses at once. A replay keeps it for one
+//!   route read and the route commands behind it, and a bind for the
+//!   ENI's second check and the driver writes of its move. A route of the
+//!   recorded key that
 //!   another program adds behind the release's read can still be written
 //!   over by the `replace`, since the kernel's replace writes over the
 //!   first route of the key whatever device holds it. The host-wide lock
 //!   does not close that case.
-//!   The state directory must reside on a local file system type.
+//!   The state directory and every entry on the way to it must reside on a
+//!   local file system type.
 //! - A file or directory under `proc` or `sys` is evidence only as the
 //!   kernel's own. A mount the tool's mount table lists over one, as a
 //!   container runtime's tmpfs and bind mounts are, shows the mount's text
@@ -261,17 +278,27 @@
 //!   alone, by no process ID, and the one signal it sends is `SIGTERM`
 //!   (`supervise`, `descriptor`).
 
+mod aside;
+#[cfg(test)]
+mod aside_tests;
+#[cfg(test)]
+mod attachment_change_tests;
 mod authority;
 #[cfg(test)]
 mod authority_mounts_tests;
 #[cfg(test)]
 pub(crate) mod authority_tests;
+#[cfg(test)]
+mod available_memory_tests;
 mod behind_open;
 #[cfg(test)]
 mod behind_open_tests;
 mod binder;
 #[cfg(test)]
 mod binder_tests;
+mod block_device;
+#[cfg(test)]
+mod block_device_tests;
 mod boot_mark;
 #[cfg(test)]
 mod boot_mark_tests;
@@ -292,10 +319,14 @@ mod cut_tests;
 mod derived_flags_tests;
 mod descriptor;
 #[cfg(test)]
-mod descriptor_tests;
+pub(crate) mod descriptor_tests;
+#[cfg(test)]
+mod earlier_boot_tests;
 mod eni;
 #[cfg(test)]
 mod eni_classes_tests;
+#[cfg(test)]
+mod eni_listings_tests;
 #[cfg(test)]
 mod eni_preflight_tests;
 #[cfg(test)]
@@ -307,9 +338,15 @@ mod entering_ring_tests;
 #[cfg(test)]
 mod entering_task_tests;
 #[cfg(test)]
+mod equated_names_tests;
+#[cfg(test)]
 mod expected_identity_tests;
 #[cfg(test)]
 mod fake_disk;
+#[cfg(test)]
+mod fake_links;
+#[cfg(test)]
+mod fake_neighbors;
 #[cfg(test)]
 mod fault_tests;
 #[cfg(any(test, feature = "measure"))]
@@ -339,11 +376,16 @@ mod interrupted_listing_tests;
 mod joined_threads;
 #[cfg(test)]
 mod joined_threads_tests;
+#[cfg(test)]
+mod judged_walk_tests;
 mod kind;
 #[cfg(test)]
 mod kind_guard_tests;
 #[cfg(test)]
 mod kind_tests;
+mod listing;
+#[cfg(test)]
+mod listing_tests;
 pub(crate) mod local_fs;
 mod lock;
 #[cfg(test)]
@@ -353,7 +395,11 @@ mod lock_directory_tests;
 #[cfg(test)]
 mod lock_file_tests;
 #[cfg(test)]
+mod lock_held_tests;
+#[cfg(test)]
 mod lock_link_tests;
+#[cfg(test)]
+mod lock_name_tests;
 #[cfg(test)]
 mod lock_state_path_tests;
 mod mappings;
@@ -364,6 +410,8 @@ mod metadata;
 mod metadata_tests;
 #[cfg(test)]
 mod mount_order_tests;
+#[cfg(test)]
+mod neighbor_listing_tests;
 #[cfg(test)]
 mod network_tests;
 #[cfg(test)]
@@ -376,8 +424,6 @@ mod other_format_tests;
 mod reading_label_tests;
 #[cfg(test)]
 mod reading_order_tests;
-// The record writer's create-only form has its callers in tests and in the lab build's provision.
-#[cfg(any(test, kestrike_lab))]
 mod record_create;
 #[cfg(test)]
 mod record_exchange_tests;
@@ -390,6 +436,8 @@ pub(crate) mod record_step;
 #[cfg(test)]
 mod refusal_marker_tests;
 #[cfg(test)]
+mod release_listing_tests;
+#[cfg(test)]
 mod release_record_states_tests;
 #[cfg(test)]
 mod release_replay_tests;
@@ -399,6 +447,8 @@ mod release_retry_record_tests;
 mod release_same_key_tests;
 #[cfg(test)]
 mod release_two_owners_tests;
+#[cfg(test)]
+mod release_volume_tests;
 #[cfg(test)]
 mod reloaded_module_tests;
 #[cfg(test)]
@@ -421,11 +471,14 @@ mod round_trip_tests;
 #[cfg(test)]
 mod route_step_lock_tests;
 #[cfg(test)]
+mod shown_ids_tests;
+#[cfg(test)]
 mod staging_sweep_tests;
 mod starts;
 #[cfg(test)]
 mod starts_tests;
-// The supervisor's shell compiles for tests and under the lab cfg alone, and its callers are its cases.
+// The supervisor's shell compiles for tests and under the lab cfg alone: outside its cases its one caller is a
+// lab build of the owner binary, whose word `supervise` runs it and whose word `status` reads its record.
 #[cfg(any(test, kestrike_lab))]
 pub mod supervise;
 mod tool;
@@ -462,31 +515,43 @@ mod wc_tests;
 #[cfg(test)]
 mod wc_value_equals_tests;
 
+pub use aside::{ESCALATE, Unmoved, move_kept};
+pub(crate) use aside::{kept_record, kept_stage};
 pub use authority::FreshRecords;
-#[cfg(test)]
-pub(crate) use authority::private_read;
 pub(crate) use authority::{
     ASSIGNMENT_NAME, AUTHORITY_NAME, AttachAuthority, HOST_KEY_NAME, REFUSAL_PREFIX,
-    STATE_DIRECTORY_RULE, UNCONFIRMED_PREFIX, authority_directory, named_volatile,
+    STATE_DIRECTORY_RULE, UNCONFIRMED_PREFIX, held_authority_directory, named_volatile,
     state_file_cause,
 };
 #[cfg(test)]
-pub(crate) use binder::STAND_IN_TYPE;
+pub(crate) use authority::{authority_directory, private_read};
+#[cfg(test)]
+pub(crate) use behind_open::STAND_IN_READ;
+pub use binder::SESSION_SPAN;
+#[cfg(any(test, kestrike_lab))]
+pub(crate) use binder::private_canonical_outside_proc;
 pub use binder::{
-    BindError, BindRequest, Binder, DeviceState, EarlierBoot, EniRequest, PathFault, RELEASE_SCOPE,
-    Released, StateDirFault, StateDirRefusal, VfioPosture, mappings_path, prepare_state_dir,
-    private_state_dir, shell_word,
+    BindError, BindRequest, Binder, DeviceState, EarlierBoot, EarlierRecord, EniRequest, PathFault,
+    RELEASE_SCOPE, Rebound, Released, StateDirFault, StateDirRefusal, VfioPosture, admit_state_dir,
+    escaped_path, make_state_dir, mappings_path, prepare_state_dir, private_state_dir, shell_word,
 };
-pub(crate) use binder::{Trusted, VFIO, private_canonical_outside_proc};
+#[cfg(test)]
+pub(crate) use binder::{OPENED, STAND_IN_TYPE};
+pub(crate) use binder::{Trusted, VFIO, owned};
+pub use block_device::Part;
 pub use boot_mark::{BOOT_MARK_NAME, BootMark, BootMarkRefusal, MarkedBoot};
 pub(crate) use eni::ENA_PCI;
 pub use eni::{Eni, EniClass, EniClasses, EniError, NetState, is_eni_id};
-pub use held_directory::reaches_held;
-#[cfg(any(test, kestrike_lab))]
-pub(crate) use held_directory::reopened_regular;
+#[cfg(any(test, feature = "measure"))]
+pub(crate) use group::{GroupError, vfio_request};
+pub(crate) use held_directory::{
+    Alias, Misplaced, OPEN_RETRIES, Place, opened_path, past_pin, reopened_regular,
+};
 #[cfg(test)]
-pub(crate) use held_directory::{EXCHANGE_ERRNO, INTERRUPTED, UNEXAMINED, UNREAD, UNREPORTED};
-pub(crate) use held_directory::{HeldDirectory, Misplaced, OPEN_RETRIES, Place, past_pin};
+pub(crate) use held_directory::{
+    CALLS, EXCHANGE_ERRNO, INTERRUPTED, PINNED, UNEXAMINED, UNREAD, UNREPORTED,
+};
+pub use held_directory::{HeldDirectory, reaches_held};
 #[cfg(test)]
 pub(crate) use host::INSTANCE_MARK;
 pub(crate) use host::STATUS_BYTES;
@@ -501,25 +566,38 @@ pub(crate) use identity::{
 };
 pub(crate) use kind::SERIAL_MAX;
 pub use kind::{DeviceKind, DeviceRequest, is_serial};
-pub(crate) use lock::{DEVICE_LOCKS, LOCK_NAME, OwnerLockShare, open_directory, overflow_uid};
-pub use lock::{DeviceLock, LockOwnerRefusal, OverflowUserRefusal, OwnerLock};
-#[cfg(any(test, kestrike_lab))]
+pub use lock::{
+    DEVICE_LOCKS, DeviceLock, DirectoryLockRefusal, LOCK_NAME, LockNameRefusal, LockOwnerRefusal,
+    OverflowUserRefusal, OwnerLock, path_still_names,
+};
+pub(crate) use lock::{OtherDirectory, OwnerLockShare, open_directory, overflow_uid};
 pub(crate) use mappings::DISPLACED_SUFFIX;
-pub(crate) use mappings::FORMAT_VERSION as MAPPINGS_VERSION;
+pub use mappings::FORMAT_VERSION as MAPPINGS_VERSION;
 #[cfg(test)]
 pub(crate) use mappings::{
     CLEANUP_LOOK_ERRNO, CLEANUP_UNLINK_ERRNO, LINKED, MODE_KEPT, PROCFS_USER,
 };
-pub use mappings::{EniBinding, KEPT_ACT, KeptStaging, Mappings, MappingsError, NvmeBinding};
-pub(crate) use mappings::{
-    Family, MAPPINGS_NAME, STAGING_SUFFIX, canonical_number, check_record_name, staged_record,
-    sweep, sweep_at,
+pub use mappings::{
+    CROSSING, EniBinding, KEPT_ACT, KeptStaging, Mappings, MappingsError, NvmeBinding,
 };
-pub(crate) use mappings::{Unconfirmed, Unsynced};
+pub(crate) use mappings::{
+    Family, MAPPINGS_NAME, STAGING_SUFFIX, check_record_name, staged_record, sweep, sweep_at,
+};
+pub(crate) use mappings::{Unconfirmed, Unlooked, Unsynced};
 pub use metadata::{Answered, ENDPOINT, Imds, LIMITS, Limits, Metadata};
-#[cfg(any(test, kestrike_lab))]
 pub(crate) use record_create::Taken;
 pub use record_reads::{Asked, Sysfs, bounded, record_reads};
 pub use starts::{LEAST_RAN, Lost, PERIOD, Series, Span, WINDOWS, pause, series};
-pub(crate) use tool::{Word, raw};
-pub use wc::{KernelFault, ManifestStep, ModuleLine, VFIO_MODULES, WcError, WcManifest, WcModule};
+pub(crate) use tool::{Word, idle, raw};
+pub use wc::{
+    KernelFault, MANIFEST_BYTES, ManifestStep, ModuleLine, VFIO_MODULES, WcError, WcManifest,
+    WcModule,
+};
+
+/// `canonical_number` accepts `b"0"` or a sequence of ASCII digits starting with `1`–`9`, provided `T::from_str`
+/// accepts the spelling.
+pub fn canonical_number<T: std::str::FromStr + ToString>(digits: &[u8]) -> Option<T> {
+    let number: T = std::str::from_utf8(digits).ok()?.parse().ok()?;
+    let spelled = digits.first().is_some_and(u8::is_ascii_digit);
+    (spelled && number.to_string().as_bytes() == digits).then_some(number)
+}

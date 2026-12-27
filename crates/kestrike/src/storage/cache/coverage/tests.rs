@@ -6,11 +6,13 @@ use std::num::{NonZeroU16, NonZeroU32};
 
 use super::super::super::seeded::SplitMix64;
 use super::{
-    Coverage, Draft, Entry, Fencing, Held, Interval, KeyHash, Limits, Marks, Progress,
-    REMOVAL_SHARE, decode_entries, encode_entries, merge, merge_each, merged, page_len, page_of,
+    Coverage, Draft, ENTRIES_READ, ENTRY_LEN, Entry, Fencing, GROUP_BYTES, Held, Interval, KeyHash,
+    Limits, Marks, Progress, REMOVAL_SHARE, SHRINKS, Withdraw, decode_entries, encode_entries,
+    loaded_within, merge, merge_each, merged, page_len, page_of,
 };
-use crate::failover::records::{CoveragePage, Record, ShardRecord};
+use crate::failover::records::{CoveragePage, Record, ShardRecord, SuccessorRule};
 use crate::storage::store::sim::Shared;
+use crate::storage::store::{Key, Read, StoreError};
 use crate::storage::store_tests::{client, page, record};
 use crate::storage::{CacheVersion, session_at};
 
@@ -194,6 +196,80 @@ fn merged_replaces_the_intervals_a_new_interval_contains() {
     assert_eq!(merged(&outer, (k, interval(2, 8)), limits), Some(outer));
 }
 
+fn intervals_on(page: &CoveragePage, key: &[u8; 32]) -> Vec<Interval> {
+    let mut held: Vec<Interval> = decode_entries(&page.entries)
+        .unwrap()
+        .into_iter()
+        .filter(|(other, _)| other == key)
+        .map(|(_, interval)| interval)
+        .collect();
+    held.sort_unstable();
+    held
+}
+
+#[test]
+fn touching_and_overlapping_intervals_of_one_key_take_one_entry() {
+    let limits = Limits {
+        intervals: 4,
+        page_bytes: page_len(8),
+    };
+    let k = key(&mut SplitMix64::new(0x1501), 1);
+    let mut page = CoveragePage::default();
+    let mut coverage = Coverage::new(PAGES, limits);
+    let steps: [(Interval, &[(u64, u64)]); 6] = [
+        (interval(1, 1), &[(1, 1)]),
+        (interval(2, 2), &[(1, 2)]),
+        (interval(3, 3), &[(1, 3)]),
+        (interval(5, 5), &[(1, 3), (5, 5)]),
+        (interval(4, 4), &[(1, 5)]),
+        (interval(4, 9), &[(1, 9)]),
+    ];
+    for (at, (next, held)) in steps.into_iter().enumerate() {
+        page = merged(&page, (k, next), limits).unwrap();
+        coverage.insert((k, next));
+        let held: Vec<Interval> = held
+            .iter()
+            .map(|&(low, high)| interval(low, high))
+            .collect();
+        assert_eq!(intervals_on(&page, &k), held, "the page behind step {at}");
+        assert_eq!(
+            page.entries.len(),
+            held.len() * ENTRY_LEN,
+            "the page behind step {at} holds the key's entries alone"
+        );
+        assert_eq!(
+            coverage.intervals_of(&k),
+            held,
+            "the coverage behind step {at}"
+        );
+    }
+    for version in 1..=9 {
+        assert!(
+            coverage.covers(&k, CacheVersion(version)),
+            "version {version}"
+        );
+    }
+    assert!(!coverage.covers(&k, CacheVersion(0)));
+    assert!(!coverage.covers(&k, CacheVersion(10)));
+}
+
+#[test]
+fn intervals_one_version_apart_keep_their_gap() {
+    let limits = Limits {
+        intervals: 4,
+        page_bytes: page_len(8),
+    };
+    let k = key(&mut SplitMix64::new(0x1502), 1);
+    let one = merged(&CoveragePage::default(), (k, interval(1, 1)), limits).unwrap();
+    let page = merged(&one, (k, interval(3, 3)), limits).unwrap();
+    assert_eq!(intervals_on(&page, &k), [interval(1, 1), interval(3, 3)]);
+    let mut coverage = Coverage::new(PAGES, limits);
+    coverage.insert((k, interval(1, 1)));
+    coverage.insert((k, interval(3, 3)));
+    assert_eq!(coverage.intervals_of(&k), [interval(1, 1), interval(3, 3)]);
+    assert!(!coverage.covers(&k, CacheVersion(2)));
+}
+
 /// Coverage bounds its in-memory state: a key's disjoint intervals past `intervals` become their hull, and a page
 /// whose held intervals would encode past `page_bytes` saturates.
 #[test]
@@ -369,6 +445,23 @@ fn entry_codec_bytes() {
     assert_eq!(Interval::new(CacheVersion(5), CacheVersion(4)), None);
 }
 
+/// `run_of` returns the maximal contiguous interval that contains `interval` and lies within the union of
+/// `interval` and `held`.
+fn run_of(interval: Interval, held: impl Iterator<Item = Interval> + Clone) -> Interval {
+    let covers = |version: u64| {
+        held.clone()
+            .any(|other| other.contains(CacheVersion(version)))
+    };
+    let (mut low, mut high) = (interval.low().0, interval.high().0);
+    while low > 0 && covers(low - 1) {
+        low -= 1;
+    }
+    while covers(high + 1) {
+        high += 1;
+    }
+    self::interval(low, high)
+}
+
 /// SetModel stores an interval antichain for each key and tracks saturated pages.
 struct SetModel {
     limits: Limits,
@@ -399,6 +492,7 @@ impl SetModel {
             return;
         }
         let before = held.len();
+        let interval = run_of(interval, held.iter().copied());
         held.retain(|other| !other.within(interval));
         held.insert(interval);
         if held.len() > self.limits.intervals {
@@ -520,8 +614,7 @@ fn coverage_matches_a_set_model_through_growth_removal_and_saturation() {
     }
 }
 
-/// decoded_merge merges over decoded entries: it drops the key's intervals that the new one contains, appends it,
-/// and past the interval bound replaces the key's intervals with their hull.
+/// `decoded_merge` replaces the key's intervals contained in the maximal run with the run itself.
 fn decoded_merge(page: &CoveragePage, entry: Entry, limits: Limits) -> Option<CoveragePage> {
     let mut entries = decode_entries(&page.entries)?;
     let (key, interval) = entry;
@@ -531,8 +624,10 @@ fn decoded_merge(page: &CoveragePage, entry: Entry, limits: Limits) -> Option<Co
     if page.saturated || blocked {
         return Some(page.clone());
     }
-    entries.retain(|(other, held)| *other != key || !held.within(interval));
-    entries.push(entry);
+    let of_key = entries.iter().filter(|(other, _)| *other == key);
+    let run = run_of(interval, of_key.map(|&(_, held)| held));
+    entries.retain(|(other, held)| *other != key || !held.within(run));
+    entries.push((key, run));
     if entries.iter().filter(|(other, _)| *other == key).count() > limits.intervals {
         let hull = entries
             .iter()
@@ -590,12 +685,259 @@ fn merged_writes_the_bytes_of_the_decoded_merge() {
             keys[rng.below(keys.len() as u64) as usize],
             interval(low, low + rng.below(6)),
         );
-        assert_eq!(
-            merged(&page, entry, limits),
-            decoded_merge(&page, entry, limits),
-            "case {case}"
-        );
+        let next = merged(&page, entry, limits);
+        assert_eq!(next, decoded_merge(&page, entry, limits), "case {case}");
+        let admitted = next.is_none_or(|next| next.succeeds(&page).is_ok());
+        assert!(admitted, "case {case}: the merge succeeds its page");
     }
+}
+
+type Spans<'s> = &'s [([u8; 32], u64, u64)];
+
+fn blocked(entries: Spans<'_>) -> BTreeSet<([u8; 32], u64)> {
+    let versions = |&(key, low, high)| (low..=high).map(move |version| (key, version));
+    entries.iter().flat_map(versions).collect()
+}
+
+#[test]
+fn a_page_succeeds_another_exactly_when_it_blocks_every_version_the_other_blocked() {
+    let mut twin = [7; 32];
+    twin[31] = 8;
+    let mut drawn = Vec::new();
+    for key in [[7; 32], twin] {
+        drawn.extend((0..4).flat_map(|low| (low..4).map(move |high| (key, low, high))));
+    }
+    let mut pages = vec![Vec::new()];
+    pages.extend(drawn.iter().map(|&one| vec![one]));
+    let pairs = drawn
+        .iter()
+        .flat_map(|&one| drawn.iter().map(move |&two| vec![one, two]));
+    pages.extend(pairs);
+    let threes = drawn[..10]
+        .iter()
+        .map(|&one| vec![one, (twin, 1, 1), ([7; 32], 3, 3)]);
+    pages.extend(threes);
+    for base in [0, u64::MAX - 3] {
+        let coded: Vec<_> = (pages.iter())
+            .map(|page| {
+                let moved: Vec<_> = (page.iter())
+                    .map(|&(key, low, high)| (key, base + low, base + high))
+                    .collect();
+                let entries: Vec<Entry> = (moved.iter())
+                    .map(|&(key, low, high)| (key, interval(low, high)))
+                    .collect();
+                let value = CoveragePage {
+                    entries: encode_entries(&entries),
+                    ..CoveragePage::default()
+                };
+                (value, blocked(page))
+            })
+            .collect();
+        let mut admitted = 0;
+        for (prior, was) in &coded {
+            for (next, is) in &coded {
+                let expected = match was.is_subset(is) {
+                    true => Ok(()),
+                    false => Err(SuccessorRule::Blocked),
+                };
+                assert_eq!(next.succeeds(prior), expected, "{is:?} over {was:?}");
+                admitted += usize::from(expected.is_ok());
+            }
+        }
+        assert!(admitted > coded.len() && admitted < coded.len() * coded.len() / 2);
+    }
+}
+
+#[test]
+fn a_partial_or_inverted_entry_leaves_a_page_only_as_the_page_saturates() {
+    let whole = encode_entries(&[([7; 32], interval(2, 6))]);
+    let partial = [&whole[..], &[1; 5]].concat();
+    let mut inverted = [&whole[..], &whole[..]].concat();
+    inverted[ENTRY_LEN + 32] = 9;
+    assert_eq!(decode_entries(&partial), None);
+    assert_eq!(decode_entries(&inverted), None);
+    for entries in [partial, inverted] {
+        let prior = CoveragePage {
+            entries,
+            ..CoveragePage::default()
+        };
+        let raised = CoveragePage {
+            fence: 1,
+            ..prior.clone()
+        };
+        let saturated = CoveragePage {
+            saturated: true,
+            ..CoveragePage::default()
+        };
+        let dropped = CoveragePage {
+            entries: whole.clone(),
+            ..prior.clone()
+        };
+        let verdicts = [&prior, &raised, &saturated, &dropped].map(|next| next.succeeds(&prior));
+        let blocked = Err(SuccessorRule::Blocked);
+        assert_eq!(verdicts, [Ok(()), Ok(()), Ok(()), blocked]);
+    }
+}
+
+/// A planted merge keeps the new entry alone, and the plant is off again ahead of the store call. So the successor
+/// rule meets the page that a coverage write of the fencing itself built: the write sends no request, the tenure
+/// withdraws on `Blocked`, and the stored page keeps the first entry.
+#[test]
+fn a_coverage_write_whose_merge_drops_an_entry_is_refused_ahead_of_its_request() {
+    let mut rng = SplitMix64::new(0xC29);
+    let (first, second) = (key(&mut rng, 0), key(&mut rng, 0));
+    let store = Shared::new();
+    let mut host = client(&store);
+    host.create_shard(record()).unwrap();
+    let mut fencing = Fencing::new(&record(), &session_at(3, 0), 4).unwrap();
+    for at in 0..record().pages.get() {
+        assert_eq!(fencing.fence(&mut host, at), Ok(Progress::Done));
+    }
+    let stored = fencing.cover_page(&mut host, &[(first, interval(1, 2))]);
+    assert_eq!(stored, Ok(Progress::Done));
+    let before = page(&store, 0);
+    SHRINKS.with(|plant| plant.set(true));
+    let request = fencing.cover_begin(&[(second, interval(5, 9))]);
+    SHRINKS.with(|plant| plant.set(false));
+    let request = request.unwrap().expect("every page is fenced");
+    let asked = store.0.borrow().asked();
+    let ended = fencing.cover_end(request.run(&mut host));
+    let blocked = Withdraw::Store(StoreError::Successor(SuccessorRule::Blocked));
+    assert!(
+        matches!(ended, Err(answer) if answer == blocked),
+        "{ended:?}"
+    );
+    assert_eq!(store.0.borrow().asked(), asked, "no request left");
+    assert_eq!(page(&store, 0), before);
+}
+
+#[test]
+fn a_page_write_that_unblocks_a_version_reaches_no_request_and_one_that_blocks_them_all_commits() {
+    let mut rng = SplitMix64::new(0xB10C_CED0);
+    let (first, second) = (key(&mut rng, 0), key(&mut rng, 0));
+    let prior = [(first, 2, 6), (second, 4, 4), (first, 7, 9)];
+    let rows: [(&str, u64, bool, Spans<'_>); 12] = [
+        ("drops the first", 2, false, &prior[1..]),
+        ("drops the last", 2, false, &prior[..2]),
+        ("drops one under a raised fence", 3, false, &prior[..2]),
+        ("clears the page", 2, false, &[]),
+        (
+            "shortens one below",
+            2,
+            false,
+            &[(first, 3, 6), prior[1], prior[2]],
+        ),
+        (
+            "shortens one above",
+            2,
+            false,
+            &[prior[0], prior[1], (first, 7, 8)],
+        ),
+        (
+            "splits one with a gap",
+            2,
+            false,
+            &[(first, 2, 3), (first, 5, 6), prior[1], prior[2]],
+        ),
+        (
+            "gives one to another key",
+            2,
+            false,
+            &[(second, 2, 6), prior[1], prior[2]],
+        ),
+        ("merges", 2, true, &[prior[1], (first, 1, 9)]),
+        (
+            "compacts under a raised fence",
+            3,
+            true,
+            &[(first, 2, 9), prior[1]],
+        ),
+        (
+            "splits one with no gap",
+            2,
+            true,
+            &[(first, 2, 3), (first, 4, 9), prior[1]],
+        ),
+        (
+            "adds one",
+            2,
+            true,
+            &[prior[0], prior[1], prior[2], (second, 8, 8)],
+        ),
+    ];
+    let page = |fence, saturated, entries: Spans<'_>| CoveragePage {
+        fence,
+        saturated,
+        entries: encode_entries(
+            &(entries.iter())
+                .map(|&(key, low, high)| (key, interval(low, high)))
+                .collect::<Vec<_>>(),
+        ),
+    };
+    let saturates = ("saturates", true, page(2, true, &[]));
+    let rows = rows.map(|(row, fence, admitted, entries)| {
+        let covers = blocked(&prior).is_subset(&blocked(entries));
+        assert_eq!(covers, admitted, "premise: {row}");
+        (row, admitted, page(fence, false, entries))
+    });
+    let at = Key::Page(record().shard, 0);
+    for (row, admitted, next) in rows.into_iter().chain([saturates]) {
+        let store = Shared::new();
+        let mut host = client(&store);
+        host.create_shard(record()).unwrap();
+        let empty = host.read::<CoveragePage>(at).unwrap();
+        let held = host.replace(&empty, page(2, false, &prior)).unwrap();
+        let asked = store.0.borrow().asked();
+        let written = host.replace(&held, next.clone()).map(Read::into_value);
+        let sent = store.0.borrow().asked() - asked;
+        let stands = self::page(&store, 0);
+        if admitted {
+            assert_eq!(
+                (written, sent, stands),
+                (Ok(next.clone()), 1, next),
+                "{row}"
+            );
+        } else {
+            let refused = Err(StoreError::Successor(SuccessorRule::Blocked));
+            assert_eq!((written, sent), (refused, 0), "{row}");
+            assert_eq!(&stands, held.value(), "{row}: the page stands");
+        }
+    }
+}
+
+#[test]
+fn a_batch_of_pages_refuses_the_one_that_unblocks_a_version_and_commits_the_pages_beside_it() {
+    let mut rng = SplitMix64::new(0xC30);
+    let keys = [0, 1, 2].map(|at| key(&mut rng, at));
+    let page = |fence, at: usize, low| CoveragePage {
+        fence,
+        saturated: false,
+        entries: encode_entries(&[(keys[at], interval(low, 6))]),
+    };
+    let shard = ShardRecord {
+        pages: NonZeroU16::new(3).unwrap(),
+        ..record()
+    };
+    let store = Shared::new();
+    let mut host = client(&store);
+    host.create_shard(shard).unwrap();
+    let held = [0, 1, 2].map(|at| {
+        let empty = host.read::<CoveragePage>(Key::Page(shard.shard, at as u16));
+        host.replace(&empty.unwrap(), page(2, at, 2)).unwrap()
+    });
+    let next = [page(3, 0, 1), page(3, 1, 3), page(3, 2, 2)];
+    let asked = store.0.borrow().asked();
+    let written = host.replace_all(held.iter().zip(next.clone()));
+    let written: Vec<_> = (written.into_iter())
+        .map(|result| result.map(Read::into_value))
+        .collect();
+    let refused = Err(StoreError::Successor(SuccessorRule::Blocked));
+    let [first, _, last] = next.clone();
+    assert_eq!(written, [Ok(first), refused, Ok(last)]);
+    assert_eq!(store.0.borrow().asked() - asked, 2, "two pages were sent");
+    let stands = [0, 1, 2].map(|at| self::page(&store, at));
+    let [first, _, last] = next;
+    assert_eq!(stands, [first, held[1].value().clone(), last]);
 }
 
 /// `merge_each` gives the page and the changes of one merge per entry that reads the whole page, in order, whether
@@ -671,6 +1013,42 @@ fn a_batch_merges_as_its_entries_one_by_one() {
         unread > 2000 && read > 2000 && saturations > 200,
         "{unread} merges onto a page without the key, {read} with it, {saturations} saturations"
     );
+}
+
+#[test]
+fn a_write_that_carries_one_key_twice_passes_over_its_page_once() {
+    let mut rng = SplitMix64::new(0x0695_0008);
+    let limits = Limits {
+        intervals: 4,
+        page_bytes: 1 << 20,
+    };
+    let keys: Vec<[u8; 32]> = (0..8000).map(|_| key(&mut rng, 0)).collect();
+    let stored: Vec<Entry> = keys.iter().map(|key| (*key, interval(1, 1))).collect();
+    let page = CoveragePage {
+        entries: encode_entries(&stored),
+        ..CoveragePage::default()
+    };
+    let pair = [(keys[0], interval(1, 2)), (keys[0], interval(1, 3))];
+    let others = keys[1..63].iter().map(|key| (*key, interval(1, 2)));
+    let batch: Vec<Entry> = pair.into_iter().chain(others).collect();
+    assert_eq!(batch.len(), 64);
+    let mut folded = page.clone();
+    for &entry in &batch {
+        folded = merged(&folded, entry, limits).expect("the page's entries decode");
+    }
+    let before = ENTRIES_READ.get();
+    let next = merge_each(&page, &batch, &[false; 64], limits, None, |_, _| {});
+    let visited = ENTRIES_READ.get() - before;
+    assert!(
+        visited <= 8000 + 64 * 64,
+        "{visited} entries visited: one pass over the page's 8,000 entries finds the write's keys, and each \
+         merge reads at most the 64 entries of the write"
+    );
+    assert!(
+        matches!(next, super::Next::Edited { .. }),
+        "the draft leaves the page's entries in place"
+    );
+    assert_eq!(next.over(&page), folded);
 }
 
 /// `Marks::insert` reports a mark new exactly once, through growth, for marks that repeat and for marks whose
@@ -907,4 +1285,184 @@ fn stale_checkpoint_attempt_after_ack_loses_its_units_and_resurrects_nothing() {
             "{stale} stale attempts: the invalidation on page {page} stays covered"
         );
     }
+}
+
+#[test]
+fn successor_bytes_is_at_least_the_heap_of_a_coverage_built_afresh_from_the_same_pages() {
+    let mut rng = SplitMix64::new(0x1695);
+    let one = NonZeroU16::MIN;
+    let limits = Limits {
+        intervals: 4,
+        page_bytes: 1 << 16,
+    };
+    let mut live = Coverage::of_pages(one, &[CoveragePage::default()]);
+    let mut value = CoveragePage::default();
+    for _ in 0..14 {
+        let entry = (key_among(&mut rng, one, 0), interval(0, 0));
+        live.insert(entry);
+        value = merged(&value, entry, limits).unwrap();
+    }
+    let fresh = Coverage::of_pages(one, &[value]);
+    assert!(
+        live.heap_bytes() < fresh.heap_bytes(),
+        "fourteen single adds"
+    );
+    assert_eq!(live.successor_bytes(14, false), fresh.heap_bytes());
+
+    let mut grown = fresh.clone();
+    grown.saturate(0);
+    let page = CoveragePage {
+        saturated: true,
+        ..CoveragePage::default()
+    };
+    let refenced = Coverage::of_pages(one, &[page]);
+    assert!(
+        refenced.heap_bytes() < grown.heap_bytes(),
+        "a saturated page"
+    );
+    assert_eq!(grown.successor_bytes(0, true), grown.heap_bytes());
+    assert_eq!(grown.successor_bytes(0, false), refenced.heap_bytes());
+}
+
+fn reserved(entries: usize) -> usize {
+    let limits = Limits {
+        intervals: 4,
+        page_bytes: usize::MAX,
+    };
+    let mut coverage = Coverage::new(NonZeroU16::MAX, limits);
+    coverage.reserve(entries);
+    coverage.heap_bytes()
+}
+
+#[test]
+fn loaded_within_is_the_most_entries_one_reservation_holds_within_the_bytes() {
+    let vectors = usize::from(u16::MAX) * (size_of::<usize>() + size_of::<bool>());
+    assert_eq!((GROUP_BYTES, vectors), (392, 589_815));
+    for (groups, entries) in [(2, 13), (4, 27), (1 << 19, 3_670_015)] {
+        let bytes = vectors + groups * GROUP_BYTES;
+        assert_eq!(
+            (loaded_within(bytes), loaded_within(2 * bytes - vectors - 1)),
+            (entries, entries),
+            "{groups} groups"
+        );
+        assert_eq!(reserved(entries), bytes, "{groups} groups hold {entries}");
+        let doubled = vectors + 2 * groups * GROUP_BYTES;
+        assert_eq!(reserved(entries + 1), doubled, "{groups} groups");
+    }
+    assert_eq!(loaded_within(vectors + 2 * GROUP_BYTES - 1), 0);
+    assert_eq!(loaded_within(0), 0);
+}
+
+fn one_entry_past_the_count_passes_the_bytes(load: fn(&mut Coverage, usize)) {
+    let limits = Limits {
+        intervals: 4,
+        page_bytes: usize::MAX,
+    };
+    let vectors = usize::from(u16::MAX) * (size_of::<usize>() + size_of::<bool>());
+    let bytes = vectors + 2 * GROUP_BYTES;
+    let mut coverage = Coverage::new(NonZeroU16::MAX, limits);
+    load(&mut coverage, loaded_within(bytes) + 1);
+    assert!(
+        coverage.heap_bytes() > bytes,
+        "one entry past the count passes the bytes"
+    );
+}
+
+#[test]
+fn one_reservation_of_an_entry_past_the_count_passes_the_bytes() {
+    one_entry_past_the_count_passes_the_bytes(|coverage, entries| coverage.reserve(entries));
+}
+
+#[test]
+#[should_panic(expected = "one entry past the count passes the bytes")]
+fn negative_control_entries_added_one_at_a_time_fill_the_table_one_past_the_count() {
+    one_entry_past_the_count_passes_the_bytes(|coverage, entries| {
+        let mut rng = SplitMix64::new(0x5eed);
+        for _ in 0..entries {
+            coverage.insert((key_among(&mut rng, NonZeroU16::MAX, 0), interval(1, 1)));
+        }
+    });
+}
+
+#[test]
+fn admits_with_equals_admission_by_the_coverage_that_took_the_entry() {
+    let mut rng = SplitMix64::new(0x2695);
+    let (mut contained, mut folded, mut saturating, mut admitted_above) = (0, 0, 0, 0);
+    for case in 0..256 {
+        let limits = Limits {
+            intervals: 1 + (rng.next_u64() % 4) as usize,
+            page_bytes: page_len(3 + (rng.next_u64() % 6) as usize),
+        };
+        let mut coverage = Coverage::new(PAGES, limits);
+        let keys: Vec<_> = (0..4).map(|_| key(&mut rng, 0)).collect();
+        for _ in 0..12 {
+            let low = rng.next_u64() % 12;
+            let asked = interval(low, low + rng.next_u64() % 4);
+            let entry = (keys[(rng.next_u64() % 4) as usize], asked);
+            let mut next = coverage.clone();
+            next.add(entry.0, entry.1);
+            for version in 0..=20 {
+                let version = CacheVersion(version);
+                let admits = !next.excludes(&entry.0, version);
+                assert_eq!(
+                    coverage.admits_with(entry, version),
+                    admits,
+                    "case {case}: {entry:?} over {:?}, version {version:?}",
+                    coverage.intervals_of(&entry.0)
+                );
+                admitted_above += usize::from(admits && version > asked.high());
+            }
+            let before = coverage.intervals_of(&entry.0);
+            contained += usize::from(next == coverage && !coverage.saturated[0]);
+            folded += usize::from(before.len() > 1 && next.intervals_of(&entry.0).len() == 1);
+            saturating += usize::from(next.saturated[0] && !coverage.saturated[0]);
+            coverage = next;
+        }
+    }
+    assert!(
+        contained > 0 && folded > 0 && saturating > 0 && admitted_above > 0,
+        "the cases reach {contained} contained entries, {folded} folds, {saturating} saturations and \
+         {admitted_above} admitted versions above an interval"
+    );
+}
+
+#[test]
+fn a_fencing_changes_its_coverage_in_a_copy_while_a_clone_of_its_pointer_lives_and_in_place_once_none_does()
+ {
+    use std::sync::Arc;
+    let mut rng = SplitMix64::new(0x5A7E);
+    let pages = record().pages;
+    let keys = [0, 1, 2].map(|_| key_among(&mut rng, pages, 0));
+    let store = Shared::new();
+    let mut host = client(&store);
+    host.create_shard(record()).unwrap();
+    let mut fencing = Fencing::new(&record(), &session_at(3, 0), 4).unwrap();
+    for at in 0..pages.get() {
+        assert_eq!(fencing.fence(&mut host, at), Ok(Progress::Done));
+    }
+    let first = fencing.cover_page(&mut host, &[(keys[0], interval(1, 2))]);
+    assert_eq!(first, Ok(Progress::Done));
+    let source = Arc::clone(fencing.shared().expect("every page is fenced"));
+    let table = Arc::as_ptr(&source);
+    fencing.hold((keys[1], interval(3, 3)));
+    let own = fencing.shared().expect("every page is fenced");
+    assert!(
+        !std::ptr::eq(Arc::as_ptr(own), table),
+        "the change lands in a copy"
+    );
+    assert!(own.covers(&keys[0], CacheVersion(1)) && own.covers(&keys[1], CacheVersion(3)));
+    assert!(
+        source.covers(&keys[0], CacheVersion(1)) && !source.covers(&keys[1], CacheVersion(3)),
+        "the clone reads the table as it stood"
+    );
+    drop(source);
+    let kept = Arc::as_ptr(fencing.shared().expect("every page is fenced"));
+    let third = fencing.cover_page(&mut host, &[(keys[2], interval(4, 4))]);
+    assert_eq!(third, Ok(Progress::Done));
+    let own = fencing.shared().expect("every page is fenced");
+    assert!(
+        std::ptr::eq(Arc::as_ptr(own), kept),
+        "the change lands in place"
+    );
+    assert!(own.covers(&keys[2], CacheVersion(4)));
 }

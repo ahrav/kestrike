@@ -1,10 +1,10 @@
-//! SHA-256 compression of several independent chains in one pass, for the tag chains of frames tagged or authenticated together: PUT DATA groups and frame pairs. [`lone`] compresses one chain by itself, through the one-chain kernel of `sha_one` on a CPU that has it: the chain of a frame tagged or authenticated alone, a chain left by itself in a group, the chain of a session's data key, and a chain's first block when its key holds no memo of it.
+//! SHA-256 compression of several independent chains in one pass, for the tag chains of frames tagged or authenticated together: PUT DATA groups and frame pairs. [`lone`] compresses one chain by itself, through the one-chain kernel of `sha_one` on a CPU that has it: a chain's first block when its key holds no memo of it, the blocks of a frame tagged or authenticated alone that [`lone_tail`] does not finish, and a chain left by itself in a group.
 //!
 //! On CPUs that support both `sha2` and `sha3`, [`lone_tail`] finishes one HMAC chain in a single `sha_one::tail` call, from the inner chain's middle blocks through the outer block.
 //!
 //! Each chain independently applies FIPS 180-4 compression to its blocks in order, matching `sha2::block_api::compress256`. Each four-round step of a chain consumes the state its previous step produced, so a lone chain waits on every step's result, and interleaving independent chains overlaps those waits. Over runs of 128 blocks per chain, a Graviton4 core (Neoverse V2) compresses one chain through `compress256` at 1.5 GB/s and two, three and four interleaved chains at 3.1, 3.4 and 3.5 GB/s together. With 128 blocks per chain, a Graviton3 core (Neoverse V1) compresses one chain through `compress256` at 1.4 GB/s and two, three and four interleaved chains at 2.9, 3.1 and 3.0 GB/s together. Instantiated at eight chains, the generic aarch64 kernel compresses 3.1 GB/s on Graviton4 and 2.8 GB/s on Graviton3, below its four-chain rate.
 //!
-//! A compile-time constant SHA-256 block determines all 64 message schedule words, so chains that compress the same block can share its schedule. `FixedBlock` holds those words with the round constants added. On an aarch64 CPU with `sha2`, `Lanes::tail` ends two to four HMAC chains in one kernel pass: each chain's middle blocks, then the fixed last block of its inner hash as sixteen `sha256h` and `sha256h2` pairs over the held words, then its outer block, whose first eight schedule words the pass takes from the state registers.
+//! On an aarch64 CPU with `sha2`, `Lanes::tail` ends two to four HMAC chains in one kernel pass: each chain's middle blocks, then the last block of its inner hash, then its outer block, whose first eight schedule words the pass takes from the state registers.
 //!
 //! With the x86_64 SHA extensions and chains of four blocks, an AMD EPYC 9R14 core compresses two chains in one pass in 1.2 times the time of one chain through `compress256`, and four chains in 2.3 times, against 2.0 and 4.0 times for separate `compress256` calls. Over runs of 128 blocks per chain, a Xeon Platinum 8488C core (Sapphire Rapids) compresses one chain through `compress256` at 1.6 GB/s and two, three or four interleaved chains at 1.9 GB/s together.
 
@@ -29,62 +29,14 @@ pub(super) struct Lanes {
     fused: bool,
 }
 
-/// The end of `G` HMAC chains whose inner hashes all end on one fixed block. Chain `g` compresses the run `middle[g]` and then `last` from its state, which ends its inner hash, and then compresses the block holding that digest and `pad` from `outer[g]`, the state after its key's outer pad block. The runs of `middle` are equally long.
+/// The `middle` slices have equal lengths. Chain `g` compresses `middle[g]` from its inner state, then `last[g]` to finish its inner hash. It compresses the inner digest and `pad` as one block from `outer[g]`, the state after the key's outer pad block.
 #[cfg(target_arch = "aarch64")]
 pub(super) struct Tail<'a, const G: usize> {
     pub(super) middle: [&'a [Block]; G],
-    pub(super) last: &'a FixedBlock,
+    pub(super) last: [&'a Block; G],
     pub(super) outer: [&'a State; G],
     /// The second half of every chain's outer block: the padding of a message of one block and a 32-byte digest.
     pub(super) pad: &'a [u8; BLOCK_LEN / 2],
-}
-
-/// A block whose bytes are known at compile time, with its 64 round words: the message schedule of FIPS 180-4 section 6.2.2 with each round's constant added, four words to each of the sixteen steps. The words are a function of the block's bytes alone, so a kernel that compresses from them, with the round instructions and no schedule instruction, leaves the state that compressing the block leaves.
-#[cfg(target_arch = "aarch64")]
-pub(super) struct FixedBlock {
-    steps: [[u32; 4]; 16],
-}
-
-#[cfg(target_arch = "aarch64")]
-impl FixedBlock {
-    pub(super) const fn new(block: Block) -> Self {
-        Self {
-            steps: round_words(&block),
-        }
-    }
-}
-
-/// `W[t] + K[t]` for the 64 rounds of `block`, four rounds to a step: the block's sixteen big-endian words, extended by the schedule recurrence, each with its round constant added modulo 2^32.
-#[cfg(target_arch = "aarch64")]
-pub(super) const fn round_words(block: &Block) -> [[u32; 4]; 16] {
-    let mut words = [0u32; 64];
-    let mut t = 0;
-    while t < 16 {
-        words[t] = u32::from_be_bytes([
-            block[4 * t],
-            block[4 * t + 1],
-            block[4 * t + 2],
-            block[4 * t + 3],
-        ]);
-        t += 1;
-    }
-    while t < 64 {
-        let (near, far) = (words[t - 2], words[t - 15]);
-        let small1 = near.rotate_right(17) ^ near.rotate_right(19) ^ (near >> 10);
-        let small0 = far.rotate_right(7) ^ far.rotate_right(18) ^ (far >> 3);
-        words[t] = words[t - 16]
-            .wrapping_add(small0)
-            .wrapping_add(words[t - 7])
-            .wrapping_add(small1);
-        t += 1;
-    }
-    let mut steps = [[0u32; 4]; 16];
-    t = 0;
-    while t < 64 {
-        steps[t / 4][t % 4] = words[t].wrapping_add(K[t]);
-        t += 1;
-    }
-    steps
 }
 
 impl Lanes {
@@ -150,7 +102,7 @@ impl Lanes {
         (self.four)(states, blocks);
     }
 
-    /// Ends the `G` HMAC chains of `tail` in one kernel pass where the CPU has the aarch64 `sha2` instructions and `G` is two to four, and returns whether it did. `states[g]` enters as chain `g`'s inner state before its middle blocks and leaves as its outer digest state. The pass compresses each chain's middle blocks, the fixed block from its round words, then the outer block, whose first eight schedule words it takes from the state registers. A call that returns false changes nothing.
+    /// On aarch64 with `sha2` and `G` in `2..=4`, one kernel pass finishes all `G` HMAC chains and returns `true`. For each chain `g`, the pass reads `states[g]` as the inner state before `tail.middle[g]` and writes the outer digest state to `states[g]`. Otherwise, the call returns `false` and preserves `states`.
     ///
     /// # Panics
     ///
@@ -513,7 +465,7 @@ fn rounds<const G: usize>(states: &mut [State; G], blocks: [&[Block]; G]) {
     }
 }
 
-/// Ends the `G` HMAC chains of `tail` in one pass. The source issues each block step for every chain before the next step; three and four chains keep that order, since their `asm!` blocks count as having side effects, and the compiler orders the two-chain form's schedule and round steps. In every form chain `g` compresses its middle blocks from `states[g]`, then the fixed block from its round words with the round instructions alone, which ends its inner hash, then the outer block from `tail.outer[g]`. The inner digest's big-endian bytes are the outer block's first eight message words, so its two state quadruples go from the registers to the outer block's schedule, and the pad's two quadruples follow them. `states[g]` receives the outer digest state.
+/// One kernel pass finishes all `G` HMAC chains. For each chain `g`, `states[g]` holds the inner state before `tail.middle[g]` on entry and the outer digest state on return. After `tail.last[g]`, the kernel takes the outer block's first eight words from the inner digest registers and the remaining eight from `tail.pad`, then compresses the block from `tail.outer[g]`.
 #[cfg(target_arch = "aarch64")]
 #[target_feature(enable = "sha2")]
 fn tail_rounds<const G: usize>(states: &mut [State; G], tail: &Tail<'_, G>) {
@@ -537,49 +489,23 @@ fn tail_rounds<const G: usize>(states: &mut [State; G], tail: &Tail<'_, G>) {
     let mut abcd: [uint32x4_t; G] = std::array::from_fn(|g| quad(&states[g][..4]));
     let mut efgh: [uint32x4_t; G] = std::array::from_fn(|g| quad(&states[g][4..]));
     let mut streams = tail.middle.map(<[Block]>::iter);
+    let mut last = Some(tail.last);
     let mut inner = true;
-    // Each turn compresses one block of every chain: the middle blocks in order, then the outer block, whose turn first compresses the fixed block. One loop body serves both, so the kernel holds one expansion of `block_rounds`.
+    // Each turn compresses one block of every chain: the middle blocks in order, `tail.last`, then the outer block. One loop body serves all three, so the kernel holds one expansion of `block_rounds`.
     while inner {
-        let mut schedule: [[uint32x4_t; 4]; G] = if let Some(current) = next_blocks(&mut streams) {
-            std::array::from_fn(|g| {
-                let (quads, _) = current[g].as_chunks::<16>();
-                std::array::from_fn(|q| big_endian(&quads[q]))
-            })
-        } else {
-            block_step_ran::<G>();
-            let (start_abcd, start_efgh) = (abcd, efgh);
-            for words in &tail.last.steps {
-                let wk = quad(words);
-                for g in 0..G {
-                    // The copy of ABCD goes to `sha256h2`, as in the steps of `block_rounds`. The block counts as having side effects, so the chains' instructions stay in the order written.
-                    // SAFETY: the block reads and writes only the vector registers it names, this function's `sha2` feature covers `sha256h` and `sha256h2`, and `mov` is NEON, which the `sha2` feature implies.
-                    unsafe {
-                        std::arch::asm!(
-                            "mov {prev:v}.16b, {abcd:v}.16b",
-                            "sha256h {abcd:q}, {efgh:q}, {wk:v}.4s",
-                            "sha256h2 {efgh:q}, {prev:q}, {wk:v}.4s",
-                            abcd = inout(vreg) abcd[g],
-                            efgh = inout(vreg) efgh[g],
-                            wk = in(vreg) wk,
-                            prev = out(vreg) _,
-                            options(nomem, nostack, preserves_flags),
-                        );
-                    }
-                }
-            }
-            let digest = std::array::from_fn(|g| {
-                [
-                    vaddq_u32(abcd[g], start_abcd[g]),
-                    vaddq_u32(efgh[g], start_efgh[g]),
-                    pad[0],
-                    pad[1],
-                ]
-            });
-            abcd = std::array::from_fn(|g| quad(&tail.outer[g][..4]));
-            efgh = std::array::from_fn(|g| quad(&tail.outer[g][4..]));
-            inner = false;
-            digest
-        };
+        let mut schedule: [[uint32x4_t; 4]; G] =
+            if let Some(current) = next_blocks(&mut streams).or_else(|| last.take()) {
+                std::array::from_fn(|g| {
+                    let (quads, _) = current[g].as_chunks::<16>();
+                    std::array::from_fn(|q| big_endian(&quads[q]))
+                })
+            } else {
+                let digest = std::array::from_fn(|g| [abcd[g], efgh[g], pad[0], pad[1]]);
+                abcd = std::array::from_fn(|g| quad(&tail.outer[g][..4]));
+                efgh = std::array::from_fn(|g| quad(&tail.outer[g][4..]));
+                inner = false;
+                digest
+            };
         block_step_ran::<G>();
         block_rounds!(abcd, efgh, schedule, quad);
     }

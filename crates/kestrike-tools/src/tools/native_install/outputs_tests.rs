@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::channel;
 use std::time::Duration;
 
-use super::{FILES, RULE, Refused, named, named_output, read, unnamed, unnamed_outputs};
+use super::{FILES, RULE, Refused, capped, named, named_output, read, unnamed, unnamed_outputs};
 use crate::paths::tests::Scratch;
 use crate::red_green::evidence::tests::mkfifo;
 use crate::tools::json_field::document::Stop;
@@ -467,4 +467,15 @@ fn a_record_of_one_mebibyte_is_read_and_one_byte_more_is_refused_by_the_record_s
              than 1048576 bytes"
         )
     );
+}
+
+#[test]
+fn the_read_of_a_record_takes_one_byte_past_a_mebibyte_of_a_longer_source() {
+    use std::io::Read as _;
+    let mut source = std::io::repeat(b'n').take((1 << 20) + 2);
+    let refused = capped(&mut source).expect_err("a source past the bound is refused");
+    assert_eq!(refused.to_string(), "it holds more than 1048576 bytes");
+    assert_eq!(source.limit(), 1, "the bytes left in the source");
+    let whole = std::io::repeat(b'n').take(1 << 20);
+    assert_eq!(capped(whole).map(|bytes| bytes.len()).ok(), Some(1 << 20));
 }

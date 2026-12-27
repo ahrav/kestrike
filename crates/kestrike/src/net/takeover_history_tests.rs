@@ -147,7 +147,7 @@ use super::fetch::{Decider, Outcome as Fetched, Releases};
 use super::frame::Status;
 use super::link::{Faults, LinkEnd, Net, network};
 use super::owner::{Bundle, Keys, Owner};
-use super::owner_tests::{Mux, OWNER, PRINCIPALS, collect, entries};
+use super::owner_tests::{Mux, OWNER, PRINCIPALS, collect, composed_owner, entries};
 use super::requests::RequestId;
 
 mod alarm_histories;
@@ -162,6 +162,7 @@ pub(crate) mod held_write;
 mod hold_order;
 mod live_only;
 mod pair_histories;
+mod purge_above;
 mod readmitted;
 mod report_match;
 mod second_load;
@@ -735,7 +736,7 @@ struct World {
     lies: Vec<(u32, Lie)>,
     /// Each lie armed in the bootstrap that runs: its unit, the acceptance ordinal of its read on the tenure's
     /// device, and the bytes its arming kept ([`Kept`]), which [`World::lies_spent`] holds to the media.
-    lied: Vec<(u32, u64, Kept)>,
+    lied: Vec<((u32, Lie), u64, Kept)>,
     /// The unit and the acceptance ordinal of each lied read that [`World::lies_spent`] found delivered.
     spent: Vec<(u32, u64)>,
     /// The tenure whose bootstrap took a listed lie.
@@ -1401,12 +1402,12 @@ impl World {
                 }
             };
             serving.control.fault(token, fault);
-            self.lied.push((unit, ordinal, kept));
+            self.lied.push(((unit, lie), ordinal, kept));
         }
     }
 
     fn lies_spent(&mut self, serving: &Serving<'_>) -> Vec<u32> {
-        let armed = |(unit, _): &(u32, Lie)| self.lied.iter().any(|(at, ..)| at == unit);
+        let armed = |listed: &(u32, Lie)| self.lied.iter().any(|(lie, ..)| lie == listed);
         let unread: Vec<(u32, Lie)> = (self.lies.iter().copied())
             .filter(|lie| !armed(lie))
             .collect();
@@ -1420,7 +1421,7 @@ impl World {
         }
         let capture = serving.control.capture();
         let delivered = successes(&capture);
-        for (unit, ordinal, kept) in &self.lied {
+        for ((unit, _), ordinal, kept) in &self.lied {
             // A capture that passed its bound shows no delivery behind the bound, so it is no witness of the
             // lie's read. `activate` sampled the overflow ahead of this check, and the world's verdict reads
             // `Truncated`.
@@ -1437,7 +1438,7 @@ impl World {
             }
         }
         let mut units: Vec<u32> = Vec::new();
-        for (unit, ordinal, _) in std::mem::take(&mut self.lied) {
+        for ((unit, _), ordinal, _) in std::mem::take(&mut self.lied) {
             self.spent.push((unit, ordinal));
             if !units.contains(&unit) {
                 units.push(unit);
@@ -1724,7 +1725,7 @@ impl World {
             "a history is judged with a lie listed and unarmed: {:?}",
             self.lies
         );
-        let armed = self.lied.iter().map(|(unit, ordinal, _)| (*unit, *ordinal));
+        let armed = (self.lied.iter()).map(|((unit, _), ordinal, _)| (*unit, *ordinal));
         let armed: Vec<(u32, u64)> = armed.collect();
         assert!(
             armed.is_empty(),
@@ -2694,6 +2695,15 @@ fn capturing_duties<'w, S: Store>(
     duties
 }
 
+type ExitSeen = (
+    (u64, u64),
+    bool,
+    u64,
+    Option<u64>,
+    Option<crate::failover::serving::Cause>,
+    bool,
+);
+
 /// One tenure serving: the owner over the taken volume, a client on one link to it, the device, and the shared
 /// reservation with the tenure's pair.
 struct Serving<'w> {
@@ -2708,7 +2718,10 @@ struct Serving<'w> {
     /// What the shard's records showed in the turn whose duties named `duty_exit`: the `(g, 2 * attempts)` of the
     /// stored shard record, whether a pair other than the tenure's own held the shared reservation, and the stored
     /// shard record's store version. `None` for an exit no duties turn named.
-    exit_seen: Option<((u64, u64), bool, u64)>,
+    exit_seen: Option<ExitSeen>,
+    /// Whether the duties named an exit of their own in the tenure's last serving turn, as they do for a
+    /// store error that withdraws the client.
+    duties_named: bool,
     /// The world's shard records, which `exit_seen` reads with no store request.
     records: Shared,
     client: Client<'w, LinkEnd<'w>>,
@@ -2778,13 +2791,22 @@ struct Serving<'w> {
     /// of the device ([`Serving::rebased`]).
     fell: bool,
     readings: Option<crate::storage::portable::scripted::ClockScript>,
+    renewal: Option<crate::host::Renewal<'static>>,
+}
+
+fn format_fill(target: crate::failover::retire::Target) -> [u8; 16] {
+    let mut fill = [0; 16];
+    fill[..8].copy_from_slice(&target.owner.get().to_le_bytes());
+    fill[8..12].copy_from_slice(&(target.generation.get() as u32).to_le_bytes());
+    fill[12..].copy_from_slice(&target.attempts.to_le_bytes());
+    fill
 }
 
 impl<'w> Serving<'w> {
     /// The shard's records as they stand now, for `exit_seen`: the stored shard record's `(g, 2 * attempts)`, read with
     /// no store request, whether a pair other than the tenure's own holds the shared reservation, and the stored
     /// shard record's store version.
-    fn records_seen(&self) -> ((u64, u64), bool, u64) {
+    fn records_seen(&self) -> ExitSeen {
         let store = self.records.0.borrow();
         let item = store.current(&crate::storage::store::Key::Shard(self.shard));
         let item = item.expect("the shard's record");
@@ -2795,7 +2817,19 @@ impl<'w> Serving<'w> {
         let other = entries
             .into_iter()
             .any(|entry| entry.holder && entry.pair != self.own);
-        (named, other, item.version.get())
+        let withdrawal = self.owner.authority_withdrawal();
+        let conflict = withdrawal
+            == Some(crate::failover::serving::Cause::Status(
+                crate::failover::serving::Deposing::Conflict,
+            ));
+        let fenced = fenced_at(
+            &self.records,
+            self.tenure,
+            &record,
+            conflict.then_some(self.host),
+        );
+        let lapse = self.owner.lapse_verified() && !self.duties_named;
+        (named, other, item.version.get(), fenced, withdrawal, lapse)
     }
 
     /// Whether a takeover's preempt removed the tenure's registration.
@@ -2846,9 +2880,12 @@ impl<'w> Serving<'w> {
             Some(_) => {
                 let gate = crate::host::HostGate::qualified();
                 let now = self.time();
-                let risen = crate::host::serve::turn_up(&gate, &mut self.owner, None, || now);
+                let records = self.renewal.as_mut();
+                let fill = format_fill(self.owner.tenure().target());
+                let turn = || crate::host::serve::turn_up(&gate, &mut self.owner, records, || now);
+                let (risen, _) = crate::entropy::syscall_tests::counted(fill, turn);
                 if risen != crate::host::serve::Rising::Initializing {
-                    (self.rising, self.risen) = (None, Some(risen));
+                    (self.rising, self.risen, self.renewal) = (None, Some(risen), None);
                 }
             }
             None => self.owner.poll(self.time()),
@@ -2966,13 +3003,16 @@ impl<'w> Serving<'w> {
         let (records, shard, landed) = (&self.records, self.shard, &*self.landed);
         let (reservation, own) = (&*self.reservation, self.own);
         let withdrawn = &mut self.withdrawn;
+        let by_duties = &mut self.duties_named;
         let duties = self.duties.as_mut().expect("the tenure's serving duties");
         let mut duty = |owner: &mut Owner<'w, 'w, 'w, TestPlatform, Reserving, Mux<'w>>, at| {
             if let Some(deposed) = rounded {
                 commands_step(steps, control, tenure, deposed);
                 withdrawal_step(steps, withdrawn, tenure, owner.authority_report().state);
             }
+            owe_when_due(duties, at);
             let named = duties.turn(owner, at);
+            *by_duties = named.is_some();
             sample_units(records, shard, landed);
             let state = owner.authority_report().state;
             if !*withdrawn && state == crate::failover::serving::State::Withdrawn {
@@ -3185,8 +3225,7 @@ impl<'w> Serving<'w> {
 
     /// The tenure records its suffix and opens its log through `checkpoint::open_suffix` over the store double, once
     /// per tenure. A warm load requires the log, so a membership change of the tenure publishes only once the log is
-    /// open. The call passes no certified ends, so it raises no predecessor suffix's certified end. Returns true when
-    /// the call recorded the suffix and opened the log, and false when the store refused the reservation `Chain`.
+    /// open.
     ///
     /// # Panics
     ///
@@ -3203,20 +3242,7 @@ impl<'w> Serving<'w> {
         records: &Shared,
         bounds: crate::storage::checkpoint::SuffixBounds,
     ) -> bool {
-        self.open_suffix_over(records, bounds, &[])
-    }
-
-    fn open_certifying(&self, records: &Shared, ends: &[(u64, u64)]) -> bool {
-        self.open_suffix_over(records, suffix_bounds(), ends)
-    }
-
-    fn open_suffix_over(
-        &self,
-        records: &Shared,
-        bounds: crate::storage::checkpoint::SuffixBounds,
-        ends: &[(u64, u64)],
-    ) -> bool {
-        let opened = self.open_suffix_refusal(records, bounds, ends);
+        let opened = self.open_suffix_refusal(records, bounds);
         opened.unwrap_or_else(|refused| panic!("the suffix reservation: {refused:?}"))
     }
 
@@ -3224,9 +3250,57 @@ impl<'w> Serving<'w> {
         &self,
         records: &Shared,
         bounds: crate::storage::checkpoint::SuffixBounds,
-        ends: &[(u64, u64)],
     ) -> Result<bool, crate::storage::checkpoint::WriteRefused> {
-        use crate::storage::checkpoint::tests::open_suffix;
+        let ends = (self.owner.certified()).expect("premise: the owner's attach committed");
+        self.open_certifying(records, bounds, &ends)
+    }
+
+    fn open_certifying(
+        &self,
+        records: &Shared,
+        bounds: crate::storage::checkpoint::SuffixBounds,
+        ends: &crate::storage::LoadedEnds,
+    ) -> Result<bool, crate::storage::checkpoint::WriteRefused> {
+        self.opened(records, bounds, ends, true)
+    }
+
+    /// The ends of a warm load that raised none, for a history that plants a cold start over a record that names a
+    /// checkpoint. The opening refuses that start on the ends of its own attach, and the history judges what follows.
+    fn planted_ends(&self, records: &Shared) -> crate::storage::LoadedEnds {
+        let own = self.owner.certified();
+        let own = own.expect("premise: the owner's attach committed");
+        assert!(!own.of_warm_load(), "premise: the start is cold");
+        let record = restart_tests::shard_now(records);
+        let session =
+            crate::net::ownership::session_of(record.generation.get() as u32, record.attempts * 2);
+        crate::storage::LoadedEnds::assumed((self.shard, session), record.active, &[])
+    }
+
+    /// [`Serving::open_suffix`] of a planted cold start, on [`Serving::planted_ends`].
+    fn open_suffix_of_a_planted_cold_start(&self, records: &Shared) -> bool {
+        let ends = self.planted_ends(records);
+        let opened = self.open_certifying(records, suffix_bounds(), &ends);
+        opened.unwrap_or_else(|refused| panic!("the suffix reservation: {refused:?}"))
+    }
+
+    fn open_suffix_under_refused_bounds(
+        &self,
+        records: &Shared,
+        bounds: crate::storage::checkpoint::SuffixBounds,
+    ) -> bool {
+        let ends = (self.owner.certified()).expect("premise: the owner's attach committed");
+        let opened = self.opened(records, bounds, &ends, false);
+        opened.unwrap_or_else(|refused| panic!("the suffix reservation: {refused:?}"))
+    }
+
+    fn opened(
+        &self,
+        records: &Shared,
+        bounds: crate::storage::checkpoint::SuffixBounds,
+        ends: &crate::storage::LoadedEnds,
+        ruled: bool,
+    ) -> Result<bool, crate::storage::checkpoint::WriteRefused> {
+        use crate::storage::checkpoint::tests::{open_loaded, open_loaded_under_refused_bounds};
         use crate::storage::checkpoint::{PossiblyNamed, WriteRefused};
         let mut host = store_client(records);
         let key = crate::storage::store::Key::Shard(self.shard);
@@ -3237,13 +3311,13 @@ impl<'w> Serving<'w> {
         let layout = crate::storage::warm_sim::layout();
         let mut possible = PossiblyNamed::new((self.shard, session), layout, record.checkpoint);
         let own = crate::failover::retire::Target::of(&record);
-        let opened = open_suffix(
-            &mut host,
-            &mut possible,
-            (read, own),
-            (self.storage, ends),
-            bounds,
-        )
+        let (tenure, storing) = ((read, own), (self.storage, ends));
+        let opened = match ruled {
+            true => open_loaded(&mut host, &mut possible, tenure, storing, bounds),
+            false => {
+                open_loaded_under_refused_bounds(&mut host, &mut possible, tenure, storing, bounds)
+            }
+        }
         .0;
         match opened {
             Ok((_, opened)) => {
@@ -3253,6 +3327,11 @@ impl<'w> Serving<'w> {
             Err(WriteRefused::Chain) => Ok(false),
             Err(refused) => Err(refused),
         }
+    }
+
+    fn raised(&self) -> Vec<(u64, u64)> {
+        let ends = self.owner.certified();
+        ends.map_or(Vec::new(), |ends| ends.as_slice().to_vec())
     }
 
     fn fill(&mut self, world: &mut World, n: u8) -> bool {
@@ -3282,7 +3361,21 @@ impl<'w> Serving<'w> {
         let Ok(fill) = reserved else {
             return false;
         };
-        self.stream(world, n, fill, step)
+        self.stream(world, n, (fill, u64::MAX), step)
+    }
+
+    fn fill_ending(
+        &mut self,
+        world: &mut World,
+        n: u8,
+        expires_at_ticks: u64,
+        step: impl FnMut(&mut Self, &mut World),
+    ) -> bool {
+        let (metadata, body) = (METADATA as usize, BODY as usize);
+        let (key, version) = (object_key(n), crate::storage::CacheVersion(0));
+        let reserved =
+            crate::storage::owner_fixture::reserve_at(self.storage, &key, version, metadata, body);
+        reserved.is_ok_and(|fill| self.stream(world, n, (fill, expires_at_ticks), step))
     }
 
     /// [`Serving::fill`] that publishes nothing and returns `false` when the storage refuses the fill's begin, such
@@ -3297,7 +3390,7 @@ impl<'w> Serving<'w> {
         let key = object_key(n);
         let reserved =
             crate::storage::owner_fixture::try_reserve_at(self.storage, &key, metadata, body);
-        reserved.is_some_and(|fill| self.stream(world, n, fill, step))
+        reserved.is_some_and(|fill| self.stream(world, n, (fill, u64::MAX), step))
     }
 
     /// Streams the reserved `fill` of object `n` under its first label through the owner, with `step` as the round
@@ -3307,7 +3400,10 @@ impl<'w> Serving<'w> {
         &mut self,
         world: &mut World,
         n: u8,
-        mut fill: crate::storage::WritableFill<'w, 'w, crate::storage::owner_fixture::TestPlatform>,
+        (mut fill, expires_at_ticks): (
+            crate::storage::WritableFill<'w, 'w, crate::storage::owner_fixture::TestPlatform>,
+            u64,
+        ),
         mut step: impl FnMut(&mut Self, &mut World),
     ) -> bool {
         let label = first(n);
@@ -3330,7 +3426,10 @@ impl<'w> Serving<'w> {
             return false;
         }
         let mut budget = crate::storage::WorkBudget::new(1024);
-        if (self.owner.publish_fill(fill, u64::MAX, 2, &mut budget)).is_err() {
+        let published = self
+            .owner
+            .publish_fill(fill, expires_at_ticks, 2, &mut budget);
+        if published.is_err() {
             return false;
         }
         let tenure = Some(self.tenure);
@@ -3356,6 +3455,24 @@ fn sample_units(records: &Shared, shard: crate::net::ownership::Shard, landed: &
         item.map_or(0, |item| item.version.get())
     };
     landed.borrow_mut().sample(version);
+}
+
+fn fenced_at(
+    records: &Shared,
+    tenure: Tenure,
+    record: &ShardRecord,
+    conflicted: Option<Host>,
+) -> Option<u64> {
+    use crate::failover::records::{EventKind, VolumeRecord};
+    let named = (record.generation.get(), u64::from(record.attempts) * 2);
+    let own = named == (tenure.g, tenure.a);
+    let succeeded = conflicted.filter(|&host| named > (tenure.g, tenure.a) && record.owner != host);
+    let owner = succeeded.unwrap_or(record.owner);
+    let store = records.0.borrow();
+    let item = store.current(&crate::storage::store::Key::Volume(record.active))?;
+    let volume = VolumeRecord::decode(&item.value).ok()?;
+    let (_, entry) = volume.latest_entry(owner)?;
+    ((own || succeeded.is_some()) && entry.kind == EventKind::Ended).then(|| item.version.get())
 }
 
 fn detached_in(held: &crate::failover::records::VolumeRecord, host: Host) -> bool {
@@ -3508,6 +3625,34 @@ impl Unarmed {
 impl Drop for Unarmed {
     fn drop(&mut self) {
         write_guard::arm(self.0);
+    }
+}
+
+thread_local! {
+    static OWING: Cell<bool> = const { Cell::new(false) };
+}
+
+/// While `OWING` is set, a serving turn owes publication when `duties.capture_due(at)` returns `Some(true)`.
+struct Owing(bool);
+
+impl Owing {
+    fn set() -> Self {
+        Self(OWING.with(|owing| owing.replace(true)))
+    }
+}
+
+impl Drop for Owing {
+    fn drop(&mut self) {
+        OWING.with(|owing| owing.set(self.0));
+    }
+}
+
+fn owe_when_due<S: Store, L: WatermarkLog>(
+    duties: &mut crate::host::Duties<'_, S, L, TestPlatform>,
+    at: u64,
+) {
+    if OWING.with(Cell::get) && duties.capture_due(at) == Some(true) {
+        duties.owe_publication();
     }
 }
 
@@ -3745,6 +3890,7 @@ fn open<'w>(
         readings.trusted(TEST_EARLIEST, TEST_EARLIEST + 2_000_000);
     }
     let attached = (authority, own);
+    let clock = (clock, crate::storage::volume_fixture::TICK);
     let (volume, control, registry) =
         attach_successor_with(storage, &grounds.buffers, &world.a.media, attached, clock);
     if let Some(bound) = world.capture_bound {
@@ -3770,7 +3916,7 @@ fn open<'w>(
     let transport = Mux::new(vec![owner_end]);
     let mut budget = EngineBudget::new(1 << 26);
     let started = Owner::start_with_nonce(
-        OWNER,
+        composed_owner(),
         bundle,
         keys,
         transport,
@@ -3799,11 +3945,10 @@ fn open<'w>(
 fn boot_nonce(
     served: u8,
     side: u8,
-) -> impl FnOnce(&mut [u8; 16]) -> Result<(), super::auth::EntropyError> {
-    move |nonce: &mut [u8; 16]| {
-        nonce[..2].copy_from_slice(&[served, side]);
-        Ok(())
-    }
+) -> impl FnMut(&mut [u8; 16]) -> Result<(), super::auth::EntropyError> {
+    let mut nonce = [0; 16];
+    nonce[..2].copy_from_slice(&[served, side]);
+    crate::entropy::fixed_draws(nonce)
 }
 
 impl<'w> Serving<'w> {
@@ -3854,6 +3999,7 @@ impl<'w> Serving<'w> {
             duties: None,
             duty_exit: None,
             exit_seen: None,
+            duties_named: false,
             records: world.records.clone(),
             client,
             net,
@@ -3888,6 +4034,7 @@ impl<'w> Serving<'w> {
             accepted,
             fell: false,
             readings: None,
+            renewal: None,
         }
     }
 }
@@ -3977,7 +4124,18 @@ fn activate(world: &mut World, serving: &mut Serving<'_>, source: Source) -> Met
             "an attach with no warm source opened before it wrote its roots"
         ),
     }
-    let cut = (serving.restores.filter(|_| warm)).map(|named| world.cut_of(named));
+    let held = matches!(
+        serving.risen,
+        Some(crate::host::serve::Rising::Short(
+            crate::host::Exit::Held { .. }
+        ))
+    );
+    let inactive = match outcome {
+        MetadataOutcome::OtherDevice | MetadataOutcome::BlankDevice => true,
+        MetadataOutcome::Unformatted => held,
+        _ => false,
+    };
+    let cut = (serving.restores.filter(|_| warm && !inactive)).map(|named| world.cut_of(named));
     // No slot the load installed is retired ahead of the look at the resident slots below. An INVALIDATE reaches
     // the owner through a client's session, which the tenure's client asks for only behind this call, or by a
     // history's own call of the owner, and between a tenure's open and this call a history gives it turns alone.
@@ -3986,14 +4144,18 @@ fn activate(world: &mut World, serving: &mut Serving<'_>, source: Source) -> Met
     // A repair lands A's writes again, so it counts for a load of the checkpoint A wrote and for no other.
     let seeded = serving.restores == Some(world.a.named);
     let note = report_match::Load::noted(serving, cut, rows, retired, seeded);
-    world.events.push(Event::Activate { tenure, cut });
+    if !inactive {
+        world.events.push(Event::Activate { tenure, cut });
+    }
     (world.events).extend(lied.into_iter().map(|unit| Event::Damaged { unit }));
     if let Some(cut) = cut {
         let refused = note.refused_on(&world.events, outcome).into_iter();
         (world.events).extend(refused.map(|unit| Event::LoadRefused { tenure, cut, unit }));
     }
     world.loads.push(note);
-    (world.steps.borrow_mut().list).push(Step::Recovered { tenure, cut });
+    if !inactive {
+        (world.steps.borrow_mut().list).push(Step::Recovered { tenure, cut });
+    }
     if outcome == MetadataOutcome::Open {
         let mut entries = BTreeSet::new();
         if let Some(cut) = cut {
@@ -7443,11 +7605,14 @@ fn the_owner_entry_reads_a_warm_loads_retention_account_and_its_refusal() {
     use crate::storage::warm_sim::{block_unit, region};
     let empty = Retention {
         first_damage: None,
-        installed: 0,
-        omitted: 0,
+        installed: Some(0),
+        omitted: Some(0),
+        expired: Some(0),
         held_units: 0,
         failed_units: 0,
         unread_units: 0,
+        disputed_units: Some(0),
+        disputed_blocks: Some(0),
         suffix_damage: 0,
         suffix_tails: 0,
         suffix_dropped: 0,
@@ -7463,7 +7628,7 @@ fn the_owner_entry_reads_a_warm_loads_retention_account_and_its_refusal() {
     };
     let mut world = World::new(4, false);
     let committed = Retention {
-        installed: 4,
+        installed: Some(4),
         held_units: 4,
         ..empty
     };
@@ -7485,7 +7650,7 @@ fn the_owner_entry_reads_a_warm_loads_retention_account_and_its_refusal() {
     world.corrupt(row);
     let damaged = Retention {
         first_damage: Some(Damage::Header),
-        installed: kept,
+        installed: Some(kept),
         held_units: kept,
         failed_units: 1,
         ..empty
@@ -8013,6 +8178,19 @@ fn a_listed_lie_that_no_read_of_the_bootstrap_covers_stops_the_history() {
     serve_taken(&mut world, c_host(), |_, _, _| {});
 }
 
+#[test]
+fn a_listed_lie_stops_the_history_where_the_bootstrap_armed_another_lie_of_its_unit() {
+    let mut world = World::new(4, false);
+    let unit = row_unit(world.a.named, 0);
+    world.lies.push((unit, Lie::Corrupt));
+    let from = world.lie_about_unit(unit, 0);
+    let stopped = refusal(|| serve_taken(&mut world, c_host(), |_, _, _| {}));
+    let unarmed = format!(
+        "the bootstrap read no unit of [({unit}, Misdirected {{ from: {from} }})] with its lie armed"
+    );
+    assert!(stopped.contains(&unarmed), "{stopped}");
+}
+
 /// A world that still lists a lie is not judged, whichever driver ran it: the same world is judged before the lie
 /// is listed, and behind the listing its judgment stops, since no bootstrap armed the lie and the history would
 /// read as an honest run.
@@ -8037,7 +8215,10 @@ fn a_world_that_holds_an_armed_lie_no_activation_checked_is_not_judged() {
     let mut world = World::new(4, false);
     let _ = world.judged_history();
     let unit = row_unit(world.a.named, 0);
-    world.lied.push((unit, 7, vec![(unit, world.unit(unit))]));
+    let corrupt = (unit, Lie::Corrupt);
+    world
+        .lied
+        .push((corrupt, 7, vec![(unit, world.unit(unit))]));
     let stopped = refusal(|| {
         let _ = world.judged_history();
     });
@@ -8109,10 +8290,10 @@ fn a_tenure_does_not_activate_over_a_lie_left_listed_or_an_armed_lie_unspent() {
     for arm in ["listed", "undelivered", "changed"] {
         let mut world = World::new(4, false);
         let unit = row_unit(world.a.named, 0);
-        let kept = (unit, world.unit(unit));
+        let (corrupt, kept) = ((unit, Lie::Corrupt), (unit, world.unit(unit)));
         match arm {
-            "listed" => world.lies.push((unit, Lie::Corrupt)),
-            "undelivered" => world.lied.push((unit, u64::MAX, vec![kept.clone()])),
+            "listed" => world.lies.push(corrupt),
+            "undelivered" => world.lied.push((corrupt, u64::MAX, vec![kept.clone()])),
             _ => {}
         }
         let grounds = Grounds::over(storage(1));
@@ -8127,7 +8308,7 @@ fn a_tenure_does_not_activate_over_a_lie_left_listed_or_an_armed_lie_unspent() {
             other[0] ^= 0xFF;
             world
                 .lied
-                .push((unit, delivered, vec![kept, (copy, other)]));
+                .push((corrupt, delivered, vec![kept, (copy, other)]));
         }
         let stopped = refusal(|| {
             activate(&mut world, &mut serving, Source::Named);

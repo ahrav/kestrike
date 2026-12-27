@@ -166,11 +166,18 @@ impl Moved {
         ])
     }
 
-    fn history(&self, campaign: &str, finding: &str) -> Result<u64, String> {
-        let (key, _) = self.retirable(campaign)?;
+    /// Both forms of `retire` list a root through `listing`, so each
+    /// listing follows the cursor check of [`snapshot::confirmed`].
+    fn listing(&self, key: &str) -> Result<(Vec<u8>, Value), String> {
         let dir = state::roots(&self.dir).join(key);
         let program = build::campaign(&self.dir, &self.build);
-        let (_, listing) = snapshot::listing(&program, &dir, 0, Halt::OnStop)?;
+        let confirmed = snapshot::confirmed(&dir)?;
+        snapshot::listing(&program, &dir, confirmed, Halt::OnStop)
+    }
+
+    fn history(&self, campaign: &str, finding: &str) -> Result<u64, String> {
+        let (key, _) = self.retirable(campaign)?;
+        let (_, listing) = self.listing(key)?;
         let (rows, _) = snapshot::arrays(&listing)
             .ok_or("campaign findings printed no findings and release_blockers arrays")?;
         let mut held = rows.iter().filter(|row| row["id"] == finding);
@@ -198,11 +205,15 @@ fn listed(moved: &Moved, bound: u64) -> (Value, bool) {
         .roots()
         .into_iter()
         .map(|(campaign, root)| {
-            let dir = state::roots(&moved.dir).join(campaign);
+            let state = state::roots(&moved.dir)
+                .join(campaign)
+                .join("confirm/state");
             let past = |held: u64, phrase: &str| {
                 format!(
                     "the listings of this call hold {held} bytes {phrase}, past their total of \
-                     {bound}: resolve the roots listed ahead of it and list again"
+                     {bound}: list this root by itself with {} findings --state {}",
+                    program.display(),
+                    state.display()
                 )
             };
             let listing = unstopped()
@@ -213,18 +224,19 @@ fn listed(moved: &Moved, bound: u64) -> (Value, bool) {
                         Ok(())
                     }
                 })
-                .and_then(|()| snapshot::confirmed(&dir))
-                .and_then(|confirmed| snapshot::listing(&program, &dir, confirmed, Halt::OnStop))
+                .and_then(|()| moved.listing(campaign))
                 .and_then(|(bytes, listing)| {
+                    if snapshot::arrays(&listing).is_none() {
+                        return Err(
+                            "campaign findings printed no findings and release_blockers arrays"
+                                .to_owned(),
+                        );
+                    }
                     held = held.saturating_add(bytes.len() as u64);
                     if held > bound {
                         return Err(past(held, "with this root's"));
                     }
-                    let shaped = snapshot::arrays(&listing).is_some();
-                    shaped.then_some(listing).ok_or_else(|| {
-                        "campaign findings printed no findings and release_blockers arrays"
-                            .to_owned()
-                    })
+                    Ok(listing)
                 });
             let mut row = json!({
                 "campaign": campaign,
@@ -302,7 +314,9 @@ fn retire(
     let moved = moved(&options.state, &options.build, instance)?;
     let Some(disposal) = &options.disposal else {
         let (document, complete) = listed(&moved, LISTINGS_BOUND);
-        writeln!(out, "{document:#}").map_err(|error| format!("standard output: {error}"))?;
+        out.write_all(format!("{document:#}\n").as_bytes())
+            .and_then(|()| out.flush())
+            .map_err(|error| format!("standard output: {error}"))?;
         return Ok(if complete { EXIT_DONE } else { EXIT_UNLISTED });
     };
     let args = moved.dispose_args(&disposal.root, &disposal.finding)?;
@@ -334,12 +348,9 @@ pub fn run(options: &Retire) -> u8 {
         .map_err(|error| format!("signal handlers: {error}"))
         .and_then(|()| instance::instance_id())
         .and_then(|instance| {
-            retire(
-                options,
-                &instance,
-                &mut std::io::stdout(),
-                &mut std::io::stderr(),
-            )
+            let mut out =
+                crate::standard_output().map_err(|error| format!("standard output: {error}"))?;
+            retire(options, &instance, &mut out, &mut std::io::stderr())
         });
     match ended {
         Ok(code) => code,

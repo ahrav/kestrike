@@ -36,11 +36,15 @@ use std::time::{Duration, Instant};
 #[cfg(test)]
 use super::fake_disk::Disks;
 #[cfg(test)]
+use super::fake_links;
+#[cfg(test)]
+use super::fake_neighbors;
+#[cfg(test)]
 use super::group::VIABLE;
 #[cfg(test)]
-use super::host::{Fed, Host};
+use super::host::{CHUNK, Fed, Host};
 #[cfg(test)]
-use super::host::{Kernel, Started};
+use super::host::{Kernel, Started, run_once_finished};
 #[cfg(test)]
 use super::lock::{DEVICE_LOCKS, DeviceLock};
 #[cfg(test)]
@@ -161,11 +165,26 @@ pub(super) struct Fixture {
 /// parent's open file descriptions until it executes, so a lock file a test
 /// opened stays locked by that child and the test's next lock of the file
 /// would refuse; a test spawns a child only through [`spawn_quiet`], which
-/// waits until none lives, and holds no fixture or lock while it calls it.
+/// waits until none lives, and holds no fixture or test membership while it calls it.
 /// A fixture made [`unlisted`](Fixture::unlisted) holds only paths and no
 /// open descriptor, and stays outside this count, so its test may spawn
 /// while it holds it.
 pub(super) static LIVE: (Mutex<u32>, Condvar) = (Mutex::new(0), Condvar::new());
+
+/// `ENTERED` stores each live membership's id and entering thread name, oldest membership first. For unnamed
+/// threads, `ENTERED` stores `an unnamed thread`. Every access happens under the lock of [`LIVE`], so the list
+/// holds one entry per counted membership.
+static ENTERED: Mutex<Vec<(u64, String)>> = Mutex::new(Vec::new());
+
+/// The caller holds the lock of [`LIVE`], so the names match the count the caller read.
+fn entered() -> String {
+    let entered = ENTERED.lock().unwrap_or_else(PoisonError::into_inner);
+    let threads: Vec<&str> = entered.iter().map(|(_, thread)| thread.as_str()).collect();
+    format!(
+        "; the threads that entered them, oldest first: {}",
+        threads.join(", ")
+    )
+}
 
 /// `unshare(CLONE_FS)` gives the thread that runs `body` a private working directory, so changes
 /// `body` makes to its working directory affect only its thread. After `body` returns normally, the
@@ -202,17 +221,27 @@ pub(crate) fn in_own_working_directory(body: impl FnOnce() + Send) {
 }
 
 /// The membership in [`LIVE`] of a fixture, or of a test that holds a lock's file, a listening socket or a stream's
-/// end. [`Live::enter`] is its one constructor, so each value's drop ends a membership that `enter` began.
+/// end. [`Live::enter`] is its one constructor, so each value's drop ends a membership that `enter` began. The
+/// value holds the id of its entry in [`ENTERED`].
 #[must_use = "the membership ends when the value drops"]
 #[cfg(test)]
-pub(crate) struct Live(());
+pub(crate) struct Live(u64);
 
 #[cfg(test)]
 impl Live {
     pub(crate) fn enter() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
         observed(Edge::Start);
-        *LIVE.0.lock().unwrap_or_else(PoisonError::into_inner) += 1;
-        Self(())
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        let thread = std::thread::current();
+        let name = thread.name().unwrap_or("an unnamed thread").to_owned();
+        let mut live = LIVE.0.lock().unwrap_or_else(PoisonError::into_inner);
+        *live += 1;
+        ENTERED
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push((id, name));
+        Self(id)
     }
 }
 
@@ -220,7 +249,13 @@ impl Live {
 impl Drop for Live {
     fn drop(&mut self) {
         observed(Edge::End);
-        *LIVE.0.lock().unwrap_or_else(PoisonError::into_inner) -= 1;
+        let mut live = LIVE.0.lock().unwrap_or_else(PoisonError::into_inner);
+        *live -= 1;
+        ENTERED
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain(|(id, _)| *id != self.0);
+        drop(live);
         LIVE.1.notify_all();
     }
 }
@@ -258,7 +293,7 @@ pub(crate) fn memberships() -> u32 {
     *LIVE.0.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Holds off new fixtures, once none lives, for the guard's life.
+/// Holds off new fixture and test memberships, once none lives, for the guard's life.
 /// [`spawn_quiet`] calls [`quiet_within`] with [`QUIET`] and the process-wide [`EXPIRED`] latch.
 pub(crate) fn spawn_quiet() -> MutexGuard<'static, u32> {
     quiet_within(QUIET, &EXPIRED)
@@ -271,10 +306,12 @@ pub(super) static EXPIRED: AtomicBool = AtomicBool::new(false);
 pub(super) const QUIET: Duration = Duration::from_secs(300);
 
 /// Returns the guard of [`LIVE`] once its count is zero, waiting at most
-/// `bound` from the call's entry into the wait with the lock held. A count
-/// still above zero at the bound sets `expired`, drops the guard and panics with the count and the bound.
+/// `bound` from the call's entry into the wait with the lock held. If the count remains above zero at the
+/// bound, the call sets `expired`, drops the guard and panics with the count, the bound and the name of the
+/// thread that entered each live membership, oldest first.
 /// A call that enters while `expired` is set and finds the count above zero panics at once and names the earlier
-/// expiry; one that entered with it unset waits up to its own bound, or returns once the count is zero. A
+/// expiry and the entering threads of the memberships live at its check. A call that finds `expired` unset waits
+/// up to its own bound and returns the guard if the count reaches zero. A
 /// call that finds the count at zero clears `expired` and returns the
 /// guard, and the next call that finds live memberships waits up to its
 /// `bound`. The panic leaves the count unchanged.
@@ -327,13 +364,16 @@ pub(crate) fn quiet_noting(
     }
     expired.store(true, Ordering::Relaxed);
     let count = *live;
+    let entered = entered();
     drop(live);
     if latched {
         panic!(
-            "{count} memberships live and an earlier wait of this process expired: this call did not wait"
+            "{count} memberships live and an earlier wait of this process expired: this call did not wait{entered}"
         )
     }
-    panic!("{count} memberships live after {bound:?}: a fixture or a lock-holding test stays live")
+    panic!(
+        "{count} memberships live after {bound:?}: a fixture or a test that holds a membership stays live{entered}"
+    )
 }
 
 /// Runs `command` to its end with no standard input and returns its captured
@@ -355,7 +395,7 @@ pub(crate) fn output_quiet(command: &mut Command) -> io::Result<Output> {
 /// Runs `command` to its end with the standard streams it names, this
 /// process's own where it names none, and returns its exit status. The child
 /// starts through [`spawn_quiet`], as [`output_quiet`]'s does. The guard
-/// ends once the child has executed, so a long run holds off no fixture.
+/// ends once the child has executed, so a long run holds off no fixture or test membership.
 #[cfg(test)]
 pub(crate) fn status_quiet(command: &mut Command) -> io::Result<ExitStatus> {
     let quiet = spawn_quiet();
@@ -513,44 +553,68 @@ pub(crate) fn with_non_utf8_base(run: impl FnOnce(&Path)) {
     fs::remove_dir_all(root.path()).unwrap();
 }
 
-/// `temp_base` uses [`disk_base`] because the state-directory checks reject tmpfs and ramfs.
+/// `temp_base` uses the path selected by [`disk_base_on`] on success and the original scratch base on error.
 #[cfg(test)]
 pub(crate) fn temp_base() -> PathBuf {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let base = crate::scratch::temp_base(euid());
+    disk_base_on(base, home.as_deref(), &super::local_fs::type_of).unwrap_or_else(|(base, _)| base)
+}
+
+/// State-directory tests use [`disk_base`] because the state-directory checks reject tmpfs and ramfs.
+#[cfg(test)]
+pub(crate) fn disk_temp_base() -> PathBuf {
     disk_base(crate::scratch::temp_base(euid()))
 }
 
-/// When the filesystem check identifies `base` as tmpfs or ramfs, `disk_base` tries
-/// `$HOME/.tmp/kestrike-disk-scratch` and panics if that path cannot serve as a disk scratch base. Otherwise,
-/// `disk_base` returns `base`.
+/// `disk_base` returns `base` when its filesystem type is known and differs from both tmpfs and ramfs. Otherwise,
+/// `disk_base` prepares `$HOME/.tmp/kestrike-disk-scratch` and returns that directory's canonical path.
 ///
 /// # Panics
 ///
-/// When `base` requires a fallback, `disk_base` panics if `HOME` is unset or relative, `prepare_state_dir` fails,
-/// or the filesystem check identifies the fallback as tmpfs or ramfs.
+/// When `base` requires a fallback, `disk_base` panics if `HOME` is unset or relative, `prepare_state_dir` or the
+/// canonicalization fails, or the fallback's filesystem type is unknown, tmpfs or ramfs.
 #[cfg(test)]
 pub(crate) fn disk_base(base: PathBuf) -> PathBuf {
-    use std::os::fd::AsFd;
-    let volatile = |base: &Path| {
-        let kind = File::open(base).and_then(|held| super::local_fs::type_of(held.as_fd()));
-        kind.is_ok_and(super::authority::tmpfs_or_ramfs)
-    };
-    if !volatile(&base) {
-        return base;
-    }
     let home = std::env::var_os("HOME").map(PathBuf::from);
+    disk_base_on(base, home.as_deref(), &super::local_fs::type_of).unwrap_or_else(
+        |(base, fallback)| {
+            panic!(
+                "the state-directory cases need a scratch base on a file system other than tmpfs and ramfs: {} \
+                 and {fallback:?} meet none",
+                base.display()
+            )
+        },
+    )
+}
+
+/// # Errors
+///
+/// On error, `disk_base_on` returns the original `base` paired with `Some(fallback)` for an absolute `home` and
+/// `None` otherwise.
+#[cfg(test)]
+pub(super) fn disk_base_on(
+    base: PathBuf,
+    home: Option<&Path>,
+    read_type: crate::scratch::ReadType<'_>,
+) -> Result<PathBuf, (PathBuf, Option<PathBuf>)> {
+    use std::os::fd::AsFd;
+    let durable = |base: &Path| {
+        let kind = File::open(base).and_then(|held| read_type(held.as_fd()));
+        kind.is_ok_and(|kind| !super::authority::tmpfs_or_ramfs(kind))
+    };
+    if durable(&base) {
+        return Ok(base);
+    }
     let fallback = home
         .filter(|home| home.is_absolute())
         .map(|home| home.join(".tmp/kestrike-disk-scratch"));
-    let made = (fallback.clone()).filter(|fallback| {
-        super::prepare_state_dir(fallback, euid()).is_ok() && !volatile(fallback)
+    let made = fallback.as_deref().and_then(|fallback| {
+        super::prepare_state_dir(fallback, euid()).ok()?;
+        let resolved = fs::canonicalize(fallback).ok()?;
+        durable(&resolved).then_some(resolved)
     });
-    made.unwrap_or_else(|| {
-        panic!(
-            "the state-directory cases need a scratch base on a file system other than tmpfs and ramfs: {} and \
-             {fallback:?} meet none",
-            base.display()
-        )
-    })
+    made.ok_or((base, fallback))
 }
 
 #[cfg(test)]
@@ -663,6 +727,15 @@ impl Fixture {
         Self::under(&temp_base(), sector)
     }
 
+    pub(super) fn watched(sector: u32) -> Self {
+        if let Err(refused) = super::changes::Changes::new() {
+            panic!("{}", inotify_premise(refused));
+        }
+        let mut fixture = Self::new(sector);
+        fixture.host.unwatched = false;
+        fixture
+    }
+
     /// [`new`](Self::new) with the fixture's tree under `base`, for a test
     /// whose premise depends on the filesystem that holds the tree.
     pub(super) fn under(base: &Path, sector: u32) -> Self {
@@ -743,10 +816,11 @@ impl Fixture {
         fixture
     }
 
-    /// Adds `line` to the neighbor entries of `netdev`, as `ip neigh` prints them.
+    /// Adds `line` to the neighbor entries of `netdev`: one entry's JSON
+    /// object and a newline, as [`neighbor_entry`] renders it.
     pub(super) fn neighbor(&self, netdev: &str, line: &str) {
         let path = self.root.join("neigh").join(netdev);
-        let table = fs::read_to_string(&path).unwrap_or_default();
+        let table = neighbor_table(&path).unwrap();
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, format!("{table}{line}")).unwrap();
     }
@@ -1073,6 +1147,7 @@ pub(super) fn host_at(root: &Path) -> Host {
         proc: root.join("proc"),
         dev: root.join("dev"),
         file_nodes: true,
+        unwatched: true,
         ..Host::system()
     }
 }
@@ -1144,11 +1219,39 @@ impl Drop for StandInOverflow {
     }
 }
 
+/// Dropping `StandInType` clears the calling thread's stand-in type reader.
+#[must_use]
+#[cfg(test)]
+pub(crate) struct StandInType(std::marker::PhantomData<*const ()>);
+
+#[cfg(test)]
+impl StandInType {
+    /// # Panics
+    ///
+    /// `set` panics if the calling thread already has a stand-in type reader.
+    pub(crate) fn set(reader: super::binder::TypeReader) -> Self {
+        assert!(
+            super::binder::STAND_IN_TYPE.get().is_none(),
+            "a thread holds one stand-in type reader at a time"
+        );
+        super::binder::STAND_IN_TYPE.set(Some(reader));
+        Self(std::marker::PhantomData)
+    }
+}
+
+#[cfg(test)]
+impl Drop for StandInType {
+    fn drop(&mut self) {
+        let _cleared = super::binder::STAND_IN_TYPE.try_with(|reader| reader.set(None));
+    }
+}
+
 #[cfg(test)]
 impl Drop for Fixture {
     fn drop(&mut self) {
         use std::io::Write;
         if std::thread::panicking()
+            && !self.host.unwatched
             && let Err(refused) = super::changes::Changes::new()
         {
             let premise = inotify_premise(refused);
@@ -1232,8 +1335,7 @@ pub(super) fn hold_ring(fixture: &Fixture, task: &str, fd: u32, info: &str) {
 }
 
 /// `data_opened` returns `true` if an inotify watch on `path` receives `IN_OPEN` while `act` runs. The kernel
-/// queues `IN_OPEN` for data opens of the watched inode, for reading or writing; an `O_PATH` pin only takes a
-/// reference to the inode.
+/// queues `IN_OPEN` when a process opens the watched inode for reading or writing.
 ///
 /// # Panics
 ///
@@ -1241,36 +1343,142 @@ pub(super) fn hold_ring(fixture: &Fixture, task: &str, fd: u32, info: &str) {
 /// read returns an error other than `WouldBlock`.
 #[cfg(test)]
 pub(crate) fn data_opened(path: &Path, act: impl FnOnce()) -> bool {
-    use std::os::fd::{FromRawFd, OwnedFd};
-    // SAFETY: `inotify_init1` takes flags alone.
-    let watch = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
-    assert!(watch >= 0, "{}", io::Error::last_os_error());
-    // SAFETY: a nonnegative result is a descriptor this call now owns.
-    let watch = unsafe { OwnedFd::from_raw_fd(watch) };
-    let name = CString::new(path.as_os_str().as_bytes()).unwrap();
-    // SAFETY: `name` is a NUL-terminated string that outlives the call, and `watch` is an open inotify descriptor.
-    let added = unsafe { libc::inotify_add_watch(watch.as_raw_fd(), name.as_ptr(), libc::IN_OPEN) };
-    assert!(added >= 0, "{}", io::Error::last_os_error());
+    let watch = OpenWatch::on(path);
     act();
-    let mut buffer = [0u8; 4096];
-    match io::Read::read(&mut File::from(watch), &mut buffer) {
-        Ok(read) => read > 0,
-        Err(error) if error.kind() == io::ErrorKind::WouldBlock => false,
-        Err(error) => panic!("the watch's read: {error}"),
+    watch.opened()
+}
+
+#[cfg(test)]
+pub(crate) struct OpenWatch(File);
+
+#[cfg(test)]
+impl OpenWatch {
+    pub(crate) fn on(path: &Path) -> Self {
+        use std::os::fd::{FromRawFd, OwnedFd};
+        // SAFETY: `inotify_init1` takes flags alone.
+        let watch = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
+        assert!(watch >= 0, "{}", io::Error::last_os_error());
+        // SAFETY: a nonnegative result is a descriptor this call now owns.
+        let watch = unsafe { OwnedFd::from_raw_fd(watch) };
+        let name = CString::new(path.as_os_str().as_bytes()).unwrap();
+        // SAFETY: `name` is a NUL-terminated string that outlives the call, and `watch` is an open inotify descriptor.
+        let added =
+            unsafe { libc::inotify_add_watch(watch.as_raw_fd(), name.as_ptr(), libc::IN_OPEN) };
+        assert!(added >= 0, "{}", io::Error::last_os_error());
+        Self(File::from(watch))
     }
+
+    /// `opened` reads the watch's queue until it is empty and returns whether a record carried `IN_OPEN`.
+    /// The kernel coalesces successive identical unread events, so one `IN_OPEN` record can represent multiple opens.
+    ///
+    /// # Panics
+    ///
+    /// `opened` panics if a record carries `IN_Q_OVERFLOW` or a read returns an error other than `WouldBlock`.
+    pub(crate) fn opened(&self) -> bool {
+        let mut opened = false;
+        let mut buffer = [0u8; 4096];
+        loop {
+            let read = match io::Read::read(&mut &self.0, &mut buffer) {
+                Ok(0) => return opened,
+                Ok(read) => read,
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => return opened,
+                Err(error) => panic!("the watch's read: {error}"),
+            };
+            let mut at = 0;
+            // Each inotify event starts with a 16-byte header: the mask stands at bytes 4 to 8, and the final
+            // four bytes encode the padded byte length of the name field.
+            while let Some(header) = buffer[..read].get(at..at + 16) {
+                let word = |from: usize| {
+                    let bytes = header[from..from + 4].try_into();
+                    u32::from_ne_bytes(bytes.expect("a slice of four bytes"))
+                };
+                assert_eq!(
+                    word(4) & libc::IN_Q_OVERFLOW,
+                    0,
+                    "the watch's queue overflowed"
+                );
+                opened |= word(4) & libc::IN_OPEN != 0;
+                at += 16 + word(12) as usize;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn watch_tells_a_pin(path: &Path) -> bool {
+    let pin = libc::O_PATH | libc::O_NOFOLLOW | libc::O_NONBLOCK;
+    let mut pinned = None;
+    let raised = data_opened(path, || {
+        pinned = super::held_directory::opened_path(path, pin, 0).ok();
+    });
+    let pinned = pinned.expect("premise: the case pins its own entry");
+    assert_ne!(
+        flags_of(pinned.as_raw_fd()) & libc::O_PATH,
+        0,
+        "premise: the case's own pin holds `O_PATH`; a pin without it is an open for data, which returns \
+         at once under `O_NONBLOCK` and raises the event on every kernel"
+    );
+    !raised
+}
+
+#[cfg(test)]
+pub(crate) const NO_WATCH: &str = "the kernel queues a watch's open event at an `O_PATH` pin, as Linux before 6.5 does, so a \
+                                   watch does not tell a pin from an open for data: the case needs Linux 6.5 or later";
+
+#[cfg(test)]
+pub(crate) fn flags_of(descriptor: RawFd) -> libc::c_int {
+    let info = format!("/proc/thread-self/fdinfo/{descriptor}");
+    let info = fs::read_to_string(info).unwrap();
+    let stated = info.lines().find_map(|line| line.strip_prefix("flags:"));
+    let stated = stated.expect("the entry holds a `flags:` line");
+    libc::c_int::from_str_radix(stated.trim(), 8).expect("octal flags")
+}
+
+#[cfg(test)]
+pub(crate) fn flags_at(path: &Path) -> Vec<libc::c_int> {
+    let named = match (path.parent(), path.file_name()) {
+        (Some(above), Some(name)) => fs::canonicalize(above).unwrap().join(name),
+        _ => path.to_owned(),
+    };
+    let table = Path::new("/proc/thread-self/fd");
+    let mut flags = Vec::new();
+    for entry in fs::read_dir(table).unwrap() {
+        let number = entry.unwrap().file_name();
+        // Another thread can close a descriptor between `read_dir` and `read_link`, so `flags_at` skips failed
+        // link reads.
+        if !fs::read_link(table.join(&number)).is_ok_and(|link| link == named) {
+            continue;
+        }
+        let number = number.to_str().and_then(|number| number.parse().ok());
+        flags.push(flags_of(
+            number.expect("a descriptor's entry is named by its number"),
+        ));
+    }
+    flags
 }
 
 /// Replaces the file at `path` with a FIFO. A read of the path then waits
 /// until a test's writer opens the FIFO, so the writer changes the fixture
-/// at that read. A ring reading opens no FIFO as a record, so where the
-/// path is a ring's `fdinfo` the reading takes what the writer wrote
-/// through [`piped_record`].
+/// at that read. A ring reading refuses a FIFO at a record's path as
+/// unread, without a wait. A case that times a change by a reading's read
+/// of a ring's `fdinfo` leaves the record a regular file and holds the
+/// reader inside its open of it ([`held_at_opens`]).
 #[cfg(test)]
 pub(crate) fn make_fifo(path: &Path) {
     let _ = fs::remove_file(path);
     let name = CString::new(path.as_os_str().as_bytes()).unwrap();
     // SAFETY: `name` is a NUL-terminated string that outlives the call.
     assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+}
+
+/// A Unix socket address holds at most 107 bytes of path. The address names the directory by a descriptor, so
+/// its length is independent of the directory's own path.
+#[cfg(test)]
+pub(crate) fn make_socket(path: &Path) {
+    let (directory, name) = (path.parent().unwrap(), path.file_name().unwrap());
+    let held = File::open(directory).unwrap();
+    let address = super::replay_control::address(&held, Path::new(name));
+    drop(std::os::unix::net::UnixListener::bind(address).unwrap());
 }
 
 /// Opens `fifo` for reading without waiting and returns the open end, or
@@ -1329,27 +1537,12 @@ pub(super) fn lock_requests(locks: &Path) -> Vec<(String, bool)> {
     requests.collect()
 }
 
-/// What a ring reading opens for the record at `record` where a FIFO stands
-/// at that path itself, and `None` elsewhere. The call waits for the FIFO's
-/// writer as a read that waits does, so a test's writer changes the fixture
-/// at that read, and it returns what the writer wrote as a regular file
-/// beside the FIFO, opened as the reading opens a record and with no name
-/// left. A FIFO behind a link at the path is left to the reading, which
-/// opens it without waiting.
+/// `None` for every path. A ring reading opens each record itself, as
+/// [`Host::regular`] opens a file, which refuses a FIFO at the record's
+/// path.
 #[cfg(test)]
-pub(super) fn piped_record(record: &Path) -> Option<io::Result<File>> {
-    use std::os::unix::fs::FileTypeExt;
-    static COPIES: AtomicU64 = AtomicU64::new(0);
-    let piped = fs::symlink_metadata(record).is_ok_and(|found| found.file_type().is_fifo());
-    piped.then(|| {
-        let written = fs::read(record)?;
-        let copy = COPIES.fetch_add(1, Ordering::Relaxed);
-        let copy = record.with_extension(format!("piped{copy}"));
-        fs::write(&copy, written)?;
-        let opened = Host::regular(&copy);
-        fs::remove_file(&copy)?;
-        opened
-    })
+pub(super) fn piped_record(_record: &Path) -> Option<io::Result<File>> {
+    None
 }
 
 /// Holds one read end of each FIFO that appears at `fifos` until
@@ -1376,18 +1569,32 @@ pub(super) fn hold_readers(fifos: &[&Path], finished: impl Fn() -> bool) {
     }
 }
 
-/// One neighbor entry as `ip -4 neigh show dev <netdev>` prints it; `ip`
-/// prints kernel state zero, `NONE`, as an empty state list.
+/// The text of the fixture's neighbor table at `path`, and no text for a
+/// table no test wrote. A table that stands and cannot be read as text is
+/// an error, which a listing of it fails with and a writer of it panics
+/// on with the table's bytes as they were.
 #[cfg(test)]
-pub(super) fn neighbor_entry(address: &str, mac: Option<&str>, state: &str) -> String {
-    let mut entry = address.to_owned();
+fn neighbor_table(path: &Path) -> io::Result<String> {
+    match fs::read_to_string(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(String::new()),
+        table => table,
+    }
+}
+
+/// One line of a fixture's neighbor table: the entry's JSON object as
+/// `ip -4 -json -N neigh show dev <netdev>` prints it, and a newline. The
+/// state `NONE` is the kernel's state zero, for which `ip` prints no
+/// `state` member.
+#[cfg(test)]
+pub(super) fn neighbor_entry(address: &str, mac: Option<&str>, state: &'static str) -> String {
+    let mut entry = fake_neighbors::Entry::at(address);
     if let Some(mac) = mac {
-        entry += &format!(" lladdr {mac}");
+        entry = entry.lladdr(mac);
     }
     if state != "NONE" {
-        entry += &format!(" {state}");
+        entry = entry.state(state);
     }
-    entry + "\n"
+    entry.line()
 }
 
 /// The fixture ENI's address line as `ip -4 -o addr show dev ens6` prints it.
@@ -1400,13 +1607,14 @@ pub(super) const ENS6_LINK: &str = "3: ens6: <BROADCAST,MULTICAST,UP,LOWER_UP> m
 
 /// The command lines of the route read a restore of the fixture's ENI runs
 /// between its addresses and its routes, in the order it runs them: the
-/// ENI's routes by its interface index, every IPv4 route of the host and
-/// the host's links. The last two name no device.
+/// ENI's routes by its interface index and every IPv4 route of the host,
+/// from one process, and the host's links, from a second. The last two
+/// name no device.
 #[cfg(test)]
 pub(super) const ROUTE_READ: [&str; 3] = [
     "ip -4 -o route show table all dev if6",
     "ip -4 -o route show table all",
-    "ip -4 -o link show",
+    fake_links::LINKS,
 ];
 
 /// The local-table entry the kernel derives from the ENI's address, as the
@@ -1415,6 +1623,10 @@ pub(super) const ROUTE_READ: [&str; 3] = [
 #[cfg(test)]
 pub(super) const ENS6_LOCAL: &str =
     "local 10.0.1.5 dev ens6 table local proto kernel scope host src 10.0.1.5 \n";
+
+#[cfg(test)]
+pub(super) const LOOPBACK_LOCAL: &str =
+    "local 127.0.0.1 dev lo table local proto kernel scope host src 127.0.0.1 \n";
 
 /// The local-table entry the kernel derives from the loopback's IPv6
 /// address, as the complete listing of the host's IPv6 routes prints it.
@@ -1449,6 +1661,12 @@ pub(super) struct FakeKernel {
     /// with `None` failing its run, before `outputs` answers it again.
     pub(super) queued: RefCell<HashMap<String, VecDeque<Option<String>>>>,
     pub(super) runs: RefCell<Vec<String>>,
+    /// Each tool process the binder started, as its program and
+    /// arguments, in order. A process that was started and never fed
+    /// stands here and not in `runs`. A settled listing run is one entry
+    /// here and in `processes`, however many times the system kernel
+    /// would start its program.
+    pub(super) starts: RefCell<Vec<String>>,
     /// The length of `runs` when each tool process began, in order: the
     /// commands one process read are the `runs` from its entry up to the
     /// next entry.
@@ -1466,6 +1684,9 @@ pub(super) struct FakeKernel {
     /// `run_cost` for each command line run.
     pub(super) clock: Cell<Instant>,
     pub(super) run_cost: Cell<Duration>,
+    /// When `settle_ends_early` is set, `settle` returns before advancing
+    /// `clock` or invoking `on_settle`.
+    pub(super) settle_ends_early: Cell<bool>,
     pub(super) solicit_fails: Cell<bool>,
     pub(super) fail: RefCell<Option<&'static str>>,
     pub(super) ignore: RefCell<Option<&'static str>>,
@@ -1486,6 +1707,11 @@ pub(super) struct FakeKernel {
     /// An action run once, when the command line next runs and before its
     /// answer, modelling a change another actor makes while the command runs.
     pub(super) during_run: RefCell<Option<(String, Action)>>,
+    /// Whether a program [`Kernel::start`] starts runs at its finish, through
+    /// [`run_once_finished`], where it otherwise runs whole at its feed. A
+    /// change [`during_run`](Self::during_run) makes then falls behind the
+    /// feed of every program started beside it.
+    pub(super) at_finish: Cell<bool>,
     /// Each run that was started holding an open file
     /// ([`Kernel::run_holding`]): its input, and the inode of that file.
     pub(super) holding: RefCell<Vec<(String, u64)>>,
@@ -1521,11 +1747,10 @@ impl Journal {
 
 #[cfg(test)]
 impl FakeKernel {
-    /// What `ip -o link show` prints for the devices under `sys/class/net`,
-    /// in index order, as iproute2 6.10 prints a device with no altname. A
-    /// restore's route read lists the links through `ip -4 -o link show`,
-    /// which prints the same lines.
-    fn link_listing(&self) -> String {
+    /// The devices under `sys/class/net`, in index order, each an Ethernet
+    /// device with no altname, as a link listing of the fixture host shows
+    /// them.
+    pub(super) fn links(&self) -> Vec<fake_links::Link> {
         let net = self.host.sys.join("class/net");
         let read = |name: &str, file: &str| {
             fs::read_to_string(net.join(name).join(file))
@@ -1545,16 +1770,17 @@ impl FakeKernel {
             .into_iter()
             .map(|(index, name)| {
                 let mac = read(&name, "address").unwrap_or_default();
-                format!(
-                    "{index}: {name}: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 9001 qdisc mq state UP mode DEFAULT \
-                     group default qlen 1000\\    link/ether {mac} brd ff:ff:ff:ff:ff:ff\n"
-                )
+                fake_links::Link::ether(index, &name, &mac)
             })
             .collect()
     }
 
     pub(super) fn new(host: &Host) -> Self {
         let outputs = HashMap::from([
+            (
+                fake_links::VERSION.to_owned(),
+                Some(fake_links::VERSION_LINE.to_owned()),
+            ),
             (
                 "ip -4 -o addr show dev ens6".to_owned(),
                 Some(ENS6_ADDRESS.to_owned()),
@@ -1610,6 +1836,7 @@ impl FakeKernel {
             outputs: RefCell::new(outputs),
             queued: RefCell::new(HashMap::new()),
             runs: RefCell::new(Vec::new()),
+            starts: RefCell::new(Vec::new()),
             processes: RefCell::new(Vec::new()),
             wide: RefCell::new(Vec::new()),
             solicits: RefCell::new(Vec::new()),
@@ -1617,6 +1844,7 @@ impl FakeKernel {
             on_settle: RefCell::new(Vec::new()),
             clock: Cell::new(Instant::now()),
             run_cost: Cell::new(Duration::ZERO),
+            settle_ends_early: Cell::new(false),
             solicit_fails: Cell::new(false),
             fail: RefCell::new(None),
             ignore: RefCell::new(None),
@@ -1627,6 +1855,7 @@ impl FakeKernel {
             guarded_unbinds: RefCell::new(Vec::new()),
             after_write: RefCell::new(None),
             during_run: RefCell::new(None),
+            at_finish: Cell::new(false),
             holding: RefCell::new(Vec::new()),
             before_write: RefCell::new(None),
             journal: RefCell::new(None),
@@ -1637,34 +1866,73 @@ impl FakeKernel {
 
 #[cfg(test)]
 impl FakeKernel {
-    /// A line in `outputs` or `queued` takes precedence over the fixture's
+    /// A line in `outputs`, or one with a reply still queued, takes
+    /// precedence over the fixture's
     /// `neigh/<netdev>` and `proxy/<netdev>` files, so a test can make a
-    /// listing fail or print malformed text. As in the kernel, proxy entries
-    /// are a table of their own: `proxy/<netdev>` answers only
-    /// `neigh show proxy`, and `neigh/<netdev>` only the `nud all` listing.
+    /// listing fail or print a text outside the form. Each file holds one
+    /// entry's JSON object a line, and a listing prints them as one array. As
+    /// in the kernel, proxy entries
+    /// are a table of their own: `neigh/<netdev>` answers only the `nud all`
+    /// listing of its device, and `proxy/<netdev>` only a `neigh show proxy`.
+    /// Asked by a device, that listing prints the device's file alone.
+    /// Asked by none, it prints
+    /// the entries of every `proxy/<netdev>` file, each with its device's
+    /// name as the member `dev`, and then those of the file
+    /// [`fake_neighbors::PROXIES_OF_NO_DEVICE`], which the kernel answers
+    /// for on every device, with no such member.
     fn neighbors(&self, line: &str) -> Option<io::Result<String>> {
         let words: Vec<&str> = line.split_whitespace().collect();
-        if self.outputs.borrow().contains_key(line) || self.queued.borrow().contains_key(line) {
+        let queued = |line: &str| {
+            let queued = self.queued.borrow();
+            queued.get(line).is_some_and(|replies| !replies.is_empty())
+        };
+        if self.outputs.borrow().contains_key(line) || queued(line) {
             return None;
         }
+        let root = &self.host.root;
+        let listed = |table: &str, netdev: &str| {
+            let table = neighbor_table(&root.join(table).join(netdev));
+            Some(table.map(|table| fake_neighbors::json(&table)))
+        };
+        let proxies = || -> io::Result<String> {
+            let tables = fs::read_dir(root.join("proxy")).into_iter().flatten();
+            let mut tables: Vec<PathBuf> = tables.map(|table| table.unwrap().path()).collect();
+            tables.sort();
+            let mut entries = String::new();
+            for table in tables {
+                let device = table.file_name().unwrap().to_str().unwrap();
+                for entry in neighbor_table(&table)?.lines() {
+                    entries += &fake_neighbors::of_device(entry, device);
+                }
+            }
+            entries += &neighbor_table(&root.join(fake_neighbors::PROXIES_OF_NO_DEVICE))?;
+            Ok(fake_neighbors::json(&entries))
+        };
         match words[..] {
             [
                 "ip",
                 "-4",
-                "-o",
+                "-json",
+                "-N",
                 "neigh",
                 "show",
                 "dev",
                 netdev,
                 "nud",
                 "all",
-            ] => Some(Ok(fs::read_to_string(
-                self.host.root.join("neigh").join(netdev),
-            )
-            .unwrap_or_default())),
-            ["ip", "-4", "-o", "neigh", "show", "proxy", "dev", netdev] => Some(Ok(
-                fs::read_to_string(self.host.root.join("proxy").join(netdev)).unwrap_or_default(),
-            )),
+            ] => listed("neigh", netdev),
+            ["ip", "-4", "-json", "-N", "neigh", "show", "proxy"] => Some(proxies()),
+            [
+                "ip",
+                "-4",
+                "-json",
+                "-N",
+                "neigh",
+                "show",
+                "proxy",
+                "dev",
+                netdev,
+            ] => listed("proxy", netdev),
             ["ip", "-4", "neigh", "flush", "to", hop, "dev", netdev] => {
                 self.remove_neighbor(netdev, hop.parse().unwrap());
                 Some(Ok(String::new()))
@@ -1676,11 +1944,12 @@ impl FakeKernel {
     /// Removes `hop`'s entry from `netdev`'s neighbor file, reporting whether it had one.
     fn remove_neighbor(&self, netdev: &str, hop: Ipv4Addr) -> bool {
         let path = self.host.root.join("neigh").join(netdev);
-        let table = fs::read_to_string(&path).unwrap_or_default();
-        let address = hop.to_string();
+        let table = neighbor_table(&path).unwrap();
+        // Each line is one entry's object, which opens with its address.
+        let own = format!("{{\"dst\":\"{hop}\"");
         let kept: String = table
             .lines()
-            .filter(|entry| entry.split_whitespace().next() != Some(address.as_str()))
+            .filter(|entry| !entry.starts_with(&own))
             .map(|entry| format!("{entry}\n"))
             .collect();
         let removed = kept.len() != table.len();
@@ -1773,11 +2042,30 @@ impl Fed for Ran {
 #[cfg(test)]
 impl Kernel for FakeKernel {
     fn start<'k>(&'k self, program: &str, args: &[&str]) -> io::Result<Box<dyn Started + 'k>> {
+        let started = std::iter::once(program).chain(args.iter().copied());
+        (self.starts.borrow_mut()).push(started.collect::<Vec<_>>().join(" "));
+        if self.at_finish.get() {
+            return Ok(run_once_finished(self, program, args, None));
+        }
         Ok(Box::new(Deferred {
             kernel: self,
             program: program.to_owned(),
             args: args.iter().map(|arg| (*arg).to_owned()).collect(),
         }))
+    }
+
+    /// The fake answers each listing from its one scripted table, which no
+    /// other program writes between two answers, so one answer is whole: a
+    /// settled listing run is its plain listing run. It stands in `starts`
+    /// and in `processes` as one entry, which is one read and not one
+    /// process: the system kernel starts the program of a settled listing
+    /// run at least twice.
+    fn start_settled_listing<'k>(
+        &'k self,
+        program: &str,
+        args: &[&str],
+    ) -> io::Result<Box<dyn Started + 'k>> {
+        self.start_listing(program, args, None)
     }
 
     /// A directory at `path` stands for a group file another process holds.
@@ -1834,7 +2122,7 @@ impl Kernel for FakeKernel {
         };
         self.remove_neighbor(netdev, hop);
         let path = self.host.root.join("neigh").join(netdev);
-        let table = fs::read_to_string(&path).unwrap_or_default();
+        let table = neighbor_table(&path)?;
         fs::create_dir_all(path.parent().unwrap())?;
         fs::write(path, format!("{table}{entry}"))?;
         if self.solicit_fails.get() {
@@ -1848,6 +2136,9 @@ impl Kernel for FakeKernel {
     }
 
     fn settle(&self, interval: Duration) {
+        if self.settle_ends_early.get() {
+            return;
+        }
         self.clock.set(self.clock.get() + interval);
         let mut pending = self.on_settle.borrow_mut();
         if !pending.is_empty() {
@@ -1931,8 +2222,10 @@ impl Kernel for FakeKernel {
             match answer.as_ref() {
                 Some(Some(text)) => stdout.push_str(text),
                 Some(None) => return Err(io::Error::other("refused")),
-                None if matches!(&*line, "ip -o link show" | "ip -4 -o link show") => {
-                    stdout.push_str(&self.link_listing());
+                // A link listing no case scripted shows the fixture's devices, in each of the two
+                // listings a restore reads.
+                None if line == fake_links::LINKS => {
+                    stdout.push_str(&fake_links::json(&self.links()));
                 }
                 None => {}
             }
@@ -1945,6 +2238,15 @@ impl Kernel for FakeKernel {
     }
 
     fn write(&self, path: &Path, value: &str) -> io::Result<()> {
+        let held = (path.parent()).filter(|held| held.starts_with("/proc/thread-self/fd"));
+        let named;
+        let path = match held {
+            Some(held) => {
+                named = self.named(held)?.join(path.file_name().unwrap());
+                &named
+            }
+            None => path,
+        };
         let file = path.file_name().unwrap().to_str().unwrap();
         // A `driver_override` path names its device in its parent directory;
         // a `bind` or `unbind` write names it in the written value.
@@ -1959,7 +2261,7 @@ impl Kernel for FakeKernel {
             _ => value,
         };
         let stopped = replay_control::driver_before(device, file, value);
-        let written = self.apply(path, value);
+        let written = self.apply(path, value, held);
         if let Some(phase) = stopped {
             replay_control::after(phase, device, written.is_ok());
         }
@@ -1969,8 +2271,16 @@ impl Kernel for FakeKernel {
 
 #[cfg(test)]
 impl FakeKernel {
+    fn named(&self, held: &Path) -> io::Result<PathBuf> {
+        let left = || io::Error::from_raw_os_error(libc::ENOENT);
+        let sys = fs::canonicalize(&self.host.sys)?;
+        let below = fs::canonicalize(held)?;
+        let below = below.strip_prefix(sys).map_err(|_| left())?;
+        Ok(self.host.sys.join(below))
+    }
+
     /// The kernel's handling of one driver write.
-    fn apply(&self, path: &Path, value: &str) -> io::Result<()> {
+    fn apply(&self, path: &Path, value: &str, held: Option<&Path>) -> io::Result<()> {
         let relative = path
             .strip_prefix(&self.host.sys)
             .unwrap()
@@ -1999,6 +2309,14 @@ impl FakeKernel {
         if before && let Some((_, action)) = self.before_write.take() {
             action();
         }
+        let opened;
+        let path = match held {
+            Some(held) => {
+                opened = self.named(held)?.join(file);
+                &opened
+            }
+            None => path,
+        };
         if replay_control::write_refused() {
             return Err(io::Error::from_raw_os_error(libc::EIO));
         }
@@ -2201,7 +2519,7 @@ pub(super) fn body_ran(id: &str) -> String {
 
 /// Runs `body` as the case `id` in a one-case child of the test executable, and judges the child's run
 /// within `deadline` of its spawn. `id` is the calling test thread's name. The spawn waits for every live
-/// fixture and lock-holding membership to end, so the caller holds none. Where the child's body returns with
+/// fixture and test membership to end, so the caller holds none. Where the child's body returns with
 /// no call of [`not_run`] in the child's own process, the child reports [`body_ran`] and the caller prints it;
 /// a body that forks passes a copy's skip to [`not_run`] in the child as a code.
 #[cfg(test)]
@@ -2312,6 +2630,80 @@ pub(super) fn answered<T: Send>(
         }
         run.join()
             .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    })
+}
+
+/// Runs `body` as [`listened`] does, under a filter that reports two kinds
+/// of call on an open descriptor: a query of the descriptor's own
+/// attributes, which [`Host::regular`] makes of each file it has opened,
+/// and a read of [`CHUNK`] bytes, the piece a ring's record is read
+/// through. `judge` is handed the number of each reported call and the
+/// path its descriptor is open on, as the kernel shows it, and answers as
+/// [`listened`]'s judge does. A reported call whose descriptor shows no
+/// path runs. The path is read from this process's descriptor table, so
+/// each thread `body` runs or starts shares that table.
+#[cfg(test)]
+pub(super) fn listened_behind_opens<T: Send>(
+    body: impl FnOnce() -> T + Send,
+    mut judge: impl FnMut(libc::c_long, &Path) -> Option<libc::c_int>,
+) -> T {
+    let word = |value: i64| u32::try_from(value).expect("a word of the filter");
+    let statement = |code: u32, k: u32| libc::sock_filter {
+        code: u16::try_from(code).expect("a BPF code fits 16 bits"),
+        jt: 0,
+        jf: 0,
+        k,
+    };
+    let jump = |test: u32, k: u32, jt: u8, jf: u8| libc::sock_filter {
+        jt,
+        jf,
+        ..statement(libc::BPF_JMP | test | libc::BPF_K, k)
+    };
+    let load = |offset: u32| statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, offset);
+    // The system call's number is the first word of `seccomp_data`. The
+    // third argument, the flags of `statx` and the count of `read`, starts
+    // at byte 32, and its low word stands there on a little-endian host.
+    let third = if cfg!(target_endian = "big") { 36 } else { 32 };
+    let piece = i64::try_from(CHUNK).expect("a piece's length");
+    let filter = [
+        load(0),
+        jump(libc::BPF_JEQ, word(libc::SYS_statx), 0, 2),
+        load(third),
+        jump(libc::BPF_JSET, word(libc::AT_EMPTY_PATH.into()), 4, 3),
+        jump(libc::BPF_JEQ, word(libc::SYS_read), 0, 2),
+        load(third),
+        jump(libc::BPF_JEQ, word(piece), 1, 0),
+        statement(libc::BPF_RET, libc::SECCOMP_RET_ALLOW),
+        statement(libc::BPF_RET, libc::SECCOMP_RET_USER_NOTIF),
+    ];
+    listened(&filter, body, |call| {
+        // Either call names its descriptor as its first argument.
+        let fd = i32::try_from(call.args[0]).ok()?;
+        let open = fs::read_link(format!("/proc/self/fd/{fd}")).ok()?;
+        judge(libc::c_long::from(call.nr), &open)
+    })
+}
+
+/// Runs `body` as [`listened_behind_opens`] does and holds it inside each
+/// open that queries the opened file's type, as [`Host::regular`] does,
+/// and a ring reading through it for each ring's record. `at` runs with
+/// the opened file's path, as the kernel shows it, while the reader stands
+/// behind its `openat` and ahead of that query, with no byte of the file
+/// read. `at` runs on the calling thread, so a case changes the fixture at
+/// that open: a path it replaces by a rename leaves the held reader the
+/// file it opened, and a file it writes in place reads to the held reader
+/// as written. A case calls this in a child of its own, as [`listened`]
+/// states.
+#[cfg(test)]
+pub(super) fn held_at_opens<T: Send>(
+    body: impl FnOnce() -> T + Send,
+    mut at: impl FnMut(&Path),
+) -> T {
+    listened_behind_opens(body, |call, open| {
+        if call == libc::SYS_statx {
+            at(open);
+        }
+        None
     })
 }
 

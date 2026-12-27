@@ -3,7 +3,7 @@ use std::io::{self, Write};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-use super::binder::Trusted;
+use super::binder::{Trusted, owned};
 use super::eni::is_eni_id;
 use super::held_directory::HeldDirectory;
 use super::host::{Host, Kernel, volume_id_of};
@@ -129,14 +129,23 @@ pub fn record_reads(
         Err(error) => return said(out, &format!("record: refused: the caller's user: {error}")),
     };
     let walked = Trusted::read(owner)
-        .map_err(|_| dir.to_owned())
+        .map_err(|_| (dir.to_owned(), None))
         .and_then(|owners| match owners.canonical(dir) {
             Ok(_) => Ok(owners),
-            Err(refused) => Err(refused.path),
+            Err(refused) => Err((refused.path, refused.cause)),
         });
     let owners = match walked {
         Ok(owners) => owners,
-        Err(path) => {
+        Err((path, Some(cause))) => {
+            return said(
+                out,
+                &format!(
+                    "record: refused: {path:?} could not be examined: {}",
+                    one_line(&cause.to_string())
+                ),
+            );
+        }
+        Err((path, None)) => {
             return said(
                 out,
                 &format!(
@@ -145,7 +154,7 @@ pub fn record_reads(
             );
         }
     };
-    let trusted = |entry: &fs::Metadata| owners.admits(entry.uid()) && entry.mode() & 0o022 == 0;
+    let trusted = |entry: &fs::Metadata| owned(entry, owners);
     let held = match HeldDirectory::open(dir) {
         Ok(held) => held,
         Err(error) => {

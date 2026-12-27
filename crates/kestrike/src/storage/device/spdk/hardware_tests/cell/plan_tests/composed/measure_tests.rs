@@ -194,7 +194,11 @@ fn the_input_check_refuses_an_entry_at_the_samples_or_the_record_s_staging_name_
         Ok(()),
         "the control: both staging names are vacant again"
     );
-    for owned in ["cell-owner-scope.tmp", "cell-owner.tmp"] {
+    for owned in [
+        "cell-owner-scope.tmp",
+        "cell-owner.tmp",
+        "soak-store.retiring.tmp",
+    ] {
         let staging = state.join(owned);
         std::fs::write(&staging, "another writer's staging\n").unwrap();
         let staged = identity_of(&staging);
@@ -506,12 +510,36 @@ fn the_digest_line_is_written_for_a_run_whose_record_states_no_cut_and_for_no_ot
     drained.drained.push(("steady", reported));
     let unprobed = serde_json::Value::Null;
     let hit = "steady: 1 of its hits reported from the draining state";
-    let runs = [
+    let member = |name: &str, value: Option<serde_json::Value>| {
+        let mut other = probed.clone();
+        let members = other.as_object_mut().unwrap();
+        match value {
+            Some(value) => drop(members.insert(name.to_owned(), value)),
+            None => drop(members.remove(name).unwrap()),
+        }
+        other
+    };
+    let mut renamed = member("share_ppm", None);
+    renamed["cost_ppm"] = serde_json::json!(0);
+    let others = [
+        serde_json::json!({}),
+        member("share_ppm", None),
+        member("share_ppm", Some(serde_json::json!(-1))),
+        member("pattern_us", Some(serde_json::json!("100000"))),
+        member("cost_ppm", Some(serde_json::json!(0))),
+        renamed,
+    ];
+    let mut runs = vec![
         (&whole, &probed, None),
         (&whole, &unprobed, Some("generator")),
         (&cut, &probed, Some("limit")),
         (&drained, &probed, Some(hit)),
     ];
+    runs.extend(
+        others
+            .iter()
+            .map(|other| (&whole, other, Some("generator"))),
+    );
     let samples = "0".repeat(64);
     let unsealed = "the run's lines\n";
     for (ran, generator, stated) in runs {
@@ -541,6 +569,23 @@ fn the_digest_line_is_written_for_a_run_whose_record_states_no_cut_and_for_no_ot
     let mut text = unsealed.to_owned();
     assert_eq!(closed_for(&mut text, None, &probed, &samples), Ok(()));
     assert_eq!(text, unsealed, "a run that was refused ahead of its phases");
+
+    let source = include_str!("measure.rs");
+    let command = &source[source.find("\nfn measured(").unwrap()..];
+    let command = &command[..command.find("\n}\n").unwrap()];
+    let decided = "\n        (Some(lock), Some(mut text), Ok(copy)) => {\n            let uncut = ran.as_ref().ok();\n            closed_for(&mut text, uncut, &provenance.generator, copy.sha256())\n                .and_then(|()| published(&binding::held_state(lock), &text))\n        }\n";
+    assert!(
+        command.contains(decided),
+        "the command hands closed_for its own run, generator and samples digest, and publishes the text it returns"
+    );
+    for (word, count) in [
+        ("closed_for(", 1),
+        ("closing(", 0),
+        ("published(", 1),
+        ("uncut", 2),
+    ] {
+        assert_eq!(command.matches(word).count(), count, "{word}");
+    }
 }
 
 #[test]
@@ -773,4 +818,26 @@ fn the_usage_text_names_the_case_s_path_the_member_s_keys_and_the_budget_s_range
     ] {
         assert!(USAGE.contains(stated), "{stated}");
     }
+}
+
+#[test]
+fn the_composed_measure_probes_with_the_admitted_serial_and_reads_sysfs_counts_as_the_cell_does() {
+    let source = include_str!("measure.rs");
+    let tokens = crate::oracle::guard_tests::tokens(source).concat();
+    let probe = "device_of(&inputs.base(),inputs.admitted_serial.as_deref(),&*binder,lock,)";
+    assert_eq!(
+        tokens.matches(probe).count(),
+        1,
+        "the probe is given the serial"
+    );
+    assert_eq!(tokens.matches("device(&inputs.base()").count(), 0);
+    let count = "fnfree_pages(count:&Path)->Option<u64>{free_pages_of(Path::new(\"\"),count)}";
+    assert_eq!(
+        source
+            .matches("free_pages_of(Path::new(\"/sys\"), count)")
+            .count(),
+        1
+    );
+    assert_eq!(tokens.matches(count).count(), 1, "the count's reader");
+    assert_eq!(tokens.matches("shown_attribute").count(), 0);
 }

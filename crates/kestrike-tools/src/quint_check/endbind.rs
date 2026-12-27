@@ -7,8 +7,10 @@ use std::ffi::{OsStr, OsString};
 use std::path::Path;
 use std::sync::LazyLock;
 
+use super::dispatch::{Family, Module};
 use super::{
-    Case, CaseFields, Command, Declaration, Expected, InputTexts, Refusal, Settings, Trace, forms,
+    Case, CaseFields, Command, Declaration, Expected, InputTexts, Refusal, Settings, Trace, Traces,
+    forms,
 };
 use crate::fixtures;
 use crate::json::{Integer, Object, Value};
@@ -21,6 +23,17 @@ mod tests;
 pub const NAME: &str = "endbind";
 pub const MODEL: &str = "endbind.qnt";
 pub const CONSTANTS: &[(&str, &str)] = &[("BOUND", "9"), ("ROOT", "1")];
+
+pub(super) const FAMILY: Family = Family {
+    constants: CONSTANTS,
+    module: &Module {
+        witness_model: None,
+        cases: |_| cases(),
+    },
+    inputs,
+    argv: |case, quint, directory, port, _| command(case, quint, directory, port),
+    binds_traces: Traces::None,
+};
 #[rustfmt::skip]
 const ROOTS: &[(&str, &str)] = &[("stuck", "1"), ("free", "2"), ("stored", "3"), ("ended", "4")];
 // `free` and `stored` start with more entries that take an instance, so each step has more successors, and
@@ -280,9 +293,6 @@ fn declared(name: String, settings: Settings, invariant: &str, expected: Expecte
     }
 }
 
-/// `cases` gives the typecheck, then each root's safety and reach cases, each run and its `-reached` case,
-/// each mutant and the blocked mutant: 60 cases.
-///
 /// # Errors
 ///
 /// `cases` propagates the first refusal of [`Case::try_from`].

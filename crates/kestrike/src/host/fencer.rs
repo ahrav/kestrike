@@ -28,10 +28,10 @@
 //!   On the restart and fresh paths, `report` returns the bytes of every successful Report the identity check
 //!   evaluates, using `CommandTable::refused_report` if the check refuses the Report. The sequence preserves the
 //!   flip when its parser observes an own-host-ID alias or a second own record.
-//! - NoWriteBeforeFB: the fresh path's activation-unit write and read pass the sequence's `Fenced` value to
-//!   `CommandTable::admit_medium` before the table submits them, so the driver admits a medium command only after
-//!   the fencing boundary. A `Fenced` value for another pair, or a unit other than the activation unit, refuses before the
-//!   admission.
+//! - NoWriteBeforeFB: for `look` reads and `medium` commands, `fenced_unit` passes the caller's `Fenced` value to
+//!   `CommandTable::admit_medium` before submission, so the driver admits a medium command only after the fencing
+//!   boundary. When `fenced.own() != *pair`, `fenced_unit` returns `Err(Failed(None))` before admission. When
+//!   `unit != UNIT`, `medium` returns `Err(Failed(None))` before admission or submission.
 //! - DEVICE-FAILURE-HOLD: a command that ends without success, or whose wait ends before a poll delivers its
 //!   terminal, returns `Failed`, which each sequence turns into its refusal. A step that ends with its command
 //!   outstanding closes the table's admission, so every later submit refuses, and detaches a Report with
@@ -67,11 +67,12 @@ use crate::storage::SpdkAttachError;
 use crate::storage::activation::{RECORD_LEN, UNIT};
 pub use crate::storage::device::connect::Connected;
 use crate::storage::device::connect::{ConnectError, FreshAdmission, SingleConnected};
-use crate::storage::device::{Mechanism, Supply, attaches_kind, mechanism};
+use crate::storage::device::{Mechanism, Supply, mechanism, serves_kind};
 use crate::storage::{
-    BufferArena, Classification, CommandTable, CommandToken, DeviceRange, Disk, EngineBudget,
-    Fenced, IO_UNIT, LineagePreempt, Platform, PoolKind, ReportError, ReservationCommand,
-    ReservationLimits, SelfPreempt, ServingClock, Terminal, contain,
+    BufferArena, Classification, CommandTable, CommandToken, Crc32c, DeviceRange, Disk,
+    EngineBudget, Fenced, IO_UNIT, LineagePreempt, Platform, PoolKind, ReportError,
+    ReservationCommand, ReservationLimits, SelfPreempt, ServingClock, Session, Terminal, Unwritten,
+    contain, first_look,
 };
 
 #[cfg(test)]
@@ -263,7 +264,7 @@ impl<'a, P: Platform, D: Disk, C: Connect<D>> Fencer<'a, P, D, C> {
     /// `SingleReachCheck::Statement(Statement::Limits)` when `mechanism(mapped.kind, mapped.pci, Supply::Ownership)` is
     /// `Some(Mechanism::NvmeReservations)`. The ownership mechanism match's fallback arm returns
     /// `SingleReachCheck::Statement(Statement::Neither)`. Under single-reach ownership, it then returns
-    /// `SingleReachCheck::Unsupplied` when `attaches_kind(mapped.kind, mapped.pci)` is false for the build.
+    /// `SingleReachCheck::Unsupplied` when `serves_kind(mapped.kind, mapped.pci)` is false for the build.
     ///
     /// A refused construction built no fencer, so the constructor still owns both closures and called neither.
     /// Ahead of its check's return it drops `connect` and then `admit`, each inside an unwind boundary of its own:
@@ -272,13 +273,31 @@ impl<'a, P: Platform, D: Disk, C: Connect<D>> Fencer<'a, P, D, C> {
     /// the host's recovery drops them as LENT-DROPS of [`host`](crate::host) states, and [`Fencer::release`]
     /// contains nothing.
     pub fn single_reach(
+        gate: &HostGate,
+        mapped: &NvmeBinding,
+        lent: (C, Admit<'a>),
+        arena: &'a BufferArena<P>,
+    ) -> Result<Self, SingleReachCheck> {
+        let fencer = match Self::try_single_reach(gate, mapped, lent, arena) {
+            Ok(fencer) => fencer,
+            Err((check, connect, admit)) => {
+                let _ = contain(move || drop(connect));
+                let _ = contain(move || drop(admit));
+                return Err(check);
+            }
+        };
+        Ok(fencer)
+    }
+
+    /// As [`Fencer::single_reach`], except that a refusal returns `connect` and `admit` for the caller to drop.
+    pub(super) fn try_single_reach(
         _gate: &HostGate,
         mapped: &NvmeBinding,
         (connect, admit): (C, Admit<'a>),
         arena: &'a BufferArena<P>,
-    ) -> Result<Self, SingleReachCheck> {
+    ) -> Result<Self, (SingleReachCheck, C, Admit<'a>)> {
         let refused = match mechanism(mapped.kind, mapped.pci, Supply::Ownership) {
-            Some(Mechanism::SingleReach) if attaches_kind(mapped.kind, mapped.pci) => None,
+            Some(Mechanism::SingleReach) if serves_kind(mapped.kind, mapped.pci) => None,
             Some(Mechanism::SingleReach) => Some(SingleReachCheck::Unsupplied),
             Some(Mechanism::NvmeReservations) => {
                 Some(SingleReachCheck::Statement(Statement::Limits))
@@ -286,11 +305,7 @@ impl<'a, P: Platform, D: Disk, C: Connect<D>> Fencer<'a, P, D, C> {
             _ => Some(SingleReachCheck::Statement(Statement::Neither)),
         };
         if let Some(check) = refused {
-            // The check is saved ahead of the two drops, each in a boundary of its own: a drop that unwinds
-            // reaches neither the other closure nor the check.
-            let _ = contain(move || drop(connect));
-            let _ = contain(move || drop(admit));
-            return Err(check);
+            return Err((check, connect, admit));
         }
         let reach = identity_reach(mapped.kind, mapped.pci);
         Ok(Self {
@@ -345,10 +360,8 @@ impl<'a, P: Platform, D: Disk, C: Connect<D>> Fencer<'a, P, D, C> {
         }
     }
 
-    /// Hands out the admission closure of a single-reach fencer, whether or not a sequence called it, and `None`
-    /// for a reserving fencer. The closure is the caller's value, as the connect closure is: the host's recovery
-    /// takes it as the fencer's sequence ended, ahead of [`Fencer::release`], and drops it inside an unwind
-    /// boundary of its own.
+    /// The host's recovery takes the admission closure before [`Fencer::release`] and drops it in its own unwind
+    /// boundary because dropping a caller-supplied closure may unwind.
     pub(super) fn admission(&mut self) -> Option<Admit<'a>> {
         self.admit.take()
     }
@@ -426,7 +439,7 @@ impl<'a, P: Platform, D: Disk, C: Connect<D>> Fencer<'a, P, D, C> {
         let Mode::Reserving { limits, .. } = self.mode else {
             return Err(Failed(None));
         };
-        if disk.reservation_limits() != Some(limits) {
+        if !limits.reported_by(disk.reservation_limits()) {
             return Err(Failed(None));
         }
         let depth = limits
@@ -599,10 +612,19 @@ impl<'a, P: Platform, D: Disk, C: Connect<D>> Fencer<'a, P, D, C> {
             .ok_or(Failed(None))
     }
 
-    /// Passes `fenced` to the table's medium admission, then runs one command over the activation unit: a write of
-    /// `bytes` when given, and a read otherwise. A `fenced` value for a pair other than the connected one, or another
-    /// unit, refuses before the admission and the submit.
     fn medium(
+        &mut self,
+        fenced: &Fenced,
+        unit: u64,
+        bytes: Option<&[u8; RECORD_LEN]>,
+    ) -> Result<Ended, Failed> {
+        if unit != UNIT {
+            return Err(Failed(None));
+        }
+        self.fenced_unit(fenced, unit, bytes)
+    }
+
+    fn fenced_unit(
         &mut self,
         fenced: &Fenced,
         unit: u64,
@@ -611,7 +633,7 @@ impl<'a, P: Platform, D: Disk, C: Connect<D>> Fencer<'a, P, D, C> {
         let State::Ready { table, pair } = &mut self.state else {
             return Err(Failed(None));
         };
-        if fenced.own() != *pair || unit != UNIT {
+        if fenced.own() != *pair {
             return Err(Failed(None));
         }
         table.admit_medium(fenced);
@@ -624,6 +646,26 @@ impl<'a, P: Platform, D: Disk, C: Connect<D>> Fencer<'a, P, D, C> {
             None => Step::Read(range),
         };
         self.run(step).map(|(_, ended)| ended)
+    }
+
+    /// `look` submits one single-unit read command under `fenced` for each guard read.
+    fn look(
+        &mut self,
+        fenced: &Fenced,
+        units: u64,
+        session: &Session,
+    ) -> Result<Option<Unwritten>, Failed> {
+        let State::Ready { table, .. } = &self.state else {
+            return Err(Failed(None));
+        };
+        let facts = table.attach_facts().cloned();
+        let facts = (facts.as_ref(), units);
+        first_look(Crc32c::detect(), facts, session, |unit| {
+            match self.fenced_unit(fenced, unit, None)? {
+                Ended::Read(bytes) => Ok(bytes),
+                Ended::Done => Err(Failed(None)),
+            }
+        })
     }
 }
 
@@ -703,6 +745,15 @@ impl<P: Platform, D: Disk, C: Connect<D>> fresh::Device for Fencer<'_, P, D, C> 
         Fencer::report(self, true)
     }
 
+    fn look(
+        &mut self,
+        fenced: &Fenced,
+        units: u64,
+        session: &Session,
+    ) -> Result<Option<Unwritten>, Failed> {
+        Fencer::look(self, fenced, units, session)
+    }
+
     fn write(
         &mut self,
         fenced: &Fenced,
@@ -762,17 +813,23 @@ impl<P: Platform, D: Disk, C: Connect<D>> single_reach::Device for Fencer<'_, P,
     /// returned an attach error refuses the admission with that error's start ([`refused`]), behind the reach
     /// check and the admission's own refusals: a sequence that admits ahead of its bump, as the fresh one does,
     /// then commits no bump over a connect that already failed.
-    fn admit(&mut self, reach: Reach) -> Result<(), Start> {
+    fn admit(&mut self, own: Pair, reach: Reach) -> Result<(), Start> {
         self.reaches(reach)?;
         let entry = match &mut self.admit {
             Some(admit) => {
                 let entry = admit(reach).map_err(Start::Attach)?;
-                if !C::TAKES_ADMITTED || self.built.as_ref() != Some(entry.entry()) {
+                let mapped = self.built.as_ref() == Some(entry.entry());
+                if !C::TAKES_ADMITTED || !mapped || entry.pair() != own {
                     return Err(Start::Attach(SpdkAttachError::Authority(
                         AdmissionError::Binding,
                     )));
                 }
                 Some(entry)
+            }
+            None if matches!(self.mode, Mode::SingleReach { .. }) => {
+                return Err(Start::Attach(SpdkAttachError::Authority(
+                    AdmissionError::Binding,
+                )));
             }
             None => None,
         };
@@ -789,7 +846,7 @@ impl<P: Platform, D: Disk, C: Connect<D>> single_reach::Device for Fencer<'_, P,
     /// `SpdkAttachError::Authority(AdmissionError::Binding)` and runs no connect.
     fn start(&mut self, reach: Reach) -> Result<(), Start> {
         self.reaches(reach)?;
-        if self.built.is_some() && !C::TAKES_ADMITTED {
+        if matches!(self.mode, Mode::SingleReach { .. }) && !C::TAKES_ADMITTED {
             return Err(Start::Attach(SpdkAttachError::Authority(
                 AdmissionError::Binding,
             )));

@@ -21,7 +21,7 @@ use super::instants::{
 };
 use super::ops::{Counts, Link, PLANT, Plant};
 use super::owner::Tenured;
-use super::owner_tests::{Doubled, Run, rig, shape, tenured_by};
+use super::owner_tests::{Doubled, Paced, Run, rig, shape, tenured_by};
 use crate::bind::authority_tests::{Setup, owner_setup};
 use crate::storage::checkpoint::LostTries;
 use crate::storage::device::sim::Stage;
@@ -91,6 +91,7 @@ fn the_stream_s_variables_reach_the_unit_beside_streaming_alone_and_no_rounds_ar
         *reads.borrow(),
         [
             "KESTRIKE_CELL_INSTANT",
+            "KESTRIKE_CELL_POINT",
             "KESTRIKE_CELL_STREAM_ROUNDS",
             "KESTRIKE_CELL_STREAM_PACE_MS"
         ]
@@ -110,7 +111,7 @@ fn the_stream_s_variables_reach_the_unit_beside_streaming_alone_and_no_rounds_ar
         [passed("INSTANT", "payload-write-outstanding")]
     );
     assert!(Given::default().passed().is_empty());
-    assert_eq!(Given::names().len(), 3);
+    assert_eq!(Given::names().len(), 4);
     for (name, value) in [
         ("STREAM_ROUNDS", "0"),
         ("STREAM_ROUNDS", "two"),
@@ -155,6 +156,19 @@ struct Parked {
     lengths: RefCell<Vec<u64>>,
     published: Cell<u32>,
     decided: Cell<u32>,
+}
+
+impl Parked {
+    /// The byte ranges of the held writes in the payload, which follows the delta region. The owner's turns
+    /// submit journal and checkpoint writes, so one of them may be held beside a fill's payload write.
+    fn payloads(&self) -> Vec<[u64; 2]> {
+        let payload = delta_region(&acts()).end;
+        let (writes, lengths) = (self.writes.borrow(), self.lengths.borrow());
+        let held = writes.iter().zip(lengths.iter());
+        held.filter(|(unit, _)| **unit >= payload)
+            .map(|(unit, length)| [unit * 4096, unit * 4096 + length])
+            .collect()
+    }
 }
 
 /// How the publications of the owner's record fail, each with an error that carries no conflict of names.
@@ -346,6 +360,7 @@ fn first_armed<T: Send>(
                 Some(instant) if instant.held() => 200_000,
                 _ => 10_000_000,
             },
+            serving_clock: &Paced::open,
             ..Run::of(1)
         };
         let tenured = tenured_by(rig, doubled, setup, run);
@@ -429,11 +444,10 @@ fn each_held_instant_parks_the_owner_behind_a_record_of_its_outstanding_write() 
                 assert_eq!(record.ranges.len(), 1, "the fill's one extent: {record:?}");
                 let [start, end] = record.ranges[0];
                 assert!(start < end && (end - start).is_multiple_of(4096));
-                let writes = parked.writes.borrow();
-                let held = |unit: &u64| (start / 4096..end / 4096).contains(unit);
+                let writes = parked.payloads();
                 assert!(
-                    writes.len() == 1 && writes.iter().all(held),
-                    "the device holds one write unexecuted, inside the recorded range: {writes:?}"
+                    writes.len() == 1 && start <= writes[0][0] && writes[0][1] <= end,
+                    "the device holds one payload write unexecuted, inside the recorded range: {writes:?}"
                 );
             }
             _ => {
@@ -471,11 +485,7 @@ fn a_hold_at_a_fill_of_one_transfer_records_the_device_range_of_the_pending_writ
         (key, key),
         "the hold arms at the small key's first fill"
     );
-    let (writes, lengths) = (parked.writes.borrow(), parked.lengths.borrow());
-    let pending = writes.iter().zip(lengths.iter());
-    let pending: Vec<_> = pending
-        .map(|(unit, length)| [unit * 4096, unit * 4096 + length])
-        .collect();
+    let pending = parked.payloads();
     assert_eq!(
         pending.len(),
         1,
@@ -515,11 +525,7 @@ fn a_hold_parks_the_owner_behind_a_publication_that_failed_ahead_of_its_rename_o
             filled.unwrap().is_err(),
             "{behind}: the act in flight at the hold has no reply"
         );
-        assert_eq!(
-            parked.writes.borrow().len(),
-            1,
-            "{behind}: the write stays held"
-        );
+        assert_eq!(parked.payloads().len(), 1, "{behind}: the write stays held");
         let seen = parked.record.borrow().clone();
         let left = Record::read(&setup.state, &based(&setup.state), 1).unwrap();
         assert_eq!(seen, left, "{behind}: no publication follows the park");
@@ -832,6 +838,8 @@ fn a_tenure_with_no_instant_holds_at_none_and_writes_its_record_only_behind_an_a
         "a start behind an earlier accepted open arms no hold"
     );
     assert_eq!(armed(1, Instant::Streaming), [false; 3]);
+    let point = Instant::Point(super::instant::Instant::SegmentWrite);
+    assert_eq!(armed(1, point), [false; 3], "a point arms no watch");
     // The owner's record pairs its word with its ask: the word of an answer beside a number above 0, and a held
     // instant's word beside none.
     let read = |record: &Record| {
@@ -2441,4 +2449,61 @@ fn an_answer_states_the_gates_failed_tries_and_the_capture_mutex_s_lost_tries_of
         (Some(1), stated),
         "the answer to the case's ask and its counts: {record:?}"
     );
+}
+
+#[test]
+fn the_point_s_variable_names_one_of_ten_points_and_stands_beside_no_instant() {
+    let names = [
+        "segment-write",
+        "segment-landed",
+        "header-write",
+        "header-landed",
+        "suffix-write",
+        "suffix-landed",
+        "checkpoint-write",
+        "checkpoint-landed",
+        "invalidation-write",
+        "invalidation-landed",
+    ];
+    let listed = names.join(", ");
+    for name in names {
+        let read = given(&[("POINT", name)]).unwrap();
+        let instant = read.instant.expect(name);
+        let point = instant.point().expect(name);
+        assert_eq!(
+            (point.name(), instant.word(), instant.held()),
+            (name, name, true)
+        );
+        assert_eq!(point.keeps(), name.ends_with("-write"), "{name}");
+        let passed = [("KESTRIKE_CELL_POINT".to_owned(), name.to_owned())];
+        assert_eq!(read.passed(), passed, "{name}");
+        let word = serde_json::to_string(&instant).unwrap();
+        assert_eq!(word, format!("\"{name}\""));
+        assert_eq!(serde_json::from_str::<Instant>(&word).ok(), Some(instant));
+        assert_eq!(
+            Instant::parse(name),
+            None,
+            "{name}: no word of the instant's variable"
+        );
+        let beside = given(&[("INSTANT", "streaming"), ("POINT", name)]).unwrap_err();
+        assert!(
+            beside.starts_with("KESTRIKE_CELL_POINT: it admits no word beside"),
+            "{beside}"
+        );
+    }
+    assert_eq!(given(&[("POINT", "")]), Ok(Given::default()));
+    let others = [
+        "root-slot-write",
+        "root-slot-landed",
+        "activation-write",
+        "streaming",
+        "payload-write-outstanding",
+        "Segment-write",
+        "segment",
+    ];
+    for word in others {
+        let refused = given(&[("POINT", word)]).unwrap_err();
+        let admits = format!("KESTRIKE_CELL_POINT: it admits one of {listed}");
+        assert_eq!(refused, admits, "{word:?}");
+    }
 }

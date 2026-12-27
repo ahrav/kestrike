@@ -34,6 +34,7 @@ pub struct Run {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Row {
+    pub line: usize,
     pub intended_us: u64,
     pub start_us: u64,
     pub end_us: u64,
@@ -53,6 +54,7 @@ pub struct Phase {
     pub issued: [u64; 4],
     pub ended: [[u64; 6]; 4],
     pub history: u64,
+    pub held: u64,
     pub absent: u64,
     pub evicted: u64,
     pub writes_failed: u64,
@@ -156,6 +158,7 @@ fn row(items: &[Value]) -> Option<Row> {
     let outcome = text(outcome).filter(|word| ["acked", "refused", "error"].contains(word))?;
     let outcome = OUTCOMES.iter().position(|word| *word == outcome)?;
     (intended_us <= start_us && start_us <= end_us).then_some(Row {
+        line: 0,
         intended_us,
         start_us,
         end_us,
@@ -175,6 +178,7 @@ fn phase(value: &Value, rows: Vec<Row>) -> Option<Phase> {
         "ended",
         "refused",
         "history",
+        "held",
         "absent",
         "restarted",
         "evicted",
@@ -190,6 +194,7 @@ fn phase(value: &Value, rows: Vec<Row>) -> Option<Phase> {
         ended,
         refused,
         history,
+        held,
         absent,
         restarted,
         evicted,
@@ -236,6 +241,7 @@ fn phase(value: &Value, rows: Vec<Row>) -> Option<Phase> {
         issued: counts(issued, WORDS)?,
         ended: by_outcome,
         history: number(history)?,
+        held: number(held)?,
         absent: number(absent)?,
         evicted: number(evicted)?,
         writes_failed: number(writes_failed)?,
@@ -284,7 +290,10 @@ impl Composed {
         for (at, line) in lines.enumerate() {
             let number = at + 2;
             match value(line, number)? {
-                Value::Array(items) => rows.push(row(&items).ok_or_else(|| refuse(number))?),
+                Value::Array(items) => rows.push(Row {
+                    line: number,
+                    ..row(&items).ok_or_else(|| refuse(number))?
+                }),
                 read => {
                     let read = phase(&read, std::mem::take(&mut rows));
                     let read = read.ok_or_else(|| refuse(number))?;

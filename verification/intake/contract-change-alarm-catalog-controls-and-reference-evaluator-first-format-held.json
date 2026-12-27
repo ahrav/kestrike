@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-alarm-catalog-controls-and-reference-evaluator-first-format-held",
+  "kind": "contract-change",
+  "changed": "The invariant of alarm-catalog-controls-and-reference-evaluator in verification/obligations.json counts 87 rows where it counted 86 (\"each of its 86 rows names a signal\" reads \"each of its 87 rows names a signal\") and gains the clause of the row the catalog gains, first-format-held: \"first-format-held reads entries.metadata unformatted in phase recovering or withdrawn on one report, at severity ticket on the recovery route with RB-blocker as its runbook, fires once on its control and stays silent on its clean twin, whose entry reads open, and fires once on the entry that a cold owner start hands over behind a first format it held back\". The report's schema, its labels and both contracts stand, and every earlier row stands as it was. The record's tests list gains host::serve::tests::a_cold_restart_over_each_image_of_other_data_holds_names_it_in_its_entry_and_writes_nothing.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "alarm-catalog-controls-and-reference-evaluator",
+    "reason": "Its invariant states the new row in the clause that begins \"first-format-held reads entries.metadata unformatted\". Before this change an owner's start that held a first format back handed over no final status, and no row named the shard. The record's listed cases hold the row. the_shipped_catalog_validates refuses the catalog when the row or either history is missing. each_alarm_fires_on_its_control_and_stays_silent_on_its_clean_twin fires the row once on its control. The listed case a_cold_restart_over_each_image_of_other_data_holds_names_it_in_its_entry_and_writes_nothing starts a cold owner over images of other data, and the row fires once on the entry each start hands over. LIMITS: the row names the label and neither the root slot, the block nor the check that held the format, and no production code of this tree publishes and seals such an entry."
+  }
+}

@@ -15,8 +15,12 @@ use super::{atomic, named, named_store};
 use crate::failover::records::{ShardRecord, Suffix};
 use crate::failover::retire::Target as Own;
 use crate::storage::Storage;
-use crate::storage::checkpoint::tests::published_over;
-use crate::storage::checkpoint::{LostTries, SuffixBounds, SuffixDue, open_suffix, suffix_step};
+use crate::storage::checkpoint::tests::{
+    open_counting_under_refused_bounds as open_suffix_under_refused_bounds, published_over,
+};
+use crate::storage::checkpoint::{
+    LostTries, SuffixBounds, SuffixDue, suffix_step_under_refused_bounds,
+};
 use crate::storage::publish_tests::key;
 use crate::storage::recovery::Capture;
 use crate::storage::recovery::capture_tests::drain;
@@ -154,7 +158,7 @@ fn step_behind_a_commit(applied: Applied, hold: bool) -> Stepped {
         Applied::Continued => bounds(1),
     };
     let lost = &mut LostTries::default();
-    let (read, opened) = open_suffix(
+    let (read, opened) = open_suffix_under_refused_bounds(
         &mut host,
         &mut possible,
         (read, own),
@@ -190,7 +194,7 @@ fn step_behind_a_commit(applied: Applied, hold: bool) -> Stepped {
     let (mut lane, held) = holding(&records, storage, hold);
     let read = lane.read::<ShardRecord>(record()).unwrap();
     let mut lost = LostTries::default();
-    let (stepped, due) = suffix_step(
+    let (stepped, due) = suffix_step_under_refused_bounds(
         &mut lane,
         &mut possible,
         (read, own),
@@ -204,7 +208,7 @@ fn step_behind_a_commit(applied: Applied, hold: bool) -> Stepped {
     let commits = || records.0.borrow().commit_count(&record());
     let before = commits();
     let mut next = LostTries::default();
-    let (stepped, _) = suffix_step(
+    let (stepped, _) = suffix_step_under_refused_bounds(
         &mut lane,
         &mut possible,
         (read, own),
@@ -224,12 +228,12 @@ fn step_behind_a_commit(applied: Applied, hold: bool) -> Stepped {
     }
 }
 
-/// Holds a step whose applies were `applied`, run by [`step_behind_a_commit`], to the property of a lost try: the
-/// step counted one lost try for each apply it made and none elsewhere, the store holds the committed ends while
-/// the log holds the ends the step's sample read, and the next step counted nothing, wrote the store once for
-/// each end the log lacked and left the log's ends at the store's. A lost apply changes nothing else: the step
-/// returns the signals that the same history returns with the mutex free, and the pool's count of the owner
-/// thread's lost tries stays at 0. The same history with the mutex free counts nothing and lands each end.
+/// The mutex-free run provides the comparison for the same `applied` history.
+/// The first run's step counts one lost try for each apply it made and zero for every other kind.
+/// After the first step, the store holds the committed ends and the log retains the sampled ends.
+/// The next step counts zero lost tries and leaves the log's ends equal to the store's.
+/// The first run's step returns the signals that the free history returns, and the pool's count of the owner thread's lost tries stays at 0.
+/// The free history counts zero lost tries and lands each end.
 fn lost_then_landed(applied: Applied, hold: bool) {
     let stepped = step_behind_a_commit(applied, hold);
     let (tried, sampled, committed, rewrites) = match applied {
@@ -246,14 +250,14 @@ fn lost_then_landed(applied: Applied, hold: bool) {
                 extension: 1,
                 ..LostTries::default()
             };
-            (tried, (0, 2), (1, 3), 2)
+            (tried, (0, 2), (1, 3), 1)
         }
         Applied::Continued => {
             let tried = LostTries {
                 continuation: 1,
                 ..LostTries::default()
             };
-            (tried, (0, 2), (2, 4), 2)
+            (tried, (0, 2), (2, 4), 1)
         }
     };
     assert_eq!(
@@ -268,7 +272,7 @@ fn lost_then_landed(applied: Applied, hold: bool) {
     assert_eq!(
         (stepped.next, stepped.rewrites),
         ((LostTries::default(), committed, committed), rewrites),
-        "{applied:?}: the next step loses no try, writes each stale end again and leaves the log's ends at the store's"
+        "{applied:?}: the next step loses no try, raises each stale end by one write and leaves the log's ends at the store's"
     );
     let free = step_behind_a_commit(applied, false);
     assert_eq!(
@@ -289,12 +293,11 @@ fn lost_then_landed(applied: Applied, hold: bool) {
     );
 }
 
-/// With the capture mutex held across a step's tries behind the store's commit, the step counts one lost try for
-/// each kind it tried, the certification alone, the certification with the extension, or the continuation, and no
-/// other; the log's ends stay where the step's sample read them, below the ends the store committed; and the next
-/// step's tries, with the mutex free, bring the log's ends to the store's behind a second write of each. The step
-/// returns the signals its sample read, and the pool's count stays at 0. Each history run with the mutex free
-/// counts nothing.
+/// A step whose applies find the capture mutex held counts one lost try for each apply: the certification alone, the certification and the extension, or the continuation.
+/// After that step, the log retains the sampled ends, below the ends the store committed.
+/// The next step, with the mutex free, brings the log's ends to the store's.
+/// The held step returns the same signals as the mutex-free run, and the pool records zero lost tries for the owner thread.
+/// Each history run with the mutex free counts zero lost tries.
 #[test]
 fn a_step_whose_applies_find_the_capture_mutex_held_counts_each_and_the_next_step_lands_the_ends() {
     lost_then_landed(Applied::Certified, true);
@@ -337,7 +340,7 @@ fn an_open_counts_its_lost_placement_and_its_lost_write_and_its_repeat_opens_the
     let mut lost = start;
 
     let busy = storage.pool().capture_lock().unwrap();
-    let (opened, spent) = open_suffix(
+    let (opened, spent) = open_suffix_under_refused_bounds(
         &mut lane,
         &mut possible,
         (read, own),
@@ -357,7 +360,7 @@ fn an_open_counts_its_lost_placement_and_its_lost_write_and_its_repeat_opens_the
         "a lost placement reserves nothing"
     );
 
-    let (opened, spent) = open_suffix(
+    let (opened, spent) = open_suffix_under_refused_bounds(
         &mut lane,
         &mut possible,
         (read, own),
@@ -384,7 +387,7 @@ fn an_open_counts_its_lost_placement_and_its_lost_write_and_its_repeat_opens_the
     let tenure = storage.with_suffix(|log| log.tenure()).unwrap();
     assert_eq!(tenure, None, "the log stays closed");
 
-    let (opened, spent) = open_suffix(
+    let (opened, spent) = open_suffix_under_refused_bounds(
         &mut lane,
         &mut possible,
         (read, own),
@@ -400,7 +403,7 @@ fn an_open_counts_its_lost_placement_and_its_lost_write_and_its_repeat_opens_the
     );
     assert_eq!(logged(storage), stored(&read));
 
-    let (opened, spent) = open_suffix(
+    let (opened, spent) = open_suffix_under_refused_bounds(
         &mut lane,
         &mut possible,
         (read, own),
@@ -448,7 +451,7 @@ fn a_step_and_an_open_count_nothing_over_a_free_or_a_poisoned_capture_mutex() {
         open: 6,
     };
     let mut lost = held;
-    let (read, opened) = open_suffix(
+    let (read, opened) = open_suffix_under_refused_bounds(
         &mut host,
         &mut possible,
         (read, own),
@@ -459,7 +462,7 @@ fn a_step_and_an_open_count_nothing_over_a_free_or_a_poisoned_capture_mutex() {
     .0
     .unwrap();
     append(&storage, 1);
-    let (stepped, due) = suffix_step(
+    let (stepped, due) = suffix_step_under_refused_bounds(
         &mut host,
         &mut possible,
         (read, own),
@@ -480,7 +483,7 @@ fn a_step_and_an_open_count_nothing_over_a_free_or_a_poisoned_capture_mutex() {
     assert_eq!(lost, held, "tries that land leave each count as it was");
 
     poison(&storage);
-    let (stepped, due) = suffix_step(
+    let (stepped, due) = suffix_step_under_refused_bounds(
         &mut host,
         &mut possible,
         (read, own),
@@ -494,7 +497,7 @@ fn a_step_and_an_open_count_nothing_over_a_free_or_a_poisoned_capture_mutex() {
     let mut host = client(&records);
     let read = host.read::<ShardRecord>(record()).unwrap();
     poison(&unplaced);
-    let opened = open_suffix(
+    let opened = open_suffix_under_refused_bounds(
         &mut host,
         &mut possible,
         (read, own),

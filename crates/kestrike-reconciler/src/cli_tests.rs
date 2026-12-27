@@ -6,6 +6,7 @@ use super::{Command, EXIT_CONFIG, EXIT_STATE, EXIT_WITHDRAWN, parse};
 
 const UNIT: &str = include_str!("../kestrike-reconciler.service");
 const CATALOG: &str = include_str!("../../kestrike/src/failover/report/alarms.json");
+const CPU_CHECK: &str = include_str!("../../spdk-sys/native/cpu.c");
 
 fn setting<'a>(unit: &'a str, name: &str) -> Result<&'a str, String> {
     let mut values = unit
@@ -53,6 +54,18 @@ fn restarts_later_than_the_window(unit: &str, catalog: &str) -> Result<bool, Str
 }
 
 #[test]
+fn the_unit_joins_both_streams_in_one_journal_stream() {
+    let streams = |unit: &str| {
+        ["StandardOutput", "StandardError"].map(|name| setting(unit, name).map(str::to_owned))
+    };
+    let joined = [Ok("journal".to_owned()), Ok("inherit".to_owned())];
+    assert_eq!(streams(UNIT), joined);
+    for line in ["\nStandardOutput=journal\n", "\nStandardError=inherit\n"] {
+        assert_ne!(streams(&UNIT.replace(line, "\n")), joined, "{line:?}");
+    }
+}
+
+#[test]
 fn the_unit_restarts_a_run_later_than_the_status_absent_window() {
     assert_eq!(restarts_later_than_the_window(UNIT, CATALOG), Ok(true));
     assert_eq!(
@@ -94,12 +107,158 @@ fn the_unit_starts_a_command_line_that_parses_as_run() {
 }
 
 #[test]
-fn the_unit_restarts_every_exit_but_the_three_that_wait_for_an_operator() {
+fn the_unit_restarts_every_exit_but_the_four_that_wait_for_an_operator() {
     assert_eq!(setting(UNIT, "Restart"), Ok("always"));
     let kept: Vec<Result<u8, _>> = setting(UNIT, "RestartPreventExitStatus")
         .unwrap()
         .split_whitespace()
         .map(str::parse::<u8>)
         .collect();
-    assert_eq!(kept, [Ok(EXIT_CONFIG), Ok(EXIT_WITHDRAWN), Ok(EXIT_STATE)]);
+    let refused: Vec<&str> = CPU_CHECK
+        .lines()
+        .filter_map(|line| line.strip_prefix("#define SPDK_SYS_CPU_REFUSED "))
+        .collect();
+    assert_eq!(refused, ["126"], "the CPU check's one status");
+    let waiting = [Ok(EXIT_CONFIG), Ok(EXIT_WITHDRAWN), Ok(EXIT_STATE), Ok(126)];
+    assert_eq!(kept, waiting);
+}
+
+#[test]
+fn check_and_install_take_their_optional_words_in_any_order_and_each_at_most_once() {
+    let digest = "ab".repeat(32);
+    let parsed = |tail: &[&str]| {
+        let head = ["check", "--config", "/c", "--candidate", "/n"];
+        let words: Vec<String> = head
+            .iter()
+            .chain(tail)
+            .map(|word| (*word).to_owned())
+            .collect();
+        parse(&words)
+    };
+    let host = |number| kestrike::failover::records::Host::new(number).unwrap();
+    let words = |prior: Option<&str>, retire: &[u64], uncompared| crate::check::Words {
+        prior: prior.map(|path| crate::check::Prior {
+            path: PathBuf::from(path),
+            sha256: digest.clone(),
+        }),
+        retire: retire.iter().copied().map(host).collect(),
+        uncompared,
+    };
+    let checked = |prior: Option<&str>, retire: &[u64], uncompared| {
+        Ok(Command::Check {
+            config: PathBuf::from("/c"),
+            candidate: PathBuf::from("/n"),
+            words: words(prior, retire, uncompared),
+        })
+    };
+    assert_eq!(parsed(&[]), checked(None, &[], false));
+    let kept = [
+        "--prior-sha256",
+        &digest,
+        "--retire",
+        "13",
+        "--prior",
+        "/k",
+        "--retire",
+        "7",
+    ];
+    assert_eq!(parsed(&kept), checked(Some("/k"), &[13, 7], false));
+    assert_eq!(
+        parsed(&["--retire", "13", "--uncompared"]),
+        checked(None, &[13], true)
+    );
+    let upper = digest.to_uppercase();
+    let refused: [&[&str]; 14] = [
+        &["--prior"],
+        &["--prior", "/k"],
+        &["--prior-sha256", &digest],
+        &["--prior", "/k", "--prior-sha256", &upper],
+        &["--prior", "/k", "--prior-sha256", &digest, "--prior", "/k"],
+        &["--prior", "/k", "--prior-sha256", &digest, "--uncompared"],
+        &["--uncompared", "--prior", "/k", "--prior-sha256", &digest],
+        &["--retire"],
+        &["--retire", "0"],
+        &["--retire", "+13"],
+        &["--retire", "13 "],
+        &["--retire", "18446744073709551616"],
+        &["--retire", "13", "--retire", "13"],
+        &["--uncompared", "--uncompared"],
+    ];
+    for tail in refused {
+        assert!(parsed(tail).is_err(), "{tail:?}");
+    }
+    let install = |words: &[&str]| {
+        let words: Vec<String> = words.iter().map(|word| (*word).to_owned()).collect();
+        parse(&words)
+    };
+    let head = [
+        "install",
+        "--config",
+        "/c",
+        "--candidate",
+        "/n",
+        "--sha256",
+        &digest,
+        "--lock",
+        "/l",
+    ];
+    let whole = [&head[..], &["--directory", "/d", "--retire", "13"]].concat();
+    let expected = Command::Install {
+        config: PathBuf::from("/c"),
+        candidate: PathBuf::from("/n"),
+        sha256: digest.clone(),
+        lock: PathBuf::from("/l"),
+        directory: PathBuf::from("/d"),
+        words: words(None, &[13], false),
+    };
+    assert_eq!(install(&whole), Ok(expected));
+    let short = [&head[..7], &["--lock", "/l", "--directory", "/d"]].concat();
+    let mut wrong = short.clone();
+    wrong[6] = "abc";
+    for refused in [
+        &head[..],
+        &wrong[..],
+        &[&head[..], &["--directory"]].concat()[..],
+    ] {
+        assert!(install(refused).is_err(), "{refused:?}");
+    }
+    assert!(install(&short).is_ok());
+}
+
+#[test]
+fn an_argument_that_holds_a_control_character_is_refused_and_not_printed() {
+    let forged = "/etc/kestrike\ntick=1 zone=1 /config.json";
+    let digest = "ab".repeat(32);
+    let lines = [
+        vec!["run", "--config", forged],
+        vec!["init", "--config", "/etc/kestrike\u{1b}[2K/config.json"],
+        vec!["check", "--config", "/etc/c.json", "--candidate", forged],
+        vec![
+            "check",
+            "--config",
+            "/etc/c.json",
+            "--candidate",
+            "/etc/d.json",
+            "--prior",
+            forged,
+        ],
+        vec![
+            "install",
+            "--config",
+            "/etc/c.json",
+            "--candidate",
+            "/etc/d.json",
+            "--sha256",
+            digest.as_str(),
+            "--lock",
+            forged,
+            "--directory",
+            "/etc/directory.json",
+        ],
+    ];
+    for line in lines {
+        let args: Vec<String> = line.iter().map(|word| (*word).to_owned()).collect();
+        let refused = parse(&args).expect_err("the command line is refused");
+        assert_eq!(refused, "an argument holds a control character", "{line:?}");
+    }
 }

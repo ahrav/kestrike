@@ -91,9 +91,8 @@
 //! K4 starts from REUSE (`storage` module documentation; obligation record
 //! `mc-event-derived-return-oracle`): an extent returns to the allocator only
 //! after service observes its slot's count at zero. Its histories run over
-//! the two-slot storage, where any held unit leaves the placeable units below
-//! the low watermark: the owner's maintenance evicts the resident, or the
-//! first replacement's publication replaces it.
+//! the two-slot storage, where the owner's maintenance evicts the resident or the
+//! first replacement's publication displaces it.
 //! `k4-reserve-beside-held-slots` publishes a
 //! replacement under its publisher's lease, fills a second replacement, and
 //! reserves a fill of a second key while the lease holds one slot and the
@@ -1323,7 +1322,10 @@ fn reserve_beside_held(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
 fn reserve_with_room(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
     match reserve_other(world, now) {
         Claim::Granted => mark(world, ROOM_GRANTED),
-        Claim::NoSpace | Claim::NoRecord => STAY,
+        Claim::NoSpace | Claim::NoRecord => {
+            rest(world, now);
+            STAY
+        }
         Claim::Other => unformed(world, ROOM_GRANTED),
     }
 }
@@ -1348,7 +1350,7 @@ const K4_BESIDE: [Step; 10] = joined(
     joined::<2, 4, 6>(
         K4_LEASED,
         [
-            step("fill-second", always, fill_second),
+            step("fill-second", rested, fill_second),
             step("reserve-beside-held", always, reserve_beside_held),
             step("incumbent-get", active_put, fresh_get),
             step("incumbent-read", fresh_decided, fresh_exact_b),
@@ -1361,8 +1363,8 @@ const K4_ROOM: [Step; 10] = joined(
     joined::<2, 4, 6>(
         K4_LEASED,
         [
-            step("reserve-with-room", always, reserve_with_room),
-            step("fill-second", always, fill_second),
+            step("reserve-with-room", rested, reserve_with_room),
+            step("fill-second", rested, fill_second),
             step("incumbent-get", active_put, fresh_get),
             step("incumbent-read", fresh_decided, fresh_exact_b),
         ],
@@ -1375,7 +1377,10 @@ const K4_ROOM: [Step; 10] = joined(
 /// pending, repeats the step; every other answer goes to that judgment.
 fn reserve_judged_with_room(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
     match reserve_other(world, now) {
-        Claim::NoSpace => STAY,
+        Claim::NoSpace => {
+            rest(world, now);
+            STAY
+        }
         claim => judge_beside_held(world, claim),
     }
 }
@@ -1383,7 +1388,7 @@ fn reserve_judged_with_room(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
 const K4_ROOM_JUDGED: [Step; 10] = replaced(
     K4_ROOM,
     "reserve-with-room",
-    step("reserve-judged-with-room", always, reserve_judged_with_room),
+    step("reserve-judged-with-room", rested, reserve_judged_with_room),
 );
 
 /// Registers the history's reader, which a closed storage refuses.
@@ -1409,27 +1414,29 @@ pub(super) fn close_storage(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
 /// marks the check, an admitted operation is the violation its rule names,
 /// and any other refusal leaves the premise unformed.
 fn closed_admits_nothing(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
-    match publication(world, now, live_deadline(now), FillPublishError::Closed) {
-        Answer::Refused => {}
-        Answer::Published => {
+    let published = match publication(world, now, live_deadline(now), FillPublishError::Closed) {
+        Answer::Refused => false,
+        Answer::Published => true,
+        Answer::Other => return unformed(world, CLOSED_REFUSED),
+    };
+    let fill = world
+        .storage()
+        .begin_fill(&key(2), CacheVersion(0), 2, &mut budget())
+        .map(|attempt| attempt.abort());
+    let closed = world.history.marks.contains(&STORAGE_CLOSED);
+    match fill {
+        Ok(()) if !published || closed => {
+            return fail(world, Obligation::History, ADMITTED_CLOSED);
+        }
+        _ if published => {
             return fail(
                 world,
                 Obligation::History,
                 "a publication after the cache closed",
             );
         }
-        Answer::Other => return unformed(world, CLOSED_REFUSED),
-    }
-    match world
-        .storage()
-        .begin_fill(&key(2), CacheVersion(0), 2, &mut budget())
-    {
         Err(BeginError::Closed) => {}
-        Ok(attempt) => {
-            attempt.abort();
-            return fail(world, Obligation::History, ADMITTED_CLOSED);
-        }
-        Err(_) => return unformed(world, CLOSED_REFUSED),
+        _ => return unformed(world, CLOSED_REFUSED),
     }
     judge_closed_lookup(world, CLOSED_REFUSED)
 }

@@ -415,13 +415,15 @@ fn the_start_and_the_owner_carry_the_word_they_read_to_the_unit_s_gated_owner() 
     };
     let kept = "    let crash = match crash.recording(var) {\n        Ok(crash) => crash,\n";
     let (start, owner) = (
-        body("pub(crate) fn start_under<"),
+        body("pub(crate) fn start_kinded<"),
         body("pub(crate) fn owner_under("),
     );
     let counted = |body: &str, text: &str| body.matches(text).count();
     assert_eq!((counted(start, kept), counted(owner, kept)), (1, 1));
-    assert_eq!(counted(start, "worded(var, Cased(binder, crash))"), 1);
-    let handed = "served(exercise, given, binder, (records, &crash), armed)";
+    assert_eq!(counted(start, "kinded(var, binder, word, crash)"), 1);
+    let networked = body("\nfn networked(");
+    assert_eq!(counted(networked, "worded(var, Cased(binder, crash))"), 1);
+    let handed = "served(exercise, given, binder, (records, &crash), armed, clock)";
     assert_eq!(counted(owner, handed), 1);
     let served = body("pub(crate) fn served(");
     assert_eq!(counted(served, "\n            (records, crash),\n"), 1);
@@ -461,7 +463,12 @@ fn the_word_record_arms_the_record_and_reaches_the_unit_only_where_set_and_anoth
             ..Given::default()
         };
         let binder = Binder::new(cycle.host.clone(), cycle.state.clone());
-        Worded(Cased(binder, given), hold::Armed::Nothing, None)
+        Worded(
+            Cased(binder, given),
+            hold::Armed::Nothing,
+            None,
+            super::clock::Provider::Scripted,
+        )
     };
     let set = ("KESTRIKE_CELL_ENDINGS".to_owned(), "record".to_owned());
     assert_eq!(owner(true).passed(), [set]);
@@ -470,8 +477,10 @@ fn the_word_record_arms_the_record_and_reaches_the_unit_only_where_set_and_anoth
         "KESTRIKE_CELL_INSTANT",
         "KESTRIKE_CELL_STREAM_ROUNDS",
         "KESTRIKE_CELL_STREAM_PACE_MS",
+        "KESTRIKE_CELL_POINT",
         "KESTRIKE_CELL_ENDINGS",
         "KESTRIKE_CELL_ARM",
+        "KESTRIKE_CELL_CLOCK",
     ];
     assert_eq!(owner(false).read_names(), names);
     let host = Host::system();
@@ -488,7 +497,11 @@ fn the_word_record_arms_the_record_and_reaches_the_unit_only_where_set_and_anoth
     let behind_start = reads.take();
     let owned = owner_under(&looked, caller, &super::commands::ebs, &records);
     assert_eq!((started, owned), (2, 2));
-    let read = ["KESTRIKE_CELL_INSTANT", "KESTRIKE_CELL_ENDINGS"];
+    let read = [
+        "KESTRIKE_CELL_INSTANT",
+        "KESTRIKE_CELL_POINT",
+        "KESTRIKE_CELL_ENDINGS",
+    ];
     assert_eq!(behind_start, read, "the start");
     assert_eq!(*reads.borrow(), read, "the owner");
 }
