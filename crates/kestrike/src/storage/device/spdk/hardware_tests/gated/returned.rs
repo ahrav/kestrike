@@ -42,7 +42,7 @@ use super::commands::{
 use super::hold;
 use super::instant;
 use super::instants::Given;
-use super::owner::{Attacher, Direct, Inside, Restarting, Tenured};
+use super::owner::{Admitting, Attacher, Direct, Inside, Restarting, Tenured};
 use super::relay::Relayed;
 use crate::bind::FreshRecords;
 use crate::failover::evidence::{Pair, RESERVATION_CONFLICT, Registrant};
@@ -648,6 +648,15 @@ impl<'a, R: CellRig<'a>, W: Inside<'a, R>> Inside<'a, R> for Deposed<'a, W> {
 
     fn gated(&mut self, rig: &mut R) -> Result<R::Disk, Refused> {
         self.inner.gated(rig)
+    }
+
+    fn fresh(
+        &mut self,
+        rig: &mut R,
+        local: &FreshRecords<'_>,
+        admitted: Admitting,
+    ) -> Result<(R::Disk, Attacher), Refused> {
+        self.inner.fresh(rig, local, admitted)
     }
 
     fn restart(

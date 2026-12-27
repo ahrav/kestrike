@@ -158,7 +158,7 @@ use super::hold::{
     publications, refuted, summary,
 };
 use super::instant::Instant;
-use super::owner::{Attacher, Inside, Restarting};
+use super::owner::{Admitting, Attacher, Inside, Restarting};
 use crate::bind::FreshRecords;
 use crate::failover::evidence::Pair;
 use crate::failover::records::{FIRST_SLOT_UNIT, ROOT_UNITS};
@@ -3896,6 +3896,15 @@ impl<'a, R: CellRig<'a>, W: Inside<'a, R>> Inside<'a, R> for Attached<'a, W> {
         self.inner.gated(rig)
     }
 
+    fn fresh(
+        &mut self,
+        rig: &mut R,
+        local: &FreshRecords<'_>,
+        admitted: Admitting,
+    ) -> Result<(R::Disk, Attacher), Refused> {
+        self.inner.fresh(rig, local, admitted)
+    }
+
     fn restart(
         &mut self,
         rig: &mut R,
@@ -3959,7 +3968,11 @@ impl<'a, R: CellRig<'a>, W: Inside<'a, R>> Inside<'a, R> for Attached<'a, W> {
         self.inner.unwrap(disk)
     }
 
-    fn single(&self, rig: &R) -> Option<crate::bind::NvmeBinding> {
-        self.inner.single(rig)
+    fn single<'s>(
+        &self,
+        rig: &R,
+        local: &FreshRecords<'s>,
+    ) -> Option<crate::host::incarnation::Single<'s>> {
+        self.inner.single(rig, local)
     }
 }

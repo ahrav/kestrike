@@ -114,7 +114,7 @@ use super::super::cell::state;
 use super::super::cell::tools::{hex, sha256_of};
 use super::super::cell::units::digest_formed;
 use super::instant::Instant;
-use super::owner::{Attacher, Gated, Inside, Restarting, Tenured};
+use super::owner::{Admitting, Attacher, Gated, Inside, Restarting, Tenured};
 use super::reading::{Attached, Owed};
 use crate::bind::{DeviceKind, FreshRecords};
 use crate::failover::evidence::Pair;
@@ -2594,6 +2594,15 @@ impl<'a, R: CellRig<'a>, W: Inside<'a, R>> Inside<'a, R> for Recording<W> {
         self.inner.gated(rig)
     }
 
+    fn fresh(
+        &mut self,
+        rig: &mut R,
+        local: &FreshRecords<'_>,
+        admitted: Admitting,
+    ) -> Result<(R::Disk, Attacher), Refused> {
+        self.inner.fresh(rig, local, admitted)
+    }
+
     fn restart(
         &mut self,
         rig: &mut R,
@@ -2626,8 +2635,12 @@ impl<'a, R: CellRig<'a>, W: Inside<'a, R>> Inside<'a, R> for Recording<W> {
         self.inner.unwrap(inner)
     }
 
-    fn single(&self, rig: &R) -> Option<crate::bind::NvmeBinding> {
-        self.inner.single(rig)
+    fn single<'s>(
+        &self,
+        rig: &R,
+        local: &FreshRecords<'s>,
+    ) -> Option<crate::host::incarnation::Single<'s>> {
+        self.inner.single(rig, local)
     }
 
     /// `laid` holds the record's hold to the layout the tenure runs over ([`Writes::laid`]).

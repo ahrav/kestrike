@@ -13,9 +13,7 @@ use super::super::super::super::gated::commands::{
 };
 use super::super::super::super::gated::crash::{self, Signals, kill_by, released_into};
 use super::super::super::super::gated::instants::{Given, line, recorded};
-use super::super::super::super::gated::owner::{
-    RESTART_PLAYED, RESTART_REFUSED, RestartGated, Restarting,
-};
+use super::super::super::super::gated::owner::RESTART_PLAYED;
 use super::super::super::cap::Capped;
 use super::super::super::commands::{self, Owner, Var, own_euid};
 use super::super::super::device::{Medium, Spdk, no_iommu_allowed};
@@ -573,34 +571,6 @@ pub(super) fn run(case: &str, command: fn(Var<'_>) -> i32) -> ! {
         super::super::super::said::written(&NOTE.replace("<case>", case));
     }
     std::process::exit(status)
-}
-
-impl<'l> RestartGated<'l> for Spdk<'_, 'l> {
-    fn restart_gated(&mut self, held: Restarting<'_>) -> Result<Capped<SpdkDisk<'l>>, Refused> {
-        let refusal = Cell::new(None);
-        let started = self.start_by(
-            (self.pair, Medium::Gate),
-            ArenaRegistration::register,
-            |host, lock, registration, config, _, limits| {
-                SpdkDisk::attach_single_restart(
-                    &host.0,
-                    &lock.0,
-                    registration,
-                    config,
-                    held,
-                    limits,
-                )
-                .inspect_err(|error| refusal.set(Some(format!("{error:?}"))))
-            },
-        );
-        started.map_err(|refused| match refusal.take() {
-            Some(why) => Refused {
-                reason: Some(format!("{RESTART_REFUSED}: {why}")),
-                ..refused
-            },
-            None => refused,
-        })
-    }
 }
 
 pub(super) fn restart_by_cache(dir: &Path, base: &Base) -> Result<(), String> {

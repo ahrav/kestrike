@@ -1,17 +1,26 @@
 use super::super::cell::cap::Capped;
+use super::super::cell::device::requested;
 use super::super::cell::measure::Stopped;
 use super::super::cell::owner::{CellRig, Opened, Refused, variant};
 use super::super::cell::sim::Sim;
-use super::owner::{Attacher, Inside, RESTART_PLAYED, RESTART_REFUSED, Restarting};
+use super::owner::{
+    Admitting, Attacher, Inside, RESTART_PLAYED, RESTART_REFUSED, Restarting, admitting,
+};
 use super::owner_tests::{
     Made, Run, alone as reached, entry, record, rig, shape, shard_record, tenured_by,
 };
 use crate::bind::authority_tests::{Setup, owner_setup};
 use crate::bind::{DeviceKind, FreshRecords, NvmeBinding};
+use crate::failover::admission::AdmissionError;
 use crate::failover::evidence::Pair;
 use crate::failover::records::{LabelState, Reach};
+use crate::failover::restart::LocalSource;
 use crate::failover::single_reach::HoldSource;
+use crate::host::fencer::Admit;
+use crate::host::incarnation::Single;
+use crate::storage::SpdkAttachError;
 use crate::storage::device::sim::SimDisk;
+use crate::storage::device::spdk::connect::{Compared, FreshAdmission};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::{Operation, ReservationLimits};
 use serde_json::json;
@@ -24,6 +33,8 @@ pub(super) struct Alone {
     restarts: u32,
     at_restart: Option<Box<dyn FnMut()>>,
     rig_bound: bool,
+    refusals: Option<Rc<RefCell<Vec<String>>>>,
+    freshes: u32,
 }
 
 impl<'a> Inside<'a, Sim<'a>> for Alone {
@@ -61,8 +72,27 @@ impl<'a> Inside<'a, Sim<'a>> for Alone {
         disk
     }
 
-    fn single(&self, _: &Sim<'a>) -> Option<NvmeBinding> {
-        self.mapped.clone()
+    fn single<'s>(&self, rig: &Sim<'a>, local: &FreshRecords<'s>) -> Option<Single<'s>> {
+        let depth = rig.planner().table_depth;
+        let mapped = self.mapped.clone()?;
+        let Some(refusals) = self.refusals.clone() else {
+            return Some(assumed(local.lock, mapped, depth));
+        };
+        let Single { mapped, mut admit } = admitting(mapped, local, depth);
+        let admit = Box::new(move |reach| {
+            admit(reach).inspect_err(|refusal| refusals.borrow_mut().push(format!("{refusal:?}")))
+        });
+        Some(Single { mapped, admit })
+    }
+
+    fn fresh(
+        &mut self,
+        rig: &mut Sim<'a>,
+        _: &FreshRecords<'_>,
+        _: Admitting,
+    ) -> Result<(Capped<SimDisk>, Attacher), Refused> {
+        self.freshes += 1;
+        self.gated(rig).map(|disk| (disk, Attacher::Rig))
     }
 
     fn restart(
@@ -84,7 +114,7 @@ impl<'a> Inside<'a, Sim<'a>> for Alone {
         if let Some(control) = rig.control() {
             control.state_single_reach(own, reach);
         }
-        Ok((capped, Attacher::Restart))
+        Ok((capped, Attacher::Cache(Compared::assumed())))
     }
 }
 
@@ -92,6 +122,21 @@ impl Made for Alone {
     fn made() -> Self {
         alone(&reached().expect("a case that names the device's kind"))
     }
+}
+
+fn assumed(lock: &crate::bind::OwnerLock, mapped: NvmeBinding, depth: u16) -> Single<'_> {
+    let entry = mapped.clone();
+    let admit: Admit<'_> = Box::new(move |_| {
+        let locked = lock.mappings().ok().and_then(|mappings| mappings.nvme);
+        if locked.as_ref() != Some(&entry) {
+            return Err(SpdkAttachError::Authority(AdmissionError::Binding));
+        }
+        let record = LocalSource::local(lock)
+            .map_err(|_| SpdkAttachError::Authority(AdmissionError::Record))?;
+        let authority = crate::bind::AttachAuthority::of(record, entry.clone());
+        Ok(FreshAdmission::of(authority, requested(depth)))
+    });
+    Single { mapped, admit }
 }
 
 fn reach_of(mapped: &NvmeBinding) -> Reach {
@@ -115,6 +160,8 @@ fn alone(mapped: &NvmeBinding) -> Alone {
         restarts: 0,
         at_restart: None,
         rig_bound: false,
+        refusals: None,
+        freshes: 0,
     }
 }
 
@@ -417,4 +464,86 @@ fn a_local_record_an_entry_or_a_reach_that_disagrees_is_refused_by_the_attach_wi
         (&open["open"], &open["reason_code"]),
         (&json!("refused"), &json!("Authority"))
     );
+}
+
+const KEY: [u8; 32] = [5; 32];
+
+fn prepared(row: usize, bdf: &str) -> Setup {
+    use super::authority::{Assigned, assigned};
+    let mut setup = crate::storage::device::spdk::attach_tests::recorded_owner_attach(row, bdf);
+    for name in ["host.key", "assignment", "authority"] {
+        std::fs::remove_file(setup.state.join(name)).unwrap();
+    }
+    let mapped = setup.lock.mappings().unwrap().nvme.unwrap();
+    let signed = Assigned {
+        zone: "us-east-1a".to_owned(),
+        reach: reach_of(&mapped),
+    };
+    let record = crate::failover::fresh::tests::local_record();
+    let laid = assigned(&mut setup.lock, &record, (&signed, &KEY));
+    assert_eq!(laid, Ok(()));
+    setup
+}
+
+#[test]
+fn the_cache_s_admission_refuses_another_volume_s_assignment_and_a_missing_one_ahead_of_the_bump() {
+    use std::os::unix::fs::PermissionsExt;
+    let other = |setup: &Setup| {
+        let path = setup.state.join("assignment");
+        let laid = setup.lock.verified_assignment().unwrap();
+        let moved = crate::failover::assignment::Assignment {
+            volume: "vol-0fffffffffffffff0".to_owned(),
+            ..laid.fields().clone()
+        };
+        std::fs::remove_file(&path).unwrap();
+        std::fs::write(&path, moved.sign(&KEY).unwrap()).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    };
+    let missing = |setup: &Setup| {
+        std::fs::remove_file(setup.state.join("assignment")).unwrap();
+    };
+    let laid = |_: &Setup| {};
+    type Change<'c> = &'c dyn Fn(&Setup);
+    let cases: [(Change<'_>, Option<&str>); 3] = [
+        (&other, Some("Authority(Volume)")),
+        (&missing, Some("Authority(Assignment(Length))")),
+        (&laid, None),
+    ];
+    let rows = [
+        (DeviceKind::Nvme, 1, "0000:6d:10.1"),
+        (DeviceKind::Hdd, 3, "0000:6d:10.3"),
+    ];
+    for (kind, row, bdf) in rows {
+        let _supplied = crate::storage::device::assume_supplies(kind);
+        let arena = shape().arena(TestPlatform::heap(4096));
+        for (change, refusal) in cases {
+            let setup = prepared(row, bdf);
+            let mapped = setup.lock.mappings().unwrap().nvme.unwrap();
+            assert_eq!(mapped.kind, kind, "premise");
+            change(&setup);
+            let refusals = Rc::new(RefCell::new(Vec::new()));
+            let mut inside = Alone {
+                refusals: Some(Rc::clone(&refusals)),
+                ..alone(&mapped)
+            };
+            let (mut rig, drivers) = rig(&arena);
+            let tenured = tenured_by(&mut rig, &mut inside, &setup, Run::of(1));
+            let ended = (tenured.open, tenured.code.as_str());
+            let started = (drivers.get(), inside.freshes, inside.restarts);
+            let bumps = shard_record(&setup).attempts;
+            let row = format!("{kind:?}, {refusal:?}: {tenured:?}");
+            match refusal {
+                Some(refusal) => {
+                    assert_eq!(ended, (Opened::Refused, "Exit::Rerun Unactivated"), "{row}");
+                    assert_eq!(*refusals.borrow(), [refusal], "{row}");
+                    assert_eq!((started, bumps), ((0, 0, 0), 0), "{row}");
+                }
+                None => {
+                    assert_eq!(ended, (Opened::Cold, "opened fresh"), "{row}");
+                    assert!(refusals.borrow().is_empty(), "{row}");
+                    assert_eq!((started, bumps), ((1, 1, 0), 1), "{row}");
+                }
+            }
+        }
+    }
 }

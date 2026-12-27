@@ -20,8 +20,8 @@ use super::super::cell::owner::{CellRig, FORM, MARKED, Opened, Refused, Shape};
 use super::super::cell::sim::Sim;
 use super::super::cell::state;
 use super::owner::{
-    BOUNDS, Direct, Gated, Inside, Publisher, Recorded, Tenured, admitted, boot_ticks, endpoint,
-    receive_buffers, records, tenure,
+    Admitting, Attacher, BOUNDS, Direct, Gated, Inside, Publisher, Recorded, Tenured, admitted,
+    boot_ticks, endpoint, receive_buffers, records, tenure,
 };
 use super::sizing::{self, Pattern, Wide};
 use crate::bind::FreshRecords;
@@ -159,6 +159,15 @@ impl<'a> Inside<'a, Sim<'a>> for Doubled {
             Some(refused) => Err(refused),
             None => rig.driver(),
         }
+    }
+
+    fn fresh(
+        &mut self,
+        rig: &mut Sim<'a>,
+        _: &FreshRecords<'_>,
+        _: Admitting,
+    ) -> Result<(Capped<SimDisk>, Attacher), Refused> {
+        self.gated(rig).map(|disk| (disk, Attacher::Rig))
     }
 
     fn binds(&self, _: &Sim<'a>, _: &FreshRecords<'_>) -> Result<(), String> {
@@ -1106,20 +1115,23 @@ fn the_gated_connect_starts_the_device_rig_s_driver_under_the_medium_gate_ahead_
     let owner = include_str!("owner.rs");
     let device = include_str!("../cell/device.rs");
 
-    let opens = "\n    let connect = |built: Option<&crate::bind::NvmeBinding>| {\n";
+    let opens = "\n    let connect = |kept: Option<Kept>| {\n";
     let connect = body(owner, opens, "\n    };\n");
-    let handed = "None=>{letstarted=inside.borrow_mut().gated(&mut**rig.borrow_mut());\
+    let handed = "_=>{letstarted=inside.borrow_mut().gated(&mut**rig.borrow_mut());\
                   started.map(|disk|(disk,Attacher::Rig))}};matchstarted{\
-                  Ok((capped,_))=>{letcapped=inside.borrow_mut().wrap(capped,pair);\
-                  Ok((Relayed::tapped(capped,tap),pair))}";
+                  Ok((capped,attacher))=>{letcapped=inside.borrow_mut().wrap(capped,pair);\
+                  Ok((Relayed::tapped(capped,tap),pair,attacher))}";
     assert_eq!(connect.matches(handed).count(), 1, "{connect}");
     // A restart over a device that one host reaches takes its driver from the adapter's `restart`, with the
     // record the connect read, the reach the incarnation's read named and the entry the fencer kept.
-    let restarted = "letrestart=held.ok().zip(restarting.get()).zip(built);letstarted=matchrestart{\
-                     Some(((record,reach),entry))=>{letheld=(record,reach,entry);letstarted=\
+    let restarted = "letrestart=held.ok().zip(restarting.get());letstarted=match(kept,restart){\
+                     (Some(Kept::Admission(admitted)),_)=>{letadmitted=(admitted,reach);\
+                     (inside.borrow_mut()).fresh(&mut**rig.borrow_mut(),&gated.local,admitted)}\
+                     (Some(Kept::Built(entry)),Some((record,reach)))=>{letheld=(record,reach,&entry);\
+                     letstarted=\
                      (inside.borrow_mut()).restart(&mut**rig.borrow_mut(),&gated.local,held);";
     assert_eq!(connect.matches(restarted).count(), 1, "{connect}");
-    assert_eq!(connect.matches("rig.borrow_mut()").count(), 2, "{connect}");
+    assert_eq!(connect.matches("rig.borrow_mut()").count(), 3, "{connect}");
     assert_eq!(connect.matches("Relayed::tapped(").count(), 1, "{connect}");
     // The tenure's one fencer is the incarnation's: the gated owner hands its connect to the incarnation's device
     // and builds no fencer of its own. The incarnation's file builds a fencer at two places, the sequence's in
@@ -1155,15 +1167,27 @@ fn the_gated_connect_starts_the_device_rig_s_driver_under_the_medium_gate_ahead_
     let forward = "fngated(&mutself,rig:&mutR)->Result<R::Disk,Refused>{self.inner.gated(rig)}";
     let (mut starts, mut forwards) = (0, 0);
     let (mut restarts, mut inner_restarts) = (0, 0);
+    let (mut freshes, mut inner_freshes) = (0, 0);
     for (path, source) in &tree {
         assert!(!calls(source, "driver"), "{path}");
         assert!(!calls(source, "canary"), "{path}");
         let text = tokens(source).concat();
+        assert_eq!(text.matches(".start_by(").count(), 0, "{path}");
         starts += text.matches("fngated(").count();
         forwards += text.matches(forward).count();
         restarts += text.matches("fnrestart(").count();
         inner_restarts += text.matches("{self.inner.restart(rig,local,held)}").count();
+        freshes += text.matches("fnfresh(").count();
+        inner_freshes += text
+            .matches("{self.inner.fresh(rig,local,admitted)}")
+            .count();
     }
+    assert_eq!(
+        (freshes, inner_freshes),
+        (5, 3),
+        "the fresh start: the trait's, the device adapter's, and the three adapters that hand on their inner \
+         adapter's"
+    );
     assert_eq!(
         (restarts, inner_restarts),
         (5, 3),
@@ -1184,19 +1208,46 @@ fn the_gated_connect_starts_the_device_rig_s_driver_under_the_medium_gate_ahead_
     let adapted = "fngated(&mutself,rig:&mutSpdk<'a,'l>)->Result<Capped<SpdkDisk<'l>>,Refused>{\
                    rig.start_gated()}";
     assert_eq!(direct.matches(adapted).count(), 1, "{direct}");
-    let restart = "rig.restart_gated(held).map(|disk|(disk,Attacher::Restart))";
+    let admission = "letmapped=rig.lock.0.mappings().ok()?.nvme?;\
+                     ifcrate::bind::identity_reach(mapped.kind,mapped.pci)==Reach::Shared{returnNone;}\
+                     Some(admitting(mapped,local,rig.depth))";
+    assert_eq!(direct.matches(admission).count(), 1, "{direct}");
+    let fresh = "connected(rig,FRESH_REFUSED,|host,lock,registration|{\
+                 connect_single_fresh(host,lock,metadata,registration,admitted,reach,limits)})";
+    assert_eq!(direct.matches(fresh).count(), 1, "{direct}");
+    let restart = "connected(rig,RESTART_REFUSED,|host,lock,registration|{\
+                   connect_single_restart(host,lock,registration,config,held,limits)})";
     assert_eq!(direct.matches(restart).count(), 1, "{direct}");
-    let kinds = tokens(include_str!("../cell/binding/kinds/gated.rs")).concat();
-    let attach = "letstarted=self.start_by((self.pair,Medium::Gate),ArenaRegistration::register,\
-                  |host,lock,registration,config,_,limits|{\
-                  SpdkDisk::attach_single_restart(&host.0,&lock.0,registration,config,held,limits,)";
-    assert_eq!(
-        kinds.matches(attach).count(),
-        1,
-        "the device rig's restart attach"
+    let admitting = body(owner, "\npub(crate) fn admitting<'s>(\n", "\n}\n");
+    let admit = "letadmit=Box::new(move|reach|{admit_fresh(host,lock,metadata,config,reach)";
+    assert_eq!(admitting.matches(admit).count(), 1, "{admitting}");
+    let connected = body(owner, "\nfn connected<'a, 'l>(\n", "\n}\n");
+    let steps = [
+        "letregistered=ArenaRegistration::register(rig.env,rig.arena,policy);",
+        "matchconnect(&rig.host.0,lock,&mutregistration){",
+        "Err(ConnectError::Attach(error))=>{",
+        ".and_then(|watchdog|registration.unregister(&watchdog).ok());\
+         rig.unstopped|=undone.is_none();returnErr(Refused{",
+        "rig.registration=Some(registration);",
+        "returnErr(halted(rig,disk,refused)),",
+        "matchCapped::new(disk,rig.bytes){",
+        "Err((error,disk))=>Err(halted(rig,disk,Refused::new(variant(&error)))),",
+    ];
+    let places = steps.map(|step| connected.find(step).unwrap_or_else(|| panic!("{step}")));
+    assert!(
+        places.is_sorted(),
+        "the registration stands in the rig ahead of every stop: {places:?}"
     );
-    assert_eq!(kinds.matches("attach_single_restart(").count(), 1);
-    assert_eq!(kinds.matches(".start_by(").count(), 1);
+    assert_eq!(connected.matches("rig.registration=").count(), 1);
+    let halted = body(owner, "\nfn halted<'l>(", "\n}\n");
+    assert_eq!(
+        halted.matches("rig.stop_driver(whole)").count(),
+        1,
+        "{halted}"
+    );
+    let kinds = tokens(include_str!("../cell/binding/kinds/gated.rs")).concat();
+    assert_eq!(kinds.matches("attach_single_restart(").count(), 0);
+    assert_eq!(kinds.matches(".start_by(").count(), 0);
 
     let start = body(
         device,
@@ -2174,6 +2225,15 @@ impl<'a> Inside<'a, Sim<'a>> for Swapping<'_> {
 
     fn gated(&mut self, rig: &mut Sim<'a>) -> Result<Capped<SimDisk>, Refused> {
         Inside::<Sim<'a>>::gated(&mut *self.doubled, rig)
+    }
+
+    fn fresh(
+        &mut self,
+        rig: &mut Sim<'a>,
+        _: &FreshRecords<'_>,
+        _: Admitting,
+    ) -> Result<(Capped<SimDisk>, Attacher), Refused> {
+        self.gated(rig).map(|disk| (disk, Attacher::Rig))
     }
 
     fn binds(&self, rig: &Sim<'a>, local: &FreshRecords<'_>) -> Result<(), String> {
@@ -5068,6 +5128,15 @@ impl<'a> Inside<'a, Sim<'a>> for Shifting {
         Inside::<Sim<'a>>::gated(&mut self.doubled, rig)
     }
 
+    fn fresh(
+        &mut self,
+        rig: &mut Sim<'a>,
+        _: &FreshRecords<'_>,
+        _: Admitting,
+    ) -> Result<(Capped<SimDisk>, Attacher), Refused> {
+        self.gated(rig).map(|disk| (disk, Attacher::Rig))
+    }
+
     fn binds(&self, rig: &Sim<'a>, local: &FreshRecords<'_>) -> Result<(), String> {
         self.doubled.binds(rig, local)
     }
@@ -7130,6 +7199,15 @@ impl<'a> Inside<'a, Replanned<'a>> for Doubled {
 
     fn gated(&mut self, rig: &mut Replanned<'a>) -> Result<Capped<SimDisk>, Refused> {
         Inside::<Sim<'a>>::gated(self, &mut rig.sim)
+    }
+
+    fn fresh(
+        &mut self,
+        rig: &mut Replanned<'a>,
+        _: &FreshRecords<'_>,
+        _: Admitting,
+    ) -> Result<(Capped<SimDisk>, Attacher), Refused> {
+        self.gated(rig).map(|disk| (disk, Attacher::Rig))
     }
 
     fn binds(&self, rig: &Replanned<'a>, local: &FreshRecords<'_>) -> Result<(), String> {
