@@ -1491,36 +1491,10 @@ pub fn held_load_status(
     })
 }
 
-/// The parked status of a request to retire that ended an incarnation ahead of serving (REQUEST-PARK), for the
-/// volume of `holder` and the run `run`: phase `Parked` with no tenure, the label of `exit`, `target` the
-/// `(g, owner, E)` the request names, and `entry` under the role `Owner`, the status's phase and its label. `None`
-/// for every exit other than [`Exit::Retire`].
-fn request_status(
-    (holder, shard, run): (&Holder, Shard, Run),
-    exit: &Exit,
-    entry: VolumeEntry,
-) -> Option<Status> {
-    let Exit::Retire(target) = *exit else {
-        return None;
-    };
-    let ended = Some(Exited::from(exit));
-    let entry = VolumeEntry {
-        role: Some(RecordedRole::Owner),
-        phase: Some(Phase::Parked),
-        ended,
-        ..entry
-    };
-    Some(Status {
-        target: Some(target),
-        entry: Some(entry),
-        ended,
-        ..Status::idle(shard, holder.volume, run, Phase::Parked)
-    })
-}
-
 /// The parked status of an incarnation whose fresh first acquisition refused with a request to retire
 /// (REQUEST-PARK): `exit` is [`Exit::Retire`], and the last attempt `recovery` reads is a refused one of kind
-/// `fresh`, as [`recover`] left it for the incarnation that ended with `exit`. The entry holds the recovery part
+/// `fresh`, as [`recover`] left it for the incarnation that ended with `exit`. The status is the one `early_end`
+/// builds in the phase `Parked`, with the request's `(g, owner, E)` as its target. The entry holds the recovery part
 /// `recovery` reads at `now_us`: kind `fresh`, outcome `refused`, the refusal's check, the next step `flip` and
 /// the store class of a check that has one. The sequence acquired no tenure and built no serving authority, so the
 /// entry names no tenure and no serving state and holds no flip flag: the zone loop joins it to no shard and reads
@@ -1534,14 +1508,13 @@ pub(super) fn fresh_request_status(
     recovery: &RecoveryStatus,
     now_us: u64,
 ) -> Option<Status> {
+    let Exit::Retire(target) = *exit else {
+        return None;
+    };
     let part = recovery.recovery(now_us);
     let refused =
         part.kind == Some(RecoveryKind::Fresh) && part.outcome == Some(RecoveryOutcome::Refused);
-    let entry = VolumeEntry {
-        recovery: part,
-        ..VolumeEntry::unobserved(key.0.volume, key.1)
-    };
-    request_status(key, exit, entry).filter(|_| refused)
+    refused.then(|| early_end(key, (Phase::Parked, exit), Some(target), (None, part)))
 }
 
 /// What a bring-up that ended short of `Live` reads of the owner in its custody for the entry of its request to
@@ -1556,9 +1529,10 @@ pub(super) type Risen = (
 
 /// The parked status of an incarnation whose bring-up ended short of `Live` with a request to retire
 /// (REQUEST-PARK): `exit` is [`Exit::Retire`], `risen` is what the owner in the bring-up's custody reads of its
-/// tenure and of its authority, and `metadata` is the metadata outcome of its volume. The entry holds the tenure's
-/// `(g, a)`, the authority's state, its flip flag and its withdrawal, the metadata outcome and the recovery part
-/// `recovery` reads at `now_us`, for the sequence that acquired the tenure. The zone loop reads the request from
+/// tenure and of its authority, and `metadata` is the metadata outcome of its volume. The status is the one
+/// `early_end` builds in the phase `Parked`, with the request's `(g, owner, E)` as its target. The entry holds the
+/// tenure's `(g, a)`, the authority's state, its flip flag and its withdrawal, the metadata outcome and the recovery
+/// part `recovery` reads at `now_us`, for the sequence that acquired the tenure. The zone loop reads the request from
 /// those fields, as it reads a serving owner's: a flip flag, or metadata `foreign-format` beside a state that
 /// stands on a shard of shared reach. The entry's other flags that a serving state makes readable, readiness
 /// withheld among them, are read at a clock sample or by serving duties, which this end has none of, and stay
@@ -1570,17 +1544,23 @@ pub(super) fn short_request_status(
     recovery: RecoveryStatus,
     now_us: u64,
 ) -> Option<Status> {
+    let Exit::Retire(target) = *exit else {
+        return None;
+    };
     let (tenure, state, flip, withdrawal) = risen;
+    let read = (Some(Metadata::from(&metadata)), recovery.recovery(now_us));
+    let status = early_end(key, (Phase::Parked, exit), Some(target), read);
     let entry = VolumeEntry {
         tenure: Some(tenure),
         serving: Some(state),
         flip: flip.is_some(),
         withdrawal: withdrawal.map(Withdrawal::from),
-        metadata: Some(Metadata::from(&metadata)),
-        recovery: recovery.recovery(now_us),
-        ..VolumeEntry::unobserved(key.0.volume, key.1)
+        ..status.entry?
     };
-    request_status(key, exit, entry)
+    Some(Status {
+        entry: Some(entry),
+        ..status
+    })
 }
 
 /// The final status of an early end (EARLY-END), for the volume of `holder` and the run `run`: phase `phase` with no
