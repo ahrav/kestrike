@@ -4459,8 +4459,7 @@ pub(super) fn stopped_read(of: &super::restarting::Incarnation) -> bool {
 /// The takeover a held restart caused, if the run holds one. A restart that ends `Exit::Held` publishes its hold, and
 /// the standby the shard record names then takes the shard over on its agent's nomination. The takeover counts when
 /// it ran in that standby's process on its host, at or after the first restart of `restarts` held at its recovery
-/// target under the record it read, which in the lost-write cell is a hold at the coverage check of a restart that
-/// sent its bump ([`wrote_record`]), and inside the
+/// target under the record it read, and inside the
 /// cell's store window `during`, read the attempt count the held restart read, and returned a tenure by one write of
 /// the shard record ([`swapped`]) that the shard activated ([`opened`]). The first such takeover counts; the cell's
 /// shard moves once.
@@ -4491,20 +4490,10 @@ fn superseding<'a>(
             read.owner.get() == of.host && at == held
         })
     };
-    // The lost-write cell's restart holds at its coverage fencing, which reads the record its bump left unchanged.
-    // A restart reaches that check only after its bump returned, so the hold is of a restart that sent the bump.
-    let lost = report.config.scenario.restart_cell() == Some(super::restarting::Cell::LostWrite);
-    let scripted = |of: &super::restarting::Incarnation| {
-        let coverage = Some(crate::failover::report::RecoveryCheck::Coverage);
-        let fenced = matches!(of.ending, Ending::Refused { check, .. } if check == coverage);
-        !lost || (wrote_record(of) && fenced)
-    };
     let mut held = restarts.iter();
-    let held = held.find(|of| {
-        let holds =
-            matches!(of.ending, Ending::Refused { held: Some(held), .. } if holds(of, held));
-        holds && scripted(of)
-    })?;
+    let held = held.find(
+        |of| matches!(of.ending, Ending::Refused { held: Some(held), .. } if holds(of, held)),
+    )?;
     let own = own_incarnations(report, (faulted, standby), |cell| cell.standby);
     own.into_iter().find(|of| {
         let caused = of.round >= held.round && of.from == held.from;
