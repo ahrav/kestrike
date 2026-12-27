@@ -2880,6 +2880,7 @@ fn a_damaged_root_plant_at_a_cell_that_holds_no_earlier_format_plants_nothing() 
     assert_eq!(hosts::expected(&report), Verdict::Pass);
 }
 
+/// Each volume has its own per-member attempt counts.
 #[test]
 fn a_hold_on_a_replacement_volume_counts_from_its_fresh_activation() {
     use crate::failover::report::RecoveryRefusal;
@@ -2892,13 +2893,17 @@ fn a_hold_on_a_replacement_volume_counts_from_its_fresh_activation() {
     let _agent = super::AgentPlant::set(&config);
     let _inline = Inline::set();
     let ran = fleet.play_script_with(draws, |fleet, live, slots| {
+        let future = (fleet.topology.members.iter())
+            .position(|of| of.host.get() == H1)
+            .expect("H1's member");
+        assert_eq!(
+            fleet.cells[FAULTED].attempt(future),
+            1,
+            "H1's one attempt on the volume s3 loses"
+        );
         fleet.run_hosts(live, slots)?;
         let member = fleet.cells[FAULTED].holder;
-        assert_eq!(
-            fleet.topology.members[member].host.get(),
-            H1,
-            "the loop's Replace names H1"
-        );
+        assert_eq!(member, future, "the loop's Replace names H1");
         let held_on_the_lost_volume =
             (fleet.log.held.iter()).any(|&(_, host, shard)| (host, shard) == (H3, S3));
         assert!(held_on_the_lost_volume, "{:?}", fleet.log.held);
