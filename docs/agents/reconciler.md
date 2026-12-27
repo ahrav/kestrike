@@ -1334,8 +1334,21 @@ lowercase hexadecimal digits): the report key and the planned-request key of
 every listed host, and no other kind of key. A file of format 1, which holds
 report keys alone, is refused by its format. Its
 `zone` must be the configuration's. A shard's `layout` (`units`, `slots`,
-`slot_units`, `entries`) is the layout of its standing volumes, and a
-replacement of a lost volume takes it. The load holds each layout to the
+`slot_units`, `entries`) is the layout of its standing volumes. A
+replacement of a lost volume takes the layout that the lost volume's record
+holds, which is the layout the shard's owner vets a volume against, and it
+starts only while the directory states the same layout for the shard. Where
+the two differ, the loop opens no receipt: its replace step ends each tick
+with the alarm `Step(Layout(Tag { listed }))`, whose `listed` is the record's
+layout, the tick counts it under `zones.events.errors.layout`, the shard's
+row reads `Replacing` at `Open` with no blocker, and the shard stays on its
+lost volume. Of the two the operator restates the directory's: a directory
+file of a higher `version` whose `layout` of the shard is the `layout:` line
+that `kestrike-record` prints for the lost volume. The same count rises, with
+the same row, where the adapter's volume spec refuses the layout
+(`Provider::admits`): the step asks the adapter ahead of its write credit and
+of the receipt, and starts the replacement on the first tick the adapter
+admits the layout. The load holds each layout to the
 floor of a recorded layout and no further: it does not check that a volume of
 the layout can be created. A layout can be created where its delta region,
 `units` less 9 and less `slots` times `slot_units`, holds 6 blocks or more,
@@ -1348,7 +1361,9 @@ created starts and serves. Where its active volume is then lost, the loop
 makes no replacement: its replace step ends each tick with the alarm
 `Step(Layout(TooFewDeltaBlocks { units, least }))`, or the layout's other
 refusal, the tick counts it under `zones.events.errors.layout`, and the shard
-stays on its lost volume. The operator then restates the shard's `layout` in a
+stays on its lost volume. The record's own layout can be created for no
+volume there, so for such a shard alone the replacement takes the layout the
+directory states: the operator restates the shard's `layout` in a
 directory file of a higher `version`, once the owner's plan is changed with
 it, and `install` puts it in place. The directory checks of
 `zone_loop::directory` apply. An error about the file quotes none of its
