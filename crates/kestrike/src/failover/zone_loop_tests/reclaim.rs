@@ -37,6 +37,9 @@ use super::world::{AttachFault, DetachFault, Event};
 #[path = "stated.rs"]
 mod stated;
 
+#[path = "relisted_slot.rs"]
+mod relisted_slot;
+
 pub(super) fn gone(cell: &Cell, number: u32, host: Host) -> bool {
     let held = cell.volume(number);
     held.latest(host)

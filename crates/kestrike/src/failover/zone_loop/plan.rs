@@ -3519,7 +3519,9 @@ impl<'a> Zone<'a> {
         let exiting = |host| {
             let ended = |(_, entry): (u32, &AttachmentEvent)| entry.kind == EventKind::Ended;
             let ends = || active.live(host).is_some() && reclaimable(&records.record, host);
-            let held = active.latest_entry(host).is_some_and(ended) || ends();
+            let held = active.latest_entry(host).is_some_and(ended)
+                || ends()
+                || self.relists(records, host);
             held && self.exits(records, host) != Some(false)
         };
         let stays =
@@ -3527,6 +3529,11 @@ impl<'a> Zone<'a> {
         records.record.reach == Reach::Shared
             && records.record.storable()
             && self.census.releases(&records.record, stays)
+    }
+
+    fn relists(&self, records: &ShardRecords, host: Host) -> bool {
+        let gone = relist_ready(&records.active, host, &self.peers, self.stated.rows(), &[]);
+        gone.is_some_and(|(_, instance)| self.shows(records, instance) != Some(false))
     }
 
     /// The releases of the shards outside `reserving` and outside the withheld shards whose entry
