@@ -56,6 +56,10 @@ impl Following {
             self.ended = Some(unit);
         }
     }
+
+    pub(super) fn out(&self) -> u32 {
+        self.out
+    }
 }
 
 impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {

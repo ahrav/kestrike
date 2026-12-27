@@ -54,7 +54,7 @@ use crate::net::{
     Status, UploadOutcome,
 };
 use crate::storage::checkpoint::SlotReader;
-use crate::storage::device::identify_fixture::{NVME_CD01, facts_sized};
+use crate::storage::device::identify_fixture::{HDD_8061, NVME_CD01, facts_sized};
 use crate::storage::device::sim::{
     Media, Mode, SCRIPT, SimConfig, SimControl, Stage, StatusForm, media, sim_attached,
 };
@@ -1718,18 +1718,28 @@ fn single_reach_tenure(
     volume: &Volume,
     script: &mut dyn for<'r, 'm> FnMut(&mut Round<'r, 'm>),
 ) -> Exit {
-    let _assumed = assume_label(DeviceKind::Nvme);
+    let device = (DeviceKind::Nvme, nvme_facts(bytes));
+    single_reach_tenure_on(device, plan, bytes, volume, script)
+}
+
+fn single_reach_tenure_on(
+    (kind, facts): (DeviceKind, AttachFacts),
+    plan: &Plan,
+    bytes: u64,
+    volume: &Volume,
+    script: &mut dyn for<'r, 'm> FnMut(&mut Round<'r, 'm>),
+) -> Exit {
+    let _assumed = assume_label(kind);
     let (storage, arena) = initialized(plan, Role::Fresh);
     let sim = SimConfig {
         seed: 7,
         capacity: bytes,
         queue_depth: plan.spdk().queue_depth,
-        max_transfer: 131_072,
+        max_transfer: AttachShape::expected_grant(kind),
         form: StatusForm::Kernel,
         mode: Mode::Direct,
         script: SCRIPT,
     };
-    let facts = nvme_facts(bytes);
     let (disk, control) = sim_attached(sim, Rc::clone(&volume.media), facts);
     let (record, own) = (volume.shard(), fresh_own());
     control.state_single_reach(own, record.reach);
@@ -1802,6 +1812,102 @@ fn an_owner_from_an_nvme_plan_is_live_under_the_serving_gate_and_publishes_a_put
         7 + 1,
         "seven write slots and the unclaimed metadata slot"
     );
+}
+
+fn hdd_facts(capacity: u64) -> AttachFacts {
+    let facts = facts_sized(HDD_8061, capacity / 512);
+    let (name, pci) = (String::new, mapped(DeviceKind::Hdd).pci);
+    DeviceAcceptance::form_over(DeviceKind::Hdd, name(), name(), pci, facts, true).0
+}
+
+#[test]
+fn a_put_on_an_hdd_plan_keeps_its_ready_behind_a_read_that_does_not_end_and_publishes_a_second_later()
+ {
+    use crate::storage::device::Operation;
+    use crate::storage::owner_fixture::last_read;
+    let config = Config {
+        volume_bytes: 1 << 24,
+        object_bytes: 253_888,
+        ..six_keys()
+    };
+    let plan = planned_on(&config, DeviceKind::Hdd).expect("the configuration plans");
+    assert_eq!((plan.owner.put.puts, plan.owner.put.peer_puts), (4, 2));
+    let record = VolumeRecord {
+        layout: plan.layout(),
+        ..volume_record()
+    };
+    let shard = first_generation(single(fresh_tests::shard_record(0), Reach::Attached));
+    let volume = Volume {
+        store: created(shard, |shared| fresh_tests::store(shared, record)),
+        media: media(config.volume_bytes),
+        registry: shared_table(Vec::new()),
+    };
+    let objects = [vec![0x5A_u8; 4_000], vec![0xA5_u8; 4_000]];
+    let (mut upload, mut fetch, mut fetched) = (None, None, None);
+    let (mut first, mut second) = (None, None);
+    let (mut reads, mut held) = (None, None);
+    let (mut begun, mut ended) = (0, 0);
+    let script = &mut |round: &mut Round<'_, '_>| {
+        let (filler, reader) = round.clients.split_at_mut(1);
+        let (filler, reader) = (&mut filler[0], &mut reader[0]);
+        if first.is_none() {
+            first = put(
+                filler,
+                &mut upload,
+                (object_key(1), 0),
+                &objects[0],
+                round.now,
+            )
+            .0;
+            return;
+        }
+        if fetched.is_none() {
+            fetched = get(reader, &mut fetch, object_key(1), round.now);
+        }
+        let Some(token) = held else {
+            let accepted = round.control.accepted(Operation::Read);
+            if *reads.get_or_insert(accepted) < accepted {
+                let token = last_read(round.control).expect("the GET's read command");
+                round.control.hold(token);
+                held = Some(token);
+                begun = round.now;
+            }
+            return;
+        };
+        if second.is_none() {
+            second = put(
+                filler,
+                &mut upload,
+                (object_key(2), 0),
+                &objects[1],
+                round.now,
+            )
+            .0;
+            if second.is_some() {
+                ended = round.now;
+                round.control.release(token);
+            }
+        } else if fetched.is_some() {
+            round.stop.store(true, Ordering::Relaxed);
+        }
+    };
+    let device = (DeviceKind::Hdd, hdd_facts(config.volume_bytes));
+    let exit = single_reach_tenure_on(device, &plan, config.volume_bytes, &volume, script);
+    assert_eq!(exit, Exit::Stopped);
+    assert_eq!(
+        (first, second),
+        (
+            Some(UploadOutcome::Published),
+            Some(UploadOutcome::Published)
+        )
+    );
+    let waited = ended - begun;
+    assert!(
+        (1_000_000..1_010_000).contains(&waited),
+        "the PUT ends {waited} us behind the hold of the read command"
+    );
+    let fetched = fetched.map(|(outcome, bytes)| (outcome, bytes == objects[0]));
+    assert_eq!(fetched, Some((Fetched::Complete, true)));
 }
 
 /// An owner started from the plan's values takes a PUT past its fill records and a key past its key count in

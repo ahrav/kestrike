@@ -434,21 +434,19 @@ fn the_sizing_page_states_the_plan_s_figures() {
         .map(|marks| marks.low_units);
     assert_eq!((ebs.0, ebs.1, Some(ebs.2)), ((4, 2), (16, 16, 16), shared));
     assert_eq!((nvme.0, nvme.1, nvme.2), (ebs.0, ebs.1, ebs.2));
-    assert_eq!((hdd.0, hdd.1), ((2, 1), ebs.1));
-    let charge = plan.storage.largest_geometry().units(0);
-    assert_eq!((ebs.2 - hdd.2, charge), (6 * 63, 63));
+    assert_eq!((hdd.0, hdd.1, hdd.2), (ebs.0, ebs.1, ebs.2));
     page.states(&format!(
-        "The counts are those of an owner on `ebs` or `nvme`, which holds {} puts in all. An owner on a \
-         rotating disk (`hdd`) holds {}, so its plan keeps {} charges of the largest object fewer free, and \
-         where the units bind it rests {} objects more than the table's count.",
-        ebs.0.0,
-        hdd.0.0,
-        (ebs.2 - hdd.2) / charge,
-        (ebs.2 - hdd.2) / charge
+        "The counts are those of an owner on each device kind, `ebs`, `nvme` and `hdd`, which holds {} puts \
+         in all.",
+        hdd.0.0
     ));
     page.states(&format!(
-        "An owner on a rotating disk (`hdd`) holds {} puts in all and {} of a client",
-        hdd.0.0, hdd.0.1
+        "The caps are the same on each device kind. On a device of the kind `hdd`, whose reads and writes \
+         share one queue, the storage holds a fill's write back while a get's read command stands at the \
+         device: one held write goes for each {} such commands that end, and every held write goes once {} \
+         ms have passed since the first was held.",
+        8,
+        grouped(1_000)
     ));
     assert_eq!(
         owner.caps.window, put.window,

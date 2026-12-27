@@ -444,13 +444,7 @@ fn windows(window: usize) -> (usize, usize) {
     (funded, funded.saturating_mul(24))
 }
 
-/// On a rotating disk, cache-hit reads compete with in-flight fill writes for head access.
-fn put_caps(one_arm: bool) -> (u32, u32) {
-    if one_arm { (2, 1) } else { (4, 2) }
-}
-
-fn owner(endpoint: u32, one_arm: bool) -> OwnerConfig {
-    let (puts, peer_puts) = put_caps(one_arm);
+fn owner(endpoint: u32) -> OwnerConfig {
     OwnerConfig {
         endpoint,
         caps: Caps {
@@ -477,8 +471,8 @@ fn owner(endpoint: u32, one_arm: bool) -> OwnerConfig {
         maintain_work: 0,
         caller_maintains: false,
         put: PutConfig {
-            puts,
-            peer_puts,
+            puts: 4,
+            peer_puts: 2,
             run_waiters: 2,
             get_backlog: u32::MAX,
             commands: 8,
@@ -671,8 +665,7 @@ impl Plan {
                 config.object_bytes
             ))
         })?;
-        let one_arm = mapped.is_some_and(|entry| AttachShape::one_arm(entry.kind));
-        let caps = owner(config.endpoint, one_arm);
+        let caps = owner(config.endpoint);
         let layout = layout(config.keys_max, largest as u64, SPARE).map_err(refused(&ENTRIES))?;
         let keys = usize::try_from(config.keys_max)
             .map_err(|_| typed(&KEYS, "the key count passes its type"))?;

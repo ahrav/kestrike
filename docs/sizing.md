@@ -55,10 +55,8 @@ alone.
 The table gives, for a volume size, the largest `keys_max` that the plan
 admits and, at that count, the most objects that rest for four values of
 `object_bytes`. One key more is refused at the engine budget. The counts
-are those of an owner on `ebs` or `nvme`, which holds 4 puts in all. An
-owner on a rotating disk (`hdd`) holds 2, so its plan keeps 6 charges of
-the largest object fewer free, and where the units bind it rests 6 objects
-more than the table's count.
+are those of an owner on each device kind, `ebs`, `nvme` and `hdd`, which
+holds 4 puts in all.
 
 `object_bytes` is the largest body an owner takes, and no mean of the
 bodies. Each count of objects is for objects that are all of that size. An
@@ -177,9 +175,13 @@ the values of client are refused: endpoint config: PeerRequests: 3 clients at a 
 
 A client's session gets 4 request slots of the owner's table, for its gets
 and its puts together. Of them 2 can be puts at one time, and the owner
-holds 4 puts in all, so two clients that each hold 2 fill that cap. An
-owner on a rotating disk (`hdd`) holds 2 puts in all and 1 of a client: a
-hit's read and the fills' writes share the disk's one arm. A put
+holds 4 puts in all, so two clients that each hold 2 fill that cap. The
+caps are the same on each device kind. On a device of the kind `hdd`,
+whose reads and writes share one queue, the storage holds a fill's write
+back while a get's read command stands at the device: one held write goes
+for each 8 such commands that end, and every held write goes once 1,000 ms
+have passed since the first was held. A put keeps its place and its READY
+through that wait and ends by its own deadline. A put
 holds its place from its BEGIN until the owner releases its record behind
 the put's end. A BEGIN that arrives at one of those limits ends `Failed`
 with status 7: the attempt did not publish, and the status names a limit on
