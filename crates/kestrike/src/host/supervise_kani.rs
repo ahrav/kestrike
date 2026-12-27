@@ -33,10 +33,11 @@
 
 #[cfg(kani)]
 mod verification {
+    use crate::failover::report::Ended;
     use crate::host::agent::RESTART_GRACE_US;
     use crate::host::link::Incarnation;
     use crate::host::supervise::{
-        BACKOFF_CAP_US, Core, Event, Output, Policy, PolicyError, State, Terms, Wait,
+        BACKOFF_CAP_US, Carry, Core, Event, Output, Policy, PolicyError, State, Terms, Wait,
     };
     use crate::host::supervise_rules::{Judge, LABELS, PHASES};
     use crate::host::time_namespace::Source;
@@ -117,6 +118,7 @@ mod verification {
         // The last child whose end the core took, whether its end came again while the next child ran, and
         // whether a start followed such an end, which the next child's own end stands between.
         let (mut ended, mut repeated, mut outlived) = (None, false, false);
+        let (mut kept, mut held, mut settled) = (false, false, false);
         // Whether an exit answered the end that names the child a stop request was forwarded to.
         let mut stopped = false;
         for _ in 0..EVENTS {
@@ -165,10 +167,17 @@ mod verification {
                 | Event::Stop => {}
             }
             match output {
-                Some(Output::Start { .. }) => {
+                Some(Output::Start {
+                    ended: label,
+                    unsettled,
+                    ..
+                }) => {
                     starts += 1;
                     behind |= published;
                     outlived |= repeated;
+                    kept |= label == Some(Ended::Takeover) && core.carry() == Carry::Takeover;
+                    held |= label == Some(Ended::Held) && core.carry() == Carry::Takeover;
+                    settled |= !unsettled;
                 }
                 Some(Output::Publish { .. }) => tries += 1,
                 Some(Output::Wake { at_us }) => {
@@ -202,6 +211,9 @@ mod verification {
         kani::cover!(tries == 4 && terms.backoff_us > BACKOFF_CAP_US);
         // A restart from a core that was built behind a last incarnation.
         kani::cover!(last.is_some() && starts == 2);
+        kani::cover!(kept && starts == 3);
+        kani::cover!(held && core.ended() == Some(Ended::Takeover));
+        kani::cover!(settled);
     }
 
     /// GRACE-SUM for every terms: the constructor answers as the rule written over the exact sum does, and an

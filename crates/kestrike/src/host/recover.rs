@@ -903,6 +903,7 @@ pub struct Signals<'w, W, N, T> {
     /// STATUS-FOLLOWS-SEQUENCE defines when the attempt ends.
     /// A view period without a takeover preserves the existing recovery attempts.
     pub recovery: &'w mut RecoveryStatus,
+    pub unsettled: bool,
 }
 
 /// The standby arm and the unnamed arm of the recovery: holds a host the records name standby, or name in no role,
@@ -1048,7 +1049,9 @@ where
         run,
         window_us,
         recovery,
+        unsettled,
     } = signals;
+    let mut settling = Settling::new(unsettled);
     let holder = *inputs.holder();
     let now = RefCell::new(now);
     let now = || (now.borrow_mut())();
@@ -1082,6 +1085,9 @@ where
     };
     // A takeover's refusal that ends the incarnation leaves the wait as its exit with the refusal's class.
     let act = |read: Surveyed, client: &mut Client<S, L>| {
+        if let Ok((_, _, shard)) = &read {
+            settling.read(shard);
+        }
         let arrived = match &read {
             Ok((Role::Standby { .. }, volume, _)) if volume.enrolled(holder.host).is_some() => {
                 witness()
@@ -1149,7 +1155,7 @@ where
                 publisher.again(now());
                 None
             }
-            Ok((Role::Restart | Role::Fresh, ..)) => Some(Err(Exit::Rerun(Rerun::RoleChanged))),
+            Ok((Role::Restart | Role::Fresh, ..)) => Some(Err(Exit::Rerun(settling.changed()))),
             Ok((Role::Retired, ..)) => None,
             Ok((Role::Unnamed, ..)) => None,
             Ok((Role::Standby { .. }, volume, _)) if volume.enrolled(holder.host).is_none() => None,
@@ -1189,6 +1195,10 @@ where
                     Some((mark, inputs::at_mark(inputs, &peers, &mark)?))
                 };
                 let (witness, takeover) = nominated.or_else(at_mark)?;
+                if !publisher.accepted() {
+                    pending.set(fresh);
+                    return None;
+                }
                 recovery.start_takeover(witness.target, accepted_us);
                 // An unwound takeover resumes nothing; the fencer's release keeps every command it still owns.
                 let ran = contain(|| takeover.run(client, local, &mut fencer));
@@ -1621,6 +1631,34 @@ pub(super) fn retried(tries: u32, mut publish: impl FnMut() -> bool) -> Result<(
     Err(())
 }
 
+pub(super) struct Settling {
+    unsettled: bool,
+    last: Option<ShardRecord>,
+}
+
+impl Settling {
+    pub(super) fn new(unsettled: bool) -> Self {
+        Self {
+            unsettled,
+            last: None,
+        }
+    }
+
+    pub(super) fn read(&mut self, record: &ShardRecord) {
+        let written = (self.last.as_ref())
+            .is_some_and(|last| Target::of(last) == Target::of(record) && last != record);
+        self.unsettled &= !written;
+        self.last = Some(*record);
+    }
+
+    pub(super) fn changed(&self) -> Rerun {
+        match self.unsettled {
+            true => Rerun::RoleUnsettled,
+            false => Rerun::RoleChanged,
+        }
+    }
+}
+
 /// The waiting host's publications to its status cell: the status of the last role read that succeeded, the time of
 /// that read, and the time of that status's last accepted publication, `None` until the cell accepted it once. A
 /// refusal keeps the time of the last accepted publication, which is then [`STATUS_US`] old or more, so the next call
@@ -1631,6 +1669,10 @@ pub(super) struct Publisher<'w> {
 }
 
 impl Publisher<'_> {
+    pub(super) fn accepted(&self) -> bool {
+        (self.last.get()).is_some_and(|(_, _, published)| published.is_some())
+    }
+
     /// Publishes the status of a role read made at `now`.
     pub(super) fn publish(&self, status: Status, now: u64) {
         #[cfg(test)]

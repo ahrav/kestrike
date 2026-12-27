@@ -15408,7 +15408,7 @@ fn an_unnamed_host_s_period_that_ends_at_another_exit_than_stopped_ends_its_chil
     let end = |incarnation| Supervised::End {
         host,
         incarnation,
-        label: Some(Ended::Rerun),
+        label: Some(Ended::RoleChanged),
         unpublished: false,
     };
     fleet.unnamed_waits();
@@ -15418,7 +15418,7 @@ fn an_unnamed_host_s_period_that_ends_at_another_exit_than_stopped_ends_its_chil
         read,
         Supervised::Start {
             incarnation: next,
-            ended: Some(Ended::Rerun),
+            ended: Some(Ended::RoleChanged),
             ..
         },
     ] = log[..]
@@ -15433,7 +15433,7 @@ fn an_unnamed_host_s_period_that_ends_at_another_exit_than_stopped_ends_its_chil
         read,
         Supervised::Start {
             incarnation: third,
-            ended: Some(Ended::Rerun),
+            ended: Some(Ended::RoleChanged),
             ..
         },
     ] = log[3..]

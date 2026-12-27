@@ -643,7 +643,11 @@ impl Taking {
         };
         let waited = crate::host::incarnation::standby(
             (&gate, &standby, time),
-            (&link, crate::host::link::tests::run(std::process::id())),
+            (
+                &link,
+                crate::host::link::tests::run(std::process::id()),
+                false,
+            ),
             (inputs, &|_| None),
             (client, local),
             Device {

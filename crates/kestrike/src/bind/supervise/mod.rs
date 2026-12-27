@@ -29,7 +29,7 @@ mod shell;
 mod tests;
 
 pub use reader::{Finished, Reading, Started, newest, read};
-pub use record::{LABELS, OPEN_NAME, RECORD_NAME, Waited, word};
+pub use record::{LABELS, OPEN_NAME, RECORD_NAME, Waited, word, word_of_eight};
 pub(crate) use record::{emptied_in_place, reset_files};
 pub use shell::{
     Exited, Failed, POLICY, Program, RUN_BEHIND_US, START_US, Stopped, Supervision, supervise,

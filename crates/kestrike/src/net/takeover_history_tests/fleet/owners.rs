@@ -318,6 +318,7 @@ where
         link: &wire.link,
         run,
         ended,
+        unsettled: false,
         tries: HAND_OVER_TRIES,
         taken_us: 1,
     };
@@ -656,7 +657,7 @@ where
         keeping(cell, || {
             host::incarnation::standby(
                 (&gate, &standby, &Source::INITIAL),
-                (&link, run),
+                (&link, run, false),
                 (&inputs, &fleet_instance),
                 (client, local),
                 device,

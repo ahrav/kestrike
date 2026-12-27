@@ -159,7 +159,7 @@ pub use headroom::{
 pub use observed::{Observed, absent_pairs, read_defects};
 pub use recovery::{Barrier, FellBack, RecoveryRefusal, RecoveryStatus};
 
-pub const SCHEMA: u16 = 9;
+pub const SCHEMA: u16 = 10;
 pub const READS: (u16, u16) = (9, 10);
 /// The most entries one report holds.
 pub const MAX_ENTRIES: usize = 128;
@@ -2991,6 +2991,7 @@ pub struct ExitTracker {
     host: Host,
     /// The request, and the shard generation and attempt counter `E` it was received at.
     last: Option<(Exit, (ShardGeneration, u32))>,
+    refused: Option<bool>,
 }
 
 impl ExitTracker {
@@ -3000,6 +3001,7 @@ impl ExitTracker {
             shard,
             host,
             last: None,
+            refused: None,
         }
     }
 
@@ -3016,7 +3018,12 @@ impl ExitTracker {
             };
             let (g, a) = authority.tenure;
             self.last = Some((exit, (g, a.get() / 2)));
+            self.refused = None;
         }
+    }
+
+    pub fn transfer_answered(&mut self, refused: bool) {
+        self.refused.get_or_insert(refused);
     }
 
     /// Records that retirement admission refused `operation`, while it is the last request and not ended.
@@ -3082,6 +3089,7 @@ impl ExitTracker {
         shard: Option<&ShardRecord>,
         handoff: bool,
     ) {
+        let overtaken = self.refused == Some(true);
         let Some((exit, (generation, attempts))) =
             self.last.as_mut().filter(|(exit, ..)| !ended(exit))
         else {
@@ -3105,6 +3113,7 @@ impl ExitTracker {
             serving::State::Withdrawn | serving::State::Closed
         );
         exit.status = match exit.status {
+            _ if successor && withdrawn && overtaken => ExitStatus::Overtaken,
             _ if successor && withdrawn => ExitStatus::Exited,
             status if withdrawn && pending(status) => ExitStatus::Withdrawn,
             ExitStatus::Withdrawn if at_receipt => ExitStatus::Waiting,
@@ -3122,7 +3131,7 @@ fn pending(status: ExitStatus) -> bool {
     matches!(status, ExitStatus::Received | ExitStatus::Draining)
 }
 
-fn withdrew(status: ExitStatus) -> bool {
+pub(crate) fn withdrew(status: ExitStatus) -> bool {
     !pending(status) && !matches!(status, ExitStatus::Resumed(_))
 }
 
