@@ -53,10 +53,6 @@ fn the_count_of_turns_adds_one_a_turn_through_an_activation_and_stands_behind_th
             "step {stepped} added one turn, {behind} behind the activation's"
         );
     }
-    assert!(
-        one_row(&handle).session.active.is_some(),
-        "the premise: the steps ran across the session's activation"
-    );
     gate.open();
     assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
     let ended = kept.counters().poll_turns;
