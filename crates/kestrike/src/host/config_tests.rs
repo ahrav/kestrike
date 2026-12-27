@@ -13,8 +13,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use super::{
-    AGREED, CLIENTS_MAX, Client, Config, ConfigError, FIELDS, FILE_BYTES, FileError, Key, LIMITS,
-    admit, agreed, lines_of, mapped, read, user,
+    AGREED, BOUNDS, CLIENTS_MAX, Client, Config, ConfigError, FIELDS, FILE_BYTES, FileError, Key,
+    LIMITS, PERIODS, admit, agreed, lines_of, mapped, read, user,
 };
 use crate::failover::attachments::InstanceId;
 use crate::failover::bounds::{Bounds, BoundsError, Parameter};
@@ -475,9 +475,10 @@ fn each_refusal_names_its_key_or_line_holds_no_file_text_and_writes_nothing() {
     refuses_each_row(Config::load);
 }
 
-/// The sentence each refusal prints, written out here by hand: the rule the file broke with its key, its line
-/// number or its path (WORDS-FOR-AN-OPERATOR). A `Display` that prints the refusal's variant, as `Debug`
-/// does, fails every row: `File(Mode)` for the second, `Unknown(5)` for the seventh.
+/// The sentence each refusal prints, written out here by hand, one row for each kind of refusal: the rule the
+/// file broke with its key, its line number or its path (WORDS-FOR-AN-OPERATOR). A `Display` that prints the
+/// refusal's variant, as `Debug` does, fails every row: `File(Mode)` for the second, `Unknown(5)` for the
+/// twelfth.
 #[test]
 fn a_refusal_prints_as_a_sentence_of_its_rule_with_its_key_its_line_or_its_path() {
     let field = Key::Field;
@@ -500,6 +501,25 @@ fn a_refusal_prints_as_a_sentence_of_its_rule_with_its_key_its_line_or_its_path(
         (
             file(FileError::Size),
             "it holds more than 65536 bytes".to_owned(),
+        ),
+        (
+            file(FileError::Link),
+            "its path ends in a symbolic link, which the loader does not follow".to_owned(),
+        ),
+        (file(FileError::Open), "it cannot be opened".to_owned()),
+        (
+            file(FileError::Kind),
+            "its path names no regular file".to_owned(),
+        ),
+        (
+            file(FileError::Owner),
+            "it belongs to neither root nor the caller's user, or the caller's user cannot be read or told \
+             from a user its namespace leaves unmapped"
+                .to_owned(),
+        ),
+        (
+            file(FileError::Read),
+            "its read failed or came short".to_owned(),
         ),
         (
             ConfigError::Format,
@@ -543,6 +563,18 @@ fn a_refusal_prints_as_a_sentence_of_its_rule_with_its_key_its_line_or_its_path(
         (
             ConfigError::Limits(&LIMITS, ReservationLimitsError::Registrants),
             "the values of registrant_max, report_deadline_us, preempt_deadline_us are refused: Registrants"
+                .to_owned(),
+        ),
+        (
+            ConfigError::Bounds(&BOUNDS, BoundsError::Zero(Parameter::RetryMax)),
+            "the values of registrant_max, retry_max, window_us, report_deadline_us, report_period_us, \
+             clock_error_us are refused: Zero(RetryMax)"
+                .to_owned(),
+        ),
+        (
+            ConfigError::Periods(&PERIODS, PeriodRefusal::View),
+            "the values of view_us, listing_us, store_deadline_us, listing_deadline_us, registrant_max, \
+             retry_max, window_us, report_deadline_us, report_period_us, clock_error_us are refused: View"
                 .to_owned(),
         ),
         (
