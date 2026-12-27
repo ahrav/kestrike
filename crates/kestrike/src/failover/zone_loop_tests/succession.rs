@@ -1651,3 +1651,62 @@ fn a_host_whose_listed_disk_a_receipt_names_takes_no_standby_role_past_its_cap()
         }
     }
 }
+
+#[test]
+fn a_loop_that_swept_ahead_of_another_s_shard_write_retires_the_volume_it_displaced() {
+    for reach in SINGLE {
+        let (mut cell, [own, first, _]) = created(reach);
+        let mut other = Cell::open(
+            &cell.fixture,
+            &cell.faults,
+            &cell.hook,
+            &cell.after,
+            &cell.bounds,
+        );
+        std::mem::swap(&mut cell.zone, &mut other);
+        for _ in 0..4 {
+            cell.survey();
+        }
+        std::mem::swap(&mut cell.zone, &mut other);
+        let from = cell.faults.borrow().effects();
+        cell.faults.borrow_mut().at = Some((from + 2, Arm::Timeout { commit: false }));
+        ticks(&mut cell, 1);
+        assert_eq!((cell.shard(1).active, cell.restarts), (first.volume, 1));
+        assert!(!retired(&cell, own.volume), "premise: it is owed");
+        cell.zone = other;
+        ticks(&mut cell, 2);
+        assert!(retired(&cell, own.volume), "{reach:?}");
+        cell.clean();
+    }
+}
+
+#[test]
+fn a_shard_that_picks_no_disk_reads_no_listed_disk_s_record_past_the_sweep() {
+    let reads = |cell: &mut Cell, disk: VolumeId| {
+        ticks(cell, 3);
+        let from = cell.fixture.world.events().len();
+        ticks(cell, 5);
+        let events = &cell.fixture.world.events()[from..];
+        let read = |event: &&Event| **event == Event::Read(Key::Volume(disk));
+        events.iter().filter(read).count()
+    };
+    let reach = Reach::Instance;
+    let (mut cell, [_, first, second]) = created(reach);
+    cell.drain(host(4));
+    assert_eq!(reads(&mut cell, second.volume), 0, "a created disk");
+    let made = Phase::Created(first.volume);
+    assert_eq!(receipt(&cell, 1).unwrap().phase, made, "premise");
+
+    let mut cell = cell_of(&[reach, Reach::Shared]);
+    let (own, free) = (own_disk(1, reach), disk(4, "vol-0b1", NEEDED, reach));
+    rewrite::<VolumeRecord>(cell.store(), Key::Volume(own.volume), |held| VolumeRecord {
+        shard: Some(id(2)),
+        ..held
+    });
+    offer(&mut cell, &[own, free]);
+    ticks(&mut cell, 4);
+    end_owner(&mut cell, 1);
+    ticks(&mut cell, 6);
+    assert_eq!(reads(&mut cell, free.volume), 0, "a claim that fails");
+    assert_eq!(receipt(&cell, 1), None, "premise");
+}

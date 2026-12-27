@@ -224,16 +224,24 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         };
         let held = view.shards.iter().filter_map(read_of).filter(single);
         view.proved = held.filter_map(proves).collect();
-        let runs = |records| {
-            matches!(
-                drive(view, records),
-                Some(Drive::Claim { .. } | Drive::Runs(_))
-            )
+        let picks = |records| {
+            let phase = match drive(view, records) {
+                Some(Drive::Runs(phase)) => Some(phase),
+                _ => None,
+            };
+            matches!(phase, Some(Phase::Open | Phase::Issued))
         };
-        let driven = view.shards.iter().filter_map(read_of).any(runs);
-        if !self.swept || driven {
+        let read = || view.shards.iter().filter_map(read_of);
+        let actives: BTreeMap<Shard, VolumeId> = (read().filter(single))
+            .map(|records| (records.record.shard, records.record.active))
+            .collect();
+        let owed = (self.swept.as_ref()).is_none_or(|swept| {
+            let kept = |(shard, active)| swept.get(shard) == Some(active);
+            !actives.iter().all(kept)
+        });
+        if owed || read().any(picks) {
             view.disks = self.disk_records(&view.directory);
-            self.sweep(view);
+            self.sweep(view, actives);
         }
     }
 

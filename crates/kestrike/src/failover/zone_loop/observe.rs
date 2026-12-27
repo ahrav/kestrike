@@ -878,7 +878,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 self.telemetry.forget(host);
             }
         }
-        self.swept = false;
+        self.swept = None;
         self.directory = Some(next.clone());
         Ok(next)
     }

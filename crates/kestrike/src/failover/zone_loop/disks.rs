@@ -117,7 +117,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         records
     }
 
-    pub(super) fn sweep(&mut self, view: &ZoneView) {
+    pub(super) fn sweep(&mut self, view: &ZoneView, actives: BTreeMap<Shard, VolumeId>) {
         let mut swept = true;
         for (&volume, read) in &view.disks {
             let held = match read {
@@ -151,6 +151,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 self.displaced.entry((shard, volume)).or_insert(None);
             }
         }
-        self.swept |= swept;
+        if swept {
+            self.swept.get_or_insert_default().extend(actives);
+        }
     }
 }
