@@ -360,8 +360,14 @@ fn accounted(witness: &Displacement, id: &str) -> bool {
     witness.bound(id).is_some() || witness.contradicted(id)
 }
 
-fn sighted_by(witness: &Displacement, id: &str) -> bool {
-    accounted(witness, id) || witness.stated(id)
+fn sighted_by(witness: &Displacement, stated: &[InstanceId], id: &str) -> bool {
+    accounted(witness, id) || witness.stated(id) || stated.iter().any(|held| held.as_str() == id)
+}
+
+fn stated_by(tick: &Tick<'_>, witness: &Displacement) -> Vec<InstanceId> {
+    let displaced = |peer: &Peer| witness.entries().iter().any(|entry| entry.0 == peer.host);
+    let stated = stated(&tick.view.hosts).into_iter().filter(displaced);
+    stated.map(|peer| peer.instance).collect()
 }
 
 pub(super) fn rows_of(view: &ZoneView, volume: VolumeId) -> impl Iterator<Item = &String> + Clone {
@@ -418,7 +424,8 @@ pub(super) fn sighted<'a>(tick: &'a Tick<'_>, volume: VolumeId) -> impl Iterator
 /// `sights` treats an unreadable entry as a sighting because the entry could represent the displaced owner's
 /// relisting.
 pub(super) fn sights(tick: &Tick<'_>, witness: &Displacement) -> bool {
-    let invalidates = |id: &str| InstanceId::new(id).is_none() || sighted_by(witness, id);
+    let stated = stated_by(tick, witness);
+    let invalidates = |id: &str| InstanceId::new(id).is_none() || sighted_by(witness, &stated, id);
     sighted(tick, witness.volume()).any(invalidates)
 }
 
@@ -917,10 +924,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                     continue;
                 }
                 Err(ReconcileError::Conflict) => continue,
-                Err(
-                    error @ (ReconcileError::SingleReach
-                    | ReconcileError::Store(StoreError::Codec(_))),
-                ) => {
+                Err(error @ ReconcileError::Store(StoreError::Codec(_))) => {
                     self.failed(error);
                     continue;
                 }
@@ -1070,7 +1074,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             }
             Err(verdict) => return (verdict, None),
         }
-        let ahead_us = match budget.spend_shared_call() {
+        let ahead_us = match budget.spend_call() {
             Ok(ahead_us) => ahead_us,
             Err(reason) => return (self.fencing(tick, fenced, entry, reason), None),
         };
@@ -1557,6 +1561,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let verdict = self.wrote(tick, (record, seq), read, marked);
         if marked == Err(ReconcileError::RowMismatch) {
             self.clean.remove(&(shard, volume, seq));
+            budget.return_write();
         }
         if verdict != Verdict::Advance {
             return (verdict, None);
@@ -1611,6 +1616,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         }
         let overdue = fencing.overdue(floor, fence_us, at);
         let reached = at.max(floor);
+        let stated = stated_by(tick, witness);
         let stopped = |fencing: &mut Fencing, reason| {
             fencing.reach(reached);
             match overdue {
@@ -1635,7 +1641,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 if ids.iter().any(unbound) {
                     fencing.reach(reached);
                     (fencing.kept, fencing.restarted) = (None, false);
-                    return match ids.iter().any(|id| sighted_by(witness, id)) {
+                    return match ids.iter().any(|id| sighted_by(witness, &stated, id)) {
                         true => Fenced::Mixed,
                         false => Fenced::Stop(Verdict::Alarm(Reason::Foreign)),
                     };
@@ -1675,7 +1681,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         if ids().any(|id| readable(id) && !accounted(witness, id)) {
             fencing.reach(reached);
             (fencing.kept, fencing.restarted) = (None, false);
-            return match ids().any(|id| sighted_by(witness, id)) {
+            return match ids().any(|id| sighted_by(witness, &stated, id)) {
                 true => Fenced::Mixed,
                 false => Fenced::Stop(Verdict::Alarm(Reason::Foreign)),
             };

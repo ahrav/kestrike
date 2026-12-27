@@ -102,7 +102,9 @@ use crate::storage::page_coverage::{FenceRefused, Fencing};
 use crate::storage::store::{
     Client, Enrolled, Key, Read, Refusal, Store, StoreError, WatermarkLog,
 };
-use crate::storage::{Fenced, Session, SessionRefusal, SpdkAttachError};
+use crate::storage::{
+    Fenced, ReservationLimits, Session, SessionRefusal, SpdkAttachError, StartRefusal,
+};
 
 /// WindowCeiling: the longest serving window, in microseconds, that a single-reach sequence starts with. Raising it
 /// requires that `GENERATION_WAIT_US` in every build that can run a successor already covers the raised window.
@@ -390,14 +392,43 @@ fn binding(holder: &Holder, execution: Execution) -> TenureBinding {
 
 /// The layout's grounds (`restart::layout_holds`), then the grounds on the capture and the session.
 fn possible(record: &ShardRecord, layout: &Layout) -> bool {
-    restart::layout_holds(record, layout)
-        && record.checkpoint.is_none_or(|named| {
-            let epoch = u64::from(named.session as u32);
-            named.capture != 0
-                && named.session >> 32 == record.generation.get()
-                && epoch % 2 == 0
-                && (2..=2 * u64::from(record.attempts)).contains(&epoch)
-        })
+    restart::layout_holds(record, layout) && captured(record)
+}
+
+fn captured(record: &ShardRecord) -> bool {
+    record.checkpoint.is_none_or(|named| {
+        let epoch = u64::from(named.session as u32);
+        named.capture != 0
+            && named.session >> 32 == record.generation.get()
+            && epoch % 2 == 0
+            && (2..=2 * u64::from(record.attempts)).contains(&epoch)
+    })
+}
+
+/// # Errors
+///
+/// `admits` returns `Reserved` before checkpoint validation when `reservation` is `Some`.
+pub(crate) fn admits(
+    record: &ShardRecord,
+    bounds: &Bounds,
+    reservation: Option<ReservationLimits>,
+) -> Result<(), StartRefusal> {
+    if let Some(driver) = reservation {
+        return Err(StartRefusal::Reserved { driver });
+    }
+    windowed(bounds).map_err(StartRefusal::Window)?;
+    match captured(record) {
+        true => Ok(()),
+        false => Err(StartRefusal::Named),
+    }
+}
+
+fn windowed(bounds: &Bounds) -> Result<(), u64> {
+    let window = bounds.window();
+    match window > WINDOW_MAX_US {
+        true => Err(window),
+        false => Ok(()),
+    }
 }
 
 /// A page-cap refusal stops the record step before the bump.
@@ -408,7 +439,7 @@ fn page_cap(record: &ShardRecord) -> Result<(), SingleReachCheck> {
 }
 
 /// An entry that binds no instance passes, as in the restart's enrollment check.
-fn other_instance(holder: &Holder, volume: &VolumeRecord) -> bool {
+pub(super) fn other_instance(holder: &Holder, volume: &VolumeRecord) -> bool {
     volume
         .live(holder.host)
         .and_then(|live| volume.event(live))
@@ -444,9 +475,7 @@ fn records<S: Store, L: WatermarkLog>(
     if let Err(past) = record.within_limit() {
         return Err(refuse(SingleReachCheck::PastLimit(past)));
     }
-    if bounds.window() > WINDOW_MAX_US {
-        return Err(refuse(SingleReachCheck::Window(bounds.window())));
-    }
+    windowed(bounds).map_err(|window| refuse(SingleReachCheck::Window(window)))?;
     Ok((shard, volume))
 }
 

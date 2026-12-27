@@ -19,8 +19,11 @@ use super::super::bringup_tests::{
 use super::super::dataplane_tests::{REFUSED_VALUES, mappings, written_with};
 use super::super::ena::{CAUSE_TURNS, Cadence, holds_frame};
 use super::super::env::Reservation;
-use super::super::hosted_tests::{LIVE, QUIET, private_scratch};
+use super::super::hosted_tests::{
+    LIVE, QUIET, WRITE_SIGNALS, private_scratch, write_signals_masked,
+};
 use super::super::mempool::mbuf_room;
+use super::UNBLOCKED;
 use super::config::{Charged, Config, ConfigError, PrincipalKey, Slot};
 use super::config_tests::{self, config};
 use super::handle::{Completion, Handle, LeftBehind, PeerRow, Refusal, Shell, Taken, Ticket};
@@ -45,7 +48,9 @@ use crate::net::{
 };
 use crate::storage::{CpuSet, EngineBudget, EngineBudgetExceeded, PoolKind, PoolSpec};
 
+mod boot_mark;
 mod further_counts;
+mod peer_turns;
 mod port_counts;
 
 const KEY: [u8; 32] = [9; 32];
@@ -1212,6 +1217,8 @@ fn a_linked_start_whose_function_s_clear_is_not_shown_does_not_return_and_keeps_
         assert_eq!((steps.read(), steps.clears()), (released, 1));
         assert_eq!(steps.function(), Some(QUIET), "the clear read back");
         assert!(!stopped.held(), "a stopped function gives the lock back");
+        let lifted = boot_mark::mark(&stopped);
+        assert_eq!(lifted, None, "a stopped function's start lifts its mark");
 
         let unshown = Bound::new("in-reach-unshown");
         let scene = Arc::new(Scripted {
@@ -1251,6 +1258,8 @@ fn a_linked_start_whose_function_s_clear_is_not_shown_does_not_return_and_keeps_
             unshown.held(),
             "the parked thread keeps the lock behind a release that ran to its end"
         );
+        let kept = boot_mark::mark(&unshown);
+        assert_eq!(kept, boot_mark::laid(), "and the mark of the boot");
         // The start's thread waits on the parked polling thread for the life of this process.
         std::mem::forget(start);
 
@@ -1286,6 +1295,17 @@ fn a_linked_start_whose_function_s_clear_is_not_shown_does_not_return_and_keeps_
         // The stop's thread waits on the parked polling thread for the life of this process.
         std::mem::forget(stop);
     });
+}
+
+/// A park of the hosted client makes one attempt at its notice, however long it stands. The supervisor's park runs over a scripted stream that keeps every write and a wait that ends the case at its third call: the stream then holds the supervisor's line once, and each wait was given no period. A hosted park that goes through the storage side's entry writes the line three times and waits 60 seconds a call.
+#[test]
+fn a_hosted_client_s_park_makes_one_attempt_at_its_notice_however_long_it_stands() {
+    const NOTICE: &str = "kestrike: a stop of the client's dataplane stayed unproven or passed its deadline; custody stays held until the host is contained\nkestrike: SIGKILL, another fatal signal or a unit's stop timeout ends this custody, and none of them proves the device contained\n";
+    let (kept, waits) = crate::storage::device::scripted_park(false, None, || {
+        crate::native::Supervisor::contain(&super::Parked);
+    });
+    assert_eq!(kept, NOTICE);
+    assert_eq!(waits, [(None, NOTICE.len()); 3]);
 }
 
 /// A refusal the start makes ahead of any native step names its field, spawns no polling thread, so no stage is acquired, and the corrected value starts in the same process: every bound of the configuration's own cases, refused here by the start.
@@ -2158,6 +2178,7 @@ fn one_row(handle: &Handle) -> PeerRow {
             activations: u64::MAX,
             active: None,
         },
+        other_version: None,
     };
     let mut rows = [stood; 2];
     assert_eq!(
@@ -4354,6 +4375,114 @@ fn the_public_start_holds_its_mappings_lock_while_it_serves_and_lends_the_port_s
     let release = report.release.expect("the release ran to its end");
     assert_eq!(release.stages, RELEASE);
     assert!(!bound.held(), "a whole release gives the lock back");
+}
+
+/// The polling thread of a start blocks `SIGXFSZ`, `SIGPIPE` and `SIGTTOU` on itself as the first act of its body and keeps them blocked while it serves. The start runs on the public start's own path over the scripted stages, from a thread of the case's own that first opens the three on itself: the polling thread is given a mask that holds none of them, so what it reads is its own call's and no inherited mask. That thread reads its mask twice: in the hook that runs where its rig is built, ahead of every stage, and in the hook between two turns, directly behind the reclaim in which a recovery of the port writes the driver's log. The starter reads its own mask behind the start and the stop: the three are as open on it as they were.
+///
+/// The case rejects a polling thread that keeps the mask it was started with, one whose call leaves `SIGTTOU` out, and one that blocks the three only behind its first stage, each at its first read; and one that lifts its block once its stages have run, at its second. It rejects a start that blocks the three on its starter for the polling thread to inherit: a host's own thread would then keep them blocked behind the start.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_start_s_polling_thread_blocks_the_three_write_signals_ahead_of_its_stages_and_while_it_serves()
+{
+    // A child another case forks while a lock's file is open here would hold the lock until it executes.
+    let _live = Live::enter();
+    let bound = Bound::new("write-signals");
+    let config = bound.config();
+    let starter = thread::spawn(move || {
+        for signal in WRITE_SIGNALS {
+            let open = crate::net::serving::only(signal);
+            // SAFETY: `open` is an initialized set, a null old mask is valid, and `pthread_sigmask` changes the mask of this thread alone.
+            let opened =
+                unsafe { libc::pthread_sigmask(libc::SIG_UNBLOCK, &open, std::ptr::null_mut()) };
+            assert_eq!(opened, 0, "signal {signal} is open on the starter");
+        }
+        let given = write_signals_masked();
+        let (at_the_rig, built) = mpsc::channel();
+        let (between_turns, turned) = mpsc::channel();
+        let between = move || -> Box<dyn FnMut(u64)> {
+            let _ = at_the_rig.send(write_signals_masked());
+            let mut first = Some(between_turns);
+            Box::new(move |_| {
+                if let Some(first) = first.take() {
+                    let _ = first.send(write_signals_masked());
+                }
+            })
+        };
+        let runtime = Scripted::new().public_with(config, between).0;
+        let runtime = runtime.expect("the start comes up over the scripted stages");
+        let serving = turned.recv_timeout(PROMPT);
+        let release = runtime.stop().release;
+        let behind = write_signals_masked();
+        (given, built.try_recv(), serving, release, behind)
+    });
+    let (given, at_the_rig, between_turns, release, behind) =
+        starter.join().expect("the starter's thread returned");
+    assert_eq!(
+        given, [false; 3],
+        "the premise: the starter's mask holds none of the three"
+    );
+    assert_eq!(
+        at_the_rig,
+        Ok([true; 3]),
+        "SIGXFSZ, SIGPIPE and SIGTTOU in the polling thread's mask ahead of its stages"
+    );
+    assert_eq!(
+        between_turns,
+        Ok([true; 3]),
+        "the three in the polling thread's mask between two turns"
+    );
+    let release = release.expect("the release ran to its end");
+    assert_eq!(release.stages, RELEASE);
+    assert_eq!(
+        behind, [false; 3],
+        "the starter's mask behind the start and the stop"
+    );
+}
+
+/// A start whose polling thread cannot block the three write signals is refused at the thread's stage, with the cause of a refused thread, a release that ran no stage and no stage's time. The thread builds no rig and calls no stage, and the process's one start is unspent: the start behind it, whose thread blocks the three, comes up in the same scripted process and builds its rig. The seam `UNBLOCKED` refuses the block for the first start's thread alone, so the second start is the control.
+///
+/// The case rejects a polling thread that goes on with the mask it was started with: it builds its rig and runs its stages, and a log it then writes with its port held is answered with a signal.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_start_whose_polling_thread_cannot_block_the_write_signals_is_refused_at_its_thread_s_stage() {
+    let scene = Scripted::new();
+    UNBLOCKED.set(true);
+    let refusal = match scene.start(config(), None, None) {
+        Err(StartError::Stage(refusal)) => refusal,
+        other => panic!(
+            "a thread that cannot block the three refuses its start at a stage: {:?}",
+            other.map(drop)
+        ),
+    };
+    let at_its_thread = StageRefusal {
+        stage: Stage::Thread,
+        cause: Failure::Spawn(std::io::ErrorKind::Other),
+        release: Ok(ReleaseReport::default()),
+        times: Vec::new(),
+    };
+    assert_eq!(*refusal, at_its_thread);
+    assert_eq!(
+        scene.reached.load(Ordering::SeqCst),
+        0,
+        "the refused thread builds no rig"
+    );
+    let unspent = !scene.latch.load(Ordering::Acquire);
+    assert!(unspent, "the process's one start is unspent");
+    let runtime = scene.start(config(), None, None);
+    let runtime = runtime.expect("the control: a thread that blocks the three comes up");
+    assert_eq!(
+        scene.reached.load(Ordering::SeqCst),
+        1,
+        "the control's thread builds its rig"
+    );
+    let release = runtime.stop().release.expect("the release ran to its end");
+    assert_eq!(release.stages, RELEASE);
 }
 
 /// A runtime on the public start's own path whose polling thread unwinds between two turns: the body's hook panics once the start has returned, and this returns once it has.

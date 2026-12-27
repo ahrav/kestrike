@@ -1022,6 +1022,19 @@ impl crate::failover::fresh::Device for FreshCard<'_> {
         ))
     }
 
+    fn look(
+        &mut self,
+        fenced: &crate::storage::Fenced,
+        _: u64,
+        _: &crate::storage::Session,
+    ) -> Result<Option<crate::storage::Unwritten>, crate::failover::restart::Failed> {
+        let reservation = self.command("look");
+        if reservation.own != Some(fenced.own()) || reservation.foreign.is_some() {
+            return Err(crate::failover::restart::Failed(None));
+        }
+        Ok(None)
+    }
+
     fn write(
         &mut self,
         fenced: &crate::storage::Fenced,

@@ -60,9 +60,13 @@
 //! held release or an unwind, it has the function's bus mastering shown
 //! off before the case fails, as a hosted start does where its bring-up
 //! returns. Where that is not shown, the case's thread parks for good in
-//! place of failing, behind its attempt at one line on standard error, and
+//! place of failing, through the storage side's `hold`: the park attempts
+//! its notice on standard error at once and again 60 seconds behind the
+//! return of each attempt, for as long as the process lives, and
 //! the process keeps its memory and its lock until the host is contained
-//! from outside. The runner's claim and its reading are the network
+//! from outside. Where the host refuses the thread's timed wait, the
+//! thread keeps its custody and makes no later attempt until its park
+//! returns. The runner's claim and its reading are the network
 //! function's alone: it claims over its start's inventory with no
 //! controller recorded, a controller beside the port is its role's stage
 //! to stop, and the runner shows nothing of that stop.
@@ -719,8 +723,9 @@ pub(super) fn served_under<C>(
 }
 
 /// The notice of a case's thread that parks because its start ended with
-/// its network function in reach: the one line it attempts ahead of
-/// parking. The line is the same where no clear was made, because no port
+/// its network function in reach: the line its park attempts, at once and
+/// again 60 seconds behind the return of each attempt. The line is the
+/// same where no clear was made, because no port
 /// showed the start to control the function, where a clear was made
 /// and did not read back, and where bus mastering read off and a request
 /// of the function's own stayed pending or could not be read.

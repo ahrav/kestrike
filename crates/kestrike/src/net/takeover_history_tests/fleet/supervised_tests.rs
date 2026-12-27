@@ -1351,9 +1351,8 @@ fn a_handed_over_final_status_reaches_the_agent_behind_a_start_that_publishes_no
 /// publishing side holds it for the instant of a publication: the turn's take returns nothing, and the turn
 /// hands the agent no status of the volume. The status stands in the cell and is no incarnation's
 /// announcement. The next turn takes it as the hand-over's and hands it to the agent as the volume's one
-/// status of the turn, under the ended run, and the cell is empty behind the take. The agent receives it once:
-/// the turn behind it holds the `Withdrawn` status the fleet makes for a status of its own whose publication
-/// stopped, which follows no announcement, and the turn behind that holds no status of the volume.
+/// status of the turn under the ended run. The successful take empties
+/// the volume's cell, so the agent receives the final status once.
 #[test]
 fn a_handed_over_final_status_whose_take_the_cell_refused_reaches_the_agent_as_the_hand_over_s() {
     let legal = Config::supervised_kill(1);
@@ -1379,11 +1378,6 @@ fn a_handed_over_final_status_whose_take_the_cell_refused_reaches_the_agent_as_t
     );
     assert_eq!(taken(&mut fleet, 0, volume), [(first, Phase::Serving)]);
     assert!(!wire.link.status.waiting(), "the take emptied the cell");
-    assert_eq!(
-        taken(&mut fleet, 0, volume),
-        [(first, Phase::Withdrawn)],
-        "the final status was the fleet's own status of the volume in the turn that took it"
-    );
     assert_eq!(taken(&mut fleet, 0, volume), []);
 }
 
@@ -1424,74 +1418,6 @@ fn a_retirement_keeps_the_statuses_the_link_side_took_for_the_agent_and_a_boot_d
     }
 }
 
-/// The `Withdrawn` status the fleet makes for a publication that stopped carries the exit label its run's start
-/// carried, on a seeded fleet. H0's process for s1 exits `Rerun`, and its next incarnation starts behind that
-/// end, under the label `Rerun`, and holds: the agent's turn receives the hold's `Held` status, which carries
-/// the label of its own exit. The hold ends with nothing published in the turn behind it, so the fleet makes the
-/// `Withdrawn` status of that run: it carries `Rerun`, as every status of the run that carries no label of its
-/// own does, and the turn behind it holds no status of the volume.
-#[test]
-fn the_withdrawn_status_of_a_stopped_publication_carries_the_label_its_run_s_start_carried() {
-    let config = Config::supervised_kill(1);
-    let mut fleet = hosted(&config);
-    let volume = fleet.cells[KILLED].placement.volume;
-    let first = fleet.start_run(0, KILLED);
-    fleet.note_exit(0, KILLED, &Exit::Rerun(crate::host::Rerun::Records));
-    let next = fleet.start_run(0, KILLED);
-    assert!(next.1 > first.1, "{next:?} follows {first:?}");
-    let held = held_at_an_unknown_bump(&fleet);
-    fleet.held(KILLED, 0, held);
-    let labelled = |fleet: &mut Fleet<'_>| -> Vec<(Run, Phase, Option<Ended>)> {
-        let live: Live<'_> = fleet.cells.iter().map(|_| None).collect();
-        let now = fleet.detector_now();
-        let statuses = fleet.statuses(&live, 0, now);
-        let of = statuses.iter().filter(|status| status.volume == volume);
-        of.map(|status| (status.run(), status.phase, status.ended))
-            .collect()
-    };
-    assert_eq!(
-        labelled(&mut fleet),
-        [(next, Phase::Held, Some(Ended::Held))]
-    );
-    fleet.cells[KILLED].held.clear();
-    assert_eq!(
-        labelled(&mut fleet),
-        [(next, Phase::Withdrawn, Some(Ended::Rerun))]
-    );
-    assert_eq!(labelled(&mut fleet), []);
-}
-
-/// A newer run's `Starting` status reaches the agent behind the `Withdrawn` status of the run ahead of it, on a
-/// seeded fleet. H0's process for s1 holds, and the agent's turn receives its `Held` status. The hold ends and
-/// the process's next incarnation starts: it publishes `Starting` to the volume's cell, and the link side takes
-/// it ahead of the agent's turn. The fleet builds no status for the volume in that turn, so it makes the
-/// `Withdrawn` status of the older run, whose publication stopped. The turn hands the agent both, in the order
-/// the volume published them: the older run's `Withdrawn`, then the newer run's `Starting`.
-#[test]
-fn a_newer_run_s_starting_status_follows_the_withdrawn_status_of_the_run_ahead_of_it() {
-    let config = Config::supervised_kill(1);
-    let mut fleet = hosted(&config);
-    let first = fleet.start_run(0, KILLED);
-    let placement = fleet.cells[KILLED].placement;
-    let volume = placement.volume;
-    let held = held_at_an_unknown_bump(&fleet);
-    fleet.held(KILLED, 0, held);
-    assert_eq!(taken(&mut fleet, 0, volume), [(first, Phase::Held)]);
-    fleet.cells[KILLED].held.clear();
-    let (_, next, ended, wire) = fleet.start(0, KILLED);
-    assert!(next.1 > first.1, "{next:?} follows {first:?}");
-    let starting = Status {
-        ended,
-        ..Status::idle(placement.shard, volume, next, Phase::Starting)
-    };
-    assert!(wire.link.status.publish(starting));
-    assert_eq!(wire.take(), Some(starting));
-    assert_eq!(
-        taken(&mut fleet, 0, volume),
-        [(first, Phase::Withdrawn), (next, Phase::Starting)]
-    );
-}
-
 /// On the impaired-brief fleet, the agent on the stalled cell's holder observes three runs of the cell's
 /// process: the boot run serves, the restart behind the stall holds, and its successor recovers and serves.
 /// The restart's `Starting` status carries the exit-label value `None`.
@@ -1512,6 +1438,12 @@ fn a_run_s_starting_status_reaches_the_agent_ahead_of_the_status_the_fleet_makes
         Ok(())
     });
     ran.expect("a run that ends");
+    let finals = (watched.iter()).filter(|(_, status)| status.phase == Phase::Held);
+    assert_eq!(
+        finals.count(),
+        1,
+        "the production restart's hold hands its final status once: {watched:?}"
+    );
     // Consecutive statuses of one run and phase count as one entry, which keeps the first one's turn and label.
     let mut order: Vec<(u64, Run, Phase, Option<Ended>)> = Vec::new();
     for &(turn, status) in &watched {
@@ -1526,12 +1458,11 @@ fn a_run_s_starting_status_reaches_the_agent_ahead_of_the_status_the_fleet_makes
         Phase::Serving,
         Phase::Starting,
         Phase::Held,
-        Phase::Withdrawn,
         Phase::Starting,
         Phase::Serving,
     ];
     assert_eq!(phases, expected, "{order:?}");
-    let (boot, held, successor) = (order[0].1, order[2].1, order[5].1);
+    let (boot, held, successor) = (order[0].1, order[2].1, order[4].1);
     assert!(boot.1 < held.1 && held.1 < successor.1, "{order:?}");
     for starting in [0, 2] {
         let (announced, built) = (order[starting], order[starting + 1]);
@@ -1541,11 +1472,53 @@ fn a_run_s_starting_status_reaches_the_agent_ahead_of_the_status_the_fleet_makes
             "one turn holds both statuses of one run: {order:?}"
         );
     }
-    let (stopped, started, served) = (order[4], order[5], order[6]);
-    assert_eq!((stopped.0, stopped.1), (started.0, held), "{order:?}");
+    let (started, served) = (order[4], order[5]);
     assert!(served.1 == successor && served.0 > started.0, "{order:?}");
     let labels: Vec<Option<Ended>> = order.iter().map(|&(.., label)| label).collect();
     let held_label = Some(Ended::Held);
-    let expected = [None, None, None, held_label, None, held_label, held_label];
+    let expected = [None, None, None, held_label, held_label, held_label];
     assert_eq!(labels, expected, "{order:?}");
+}
+
+/// The volume's cell is the sole handoff point for the held status.
+#[test]
+fn a_composition_s_hold_reaches_the_agent_as_the_status_its_incarnation_handed_over() {
+    use crate::failover::report::{Gauge, RecoveryKind, RecoveryStatus};
+    let config = Config::supervised_kill(1);
+    for handed in [true, false] {
+        let mut fleet = hosted(&config);
+        let placement = fleet.cells[KILLED].placement;
+        let of = fleet.topology.members[0];
+        let (_, run, _, wire) = fleet.start(0, KILLED);
+        let held = held_at_an_unknown_bump(&fleet);
+        let target = crate::failover::retire::Target::of(&fleet.record_now(KILLED));
+        let exit = crate::host::Exit::Held { recovery: target };
+        let now = fleet.detector_now();
+        let mut marked = RecoveryStatus::NO_ATTEMPT;
+        marked.start(RecoveryKind::Restart, now);
+        marked.refuse(held.refusal.expect("the hold's refusal"));
+        fleet.cells[KILLED].mark(of.host, marked);
+        let holder =
+            crate::failover::takeover::tests::holder_on(placement.volume, of.host, of.instance);
+        let key = (&holder, placement.shard, run);
+        let last = crate::host::held_status(key, &exit, &marked, now);
+        let last = last.expect("the final status of a restart held at an unknown bump");
+        if handed {
+            assert!(wire.link.status.publish(last), "the cell takes the status");
+        }
+        drop(wire);
+        fleet.held_as_marked(KILLED, 0, held, &exit);
+        let first = match handed {
+            true => vec![(run, Phase::Held)],
+            false => Vec::new(),
+        };
+        for (turn, expected) in [first, Vec::new()].into_iter().enumerate() {
+            fleet.round += 1;
+            let taken = taken(&mut fleet, 0, placement.volume);
+            assert_eq!(taken, expected, "handed {handed}, turn {turn}");
+            let live: Live<'_> = fleet.cells.iter().map(|_| None).collect();
+            let slot = fleet.headroom(&live, 0).recovery;
+            assert_eq!(slot, Gauge::known(1, 1), "handed {handed}, turn {turn}");
+        }
+    }
 }

@@ -29,8 +29,8 @@
 //! host's stop ends its supervisors with its processes: its boot builds idle cores that assigned no incarnation
 //! ([`Fleet::reset_supervisors`]), and gives no end. The fleet gives a core its ticks, its ends and the answers
 //! to its publish tries, and no status event of a child: the core therefore reads no incarnation as having
-//! served and counts every end in its streak, which moves no start while the policy's backoff and its cap are
-//! one microsecond each. A hand-over runs to its close inside the call that reads the end
+//! served. The policy sets both the first backoff and its cap to one microsecond, so every streak yields a
+//! backoff of one microsecond. A hand-over runs to its close inside the call that reads the end
 //! ([`Fleet::end_child`]), so the fleet's queue ticks no core while a hand-over is open; the core's own cases
 //! hold what a tick does there, and the planted early start asserts it at its tick.
 //!
@@ -53,11 +53,8 @@
 //! ([`Fleet::statuses`]). The link side takes a `Starting` status inside the wait of
 //! the `begin` that published it, and the agent's next turn receives it with whatever the cell holds then,
 //! each volume's statuses in the order the volume published them and ahead of each status the fleet makes for
-//! the volume that turn under their run or a newer one ([`Fleet::announced`], [`Fleet::statuses`]). A status
-//! that the volume's next start finds untaken is not
-//! delivered: the successor's `Starting` status replaces it. The `Withdrawn` status the fleet makes for an older
-//! run whose publication stopped comes ahead of the newer run's statuses, as that run stopped ahead of the
-//! newer one's start.
+//! the volume that turn under their run or a newer one ([`Fleet::announced`], [`Fleet::statuses`]). If the
+//! volume's next start finds an untaken status, the successor's `Starting` status replaces it.
 //!
 //! A cell's log ([`Supervised`]) keeps what its supervisors and incarnations did, in order, and
 //! [`starting_order`] judges it.

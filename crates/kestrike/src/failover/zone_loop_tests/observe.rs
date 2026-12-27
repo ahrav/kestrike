@@ -127,6 +127,8 @@ pub(crate) struct Fixture {
     pub(crate) headroom: Headroom,
     /// The build digest each host's report names, per host; a host absent from the map names none.
     pub(crate) digests: BTreeMap<u64, [u8; 32]>,
+    /// The build era each host's report names, per host; a host absent from the map keeps its report's own.
+    pub(crate) eras: BTreeMap<u64, u32>,
     /// The self-suspicion dwell each host's report names, per host; a host absent from the map names none.
     pub(crate) suspects: BTreeMap<u64, u64>,
     /// Each entry supplies the keyed host's report health; a missing entry yields `None`.
@@ -208,6 +210,7 @@ impl Fixture {
             listing: None,
             headroom: unavailable_headroom(),
             digests: (1..=hosts).map(|number| (number, BUILD)).collect(),
+            eras: BTreeMap::new(),
             suspects: BTreeMap::new(),
             health: BTreeMap::new(),
             stated: BTreeMap::new(),
@@ -232,6 +235,9 @@ impl Fixture {
             ..host_state()
         };
         state.build.digest = self.digests.get(&number).copied();
+        if let Some(&era) = self.eras.get(&number) {
+            state.build.era = era;
+        }
         state.detector.self_suspect_us = self.suspects.get(&number).copied();
         state.instance = self.stated.get(&number).copied();
         state.health = self.health.get(&number).copied();

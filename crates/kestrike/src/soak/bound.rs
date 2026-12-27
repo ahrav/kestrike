@@ -1216,7 +1216,7 @@ fn failure_lines(failure: &SoakFailure, act: &str) -> String {
 
 pub(super) fn replaced_line(replaced: &SoakFailure) -> String {
     format!(
-        "kestrike-soak: replaced: {replaced:?}: {replaced}. The close then met the failure this run ends with, whose act comes ahead of a rerun"
+        "kestrike-soak: replaced: {replaced:?}: {replaced}. The run ends with the failure below, whose act is the one to follow"
     )
 }
 
@@ -1538,7 +1538,7 @@ const BIND_FIRST: &str = "give KESTRIKE_MAPPINGS the mappings path of the state 
 ///
 /// `instance and boot` when the host shows no instance and boot as the binder stamps them
 /// (`Host::shown_instance_and_boot`): an ID's file cannot be read, a mount covers its lookup, or the thread's mount
-/// table cannot be read or checked. Otherwise the instance or boot differs from the recorded value, or the
+/// table cannot be read or fails its check. Otherwise the instance or boot differs from the recorded value, or the
 /// mappings lack an NVMe binding.
 /// For a record from another boot, the error's second line names the release of `state_dir`.
 fn current(host: &Host, state_dir: &Path, recorded: Mappings) -> Result<Recorded, String> {
