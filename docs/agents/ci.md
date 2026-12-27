@@ -4897,12 +4897,19 @@ with the row's expected text, and exit 0 a surviving mutant. A rejection's
 detail, which its receipt's key holds, is `<test id> FAILED: <mutant.expect>`,
 the row's expected text as the ledger states it; the line of the failed
 test's output that holds the text stands in the run's report, as `said`, and
-on standard error, and in no receipt, so cite that line from the report. A rerun builds
+on standard error, and in no receipt, so cite that line from the report. A rerun of the
+workspace lane builds
 its target over the workspace's packages, as the lane's
 `cargo test --locked --workspace` does, so its test executable holds each
 package with the features that the workspace's members ask of it, and it
 runs the test executable of the test's own package and target: a build
-that names no one such executable is exit 2. A rerun holds
+that names no one such executable is exit 2. Ahead of the reruns of the
+workspace lane of a selection that holds a library's test it builds the
+workspace's library tests as the lane does, by the two selections that the
+judged commit's `scripts/rust-lane.sh` states in its arrays `library` and
+`tools_library`, so that the kernel library's test compiler and the tools
+library's never run in one build; a commit whose script states no such
+array, and a build that fails, are exit 2. A rerun holds
 `KESTRIKE_REQUIRE_BODY=1`, under which a case whose body cannot run on
 the host fails, so such a case gives no verdict. The head, the
 evidence and each scratch copy name one commit, the checkout holds no

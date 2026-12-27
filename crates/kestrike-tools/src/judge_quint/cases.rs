@@ -384,9 +384,11 @@ pub(super) fn held(
 /// 7. The incomplete refusal `the run was interrupted (exit <exit>)`, with the completion
 ///    `timeout`, for an exit of 124, 130 or 143.
 /// 8. For another exit than 0: a refusal of [`read_json`] where a lookup that follows links finds
-///    a regular file at `results.json`; the mismatch `the runner exited <exit>: it refused <case>
-///    by its outcome: <reason>` when `failure` is an object and [`truthy`] accepts its `case`
-///    value. [`str_of`] formats `case` and `reason`; a missing `reason` prints as `None`.
+///    a regular file at `results.json`; then, for an exit of [`STREAM_FAILED`], the tool failure
+///    `the runner exited <exit>: a write to one of its streams failed, which is no outcome of a
+///    case`, whatever `failure` names; then the mismatch `the runner exited <exit>: it refused
+///    <case> by its outcome: <reason>` when `failure` is an object and [`truthy`] accepts its
+///    `case` value. [`str_of`] formats `case` and `reason`; a missing `reason` prints as `None`.
 ///    Otherwise, the tool failure is `the runner exited <exit> before recording a case outcome`.
 ///
 /// A lookup of the `quint` entry or of `results.json` that fails with another error than `ENOENT`,
@@ -585,8 +587,7 @@ pub(super) fn pin_of<'r>(case: &Case, pin: &'r Value) -> Result<Option<&'r Objec
 ///    For a runner that exited with another exit than 0: where a lookup that follows links finds
 ///    a regular file at `results.json`, a refusal of [`read_json`] for it and then the tool
 ///    failures of steps 2 to 4; then the refusal by which [`run_checks`] ends such a run, its steps 7
-///    and 8, with the tool failure `the runner exited <exit>: a write to one of its streams
-///    failed, which is no outcome of a case` for an exit of [`STREAM_FAILED`] ahead of step 8.
+///    and 8.
 ///    For an exit of 0, a refusal of [`read_json`] for `results.json`.
 /// 2. The tool failure `runner revision <recorded> differs from receipt revision <revision>`, each
 ///    as [`repr`] writes it, unless the results' `revision` equals `revision`.
