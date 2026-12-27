@@ -10659,10 +10659,11 @@ fn an_evidence_read_opens_for_data_no_file_its_judgment_refuses() {
 /// running kernel's `root` link of the test's own process is such a link, the rule shows the boot ID below a host
 /// whose `proc` base is spelled through it, and the read is refused at its open. The boot ID by a path with
 /// neither link reads. A base that is a link along a path reads too, which the cases on a base the table names
-/// under another spelling hold. The two rules hold for the whole descent and are judged on `keep` itself, so that
-/// no verdict of the table stands in for them: a directory of the entry's path that is a link to a directory
-/// beside it, which holds the boot ID, is not followed, and an entry that steps above the base and comes back by
-/// no link is refused, while a plain read gives the boot ID by either spelling.
+/// under another spelling hold. The lookup is one for both bases: a link to another file under the instance ID's
+/// name below `sys` is not followed either. The two rules hold for the whole descent and are judged on `keep`
+/// itself, so that no verdict of the table stands in for them: a directory of the entry's path that is a link to a
+/// directory beside it, which holds the boot ID, is not followed, and an entry that steps above the base and comes
+/// back by no link is refused, while a plain read gives the boot ID by either spelling.
 #[test]
 fn an_evidence_read_follows_no_link_of_proc_that_leads_to_a_held_place() {
     let fixture = Fixture::new(4096);
@@ -10707,6 +10708,25 @@ fn an_evidence_read_follows_no_link_of_proc_that_leads_to_a_held_place() {
         kept(&spelled, &entry),
         unfollowed,
         "that read is refused at its open, by the link it does not follow"
+    );
+    let tag = host.sys.join(ASSET_TAG);
+    assert_eq!(
+        host.evidence_text(&tag).as_deref(),
+        Some(INSTANCE),
+        "premise: the instance ID below sys by a path with no link below the base"
+    );
+    fixture.file("sys/devices/virtual/dmi/id/other", "another file\n");
+    fs::remove_file(&tag).unwrap();
+    symlink("other", &tag).unwrap();
+    assert_eq!(
+        (
+            host.kernel_text(&tag).as_deref(),
+            host.evidence_text(&tag),
+            kept(host, &tag)
+        ),
+        (Some("another file"), None, unfollowed),
+        "the instance ID's name below sys as a link to another file beside it: the rule shows the entry, a \
+         read by name reads the other file, and keep follows no link under the entry's name"
     );
     fixture.file("proc/sys/kernel/random/other", "another file\n");
     fs::remove_file(&boot).unwrap();
