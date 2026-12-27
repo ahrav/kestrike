@@ -100,7 +100,7 @@ fn open<'p>(
 /// # Errors
 ///
 /// The refusal of `check`, with `start` not called.
-pub(super) fn start_behind<A, E>(
+pub(in super::super) fn start_behind<A, E>(
     check: impl FnOnce() -> Result<A, String>,
     start: impl FnOnce() -> E,
 ) -> Result<(A, E), String> {
@@ -116,13 +116,18 @@ pub(super) fn start_behind<A, E>(
 /// the restart's case each call this once, at their start, through [`start_behind`] and so ahead of their
 /// environment, of their side's record and of their bring-up,
 /// and attach under no other pair: the restart's earlier incarnations attach under the pair their side holds.
+/// The standing restart case of `hardware_tests` starts the same way: it calls this once, through
+/// [`start_behind`] and ahead of its environment's start, and restarts under the record this hands it.
 ///
 /// # Errors
 ///
 /// In words, with nothing attached: a local record that does not read; a mappings file that does not read; and
 /// a record the admission refuses, since the host shows no instance and boot, the file names another instance
 /// or boot, the record names another instance, or the file holds no device entry of the record's volume.
-pub(super) fn recorded_pair(lock: &OwnerLock, host: &Host) -> Result<LocalRecord, String> {
+pub(in super::super) fn recorded_pair(
+    lock: &OwnerLock,
+    host: &Host,
+) -> Result<LocalRecord, String> {
     let record = lock.local().map_err(|unread| {
         format!("the local record does not read: {unread:?}; nothing is attached")
     })?;

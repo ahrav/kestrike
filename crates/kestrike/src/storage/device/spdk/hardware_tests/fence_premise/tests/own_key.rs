@@ -7,7 +7,7 @@
 //! The last cases hold the admission of the recorded pair, which the own key's case and the restart's case
 //! take at their start, over an owner lock's scratch state directory, a host double and a stand-in for the
 //! attach, and the order of that check and the environment's start, over a stand-in for the start and over the
-//! text of the two cases.
+//! text of the two cases and of the standing restart case of `hardware_tests.rs`.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -1843,8 +1843,23 @@ fn a_local_record_the_mappings_admit_starts_the_environment_once() {
 /// check, one that called the start outside `start_behind`, an own key's body whose check wrapped the recorded
 /// pair's result so that it refuses nothing, and a `restart` that enrolled below the call, behind the
 /// environment's start, would each pass the two cases above and are refused here.
+///
+/// The standing restart case of `hardware_tests.rs` is held as the restart's case is. Its body, read from its
+/// signature to the line that closes it, calls no `bound`, calls `start_behind`, `recorded_pair` and `started`
+/// once each, and its one call of `start_behind` is the restart's call. A body that read and enrolled its
+/// record and then started its environment, with the owner lock's restart admission left to the connect
+/// behind that start, calls no `start_behind` and is refused here.
 #[test]
 fn the_cases_under_the_recorded_pair_start_their_environment_through_their_check_alone() {
+    let restart = "start_behind(|| { let recorded = recorded_pair(&lock, &host)?; \
+                   enrolled(recorded, limits) }, || started(&mappings))";
+    let signature =
+        "fn the_restart_reaches_the_fencing_boundary_through_the_fencer_on_the_volume() {";
+    let standing = include_str!("../../../hardware_tests.rs")
+        .split_once(signature)
+        .and_then(|(_, behind)| behind.split_once("\n}\n"))
+        .map(|(body, _)| body)
+        .expect("the standing restart case, from its signature to the line that closes it");
     let cases = [
         (
             "cases/own_key.rs",
@@ -1854,8 +1869,12 @@ fn the_cases_under_the_recorded_pair_start_their_environment_through_their_check
         (
             "cases/restart_form.rs",
             include_str!("../cases/restart_form.rs"),
-            "start_behind(|| { let recorded = recorded_pair(&lock, &host)?; \
-             enrolled(recorded, limits) }, || started(&mappings))",
+            restart,
+        ),
+        (
+            "the standing restart case of hardware_tests.rs",
+            standing,
+            restart,
         ),
     ];
     // A text with its white space out, and with it the comma that rustfmt puts behind the last argument of a
