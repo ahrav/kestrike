@@ -2,11 +2,12 @@
 //!
 //! - PROBED-NODE: the node a run hands `fio-run` is, at the check, a block device of the number and the serial that the kernel shows for the volume the cell's probe read. `fio-run` opens the name again, so the check prevents no write to a node put there behind it.
 
+use std::ffi::OsString;
 use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
 use std::path::Path;
 
 use super::super::cell::binding::Host;
-use super::super::cell::measure::{node_serial, shown_attribute};
+use super::super::cell::measure::node_serial;
 use super::super::cell::record::Binding;
 use super::cell_form;
 
@@ -27,16 +28,88 @@ pub(super) fn volume_admitted((step, size): (Binding, u64), bytes: u64) -> Resul
     cell_form::fitted(bytes, size)
 }
 
+/// Holds the volume that the cell's probe read to the serial that the caller names in `KESTRIKE_CELL_ADMITTED_SERIAL`. A caller that names none takes the volume at the device's name.
+pub(super) fn serial_admitted(
+    var: &dyn Fn(&str) -> Option<OsString>,
+    serial: &str,
+) -> Result<(), String> {
+    match var("KESTRIKE_CELL_ADMITTED_SERIAL") {
+        Some(admitted) if admitted != serial => Err(format!(
+            "KESTRIKE_CELL_DEVICE: the volume's serial reads {serial:?}, and KESTRIKE_CELL_ADMITTED_SERIAL names another"
+        )),
+        _ => Ok(()),
+    }
+}
+
 /// A node's device number, and whether it is a block device.
 type Node = (u64, bool);
 
-/// The attributes of the node at `path` by one open that follows no link at the name. The open asks for no wait, and it can still wait on the device, which no clock ends. No byte of the node is read, and the descriptor closes ahead of the return, so `fio-run` meets no holder.
+/// The attributes of the entry at `path` itself, through one descriptor that opens nothing for data (`O_PATH`), so no open of a device's driver runs and none is waited on. A link at the name is read as the link, which is no block device. A mount of the device or another process's exclusive open is not looked for here: `fio-run` refuses it.
 pub(super) fn node_opened(path: &Path) -> Option<Node> {
-    let flags = libc::O_NOFOLLOW | libc::O_NONBLOCK;
+    let flags = libc::O_PATH | libc::O_NOFOLLOW;
     let mut options = std::fs::OpenOptions::new();
     let opened = options.read(true).custom_flags(flags).open(path);
     let meta = opened.ok()?.metadata().ok()?;
     Some((meta.rdev(), meta.file_type().is_block_device()))
+}
+
+/// The attribute at `path` below the sysfs root `sys`, less one final line feed and the spaces that then end it: one open with no link followed at the name, of a regular file of at most 4,096 bytes in UTF-8 on the mount of `sys`, which is of sysfs where `sys` is its root. `None` where a check or a read fails.
+///
+/// Both records of the checks start zeroed, so a call that returns 0 and wrote nothing fails its check. The root stays open to the return, so the ID of its mount passes to no other mount ahead of the comparison.
+pub(super) fn serial_shown(sys: &Path, path: &Path) -> Option<String> {
+    use std::fs::File;
+    use std::io::Read;
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::OpenOptionsExt;
+    /// `mount` returns the mount ID of `file` and whether `file` is the root of that mount.
+    fn mount(file: &File) -> Option<(u64, bool)> {
+        let mut found = std::mem::MaybeUninit::<libc::statx>::zeroed();
+        let flags = libc::AT_EMPTY_PATH | libc::AT_NO_AUTOMOUNT;
+        let (fd, mask) = (file.as_raw_fd(), libc::STATX_MNT_ID);
+        // SAFETY: the path is an empty string that ends in NUL, and `found` is writable for one `statx` record.
+        let result = unsafe { libc::statx(fd, c"".as_ptr(), flags, mask, found.as_mut_ptr()) };
+        if result != 0 {
+            return None;
+        }
+        // SAFETY: the record was zeroed, and all-zero bytes are a valid `statx` record.
+        let found = unsafe { found.assume_init() };
+        let root = libc::STATX_ATTR_MOUNT_ROOT as u64;
+        let known = found.stx_mask & mask != 0 && found.stx_attributes_mask & root != 0;
+        known.then_some((found.stx_mnt_id, found.stx_attributes & root != 0))
+    }
+    fn on_sysfs(file: &File) -> bool {
+        let mut found = std::mem::MaybeUninit::<libc::statfs>::zeroed();
+        // SAFETY: `found` is writable for one `statfs` record.
+        if unsafe { libc::fstatfs(file.as_raw_fd(), found.as_mut_ptr()) } != 0 {
+            return false;
+        }
+        // SAFETY: the record was zeroed, and all-zero bytes are a valid `statfs` record.
+        let found = unsafe { found.assume_init() };
+        found.f_type == libc::SYSFS_MAGIC
+    }
+    const LIMIT: u64 = 4096;
+    let root = File::open(sys).ok()?;
+    let (base, mounted) = mount(&root)?;
+    if mounted && !on_sysfs(&root) {
+        return None;
+    }
+    let flags = libc::O_NOFOLLOW | libc::O_NONBLOCK;
+    let mut options = std::fs::OpenOptions::new();
+    let file = options.read(true).custom_flags(flags).open(path).ok()?;
+    if !file.metadata().ok()?.is_file() || mount(&file)?.0 != base {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    file.take(LIMIT + 1).read_to_end(&mut bytes).ok()?;
+    if bytes.len() as u64 > LIMIT {
+        return None;
+    }
+    let mut field = String::from_utf8(bytes).ok()?;
+    if field.ends_with('\n') {
+        field.pop();
+    }
+    field.truncate(field.trim_end_matches(' ').len());
+    Some(field)
 }
 
 /// The device number of the node `namespace` in the host's device directory, where [PROBED-NODE](self) holds: `open`'s one read of the node gives the number, and the kernel shows that number under the volume's name and `serial` under that number. The serial is compared whole but for one final line feed and the spaces ahead of it.
@@ -52,9 +125,12 @@ pub(super) fn node_of(
     let (rdev, block) = open(&host.dev().join(namespace)).ok_or_else(refused)?;
     let sys = host.sys();
     let number = format!("{}:{}", libc::major(rdev), libc::minor(rdev));
-    let named = shown_attribute(sys, &sys.join("block").join(namespace).join("dev"));
-    let shown = cell_form::serial_shown(sys, &node_serial(sys, rdev));
-    match block && named.as_deref() == Some(number.as_str()) && shown.as_deref() == Some(serial) {
+    let named = serial_shown(sys, &sys.join("block").join(namespace).join("dev"));
+    let shown = serial_shown(sys, &node_serial(sys, rdev));
+    match block
+        && named.as_deref().map(str::trim) == Some(number.as_str())
+        && shown.as_deref() == Some(serial)
+    {
         true => Ok(rdev),
         false => Err(refused()),
     }

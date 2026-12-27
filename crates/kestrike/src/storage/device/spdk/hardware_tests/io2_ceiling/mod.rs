@@ -2,9 +2,9 @@
 //!
 //! `stand_in` stands for the two tools, and a sibling's case runs the driver over it with no device. It is visible in the hardware tests and no further.
 //!
-//! The module calls the cell and the module `io2` through what they show their siblings, and no other sibling. Its files build in this tree and, beside the module `io2`, in the tree of the io2 kind's start commit, so they call items that both trees hold with one signature. `cell_form` holds the calls that differ, in this tree's form, and `cell_form.start.rs`, which no `mod` line names, holds the same functions in that commit's form and is laid over it there.
+//! The module calls the cell and the module `io2` through what they show their siblings, and no other sibling. Its files build in this tree and in the tree of the io2 kind's start commit. There they stand beside the `io2` of a commit whose files have the digests that `verification/measurement/targets/workload-io2.json` pins, since this tree's later `io2` calls cell items that the start tree lacks. So the module's own files call items that both trees hold with one signature. `cell_form` holds the calls that differ, in this tree's form, and `cell_form.start.rs`, which no `mod` line names, holds the same functions in that commit's form and is laid over it there.
 //!
-//! `forms_tests` holds each function, constant and macro that is written again to the one it repeats in `io2/characterize.rs` or `io2/measure.rs`, but for the differences it lists, and the two forms of `cell_form` to each other.
+//! `forms_tests` holds each function, constant and macro that is written again to the one it repeats in this tree's `io2/characterize.rs` or `io2/measure.rs`, but for the differences it lists, and the two forms of `cell_form` to each other by their names and signatures. The pinned files word some refusals otherwise, so the first of the two cases fails in the start tree.
 
 mod admission;
 mod admission_tests;

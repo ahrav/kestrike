@@ -1,4 +1,4 @@
-//! The form of `cell_form.rs` over the cell of the io2 kind's start commit, laid over that file where the module is built in that commit's tree. No `mod` line names it, and a case of `forms_tests` holds it to the names and the signatures of the compiled form.
+//! The form of `cell_form.rs` over the cell of the io2 kind's start commit, laid over that file where the module is built in that commit's tree, beside the `io2` that the root's doc names. No `mod` line names it, and a case of `forms_tests` holds it to the names and the signatures of the compiled form.
 
 use std::path::Path;
 
@@ -25,59 +25,30 @@ pub(super) fn fitted(bytes: u64, size: u64) -> Result<(), String> {
     }
 }
 
-/// The serial at the sysfs attribute `path` below the root `sys`, less one final line feed and the spaces that then end it. This cell has no read of an attribute that keeps its leading white space, so the read is stated here: one open with no link followed at the name, of a regular file of at most 4,096 bytes in UTF-8 on the mount of `sys`, which is of sysfs where `sys` is its root. `None` where a check or a read fails.
-pub(super) fn serial_shown(sys: &Path, path: &Path) -> Option<String> {
-    use std::fs::File;
+/// Whether a program with the owner `owner` and the mode `mode` is supplied by root or by the command's user `caller` alone: one of the two owns it, and neither its group nor others can write it. This cell states no such rule, so it is stated here.
+pub(super) fn supplied(owner: u32, mode: u32, caller: u32) -> bool {
+    (owner == 0 || owner == caller) && mode & 0o022 == 0
+}
+
+/// Whether an open for data of the entry at `path` is seen while `act` runs. The cases alone call it. This tree's fixtures hold no such watch, so it is stated here.
+pub(super) fn data_opened(path: &Path, act: impl FnOnce()) -> bool {
     use std::io::Read;
-    use std::os::fd::AsRawFd;
-    use std::os::unix::fs::OpenOptionsExt;
-    /// The id of the mount that holds `file`, and whether `file` is that mount's root.
-    fn mount(file: &File) -> Option<(u64, bool)> {
-        let mut found = std::mem::MaybeUninit::<libc::statx>::zeroed();
-        let flags = libc::AT_EMPTY_PATH | libc::AT_NO_AUTOMOUNT;
-        let (fd, mask) = (file.as_raw_fd(), libc::STATX_MNT_ID);
-        // SAFETY: the path is an empty string that ends in NUL, and `found` is writable for one `statx` record.
-        let result = unsafe { libc::statx(fd, c"".as_ptr(), flags, mask, found.as_mut_ptr()) };
-        if result != 0 {
-            return None;
-        }
-        // SAFETY: the record was zeroed, and all-zero bytes are a valid `statx` record.
-        let found = unsafe { found.assume_init() };
-        let root = libc::STATX_ATTR_MOUNT_ROOT as u64;
-        let known = found.stx_mask & mask != 0 && found.stx_attributes_mask & root != 0;
-        known.then_some((found.stx_mnt_id, found.stx_attributes & root != 0))
+    use std::os::fd::{AsRawFd, FromRawFd};
+    use std::os::unix::ffi::OsStrExt;
+    let name = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
+    // SAFETY: `inotify_init1` takes flags alone.
+    let made = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
+    assert!(made >= 0, "{}", std::io::Error::last_os_error());
+    // SAFETY: a nonnegative result is an open descriptor that nothing else owns.
+    let mut watch = unsafe { std::fs::File::from_raw_fd(made) };
+    // SAFETY: `name` ends in NUL and outlives the call, and `watch` is an open inotify descriptor.
+    let added = unsafe { libc::inotify_add_watch(watch.as_raw_fd(), name.as_ptr(), libc::IN_OPEN) };
+    assert!(added >= 0, "{}", std::io::Error::last_os_error());
+    act();
+    // The watch asks for opens alone, so a queue that holds a record holds one.
+    match watch.read(&mut [0; 4096]) {
+        Ok(read) => read > 0,
+        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => false,
+        Err(error) => panic!("the watch's read: {error}"),
     }
-    fn on_sysfs(file: &File) -> bool {
-        let mut found = std::mem::MaybeUninit::<libc::statfs>::zeroed();
-        // SAFETY: `found` is writable for one `statfs` record.
-        if unsafe { libc::fstatfs(file.as_raw_fd(), found.as_mut_ptr()) } != 0 {
-            return false;
-        }
-        // SAFETY: the record was zeroed, and all-zero bytes are a valid `statfs` record.
-        let found = unsafe { found.assume_init() };
-        found.f_type == libc::SYSFS_MAGIC
-    }
-    const LIMIT: u64 = 4096;
-    let root = File::open(sys).ok()?;
-    let (base, mounted) = mount(&root)?;
-    if mounted && !on_sysfs(&root) {
-        return None;
-    }
-    let flags = libc::O_NOFOLLOW | libc::O_NONBLOCK;
-    let mut options = std::fs::OpenOptions::new();
-    let file = options.read(true).custom_flags(flags).open(path).ok()?;
-    if !file.metadata().ok()?.is_file() || mount(&file)?.0 != base {
-        return None;
-    }
-    let mut bytes = Vec::new();
-    file.take(LIMIT + 1).read_to_end(&mut bytes).ok()?;
-    if bytes.len() as u64 > LIMIT {
-        return None;
-    }
-    let mut field = String::from_utf8(bytes).ok()?;
-    if field.ends_with('\n') {
-        field.pop();
-    }
-    field.truncate(field.trim_end_matches(' ').len());
-    Some(field)
 }

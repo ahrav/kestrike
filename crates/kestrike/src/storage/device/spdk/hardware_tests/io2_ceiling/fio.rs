@@ -1,4 +1,4 @@
-//! fio's program: the form of its path, its digest, and its place apart from the state directory's names. Its refusals stand ahead of a start of `fio-run`, whose own refusal reads as a writer that may still run.
+//! fio's program: the form of its path, its digest, and its place apart from the names that the cell's run and the kind's measure case write in the state directory. Its refusals stand ahead of a start of `fio-run`, whose own refusal reads as a writer that may still run.
 
 use std::ffi::OsString;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
@@ -13,16 +13,23 @@ use super::reserved::reserved;
 /// The most bytes of fio's program that a read hashes. A longer file is refused from its length, with no byte read.
 const FIO_BYTES: u64 = 1 << 28;
 
-/// The digest of the regular file with an execute bit at `path`, read through one descriptor to at most the file's length at its opening, with `timely` asked ahead of each block. [`Hashed::Longer`] is a file that gave a byte past that length, which enters no digest, and [`Hashed::Late`] a read that `timely` ended. `None` for another entry, for a file above [`FIO_BYTES`] and for one that cannot be read.
+/// The digest of the regular file with an execute bit at `path`, whose type is read ahead of its open for data, and which is read through one descriptor to at most the file's length at its opening, with `timely` asked ahead of each block. [`Hashed::Longer`] is a file that gave a byte past that length, which enters no digest, and [`Hashed::Late`] a read that `timely` ended. `None` for another entry, for a file that [`cell_form::supplied`] does not take of its owner and mode, for a file above [`FIO_BYTES`] and for one that cannot be read.
 pub(super) fn executable_sha256(path: &Path, timely: &mut dyn FnMut() -> bool) -> Option<Hashed> {
-    // A FIFO at the name does not hold the open.
+    // An open for data runs a device's driver, so the entry's type is read first.
+    if !std::fs::metadata(path).ok()?.is_file() {
+        return None;
+    }
+    // A FIFO that takes the name behind that read does not hold the open.
     let opened = std::fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NONBLOCK)
         .open(path);
     let file = opened.ok()?;
     let meta = file.metadata().ok()?;
-    if !meta.is_file() || meta.mode() & 0o111 == 0 || meta.len() > FIO_BYTES {
+    // SAFETY: `geteuid` has no precondition.
+    let caller = unsafe { libc::geteuid() };
+    let supplied = cell_form::supplied(meta.uid(), meta.mode(), caller);
+    if !meta.is_file() || meta.mode() & 0o111 == 0 || !supplied || meta.len() > FIO_BYTES {
         return None;
     }
     sha256_within(&file, meta.len(), timely).ok()
@@ -44,7 +51,7 @@ pub(super) fn fio_of(
         }
         Some(Hashed::Longer) => Err(refused("a file that keeps its length under the read")),
         None => Err(refused(&format!(
-            "a regular file with an execute bit of at most {FIO_BYTES} bytes that the command reads"
+            "a regular file with an execute bit of at most {FIO_BYTES} bytes that root or the command's user owns, that neither its group nor others can write and that the command reads"
         ))),
     }
 }
@@ -71,7 +78,7 @@ pub(super) fn fio_placed(state: &Path, path: &Path) -> Result<(), String> {
 
 const MOUNTS: &str = "/proc/self/mountinfo";
 
-/// The device number of each mount of type `proc` in `list`, the text of a mount list. A row in another form gives none.
+/// The device number of each mount of type `proc` in `list`, the text of a mount list. A row in another form gives none, so a device that is absent here is not shown to be outside procfs.
 fn procfs_devices(list: &[u8]) -> Vec<u64> {
     let device = |row: &str| {
         let (ahead, behind) = row.split_once(" - ")?;
@@ -83,7 +90,7 @@ fn procfs_devices(list: &[u8]) -> Vec<u64> {
     list.lines().filter_map(device).collect()
 }
 
-/// Whether the resolution of the absolute `path` meets an entry on a device of `procfs`, at a level of the path or of a link's target. A walk that a lookup or the 41st link ends has met none: the open of such a path fails as well.
+/// Whether the resolution of the absolute `path` meets an entry on a device of `procfs`, at a level of the path or of a link's target. `false` is no proof that the path is clear of procfs: a failed lookup, a failed read of a link and the 41st link end the walk with it, and a level on a device that `procfs` does not name is passed over. `fio-run` walks the path again ahead of its start of fio.
 fn through_procfs(path: &Path, procfs: &[u64]) -> bool {
     let parts = |path: &Path| -> Vec<OsString> {
         let parts = path.components().rev();
@@ -124,7 +131,7 @@ fn through_procfs(path: &Path, procfs: &[u64]) -> bool {
     false
 }
 
-/// fio's path in the form `fio-run` takes, held against a fresh read of the process's mount list.
+/// fio's path in the form `fio-run` takes, held against a fresh read of the process's mount list. `fio-run` makes a walk of its own and can still refuse it.
 pub(super) fn fio_named(var: &dyn Fn(&str) -> Option<OsString>) -> Result<PathBuf, String> {
     fio_named_by(var, Path::new(MOUNTS))
 }
@@ -134,7 +141,7 @@ fn fio_named_by(var: &dyn Fn(&str) -> Option<OsString>, list: &Path) -> Result<P
     fio_listed(var, regular(list))
 }
 
-/// [`fio_named`] over the read `list` of a mount list: an absolute path in UTF-8 with no `=`, which `/usr/bin/env` reads as an assignment, that leads through no mount of type `proc`. A list that was not read refuses the path.
+/// [`fio_named`] over the read `list` of a mount list: an absolute path in UTF-8 with no `=`, which `/usr/bin/env` reads as an assignment, that [`through_procfs`] finds on no mount of type `proc` in the list. A list that was not read refuses the path, and a path that the walk could not classify passes.
 fn fio_listed(
     var: &dyn Fn(&str) -> Option<OsString>,
     list: std::io::Result<Vec<u8>>,

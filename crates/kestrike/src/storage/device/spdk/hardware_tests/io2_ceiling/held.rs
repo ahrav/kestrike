@@ -1,6 +1,6 @@
 //! The state directory a run holds: its guard, its owner lock, and the checks made through their descriptors.
 //!
-//! - ONE-DIRECTORY: the owner lock is taken through the guard's descriptor, so its file is made in the guarded directory whatever the state path names by then. A state path that names another directory behind the acquisition refuses the run.
+//! - ONE-DIRECTORY: the owner lock is taken through the guard's descriptor, so its file is opened in the guarded directory, and made there where none stands, whatever the state path names by then. The state path is compared with that directory once, directly behind the acquisition, and a path that names another one at that read refuses the run. A path moved later is not found here.
 
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
@@ -12,7 +12,7 @@ use super::super::cell::state;
 use super::super::io2::measure::{AdmittedDir, GUARDED_ELSEWHERE};
 use super::super::io2::tenure::identity;
 
-/// Holds the locked directory `held` to mode 0700 and `owner`, and to no owner file and no identity record in it. An owner file would authorize a warm open of a volume whose bytes are fio's. An identity record is the claim of a run that can have passed its probe and not yet bound the volume, which the run's own mark would not refuse.
+/// Holds the locked directory `held` to the cell's rule of a state directory, a directory outside `/run` of mode 0700 that `owner` owns, and to no owner file and no identity record in it. Only a missing entry reads as absent. An owner file would authorize a warm open of a volume whose bytes are fio's. An identity record is the claim of a run that can have passed its probe and not yet bound the volume, which the run's own mark would not refuse.
 pub(super) fn held_admitted(held: &Path, owner: u32) -> Result<(), String> {
     let stated = |why: String| format!("KESTRIKE_CELL_STATE: {why}");
     state_rule(&held.join("."), owner).map_err(stated)?;
@@ -33,7 +33,7 @@ pub(super) fn held_admitted(held: &Path, owner: u32) -> Result<(), String> {
     )
 }
 
-/// The guard on the directory at `state` and its owner lock, which `acquire` takes through the guard's descriptor. Ahead of the acquisition, which makes the lock's file, the guarded directory is held to the cell's rule of mode and `owner`, to standing apart from the cell's device directory `device`, and to `unlocked`. Behind it [ONE-DIRECTORY](self) is held.
+/// The guard on the directory at `state` and its owner lock, which `acquire` takes through the guard's descriptor. Ahead of the acquisition, which opens the lock's file and makes it where none stands, the guarded directory is held to the cell's rule of mode and `owner`, to standing apart from the cell's device directory `device`, and to `unlocked`. Behind it the state path is compared once, as [ONE-DIRECTORY](self) states: the pair holds the directory and not its name.
 ///
 /// # Errors
 ///
@@ -69,7 +69,7 @@ pub(super) fn guarded_lock_beside(
 const NAMED_ELSEWHERE: &str =
     "KESTRIKE_CELL_STATE: the path leads to another directory than the run's guard";
 
-/// `probe` behind a read of the cell's mark of an unproven stop in the locked directory: a mark of this boot refuses the run with the device unread. `host` gives the boot's id, and a host that gives none is refused.
+/// `probe` behind a read of the cell's mark of an unproven stop in the locked directory. A mark that the cell's `marked` refuses, one of this boot among them, ends the run with the device unread, and so does a mark that cannot be read. `host` gives the boot's id, and a host that gives none is refused.
 pub(super) fn unmarked<'p>(
     host: &'p Host,
     probe: impl FnOnce(&OwnerLock) -> Result<Device, String> + 'p,

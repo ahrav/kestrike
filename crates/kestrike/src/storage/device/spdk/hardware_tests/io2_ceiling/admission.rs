@@ -1,7 +1,7 @@
 //! The admission of a characterization of the raw volume: the refusals of a run that are made ahead of its mark and its first tool, in one order, and behind them what the run holds.
 //!
 //! - NOTHING-WRITTEN: the admission starts no tool and writes no byte of the volume.
-//! - ONE-HOLDER: an admitted run holds the guard and the owner lock of one directory, the one its state path names, and the volume's read and the node's check stand behind both.
+//! - ONE-HOLDER: an admitted run holds the guard and the owner lock of one directory, and the volume's read and the node's check stand behind both. The state path is compared with that directory once, directly behind the lock's acquisition, and a path moved later is not found here.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -15,7 +15,7 @@ use super::super::io2::admission::admitted;
 use super::super::io2::measure::{AdmittedDir, reread, stepped};
 use super::fio::{fio_named, fio_of, fio_placed};
 use super::held::{guarded_lock_beside, held_admitted, unmarked};
-use super::node::{node_of, node_opened, volume_admitted};
+use super::node::{node_of, node_opened, serial_admitted, volume_admitted};
 use super::reserved::{aliased, colliding_input, reserved_input, unlocked};
 use super::sums::Sums;
 
@@ -90,10 +90,10 @@ pub(super) struct Admission {
     /// The microseconds of the raw run's timed sections.
     pub(super) timed_us: u64,
     pub(super) sums: Sums,
-    /// The sealed copy of the workload file's bytes that the input check admitted.
+    /// The sealed copy of the workload file's bytes as read behind the input check. They equal the read ahead of that check and parse to the workload it admitted.
     pub(super) workload: Pinned,
     pub(super) executable_sha256: String,
-    /// `Err` names the step at which the sealed image was refused. The admission passes it on, and the run then starts no tool.
+    /// `Err` names the step at which the sealed image was refused. The admission passes it on and refuses nothing for it.
     pub(super) tools: Result<Tools, String>,
     pub(super) fio: PathBuf,
     pub(super) fio_sha256: String,
@@ -107,11 +107,11 @@ pub(super) struct Admission {
     pub(super) lock: OwnerLock,
 }
 
-/// The admission of a characterization over the variables `var`. It sets the process's dispositions of `SIGXFSZ` and `SIGCHLD` first. The refusals of a variable's form and of the workload stand ahead of the state directory's creation, the read of fio's program behind it, and the volume's behind the guard and the owner lock.
+/// The admission of a characterization over the variables `var`. It sets the process's dispositions of `SIGXFSZ` and `SIGCHLD` first. The first checks of the variables' form and the checks of the workload's content stand ahead of the state directory's creation. Behind it fio's path is checked again and its program is read, the inputs and that program are compared with the entries of the guarded directory and of the cell's device directory, and the volume is read under the guard and the owner lock. A refusal behind the creation leaves the directory.
 ///
 /// # Errors
 ///
-/// The text of the first refusal. It opens with the refused variable's name, but for a caller that is not root in the host's PID namespace, a workload of another kind, and what the host refuses: a signal's disposition, the clock, the CPUs, the hugepages, the test executable and the device directory.
+/// The text of the first refusal. It opens with the refused variable's name, but for a caller that is not root in the host's PID namespace, a workload of another kind, a shape that the input check's dry attach refuses, which opens with `shape-record`, and what the host refuses: a signal's disposition, the clock, the CPUs, the hugepages, the test executable and the device directory.
 pub(super) fn admission(var: &dyn Fn(&str) -> Option<OsString>) -> Result<Admission, String> {
     limits_as_errors().and_then(|()| children_awaited())?;
     if let Some(refusal) = stepped(var) {
@@ -138,7 +138,7 @@ pub(super) fn admission(var: &dyn Fn(&str) -> Option<OsString>) -> Result<Admiss
     )?;
     let bytes = reread(&inputs, &workload, first.as_deref())?;
     misses_admitted(&bytes)?;
-    // Both tools are handed this copy, so what `fio-run` writes follows from the bytes the check admitted and from no later read of the file's name.
+    // This copy is the one that a run hands both tools, so what `fio-run` writes follows from these bytes and from no later read of the file's name.
     let sealed = Pinned::of(&bytes).map_err(|error| {
         format!(
             "KESTRIKE_CELL_WORKLOAD: its sealed copy: {:?}",
@@ -154,7 +154,7 @@ pub(super) fn admission(var: &dyn Fn(&str) -> Option<OsString>) -> Result<Admiss
     settled(&inputs.state, 0)?;
     let mut now = clock_us;
     let (fio, fio_sha256) = fio_of(var, &inputs.state, (&mut now, plan.limit_us))?;
-    // The inputs are compared with the lock's file ahead of its acquisition, which can change that file's mode.
+    // The lock's acquisition can change the mode of its file, remove staged records and move the discarded one, so the inputs are compared with those entries ahead of it.
     let beside = Path::new(super::super::cell::device::DEVICE_DIR);
     let free = |held: &Path| unlocked(var, &inputs, held, &fio);
     let (guard, lock) = guarded_lock_beside(&inputs.state, 0, beside, free, OwnerLock::acquire)?;
@@ -174,6 +174,8 @@ pub(super) fn admission(var: &dyn Fn(&str) -> Option<OsString>) -> Result<Admiss
     aliased(var, &inputs, &binding::held_state(&lock), &fio)?;
     let read = unmarked(binder.host(), |lock| device(&inputs.base(), &binder, lock));
     let device = read(&lock).map_err(|why| format!("KESTRIKE_CELL_DEVICE: {why}"))?;
+    // The probe is asked with no serial of the caller's, so the volume it read is held to that serial here, ahead of all that a run does to it.
+    serial_admitted(var, &device.serial)?;
     volume_admitted((device.step, device.size), inputs.bytes)?;
     let host = binder.host().clone();
     let rdev = node_of(&host, (&device.serial, &device.namespace), &node_opened)?;
