@@ -342,6 +342,7 @@ mod verification {
             entries: vec![entry(record)],
             held: kani::any(),
             unsent: kani::any(),
+            unformatted: kani::any(),
             judgement: judged(),
         }
     }

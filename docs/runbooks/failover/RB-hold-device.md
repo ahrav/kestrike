@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 64 |
+| Revision | 66 |
 | Status | DRAFT |
 | Outcome | The volume stays active and retained, nothing is provisioned on host or impairment evidence, a provider case is open for an impaired volume, and the hold ends by the event the code names, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation. |
 | Applies to / excludes | A restart held at a device step (DEVICE-FAILURE-HOLD), a refusal of the restart's lineage arm, a full registrant table, and an active volume EC2 reports impaired, alone or beside other impaired volumes of its zone: an impaired volume is retained and gets no replacement receipt (`loss::decide`). Excludes a volume EC2 reports lost: the device route's row `volume-lost`, and [RB-correlated-hold](RB-correlated-hold.md) where another volume of the zone reads impaired or lost beside it, which holds the lost volume's replacement. |
@@ -60,9 +60,12 @@ the device acceptance record, so no hold stands on that record's refusal.
 - **Target proof:** the alarm's series (host, shard, volume) and the shard record naming that host owner of that
   active volume ([reading a store record](README.md#reading-a-store-record)). For the blocker: the shard of the row,
   the owner host and active volume its shard record names, and each host that holds. The planner raises the blocker
-  from two reads (`host_side` and `holds_device` in `failover/zone_loop/plan.rs`). For the owner it reads the owner's
-  entry for the active volume at the record's tenure, `entries.tenure` `(g, 2E)`, and no other entry of the owner's
-  report. That entry raises the blocker only where it is a device hold (`device_hold`): it reads `entries.phase` held
+  from three reads (`host_side` and `holds_device` in `failover/zone_loop/plan.rs`, and `ReportMemory::unformatted`
+  in `failover/zone_loop/evidence.rs`). For the owner it reads the loop's memory of an owner entry of an accepted
+  report of that host that reads `entries.ended` `held` and `entries.metadata` `unformatted` for the active volume,
+  the entry of a first format held back, which holds no tenure and takes the table's row on it, and the owner's
+  entry for the active volume at the record's tenure, `entries.tenure` `(g, 2E)`.
+  That entry raises the blocker only where it is a device hold (`device_hold`): it reads `entries.phase` held
   and is not a recorded holder's entry, a `recorded-holder` withdrawal or a held check `recorded-holder` or
   `unfenced` of another kind than `lineage` (`recorded_holder`), which raises `RecordedHolderHold` in its place, while a held check
   `recorded-holder` of kind `lineage` is a device hold and raises this blocker, not one of an `unheld` or
@@ -97,6 +100,7 @@ the device acceptance record, so no hold stands on that record's refusal.
   | The shard record names another owner of the alarm's volume at the same generation, or holds a later generation | The page is stale: record the successor, confirm that its entry reads `serving`, and stop (the Deviation) |
   | A host other than the owner holds: its entry for the shard and active volume reads `entries.phase` held and is a device hold | Record that host's entry and check and read its next reports, as the Deviation directs; the rows below are for the owner's entry |
   | The owner's entry reads `entries.flip` true | The Deviation of [RB-blocker step 1](RB-blocker.md#step-1-find-the-blocked-shard), which routes the state `RetirementRequested`; step D2 does not run |
+  | The owner's entry for the active volume reads `entries.metadata` `unformatted`, or `first-format-held` fired on an entry of the active volume | [A volume whose first format is held back](RB-blocker.md#a-volume-whose-first-format-is-held-back) of RB-blocker: the zone loop keeps the shard with that owner; step D2 does not run, and open no provider case for it |
   | The owner's entry reads `entries.phase` withdrawn or parked | Its own route, by [RB-blocker step 2](RB-blocker.md#step-2-read-the-owners-recovery-fields) and [step 3](RB-blocker.md#step-3-open-the-section-of-the-check) |
   | The owner's entry reads check `recorded-holder` of kind `lineage` | [Step L1](#step-l1-read-the-arms-refusal) |
   | The owner's entry reads check `driver`, and the shard record states single reach | [A recorded acceptance output](#a-recorded-acceptance-output): retain the volume, open no provider case for it, and escalate to `{escalation_owner}` with the entry |
@@ -671,7 +675,8 @@ The mode prints the record, or its attach's refusal, ahead of its stop and its t
 The mode has ended once its process exits: with status 0 behind a record that accepts every supply, 1 behind a refused attach or supply, 2 behind an error and 3 behind a failed print (`device_acceptance` in `soak/acceptance.rs`).
 The attach, the stop and the teardown each run under a deadline of 30 seconds, and one that outlives its deadline keeps the process parked with no exit status and with the custody its owner thread holds where it stops, which can be the device lock and the attached controller.
 The watchdog thread writes its notice at the expiry, and the owner thread stops at its next check of the deadline or stays inside a native call that does not return, so a notice does not show the device lock free.
-A parked thread makes at most one attempt at a notice on standard error, two lines whose first ends `custody stays held until the host is contained` (`hold` in `storage/device/spdk/connect.rs`), and a standard error that refuses the notice drops it, so a missing notice shows no exit.
+A parked thread attempts its notice on standard error at once and again one period of 60 seconds behind the return of each attempt, for as long as its process lives: two lines whose first ends `custody stays held until the host is contained` (`hold` in `storage/device/spdk/connect.rs`), and a standard error that refuses an attempt drops that attempt, so a missing notice shows no exit.
+Where the host refuses the thread's timed wait, the thread keeps its custody and makes no later attempt until its park returns.
 The second line names what ends the custody, SIGKILL, another fatal signal or a unit's stop timeout, and says that none of them proves the device contained; a parked process ignores SIGINT, SIGHUP and SIGQUIT.
 While the process behind a printed record has not exited, read the device as held by that process: what ends a parked process reads `TBD - BLOCKS EXECUTION`, since no step names the host's containment; escalate to `{escalation_owner}` with the record, the notice where one was read and the process's state.
 The mode's standard output is one report of that attach (`OpenReport` in `storage/device/acceptance.rs`), and the report's last line is the device line: `device kind=<kind> serial=<serial> volume=<volume> verdict=<accepted|refused>`, then the reasons.

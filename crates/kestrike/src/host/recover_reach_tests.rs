@@ -3381,8 +3381,12 @@ fn a_fresh_single_reach_acquisition_refused_at_its_admission_on_every_start_fire
             .collect();
         assert_eq!(
             timed,
-            [("store-unknown-rate", "entries.store.unknown")],
-            "{reach:?}: the one timed entry-scoped row reads a store count, which the entry holds unchanged"
+            [
+                ("store-unknown-rate", "entries.store.unknown"),
+                ("store-refused-rate", "entries.store.refused"),
+                ("store-unavailable-rate", "entries.store.unavailable"),
+            ],
+            "{reach:?}: each timed entry-scoped row reads a store count, which the entry holds unchanged"
         );
         assert_eq!(
             row(&catalog(), "fresh-refused")["runbook"],

@@ -302,7 +302,7 @@ fn the_tenure_open_confirms_certifies_and_reserves_before_a_fill_publishes() {
         let mut commits = Vec::new();
         let mut filling: Filling<'_> = None;
         let (mut closed, opened) = (None, Cell::new(None));
-        let mut session = 0;
+        let (mut session, mut ends) = (0, None);
         let (served, _) = stage.serve_until(
             |_, _, stop| {
                 if opened.get().is_some() {
@@ -312,6 +312,7 @@ fn the_tenure_open_confirms_certifies_and_reserves_before_a_fill_publishes() {
             |owner, now| {
                 let exit = duties.turn(owner, now);
                 session = owner.tenure().get();
+                ends = owner.certified();
                 let inline = duties.lane.inline_mut();
                 if viewed.is_none() && duties.open == Open::Viewing && inline.held() == 1 {
                     viewed = Some(calls.borrow().clone());
@@ -344,7 +345,7 @@ fn the_tenure_open_confirms_certifies_and_reserves_before_a_fill_publishes() {
             "READ-ORDER: the View reads the volume record first"
         );
         assert_eq!(
-            duties.ends.as_ref().map(LoadedEnds::as_slice),
+            ends.as_ref().map(LoadedEnds::as_slice),
             Some(&[(recorded.session, recorded.end)][..]),
             "the warm load read the predecessor's one block whole"
         );
