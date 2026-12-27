@@ -1,6 +1,6 @@
 //! The volume and its kernel node.
 //!
-//! - PROBED-NODE: the node a run hands `fio-run` is, at the check, a block device of the number and the serial that the kernel shows for the volume the cell's probe read. `fio-run` opens the name again, so the check prevents no write to a node put there behind it.
+//! - PROBED-NODE: the node a run hands `fio-run` is, at the check, a block device of the number and the serial that the kernel shows for the volume the probe read. `fio-run` opens the name again, so the check prevents no write to a node put there behind it.
 
 use std::ffi::OsStr;
 use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
@@ -12,7 +12,7 @@ use super::super::cell::record::Binding;
 use super::cell_form;
 use super::pinned::regular_opened;
 
-/// Refuses each step of the cell's probe that reads a binding on record: a characterization runs on the kernel's node and returns no device.
+/// Refuses each step of the probe that reads a binding on record: a characterization runs on the kernel's node and returns no device.
 fn unbound(step: Binding) -> Result<(), String> {
     match step {
         Binding::Bind => Ok(()),
@@ -29,7 +29,7 @@ pub(super) fn volume_admitted((step, size): (Binding, u64), bytes: u64) -> Resul
     cell_form::fitted(bytes, size)
 }
 
-/// Holds the volume that the cell's probe read to `named`, the serial that the caller names in `KESTRIKE_CELL_ADMITTED_SERIAL`. A caller that names none takes the volume at the device's name.
+/// Holds the volume that the probe read to `named`, the serial that the caller names in `KESTRIKE_CELL_ADMITTED_SERIAL`. A caller that names none takes the volume at the device's name.
 pub(super) fn serial_admitted(named: Option<&OsStr>, serial: &str) -> Result<(), String> {
     match named {
         Some(admitted) if admitted != serial => Err(format!(
