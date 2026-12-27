@@ -971,10 +971,11 @@ fn a_part_is_written_in_the_raw_samples_form_byte_for_byte() {
 /// kind, the wire slot the transport reads and its place; where the header of the last datagram it took
 /// stands; the datagrams it returned to its end; the most
 /// datagrams each of its next sends takes, all of them once the queue is empty;
-/// and the state of an uncertain post: `1` makes the next send take its first datagram alone, as the one the
-/// device may hold, which the transport under this one carries, and leave the transport taking none (`2`)
-/// until its next reclaim: it answers each send until then that its recovery is due, and `due` counts those
-/// answers. `marked` makes the transport's next receive hand its
+/// and the state of an uncertain post: `1` arms the transport, whose next send that the transport under it takes
+/// a datagram of takes its first datagram alone, as the one the device may hold, and leaves the transport
+/// taking none (`2`) until its next reclaim, while an empty offer and one of which the transport under it takes
+/// nothing leave it armed: it answers each send until that reclaim that its recovery is due, and `due` counts
+/// those answers. `marked` makes the transport's next receive hand its
 /// datagrams over marked as cut (`1`) or as another peer's (`2`). `paced` makes each receive leave the
 /// transport one datagram to take at its next send and none at the three sends behind that one; a rate
 /// part's turn makes no more, since a request the transport does not take ends the turn's starts. `returned`,
@@ -1065,19 +1066,16 @@ impl<'a, D: Datagrams<'a>> Datagrams<'a> for Counted<D> {
     /// payload is one retained range of the arena, which the
     /// device reads in place.
     fn send(&mut self, batch: &[Outgoing<'_, 'a>]) -> Result<usize, DatagramError> {
-        let uncertain = match self.probe.uncertain.get() {
+        let armed = match self.probe.uncertain.get() {
             0 => false,
-            1 => {
-                self.probe.uncertain.set(2);
-                true
-            }
+            1 => true,
             _ => {
                 self.probe.due.set(self.probe.due.get() + 1);
                 return Err(DatagramError::RecoveryDue);
             }
         };
         // The uncertain post takes the batch's first datagram and no cap of the script.
-        let offered = if uncertain {
+        let offered = if armed {
             batch.len().min(1)
         } else {
             let cap = self.probe.caps.borrow_mut().pop_front();
@@ -1087,6 +1085,10 @@ impl<'a, D: Datagrams<'a>> Datagrams<'a> for Counted<D> {
             return Ok(0);
         }
         let taken = self.under.send(&batch[..offered])?;
+        // The injection stays armed until the link takes the one datagram the device may hold.
+        if armed && taken == 1 {
+            self.probe.uncertain.set(2);
+        }
         for datagram in &batch[..taken] {
             let read = stamped(datagram.header).expect("a raw header");
             let wire = [datagram.header[REQUEST_AT], datagram.header[REQUEST_AT + 1]];
