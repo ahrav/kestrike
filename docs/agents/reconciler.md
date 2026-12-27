@@ -1020,14 +1020,24 @@ takeover fence. The spacing of two tick starts is the difference of
 that sum on every tick shows this state ([a late
 status](../runbooks/failover/RB-control-plane.md#a-late-status)). A shorter
 `<d>`, or no such line, does not rule it out: `<d>` leaves out the publish,
-the print and the wait for the next start. No field of the status names that
-state, and the shard's row reads `Protected`. Where the loop acts and the
+the print and the wait for the next start. The state's alarm is the row
+`status-late`, and the status takes no field for it. Each tick publishes
+one status at or after its start and before the next tick starts, so two
+consecutive spacings of publishes together are longer than one spacing of
+tick starts: while a zone's ticks start more than that sum apart, at least
+one of each two consecutive statuses is published more than half the sum
+behind the one before. `status-late` fires on that status where its window
+is at most half the sum: the shipped 20 s against 80 s at the defaults,
+and a window of twice the zone's `tick_us`, as
+the entry of the row below deploys it, in every
+configuration that validates, whose sum is at least five tick periods. A
+later status whose collection delay falls short of the earlier one's by
+the excess over the window reads on time. The row also fires far below
+that spacing, so its firing shows a late status, and the difference of
+`observed_us` in the two documents, held against the sum, shows the state.
+The shard's row reads `Protected`. Where the loop acts and the
 standby's nomination stands, the End it awaits alarms `Fence` once it has
-waited `ZoneBounds::fence_us`, and `fence-overdue` fires. `status-late`
-fires once for each spacing of accepted statuses above its window, which
-such a zone opens on every status where that sum is at least the window, as
-at the default `tick_us`; the row also fires far below that spacing, so it
-shows a late status and no cutoff. A loop that acts meets an earlier limit:
+waited `ZoneBounds::fence_us`, and `fence-overdue` fires. A loop that acts meets an earlier limit:
 TICK-ORDER refuses an actuation one tick period or more behind its survey's
 time, so a survey whose own reads take that long plans a step and acts on
 none.
@@ -1149,7 +1159,13 @@ on the evaluator's receive clock and read a zone's status itself:
   form that takes the zone's own. For a zone whose `tick_us` is above
   10 s, deploy the evaluator with this row's window raised to twice that
   `tick_us`: under the shipped window a zone whose `tick_us` is above 20 s
-  reads late on every status of a healthy loop.
+  reads late on every status of a healthy loop. For a zone whose
+  `silent_us + report_period_us + tick_us` is below 40 s, twice the
+  shipped window, deploy the evaluator with this row's window lowered to
+  twice that zone's `tick_us`: the row is the alarm of a zone whose ticks
+  start more than that sum apart, which reads no nomination, and it fires
+  on at least one of each two statuses of such a zone only where its
+  window is at most half the sum.
 - `status-absent` fires after 60 s. At the shipped windows one long
   silence fires `status-late` first and `status-absent` 40 s behind it.
   On an evaluator deployed with the window of `status-late` raised to

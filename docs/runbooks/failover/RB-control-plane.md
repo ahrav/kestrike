@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 62 |
+| Revision | 63 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -2059,7 +2059,11 @@ Read `systemctl is-active kestrike-reconciler`, the journal since the last statu
 The row assumes the default `tick_us` of 10 s: its window is two such periods. A zone whose `tick_us` is above
 20 s reads late on every status of a healthy loop, and the evaluator of a zone whose `tick_us` is above 10 s is
 deployed with the row's window raised to twice that `tick_us`
-([the reconciler guide](../../agents/reconciler.md#a-tick-that-runs-over)). Compare `tick_us` of `{config}`
+([the reconciler guide](../../agents/reconciler.md#a-tick-that-runs-over)). The evaluator of a zone whose
+`silent_us + report_period_us + tick_us` is below 40 s is deployed with the window lowered to twice that
+`tick_us`: the row is the alarm of a zone whose ticks start more than that sum apart, which reads no nomination
+and fences no lost owner, and it fires on at least one of each two statuses of such a zone only where its window
+is at most half the sum. Compare `tick_us` of `{config}`
 with the window before reading a fault.
 
 ### The status-absent window

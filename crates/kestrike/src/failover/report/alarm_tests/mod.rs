@@ -1672,7 +1672,7 @@ fn fired(row: &Value, steps: &[controls::Step]) -> Vec<Fired> {
 
 /// The receive time of each firing of `row` over the sealed `steps`, and of each sealed record, every one of
 /// which the readers accept.
-fn firing_times(row: &Value, steps: &[controls::Step]) -> (Vec<u64>, Vec<u64>) {
+pub(crate) fn firing_times(row: &Value, steps: &[controls::Step]) -> (Vec<u64>, Vec<u64>) {
     let inputs = accepted(&row["id"], steps);
     let on = evaluate(row, &inputs, Deltas::ResetAware);
     let on = on.iter().map(|fired| fired.at_us).collect();
@@ -3969,7 +3969,7 @@ fn no_row_with_an_assumed_number_is_evaluated_above_ticket() {
 }
 
 /// A zone part of `zone` at `tick` from a tick that read the census and every shard's records.
-fn part(zone: u16, tick: u64) -> ZonePart {
+pub(crate) fn part(zone: u16, tick: u64) -> ZonePart {
     let mut part = ZonePart {
         tick,
         ..ZonePart::blank(crate::failover::standbys::Zone(zone))
