@@ -3540,10 +3540,11 @@ part 5 of the last read below: a run of the zone that stands there over
 another state directory holds that directory's lock, which the new
 unit's start does not meet, and no read of the former host shows it, so
 the unit enabled there would be a second loop beside it. The census of
-the new host passes by the rule below, under which the unit
-`kestrike-reconciler` there is a service of the zone once its
-configuration names the zone, read back `disabled` and `inactive` or
-`failed`, and under no hold. A run of the zone that it shows there, and a
+the new host passes by the rule below. Once its configuration names the
+zone, the unit `kestrike-reconciler` there is a service of the zone
+under that rule: it reads back `disabled` and `inactive` or `failed`,
+and it stands under no hold. A run of the zone that the census shows
+there, and a
 service of the zone that does not read back so, is ended as the
 paragraphs below end one on the former host, and the census is made there
 again.
@@ -3552,11 +3553,12 @@ again.
    `systemctl list-units --type=service --all --no-legend --plain --full 'user@*.service'`,
    under the system manager. It exits 0 and prints one row for each user's
    manager that is loaded, `user@<uid>.service`. Each row whose third
-   column reads neither `inactive` nor `failed` is a manager to ask: one
-   that reads `active`, and one that reads `activating`, `reloading` or
-   `deactivating`, whose services can hold or start a run. A row of those
-   three words is between two states: read row 1 again, and while a row
-   still reads one of them the row is unread and holds the takeover. A
+   column reads neither `inactive` nor `failed` counts: a row that reads
+   `active` is a manager to ask, and a row that reads another word, as
+   `activating`, `reloading` or `deactivating`, is a manager between two
+   states, whose services can hold or start a run. Read row 1 again for
+   such a row, and while it reads so the row is unread and holds the
+   takeover. A
    `user@` unit that reads `inactive`
    or `failed` is no manager to ask. Rows 2 to 5 are read under the
    system manager and under each manager to ask, with `--user` as the user of
