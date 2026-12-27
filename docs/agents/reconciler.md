@@ -2505,7 +2505,12 @@ The files:
   `Protected` has two meanings, by the reach that the shard's record
   states. On a `Shared` shard it says that the record names a standby
   whose host reads live, with a live attach of the active volume and its
-  pair enrolled. On a shard of single reach (`Instance` or `Attached`),
+  pair enrolled. A named standby whose possible probers come to span
+  fewer than two partitions beside a live owner keeps its role and takes
+  no successor, so its row reads `Protected` with no blocker until the
+  owner reads lost or silent and the row names `QuorumUnreachable`
+  (QUORUM-PREMISE in `crates/kestrike/src/failover/zone_loop/plan.rs`).
+  On a shard of single reach (`Instance` or `Attached`),
   whose device one host alone reaches, it says that the shard takes no
   standby: no other host can take it over. The shard's entry in
   `part.rows` tells the two apart: beside the state `Protected`, `standby`

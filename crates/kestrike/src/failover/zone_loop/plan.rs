@@ -1127,6 +1127,16 @@ impl Tally {
     }
 }
 
+fn probes(view: &HostView) -> bool {
+    #[cfg(test)]
+    let (counted, retired_silent) = (LOST_PROBERS_COUNTED.get(), RUNNING_RETIRED_SILENT.get());
+    #[cfg(not(test))]
+    let (counted, retired_silent) = (false, false);
+    let retired_prober = view.entry.state == DirectoryState::Retired && !view.down;
+    let silent = view.verdict == HostEvidence::Lost && !(retired_prober && !retired_silent);
+    !silent || counted
+}
+
 pub(super) struct Zone<'a> {
     view: &'a ZoneView,
     /// The view's shards, ascending by shard, which the standby credit looks a shard's record up in.
@@ -1135,6 +1145,7 @@ pub(super) struct Zone<'a> {
     bounds: &'a ZoneBounds,
     warming: bool,
     hosts: BTreeMap<Host, &'a HostView>,
+    probers: BTreeMap<u32, u32>,
     roles: BTreeMap<Host, Roles>,
     /// The shards whose record names a standby that their census entry does not name, with that standby.
     designations: BTreeSet<(Shard, Host)>,
@@ -1216,6 +1227,10 @@ impl<'a> Zone<'a> {
         let hosts = (view.hosts.iter())
             .map(|host| (host.entry.host, host))
             .collect();
+        let mut probers: BTreeMap<u32, u32> = BTreeMap::new();
+        for host in view.hosts.iter().filter(|host| probes(host)) {
+            *probers.entry(host.entry.placement.partition.0).or_default() += 1;
+        }
         Self {
             view,
             ordered,
@@ -1223,6 +1238,7 @@ impl<'a> Zone<'a> {
             bounds,
             warming: context.warming,
             hosts,
+            probers,
             roles,
             designations,
             displaced,
@@ -1762,14 +1778,27 @@ impl<'a> Zone<'a> {
         (takes_over && suspecting.is_some_and(|left| left > 0)).then_some(Blocker::SelfSuspect)
     }
 
-    /// QUORUM-PREMISE: true when the record's owner reads `Lost` and its named standby's possible probers span
-    /// fewer than [`QUORUM_MIN`] partitions. A possible prober is a host of this zone's directory view outside the
+    fn quorum_unreachable(&self, record: &ShardRecord) -> bool {
+        let fresh_us = self.bounds.fresh_us();
+        let gone = |owner: &&HostView| match owner.verdict {
+            HostEvidence::Live => false,
+            HostEvidence::Lost => true,
+            HostEvidence::Conflict => owner.answered,
+            HostEvidence::Unknown => owner.answered && owner.held_us > fresh_us,
+        };
+        let gone = self.hosts.get(&record.owner).is_some_and(gone);
+        gone && (record.standby).is_some_and(|standby| self.probers_short(record.owner, standby))
+    }
+
+    /// QUORUM-PREMISE: true when the possible probers of `standby` span fewer than [`QUORUM_MIN`] partitions, where
+    /// `standby` is the named standby of a shard that `owner` owns or a candidate for that role.
+    /// `Zone::choose_under` and `Zone::quorum_unreachable` share this partition-threshold test.
+    /// A possible prober is a host of this zone's directory view outside the
     /// owner's partition, other than the owner and the standby, that is no silent host: a host read `Lost` is silent
     /// unless it is retired and [`HostView::down`] is false: its instance is listed short of ended or stopped for
     /// its dwell, or absent from fewer than `absent_ticks` listings, and its checks and report fall short of the
     /// impairment and silence that read an active host `Lost`. A retirement is a directory state, and a retired
-    /// host's agent can still answer probes while its instance runs. A tick with no instance evidence reads the
-    /// standby unknown, so its shard is not `Protected` and does not reach this premise. That set holds every host
+    /// host's agent can still answer probes while its instance runs. The possible probers include every host
     /// the standby's agent can draw probers from (`host::agent`) when the agent's
     /// synced placement is the zone's directory and a silent host answers no new probe; the loop reads neither the
     /// configured quorum `k`, the agent's probe keys, its accepted placement nor the votes it already holds. Every
@@ -1777,38 +1806,17 @@ impl<'a> Zone<'a> {
     /// fresh replies from fewer partitions than any quorum counts, and a nomination can form only from votes it
     /// already holds within their lifetime; a false result shows no quorum. An owner the view does not list gives
     /// false.
-    fn quorum_unreachable(&self, record: &ShardRecord) -> bool {
-        let (Some(standby), Some(owner)) = (record.standby, self.hosts.get(&record.owner)) else {
+    fn probers_short(&self, owner: Host, standby: Host) -> bool {
+        let Some(owner) = self.hosts.get(&owner) else {
             return false;
         };
-        if owner.verdict != HostEvidence::Lost {
-            return false;
-        }
-        #[cfg(test)]
-        let (counted, retired_silent) = (LOST_PROBERS_COUNTED.get(), RUNNING_RETIRED_SILENT.get());
-        #[cfg(not(test))]
-        let (counted, retired_silent) = (false, false);
-        let owner_partition = owner.entry.placement.partition;
-        let mut seen = [None; QUORUM_MIN];
-        let mut distinct = 0;
-        for view in &self.view.hosts {
-            let host = view.entry.host;
-            let partition = view.entry.placement.partition;
-            let retired_prober = view.entry.state == DirectoryState::Retired && !view.down;
-            let silent = view.verdict == HostEvidence::Lost && !(retired_prober && !retired_silent);
-            let prober = host != record.owner
-                && host != standby
-                && (!silent || counted)
-                && partition != owner_partition;
-            if prober && !seen[..distinct].contains(&Some(partition)) {
-                seen[distinct] = Some(partition);
-                distinct += 1;
-                if distinct == QUORUM_MIN {
-                    return false;
-                }
-            }
-        }
-        true
+        let partition = |view: &&HostView| view.entry.placement.partition.0;
+        let apart = partition(owner);
+        let standby = self.hosts.get(&standby).filter(|view| probes(view));
+        let own = standby.map(partition);
+        let spans = |(&at, &hosts): (&u32, &u32)| at != apart && hosts > u32::from(own == Some(at));
+        let spanned = self.probers.iter().filter(|&entry| spans(entry));
+        spanned.take(QUORUM_MIN).count() < QUORUM_MIN
     }
 
     /// The blocker of a `Protected` shard: under QUORUM-PREMISE the standby's own `SelfSuspect`, else
@@ -2081,7 +2089,7 @@ impl<'a> Zone<'a> {
                 false => done(ShardState::StandbyUnknown, Some(Blocker::LossUnconfirmed)),
             };
             if capped {
-                let premise = self.quorum_unreachable(&records.record);
+                let premise = self.lost(record.owner) && self.quorum_unreachable(record);
                 let kept = plan.blocker.filter(|_| premise);
                 plan.blocker = kept.or(Some(Blocker::AttachClosed));
                 plan.closed = Some(Closed::EntryCap);
@@ -2458,7 +2466,9 @@ impl<'a> Zone<'a> {
                 Attach::Open => first_record(&view.entry),
                 Attach::Live | Attach::Closed => 0,
             };
+            // A detector quorum requires possible probers from at least `QUORUM_MIN` distinct partitions.
             (
+                self.probers_short(record.owner, host),
                 owned,
                 *attach != Attach::Live,
                 first,

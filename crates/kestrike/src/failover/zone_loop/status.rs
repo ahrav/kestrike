@@ -222,11 +222,6 @@ pub enum Blocker {
     /// A designation is displaced while the shard's census entry names another host and the named standby holds a
     /// live attach of the active volume.
     PerHostCap,
-    /// The owner reads lost, and the named standby's possible probers, counted from the zone's directory, this
-    /// tick's verdicts and a retired host's instance and report evidence, span fewer than
-    /// [`QUORUM_MIN`](crate::failover::arbiter::QUORUM_MIN) partitions, so the standby can gather fresh replies from
-    /// too few partitions for any detector quorum to nominate its takeover (QUORUM-PREMISE in `plan`, which states
-    /// what the count leaves out, the votes the standby already holds among them).
     QuorumUnreachable,
     /// The owner's report holds the diagnostic entry of a restart held after a bump whose reply is unknown at the
     /// record's tenure or one attempt below it (HELD-RESTART-MATCH in `observe`), so the shard is unserved until the
