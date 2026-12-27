@@ -1923,6 +1923,7 @@ impl SpdkDisk<'_, super::disk_tests::Scripted> {
             attached().insert(address.to_owned()),
             "{address} is already attached"
         );
+        super::disk_tests::scripted_sector(limits.sector_size);
         let facts = AttachFacts {
             identity: AttachedIdentity {
                 serial: "vol0".to_owned(),

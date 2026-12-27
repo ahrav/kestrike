@@ -238,7 +238,8 @@ pub(super) struct Script {
     /// When set, the script models a medium whose sectors are the size of the namespace facts the attach read, the
     /// size the attached driver counts its transfers in: a write the script will accept copies its `count` sectors of
     /// payload into `media`, and a read it will accept fills each sector of its range from `media`, or with zeros for
-    /// a sector `media` lacks, both before the submit runs any callback.
+    /// a sector `media` lacks, both before the submit runs any callback. With `medium` unset and the driver's
+    /// sector size known, an accepted read fills its whole range with zeros.
     pub(super) medium: bool,
     /// The modeled medium's written sectors, by LBA, each one sector long; a sector it lacks reads as zeros.
     pub(super) media: BTreeMap<u64, Vec<u8>>,
@@ -345,6 +346,11 @@ pub(super) fn notice_of_at_next_admin_poll(
 
 thread_local! {
     pub(super) static SCRIPT: RefCell<Script> = RefCell::default();
+    static SCRIPTED_SECTOR: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+pub(super) fn scripted_sector(sector: u32) {
+    SCRIPTED_SECTOR.set(Some(usize::try_from(sector).unwrap()));
 }
 
 static CONNECTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -928,6 +934,7 @@ unsafe impl Native for Scripted {
         arg: *mut c_void,
     ) -> i32 {
         SCRIPT.with_borrow(|script| {
+            let refused = script.submit_rc.front().is_some_and(|&rc| rc != 0);
             if let Some(sector) = modeled(script) {
                 let zeros = vec![0; sector];
                 for at in 0..u64::from(count) {
@@ -944,6 +951,12 @@ unsafe impl Native for Scripted {
                         )
                     };
                 }
+            } else if let (false, Some(sector)) =
+                (refused, script.attached_sector.or(SCRIPTED_SECTOR.get()))
+            {
+                let len = usize::try_from(count).unwrap() * sector;
+                // SAFETY: the driver supplied `count` sectors of writable payload for this read.
+                unsafe { std::ptr::write_bytes(payload.cast::<u8>(), 0, len) };
             }
         });
         submit(

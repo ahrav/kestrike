@@ -1286,6 +1286,15 @@ fn lands(store: &Shared, landed: Lands) {
             ..held
         },
     };
+    if landed == Lands::Suffix {
+        assert!(matches!(
+            other.replace(&read, next),
+            Err(crate::storage::store::StoreError::Successor(
+                crate::failover::records::SuccessorRule::Ancestry
+            ))
+        ));
+        return crate::storage::store_tests::overwrite(store, &read, &next);
+    }
     other.replace(&read, next).unwrap();
 }
 
@@ -3360,14 +3369,7 @@ fn a_confirm_reread_that_names_a_suffix_and_no_checkpoint_refuses_suffix_only() 
                 crate::failover::records::SuccessorRule::Ancestry
             ))
         ));
-        let write = crate::storage::store::Write::Exact {
-            expect: read.version(),
-            value: crate::failover::records::Record::encode(&suffixed),
-        };
-        assert!(matches!(
-            crate::storage::store::Store::write(&mut writer.clone(), &Key::Shard(shard()), &write),
-            crate::storage::store::Outcome::Committed(_)
-        ));
+        crate::storage::store_tests::overwrite(&writer, &read, &suffixed);
     });
     let before = fences(&store);
     let raced = std::rc::Rc::new(Cell::new(0));
