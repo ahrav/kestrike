@@ -5517,6 +5517,71 @@ fn a_check_behind_a_refused_open_judges_the_cycle_under_the_session_its_adopted_
     );
 }
 
+#[test]
+fn a_fill_behind_a_standing_pattern_reaches_the_owner_of_the_next_generation_alone() {
+    use super::super::cell::replace::{Change, GENERATION, Report, Side, change_record};
+    let given = Given::default();
+    let cycle = Cycle::new();
+    let (exercise, base, dir) = (&cycle.exercise, cycle.base(), cycle.dir());
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let (_, sent, _) = tenure(&cycle, (&mut rig, &mut doubled), (1, &given), |_| {
+        fill(exercise, &given)
+    });
+    assert_eq!(sent, (0, String::new()), "premise: the first pattern");
+    let next = (2 << 32) | 2;
+    opening_from(exercise, 1, (2, next), false);
+    let name = record_name("open", 2);
+    let open = state::read(dir, &name).unwrap().expect("the open record");
+    let mut open: Value = serde_json::from_str(open.trim_end()).unwrap();
+    open["generation"] = 2.into();
+    state::publish(dir, &name, format!("{open}\n").as_bytes()).unwrap();
+    let filled = |event: Event| {
+        let reached = Cell::new(false);
+        let connect = |_: &Exercise, _: &Acts, _: &Opening| {
+            reached.set(true);
+            Err::<super::super::cell::channel::Remote<fn() -> Option<u64>>, _>(
+                "the case holds no owner".to_owned(),
+            )
+        };
+        let timing: Timing<'_> = (&mut clock_us, &mut |pace| std::thread::sleep(pace));
+        let exercise = Exercise {
+            event,
+            ..exercise.clone()
+        };
+        let mut out = Vec::new();
+        let exit = filling(&exercise, own_euid(), &given, connect, timing, &mut out);
+        (exit, reached.get())
+    };
+    assert_eq!(filled(Event::Replace), (2, false), "no generation record");
+    let side = |serial: &str, generation, attempts| Side {
+        serial: serial.to_owned(),
+        generation,
+        owner: 1,
+        attempts,
+    };
+    let change = Change {
+        former: side("vol0a", 1, 1),
+        successor: side("vol0b", 2, 0),
+        report: Report::Harness,
+    };
+    let line = change_record(base, 2, &change);
+    state::publish(dir, &record_name(GENERATION, 2), line.as_bytes()).unwrap();
+    assert_eq!(filled(Event::Plain), (2, false), "another event");
+    assert_eq!(
+        filled(Event::Replace),
+        (1, true),
+        "the owner at the next generation"
+    );
+    std::fs::remove_file(dir.join(LEDGER)).unwrap();
+    assert_eq!(
+        filled(Event::Plain),
+        (2, false),
+        "a pattern record that stands beside no ledger, under another event"
+    );
+}
+
 /// What [`returned`] returns: the exit and the lines of its two checks, and the reader's read of the planted
 /// record.
 type Returned = ([(i32, String); 2], Result<Option<Reused>, String>);

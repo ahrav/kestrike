@@ -159,11 +159,11 @@ fn assumed(lock: &crate::bind::OwnerLock, mapped: NvmeBinding, depth: u16) -> Si
     Single { mapped, admit }
 }
 
-fn reach_of(mapped: &NvmeBinding) -> Reach {
+pub(super) fn reach_of(mapped: &NvmeBinding) -> Reach {
     crate::bind::identity_reach(mapped.kind, mapped.pci)
 }
 
-fn bound(mapped: &NvmeBinding) -> Setup {
+pub(super) fn bound(mapped: &NvmeBinding) -> Setup {
     let setup = owner_setup();
     let mappings = crate::bind::Mappings {
         nvme: Some(mapped.clone()),
@@ -173,7 +173,7 @@ fn bound(mapped: &NvmeBinding) -> Setup {
     setup
 }
 
-fn alone(mapped: &NvmeBinding) -> Alone {
+pub(super) fn alone(mapped: &NvmeBinding) -> Alone {
     Alone {
         mapped: Ok(Some(mapped.clone())),
         stated: Some(reach_of(mapped)),
@@ -305,7 +305,7 @@ fn a_store_whose_record_has_another_reach_than_the_bound_device_is_refused_with_
     }
 }
 
-fn rebound(setup: &Setup, mapped: &NvmeBinding) {
+pub(super) fn rebound(setup: &Setup, mapped: &NvmeBinding) {
     let mappings = crate::bind::Mappings {
         nvme: Some(mapped.clone()),
         ..crate::bind::mappings_tests::sample(None)

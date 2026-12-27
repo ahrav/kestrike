@@ -121,11 +121,7 @@ pub(crate) fn sized(
     let entries = u32::try_from(cap).map_err(|_| "keys: the entry cap")?;
     let floor = prefix_floor(MIN_SLOTS, cap).ok_or("keys: the prefix floor")?;
     let slot = u32::try_from(slot_units(cap)).map_err(|_| "keys: slot units")?;
-    let margins = (bounds.step.checked_add(bounds.margin))
-        .and_then(|margins| margins.checked_mul(2))
-        .and_then(|margins| margins.checked_add(bounds.limits.uncertified));
-    let delta = (margins.and_then(|margins| records.checked_add(margins)))
-        .ok_or("pattern: the delta blocks")?;
+    let delta = log_bound(records, bounds)?;
     let units = (floor.checked_add(delta))
         .and_then(|units| units.checked_next_multiple_of(MAX_ROOT_UNIT / IO_UNIT as u64))
         .ok_or("pattern: the prefix")?;
@@ -151,6 +147,22 @@ pub(crate) fn sized(
         pages: NonZeroU16::MIN,
         page_cap,
     })
+}
+
+fn log_bound(records: u64, bounds: &SuffixBounds) -> Result<u64, String> {
+    (bounds.step.checked_add(bounds.margin))
+        .and_then(|margins| margins.checked_mul(2))
+        .and_then(|margins| margins.checked_add(bounds.limits.uncertified))
+        .and_then(|margins| margins.checked_add(records))
+        .ok_or_else(|| "pattern: the delta blocks".to_owned())
+}
+
+pub(crate) fn tenure_log(
+    shape: &Wide<'_>,
+    pattern: Pattern,
+    bounds: &SuffixBounds,
+) -> Result<u64, String> {
+    log_bound(retirements(shape, pattern)?, bounds)
 }
 
 /// `carried` accepts a recorded layout when its slot count, slot size, and entry cap match `needed` and its prefix

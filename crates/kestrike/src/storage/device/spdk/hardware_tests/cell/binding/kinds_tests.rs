@@ -7155,35 +7155,6 @@ fn a_start_wrapped_for_a_hold_states_the_volume_that_its_kind_states() {
     assert_eq!(owner.stated_volume(), Some(CACHE_NAME.to_owned()));
 }
 
-#[test]
-fn the_successor_s_cache_name_is_read_under_replace_beside_a_stated_serial_alone() {
-    let read = |pairs: &[(&str, &str)]| {
-        let named = |(name, value): &(&str, &str)| (Reader::name(name), (*value).to_owned());
-        let vars: std::collections::HashMap<String, String> = pairs.iter().map(named).collect();
-        super::successor(&|name| vars.get(name).map(std::ffi::OsString::from))
-    };
-    let event = ("EVENT", "replace");
-    let serial = (SERIAL, "AWS1F2E3D4C5B6A7980");
-    let named = ("SUCCESSOR_VOLUME", "vol-0b");
-    assert_eq!(read(&[event, serial, named]), Ok(Some("vol-0b".to_owned())));
-    assert_eq!(read(&[serial, named]), Ok(None), "no event");
-    assert_eq!(read(&[("EVENT", "cut"), serial, named]), Ok(None));
-    assert_eq!(
-        read(&[event, named]),
-        Ok(None),
-        "a volume ID names its device"
-    );
-    let refused = concat!(
-        "KESTRIKE_CELL_SUCCESSOR_VOLUME: ",
-        "the successor's cache name, vol- and 1 to 17 lowercase hexadecimal digits",
-    );
-    assert_eq!(read(&[event, serial]), Err(refused.to_owned()), "unset");
-    for other in ["vol-0B", "vol-", "0b", "vol-0123456789abcdef01"] {
-        let read = read(&[event, serial, ("SUCCESSOR_VOLUME", other)]);
-        assert_eq!(read, Err(refused.to_owned()), "{other}");
-    }
-}
-
 /// The gated cases' `fill`, `reuse` and `check` hold the stated kind, serial and volume to the cycle's identity
 /// record and to the record its start wrote, ahead of their first request. A wrong implementation that reads
 /// the words for the label alone passes each refused row here.

@@ -1669,7 +1669,7 @@ power cut.
 ## The cases on a disk that one host reaches
 
 The gated owner and the crash exercise's commands also run on a local NVMe disk (kind `nvme`) and on an `st1`
-volume (kind `hdd`). Their seven
+volume (kind `hdd`). Seven of their
 cases stand in `storage::device::spdk::hardware_tests::cell::binding::kinds`: `gated_prepare`, `gated_start`,
 `gated_owner`, `gated_fill`, `gated_kill`, `gated_reuse` and `gated_check`. A cell starts each as it starts the gated cases above, with
 the same variables and the three of the kind's own entries:
@@ -1872,6 +1872,97 @@ the last start states `restart-attach` among its plays: a restart of these cases
 
 A pass shows that a process was killed while the device kept its power. It shows no torn command, no lost
 device cache and no power cut.
+
+### The zone loop's cases
+
+The six exercises of a disk that one host reaches run with the product's zone loop as the caller of the
+generation change. The loop runs inside this test executable, in the process of the case `gated_loop`, behind
+the end of one owner's unit and ahead of the next `start`. Three cases stand beside the seven above:
+`gated_loop`, `gated_blank` and `gated_return`. Each takes the cell's variables and the four words of
+`prepare`, and each names one disk by them: `KESTRIKE_CELL_DEVICE`, `KESTRIKE_CELL_KIND`,
+`KESTRIKE_CELL_SERIAL` for `nvme`, `KESTRIKE_CELL_VOLUME`, `KESTRIKE_CELL_INSTANCE`,
+`KESTRIKE_CELL_ATTACHMENT` and `KESTRIKE_CELL_ZONE`. Each exits 2 beside an active unit of the cycle and
+beside a held owner lock, ahead of any read of the store.
+
+**The status record.** The duties of a gated owner publish a status each second. The owner writes the last one
+it published to `cell-status.<ordinal>`: one line with the form, the run, the cycle, the ordinal and `status`,
+the hexadecimal bytes of `encode_status`. A thread of its own writes the record, so the owner's turn waits for
+no file. A killed owner leaves the status of its last second, a stopped one the status of the turn that ended
+its tenure, which reads `Serving`, and a parked one its parked entry. A write that fails is told on the unit's
+error stream, and the earlier record stands.
+
+**loop.** `gated_loop` names the host's second disk, which a person has read blank. It reads four words more:
+
+| Variable | Value |
+| --- | --- |
+| `KESTRIKE_CELL_EVENT` | `replace` where the loop has to move the shard, and unset where it has to move nothing |
+| `KESTRIKE_CELL_REPORTS` | unset or `period`: a report is sealed in each report period; `one`: one report is sealed and none follows, as from a host that is cut off |
+| `KESTRIKE_CELL_SIBLING` | the run and the cycle of the sibling with no loss, as text |
+| `KESTRIKE_CELL_OTHER_VOLUME` | the cache's name of the volume whose label the parked disk carries, set where the owner's entry reads `OtherDevice` and there alone |
+
+The case decodes the status of the last start and seals the owner's entry into host reports, with the phase
+and the exit label of that status, as the host's agent seals it. The entry's other members stay as published.
+The host part states the instance, the build's era and one free recovery slot. The directory holds one zone,
+one host, one shard and the second disk. The instance listing shows the instance running with passed checks.
+The volume listing shows both `st1` volumes in use, and shows nothing for a local NVMe disk, which no provider
+lists. The two listings and the host part are stand-ins, and so are the control plane, the provider, the
+attacher and the request sink: a replacement of these kinds calls none of the four, and one call fails the
+row. The row names all seven under `stand_ins`.
+
+The loop surveys every 10 seconds. It stops one survey behind the first that reads the shard on another
+volume, or at 43 surveys, 420 seconds. A cold replacement takes 36 surveys, 350 seconds, since the loop holds
+a parked entry under a committed label for a dwell of 300 seconds. Behind a row that passes under `replace`
+the case lays the second disk's records: the assignment, signed with the key that stands, the host-local
+record, `cell-generation.<ordinal>` under the next start's ordinal and the identity record. A failure behind
+the move is exit 1, and the cycle is cut.
+
+The case prints one line `LOOP` and lodges the same object as `cell-loop.<ordinal>` under the last start's
+ordinal, once behind a start. The row holds the caller, the form of the evidence, the sealed entry, the disk
+by serial and slot, the second disk, the tenure and the store's record versions ahead of the run and behind
+it, the reports, the surveys with the count of whole ones, the interval on `CLOCK_BOOTTIME`, the bound of the
+tenure's log beside its length in delta blocks, the calls of the stand-ins, the kept root area, the sibling
+and what the row does not show. `ok` is true in two cases:
+
+- under `replace`, where the shard names the second disk at the next generation, the displaced volume is
+  retired and one survey or more was whole;
+- with no event, where every version stands as it stood and the whole surveys pass the dwell.
+
+The case exits 0 behind `ok` and 1 behind a row that fails. It exits 2, with no row, for a missing status
+record, a second disk whose root area holds a byte other than zero, a standing row or generation record, and,
+under `replace`, a device that is not handed back.
+
+**blank.** `gated_blank` runs on an `st1` volume alone, whose serial is its volume ID, so that no other volume
+can stand under its name. Behind a clean stop it keeps the volume's root area, 131,072 bytes, in
+`cell-root.<ordinal>`, writes zeros over the whole area and reads them back. The next `start` opens the volume
+under its own name and its owner parks with a blank device.
+
+**return.** `gated_return` names the former disk. Behind the successor's clean stop it writes the assignment
+and the host-local record of that disk again, and on an `st1` volume the kept root area, over an area that
+reads blank. The `start` that follows runs under `KESTRIKE_CELL_EVENT=return` and replaces the identity
+record.
+
+**The six exercises.** Each stands beside a sibling, the same steps on the same disk under
+`KESTRIKE_CELL_ARM=control` with no loss.
+
+| Exercise | Steps behind `wipe`, `prepare` and the first `start` |
+| --- | --- |
+| a restart | `fill`, `stop`, `loop`, `start`, `check`, `stop` |
+| an interrupted write | `fill` at an instant, `kill`, `loop`, `start`, `reuse`, `check`, `stop` |
+| a host that is cut off | `fill`, `stop`, `loop` with `KESTRIKE_CELL_REPORTS=one`, `start`, `check`, `stop` |
+| a cold replacement | `fill`, `stop`, on `st1` `blank`, `start` on the blank disk, which exits 1, `loop`, `start` on the second disk, `check` |
+| the old device back | the replacement with a second `fill` in place of `check`, `stop`, `return`, `start` on the former disk, which exits 1, `check` |
+| an acknowledged invalidation and the old owner | the same steps as the old device back, read for the answered GETs: the second `fill` acknowledges the pattern's invalidations at the next generation |
+
+On `nvme` the blank disk is another disk in the slot. Its `start` runs under `KESTRIKE_CELL_EVENT=replace`
+with the first disk's cache name and the other disk's serial, and records the former disk in
+`cell-intent.<ordinal>`. The first open of the second disk waits 20 seconds behind the fence, since the record
+of the new generation holds no label. Each span that a `check` counts from that start, `first_hit_ms` and
+`refill_s` among them, holds those 20 seconds.
+
+A `check` of a replacement passes a first open refused `MetadataOutcome::BlankDevice`, and
+`MetadataOutcome::OtherDevice` where the generation record names the other volume. A `check` of a returned
+disk passes the one code that `RETIRED` in `cell/returned.rs` states. This build states none: the check names
+the code it met on its error stream and reads `check:5`.
 
 ## The step replace
 

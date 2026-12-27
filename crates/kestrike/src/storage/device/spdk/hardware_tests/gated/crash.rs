@@ -684,16 +684,22 @@ pub(super) fn filling_with<C: Call>(
         launch: None,
         ..base.clone()
     };
-    let session = match opened(dir, last, &any_launch) {
-        Ok(open) => open.and_then(|(open, _)| open.session),
+    let opening = match opened(dir, last, &any_launch) {
+        Ok(open) => open.map(|(open, _)| open),
+        Err(why) => return usage(&why),
+    };
+    let session = opening.as_ref().and_then(|open| open.session);
+    let succeeds = |open: &Opening| super::super::cell::returned::succeeded(exercise, open);
+    let second = match opening.as_ref().map(succeeds).transpose() {
+        Ok(successor) => successor.flatten().is_some(),
         Err(why) => return usage(&why),
     };
     let begun = exercise
         .snapshot()
         .and_then(|workload| commands::patterned(exercise, &workload));
     match begun {
-        Ok((_, false)) => {}
-        Ok((_, true)) => {
+        Ok((_, stands)) if !stands || second => {}
+        Ok(_) => {
             return usage(
                 "the cycle's pattern record stands: an earlier fill connected, and the owner may count one \
                  acknowledgment more than the ledger holds rows",

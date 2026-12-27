@@ -15705,9 +15705,9 @@ fn start_makes_its_binder_ahead_of_any_write_and_hands_its_admitted_record_to_th
     for (span, binding) in bound {
         assert_eq!(span.matches(binding).count(), 1, "{binding}: {span}");
     }
-    let worded = body("\nfn worded(");
+    let worded = body("\npub(crate) fn worded(");
     let once = concat!(
-        "fnworded(exercise:&Exercise)->Result<(String,String),String>{",
+        "pub(crate)fnworded(exercise:&Exercise)->Result<(String,String),String>{",
         "letworkload=admitted_workload(exercise)?;",
         "let(word,_,_)=exercise.kinded(&workload,None)?;",
         "Ok((word,sha256_of(&workload)))",
