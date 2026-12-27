@@ -3,7 +3,9 @@
 //! the manifest once and runs the caller's registry check over that manifest's `profiles` on every
 //! call, ahead of any reason, so a manifest the check refuses earns no judgment. [`judge`] reads each
 //! receipt by its path and credits it only beside the files of the same run, which `run_files`
-//! reads from that path; [`judge_launch`] takes a decoded receipt and reads no file of a run.
+//! reads from that path, and credits a profile only where the log beside each receipt holds the
+//! exit events of every receipt; [`judge_launch`] takes a decoded receipt and reads no file of a
+//! run.
 
 use std::borrow::Cow;
 use std::ffi::OsString;
@@ -266,8 +268,33 @@ const OPTIONS: [Opt; 5] = [
 /// records under `start`, or the case's two observations of the released record, one of each name
 /// with the recorded digest, the selection behind that start event and ahead of the release and
 /// both ahead of that exit event, or transcripts of the case that do not print the line of each
-/// of the two observations once with the recorded digest. A profile that the receipts'
-/// own values leave uncredited keeps the reasons of [`judge_profile`] alone.
+/// of the two observations once with the recorded digest. Behind the reads of every receipt, two
+/// or more receipts whose files left no defect are held to one run, and each has at most one
+/// more reason, which names its role: a case of its own whose recorded exit event holds no text
+/// `host` or no `monotonic_ns` that is an integer of 64 unsigned bits, which the lane's observer
+/// writes into every event; a case of its own whose recorded exit event reads its host's clock
+/// ahead of the start event the case records, where that event holds the two members too and
+/// names the same host; a log
+/// beside it that does not hold the exit event of a recorded case of one of those receipts, equal
+/// in every member, by that event's role and case; or a log beside it that holds, for the
+/// episode, profile, role and case of such a recorded event, another exit event that does not
+/// equal it, or a start event that does not equal the one the case records, or two start events
+/// that do not equal each other where it records none, as another attempt of the case
+/// leaves them. Those reasons come in the order of the roles' names, whatever the order of the
+/// receipt paths. No directory and no log's identity is compared, so the receipts of one run
+/// credit under one artifacts directory and under two, each with the run's log beside it. A rerun
+/// under the first run's episode whose roles append to the first run's log is not told apart
+/// where the other attempt left no start and no exit event of a judged role and case; a whole
+/// pair whose log holds another attempt's start or exit event of such a case is refused; nor is a
+/// log written or joined by hand told apart; and a receipt handed over beside a copy of the log
+/// that does not hold another role's exit event, as a copy cut ahead of it or kept to its own
+/// role's lines, is refused, though its run was whole. The rule holds the exit events the
+/// receipts record to each log and does not show that a role's transcripts came from the run of
+/// those events, so a receipt of another run that is given this run's start and exit events as
+/// its own is not told apart. Two runs whose recorded exit events equal each other in every
+/// member, as the same readings behind two boots of one host would give them, are not told
+/// apart. A profile that the receipts' own values
+/// leave uncredited keeps the reasons of [`judge_profile`] alone.
 ///
 /// `judge` writes one line to `out` and returns the corresponding exit code:
 /// `<profile>: credited on platform row <row>` and 0, with the platform row the first receipt's
@@ -435,15 +462,16 @@ fn judged<E: fmt::Display, R: fmt::Display>(
     if reasons.is_empty() {
         let roles = keyed(shape::object(declared).ok(), "roles");
         let roles = shape::object(roles).ok();
-        let mut claims = run_files::Claims::new();
+        let mut judgment = run_files::Judgment::default();
         for (place, receipt) in places.iter().zip(&receipts) {
             reasons.extend(run_files::defect(
                 place,
                 section(receipt),
                 roles,
-                &mut claims,
+                &mut judgment,
             ));
         }
+        reasons.extend(judgment.apart());
     }
     if !reasons.is_empty() {
         let reasons = Text::join("; ", &reasons);

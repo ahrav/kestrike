@@ -100,7 +100,10 @@
 //! also derives a `broadcast` entry for a prefix's network address, which
 //! refuses with `"routes"`. The capture finishes both of its `ip` programs
 //! ahead of its first judgment of either listing, so each of its answers
-//! waits for both programs to end, inside each program's bounds. Its
+//! behind their feed waits for both finishes, inside each program's bounds.
+//! A refusal ahead of the feed leaves both programs to their drops, which
+//! kill a listing run of the system kernel and await its reap for up to
+//! the tool runner's cleanup bound. Its
 //! refusals keep their order among themselves; a resolution of the ENI
 //! that counts the capture inside its deadline answers `"deadline"` ahead
 //! of the capture's refusal where a program runs past that deadline.
@@ -1424,15 +1427,20 @@ impl Host {
         // reads the kernel while `ip IP_SHOW` does. Each is finished here,
         // inside the bounds of its run, ahead of the first judgment of
         // either listing: a refusal below returns with no program left to
-        // its drop, whose reap of a killed tool has no bound, and a finish
+        // its drop, and a finish
         // that fails has reaped its tool or given it up inside its own
-        // cleanup bound. The two finishes follow one another, so the pair
+        // cleanup bound. A refusal above returns ahead of the feed and
+        // leaves both programs to their drops. Where the system kernel's
+        // `start_listing` started them, each drop kills its listing run
+        // and awaits its reap for up to the cleanup bound (`Drop for
+        // Running` in `tool.rs`).
+        // The two finishes follow one another, so the pair
         // ends within the later program's deadline and one cleanup bound for
         // each of the two. The IPv6
         // run's failure is judged where its listing is read, behind every
-        // judgment of the IPv4 listing. Each answer of the capture waits for
-        // both programs to end: a refusal of the IPv4 listing is answered
-        // behind the IPv6 program's end, and a resolution of the ENI that
+        // judgment of the IPv4 listing. Each answer behind this feed waits for
+        // both finishes: a refusal of the IPv4 listing is answered
+        // behind the IPv6 run's finish, and a resolution of the ENI that
         // counts the capture inside its deadline answers `deadline` ahead of
         // that refusal where the IPv6 program runs past it.
         let (ip, ip6) = (ip.feed(&input), ip6.feed(&input6));
