@@ -256,7 +256,7 @@ there where it is absent. `quint-check cases` starts neither program and
 makes none of these checks.
 
 The tool `quint-check` runs on Linux. `scripts/tool.sh` builds it with the
-pinned Rust toolchain. `quint-check cases` lists the 3,051 cases from all 47
+pinned Rust toolchain. `quint-check cases` lists the 3,056 cases from all 47
 families in declaration order, each with its input texts; `cases --fields`
 lists them without the texts, and `cases --case NAME` lists the named cases
 alone. The `--fields` form alone adds the member `stepped` to each case: for
@@ -8743,6 +8743,15 @@ shard, whose receipt steps are the loss model's own. The model holds:
   attempt names another spare. A step seals and flips only while the
   record names a spare. A move holds the spare's host once in a run; a
   step that reads the move ends ahead of its seal.
+- The step's receipt, by its version alone. Ahead of its seal the step
+  reads the receipt and writes it back unchanged, which raises the
+  receipt's version, and it ends where the receipt reads held. A
+  reconciler holds the receipt once in a run, in two writes: over a page
+  that reads unfenced it replaces page 0 with the value it read, which
+  raises the page's version, and then it writes the receipt at the version
+  it read. The state holds no version number for the receipt: the mark
+  `outrun` records that a seal wrote the receipt back behind the hold's
+  read of it.
 - The provider's attachment of each generation's volume. A detach takes
   effect in a step of its own, and a listing is clean behind it.
 
@@ -8765,7 +8774,7 @@ Abstractions:
   land behind every step of the reconciler.
 - One step replaces one generation: the instance ends at generation 3.
 
-`safety` conjoins the loss model's `safety` with five statements. Each
+`safety` conjoins the loss model's `safety` with six statements. Each
 refuses one wrong order:
 
 | Statement | Guarantee | The order it refuses | Reached by | Broken by |
@@ -8775,10 +8784,34 @@ refuses one wrong order:
 | `HostLossCreatesNothing` (`exitNeedsLoss`, `exitNeedsUnfenced`, and the loss model's statement) | A host loss creates nothing for a shard whose first volume was never reported lost, a step flips only beside a lost owner, and no step replaces a generation a session of which fenced page 0. | A flip behind a fence of the generation it replaces. | `witnessExit`, `witnessFencedRetained`, `witnessSealBehindFence`, `witnessLivingRetained`, `witnessNewShardWaits` | `step-ignores-fence`, `step-skips-seal-replaces-fenced`, `step-ignores-living-owner`, `step-admits-first-generation` |
 | `exitReplacesRead` | Every committed flip of the step replaced a record of the generation its shard read showed. | A flip behind another flip of the same read. | `witnessFlipBehindBump`, `witnessBumpBehindFlip`, `witnessSealFound` | `flip-ignores-version` |
 | `SealOrder` (`detachBehindSeal`, `sealBehindBarrier`, `sealReadsNoMove`) | No step asks for the detach of the generation's volume ahead of a seal, no seal whose step read page 0 ahead of a withdrawal's page write commits behind it, and no step goes on to its seal from a page read under a move on the spare's host. | A step that takes the loss road's detach where the active volume reads lost; a seal that lands behind a withdrawal it did not read; a seal written while a move holds the flip. | `witnessSealedRespared`, `witnessOwnerReturnsUnderMove` | `step-detaches-unsealed-beside-lost-volume`, `withdrawal-keeps-page-version`, `seal-ignores-move` |
+| `SealOrHold` | Of a seal and a hold of the step's receipt, at most one commits. | A seal that commits behind a hold it did not read; a hold that commits behind a seal it did not read. | `witnessHoldStopsSeal`, `witnessSealStopsHold` | `seal-writes-no-receipt-back`, `hold-writes-no-page-back` |
 
-A seal that commits between a withdrawal's page write and its retirement
-stands over a record with no spare. The model admits that state, and
-`witnessSealedRespared` reaches the flip onto the next attempt's spare.
+A seal that commits behind a withdrawal's page write, ahead of the spare's
+retirement or behind it, stands over a record with no spare. The model
+admits that state, and `witnessSealedRespared` reaches the flip onto the
+next attempt's spare.
+
+The reconciler names the write-back of page 0 PAGE-BARRIER.
+`Reconciler::bar_seal` replaces a page 0 that reads unfenced with the value
+it read, by an exact-version write that raises the page's version, so a
+`Reconciler::seal` whose page read came ahead of that write fails its
+version condition. The barrier does that and no more: a seal whose page
+read follows it commits while the seal's own shard read names the spare
+its caller verified. Each write that holds a receipt of the exit
+(`Reconciler::latch`, the latch of `Reconciler::replacement` and of
+`Reconciler::create_replacement`, and the held next attempt of
+`Reconciler::abandon`) makes the same page write first, over a page that
+reads unfenced alone, and the seal writes its receipt back unchanged ahead
+of its page write. Of a seal and a hold of one receipt, the later write
+meets a version that the earlier writer raised, so at most one commits
+(`SealOrHold` above).
+
+Two witnesses name an event of the model and hold only behind it.
+`witnessSealedRespared` reads the mark `respared`, which the next attempt's
+naming sets behind a withdrawal that began under the seal, so a flip onto
+the first spare does not reach it. `witnessOwnerReturnsUnderMove` reads the
+mark `waited`, which a step sets where it ends at a move on the spare's
+host, so a move that no step read does not reach it.
 
 `witnessExitOverActivation` reaches a flip over a volume that holds the
 first owner's activation record: the record stands behind the Report and
@@ -8788,29 +8821,31 @@ volume the step displaces holds no acknowledged INVALIDATE and no fill.
 ### Cases
 
 [The loss family](../crates/kestrike-tools/src/quint_check/loss_unfenced.rs)
-lists the module's 44 cases behind the loss model's own. The module
+lists the module's 49 cases behind the loss model's own. The module
 declares no constant, so a case's frame imports it whole and its `rooted`
-wrapper bounds the free turns. Eleven roots search `safety`, each a fixed
+wrapper bounds the free turns. Twelve roots search `safety`, each a fixed
 prefix and every free action behind it, with the root's stand checked at
 the prefix's last turn. The free actions are the step's and the owners';
 the root `spared` adds the withdrawal of the spare, its retirement, the
-next spare and the move:
+next spare and the move, and the root `holding` adds the hold's two
+writes:
 
 | Root | The prefix ends with | Prefix | Free | Distinct states |
 |---|---|---|---|---|
 | `fresh` | shard 1 at its first generation, unfenced, its host lost | 1 | 12 | 3,234 |
 | `living` | generation 2 behind a completed replacement, its owner alive | 33 | 12 | 48,834 |
-| `replaced` | the same with the owner lost | 34 | 20 | 4,647,281 |
-| `fencing` | the first owner at its fence write, no step begun | 41 | 14 | 829,518 |
-| `raced` | the first owner at its fence write and a step at its seal, both on one read of the page | 44 | 14 | 951,367 |
+| `replaced` | the same with the owner lost | 34 | 20 | 4,782,902 |
+| `fencing` | the first owner at its fence write, no step begun | 41 | 14 | 871,663 |
+| `raced` | the first owner at its fence write and a step at its seal, both on one read of the page | 45 | 14 | 1,031,176 |
 | `served` | the first owner serving | 42 | 12 | 81,871 |
-| `sealed` | the seal committed, the step at its detach | 38 | 16 | 426,814 |
-| `exited` | the flip committed | 44 | 14 | 24,439 |
-| `dueling` | both reconcilers at their flip writes | 50 | 12 | 62,817 |
-| `spared` | the owner lost, with the spare's actions free | 34 | 14 | 3,521,077 |
-| `lossy` | the owner lost and the active volume read lost | 35 | 12 | 56,622 |
+| `sealed` | the seal committed, the step at its detach | 39 | 16 | 426,815 |
+| `exited` | the flip committed | 45 | 14 | 24,440 |
+| `dueling` | both reconcilers at their flip writes | 51 | 12 | 62,818 |
+| `spared` | the owner lost, with the spare's actions free | 34 | 14 | 3,525,855 |
+| `holding` | the owner lost, with the hold's two writes free | 34 | 14 | 1,170,644 |
+| `lossy` | the owner lost and the active volume read lost | 35 | 12 | 51,595 |
 
-Sixteen witnesses are reached, each as the inverted invariant under the
+Eighteen witnesses are reached, each as the inverted invariant under the
 root the family names for it. Two directed runs are checked with their
 reach twins: `loss-unfenced-run-whole`, in which generation 1's owner
 acknowledges an INVALIDATE, the step seals, detaches and flips, and
@@ -8820,8 +8855,8 @@ coverage and acknowledges one of its own; and
 lands between the step's second shard read and its flip, the flip is
 refused, and a second step finds the seal and flips.
 
-Twelve mutations each break the statement the table names. Eleven are found
-by the search of their root, from a state that meets the root's stand.
+Fourteen mutations each break the statement the table names. Thirteen are
+found by the search of their root, from a state that meets the root's stand.
 `step-skips-seal` is the step without the seal: it goes from its read of
 page 0 to the detach. From the `fencing` root the first owner's fence then
 commits behind that read and the detach takes effect under a serving owner.
@@ -8835,6 +8870,12 @@ shows a fence below its session, and its second write commits.
 `step-ignores-fence` is the control of `HostLossCreatesNothing` for a host
 loss behind a fenced generation: from the `served` root the step seals and
 flips over a serving owner.
+`seal-writes-no-receipt-back` is the step without its write-back: a hold
+writes its page barrier, the step reads the page behind it and seals, and
+the hold's receipt write then commits at the version it read.
+`hold-writes-no-page-back` is the hold without its page write: the step
+reads the page and writes the receipt back, the hold reads the receipt
+behind that and commits, and the seal commits at the page version it read.
 
 The 37 cases took 423 case-seconds, the sum of the cases' own times, in
 one run at eight workers, one case at a time, on a 32-vCPU Graviton4
@@ -8865,8 +8906,9 @@ and the SHA-256 digests of `unfenced.qnt` and `loss.qnt`, and the replay
 refuses a trace whose digests differ from the two files, so a change of
 either model needs both traces written again.
 
-A model step maps to the product as follows. The step's shard read and
-its first page read fall on its seal, which is one call of
+A model step maps to the product as follows. The step's shard read, its
+first page read and its write-back of the receipt fall on its seal, which
+is one call of
 `Reconciler::seal`; a page read that finds the seal is that call
 returning with no write. `leave` takes the displaced volume out of the
 attachment listing, and the two listings read it empty. The second shard
