@@ -2501,29 +2501,50 @@ impl Host {
     /// mount the rules count as hidden can show.
     ///
     /// The answers are a closed table. A descriptor passes. `ENOENT` and
-    /// `ENOTDIR` pass as the kernel's own absence, which the caller's read
-    /// meets again. `ELOOP` refuses: the lookup passes such a link, or
-    /// more links than the kernel follows. Every other error counts as
-    /// covered, since the lookup was not checked: a kernel or a system
-    /// call policy without `openat2` refuses every entry under `proc` so.
+    /// `ENOTDIR` pass as the kernel's own absence only where one plain
+    /// lookup of the same path, which follows a last link as the probe
+    /// does, finds the entry absent as well: a system call policy can give
+    /// either answer for `openat2` with no lookup made, and an entry that
+    /// the plain lookup finds was not checked. `ELOOP` refuses: the lookup
+    /// passes such a link, or more links than the kernel follows. Every
+    /// other answer counts as covered, since the lookup was not checked,
+    /// an answer that is no descriptor and no error of the kernel's among
+    /// them: under a kernel or a system call policy without `openat2`, no
+    /// entry that stands under `proc` passes. The probe and the plain
+    /// lookup are two calls, and an entry that appears behind both is
+    /// outside what they hold.
     ///
     /// # Errors
     ///
-    /// An error of a kind other than `NotFound` for `ELOOP` and for every
-    /// error outside the table.
+    /// An error of a kind other than `NotFound` for `ELOOP`, for `ENOENT`
+    /// and `ENOTDIR` where the plain lookup finds the entry, and for every
+    /// answer outside the table.
     pub(super) fn unheld(entry: &Path) -> io::Result<()> {
-        let spelled = CString::new(entry.as_os_str().as_bytes())?;
-        let Err(error) = opened(None, &spelled, libc::O_PATH, libc::RESOLVE_NO_MAGICLINKS) else {
+        let flags = libc::O_PATH | libc::O_CLOEXEC;
+        let Err(error) = opened(None, entry, flags, libc::RESOLVE_NO_MAGICLINKS) else {
             return Ok(());
         };
+        let unchecked = || {
+            io::Error::other(
+                "the entry's lookup could not be checked for a link that leads to a held place",
+            )
+        };
         match error.raw_os_error() {
-            Some(libc::ENOENT | libc::ENOTDIR) => Ok(()),
+            Some(libc::ENOENT | libc::ENOTDIR) => match fs::metadata(entry) {
+                Err(absent)
+                    if matches!(
+                        absent.kind(),
+                        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                    ) =>
+                {
+                    Ok(())
+                }
+                _ => Err(unchecked()),
+            },
             Some(libc::ELOOP) => Err(io::Error::other(
                 "the entry's lookup passes a link that leads to a held place",
             )),
-            _ => Err(io::Error::other(
-                "the entry's lookup could not be checked for a link that leads to a held place",
-            )),
+            _ => Err(unchecked()),
         }
     }
 
@@ -3746,43 +3767,65 @@ struct OpenHow {
     resolve: u64,
 }
 
-fn beneath(root: &File, at: &Path) -> io::Result<File> {
+/// Opens `at` through `openat2` with `flags`, resolved by the rules of
+/// `resolve`: from the directory `from` holds, or from the working directory
+/// and, for an absolute path, the root where `from` is `None`. An answer of
+/// 0 and an answer below -1 read as a refused open with no error number of
+/// the kernel's. `openat2` needs Linux 5.6 or later.
+fn opened(from: Option<&File>, at: &Path, flags: libc::c_int, resolve: u64) -> io::Result<File> {
     let path = CString::new(at.as_os_str().as_bytes())?;
-    let resolve = libc::RESOLVE_BENEATH | libc::RESOLVE_NO_SYMLINKS;
-    opened(Some(root), &path, libc::O_PATH | libc::O_DIRECTORY, resolve)
-}
-
-/// Opens `path` by `openat2` with the open flags `flags` and the
-/// resolution rules `resolve`, from the directory `at` holds or, with
-/// none, as the calling thread resolves a path. The descriptor closes on
-/// an exec. `openat2` needs Linux 5.6 or later.
-fn opened(at: Option<&File>, path: &CStr, flags: libc::c_int, resolve: u64) -> io::Result<File> {
     let how = OpenHow {
-        flags: u64::try_from(flags | libc::O_CLOEXEC).map_err(io::Error::other)?,
+        flags: u64::try_from(flags).map_err(io::Error::other)?,
         mode: 0,
         resolve,
     };
-    let at = at.map_or(libc::AT_FDCWD, AsRawFd::as_raw_fd);
     let (path, how) = (path.as_ptr(), &raw const how);
     let (path, how) = (
         path.expose_provenance() as Word,
         how.expose_provenance() as Word,
     );
     let size = size_of::<OpenHow>() as Word;
-    // SAFETY: `openat2` takes the descriptor, which the borrow behind `at`
-    // keeps open, or `AT_FDCWD`, and the size by value. It reads the
-    // NUL-terminated string at the path's address and `size` bytes at the
-    // address of `how`, one `open_how` record. Both stay alive and unchanged
-    // across the call, and `openat2` treats both buffers as read-only.
-    let words = [Word::from(at), path, how, size, 0, 0];
+    let from = from.map_or(libc::AT_FDCWD, AsRawFd::as_raw_fd);
+    // SAFETY: `openat2` takes the directory by value, `AT_FDCWD` or the
+    // descriptor of `from`, which that borrow keeps open, and the size by
+    // value. It reads the NUL-terminated string at the path's address and
+    // `size` bytes at the address of `how`, one `open_how` record. Both
+    // stay alive and unchanged across the call, and `openat2` treats both
+    // buffers as read-only.
+    let words = [Word::from(from), path, how, size, 0, 0];
     let opened = unsafe { raw(libc::SYS_openat2, words) };
-    if opened < 0 {
-        return Err(io::Error::last_os_error());
+    match opened {
+        -1 => return Err(io::Error::last_os_error()),
+        // The call writes the error number for an answer of -1 alone. A
+        // lower answer is none of the kernel's for this call, and the
+        // number an earlier call left says nothing of it.
+        ..=-2 => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "openat2 answered a number below -1",
+            ));
+        }
+        // A system call filter's error answer can return 0. Owning that
+        // value would close the process's standard input, so it reads as a
+        // refused open and stays as it is, owned by nobody. A descriptor 0
+        // that the kernel did open, where standard input was closed ahead
+        // of the call, stays open and unowned the same way.
+        0 => return Err(io::Error::other("openat2 answered descriptor 0")),
+        _ => {}
     }
     let opened = RawFd::try_from(opened).map_err(io::Error::other)?;
-    // SAFETY: a non-negative result is a descriptor the kernel opened for
-    // this call, which nothing else owns.
+    // SAFETY: the premise is that the kernel gave this positive answer. It
+    // is then a descriptor the kernel opened for this call, which nothing
+    // else owns.
     Ok(unsafe { File::from_raw_fd(opened) })
+}
+
+/// The directory `at` below `root`, opened as a path alone, with no link
+/// followed and no step above `root`.
+fn beneath(root: &File, at: &Path) -> io::Result<File> {
+    let flags = libc::O_PATH | libc::O_DIRECTORY | libc::O_CLOEXEC;
+    let resolve = libc::RESOLVE_BENEATH | libc::RESOLVE_NO_SYMLINKS;
+    opened(Some(root), at, flags, resolve)
 }
 
 /// The `statx` record of `path`, taken from `at`, where the kernel reports
