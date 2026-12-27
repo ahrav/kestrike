@@ -1410,11 +1410,18 @@ fn served<D: Disk>(
 ) -> Exit {
     let load = (peers, serving);
     let Some(stepping) = serving.filter(|stepping| stepping.threaded) else {
-        let inlined = |_: &HostGate, _: &Scope<'_, '_>, storage| {
-            let client = StoreClient::open(volume.store.clone(), MemLog::default());
-            Lane::inline(client.unwrap(), storage)
-        };
-        return served_over(plan, storage, acquired, load, script, inlined, None);
+        return served_over(
+            plan,
+            storage,
+            acquired,
+            load,
+            script,
+            |_, _, storage| {
+                let client = StoreClient::open(volume.store.clone(), MemLog::default());
+                Lane::inline(client.unwrap(), storage)
+            },
+            None,
+        );
     };
     let held = Arc::new(AtomicBool::new(false));
     let store = Arc::new(Mutex::new(volume.store.0.borrow().clone()));
