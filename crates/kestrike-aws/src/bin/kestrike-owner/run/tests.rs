@@ -1854,7 +1854,7 @@ const KEPT_CASE: &str =
 /// The case whose child answers a lab word with its standard error a regular file at its soft size limit.
 const UNPROTECTED_CASE: &str = "run::tests::a_lab_word_answered_under_a_file_size_limit_ends_with_its_status_and_not_on_a_signal";
 /// The case whose child calls the binary's entry with a pipe or the full device in standard error's place:
-/// for command lines that open with no lab word, and for `reset`.
+/// for command lines that open with no lab word, and for each lab word.
 const UNANSWERED_CASE: &str = "run::tests::a_command_line_that_opens_with_no_lab_word_ends_with_the_lab_build_s_refusal_and_status_2";
 
 /// The standard stream `stream` of this process as `target` until the guard drops, which puts the process's
@@ -2098,12 +2098,17 @@ fn answered_over_a_pipe(line: &[&str]) -> (Option<u8>, String) {
     (answer, heard(said))
 }
 
-/// A lab build's answer, as `main` gives it, to three command lines in a child whose standard error is a
-/// pipe for each, and to a fourth over the full device. For a first word that is none of the five lab
-/// words, with a lab word behind it, and for no word, the answer is the status of a refused command line
-/// and two lines, the lab line and the lab build's refusal. For `reset` with no further word it is the
-/// same status and, behind the lab line, the lab module's usage and no refusal: the status alone does not
-/// tell a word that its module answered from a command line the entry refused. The lab line is put
+/// A lab build's answers, as `main` gives them, in a child whose standard error is a pipe for each call but
+/// the last, which goes over the full device. For a first word that is none of the five lab words, with a
+/// lab word behind it, and for no word, the answer is the status of a refused command line and two lines,
+/// the lab line and the lab build's refusal. For `reset` with no further word it is the same status and,
+/// behind the lab line, the lab module's usage and no refusal: the status alone does not tell a word that
+/// its module answered from a command line the entry refused. For each of the five lab words in its full
+/// form over a configuration that a relative path names, which the loader refuses ahead of any open, it is
+/// again that status and, behind the lab line, the word's own line on the refused configuration and no
+/// other: the entry hands the word's module the whole command line. The answer to `run` sets the
+/// process's quiet panic hook, so the child takes the default hook back ahead of the assertions on those
+/// five, which then print. The lab line is put
 /// together here from the entry's own words and the pair of the build's digests, since the closed-gates
 /// rule lets no source outside its list state the lab cfg's name; the lane's start of the built program
 /// holds that line's words and the pair's form. With `/dev/full` in standard error's place, which takes
@@ -2120,6 +2125,25 @@ fn unanswered() {
     let usage = "kestrike-owner: usage: kestrike-owner init --config FILE\n       kestrike-owner reset --config FILE\n";
     let answer = answered_over_a_pipe(&["reset"]);
     assert_eq!(answer, (Some(2), format!("{lab_line}{usage}")), "`reset`");
+    let run: Vec<&str> = std::iter::once("run")
+        .chain(line(Path::new("relative.conf"), "1", "none"))
+        .collect();
+    let forms: [&[&str]; 5] = [
+        &["init", "--config", "relative.conf"],
+        &["reset", "--config", "relative.conf"],
+        &["supervise", "--config", "relative.conf"],
+        &["status", "--config", "relative.conf"],
+        &run,
+    ];
+    let answers = forms.map(answered_over_a_pipe);
+    drop(std::panic::take_hook());
+    for (form, answer) in forms.into_iter().zip(answers) {
+        let word = form[0];
+        let refused = format!(
+            "{lab_line}kestrike-owner: {word}: the configuration is refused: File(Relative)\n"
+        );
+        assert_eq!(answer, (Some(2), refused), "{form:?}");
+    }
     let full = std::fs::OpenOptions::new().write(true).open("/dev/full");
     let full = full.expect("the full device");
     let unwritten = {
@@ -2341,7 +2365,7 @@ fn a_stop_request_inside_the_run_s_end_ends_no_process_and_the_run_returns_its_s
 /// word that its module answered from one the entry refused: an entry that hands `run` to no module fails
 /// here on the panic the child contains, which the process keeps only behind the word `run`, and one that
 /// hands the lab module other words than the process's, or asks it under a wrong condition, fails the case
-/// of the lab build's refusal, which reads the lines of `reset`. The
+/// of the lab build's refusal, which reads the lines of each lab word in its full form. The
 /// child's deadline runs from its start.
 #[test]
 fn a_lab_word_answered_under_a_file_size_limit_ends_with_its_status_and_not_on_a_signal() {
@@ -2355,7 +2379,8 @@ fn a_lab_word_answered_under_a_file_size_limit_ends_with_its_status_and_not_on_a
 /// entry that answers nothing for such a command line, which leaves it to the default build's refusal,
 /// fails the case, and so does one that answers the refusal only where a first word stands, one that reads
 /// a lab word behind the first word, one that writes the refusal ahead of the lab line or for a lab word
-/// as well, one that hands `reset` to no module, and one whose refusal, where its stream refuses the
+/// as well, one that hands a lab word to no module or hands its module less than the whole command line,
+/// and one whose refusal, where its stream refuses the
 /// line, panics or gives another status. The child's deadline runs from its start.
 #[test]
 fn a_command_line_that_opens_with_no_lab_word_ends_with_the_lab_build_s_refusal_and_status_2() {
