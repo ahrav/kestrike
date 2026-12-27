@@ -595,7 +595,7 @@ impl Fleet<'_> {
     }
 
     /// Opening a fault records `self.round` as its start. Reopening it preserves the original start round.
-    fn open_fault(&mut self, shard: crate::net::ownership::Shard) {
+    pub(super) fn open_fault(&mut self, shard: crate::net::ownership::Shard) {
         let shard = shard.get();
         let mut faults = self.volume_faults.iter();
         if !faults.any(|&(of, _, ended)| of == shard && ended.is_none()) {
