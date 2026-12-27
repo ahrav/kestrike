@@ -61,7 +61,7 @@ impl NoDisk {
     }
 }
 
-fn left_by_create(held: &VolumeRecord, shard: Shard, layout: Layout) -> bool {
+pub(super) fn left_by_create(held: &VolumeRecord, shard: Shard, layout: Layout) -> bool {
     held.state == VolumeState::Provisioning
         && held.shard == Some(shard)
         && held.layout == layout

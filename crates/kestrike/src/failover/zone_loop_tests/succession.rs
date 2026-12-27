@@ -1586,3 +1586,68 @@ fn an_attached_disk_that_lists_error_takes_no_write_and_a_free_one_is_passed_ove
     assert_eq!(record_of(&cell, first), None, "the failed disk stays free");
     cell.clean();
 }
+
+#[test]
+fn a_disk_picked_with_no_unit_leaves_its_host_s_last_slot_to_the_shard_that_holds_the_unit() {
+    use crate::failover::report::Gauge;
+    let reach = Reach::Instance;
+    let mut cell = cell_of(&[reach, Reach::Shared]);
+    let own = own_disk(1, reach);
+    offer(&mut cell, &[own]);
+    ticks(&mut cell, 4);
+    end_owner(&mut cell, 1);
+    cell.fixture.world.volume(volume(2), error());
+    cell.run_until(12, |cell| {
+        receipt(cell, 2).is_some_and(|receipt| receipt.phase.volume().is_some())
+    });
+    let made = receipt(&cell, 2).unwrap().phase.volume().unwrap();
+    assert!(record_of(&cell, made).unwrap().events.is_empty(), "premise");
+    for number in (1..=HOSTS).filter(|&number| number != 4) {
+        cell.drain(host(number));
+    }
+    cell.fixture.headroom.attachments = Gauge::known(1, 2);
+    let free = disk(4, "vol-0b1", NEEDED, reach);
+    offer(&mut cell, &[own, free]);
+    cell.run_until(400, |cell| cell.shard(2).generation.get() > FIRST);
+    assert_eq!(cell.shard(2).owner, host(4));
+    ticks(&mut cell, 8);
+    moved_to(&cell, 1, &free, FIRST + 1);
+    cell.clean();
+}
+
+#[test]
+fn a_host_whose_listed_disk_a_receipt_names_takes_no_standby_role_past_its_cap() {
+    let reach = Reach::Instance;
+    for lead in 0..9 {
+        let mut cell = cell_of(&[reach, Reach::Shared]);
+        let own = own_disk(1, reach);
+        offer(&mut cell, &[own]);
+        cell.run_until(80, |cell| cell.shard(2).standby.is_some());
+        let standby = cell.shard(2).standby.unwrap();
+        let free = disk(
+            if standby == host(4) { 5 } else { 4 },
+            "vol-0b1",
+            NEEDED,
+            reach,
+        );
+        let kept = [free.host, standby, cell.shard(1).owner, cell.shard(2).owner];
+        for number in (1..=HOSTS).filter(|&number| !kept.contains(&host(number))) {
+            cell.drain(host(number));
+        }
+        let listing = cell.fixture.listing.as_mut().unwrap();
+        listing.version += 1;
+        listing.host_roles_max = 1;
+        cell.lose(standby.get());
+        ticks(&mut cell, lead);
+        offer(&mut cell, &[own, free]);
+        end_owner(&mut cell, 1);
+        for tick in 0..20 {
+            cell.tick();
+            let census = super::actuate::census_of(cell.store()).unwrap();
+            let slot = census.slot(id(2)).map(|slot| slot.host);
+            let stands = [slot, cell.shard(2).standby].contains(&Some(free.host));
+            let owns = record_of(&cell, free.volume).is_some();
+            assert!(!(stands && owns), "lead {lead}, tick {tick}: two roles");
+        }
+    }
+}

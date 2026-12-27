@@ -20,7 +20,7 @@ use crate::failover::retire::Target;
 use crate::failover::zone_loop::ZoneLoop;
 use crate::failover::zone_loop::actuate::{Budget, Reason, Tick, Verdict};
 use crate::failover::zone_loop::directory::{DirectoryState, DiskEntry};
-use crate::failover::zone_loop::disks::NoDisk;
+use crate::failover::zone_loop::disks::{NoDisk, left_by_create};
 use crate::failover::zone_loop::evidence::{HostEvidence, ListedVolumeState};
 use crate::failover::zone_loop::observe::{ShardRecords, ShardView, ZoneView};
 use crate::failover::zone_loop::plan::{Moves, created, pending, stated};
@@ -102,6 +102,25 @@ impl Crossing {
             Self::Attach(..) | Self::Supersede(_) | Self::Abandon => None,
         }
     }
+}
+
+pub(super) fn destined(view: &ZoneView, records: &ShardRecords) -> Option<Host> {
+    let Drive::Runs(phase) = drive(view, records)? else {
+        return None;
+    };
+    let (record, layout) = (&records.record, pending(records)?.layout);
+    let left = |disk: &DiskEntry| match view.disks.get(&disk.volume) {
+        Some(Ok(Some(held))) => left_by_create(held, record.shard, layout),
+        _ => false,
+    };
+    let own = |disk: &&DiskEntry| match phase {
+        Phase::Open => false,
+        Phase::Issued => left(disk),
+        Phase::Created(volume) => disk.volume == volume,
+    };
+    let mut disks = view.directory.disks().iter();
+    let disk = disks.find(|disk| disk.reach == record.reach && own(disk));
+    disk.map(|disk| disk.host)
 }
 
 pub(crate) fn errs(view: &ZoneView, disk: &DiskEntry) -> bool {

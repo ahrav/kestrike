@@ -375,7 +375,9 @@ use crate::failover::zone_loop::status::{
     Blocker, EnrollPhase, Exposure, Holds, Limit, ShardState, ShardStatus, VerdictCounts,
     ZoneStatus,
 };
-use crate::failover::zone_loop::succession::{Crossing, Drive, Picks, crossing, drive, errs, row};
+use crate::failover::zone_loop::succession::{
+    Crossing, Drive, Picks, crossing, destined, drive, errs, row,
+};
 use crate::failover::zone_loop::unserved::Clocks;
 use crate::net::ownership::Shard;
 use crate::storage::store::{Store, StoreError, WatermarkLog};
@@ -1207,7 +1209,8 @@ impl<'a> Zone<'a> {
                     displaced.insert((record.shard, standby));
                 }
             }
-            let future = attacher(records).filter(|_| !retired(records));
+            let future = attacher(records).or_else(|| destined(view, records));
+            let future = future.filter(|_| !retired(records));
             if let Some(host) = future.filter(|&host| host != record.owner) {
                 roles.entry(host).or_default().designated += 1;
             }
@@ -3111,9 +3114,13 @@ impl<'a> Zone<'a> {
         self.grant_replacements(ordered, max.saturating_sub(inflight));
         inflight += self.granted.len();
         let held = holds.operator || holds.zone_host;
-        let mut picked = self.taken(ordered, steps);
-        for disk in self.picks.values().flatten() {
-            *picked.entry(disk.host).or_default() += 1;
+        let mut picked = Self::taken(steps);
+        let mut owners: BTreeMap<Host, usize> = BTreeMap::new();
+        for (shard, disk) in &self.picks {
+            let disk = disk.as_ref().ok().filter(|disk| !self.recorded(disk));
+            if let Some(disk) = disk.filter(|_| self.granted.contains(shard)) {
+                *owners.entry(disk.host).or_default() += 1;
+            }
         }
         let mut replaces = Vec::new();
         for (shard, plan) in ordered.iter().zip(shards) {
@@ -3124,7 +3131,8 @@ impl<'a> Zone<'a> {
                 continue;
             }
             if records.record.reach != Reach::Shared {
-                replaces.extend(self.succession(records, held, (&mut inflight, max)));
+                let tallies = (&picked, &mut owners);
+                replaces.extend(self.succession(records, held, (&mut inflight, max), tallies));
                 continue;
             }
             let judged = &records.judgement;
@@ -3185,7 +3193,7 @@ impl<'a> Zone<'a> {
             }
             let created = receipt.is_some_and(|receipt| matches!(receipt.phase, Phase::Created(_)));
             let host = match receipt.is_some_and(stopped) {
-                false if created => self.replacement_host(records, &mut picked),
+                false if created => self.replacement_host(records, &mut picked, &owners),
                 _ => None,
             };
             replaces.push(Step::Replace {
@@ -3208,27 +3216,22 @@ impl<'a> Zone<'a> {
         })
     }
 
-    fn taken(&self, ordered: &[&ShardView], steps: &[Step]) -> BTreeMap<Host, usize> {
-        let reserved = steps.iter().filter_map(|step| match *step {
-            Step::Reserve { host, .. } => Some(host),
-            _ => None,
-        });
-        let attached = self.driven(ordered).filter_map(|(records, receipt)| {
-            let volume = receipt.phase.volume()?;
-            match crossing(self.view, (records, volume), self.moving) {
-                Crossing::Attach(host, _) => Some(host),
-                _ => None,
-            }
-        });
+    fn taken(steps: &[Step]) -> BTreeMap<Host, usize> {
         let mut taken = BTreeMap::new();
-        for host in reserved.chain(attached) {
-            *taken.entry(host).or_default() += 1;
+        for step in steps {
+            if let Step::Reserve { host, .. } = *step {
+                *taken.entry(host).or_default() += 1;
+            }
         }
         taken
     }
 
+    fn recorded(&self, disk: &DiskEntry) -> bool {
+        matches!(self.view.disks.get(&disk.volume), Some(Ok(Some(_))))
+    }
+
     fn pick_disks(&mut self, ordered: &[&ShardView], shards: &mut [ShardPlan], steps: &[Step]) {
-        let (mut hosts, mut disks) = (self.taken(ordered, steps), BTreeSet::new());
+        let (mut hosts, mut disks) = (Self::taken(steps), BTreeSet::new());
         let (mut picks, mut waits) = (Picks::new(), BTreeMap::new());
         for turn in [Phase::Issued, Phase::Open] {
             for (records, receipt) in self.driven(ordered) {
@@ -3255,14 +3258,12 @@ impl<'a> Zone<'a> {
     }
 
     fn grant_replacements(&mut self, ordered: &[&ShardView], free: usize) {
-        let recorded =
-            |disk: &DiskEntry| matches!(self.view.disks.get(&disk.volume), Some(Ok(Some(_))));
         let asks = |(records, receipt): (&ShardRecords, &Receipt)| {
             let shard = records.record.shard;
             let holds = match receipt.phase {
                 Phase::Open => return None,
                 Phase::Issued => match self.picks.get(&shard)? {
-                    Ok(disk) => recorded(disk),
+                    Ok(disk) => self.recorded(disk),
                     Err(NoDisk::Unread(_)) => true,
                     Err(_) => return None,
                 },
@@ -3292,7 +3293,9 @@ impl<'a> Zone<'a> {
         records: &ShardRecords,
         held: bool,
         (inflight, max): (&mut usize, usize),
+        (picked, owners): (&BTreeMap<Host, usize>, &mut BTreeMap<Host, usize>),
     ) -> Option<Step> {
+        let of = |tally: &BTreeMap<Host, usize>, host| tally.get(&host).copied().unwrap_or(0);
         let shard = records.record.shard;
         let host = match drive(self.view, records)? {
             Drive::Held | Drive::Exhausted => return None,
@@ -3306,7 +3309,13 @@ impl<'a> Zone<'a> {
                 (Phase::Issued, Some(Ok(disk))) => Some(disk.host),
                 (Phase::Open, Some(Ok(disk))) if *inflight < max => {
                     let host = disk.host;
+                    let extra = of(picked, host) + of(owners, host);
+                    let view = self.hosts.get(&host)?;
+                    if !self.fits_owner(view, shard, extra) {
+                        return None;
+                    }
                     *inflight += 1;
+                    *owners.entry(host).or_default() += 1;
                     self.granted.insert(shard);
                     Some(host)
                 }
@@ -3339,6 +3348,7 @@ impl<'a> Zone<'a> {
         &self,
         records: &ShardRecords,
         picked: &mut BTreeMap<Host, usize>,
+        owners: &BTreeMap<Host, usize>,
     ) -> Option<Host> {
         let record = &records.record;
         if let Some(host) = attacher(records) {
@@ -3346,6 +3356,7 @@ impl<'a> Zone<'a> {
         }
         let placed = made(records);
         let extra = |host: Host| picked.get(&host).copied().unwrap_or_default();
+        let taken = |host: Host| extra(host) + owners.get(&host).copied().unwrap_or_default();
         let eligible = |view: &&HostView| {
             self.takes_owners(view)
                 && !self.holds_device(view.entry.host, records)
@@ -3354,12 +3365,12 @@ impl<'a> Zone<'a> {
         let owner = (self.hosts.get(&record.owner).copied()).filter(eligible);
         let roles = |host: Host| {
             let roles = self.roles(host, record.shard);
-            roles.named + roles.owned + roles.designated + extra(host)
+            roles.named + roles.owned + roles.designated + taken(host)
         };
         let chosen = owner.map(|view| view.entry.host).or_else(|| {
             (self.view.hosts.iter())
                 .filter(eligible)
-                .filter(|view| self.fits_owner(view, record.shard, extra(view.entry.host)))
+                .filter(|view| self.fits_owner(view, record.shard, taken(view.entry.host)))
                 .min_by_key(|view| (roles(view.entry.host), view.entry.host))
                 .map(|view| view.entry.host)
         })?;
@@ -3399,7 +3410,9 @@ impl<'a> Zone<'a> {
         let listed = self.view.directory.disks();
         let disk = pick(listed, read, (record, receipt), disks, takes)?;
         disks.insert(disk.volume);
-        *hosts.entry(disk.host).or_default() += 1;
+        if !self.recorded(&disk) {
+            *hosts.entry(disk.host).or_default() += 1;
+        }
         Ok(disk)
     }
 
