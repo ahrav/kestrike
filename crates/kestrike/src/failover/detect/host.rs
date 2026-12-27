@@ -974,6 +974,10 @@ impl Watch {
             .ok_or(WatchRefusal::Stale)?;
         let peer = peer_of(&self.detector, self.peers[i].slot);
         let (generation, closed) = (peer.generation(), peer.window_at());
+        let own = match self.evidence(&self.peers[i]) {
+            Liveness::Dead(own) => Some(own),
+            _ => None,
+        };
         let p = &mut self.peers[i];
         if request.generation != generation || request.cycle != p.cycle || !p.probing() {
             return Err(WatchRefusal::Stale);
@@ -1045,10 +1049,22 @@ impl Watch {
                 // `class_kept` and `spare` credit the record with the reply's own class and partition, which holds
                 // only for a reply whose vote counts: a DEAD one issued at most the vote lifetime before `now`.
                 let fresh = failure.is_some() && request.issued.saturating_add(reach) >= now;
-                match (stale, crowded) {
-                    (Some(j), _) => j,
-                    (None, Some(j)) if fresh && uncovered => j,
-                    (None, _) if fresh && new_class() => (0..p.count)
+                let confirming = |vote: Suspicion| own.is_none_or(|own| confirms(own, vote));
+                let cast = failure.map(|failure| Suspicion {
+                    generation,
+                    failure,
+                    since: request.issued,
+                });
+                let idle = |j: usize| matches!(p.votes[j].reading, Liveness::Dead(vote) if counts(j) && !confirming(vote));
+                let idle = (0..p.count).find(|&j| idle(j));
+                match (
+                    stale,
+                    idle.filter(|_| fresh && cast.is_some_and(confirming)),
+                    crowded,
+                ) {
+                    (Some(j), _, _) | (None, Some(j), _) => j,
+                    (None, None, Some(j)) if fresh && uncovered => j,
+                    (None, None, _) if fresh && new_class() => (0..p.count)
                         .find(|&j| spare(j))
                         .ok_or(WatchRefusal::Prober)?,
                     _ => return Err(WatchRefusal::Prober),

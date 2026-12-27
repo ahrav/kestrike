@@ -4388,6 +4388,40 @@ fn an_owner_that_one_prober_hears_is_nominated_by_no_cycle_that_passes_that_prob
 }
 
 #[test]
+fn a_silent_vote_takes_the_place_of_a_declared_vote_under_a_silent_suspicion() {
+    let mut apart = vec![(host(OWN), Partition(9)), (host(11), Partition(1))];
+    apart.extend((20..36).map(|h| (host(h), Partition(h as u32))));
+    type Row = (&'static str, std::ops::RangeInclusive<u64>, bool, u64);
+    let rows: [Row; 3] = [
+        ("hosts 20 to 26 answer declared", 20..=26, false, 50),
+        ("hosts 29 to 35 answer declared", 29..=35, false, 40),
+        (
+            "hosts 20 to 26 answer declared and all sixteen send heartbeats",
+            20..=26,
+            true,
+            50,
+        ),
+    ];
+    for (name, declared, beating, at) in rows {
+        let answers: Vec<(u64, Reading)> = (20..36)
+            .map(|prober| match declared.contains(&prober) {
+                true => (prober, DECLARED),
+                false => (prober, SILENT),
+            })
+            .collect();
+        let beats: Vec<u64> = (20..36).filter(|_| beating).collect();
+        let mut agent = standby_over(&apart, &[], (11, wide(3)));
+        assert_eq!(
+            nominated_beside(&mut agent, &answers, &beats, 200),
+            Some(at),
+            "{name}: sixteen partitions of one host, eight places a request and eight votes a suspect. A declared \
+             vote confirms no silent suspicion, so the silent votes of the second request take the declared \
+             votes' places and the tick behind them nominates"
+        );
+    }
+}
+
+#[test]
 fn a_prober_keeps_a_place_for_its_dead_answer_to_the_last_request_and_retired_hosts_rank_behind() {
     use Reading::{Alive, Unknown};
     type Row = (
