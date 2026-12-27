@@ -740,10 +740,10 @@ fn the_shallow_search_exhausts_its_bound() {
 /// the search is deterministic, so these totals pin the reachable state
 /// space, and a change to the alphabet, the driver or the pruning that
 /// alters that space fails this test.
-const SHALLOW_TOTALS: (usize, u64, usize) = (12_678, 24_451, 50);
+const SHALLOW_TOTALS: (usize, u64, usize) = (12_690, 24_451, 50);
 
 /// The nightly search's distinct states, transitions and stack high water.
-const NIGHTLY_TOTALS: (usize, u64, usize) = (118_259, 238_975, 64);
+const NIGHTLY_TOTALS: (usize, u64, usize) = (118_247, 238_975, 64);
 
 /// Collision control at search scale: bucketing states by the length of
 /// their canonical form, which sends distinct states to one bucket, reaches
@@ -1267,7 +1267,7 @@ fn a_duplicate_before_the_drain_reaches_the_post_release_replay_state() {
 
 /// The pre-final-ACK search's distinct states, transitions and stack high
 /// water.
-const PREFINAL_ACK_TOTALS: (usize, u64, usize) = (70_668, 160_522, 88);
+const PREFINAL_ACK_TOTALS: (usize, u64, usize) = (70_606, 160_500, 88);
 
 /// The completed-held search's distinct states, transitions and stack high
 /// water.

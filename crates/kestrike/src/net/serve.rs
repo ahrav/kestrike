@@ -17,7 +17,7 @@
 //! - GET, ACK and CANCEL name a peer's wire ID, which the namespace resolves. [`GetOutcome::Read`] returns the namespace's table handle for subsequent read events and drain checks.
 //! - GET bound: `gets` equals the namespace's live GET records, active and draining, since [`ServeCore::get`] admits each one and [`ServeCore::release_drained`] releases each one. A fresh GET is admitted only while `gets` stands below the read-backed count the core was created with, and each live GET record is charged against that count until its release. At that count a GET the namespace has room for is refused `RequestPressure` under [`PressureRefusals::reads`], settled as every pressure refusal is; a GET the namespace itself refuses keeps the namespace's refusal and its cause.
 //! - A PARKED answer identifies only its frame's wire request, key and session in the peer's reply ring. [`ServeCore::queue_parked`] queues one when its caller took a GET frame for a request it holds parked, unless the peer's ring still queues that request's answer, which then answers the frame too: a ring queues one answer at most for a request. [`ServeCore::answer_read`] queues one for a request that waits on its read. The core starts none on a timer. It stages under its peer's pacer and the egress shaper, and binds no manifest: sending it, dropping it at a full ring with the count, or emptying it at a matching CANCEL, at the request's end or wake, at the chunk or read end that ends its wait on its read, or at the session's retirement changes no request.
-//! - A cached terminal answers duplicates with a matching session and fingerprint while `now_us < max(deadline_us, end_us) + linger_us`, with the expiry addition saturating. Within that time it answers an ACK of its session too, with at most one reply for one ACK: a cached COMPLETE answers the final ACK of its manifest and key, and a cached ERROR answers an ACK under its key, whichever manifest, base and grant the ACK names, since an error row holds the GET's fingerprint and neither a manifest nor a receipt base; so a reader that holds the manifest and resends ACKs alone learns of a terminal the network lost. While the ended request's own ERROR is still due, that ERROR alone answers the ACK. Every other ACK that names no live request counts as stale and draws no reply. Fresh admission clears the row and advances the watermark; session retirement clears both.
+//! - A cached terminal answers duplicates with a matching session and fingerprint while `now_us < max(deadline_us, end_us) + linger_us`, with the expiry addition saturating. Within that time it answers an ACK of its session too, with at most one reply for one ACK: a cached COMPLETE answers the final ACK of its manifest and key, and a cached ERROR answers an ACK under its key, whichever manifest, base and grant the ACK names, since an error row holds the GET's fingerprint and neither a manifest nor a receipt base; so a reader that holds the manifest and resends ACKs alone learns of a terminal the network lost. While the ended request's own ERROR is still due, or its peer's ring still queues an ERROR of that request, that ERROR alone answers the ACK. Every other ACK that names no live request counts as stale and draws no reply. Fresh admission clears the row and advances the watermark; session retirement clears both.
 //! - Bounded idle work: every request with a frame to send has its ready bit set; each unended request's due time is at most its deadline and, while it waits on receipt, its retry time, an ended request's due time is `u64::MAX`, and `tick_due_us` is at most every due time; a slot's ended bit is set exactly while it holds an ended request; a reply round runs only while a ring entry is queued, and a peer's busy bit is set exactly while its ring queues an entry, so a round jumps from an empty ring to the next peer whose ring queues one. A poll with no ready bit set reads only the ready count, a poll whose ready requests have nothing to send clears each of their bits once, and a data round visits a request whose peer is out of pacing tokens at most once per poll; a tick before its bound returns at once, and otherwise visits only requests whose due time has passed, which includes every request whose deadline or retry is due; a drain release visits only ended requests whose holding bit is clear, since an ended request keeps a chunk exactly while its holding bit is set; a reap visits only requests whose holding bit is set, which every request keeping a passed or ended chunk a device reads has, and a reap with no holding bit set reads only the holder count.
 
 use std::ops::Range;
@@ -1272,6 +1272,20 @@ impl ServeCore {
 
     /// The index in `replies` of the PARKED answer `peer`'s ring queues for wire request `request` and `key` under session `epoch`. It reads the ring's queued entries from its head, at most the ring's width and none while the ring is empty.
     fn parked_at(&self, peer: PeerId, epoch: u64, request: u64, key: &[u8; 32]) -> Option<usize> {
+        self.queued_at(peer, epoch, request, key, |terminal| {
+            matches!(terminal, Terminal::Parked | Terminal::Reading)
+        })
+    }
+
+    /// The index in `replies` of the first entry `peer`'s ring queues for wire request `request` and `key` under session `epoch` whose terminal `wanted` takes. It reads the ring's queued entries from its head, at most the ring's width and none while the ring is empty.
+    fn queued_at(
+        &self,
+        peer: PeerId,
+        epoch: u64,
+        request: u64,
+        key: &[u8; 32],
+        wanted: impl Fn(&Terminal) -> bool,
+    ) -> Option<usize> {
         let width = self.config.replies as usize;
         let &(head, len) = self.reply_heads.get(usize::from(peer.0))?;
         let ring = usize::from(peer.0) * width;
@@ -1279,7 +1293,7 @@ impl ServeCore {
             .map(|at| ring + if at >= width { at - width } else { at })
             .find(|&at| {
                 self.replies[at].is_some_and(|reply| {
-                    matches!(reply.terminal, Terminal::Parked | Terminal::Reading)
+                    wanted(&reply.terminal)
                         && reply.epoch == epoch
                         && reply.request == request
                         && reply.key == *key
@@ -1568,7 +1582,9 @@ impl ServeCore {
             && held + commanded < buffers
     }
 
-    /// Takes an admitted ACK at `now_us`: it moves the live request it names, or draws the cached terminal of an ended one as the module's invariant on a cached terminal states, or counts as stale.
+    /// Takes an admitted ACK at `now_us`: it moves the live request it names, or draws the cached terminal of an ended one as the module's invariant on a cached terminal states, or counts as stale. A repeated ACK of a live request, one the request accepts that moves neither its receipt base nor its grant behind an acknowledged START, is no progress: it restarts neither the request's wait nor its retry count, and its mask can still queue a round of hole resends.
+    ///
+    /// Returns the live request's table handle for such a repeated ACK and `None` for every other ACK. The owner passes the handle to [`answer_read`](Self::answer_read), which can queue a PARKED answer while that request waits on its read.
     #[inline]
     pub fn ack<C: Chunk, F>(
         &mut self,
@@ -1590,7 +1606,7 @@ impl ServeCore {
                 .map(|serve| (table, serve))
         });
         let Some((table, serve)) = live else {
-            // A cached terminal of this session answers the ACK: a COMPLETE its manifest's final ACK, and an ERROR an ACK under its key, since the reader of a lost ERROR holds the manifest and resends ACKs alone. An ERROR the ended request still has due answers the ACK itself, so none is queued beside it.
+            // A cached terminal of this session answers the ACK: a COMPLETE its manifest's final ACK, and an ERROR an ACK under its key, since the reader of a lost ERROR holds the manifest and resends ACKs alone. An ERROR the ended request still has due, or one the peer's ring still queues for the request, answers the ACK itself, so none is queued beside it.
             if let Some(Outcome::Get(row)) =
                 cached.and_then(|row| row.current(session.epoch, now_us))
                 && match row.terminal {
@@ -1603,6 +1619,15 @@ impl ServeCore {
                             && !active
                                 .and_then(|table| requests.serve(table))
                                 .is_some_and(|serve| serve.error_due.is_some())
+                            && self
+                                .queued_at(
+                                    session.peer,
+                                    session.epoch,
+                                    header.request,
+                                    &header.key,
+                                    |terminal| matches!(terminal, Terminal::Error(_)),
+                                )
+                                .is_none()
                     }
                     _ => false,
                 }

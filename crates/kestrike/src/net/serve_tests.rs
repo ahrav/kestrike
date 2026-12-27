@@ -4932,3 +4932,95 @@ fn an_ack_of_a_request_ended_with_an_error_replays_the_error_once_it_left() {
     );
     assert_eq!(counted(&core), (2, 4));
 }
+
+/// Two ACKs of an ended GET between two polls draw one ERROR: the first queues the replay on its peer's ring, and the second finds that ERROR queued for its request and counts stale. An ERROR the ring queues for another request of the peer holds no replay back.
+#[test]
+fn two_acks_of_an_ended_get_between_two_polls_draw_one_error() {
+    let mut core = core();
+    let request = get(1, 0, 2);
+    let id = started(&mut core, &request, 2);
+    let manifest = Manifest {
+        allocation: 7,
+        metadata_len: 0,
+        body_len: 2 * 8192,
+    };
+    core.chunk(id, manifest, 0..8192, payload(8192).into(), &[], 0);
+    poll(&mut core, 0);
+    let retried = ack(&request, &manifest, 1, 3);
+    core.ack(session(2), &retried, 0);
+    core.read_done(id, ReadEnd::Failed(Status::DeviceError), 100);
+    assert_eq!(
+        kinds_and_statuses(&poll(&mut core, 100)),
+        [(Kind::Error, Status::DeviceError as u16)],
+        "premise: the request's own ERROR left"
+    );
+    // A GET refused for its grant leaves the ERROR of another request on the peer's ring.
+    let refused = get(3, 0, 9);
+    assert_eq!(
+        core.get(session(2), &refused, 200),
+        GetOutcome::Refused(Status::InvalidRequest),
+        "premise: the other GET's grant is above the session's window"
+    );
+    let before = core.report();
+    core.ack(session(2), &retried, 200);
+    core.ack(session(2), &retried, 200);
+    let answers: Vec<_> = poll(&mut core, 200)
+        .iter()
+        .map(|frame| (frame.header.kind, frame.header.status, frame.header.request))
+        .collect();
+    assert_eq!(
+        answers,
+        [
+            (Kind::Error, Status::InvalidRequest as u16, refused.request),
+            (Kind::Error, Status::DeviceError as u16, request.request),
+        ],
+        "the two ACKs draw one ERROR, behind the other request's"
+    );
+    let report = core.report();
+    assert_eq!(
+        (
+            report.replays - before.replays,
+            report.stale_acks - before.stale_acks
+        ),
+        (1, 1)
+    );
+}
+
+/// An ACK under the wire ID of a GET refused for its grant draws no ERROR while the refusal's own ERROR stands on the peer's ring: the poll sends that one ERROR. Behind the poll the cached refusal answers an ACK as every cached ERROR does.
+#[test]
+fn an_ack_under_a_refused_get_s_id_draws_no_error_ahead_of_the_poll() {
+    let mut core = core();
+    let refused = get(3, 0, 9);
+    assert_eq!(
+        core.get(session(2), &refused, 0),
+        GetOutcome::Refused(Status::InvalidRequest),
+        "premise: the GET's grant is above the session's window"
+    );
+    let manifest = Manifest {
+        allocation: 7,
+        metadata_len: 0,
+        body_len: 8192,
+    };
+    let under = ack(&refused, &manifest, 0, 2);
+    let before = core.report();
+    core.ack(session(2), &under, 0);
+    assert_eq!(
+        kinds_and_statuses(&poll(&mut core, 0)),
+        [(Kind::Error, Status::InvalidRequest as u16)],
+        "the refusal's own ERROR answers the ACK, which queues no second one"
+    );
+    let report = core.report();
+    assert_eq!(
+        (
+            report.replays - before.replays,
+            report.stale_acks - before.stale_acks
+        ),
+        (0, 1)
+    );
+    core.ack(session(2), &under, 0);
+    assert_eq!(
+        kinds_and_statuses(&poll(&mut core, 0)),
+        [(Kind::Error, Status::InvalidRequest as u16)],
+        "premise: the cached refusal answers an ACK once its ERROR left the ring"
+    );
+}
