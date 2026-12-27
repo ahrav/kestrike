@@ -381,6 +381,7 @@ fn plan_holding(
         replacing: &BTreeSet::new(),
         stalled: &BTreeSet::new(),
         fenced: &BTreeSet::new(),
+        taking: &BTreeSet::new(),
     };
     plan(observation, &context)
 }
@@ -430,6 +431,7 @@ fn plan_at(
         replacing: &BTreeSet::new(),
         stalled: &BTreeSet::new(),
         fenced: &BTreeSet::new(),
+        taking: &BTreeSet::new(),
     };
     plan(observation, &context)
 }
@@ -473,6 +475,7 @@ fn plan_withheld(scene: &Scene, bounds: &ZoneBounds, withheld: &[(u32, u64)]) ->
         replacing: &BTreeSet::new(),
         stalled: &BTreeSet::new(),
         fenced: &BTreeSet::new(),
+        taking: &BTreeSet::new(),
     };
     plan(&scene.observation(), &context)
 }
@@ -508,6 +511,7 @@ fn plan_under_moves(scene: &Scene, bounds: &ZoneBounds, moving: &Moves) -> Plan 
         replacing: &BTreeSet::new(),
         stalled: &BTreeSet::new(),
         fenced: &BTreeSet::new(),
+        taking: &BTreeSet::new(),
     };
     plan(&scene.observation(), &context)
 }
@@ -843,6 +847,7 @@ fn plan_owing(scene: &Scene, bounds: &ZoneBounds, debts: &Debts) -> Plan {
         replacing: &BTreeSet::new(),
         stalled: &BTreeSet::new(),
         fenced: &BTreeSet::new(),
+        taking: &BTreeSet::new(),
     };
     plan(&observation, &context)
 }
@@ -1442,6 +1447,7 @@ fn at_most_sixteen_new_attach_starts_are_admitted_in_any_window() {
             replacing: &BTreeSet::new(),
             stalled: &BTreeSet::new(),
             fenced: &BTreeSet::new(),
+            taking: &BTreeSet::new(),
         };
         let plan = plan(&observation, &context);
         for start in plan.starts {
@@ -2714,6 +2720,7 @@ fn new_reservations_order_by_need_then_exposure_then_owner_then_shard() {
         replacing: &BTreeSet::new(),
         stalled: &BTreeSet::new(),
         fenced: &BTreeSet::new(),
+        taking: &BTreeSet::new(),
     };
     let plan = plan(&scene.observation(), &context);
     let order: Vec<u32> = reserves(&plan).iter().map(|(shard, _)| *shard).collect();
@@ -3499,6 +3506,7 @@ fn a_stuck_or_overdue_named_standby_slot_leaves_its_inflight_unit_to_another_sta
             replacing: &BTreeSet::new(),
             stalled: &BTreeSet::new(),
             fenced: &BTreeSet::new(),
+            taking: &BTreeSet::new(),
         };
         plan(&scene.observation(), &context)
     };
@@ -5035,6 +5043,7 @@ fn plan_seen(
         replacing: &BTreeSet::new(),
         stalled: &BTreeSet::new(),
         fenced: &BTreeSet::new(),
+        taking: &BTreeSet::new(),
     };
     plan(observed, &context)
 }
@@ -5733,6 +5742,7 @@ fn plan_exposed(scene: &Scene, bounds: &ZoneBounds, exposure: &Exposure) -> Plan
         replacing: &BTreeSet::new(),
         stalled: &BTreeSet::new(),
         fenced: &BTreeSet::new(),
+        taking: &BTreeSet::new(),
     };
     plan(&scene.observation(), &context)
 }
@@ -7881,7 +7891,8 @@ fn an_enrolled_slot_host_whose_report_reads_its_volume_detached_takes_no_designa
         for role in [RecordedRole::Standby, RecordedRole::Unrecorded] {
             let held = plan(detached_entry(role));
             assert!(held.steps.is_empty(), "{road}, {role:?}: {:?}", held.steps);
-            assert_eq!(state_of(&held, 1).0, enrolled, "{road}, {role:?}");
+            let unseen = (enrolled, Some(Blocker::NoEligibleHost));
+            assert_eq!(state_of(&held, 1), unseen, "{road}, {role:?}");
         }
     }
 }
@@ -8330,6 +8341,7 @@ fn plan_on_tick(scene: &Scene, tick: u64) -> Plan {
         replacing: &BTreeSet::new(),
         stalled: &BTreeSet::new(),
         fenced: &BTreeSet::new(),
+        taking: &BTreeSet::new(),
     };
     plan(&scene.observation(), &context)
 }
@@ -8559,6 +8571,7 @@ fn a_stuck_entry_is_ended_only_while_it_holds_no_enrolled_pair() {
             replacing: &BTreeSet::new(),
             stalled: &BTreeSet::new(),
             fenced: &BTreeSet::new(),
+            taking: &BTreeSet::new(),
         };
         plan(&scene.observation(), &context)
     };
@@ -11387,6 +11400,7 @@ fn an_unenrolled_named_standby_without_a_census_entry_is_the_only_host_its_shard
         replacing: &BTreeSet::new(),
         stalled: &BTreeSet::new(),
         fenced: &BTreeSet::new(),
+        taking: &BTreeSet::new(),
     };
     let plan = plan(&scene.observation(), &context);
     assert_eq!(reserves(&plan), [(1, 13)], "{:?}", plan.shards);
@@ -11860,6 +11874,7 @@ fn plan_stuck_of(
         replacing: &BTreeSet::new(),
         stalled: &BTreeSet::new(),
         fenced: &BTreeSet::new(),
+        taking: &BTreeSet::new(),
     };
     plan(observation, &context)
 }

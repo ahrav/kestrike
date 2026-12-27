@@ -605,6 +605,8 @@ pub struct Context<'a> {
     pub overdue: &'a BTreeSet<(VolumeId, u32)>,
     /// `ZoneLoop::silent` supplies the survey's silent shards.
     pub silent: &'a BTreeSet<Shard>,
+    /// NOMINATION-WAIT: the shards for which `ZoneLoop::silent` returned a waiting takeover.
+    pub taking: &'a BTreeSet<Shard>,
     pub orphaned: &'a BTreeSet<Shard>,
     pub slots: &'a Slots,
     /// The census slots that held an in-flight unit behind the loop's last survey that read a census: the slots
@@ -1232,6 +1234,7 @@ pub(super) struct Zone<'a> {
     stuck: &'a BTreeSet<(VolumeId, u32)>,
     overdue: &'a BTreeSet<(VolumeId, u32)>,
     silent: &'a BTreeSet<Shard>,
+    taking: &'a BTreeSet<Shard>,
     orphaned: &'a BTreeSet<Shard>,
     slots: &'a Slots,
     units: &'a [(Shard, Host, Target)],
@@ -1326,6 +1329,7 @@ impl<'a> Zone<'a> {
             stuck: context.stuck,
             overdue: context.overdue,
             silent: context.silent,
+            taking: context.taking,
             orphaned: context.orphaned,
             slots: context.slots,
             units: context.units,
@@ -1713,6 +1717,9 @@ impl<'a> Zone<'a> {
 
     fn timed_out(&self, records: &ShardRecords, host: Host) -> bool {
         let record = &records.record;
+        if !self.slots.failed(record.shard, host) {
+            return false;
+        }
         let named = record.standby == Some(host) && records.active.enrolled(host).is_some();
         // LISTED-STANDBY: beside a live owner, the slot's clock fails an enrolled named standby that a whole
         // listing omits. Behind a lost owner, and while its report holds the entry of a takeover that waits
@@ -1721,9 +1728,8 @@ impl<'a> Zone<'a> {
         let report = (self.hosts.get(&host)).and_then(|view| view.report.as_ref());
         let fencing =
             |report: &Arc<HostReport>| report.entries.iter().any(|entry| nominates(entry, record));
-        let unlisted =
-            live && !report.is_some_and(fencing) && self.listed(records, host) == Some(false);
-        (!named || unlisted) && self.slots.failed(record.shard, host)
+        let waits = report.is_some_and(fencing) || self.taking.contains(&record.shard);
+        !named || (live && !waits && self.listed(records, host) == Some(false))
     }
 
     fn unhealthy(&self, host: Host) -> bool {
@@ -2401,6 +2407,12 @@ impl<'a> Zone<'a> {
                     .then_some(Blocker::NoEligibleHost))
                 .or((self.hosts.get(&host))
                     .is_some_and(|view| view.unhealthy > 0 && volume.enrolled(host).is_some())
+                    .then_some(Blocker::NoEligibleHost))
+                .or((self.hosts.get(&host))
+                    .is_some_and(|view| {
+                        let detached = blind_on(view.report.as_ref(), shard, record.active);
+                        detached && volume.enrolled(host).is_some()
+                    })
                     .then_some(Blocker::NoEligibleHost));
             let unopened = blocker == Some(Blocker::NoEligibleHost);
             let blocker = blocker
@@ -2574,6 +2586,7 @@ impl<'a> Zone<'a> {
             let host = view.entry.host;
             let named = self.roles(host, shard).named + tally.named(host);
             let owned = marks && need == Need::Standby && self.slots.owned(shard, host);
+            let failed = marks.then(|| self.slots.failed_us(shard, host)).flatten();
             let first = match attach {
                 Attach::Open => first_record(&view.entry),
                 Attach::Live | Attach::Closed => 0,
@@ -2582,6 +2595,7 @@ impl<'a> Zone<'a> {
             (
                 self.probers_short(record.owner, host),
                 owned,
+                failed,
                 *attach != Attach::Live,
                 first,
                 named,
@@ -4541,6 +4555,7 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
     let mut unprotected: BTreeMap<Host, usize> = BTreeMap::new();
     let mut shards = Vec::with_capacity(ordered.len());
     let mut works = Vec::new();
+    let mut standing = Vec::new();
     let mut reclaims = Vec::new();
     // HOLD-UNDER-NAMED-SHARD: the steps the plan holds back over a volume whose record names another shard, in
     // shard order, for `Plan::refused`.
@@ -4607,6 +4622,12 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
                     .filter(|&host| !waits(host))
                     .collect();
                 let (mut plan, work, silent, enrolled) = zone.assess(records, &running);
+                let needs = matches!(
+                    plan.state,
+                    ShardState::NoCandidate | ShardState::Closed | ShardState::Enrolling { .. }
+                );
+                let alone = zone.unlisted_alone(records).filter(|_| needs);
+                standing.extend(alone.map(|host| (shards.len(), host, records, barred(host))));
                 let bound = plan.blocker == Some(Blocker::MoveBound);
                 if bound || !context.slots.bound(shard.shard) || fresh_need(&plan) {
                     withholds.insert(shard.shard, bound);
@@ -4757,6 +4778,7 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
         }
         steps.push(step);
     }
+    let flown = steps.len();
     let gone = |step: &Step| matches!(step, Step::ReleaseAttach { .. });
     steps.extend(reclaims.iter().copied().filter(|step| !gone(step)));
     steps.extend(reclaims.iter().copied().filter(gone));
@@ -4851,6 +4873,34 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
             zone.name_silent(&mut shards[at], standby);
         }
     }
+    let mut asked = Vec::new();
+    for (at, host, records, barred) in standing {
+        let shard = shards[at].shard;
+        let enrolls = |step: &Step| {
+            let enrolling = matches!(
+                step,
+                Step::Reserve { .. }
+                    | Step::RecordAttach { .. }
+                    | Step::Attach { .. }
+                    | Step::Designate { .. }
+            );
+            enrolling && step.shard() == shard
+        };
+        let judged = records.judgement.health.is_some();
+        if barred || !judged || holds.operator || steps.iter().any(enrolls) {
+            continue;
+        }
+        let step = Step::Attach {
+            shard,
+            host,
+            target: Target::of(&records.record),
+        };
+        match foreign(&records.active, shard) {
+            true => conflicted.push(step),
+            false => asked.push(step),
+        }
+    }
+    steps.splice(flown..flown, asked);
     steps.extend(releases);
     zone.pick_disks(&ordered, &mut shards, &steps);
     let replaces = zone.replacements(&ordered, &shards, (holds, &steps));
@@ -4982,6 +5032,7 @@ pub struct Survey {
     moves: Moves,
     /// The shards whose named standby the survey read silent (SILENT-STANDBY).
     silent: BTreeSet<Shard>,
+    taking: BTreeSet<Shard>,
     failed: BTreeSet<(Shard, Host)>,
     issued: Arc<()>,
 }
@@ -5012,6 +5063,10 @@ impl Survey {
 
     pub(super) fn failed(&self) -> &BTreeSet<(Shard, Host)> {
         &self.failed
+    }
+
+    pub(super) fn taking(&self) -> &BTreeSet<Shard> {
+        &self.taking
     }
 
     /// The survey's parts for a case to change before it actuates. The survey keeps its identity and its reading
@@ -5121,8 +5176,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             self.prove(view, now_us);
         }
         let started_us = *self.survey.started_us.get_or_insert(now_us);
+        self.clocked(sources);
         self.recall(&observation, (started_us, now_us));
-        let (silent, orphaned) = self.silent(&observation, now_us);
+        let (silent, orphaned, taking) = self.silent(&observation, now_us);
         let stuck = self.stuck(&observation, now_us);
         let overdue = self.overdue(&observation, now_us);
         let failed = self.slots(&observation, now_us);
@@ -5189,6 +5245,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             stuck: &stuck,
             overdue: &overdue,
             silent: &silent,
+            taking: &taking,
             orphaned: &orphaned,
             slots: &memory.slots,
             units: &memory.units,
@@ -5204,19 +5261,28 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         };
         let mut plan = plan(&observation, &context);
         super::deploy::withhold(self.deploy.as_ref(), &observation, &mut plan);
-        let held_back = |row: &ShardPlan| match row.state {
-            ShardState::Enrolling {
-                phase: EnrollPhase::Reserved,
-                host,
-                ..
-            } => (withheld.get(&row.shard)).is_some_and(|&target| target != host),
-            _ => false,
+        let census = (observation.zone.as_ref().ok()).and_then(|zone| zone.census.as_ref().ok());
+        let held_back = |row: &ShardPlan| {
+            let view = observation.zone.as_ref().ok();
+            let at = view.and_then(|view| {
+                let at = view
+                    .shards
+                    .binary_search_by_key(&row.shard, |held| held.shard);
+                at.ok().map(|at| &view.shards[at])
+            });
+            let records = at.and_then(|held| held.records.as_ref().ok()?.as_ref());
+            let slot = census.and_then(|census| census.slot(row.shard));
+            slot.zip(records).is_some_and(|(slot, records)| {
+                let kept = withheld
+                    .get(&row.shard)
+                    .is_some_and(|&target| target != slot.host);
+                kept && records.active.live(slot.host).is_none()
+            })
         };
         let waiting = |row: &&ShardPlan| row.unit == Unit::Waiting || held_back(row);
         for row in plan.shards.iter().filter(waiting) {
             memory.slots.unit_waits(row.shard);
         }
-        let census = (observation.zone.as_ref().ok()).and_then(|zone| zone.census.as_ref().ok());
         let holders = census.map(|census| {
             let held = plan.units(census).map(|(shard, host, _)| (shard, host));
             held.chain(plan.taken.iter().copied()).collect()
@@ -5326,6 +5392,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             status,
             moves: moving,
             silent,
+            taking,
             failed,
             issued,
         }

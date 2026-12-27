@@ -1135,7 +1135,7 @@
       "anchors": [
         {"path": "crates/kestrike/src/failover/reconcile.rs", "quote": "pub(crate) fn record_standby_over(", "digest": "9c74c7192283e0f6a1d80bafd11a40f0e132f9106930cca1d36f83cf69490e55"}
       ],
-      "note": "`record_standby` writes the shard record back unchanged at the version of its first read behind its volume write; a refused write-back returns `Conflict` and the caller sends no attach request. The admission and the request are the plan's `Attach` step (`BAdmit`). A binder's retry over its recorded entry, and an enrollment's over its enrolled pair, make the same write-back at the version they read (`Reconciler::confirm_standby`), which the model's one binder pass stands for."
+      "note": "`record_standby` writes the shard record back unchanged at the version of its read of the shard record behind its volume write; a write-back that loses its version condition returns `Conflict`, another failure its store error, and the caller sends no attach request. The admission and the request are the plan's `Attach` step (`BAdmit`). A binder's retry over its recorded entry, and an enrollment's over its enrolled pair, make the same write-back at the version they read (`Reconciler::confirm_standby`), which the model's one binder pass stands for."
     },
     {
       "model": "tla/LossFence.tla", "kind": "action", "name": "BAdmit",

@@ -924,6 +924,118 @@ fn a_hold_past_the_attach_bound_leaves_the_displacing_host_its_slot_and_its_atta
 }
 
 #[test]
+fn under_a_hold_past_the_attach_bound_the_omitted_target_keeps_its_attach_request() {
+    use std::collections::BTreeSet;
+    let mut zone = Zone::new();
+    bind_live_entries(&zone);
+    zone.open(100);
+    zone.rebuild(Vec::new());
+    zone.fixture.zone.command(zone.handoff(7)).unwrap();
+    zone.step();
+    let admitted = zone.record();
+    let shard = admitted.shard;
+    let store = zone.fixture.store.clone();
+    let client = Client::open(
+        crate::storage::store::sim::AsReconciler(store),
+        MemLog::default(),
+    );
+    let slot = crate::failover::reconcile::Reconciler::new(client.unwrap()).reserve(
+        &StandbyGate::qualified(),
+        &crate::failover::standbys::Population { cap: 8 },
+        zone.fixture.zone.bounds.bounds(),
+        ZONE,
+        shard,
+        crate::storage::store_tests::target_now(&zone.fixture.store, shard),
+        &crate::failover::standbys::tests::roomy(host(TARGET)),
+        |_| None,
+        |_, _, _| false,
+    );
+    assert_eq!(slot.unwrap().host(), host(TARGET));
+    zone.exit = Some(ExitOperation::new([7; 16]).unwrap());
+    zone.exit_status = ExitStatus::Draining;
+    let refusals = [super::world::AttachFault::Refuse; 512];
+    zone.fixture.world.faults.attach.extend(refusals);
+    zone.fixture.world.detach(volume(1), instance(TARGET));
+    let request = Step::Attach {
+        shard,
+        host: host(TARGET),
+        target: crate::failover::retire::Target::of(&admitted),
+    };
+    for tick in 0..95 {
+        let survey = zone.step();
+        assert_eq!(held_on(&zone, &survey), BTreeSet::from([shard]), "{tick}");
+        assert_eq!(survey.plan().steps, [request], "tick {tick}");
+    }
+    assert_eq!(zone.record(), admitted);
+}
+
+#[test]
+fn a_hold_past_the_attach_bound_behind_the_target_s_detach_leaves_the_displacing_host_its_slot() {
+    use std::collections::BTreeSet;
+    let mut zone = Zone::new();
+    bind_live_entries(&zone);
+    zone.open(100);
+    zone.rebuild(Vec::new());
+    zone.fixture.zone.command(zone.handoff(7)).unwrap();
+    zone.step();
+    let admitted = zone.record();
+    let shard = admitted.shard;
+    read_lost(&mut zone, TARGET);
+    let reserved = |zone: &Zone| {
+        let census = super::actuate::census_of(&zone.fixture.store)?;
+        Some(census.slot(shard)?.host)
+    };
+    let mut ticks = 0;
+    while reserved(&zone).is_none() {
+        zone.step();
+        ticks += 1;
+        assert!(ticks < 30, "the plan reserves another host");
+    }
+    let displacing = reserved(&zone).unwrap();
+    assert!(displacing != host(TARGET) && displacing != admitted.owner);
+    zone.exit = Some(ExitOperation::new([7; 16]).unwrap());
+    zone.exit_status = ExitStatus::Draining;
+    zone.instance_state(TARGET, InstanceState::Running);
+    zone.silent.retain(|&number| number != TARGET);
+    let live = crate::failover::zone_loop::evidence::HostEvidence::Live;
+    let back = (0..12).map(|_| zone.step()).find(|survey| {
+        let view = survey.observation().zone.as_ref().unwrap();
+        let mut hosts = view.hosts.iter();
+        hosts.any(|view| view.entry.host == host(TARGET) && view.verdict == live)
+    });
+    back.expect("the target reads live again");
+    let refusals = [super::world::AttachFault::Refuse; 512];
+    zone.fixture.world.faults.attach.extend(refusals);
+    zone.fixture.world.detach(volume(1), instance(TARGET));
+    let target = crate::failover::retire::Target::of(&admitted);
+    let request = Step::Attach {
+        shard,
+        host: host(TARGET),
+        target,
+    };
+    for tick in 0..95 {
+        let survey = zone.step();
+        assert_eq!(held_on(&zone, &survey), BTreeSet::from([shard]), "{tick}");
+        assert_eq!(survey.plan().steps, [request], "tick {tick}");
+        assert_eq!(reserved(&zone), Some(displacing), "tick {tick}");
+    }
+    zone.exit_status = ExitStatus::Resumed(Resume::Standby);
+    let survey = zone.step();
+    assert_eq!(held_on(&zone, &survey), BTreeSet::new());
+    let record_step = Step::RecordAttach {
+        shard,
+        host: displacing,
+        target,
+    };
+    assert_eq!(
+        survey.plan().steps,
+        [record_step],
+        "the displacing host's attach record follows the hold"
+    );
+    assert_eq!(reserved(&zone), Some(displacing));
+}
+
+#[test]
 fn a_reserved_host_a_transfer_s_hold_keeps_back_leaves_the_zone_s_one_enrollment_unit_to_another_shard()
  {
     use std::collections::BTreeSet;

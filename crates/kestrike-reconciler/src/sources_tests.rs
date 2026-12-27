@@ -10,7 +10,11 @@ use kestrike::failover::standbys::Zone;
 use kestrike::failover::zone_loop::evidence::Instance;
 use kestrike::failover::zone_loop::sources::{InstanceSource, ListedVolume, VolumeSource};
 
-use super::{Failures, Marks, NoReports, Refused, Sources};
+use kestrike::failover::records::Namespace;
+use kestrike::storage::store::dynamo::{Exchange, Fault};
+use kestrike::storage::store::{Item, Version, Write};
+
+use super::{Failures, Marks, NoReports, Noted, Refused, Sources};
 
 const ZONE: Zone = Zone(1);
 const READ_DEADLINE_US: u64 = 10_000_000;
@@ -157,4 +161,82 @@ fn a_clock_reading_that_fails_at_a_listing_s_mark_reads_late_at_every_bound() {
         (false, false),
         "the tick behind a failed reading"
     );
+}
+
+struct Answers(Vec<Result<Option<Item>, Fault>>);
+
+impl Exchange for Answers {
+    fn get(&mut self, _: &str) -> Result<Option<Item>, Fault> {
+        self.0.remove(0)
+    }
+
+    fn write(&mut self, _: &str, _: &Write) -> Result<Version, Fault> {
+        Err(Fault::Unsent)
+    }
+
+    fn namespace(&self) -> Namespace {
+        unreachable!("the case reads through `get` alone")
+    }
+}
+
+#[test]
+fn a_store_line_names_the_first_read_whose_fault_differs_from_the_first_failed_read_s() {
+    let failures = Failures::default();
+    let marks = Marks::new(|| Ok(0));
+    let throttled = || {
+        let code = "com.amazonaws.dynamodb.v20120810#ThrottlingException";
+        Err(Fault::Error(code.to_owned()))
+    };
+    let denied = "com.amazonaws.dynamodb.v20120810#AccessDeniedException";
+    let answers = vec![
+        Err(Fault::Transport),
+        Ok(None),
+        throttled(),
+        Err(Fault::Error(denied.to_owned())),
+    ];
+    let mut store = Noted::new(Answers(answers), &failures, &marks);
+    for key in ["shard#1", "shard#1", "shard#2", "shard#3"] {
+        let _ = store.get(key);
+    }
+    let failed = failures.take();
+    let lines: Vec<String> = failed.iter().map(ToString::to_string).collect();
+    assert_eq!(
+        lines,
+        [
+            "store: GetItem of shard#1 returned Transport; 3 reads of this source failed in the tick; the first \
+             with another fault: GetItem of shard#2 returned ThrottlingException"
+        ]
+    );
+    assert_eq!(failed[0].fault, None);
+    let alone = Failures::default();
+    let mut store = Noted::new(Answers(vec![throttled(), throttled()]), &alone, &marks);
+    for key in ["shard#1", "shard#2"] {
+        let _ = store.get(key);
+    }
+    let lines: Vec<String> = alone.take().iter().map(ToString::to_string).collect();
+    assert_eq!(
+        lines,
+        [
+            "store: GetItem of shard#1 returned ThrottlingException; 2 reads of this source failed in the tick"
+        ]
+    );
+}
+
+#[test]
+fn the_sources_count_a_tick_s_time_from_the_reading_ahead_of_its_take_to_their_last_reading() {
+    let mut sources = tick(3, 40, 500);
+    assert_eq!(sources.spent_us(), Some(0), "no reading behind the take");
+    sources.instances(ZONE).unwrap();
+    assert_eq!(
+        sources.spent_us(),
+        Some(43),
+        "3 us ahead of the listing and 40 us in it"
+    );
+    sources.volumes(ZONE).unwrap();
+    assert_eq!(sources.spent_us(), Some(543));
+    sources.marks.mark().unwrap();
+    let _ = sources.marks.take();
+    assert_eq!(sources.spent_us(), Some(0), "the next tick's take");
+    let unread = Marks::new(|| Ok(7));
+    assert_eq!(unread.spent(), None, "no reading and no take");
 }

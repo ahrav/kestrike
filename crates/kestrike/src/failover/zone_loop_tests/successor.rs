@@ -661,11 +661,8 @@ fn a_standby_whose_process_never_starts_beside_an_owner_that_is_gone_or_seals_no
             let row = &survey.status().shards[0];
             assert_eq!((row.overdue, cell.shard(1).owner), (false, record.owner));
         }
-        assert_eq!(
-            named_at.is_some_and(|at| at < 30),
-            gone,
-            "{gone}: {named_at:?}"
-        );
+        assert_eq!(named_at.is_some(), gone, "{gone}: {named_at:?}");
+        assert!(named_at.is_none_or(|at| at < 30), "{gone}: {named_at:?}");
     }
 }
 
@@ -1548,6 +1545,39 @@ fn a_waiting_successor_whose_instance_the_listing_omits_yields_its_slot_at_the_a
 }
 
 #[test]
+fn a_waiting_successor_that_each_zone_listing_omits_and_each_read_of_the_volume_shows_yields_its_slot()
+ {
+    let (mut cell, silent, first) = succeeding(9);
+    cell.run_until(4, |cell| cell.volume(1).enrolled(first).is_some());
+    let ticks = (cell.bounds.config().attach_stuck_us / (10 * super::observe::S)) as usize;
+    let calls = cell.attach_calls().len();
+    let mut yielded = None;
+    for at in 0..ticks + 10 {
+        super::unlisted_standby::omit_from_zone_listing(&mut cell, first);
+        let (survey, named, _) = tick(&mut cell);
+        let steps = kinds(&survey);
+        assert_eq!(named, Some(silent), "tick {at}");
+        assert!(
+            !steps.contains(&("designate", first)),
+            "tick {at}: {steps:?}"
+        );
+        if !steps.contains(&("attach", first)) {
+            yielded = Some(at);
+            break;
+        }
+    }
+    assert_eq!(
+        cell.attach_calls().len(),
+        calls,
+        "each read shows the attach"
+    );
+    assert_eq!(yielded, Some(ticks + 1));
+    let succeeded = |cell: &Cell| cell.shard(1).standby.is_some_and(|host| host != silent);
+    cell.run_until(30, succeeded);
+    assert_ne!(cell.shard(1).standby, Some(first));
+}
+
+#[test]
 fn an_enrolled_successor_beside_an_unhealthy_owner_keeps_its_slot_and_is_designated_once_it_waits()
 {
     let (mut cell, silent, successor) = succeeding(6);
@@ -1757,6 +1787,77 @@ fn a_slot_whose_host_holds_on_a_device_fault_fails_at_the_bound_and_another_host
         let named = cell.shard(1).standby;
         assert!(named.is_some_and(|host| host != held), "{named:?}");
     }
+}
+
+#[test]
+fn a_host_behind_three_that_hold_on_a_device_fault_takes_the_role_within_four_bounds() {
+    let mut cell = Cell::new(9, 1);
+    let bound = (cell.bounds.config().attach_stuck_us / (10 * super::observe::S)) as usize + 1;
+    let mut holding: Vec<Host> = Vec::new();
+    let mut named = None;
+    for _ in 0..4 * bound + 20 {
+        let slot = slot_host(&cell, 1);
+        if let Some(host) = slot.filter(|host| holding.len() < 3 && !holding.contains(host)) {
+            holding.push(host);
+        }
+        match slot.filter(|host| holding.contains(host)) {
+            Some(host) => drop(held_round(&mut cell, host)),
+            None => drop(cell.tick()),
+        }
+        named = cell.shard(1).standby;
+        if named.is_some() {
+            break;
+        }
+    }
+    assert_eq!(holding.len(), 3, "{holding:?}");
+    assert!(
+        named.is_some_and(|host| !holding.contains(&host)),
+        "the record names {named:?} behind the slots of {holding:?}, each failed at the 900 s bound"
+    );
+}
+
+#[test]
+fn an_enrolled_successor_keeps_its_slot_through_the_wait_bound_where_the_attach_bound_is_shorter() {
+    let mut config = config_of(1);
+    config.attach_stuck_us = 70 * super::observe::S;
+    let bounds = config.validate().unwrap();
+    assert_eq!(bounds.standby_silent_us(), 93 * super::observe::S);
+    let mut cell = Cell::with(9, 1, true, bounds);
+    cell.fixture.waiting = true;
+    cell.run_until(80, Cell::designated);
+    let silent = cell.shard(1).standby.unwrap();
+    cell.fixture.stopped.insert((silent.get(), 1));
+    let mut successor = None;
+    for _ in 0..12 {
+        let (_, _, slot) = tick(&mut cell);
+        successor = slot.filter(|&host| host != silent);
+        if successor.is_some() {
+            break;
+        }
+    }
+    let successor = successor.expect("the silent standby's successor is reserved");
+    cell.fixture.stopped.insert((successor.get(), 1));
+    let (mut paired, mut designated) = (None, None);
+    for at in 0..20 {
+        if cell.volume(1).enrolled(successor).is_some() {
+            paired = paired.or(Some(at));
+        }
+        if paired.is_some_and(|first| at == first + 9) {
+            cell.fixture.stopped.remove(&(successor.get(), 1));
+        }
+        let (survey, named, _) = tick(&mut cell);
+        let failed = survey.failed().contains(&(shard(1), successor));
+        assert!(!failed, "tick {at}, the pair first read at tick {paired:?}");
+        if named == Some(successor) {
+            designated = Some(at);
+            break;
+        }
+    }
+    assert_eq!(
+        designated,
+        paired.map(|first| first + 9),
+        "the process waits from 85 s behind the survey that first read its pair, inside the 93 s wait bound"
+    );
 }
 
 #[test]
@@ -2019,6 +2120,45 @@ fn a_stopped_successor_yields_beside_an_unhealthy_owner_and_a_standby_that_its_o
         let sick = stopped_successor_fails(refuses, true);
         assert_eq!(sick, healthy, "refuses {refuses}");
     }
+}
+
+#[test]
+fn a_stopped_successor_yields_beside_an_unhealthy_owner_once_the_standby_s_host_reads_lost() {
+    use crate::failover::zone_loop::evidence::HostEvidence;
+    let (mut cell, silent, successor) = succeeding(9);
+    let owner = cell.shard(1).owner;
+    cell.fixture.stopped.insert((successor.get(), 1));
+    cell.fixture.health.insert(owner.get(), UNHEALTHY);
+    for at in 0..20 {
+        let (survey, named, slot) = tick(&mut cell);
+        assert!(!survey.failed().contains(&(shard(1), successor)), "{at}");
+        assert_eq!((named, slot), (Some(silent), Some(successor)), "tick {at}");
+    }
+    assert!(cell.volume(1).enrolled(successor).is_some());
+    cell.lose(silent.get());
+    let lost = |survey: &Survey| {
+        let view = survey.observation().zone.as_ref().unwrap();
+        let seen = view.hosts.iter().find(|seen| seen.entry.host == silent);
+        seen.map(|seen| seen.verdict) == Some(HostEvidence::Lost)
+    };
+    let (mut read_lost, mut failed) = (None, None);
+    for at in 0..40 {
+        let (survey, ..) = tick(&mut cell);
+        if lost(&survey) {
+            read_lost = read_lost.or(Some(at));
+        }
+        if survey.failed().contains(&(shard(1), successor)) {
+            failed = Some(at);
+            break;
+        }
+    }
+    let read_lost = read_lost.expect("a survey reads the standby's host lost");
+    assert_eq!(
+        failed,
+        Some(read_lost + 9),
+        "ten ticks behind the last survey on which the clock stood, the one ahead of the first that read the \
+         standby lost"
+    );
 }
 
 #[test]

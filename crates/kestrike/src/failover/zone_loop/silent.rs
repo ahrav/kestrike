@@ -126,8 +126,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         &mut self,
         observation: &Observation,
         now_us: u64,
-    ) -> (BTreeSet<Shard>, BTreeSet<Shard>) {
-        let (mut silent, mut stalled) = (BTreeSet::new(), BTreeSet::new());
+    ) -> (BTreeSet<Shard>, BTreeSet<Shard>, BTreeSet<Shard>) {
+        let (mut silent, mut stalled, mut awaited) =
+            (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
         let bound_us = self.bounds.standby_silent_us();
         let reports = &self.reports;
         // A wait for the mark's standby, shard, and volume clears the return mark when `at_us >= since_us`.
@@ -149,7 +150,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             for shard in paused {
                 self.survey.slots.pause(shard);
             }
-            return (silent, stalled);
+            return (silent, stalled, awaited);
         };
         #[cfg(test)]
         let owner_unread = OWNER_UNREAD.get();
@@ -292,6 +293,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             }
             let waits =
                 taking && since_us.is_some_and(|at_us| now_us.saturating_sub(at_us) <= takeover_us);
+            if waits {
+                awaited.insert(held.shard);
+            }
             let yields = (counts && !waits) || refuses(stated, &records.record);
             if yields && live(holder) && live(standby) {
                 silent.insert(held.shard);
@@ -389,7 +393,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         for shard in paused {
             self.survey.slots.pause(shard);
         }
-        (silent, stalled)
+        (silent, stalled, awaited)
     }
 
     /// QUIET-HOST: whether the latest survey read `shard`'s named standby silent on a host that reads `Unknown`.

@@ -1163,7 +1163,7 @@ A read whose request is lost is sent once more in its place, ahead of the
 tick's next read, and the tick takes the second send's answer. A request
 is lost where the call ended before its first request byte (`Unsent`) or
 ended at its deadline, in transport, or with a 5xx or another reply the
-client cannot use (`Transport`): the store judged nothing of the read
+client cannot use (`Transport`): the tick holds no answer of the store that it can use
 (`ReadFailure::Lost` in `crates/kestrike/src/storage/store/contract.rs`,
 `Dynamo::read_cause` in `crates/kestrike/src/storage/store/dynamo.rs`). A
 4xx reply with an error code is the store's answer and is sent once: a
@@ -1178,7 +1178,16 @@ A tick makes at most 16 second sends (`RESENDS_A_TICK` in
 reads, the restart read and the lookups among them. Behind the sixteenth,
 a lost read fails at its first send. The count bounds what the loop adds
 to a store that fails widely: 16 requests a tick, 0.5 % of the 3,001 reads
-of 1,000 shards, and 16 s where each second send runs to its deadline.
+of 1,000 shards. Their time has a bound of its own. The loop reads the
+run's clock ahead of the census read, of each shard's records, of the
+lookups and of the restart read, and adds up the time between two such
+readings among whose reads it made a second send, and once that sum
+reaches half of `tick_us` the tick makes no further second send
+(`ZoneLoop::clocked`). Where each lost read runs to its deadline of 1 s
+at both sends, a tick of 10 s makes three second sends, since the third
+shard brings the sum to 6 s, where the count alone allowed 16 s. A read
+that is lost at once adds the time of its shard's few reads to the sum,
+so the bound is met by reads that run long and not by the tick's length.
 The second sends run inside the tick: its duration, its overrun line and
 its marks of progress hold them, and an overrun line ends with their
 count ([A tick that runs over](#a-tick-that-runs-over)). Each failed send
@@ -1668,6 +1677,13 @@ and 4): the attach and detach requests leave one call of a tick to a volume
 replacement that the survey reads able to send one, and the calls that
 remain cover the enrollments in flight; the service refuses to start otherwise, with
 `zone configuration refused: Calls`.
+A `RecordAttach` step also answers `Wait(Budget)` with writes and calls
+left: on the first tick that reads the shard's owner ready behind a tick
+whose record step read it unready (`Wait(OwnerNotReady)`), the step clears
+the slot's mark and writes nothing, since a slot under that mark holds no
+unit of `enroll_inflight_max`, and the next tick's plan counts the slot
+and records the attach (`ZoneLoop::record` in
+`crates/kestrike/src/failover/zone_loop/actuate.rs`).
 Of the `attach_starts_per_window` new attach starts that one
 `attach_window_us` admits (16 in 600 s by default), the shards whose named
 standby the loop reads silent take at most half, rounded
@@ -3504,8 +3520,12 @@ kestrike-reconciler: tick 4: store: GetItem of shard#7 returned Transport; 5 rea
 The source is `store`, `instances` or `volumes`, the words of the status
 line's `complete=`. The line names the source's first failed read of the
 tick, and a count follows where more than one read of the source failed
-in it. A tick with no failed read of the source prints no such
-line. A store read
+in it. Where a failed read of the source returned another fault than the
+first one, the words `; the first with another fault: ` and the first
+such read follow the count, as
+`GetItem of shard#2 returned ThrottlingException`, so a read that its
+second send answered hides no error code of a read that stayed failed.
+A tick with no failed read of the source prints no such line. A store read
 that failed at its first send and answered at its second
 ([Store reads](#store-reads)) counts as one failed read, so a tick that
 read every shard can print a `store:` line.
