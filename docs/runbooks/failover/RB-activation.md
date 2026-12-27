@@ -302,7 +302,7 @@ blocked for a host that lacks one of the three conditions of its Pass.
     first: a status that a later one replaced in that cell ahead of the relay's take is not written. A `run`
     that no supervisor started publishes no status in its tenure. The supervisor publishes each status of
     the running child to the volume's status cell, which no host agent on this tree reads, writes the
-    child's first status and each change of its phase to its record, and steps the core with it: behind an
+    child's first status, each change of its phase and a withdrawn tenure's later withdrawal label to its record, and steps the core with it: behind an
     incarnation that published `Serving` the backoff starts over at 1 s, as it does behind a planned end, and behind every other end it
     doubles. Behind an end by exit status it hands the child's newest status over to that cell, in three
     tries at the most, published or abandoned ahead of the next start, only where the cell refused that

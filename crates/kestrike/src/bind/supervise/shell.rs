@@ -43,7 +43,8 @@
 //! - STATUSES-OF-THE-RUNNING-CHILD: a frame of the child's status pipe counts where it reads as a status
 //!   (`frames`) that names the supervision's volume and the incarnation the child was started as. The shell
 //!   publishes that status to the volume's cell, writes the record's `status` line for the child's first
-//!   status and for each change of its phase, gives the core the status and keeps of it what the child's
+//!   status, for each change of its phase and for a `Withdrawn` status under another withdrawal label than
+//!   the child's last line, gives the core the status and keeps of it what the child's
 //!   end reads: its phase, and the status itself only where the cell refused it. A frame the reader
 //!   refuses, and a status of another volume or incarnation, is dropped with a line on the error stream:
 //!   the pipe stays open, the next read takes the next frame, and the child is not ended for it. A
@@ -608,11 +609,17 @@ impl Shell<'_> {
             // The cell takes the status ahead of the record's line, so a reader that finds the line knows
             // the publication was tried.
             let taken = self.cell.publish(*status);
-            if child.phase != Some(status.phase) {
+            let withdrawal = status.entry.as_ref().and_then(|entry| entry.withdrawal);
+            // A later retirement trigger replaces a withdrawn tenure's cause while its phase stays
+            // `Withdrawn`, so a status of that phase under another label than the record's last line is a
+            // line of its own.
+            let relabelled = status.phase == Phase::Withdrawn
+                && withdrawal.is_some_and(|label| child.withdrawal != Some(label));
+            if child.phase != Some(status.phase) || relabelled {
                 let at_us = self.now_us();
-                let withdrawal = status.entry.as_ref().and_then(|entry| entry.withdrawal);
                 let written = (self.record).status(running, at_us, status.phase, withdrawal);
                 self.noted(written, "status");
+                child.withdrawal = withdrawal.filter(|_| status.phase == Phase::Withdrawn);
             }
             child.phase = Some(status.phase);
             let output = self.core.step(Event::status(&status));

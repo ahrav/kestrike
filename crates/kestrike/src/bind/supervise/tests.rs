@@ -1821,6 +1821,62 @@ fn an_exit_hands_over_the_closing_status_the_cell_refused_and_the_next_child_sta
     );
 }
 
+/// A withdrawn tenure's cause can change while its phase stays `Withdrawn`, and the record follows it: a
+/// child writes a `Withdrawn` status under one withdrawal label twice, one under a second label twice and
+/// one that carries no entry, and exits. The record holds one `status` line for each label and none for a
+/// repeated label or for the status with no entry, and the reader returns the second label beside the end.
+/// A shell that wrote a line at a change of phase alone would leave the first label beside the end, one
+/// that wrote a line for every `Withdrawn` status would write five, and one that took a status with no
+/// label for another label would write a third and leave no label beside the end.
+#[test]
+fn a_withdrawn_tenure_s_later_label_is_recorded_once_and_the_reader_returns_it() {
+    exact_child::run(
+        "bind::supervise::tests::a_withdrawn_tenure_s_later_label_is_recorded_once_and_the_reader_returns_it",
+        CHILD_DEADLINE,
+        || {
+            let stage = Stage::new("supervise-relabelled");
+            let cell = StatusCell::default();
+            let withdrawn = |incarnation: Incarnation, label: Withdrawal| {
+                let entry = VolumeEntry {
+                    serving: Some(serving::State::Withdrawn),
+                    withdrawal: Some(label),
+                    ..bare("vol-0a", RecordedRole::Owner)
+                };
+                Status {
+                    entry: Some(entry),
+                    ..status(incarnation, Phase::Withdrawn, None)
+                }
+            };
+            let laid = |incarnation: Incarnation, ended: Option<Ended>| {
+                let mut frames = tenure(incarnation, ended);
+                frames.push(("one", withdrawn(incarnation, Withdrawal::Unverified)));
+                frames.push(("two", withdrawn(incarnation, Withdrawal::Report)));
+                frames.push(("bare", status(incarnation, Phase::Withdrawn, None)));
+                frames
+            };
+            let first = "f=starting,f=serving,f=one,f=one,f=two,f=two,f=bare,b,x=5";
+            let (ended, said) = staged(&stage, &[first, "serve"], &cell, &laid, |stage| {
+                until("the second start", || stage.starts().get(1).cloned());
+            });
+            assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
+            assert_eq!(said, "");
+            let told = [
+                "start 1",
+                "status 1 phase=Starting",
+                "status 1 phase=Serving",
+                "status 1 phase=Withdrawn withdrawal=Unverified",
+                "status 1 phase=Withdrawn withdrawal=Report",
+                "end 1 exit=5 label=deposed",
+                "start 2",
+                "end 2 exit=0 label=stopped",
+            ];
+            assert_eq!(stage.told(), told);
+            let reading = newest(&stage.state).unwrap();
+            assert_eq!(reading.withdrawal, Some(Withdrawal::Report));
+        },
+    );
+}
+
 /// The history of an end behind a held final status: the first child publishes a held status as its last
 /// and exits with `code`; the cell is held while the shell takes that child's frames, and is read once the
 /// second child has started and again once that child, which waits for the case, has published its first

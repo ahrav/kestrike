@@ -1,7 +1,8 @@
 //! The two record files of a supervised volume, in its state directory: the supervisor's record, to which the
-//! shell appends one line for each start, each end, each status that is a child's first or changes its
-//! phase and each line of its child's standard output that is no open line, and one where it stopped
-//! reading that output at its bound; and the open file, which holds the newest open line the child printed.
+//! shell appends one line for each start, each end, each status that is a child's first, changes its phase
+//! or is a `Withdrawn` one under another withdrawal label than the child's last `status` line, and each
+//! line of its child's standard output that is no open line, and one where it stopped reading that output
+//! at its bound; and the open file, which holds the newest open line the child printed.
 //!
 //! A line of the record is its kind, then `volume=`, `incarnation=` and `at_us=`, the reading of the host's
 //! boot clock in microseconds at which the shell wrote it, or for an `end` line the reading right behind the
