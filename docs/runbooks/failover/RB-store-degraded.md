@@ -377,14 +377,21 @@
   page job is throttled it holds every page write, for that span at first and for twice as long behind each
   further such job, up to the view period (`Done::Page` in `host/duties.rs`). Where the store throttled at
   least half of a page job's writes, the owner's next page job carries as many pages as that job had answered,
-  and a job with no throttled write doubles the count, up to sixteen. A start's fence of the shard's coverage
-  pages waits 100 ms behind a pass with a throttled write, writes as many pages in the next pass as the store
-  admitted in that one, and ends the start with `check` `coverage`, or `unresolved-page` at a fresh
-  activation, once 30 s have passed since its first pass
-  began (`Fencing::fenced` in `storage/cache/coverage.rs`). Each start fences every page again, so a shard
-  whose pages take more write units than the table admits in 30 s ends no start until the table's write
-  capacity is raised; [the reconciler guide](../../agents/reconciler.md#store-reads) states the capacity a
-  shard's page count and page size ask.
+  and a job with no throttled write doubles the count, up to sixteen. A start on that table shows the same
+  cause in another row: the starting host's entry reads `entries.recovery.check` `coverage`, or
+  `unresolved-page` at a fresh activation, with no store class, on each start in a row. Begin there. The
+  start's fence writes every coverage page of the shard once under its own session (`Fencing::fenced` in
+  `storage/cache/coverage.rs`): behind a pass with a throttled write it waits 100 ms and writes as many pages
+  in the next pass as the store admitted in that one, it starts no pass once 30 s have passed since its
+  first, and the next start fences every page again. So the starts end once the table admits the shard's
+  pages inside 30 s: a write capacity at or above the shard record's `pages` times the KB of a page, divided
+  by 30, by the full page of `page_cap`. A takeover or a restart under full pages of 400 KB asks 13,654 write
+  units a second for 1,024 pages and 32,000 for 2,400. By the model of
+  [the reconciler guide](../../agents/reconciler.md#store-reads), three shapes end no start at a table of
+  4,000 write units a second: 1,024 pages of 400 KB, 2,400 pages of 400 KB and 1,024 pages of 205 KB. No
+  check refuses such a start ahead of its first write, and the row names no cause: unavailable reads and
+  writes of unknown outcome end a fence the same way. Name the entry, the record's `pages` and `page_cap`
+  and that capacity in the escalation.
   Escalate to `{escalation_store}` with the host and return to step 2. A wire caller holds no acknowledgment
   for an INVALIDATE at `{store_wait}`: its coverage write is neither confirmed nor refuted. The read that shows
   it is the caller's own, its request fields against `take_invalidated` or its invalidates' completions. No

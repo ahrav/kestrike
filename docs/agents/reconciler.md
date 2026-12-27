@@ -1256,27 +1256,40 @@ under the new session, before the owner serves (`Fencing::fenced` in
 `crates/kestrike/src/storage/cache/coverage.rs`). That is the shard's page
 count times a page's KB in write units, and the fence has 30 s for it
 (`FENCE_SPAN_US`). Behind a pass with a throttled write the fence waits
-100 ms and then writes as many pages as the table admitted in that pass;
-once 30 s have passed it ends the start with a page unfenced, and the
-start's status reads `check` `coverage`, or `unresolved-page` for a fresh
-activation. The next start fences under its
-own session and writes every page again, so a start that ended this way
-leaves the next one nothing. A table therefore takes a write capacity at or
-above the page count times the KB of a page, divided by 30, for its largest
-shard, and the sum of that over the shards that may start at once. A page
-holds 48 bytes an entry up to the shard's `page_cap`, so size the table by
-the full page: 1,024 pages of 400 KB are 409,600 write units, 13,654 a
-second, and 2,400 such pages are 960,000, 32,000 a second.
+100 ms and then writes as many pages as the table admitted in that pass,
+and it starts no pass once 30 s have passed. The next start fences under
+its own session and writes every page again, so a start that ended this
+way leaves the next one nothing. A table therefore takes a write capacity
+at or above the page count times the KB of a page, divided by 30, for its
+largest shard, and the sum of that over the shards that may start at once.
+A page holds 48 bytes an entry up to the shard's `page_cap`, so size the
+table by the full page. A takeover under full pages of 400 KB asks 409,600
+write units for 1,024 pages, 13,654 a second, and 960,000 for 2,400
+pages, 32,000 a second.
 
-A model of the table gives those figures their margin. It holds one second
+A start that the fence ended shows as a row: the host's entry reads
+`entries.recovery.check` `coverage`, or `unresolved-page` for a fresh
+activation, with no store class, on each start. The row names no cause:
+unavailable reads and writes of unknown outcome end a fence the same way.
+An owner that serves on the same table counts its throttled page writes in
+`entries.store.unknown`. No check refuses such a start ahead of its first
+write: the owner holds no figure of its table, and the shard record holds
+the page's cap and not what the pages hold, so a check would refuse starts
+that end in a second. The act begins at that row: read the shard record's
+`pages` and `page_cap`, work out the capacity above, and have the table's
+write capacity raised to it
+([RB-store-degraded step 3](../runbooks/failover/RB-store-degraded.md#step-3-verify-the-backlog-drains)).
+
+A model of the table gives the figures their margin. It holds one second
 of the table's write units in reserve, admits a write while the reserve
 covers its units and charges a throttled write nothing; a store call takes
 10 ms. At 40,000 units a second the first start fences 1,024 pages of
-400 KB in 9.9 s and 2,400 in 24.6 s. At 4,000 units a second no start ends
-for either shard: each start fences about 300 pages and the next begins
-again. At 4,000 units a shard ends its first start where its pages take
-102,400 units or fewer, as 256 pages of 400 KB do in 24.8 s. The model is
-no measurement of a table, and it limits no read.
+400 KB in 9.9 s and 2,400 in 24.6 s. At 4,000 units a second three shapes
+end no start: 1,024 pages of 400 KB, of which a start fences 303, 2,400
+pages of 400 KB, 294, and 1,024 pages of 205 KB, 591. At 4,000 units a
+shard ends its first start where its pages take 102,400 units or fewer, as
+256 pages of 400 KB do in 24.8 s. The model is no measurement of a table,
+and it limits no read.
 
 ## Exit codes
 
