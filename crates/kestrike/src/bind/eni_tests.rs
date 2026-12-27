@@ -4204,7 +4204,12 @@ fn the_capture_admits_a_gateway_whose_lookup_returns_a_unicast_route() {
 }
 
 fn captured_state(listings: &[(&str, &str)]) -> Result<NetState, EniError> {
+    captured_at("0x1003\n", listings)
+}
+
+fn captured_at(flags: &str, listings: &[(&str, &str)]) -> Result<NetState, EniError> {
     let fixture = Fixture::new(512);
+    fixture.file("sys/class/net/ens6/flags", flags);
     let kernel = FakeKernel::new(&fixture.host);
     let complete = [(COMPLETE, "")];
     for (command, output) in complete.iter().chain(listings) {
@@ -4984,7 +4989,6 @@ fn the_capture_refuses_a_gateway_at_a_broadcast_address_of_the_device() {
             &no_prefix_route,
             "10.0.1.0/24 scope link\n10.0.2.0/24 via 10.0.1.255\n",
         ),
-        (&brd_before_address, "10.0.3.0/24 via 10.0.1.7\n"),
     ];
     let admitted: Vec<&str> = states
         .into_iter()
@@ -4994,6 +4998,15 @@ fn the_capture_refuses_a_gateway_at_a_broadcast_address_of_the_device() {
         .map(|(_, routes)| routes)
         .collect();
     assert!(admitted.is_empty(), "the capture admitted {admitted:#?}");
+    let down = [
+        (ADDRESSES, brd_before_address.as_str()),
+        (ROUTES, "10.0.3.0/24 via 10.0.1.7\n"),
+    ];
+    assert_eq!(
+        captured_at("0x1002\n", &down).map(|state| state.routes),
+        Err(EniError::Unverifiable("routes")),
+        "on a link that is down: a gateway at an address under an earlier address's brd"
+    );
 }
 
 /// The states beside those, whose replay the kernel takes: a gateway at the
@@ -5026,6 +5039,16 @@ fn the_capture_admits_a_gateway_beside_the_broadcast_addresses_of_the_device() {
         (&brd_before_address, "10.0.4.0/24 via 10.0.1.7 scope link\n"),
         (&brd_before_address, "10.0.5.0/24 via 10.0.1.5\n"),
         (&address_before_brd, "10.0.3.0/24 via 10.0.1.7\n"),
+    ] {
+        let listings = [(ADDRESSES, addresses.as_str()), (ROUTES, routes)];
+        let down = captured_at("0x1002\n", &listings);
+        assert_eq!(
+            down.map(|state| state.routes),
+            Ok(listed(routes)),
+            "on a link that is down: {routes:?}"
+        );
+    }
+    for (addresses, routes) in [
         (&other_brd, "10.0.2.0/24 via 10.0.1.0\n"),
         (
             &address(),
@@ -5042,6 +5065,115 @@ fn the_capture_admits_a_gateway_beside_the_broadcast_addresses_of_the_device() {
             Ok(listed(routes)),
             "{routes:?}"
         );
+    }
+}
+
+#[test]
+fn the_capture_reads_a_rule_line_that_holds_the_word_inet_as_a_rule() {
+    let rules = |rule| [LOCAL_RULE, rule, MAIN_RULE, DEFAULT_RULE];
+    assert_eq!(
+        captured_under(THROUGH_PREFIX, &rules("100:\tfrom all lookup inet"), ""),
+        Ok(listed(THROUGH_PREFIX)),
+        "a rule that reads a table the host names inet"
+    );
+    assert_eq!(
+        captured_under(
+            THROUGH_PREFIX,
+            &rules("100:\tfrom all iif ens6 lookup inet"),
+            ""
+        ),
+        Err(EniError::Unverifiable("rules")),
+        "such a rule that names the device"
+    );
+}
+
+#[test]
+fn the_capture_admits_an_onlink_gateway_that_is_no_address_and_no_broadcast_address_of_the_device()
+{
+    let outside = "10.8.1.0/24 via 10.0.3.6 onlink\n";
+    assert_eq!(captured_routes(&address(), outside), Ok(listed(outside)));
+    for gateway in ["10.0.1.5", "10.0.1.255"] {
+        let route = format!("10.8.1.0/24 via {gateway} onlink\n");
+        assert_eq!(
+            captured_routes(&address(), &route),
+            Err(EniError::Unverifiable("routes")),
+            "{route}"
+        );
+    }
+}
+
+#[test]
+fn the_capture_refuses_an_up_device_with_an_address_at_a_broadcast_address_of_another() {
+    let overlap = listing_of(&[
+        inet("10.0.1.5", 24),
+        inet("10.0.2.5", 24),
+        inet("10.0.1.6", 24).broadcast("10.0.2.5").flag("secondary"),
+    ]);
+    let secondary_first = "\
+        10.0.1.0/24 proto kernel scope link src 10.0.1.5 \n\
+        local 10.0.1.5 table local proto kernel scope host src 10.0.1.5 \n\
+        local 10.0.1.6 table local proto kernel scope host src 10.0.1.5 \n\
+        broadcast 10.0.1.255 table local proto kernel scope link src 10.0.1.5 \n\
+        broadcast 10.0.2.5 table local proto kernel scope link src 10.0.1.5 \n\
+        local 10.0.2.5 table local proto kernel scope host src 10.0.2.5 \n";
+    let as_listed = "\
+        10.0.1.0/24 proto kernel scope link src 10.0.1.5 \n\
+        10.0.2.0/24 proto kernel scope link src 10.0.2.5 \n\
+        local 10.0.1.5 table local proto kernel scope host src 10.0.1.5 \n\
+        local 10.0.1.6 table local proto kernel scope host src 10.0.1.5 \n\
+        broadcast 10.0.1.255 table local proto kernel scope link src 10.0.1.5 \n\
+        local 10.0.2.5 table local proto kernel scope host src 10.0.2.5 \n\
+        broadcast 10.0.2.5 table local proto kernel scope link src 10.0.1.5 \n\
+        broadcast 10.0.2.255 table local proto kernel scope link src 10.0.2.5 \n";
+    let down = "\
+        local 10.0.1.5 table local proto kernel scope host src 10.0.1.5 \n\
+        local 10.0.1.6 table local proto kernel scope host src 10.0.1.5 \n\
+        local 10.0.2.5 table local proto kernel scope host src 10.0.2.5 \n";
+    let brd_before_address = listing_of(&[
+        inet("10.0.1.5", 24).broadcast("10.0.1.7"),
+        inet("10.0.1.7", 24)
+            .broadcast("10.0.1.255")
+            .flag("secondary"),
+    ]);
+    let address_before_brd = listing_of(&[
+        inet("10.0.1.7", 24).broadcast("10.0.1.255"),
+        inet("10.0.1.5", 24).broadcast("10.0.1.7").flag("secondary"),
+    ]);
+    let last_of_a_prefix = listing_of(&[inet("10.0.1.65", 26), inet("10.0.1.127", 24)]);
+    let one_local_twice = listing_of(&[
+        inet("10.0.1.5", 24).broadcast("10.0.1.5"),
+        inet("10.0.1.5", 25),
+    ]);
+    let refused = [
+        (&overlap, secondary_first),
+        (&overlap, as_listed),
+        (&brd_before_address, ""),
+        (&brd_before_address, "10.0.4.0/24 via 10.0.1.7 scope link\n"),
+        (&brd_before_address, "10.0.5.0/24 via 10.0.1.5\n"),
+        (&brd_before_address, "10.0.3.0/24 via 10.0.1.7\n"),
+        (&address_before_brd, "10.0.3.0/24 via 10.0.1.7\n"),
+        (&last_of_a_prefix, ""),
+        (&one_local_twice, ""),
+    ];
+    for (addresses, routes) in refused {
+        assert_eq!(
+            captured_state(&[(ADDRESSES, addresses.as_str()), (ROUTES, routes)]),
+            Err(EniError::Unverifiable("broadcast")),
+            "{addresses}{routes}"
+        );
+    }
+    let held = captured_at("0x1002\n", &[(ADDRESSES, overlap.as_str()), (ROUTES, down)]);
+    assert_eq!(
+        held.map(|state| (state.up, state.routes)),
+        Ok((false, vec![]))
+    );
+    let own_brd = listing_of(&[inet("10.0.1.5", 24).broadcast("10.0.1.5")]);
+    let free_brd = listing_of(&[
+        inet("10.0.1.5", 24).broadcast("10.0.2.5"),
+        inet("10.0.2.6", 24),
+    ]);
+    for addresses in [&own_brd, &free_brd] {
+        assert_eq!(captured_routes(addresses, ""), Ok(vec![]), "{addresses}");
     }
 }
 

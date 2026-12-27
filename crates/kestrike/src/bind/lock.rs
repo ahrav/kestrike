@@ -563,6 +563,16 @@ impl OwnerLock {
         Self::acquire_for(state_dir, None, false)
     }
 
+    pub(crate) fn vacant(state_dir: &Path) -> bool {
+        let absent = |directory: &HeldDirectory, name: &str| {
+            let looked = directory.link_metadata(OsStr::new(name));
+            looked.is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+        };
+        HeldDirectory::open(state_dir).is_ok_and(|directory| {
+            absent(&directory, LOCK_NAME) && absent(&directory, MAPPINGS_NAME)
+        })
+    }
+
     pub(crate) fn acquire_held(held: &HeldDirectory, state_dir: &Path) -> io::Result<Self> {
         let named = std::path::absolute(state_dir)?;
         Self::acquire_in(held.try_clone()?, state_dir, named, None, true)
