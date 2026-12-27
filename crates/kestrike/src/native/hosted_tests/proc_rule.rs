@@ -22,9 +22,9 @@ fn proc_at_the_marked_directory(held: BorrowedFd<'_>) -> Kind {
     }
 }
 
-/// The kernel's `mountinfo` format encodes each space, tab, newline, or backslash in a mount point as a backslash followed by three octal digits.
-fn row(id: u32, above: u32, at: &Path, kind: &str) -> Vec<u8> {
-    let mut row = format!("{id} {above} 0:{id} / ").into_bytes();
+/// The kernel's `mountinfo` format encodes each space, tab, newline, or backslash in a mount point as a backslash followed by three octal digits. `root` is the row's root field: `/` for a whole file system and a file's path within its file system for a mount on a file.
+fn row(id: u32, above: u32, root: &str, at: &Path, kind: &str) -> Vec<u8> {
+    let mut row = format!("{id} {above} 0:{id} {root} ").into_bytes();
     for &byte in at.as_os_str().as_bytes() {
         match byte {
             b' ' | b'\t' | b'\n' | b'\\' => row.extend(format!("\\{byte:03o}").bytes()),
@@ -82,7 +82,7 @@ fn a_start_refuses_a_proc_file_system_that_the_mount_table_spells_in_another_cas
         let spelled = directory.with_file_name(name.to_uppercase());
         assert_ne!(&spelled, directory, "premise: another spelling");
         let table = format!("table-{name}");
-        let host = host_under(&client, &table, &[row(26, 25, &spelled, "proc")]);
+        let host = host_under(&client, &table, &[row(26, 1, "/", &spelled, "proc")]);
         let mounts = host.proc_mounts().unwrap();
         let other = mounts.contains(&spelled) && !mounts.contains(directory);
         assert!(
@@ -121,12 +121,15 @@ fn a_start_admits_a_path_whose_proc_mount_a_later_mount_covers() {
     ] {
         let (client, inventory) = client_under_escaped_names();
         let entry = client.bound.join("mappings");
-        let at = match covered {
-            "the state directory" => &client.state,
-            "the mappings' directory" => &client.bound,
-            _ => &entry,
+        let (at, roots) = match covered {
+            "the state directory" => (&client.state, ["/"; 2]),
+            "the mappings' directory" => (&client.bound, ["/"; 2]),
+            _ => (&entry, ["/version", "/mappings"]),
         };
-        let rows = [row(26, 25, at, "proc"), row(27, 26, at, "tmpfs")];
+        let rows = [
+            row(26, 1, roots[0], at, "proc"),
+            row(27, 26, roots[1], at, "tmpfs"),
+        ];
         let host = host_under(&client, "table", &rows);
         let mounts = host.proc_mounts();
         let named = mounts.as_ref().is_ok_and(|mounts| mounts.contains(at));
