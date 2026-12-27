@@ -1409,7 +1409,7 @@ fn a_host_without_ipv6_reads_the_link_line_alone() {
 
 struct Ordered<'k> {
     kernel: &'k FakeKernel,
-    events: std::rc::Rc<std::cell::RefCell<Vec<String>>>,
+    events: std::cell::RefCell<Vec<String>>,
 }
 
 struct Noted<'k, T: ?Sized> {
@@ -1505,7 +1505,7 @@ fn the_capture_feeds_both_programs_before_it_finishes_either() {
     let fixture = Fixture::new(512);
     let kernel = Ordered {
         kernel: &FakeKernel::new(&fixture.host),
-        events: std::rc::Rc::default(),
+        events: std::cell::RefCell::default(),
     };
     assert!(fixture.host.net_state(&kernel, "ens6").is_ok());
     assert_eq!(
@@ -5506,10 +5506,11 @@ fn a_capture_in_a_namespace_with_no_ipv6_address_asks_the_ipv6_witness_where_the
 /// feed, which finds the root entries alone. In the second the fixture's
 /// kernel runs each program at its finish, and the capture finishes the
 /// IPv6 program last, so the route appears behind both feeds and behind
-/// the IPv4 program's end, an order the row holds as its premise: the row
-/// tells the capture's read from one
+/// the IPv4 program's end: the row tells the capture's read from one
 /// between the programs' feeds and their finishes, which finds the root
-/// entries alone as well.
+/// entries alone as well. The row holds the fixture's switch itself as a
+/// premise: a program that the fixture's kernel was fed under it has not
+/// run, and runs at its finish.
 #[test]
 fn the_capture_reads_the_kernel_s_ipv6_routes_uncovered_settled_and_behind_its_ip_programs() {
     const MOUNTS: &str = "/dev/nvme0n1p1 / xfs rw 0 0\nsysfs /sys sysfs rw 0 0\n";
@@ -5649,27 +5650,27 @@ fn the_capture_reads_the_kernel_s_ipv6_routes_uncovered_settled_and_behind_its_i
     );
     let (fixture, kernel) = namespace();
     kernel.at_finish.set(true);
-    let listing = fixture.root.join(LISTING);
-    let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
-    let noted = std::rc::Rc::clone(&events);
-    let gain = Box::new(move || {
-        noted.borrow_mut().push("gain".to_owned());
-        fs::write(listing, closing).unwrap();
-    });
-    kernel.during_run.replace(Some((COMPLETE6.into(), gain)));
-    let ordered = Ordered {
-        kernel: &kernel,
-        events,
-    };
+    let fed = (kernel.start("ip", &["-6", "-o", "-batch", "-"]).unwrap()).feed("rule show\n");
+    assert!(
+        kernel.runs.borrow().is_empty(),
+        "premise: under the switch, a program the fixture's kernel was fed has not run"
+    );
+    fed.finish().unwrap();
     assert_eq!(
-        fixture.host.net_state(&ordered, "ens6"),
+        *kernel.runs.borrow(),
+        ["ip -6 -o rule show"],
+        "premise: under the switch, a fed program runs at its finish"
+    );
+    let listing = fixture.root.join(LISTING);
+    let gain = Box::new(move || fs::write(listing, closing).unwrap());
+    kernel.during_run.replace(Some((COMPLETE6.into(), gain)));
+    assert_eq!(
+        fixture.host.net_state(&kernel, "ens6"),
         tables,
         "a route the ENI gains while the IPv6 program finishes, behind both programs' feeds"
     );
-    assert_eq!(
-        *ordered.events.borrow(),
-        ["feed -4", "feed -6", "finish -4", "finish -6", "gain"],
-        "premise: the ENI gained the route where the capture finished the IPv6 program, behind both \
-         feeds and the IPv4 program's finish"
+    assert!(
+        kernel.during_run.borrow().is_none(),
+        "premise: the IPv6 program listed every table's routes at its finish"
     );
 }
