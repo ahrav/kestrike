@@ -533,7 +533,8 @@ fn a_volume_s_kept_root_area_is_zeroed_whole_and_comes_back_whole_with_its_recor
     let (mut disk, _) = rig(&arena);
     cycle.started(1, &mut disk, &put);
     let node = cycle.setup.state.with_extension("node");
-    let whole = disk.media.borrow()[..2 * ROOT_BYTES].to_vec();
+    let mut whole = disk.media.borrow()[..2 * ROOT_BYTES].to_vec();
+    (whole[ROOT_BYTES - 1], whole[ROOT_BYTES]) = (0x5a, 0xa5);
     std::fs::write(&node, &whole).unwrap();
     let own = cycle.mapped.clone();
     let first = [
@@ -572,7 +573,9 @@ fn a_volume_s_kept_root_area_is_zeroed_whole_and_comes_back_whole_with_its_recor
         "an area is kept once"
     );
 
-    refused_on(&cycle, Medium::Blank);
+    disk.media.borrow_mut()[..ROOT_BYTES].copy_from_slice(&blank[..ROOT_BYTES]);
+    let parked = cycle.started(2, &mut disk, &put);
+    assert_eq!(parked.code, "MetadataOutcome::BlankDevice", "{parked:?}");
     let (exit, row) = cycle.looped(&[("EVENT", "replace")]);
     assert_eq!(exit, 0, "{row:?}");
     assert_eq!(row.unwrap()["root"]["zeroed"], true);

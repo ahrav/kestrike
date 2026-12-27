@@ -434,8 +434,22 @@ pub(crate) const SIBLING: &str = "SIBLING";
 pub(crate) const OTHER: &str = "OTHER_VOLUME";
 const RESERVE: usize = 8;
 
-const UNSHOWN: &str = "the loop beside a live owner, the end of the loop's own host, a volume that reads error, \
-                       and the instance and volume listings, which are stand-ins";
+const STAND_INS: [&str; 7] = [
+    "the instance listing",
+    "the volume listing",
+    "the host part of each report",
+    "the attacher",
+    "the control plane",
+    "the provider",
+    "the request sink",
+];
+
+const UNSHOWN: [&str; 4] = [
+    "the loop beside a live owner, since the store takes one client at a time",
+    "the end of the loop's own host",
+    "a volume that reads error",
+    "the refusal of an st1 volume's label, since no other volume stands under its name",
+];
 
 pub(crate) struct Disks<'d> {
     pub(crate) reach: Reach,
@@ -508,11 +522,6 @@ pub(crate) fn holds(ran: &Ran, replacing: bool, (moved, kept): (bool, bool), dwe
     ran.called.is_empty() && shown
 }
 
-struct Judged {
-    value: Value,
-    ok: bool,
-}
-
 struct Behind<'b> {
     dir: &'b Path,
     base: &'b Base,
@@ -574,7 +583,7 @@ fn looped(
     stated: &Stated,
     disks: &Disks<'_>,
     seams: &Seams<'_>,
-) -> Result<Judged, (i32, String)> {
+) -> Result<Value, (i32, String)> {
     let refused = |why: String| (2, why);
     let failed = |why: String| (1, why);
     let anchored = lock.directory().anchored();
@@ -590,10 +599,11 @@ fn looped(
     unchanged(dir)
         .and_then(|()| unstaged(dir, &[&name, IDENTITY, &generation]))
         .map_err(refused)?;
-    if !matches!(state::read(dir, &name), Ok(None)) {
-        return Err(refused(format!(
-            "{name} stands: the loop runs once behind a start"
-        )));
+    let row =
+        state::read(dir, &name).map_err(|error| refused(format!("{name}: {:?}", error.kind())))?;
+    if row.is_some() {
+        let once = format!("{name} stands: the loop runs once behind a start");
+        return Err(refused(once));
     }
     let (open, _) = opening(dir, last, base)
         .and_then(|open| open.ok_or_else(|| format!("start {last} left no open record")))
@@ -697,13 +707,13 @@ fn looped(
         "log": {"bound": stated.log, "length": delta_blocks(&before.layout)},
         "called": ran.called,
         "root": super::root::kept(dir, base).map_err(failed)?,
-        "listings": "stand-ins",
-        "unshown": UNSHOWN,
+        "stand_ins": STAND_INS,
+        "unshown": UNSHOWN[..if disks.reach == Reach::Attached { 4 } else { 3 }],
         "sibling": stated.sibling,
         "moved": moved,
         "ok": ok,
     });
-    if moved {
+    if ok && moved {
         let behind = Behind {
             dir,
             base,
@@ -718,7 +728,7 @@ fn looped(
     }
     state::lodged_first(dir, &name, format!("{value}\n").as_bytes())
         .map_err(|error| failed(format!("{name}: {:?}", error.kind())))?;
-    Ok(Judged { value, ok })
+    Ok(value)
 }
 
 pub(crate) fn looped_by<U: Units>(
@@ -747,8 +757,8 @@ pub(crate) fn looped_by<U: Units>(
     };
     with_lock(&base, "loop", units, |lock| {
         match looped(&mut lock.0, &base, &stated, disks, seams) {
-            Ok(judged) => match tagged(out, "LOOP", &judged.value.to_string()) {
-                Ok(()) if judged.ok => 0,
+            Ok(row) => match tagged(out, "LOOP", &row.to_string()) {
+                Ok(()) if row["ok"] == true => 0,
                 Ok(()) => failed("the loop's row fails: its line states ok false".to_owned()),
                 Err(error) => failed(format!("standard output: {:?}", error.kind())),
             },

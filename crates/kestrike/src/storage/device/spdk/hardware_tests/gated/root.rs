@@ -27,6 +27,7 @@ use crate::failover::records::Reach;
 
 pub(crate) const ROOT: &str = "root";
 pub(crate) const RESTORED: &str = "restored";
+const _: () = assert!(ROOT_BYTES == crate::storage::recovery::ROOT_AREA);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

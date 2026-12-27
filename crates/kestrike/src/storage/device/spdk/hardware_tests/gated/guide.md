@@ -1875,12 +1875,12 @@ the end of one owner's unit and ahead of the next `start`. Three cases stand bes
 `KESTRIKE_CELL_ATTACHMENT` and `KESTRIKE_CELL_ZONE`. Each exits 2 beside an active unit of the cycle and
 beside a held owner lock, ahead of any read of the store.
 
-**The status record.** The duties of a gated owner publish a status each second. The owner writes the last
-one it published to `cell-status.<ordinal>`: one line with the form, the run, the cycle, the ordinal and
-`status`, the hexadecimal bytes of `encode_status`. A thread of its own writes the record, so the owner's turn
-waits for no file. A killed owner leaves the status of its last second, a stopped one the status of the turn
-that ended its tenure, which reads `Serving`, and a parked one its parked entry. A
-write that fails is told on the unit's error stream, and the earlier record stands.
+**The status record.** The duties of a gated owner publish a status each second. The owner writes the last one
+it published to `cell-status.<ordinal>`: one line with the form, the run, the cycle, the ordinal and `status`,
+the hexadecimal bytes of `encode_status`. A thread of its own writes the record, so the owner's turn waits for
+no file. A killed owner leaves the status of its last second, a stopped one the status of the turn that ended
+its tenure, which reads `Serving`, and a parked one its parked entry. A write that fails is told on the unit's
+error stream, and the earlier record stands.
 
 **loop.** `gated_loop` names the host's second disk, which a person has read blank. It reads four words more:
 
@@ -1896,21 +1896,23 @@ and the exit label of that status, as the host's agent seals it. The entry's oth
 The host part states the instance, the build's era and one free recovery slot. The directory holds one zone,
 one host, one shard and the second disk. The instance listing shows the instance running with passed checks.
 The volume listing shows both `st1` volumes in use, and shows nothing for a local NVMe disk, which no provider
-lists. The two listings are stand-ins, and so are the control plane, the provider, the attacher and the
-request sink: a replacement of these kinds calls none of the four, and one call fails the row.
+lists. The two listings and the host part are stand-ins, and so are the control plane, the provider, the
+attacher and the request sink: a replacement of these kinds calls none of the four, and one call fails the
+row. The row names all seven under `stand_ins`.
 
-The loop surveys every 10 seconds. It stops one survey behind the retirement of the displaced volume, or at
-43 surveys, 420 seconds. A cold replacement ends near 350 seconds, since the loop holds a parked entry under a
-committed label for a dwell of 300 seconds. Behind a move the case lays the second disk's records: the
-assignment, signed with the key that stands, the host-local record, `cell-generation.<ordinal>` under the next
-start's ordinal and the identity record. A failure behind the move is exit 1, and the cycle is cut.
+The loop surveys every 10 seconds. It stops one survey behind the first that reads the shard on another
+volume, or at 43 surveys, 420 seconds. A cold replacement takes 36 surveys, 350 seconds, since the loop holds
+a parked entry under a committed label for a dwell of 300 seconds. Behind a row that passes under `replace`
+the case lays the second disk's records: the assignment, signed with the key that stands, the host-local
+record, `cell-generation.<ordinal>` under the next start's ordinal and the identity record. A failure behind
+the move is exit 1, and the cycle is cut.
 
 The case prints one line `LOOP` and lodges the same object as `cell-loop.<ordinal>` under the last start's
-ordinal, once behind a start. The row holds the caller, the form of the evidence, the sealed entry, the disk by
-serial and slot, the second disk, the tenure and the store's record versions ahead of the run and behind it,
-the reports, the surveys with the count of whole ones, the interval on `CLOCK_BOOTTIME`, the bound of the
-tenure's log beside its length in delta blocks, the calls of the stand-ins, the kept root area, the sibling and
-what the row does not show. `ok` is true in two cases:
+ordinal, once behind a start. The row holds the caller, the form of the evidence, the sealed entry, the disk
+by serial and slot, the second disk, the tenure and the store's record versions ahead of the run and behind
+it, the reports, the surveys with the count of whole ones, the interval on `CLOCK_BOOTTIME`, the bound of the
+tenure's log beside its length in delta blocks, the calls of the stand-ins, the kept root area, the sibling
+and what the row does not show. `ok` is true in two cases:
 
 - under `replace`, where the shard names the second disk at the next generation, the displaced volume is
   retired and one survey or more was whole;
@@ -1942,15 +1944,16 @@ record.
 | the old device back | the replacement with a second `fill` in place of `check`, `stop`, `return`, `start` on the former disk, which exits 1, `check` |
 | an acknowledged invalidation and the old owner | the same steps as the old device back, read for the answered GETs: the second `fill` acknowledges the pattern's invalidations at the next generation |
 
-On `nvme` the blank disk is another disk in the slot. Its `start` runs under `KESTRIKE_CELL_EVENT=replace` with
-the first disk's cache name and the other disk's serial, and records the former disk in
+On `nvme` the blank disk is another disk in the slot. Its `start` runs under `KESTRIKE_CELL_EVENT=replace`
+with the first disk's cache name and the other disk's serial, and records the former disk in
 `cell-intent.<ordinal>`. The first open of the second disk waits 20 seconds behind the fence, since the record
-of the new generation holds no label.
+of the new generation holds no label. Each span that a `check` counts from that start, `first_hit_ms` and
+`refill_s` among them, holds those 20 seconds.
 
 A `check` of a replacement passes a first open refused `MetadataOutcome::BlankDevice`, and
-`MetadataOutcome::OtherDevice` where the generation record names the other volume. A `check` of a returned disk
-passes the one code that `RETIRED` in `cell/returned.rs` states. This build states none: the check names the
-code it met on its error stream and reads `check:5`.
+`MetadataOutcome::OtherDevice` where the generation record names the other volume. A `check` of a returned
+disk passes the one code that `RETIRED` in `cell/returned.rs` states. This build states none: the check names
+the code it met on its error stream and reads `check:5`.
 
 ## The step replace
 
