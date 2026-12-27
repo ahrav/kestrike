@@ -7790,6 +7790,7 @@
             "storage::recovery::delta_replay_tests::a_suffix_whose_first_block_continues_an_unseen_record_is_a_hole",
             "storage::recovery::delta_replay_tests::a_superseded_entry_bars_its_units_and_slot_from_earlier_levels",
             "storage::recovery::delta_replay_tests::a_withheld_entry_bars_its_units_from_earlier_levels",
+            "storage::recovery::delta_replay_tests::an_entry_decided_ahead_of_its_slot_leaves_the_seek_as_it_was",
             "storage::recovery::delta_replay_tests::an_exclusion_applies_whatever_its_order_against_a_hole",
             "storage::recovery::delta_replay_tests::an_insert_or_a_new_entry_that_no_writer_makes_is_a_saved_hole_and_supersedes_no_entry",
             "storage::recovery::delta_replay_tests::an_oversized_or_misshapen_record_is_a_content_hole",
