@@ -254,7 +254,7 @@ fn the_document_renders_the_zone_status_states_and_blockers_by_name() {
     assert_eq!(
         rendered,
         json!({
-            "format": 11, "zone": 1, "tick": 5, "started_us": 10, "ended_us": 140, "overran": false,
+            "format": 12, "zone": 1, "tick": 5, "started_us": 10, "ended_us": 140, "overran": false,
             "observed_us": 90, "observed_at_us": 1_000,
             "run": {
                 "invocation": INVOCATION, "directory": DIRECTORY,
@@ -1326,6 +1326,7 @@ fn the_gate_renders_each_reading_of_its_tick_and_null_without_one() {
         halt: None,
         abandoned: Vec::new(),
         abandoned_omitted: 0,
+        abandoned_rows: 0,
         release: None,
     };
     let row = |byte: u8, exiting| Abandoned {
@@ -1354,6 +1355,7 @@ fn the_gate_renders_each_reading_of_its_tick_and_null_without_one() {
             },
         ],
         abandoned_omitted: 5,
+        abandoned_rows: 8,
         release: Some(Installed {
             release: 9_007_199_254_740_993,
             target: [0x1E; 32],
@@ -1372,7 +1374,8 @@ fn the_gate_renders_each_reading_of_its_tick_and_null_without_one() {
             Some(idle),
             json!({
                 "state": "Idle", "reason": null, "hold_alarm": false, "unreleased": 0, "transfers": 0, "moves": 0,
-                "rebuilt": true, "halt": null, "abandoned": [], "abandoned_omitted": 0, "release": null,
+                "rebuilt": true, "halt": null, "abandoned": [], "abandoned_omitted": 0, "abandoned_rows": 0,
+                "rows_max": 4096, "release": null,
             }),
         ),
         (
@@ -1386,6 +1389,8 @@ fn the_gate_renders_each_reading_of_its_tick_and_null_without_one() {
                     abandoned("0102030405060708090a0b0c0d0e0f10", json!(false)),
                 ],
                 "abandoned_omitted": 5,
+                "abandoned_rows": 8,
+                "rows_max": 4096,
                 "release": {
                     "id": "9007199254740993", "target": "1e".repeat(32), "until_us": 18_446_744_073_709_551_615_u64,
                     "on_target": null, "canary_released": true, "color": 65535, "done": [7, 0],

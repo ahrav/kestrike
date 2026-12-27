@@ -16,7 +16,7 @@ use super::super::cell::commands::{Put, put};
 use super::super::cell::device::Spdk;
 use super::super::cell::measure::Stopped;
 use super::super::cell::ops::Class;
-use super::super::cell::owner::{CellRig, FORM, MARKED, Opened, Refused, Shape};
+use super::super::cell::owner::{CellRig, ENGINE_BUDGET, FORM, MARKED, Opened, Refused, Shape};
 use super::super::cell::sim::Sim;
 use super::super::cell::state;
 use super::owner::{
@@ -89,7 +89,7 @@ pub(super) fn bind_alone(setup: &Setup) {
     }
 }
 
-const WATCHDOG: Duration = Duration::from_secs(60);
+pub(super) const WATCHDOG: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Unstopped {
@@ -1700,6 +1700,7 @@ fn device<'a, 'l>(
         cycle: 1,
         bytes: shape().bytes,
         depth: 8,
+        budget: ENGINE_BUDGET,
         unstopped: false,
         io: None,
         started: Vec::new(),
@@ -1839,6 +1840,7 @@ fn the_device_adapter_reads_the_rig_s_pair_limits_and_stop_mark_and_refuses_ahea
         let behind = direct().unproven(&rig);
         assert_eq!(behind, unstopped, "behind the registration's undo");
     }
+    rig.unstopped = true;
     let tenured = on_device(&mut rig, &mut shipped, 5);
     assert_eq!(
         tenured.stopped,
@@ -2411,6 +2413,12 @@ fn the_sizing_refuses_a_key_count_past_the_capture_s_slot_bound_ahead_of_every_s
     let bound = (capture - overhead + 1).min(capture / 2 + 1);
     let past = sizing::sized(&widened(&keyed(bound)), PATTERN, &BOUNDS).unwrap_err();
     assert!(past.contains("capture's slot bound"), "{past}");
+    let slots = sizing::object_slots(&widened(&keyed(bound))).unwrap();
+    let pool = (bound * 2).max(slots);
+    let named = format!(
+        "KESTRIKE_CELL_KEYS: {bound} keys need a pool of {pool} slots, which passes the capture's slot bound of {capture}"
+    );
+    assert_eq!(past, named);
     let below = sizing::sized(&widened(&keyed(bound - 1)), PATTERN, &BOUNDS);
     assert!(
         (below.as_ref().err()).is_none_or(|why| !why.contains("capture")),

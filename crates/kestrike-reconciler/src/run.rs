@@ -232,7 +232,10 @@ where
     }
     let (exchange, faults) = match table() {
         Ok(opened) => opened,
-        Err(error) => return Exit::Open(error),
+        Err(error) => {
+            let (table, host) = (&service.table, service.dynamodb.host());
+            return Exit::Open(format!("store table {table:?} at {host}: {error}"));
+        }
     };
     let (failures, marks) = (Failures::default(), Marks::new(clock));
     let exchange = Noted::new(exchange, &failures, &marks);

@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-eni-unrepresented-state-refuses-link-listing",
+  "kind": "contract-change",
+  "changed": "The clause on a release in the invariant of the obligation record eni-unrepresented-state-refuses, and one of its tests. A release's route read listed the host's links as printed lines behind its route listings, shared with the capture the refusal of a line behind its first link line that no index leads, and refused of its own a link line of the device whose word holds an at sign or the replacement character. The route read now prints its two route listings alone and reads the host's links from the tool's JSON in the binder's closed form, in which a name stands whole in a member of its own and an alias is one string: no line of a link stands in the route read's output, so the shared refusal of a line behind the first link line leaves the release, and a name with an at sign is taken whole. Of its own the read refuses a line of its route listings that an index leads, which no route command prints. The case bind::release_same_key_tests on the ENI's link line with an at sign or an undecoded byte is renamed and holds that the ENI's name is taken whole: a route under the whole name is the ENI's, one under the part ahead of the sign is another device's, and a release of an ENI under such a name restores it.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "eni-unrepresented-state-refuses",
+    "reason": "Its invariant's clause on a release states the new contract: three refusals shared with the capture, a line of the route listings that an index leads refused of its own, each with the record kept. The record's tests follow the renamed case."
+  }
+}

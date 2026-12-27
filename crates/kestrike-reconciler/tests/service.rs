@@ -431,7 +431,7 @@ fn child_of(name: &str) -> Option<PathBuf> {
 
 /// A child case runs its scenario only where the command line is a parent's ([`child_of`]). Under [`CHILD`],
 /// with one of the two first words or both elsewhere, or with a further word behind the parent's five, libtest
-/// still selects the one case, and each of the three children returns at once: the case passes and the process
+/// still selects the one case, and each child returns at once: the case passes and the process
 /// exits 0. A child that went on would end on a variable or a file that no parent gave it, with libtest's
 /// status. The first four command lines move the two words together, in the other order and behind another
 /// option, and each alone, `--exact` from its place behind the name and the name from its place ahead of
@@ -439,7 +439,12 @@ fn child_of(name: &str) -> Option<PathBuf> {
 #[test]
 fn a_child_whose_name_stands_elsewhere_on_the_command_line_runs_nothing() {
     let scratch = Scratch::new("child-guard");
-    for name in ["runs::child", "verdicts::child", "long_ticks::child"] {
+    for name in [
+        "runs::child",
+        "verdicts::child",
+        "long_ticks::child",
+        "unread_shards::child",
+    ] {
         let lines: [&[&str]; 5] = [
             &["--exact", name, "--nocapture", "--test-threads", "1"],
             &["--nocapture", name, "--exact", "--test-threads", "1"],
@@ -574,7 +579,7 @@ mod init {
         assert_eq!(first.status.code(), Some(0), "{}", stderr(&first));
         let printed = String::from_utf8(first.stdout).unwrap();
         let opens = format!(
-            "kestrike-reconciler: recorded the empty watermark in {}\nkestrike-reconciler: zone=1 writer=900; \
+            "kestrike-reconciler: recorded the empty watermark in {}\nkestrike-reconciler: zone=1 name=zz-fixture-1a writer=900; \
              times in force, in microseconds and in seconds: report_period_us=10000000 (10 s), \
              tick_us=10000000 (10 s), ",
             scratch.path().join("state").display()
@@ -613,11 +618,27 @@ mod init {
             let output = command("init", &config);
             assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
             let printed = String::from_utf8(output.stdout).unwrap();
-            let opens =
-                format!("kestrike-reconciler: zone={zone} writer={writer}; times in force, in ");
+            let opens = format!(
+                "kestrike-reconciler: zone={zone} name=zz-fixture-1a writer={writer}; times in force, in "
+            );
             let named = printed.lines().filter(|line| line.starts_with(&opens));
             assert_eq!(named.count(), 1, "{printed}");
             assert_eq!(printed.matches("writer=").count(), 1, "{printed}");
+        }
+    }
+
+    #[test]
+    fn init_names_the_configured_zone_name_beside_the_zone() {
+        for name in ["zz-fixture-1a", "zz-fixture-1b"] {
+            let scratch = Scratch::new(&format!("init-name-{name}"));
+            let config = scratch.config(|config| config["name"] = json!(name));
+            let output = command("init", &config);
+            assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+            let printed = String::from_utf8(output.stdout).unwrap();
+            let opens =
+                format!("kestrike-reconciler: zone=1 name={name} writer=900; times in force, in ");
+            let named = printed.lines().filter(|line| line.starts_with(&opens));
+            assert_eq!(named.count(), 1, "{printed}");
         }
     }
 
@@ -643,6 +664,89 @@ mod init {
             fs::read(state.join("watermark.tmp")).unwrap(),
             b"a cut watermark"
         );
+    }
+
+    #[test]
+    fn an_init_over_an_empty_staged_watermark_names_its_removal_on_standard_error() {
+        use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
+        let scratch = Scratch::new("init-swept");
+        let config = scratch.config(|_| {});
+        let state = scratch.path().join("state");
+        fs::DirBuilder::new().mode(0o700).create(&state).unwrap();
+        let staged = state.join("watermark.tmp");
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true).mode(0o600);
+        drop(options.open(&staged).unwrap());
+        let init = command("init", &config);
+        assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
+        let removed = format!(
+            "kestrike-reconciler: removed the staging entry \"watermark.tmp\" in {}: a file of user {} with one \
+             name, empty\n",
+            state.display(),
+            fs::metadata("/proc/self").unwrap().uid()
+        );
+        assert!(stderr(&init).starts_with(&removed), "{}", stderr(&init));
+        assert!(!staged.exists(), "the sweep removed the empty stage");
+        let recorded = fs::metadata(state.join("watermark")).map(|meta| meta.len() > 0);
+        assert_eq!(recorded.ok(), Some(true), "the init recorded its watermark");
+    }
+
+    #[test]
+    fn an_init_whose_standard_error_stalls_at_a_removal_line_holds_no_lock_of_the_state_directory()
+    {
+        use std::io::{Read, Write};
+        use std::os::fd::OwnedFd;
+        use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
+        use std::os::unix::net::UnixStream;
+        let scratch = Scratch::new("init-swept-stalled");
+        let config = scratch.config(|_| {});
+        let state = scratch.path().join("state");
+        fs::DirBuilder::new().mode(0o700).create(&state).unwrap();
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true).mode(0o600);
+        drop(options.open(state.join("watermark.tmp")).unwrap());
+        let (mut reader, mut writer) = UnixStream::pair().unwrap();
+        writer.set_nonblocking(true).unwrap();
+        for piece in [&[b'.'; 4096][..], b"."] {
+            while writer.write(piece).is_ok() {}
+        }
+        writer.set_nonblocking(false).unwrap();
+        let mut child = Command::new(env!("CARGO_BIN_EXE_kestrike-reconciler"))
+            .args(["init".as_ref(), "--config".as_ref(), config.as_os_str()])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::from(OwnedFd::from(writer)))
+            .spawn()
+            .unwrap();
+        let until = Instant::now() + Duration::from_secs(20);
+        let recorded = || fs::metadata(state.join("watermark")).is_ok_and(|meta| meta.len() > 0);
+        let directory = fs::File::open(&state).unwrap();
+        let mut free = false;
+        while !free && Instant::now() < until {
+            free = recorded() && directory.try_lock().is_ok();
+            if !free {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+        let recorded = recorded();
+        let waits = child.try_wait().unwrap().is_none();
+        drop(directory);
+        let mut filler = Vec::new();
+        let drained = std::thread::spawn(move || reader.read_to_end(&mut filler).map(|_| filler));
+        let output = child.wait_with_output().unwrap();
+        let said = drained.join().unwrap().unwrap();
+        let said = String::from_utf8_lossy(&said);
+        let removed = format!(
+            "kestrike-reconciler: removed the staging entry \"watermark.tmp\" in {}: a file of user {} with one \
+             name, empty\n",
+            state.display(),
+            fs::metadata("/proc/self").unwrap().uid()
+        );
+        assert_eq!(
+            (recorded, free, waits, output.status.code()),
+            (true, true, true, Some(0)),
+            "(the watermark is recorded, the directory's lock is free, the init waits on its stream, its exit)"
+        );
+        assert_eq!(said.trim_start_matches('.'), removed);
     }
 
     #[test]
@@ -2242,7 +2346,7 @@ mod runs {
             log.borrow_mut().push("DescribeTable".to_owned());
             match scenario.as_str() {
                 "unopened" | "linked" | "linked-malformed" => {
-                    Err("store table: DescribeTable refused".to_owned())
+                    Err("DescribeTable refused".to_owned())
                 }
                 "stopped" => {
                     // SAFETY: The `stopped` scenario requires `serve` to install the stop handler before the opener
@@ -2437,7 +2541,9 @@ mod runs {
         assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
         let times = (init.stdout.split_inclusive(|&byte| byte == b'\n')).next_back();
         let times = times.unwrap();
-        assert!(times.starts_with(b"kestrike-reconciler: zone=1 writer=900; times in force"));
+        assert!(times.starts_with(
+            b"kestrike-reconciler: zone=1 name=zz-fixture-1a writer=900; times in force"
+        ));
         let (mut held, mut full) = std::io::pipe().unwrap();
         let descriptor = full.as_raw_fd();
         let flags = |flags: libc::c_int| {
@@ -2500,7 +2606,7 @@ mod runs {
                     && log.contains("longer than tick_us (50000 us)"),
                 "{name}: {log}"
             );
-            let opens = "kestrike-reconciler: zone=1 writer=900; times in force, in microseconds and in seconds: \
+            let opens = "kestrike-reconciler: zone=1 name=zz-fixture-1a writer=900; times in force, in microseconds and in seconds: \
                          report_period_us=50000 (0.05 s), tick_us=50000 (0.05 s), ";
             assert!(log.starts_with(opens), "{name}: {log}");
             assert_eq!(log.matches("times in force").count(), 1, "{name}: {log}");
@@ -2631,7 +2737,9 @@ mod runs {
             child.signal(libc::SIGTERM);
             assert_eq!(exit_code(&mut child), Some(0));
             let log = fs::read_to_string(scratch.path().join("stderr")).unwrap();
-            let opens = format!("kestrike-reconciler: zone=1 writer={writer}; times in force, in ");
+            let opens = format!(
+                "kestrike-reconciler: zone=1 name=zz-fixture-1a writer={writer}; times in force, in "
+            );
             assert!(log.starts_with(&opens), "{log}");
             assert_eq!(log.matches("writer=").count(), 1, "{log}");
             let sealed = fs::read(scratch.path().join("state").join("status.sealed")).unwrap();
@@ -2685,7 +2793,7 @@ mod runs {
             let sealed = fs::read(sealed).unwrap();
             let status =
                 (reader.accept(&sealed, |host| (host.get() == 900).then_some(key))).unwrap();
-            assert_eq!(document["format"], json!(11));
+            assert_eq!(document["format"], json!(12));
             assert_eq!(
                 document["unit_holders"].as_array().map(Vec::len),
                 document["inflight"].as_u64().map(|_| 0),
@@ -3479,12 +3587,24 @@ mod runs {
 
     #[test]
     fn a_table_that_fails_to_open_exits_1_before_any_read() {
-        let scratch = Scratch::new("unopened");
-        let mut child = spawn(&scratch, "unopened");
-        assert_eq!(exit_code(&mut child), Some(1));
-        let (exit, calls) = calls(&scratch);
-        assert_eq!(exit, json!("Open(\"store table: DescribeTable refused\")"));
-        assert_eq!(calls, ["DescribeTable"]);
+        for region in ["zz-fixture-1", "zz-other-2"] {
+            let scratch = Scratch::new(&format!("unopened-{region}"));
+            let config = scratch.config(|config| {
+                config["region"] = json!(region);
+                config["name"] = json!(format!("{region}a"));
+            });
+            let init = command("init", &config);
+            assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
+            let mut child = start(&scratch, "unopened");
+            assert_eq!(exit_code(&mut child), Some(1));
+            let (exit, calls) = calls(&scratch);
+            let named = format!(
+                "Open(\"store table \\\"kestrike-store\\\" at dynamodb.{region}.amazonaws.com: DescribeTable \
+                 refused\")"
+            );
+            assert_eq!(exit, json!(named));
+            assert_eq!(calls, ["DescribeTable"]);
+        }
     }
 
     /// DIRECTORY-SUCCESSION: a reread with another listing at the admitted `version` is refused on every later
@@ -3529,7 +3649,7 @@ mod runs {
 
     /// The zone part of each sealed status the child published, in tick order, each accepted by one reader: the
     /// copies of every tick but the last, then the state directory's own file.
-    fn sealed_parts(
+    pub(super) fn sealed_parts(
         scratch: &Scratch,
         ticks: usize,
     ) -> Vec<kestrike::failover::report::status::ZonePart> {
@@ -4157,7 +4277,7 @@ mod long_ticks {
         unread: bool,
     }
 
-    fn volume_record(volume: &str, shard: u32) -> VolumeRecord {
+    pub(super) fn volume_record(volume: &str, shard: u32) -> VolumeRecord {
         VolumeRecord {
             volume: VolumeId::new(volume).unwrap(),
             state: VolumeState::Provisioning,
@@ -4780,5 +4900,277 @@ mod long_ticks {
             assert!(!log.contains("made no progress"), "{name}: {log}");
             assert!(!log.contains("tick started"), "{name}: {log}");
         }
+    }
+}
+
+/// These tests check when `volume-lost` fires across statuses that `run::serve` seals while one shard record is
+/// unreadable.
+mod unread_shards {
+    use std::cell::Cell;
+
+    use kestrike::failover::report::status::ZonePart;
+    use kestrike::failover::zone_loop::evidence::{
+        ListedVolumeState, VolumeCondition, VolumeStatus,
+    };
+
+    use super::long_ticks::volume_record;
+    use super::*;
+
+    const HISTORY: &str = "KESTRIKE_RECONCILER_HISTORY";
+    const READ_US: u64 = 400_000;
+    const TICK_US: u64 = 1_000_000;
+    const SHARDS: u32 = 4;
+    const COMPLETENESS: [&str; 4] = [
+        "zones.flags.reports",
+        "zones.flags.instances",
+        "zones.flags.volumes",
+        "zones.flags.store",
+    ];
+
+    /// `History` specifies the tick count, volume losses, and shard read failures for one child run.
+    #[derive(Clone, serde::Serialize, serde::Deserialize)]
+    struct History {
+        ticks: usize,
+        losses: Vec<(u32, usize, Option<usize>)>,
+        unread: (u32, usize, usize),
+    }
+
+    fn volume_of(shard: u32) -> String {
+        format!("vol-{:02x}", shard + 9)
+    }
+
+    /// `tick` counts census reads.
+    struct Table {
+        reads: Rc<Cell<u64>>,
+        tick: usize,
+        unread: (u32, usize, usize),
+        items: BTreeMap<String, Item>,
+    }
+
+    impl Exchange for Table {
+        fn get(&mut self, key: &str) -> Result<Option<Item>, Fault> {
+            self.reads.set(self.reads.get() + 1);
+            if key.starts_with("standbys#") {
+                self.tick += 1;
+            }
+            let (shard, first, last) = self.unread;
+            if key == format!("shard#{shard}") && (first..=last).contains(&self.tick) {
+                return Err(Fault::Transport);
+            }
+            Ok(self.items.get(key).cloned())
+        }
+
+        fn write(&mut self, _: &str, _: &Write) -> Result<Version, Fault> {
+            Err(Fault::Transport)
+        }
+
+        fn namespace(&self) -> Namespace {
+            NAMESPACE
+        }
+    }
+
+    struct Listing {
+        scratch: PathBuf,
+        listings: usize,
+        history: History,
+    }
+
+    impl Refused for Listing {
+        fn refused(&self) -> Option<String> {
+            None
+        }
+    }
+
+    impl VolumeSource for Listing {
+        fn volumes(&mut self, _: Zone) -> Result<Vec<ListedVolume>, Unlisted> {
+            self.listings += 1;
+            let tick = self.listings;
+            if tick > 1 {
+                let sealed = self.scratch.join("state").join("status.sealed");
+                fs::copy(sealed, self.scratch.join(format!("sealed-{}", tick - 1))).unwrap();
+            }
+            if tick == self.history.ticks {
+                // SAFETY: `serve` installed the stop handler for SIGTERM before the loop's first tick.
+                assert_eq!(unsafe { libc::raise(libc::SIGTERM) }, 0);
+            }
+            let losses = &self.history.losses;
+            let lost = |shard: u32| {
+                losses.iter().any(|&(of, first, last)| {
+                    of == shard && tick >= first && last.is_none_or(|last| tick <= last)
+                })
+            };
+            let listed = (1..=SHARDS).map(|shard| {
+                let (state, status, attachments) = match lost(shard) {
+                    true => (ListedVolumeState::Error, VolumeStatus::Impaired, Vec::new()),
+                    false => {
+                        let owner = format!("i-{:017x}", 10 + shard.min(2));
+                        (ListedVolumeState::InUse, VolumeStatus::Ok, vec![owner])
+                    }
+                };
+                ListedVolume {
+                    volume: VolumeId::new(&volume_of(shard)).unwrap(),
+                    condition: VolumeCondition { state, status },
+                    attachments,
+                    units: 64,
+                    layout: None,
+                }
+            });
+            Ok(listed.collect())
+        }
+    }
+
+    #[test]
+    fn child() {
+        let Some(scratch) = child_of("unread_shards::child") else {
+            return;
+        };
+        let service = config::load(&scratch.join("config.json")).unwrap();
+        let history: History = serde_json::from_str(&std::env::var(HISTORY).unwrap()).unwrap();
+        let item = |value: Vec<u8>| Item {
+            version: Version::FIRST,
+            value,
+        };
+        let mut items = BTreeMap::new();
+        for shard in 1..=SHARDS {
+            let volume = volume_of(shard);
+            let record = ShardRecord {
+                shard: Shard::new(shard).unwrap(),
+                active: VolumeId::new(&volume).unwrap(),
+                owner: Host::new(10 + u64::from(shard.min(2))).unwrap(),
+                ..shard_record()
+            };
+            items.insert(format!("shard#{shard}"), item(record.encode()));
+            let record = volume_record(&volume, shard);
+            items.insert(format!("volume#{volume}"), item(record.encode()));
+        }
+        let reads = Rc::new(Cell::new(0));
+        let table = Table {
+            reads: reads.clone(),
+            tick: 0,
+            unread: history.unread,
+            items,
+        };
+        let volumes = Listing {
+            scratch: scratch.clone(),
+            listings: 0,
+            history,
+        };
+        let instances = FakeInstances(Log::default(), false);
+        let clock = || Ok(reads.get() * READ_US);
+        let none = || None::<CallFaults>;
+        let exit = run::serve(
+            &service,
+            || Ok((table, none)),
+            instances,
+            volumes,
+            clock,
+            run::wall_us,
+        );
+        std::process::exit(i32::from(exit.code()));
+    }
+
+    fn sealed(name: &str, history: &History) -> Vec<ZonePart> {
+        let scratch = Scratch::new(name);
+        let config = scratch.config(|config| config["tick_us"] = json!(TICK_US));
+        let layout = json!({ "units": 64, "slots": 3, "slot_units": 3, "entries": 64 });
+        scratch.directory(|directory| {
+            let listed = (1..=SHARDS).map(|shard| json!({ "shard": shard, "layout": layout }));
+            directory["shards"] = listed.collect();
+        });
+        let init = command("init", &config);
+        assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
+        let log = fs::File::create(scratch.path().join("stderr")).unwrap();
+        let mut command = Command::new("/proc/self/exe");
+        command
+            .args([
+                "unread_shards::child",
+                "--exact",
+                "--nocapture",
+                "--test-threads",
+                "1",
+            ])
+            .env(CHILD, scratch.path())
+            .env(HISTORY, serde_json::to_string(history).unwrap())
+            .stdout(Stdio::null())
+            .stderr(Stdio::from(log));
+        let mut child = ServiceChild(command.spawn().unwrap());
+        let code = exit_code(&mut child);
+        let log = fs::read_to_string(scratch.path().join("stderr")).unwrap();
+        assert_eq!(code, Some(0), "{name}: {log}");
+        runs::sealed_parts(&scratch, history.ticks)
+    }
+
+    fn pages(id: &str, parts: &[ZonePart]) -> Vec<u64> {
+        let catalog = "../kestrike/src/failover/report/alarms.json";
+        let catalog = read_json(&Path::new(env!("CARGO_MANIFEST_DIR")).join(catalog));
+        let rows = catalog["rows"].as_array().unwrap();
+        let row = rows.iter().find(|row| row["id"] == id).unwrap();
+        assert_eq!(
+            (&row["source"], &row["condition"], &row["where"]),
+            (&json!("status"), &json!({ "op": "positive" }), &json!([])),
+            "{id}"
+        );
+        assert_eq!(
+            (&row["window"], &row["again"]),
+            (&json!({ "reports": 1 }), &json!({ "reports": 0 })),
+            "{id}"
+        );
+        let guards = row["guard"].as_array().unwrap();
+        for guard in guards {
+            let field = guard["field"].as_str().unwrap();
+            assert!(COMPLETENESS.contains(&field), "{id}: a guard on {field}");
+        }
+        let (mut last, mut fired) = (None, Vec::new());
+        for part in parts {
+            let view = part::view(part);
+            let read = |field: &Value| {
+                let path = field.as_str().unwrap().strip_prefix("zones.").unwrap();
+                path.split('.')
+                    .fold(&view, |at, member| &at[member])
+                    .clone()
+            };
+            let count = read(&row["signal"]).as_u64().unwrap();
+            let rises = count > 0 && last.is_none_or(|last| count > last);
+            let held = |guard: &Value| {
+                guard["in"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&read(&guard["field"]))
+            };
+            if guards.iter().any(held) && !rises {
+                continue;
+            }
+            if rises {
+                fired.push(part.tick);
+            }
+            last = (count > 0).then_some(count);
+        }
+        fired
+    }
+
+    #[test]
+    fn each_lost_volume_pages_once_while_ticks_leave_a_shard_unread() {
+        let second = History {
+            ticks: 110,
+            losses: vec![(1, 21, Some(60)), (2, 71, None)],
+            unread: (3, 1, 110),
+        };
+        let parts = sealed("second-loss", &second);
+        assert!(
+            parts.iter().all(|part| !part.flags.store),
+            "every tick leaves shard 3 unread"
+        );
+        assert_eq!(pages("volume-lost", &parts), [22, 72]);
+
+        let own = History {
+            ticks: 110,
+            losses: vec![(1, 21, None)],
+            unread: (1, 40, 49),
+        };
+        let parts = sealed("own-shard-unread", &own);
+        let unread = parts.iter().filter(|part| !part.flags.store);
+        let unread: Vec<u64> = unread.map(|part| part.tick).collect();
+        assert_eq!(unread, (40..=49).collect::<Vec<u64>>());
+        assert_eq!(pages("volume-lost", &parts), [22]);
     }
 }

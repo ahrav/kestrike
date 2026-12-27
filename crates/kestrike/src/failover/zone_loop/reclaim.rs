@@ -93,6 +93,14 @@ pub(crate) type Clean = BTreeMap<(Shard, VolumeId, u32), Kept>;
 
 pub(crate) type Confirmed = BTreeSet<(Shard, VolumeId, u32)>;
 
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Retry {
+    pub(super) failed: u64,
+    pub(super) listed_us: u64,
+}
+
+pub(crate) type Retried = BTreeMap<(Shard, VolumeId), Retry>;
+
 /// A displaced host's entry under one tenure of its shard record: the shard, the target, the volume and the entry's
 /// sequence number.
 pub(crate) type Waiting = (Shard, Target, VolumeId, u32);
@@ -117,6 +125,16 @@ fn unread(view: &ZoneView, shard: Shard) -> bool {
 pub(crate) struct Sent {
     pub(super) at_us: u64,
     pub(super) returned_us: Option<u64>,
+    pub(super) undated: bool,
+}
+
+impl Sent {
+    pub(super) fn returned_at(&mut self, now_us: u64) -> u64 {
+        if std::mem::take(&mut self.undated) {
+            self.at_us = self.at_us.max(now_us);
+        }
+        *self.returned_us.get_or_insert(now_us.max(self.at_us))
+    }
 }
 
 /// The detach requests by volume and instance. [`ZoneLoop::actuate`] drops one once a survey falls
@@ -129,7 +147,7 @@ pub(crate) type Detached = BTreeMap<(VolumeId, InstanceId), Sent>;
 /// directory omits (CALL-ROTATION in `zone_loop::actuate`). It outlasts the request's settle time, a listing
 /// that fails to read and each survey that omits the shard less than `attach_stuck_us` after that settle
 /// time, so a detach that is due again takes its turn by its last request.
-pub(crate) type DetachTurns = BTreeMap<(VolumeId, InstanceId), (Shard, u64)>;
+pub(crate) type DetachTurns = BTreeMap<(VolumeId, InstanceId), (Shard, u64, Sent)>;
 
 #[derive(Debug, Clone)]
 pub(crate) struct Fencing {
@@ -197,7 +215,7 @@ impl Fencing {
             self.origin = self.origin.max(now_us.saturating_add(tick_us));
         }
         if let Some(last) = &mut self.last {
-            let returned = *last.returned_us.get_or_insert(now_us.max(last.at_us));
+            let returned = last.returned_at(now_us);
             self.from_us.get_or_insert(returned);
         }
     }
@@ -512,7 +530,12 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             let ended = |event: &&AttachmentEvent| event.kind == EventKind::Ended;
             for entry in records.active.events.iter().filter(ended) {
                 self.clean.remove(&(held.shard, volume, entry.seq));
-                let requested = self.request(volume, entry.seq, held.shard, (now_us, now_us));
+                let dated = Sent {
+                    at_us: now_us,
+                    returned_us: None,
+                    undated: false,
+                };
+                let requested = self.request(volume, entry.seq, held.shard, (now_us, dated));
                 requested.returned_us = returned_us;
             }
         }
@@ -708,6 +731,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 standby.zip(elapsed_us).is_some_and(aged)
             };
             if !stands(&self.bounds, tick.now_us) {
+                budget.return_write();
                 return (Verdict::Wait(Reason::Moved), None);
             }
             let peers = tick.view.directory.peers();
@@ -723,6 +747,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             // this call showed.
             let earlier = seen(&tick.fresh, volume).chain(surveyed);
             if earlier.into_iter().any(|id| !newest.contains(id)) {
+                budget.return_write();
                 return (Verdict::Wait(Reason::Moved), None);
             }
             let stated = stated(&tick.view.hosts);
@@ -750,6 +775,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 &mut last,
             );
             if let Some(reason) = refused {
+                if reason == Reason::Moved {
+                    budget.return_write();
+                }
                 return (Verdict::Wait(reason), None);
             }
             let ended = ended.map_err(|error| match error {
@@ -917,10 +945,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                     return;
                 };
                 effects.detach(Witness::Leftover(witness));
-                let sent = Sent {
-                    at_us: budget.behind(ahead_us),
-                    returned_us: None,
-                };
+                let sent = budget.behind(ahead_us);
                 self.detached.insert((volume, witness.instance()), sent);
             }
         }
@@ -1038,7 +1063,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         if !budget.shared_calls_left() {
             return (self.fencing(tick, fenced, entry, Reason::Budget), None);
         }
-        match self.confirm_ends(gate, shard, &records.active, seq, budget) {
+        match self.confirm_ends(gate, shard, (&records.active, seq), tick.now_us, budget) {
             Ok(()) => {}
             Err(Verdict::Wait(reason)) => {
                 return (self.fencing(tick, fenced, entry, reason), None);
@@ -1050,17 +1075,14 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             Err(reason) => return (self.fencing(tick, fenced, entry, reason), None),
         };
         let reply = effects.detach(witness);
-        let sent = Sent {
-            at_us: budget.behind(ahead_us),
-            returned_us: None,
-        };
+        let sent = budget.behind(ahead_us);
         self.detached.insert((volume, instance), sent);
-        (self.detach_turns).insert((volume, instance), (shard, tick.now_us));
+        (self.detach_turns).insert((volume, instance), (shard, tick.now_us, sent));
         if fenced || !gone {
             self.deposing.entry(entry).or_insert(sent);
         }
         if !gone {
-            self.request(volume, seq, shard, (tick.now_us, sent.at_us));
+            self.request(volume, seq, shard, (tick.now_us, sent));
         }
         let (verdict, reclaim) = match reply {
             DetachReply::Accepted | DetachReply::AlreadyDetached => {
@@ -1128,8 +1150,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         &mut self,
         gate: &StandbyGate,
         shard: Shard,
-        held: &VolumeRecord,
-        seq: u32,
+        (held, seq): (&VolumeRecord, u32),
+        now_us: u64,
         budget: &mut Budget<'_>,
     ) -> Result<(), Verdict> {
         let volume = held.volume;
@@ -1140,7 +1162,15 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             return Err(Verdict::Wait(Reason::Budget));
         }
         let written = self.reconciler.confirm_ends(gate, shard, volume);
-        written.map_err(|error| self.failed(error))?;
+        if let Err(error) = written {
+            let retry = Retry {
+                failed: self.actuated,
+                listed_us: now_us,
+            };
+            self.retried.insert((shard, volume), retry);
+            return Err(self.failed(error));
+        }
+        self.retried.remove(&(shard, volume));
         let ended = (held.events.iter())
             .filter(|event| matches!(event.kind, EventKind::Ended | EventKind::Gone));
         self.confirmed
@@ -1412,6 +1442,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let sent = Sent {
             at_us: reached,
             returned_us: Some(reached),
+            undated: false,
         };
         self.deposing.entry(entry).or_insert(sent);
         match self.fence_due(tick, entry) {
@@ -1749,11 +1780,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             .try_fold(floor, |latest, returned| Some(latest.max(returned?)))
     }
 
-    pub(super) fn fence_sent(&mut self, witness: &Displacement, instance: InstanceId, now_us: u64) {
-        let sent = Sent {
-            at_us: now_us,
-            returned_us: None,
-        };
+    pub(super) fn fence_sent(&mut self, witness: &Displacement, instance: InstanceId, sent: Sent) {
         self.detached.insert((witness.volume(), instance), sent);
         let volume = witness.volume();
         self.clean
@@ -1761,7 +1788,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         if let Some(fencing) = self.fences.get_mut(&witness.shard()) {
             fencing.last = Some(sent);
             (fencing.kept, fencing.restarted) = (None, false);
-            fencing.sent.insert(instance, now_us);
+            fencing.sent.insert(instance, sent.at_us);
             fencing.evidence = Some(witness.target());
             fencing.bar_due = true;
         }

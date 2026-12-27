@@ -8201,6 +8201,71 @@ fn a_withheld_get_answers_missing_and_an_admitted_read_completes() {
     assert_eq!(bytes, object);
 }
 
+#[test]
+fn an_owner_given_one_peer_read_answers_missing_until_it_is_ten_seconds_old_and_then_serves() {
+    use crate::failover::serving::Event;
+    let object = payload(40_000, 63);
+    let storage = storage(8);
+    let buffers = arena(8);
+    let receive = pool();
+    let client_pool = pool();
+    let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
+    let (client_end, owner_end, net) = network(64, 8384, 63, [Faults::default(); 2]);
+    let (mut owner, control) = start(
+        &storage,
+        &buffers,
+        &receive,
+        &[(key(1), 0, &object)],
+        vec![owner_end],
+    );
+    let time = Rc::new(std::cell::Cell::new(0));
+    owner.set_serving_clock(Box::new(Clock(Rc::clone(&time))));
+    let mut client = client(0, &client_pool, &releases, client_end);
+    let nets = [net];
+    let mut turn = open(&mut client, &mut owner, &control, &nets, 0);
+    owner.authority_event(Event::Refresh { at: 0 }, turn * 100);
+    owner.authority_event(Event::ReadFailed { sent_at: 2_500_000 }, turn * 100);
+    time.set(4_200_000);
+    let peer = Event::Peer {
+        read_at: Some(4_000_000),
+    };
+    owner.authority_event(peer, turn * 100);
+    let mut answers = Vec::new();
+    for at in [
+        5_000_000,
+        5_000_001,
+        14_000_000,
+        14_000_001,
+        61_500_000,
+        3_600_000_000,
+    ] {
+        time.set(at);
+        let get = client
+            .get(key(1), 0, 1 << 20, turn * 100, 30_000_000)
+            .unwrap();
+        let mut bytes = Vec::new();
+        turn = drive(
+            &mut [&mut client],
+            &mut owner,
+            &control,
+            &nets,
+            turn,
+            50_000,
+            |clients| {
+                collect(clients[0], get, &mut bytes);
+                clients[0].outcome(get).is_some()
+            },
+        );
+        collect(&mut client, get, &mut bytes);
+        let withheld = owner.authority_report().withheld;
+        answers.push((client.outcome(get), bytes == object, withheld));
+        assert!(client.retire(get), "the GET at {at} us releases its slot");
+    }
+    let served = (Some(Outcome::Complete), true, false);
+    let missed = (Some(Outcome::Missing), false, true);
+    assert_eq!(answers, [served, missed, missed, served, served, served]);
+}
+
 /// When `withhold` is true, the owner starts withholding after the device holds the GET's read. After 180 ms of turns, the helper samples `(withheld, (owner PARKED answer total, client parked_answers))` before releasing the read.
 fn held_get_answers(withhold: bool) -> (bool, (u64, u64)) {
     use crate::failover::serving::Event;

@@ -1782,7 +1782,7 @@ fn start_hands_its_probe_to_the_act_under_its_locks_and_check_reads_the_record_a
 
 #[test]
 fn the_step_between_the_passes_runs_under_the_lifecycle_lock_and_the_owner_lock() {
-    use super::commands::{BUSY, LIFECYCLE, lifecycle, own_euid};
+    use super::commands::{BUSY, lifecycle, own_euid};
     use super::exercise::OWNER_LOCK;
     use std::os::unix::fs::DirBuilderExt;
     let scratch = super::commands_tests::state_scratch();
@@ -1811,6 +1811,10 @@ fn the_step_between_the_passes_runs_under_the_lifecycle_lock_and_the_owner_lock(
         let file = std::fs::File::open(state.join(name)).unwrap();
         matches!(file.try_lock(), Err(std::fs::TryLockError::WouldBlock))
     };
+    let taken = || {
+        let second = lifecycle(&state).map(drop).map_err(|error| error.kind());
+        second == Err(std::io::ErrorKind::WouldBlock)
+    };
     const FIRST: &str = "fedcba9876543210fedcba9876543210";
     let first = || {
         use std::os::unix::fs::MetadataExt;
@@ -1834,10 +1838,7 @@ fn the_step_between_the_passes_runs_under_the_lifecycle_lock_and_the_owner_lock(
         );
         let same = std::fs::canonicalize(&base.state).unwrap();
         assert_eq!(same, std::fs::canonicalize(&state).unwrap());
-        assert!(
-            held(LIFECYCLE),
-            "the lifecycle lock is held through the step"
-        );
+        assert!(taken(), "the lifecycle lock is held through the step");
         assert!(held(OWNER_LOCK), "the owner lock is held through the step");
         Ok(())
     };
@@ -1849,7 +1850,7 @@ fn the_step_between_the_passes_runs_under_the_lifecycle_lock_and_the_owner_lock(
     // A child that another case forks while a lock is held keeps that lock until its exec.
     let nap = || std::thread::sleep(std::time::Duration::from_millis(5));
     let released = (0..400).any(|_| {
-        let released = !held(LIFECYCLE) && !held(OWNER_LOCK);
+        let released = !taken() && !held(OWNER_LOCK);
         released || {
             nap();
             false
