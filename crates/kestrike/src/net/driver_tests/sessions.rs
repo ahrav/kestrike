@@ -3659,7 +3659,7 @@ fn third_get_by_its_ladder(dark: &Dark, ladder: u64) -> Steps {
     steps
 }
 
-/// Two gets of a four-fragment object in flight when the owner falls silent, and a third get submitted behind the owner's last datagram, under a client of `request_slots` request slots, or of the owner's session slot cap of four where the scene names none; the session's slot cap stays four at both ends. The link carries the two STARTs toward the driver in one round, each beside the first DATA fragment of its get; the next round's turn takes them, and the link then drops every frame from the owner, so that turn took the owner's last datagram. Premises, each asserted here: the fixtures' client runs the shipped ladder of 693 ms, and the fixtures' silence floor is no longer than that ladder, so the ending that shows silence is past its floor; the DATA frame of index 0 of each get stands on the link beside the get's START, so the turn that takes the START takes a fragment, the next round's poll folds that fragment's release, and each get's ladder runs from that poll and not from the owner's last datagram; both gets are pending when the link goes dark, with no HELLO sent beside the first session's, and each stands behind its START, since the first retry of each in the dark is an ACK: the fetch report counts it, and the turn that counts it sends one ACK frame of each get toward the owner, which the scene reads from the link while the owner takes no turn and tells from an earlier ACK by its send sequence; and the link delivers no datagram toward the driver behind the cut. The two gets heard the owner behind their admission, so their endings show no silence. The third get accepts no datagram, and its ending by its ladder is the first to show silence: the driver opens in that turn, and the HELLO leaves in the next round. Returns what the scene read of the third get's admission and of the opening, which it awaits for three ladders of rounds behind the two gets' first retry; behind an opening the owner is heard again, the second session opens, the scene reads the three gets' terminals for the turns of their steps, the third's for how it ended and the fetch report for the gets the engine's wait ended from the cut to the opening, and the driver drains.
+/// Two gets of a four-fragment object in flight when the owner falls silent, and a third get submitted behind the owner's last datagram, under a client of `request_slots` request slots, or of the owner's session slot cap of four where the scene names none; the session's slot cap stays four at both ends. The link carries the two STARTs toward the driver in one round, each beside the first DATA fragment of its get; the next round's turn takes them, and the link then drops every frame from the owner, so that turn took the owner's last datagram. Premises, each asserted here: the fixtures' client runs the shipped ladder of 693 ms, and the fixtures' silence floor is no longer than that ladder, so the ending that shows silence is past its floor; the DATA frame of index 0 of each get stands on the link beside the get's START, so the turn that takes the START takes a fragment, the next round's poll folds that fragment's release, and each get's ladder runs from that poll and not from the owner's last datagram; both gets are pending when the link goes dark, with no HELLO sent beside the first session's, and each stands behind its START, since the first retry of each in the dark is an ACK: the fetch report counts the two in one turn, and that turn sends one ACK frame of each get toward the owner, which the scene reads from the link while the owner takes no turn and tells from an earlier ACK by its send sequence; and the link delivers no datagram toward the driver behind the cut. The two gets heard the owner behind their admission, so their endings show no silence. The third get accepts no datagram, and its ending by its ladder is the first to show silence: the driver opens in that turn, and the HELLO leaves in the next round. Returns what the scene read of the third get's admission and of the opening, which it awaits for three ladders of rounds behind the two gets' first retry; behind an opening the owner is heard again, the second session opens, the scene reads the three gets' terminals for the turns of their steps, the third's for how it ended and the fetch report for the gets the engine's wait ended from the cut to the opening, and the driver drains.
 fn a_get_behind_two_the_owner_left_in_flight(request_slots: Option<u32>) -> Dark {
     let stored = payload(4 * FRAGMENT, 62);
     let sizes = Sizes {
@@ -3731,9 +3731,11 @@ fn a_get_behind_two_the_owner_left_in_flight(request_slots: Option<u32>) -> Dark
             for _ in 0..=fetch.retry_us / ROUND_US {
                 let counted = scene.driver.counters().fetch.ack_retries;
                 scene.round();
-                let sent = acks_sent(&scene, &mut sequence);
-                if scene.driver.counters().fetch.ack_retries > counted {
-                    retried.extend(sent);
+                let mut sent = acks_sent(&scene, &mut sequence);
+                let rise = scene.driver.counters().fetch.ack_retries - counted;
+                if rise > 0 {
+                    sent.sort_unstable();
+                    retried.push((rise, sent));
                 }
             }
             scene.silent = false;
@@ -3742,10 +3744,10 @@ fn a_get_behind_two_the_owner_left_in_flight(request_slots: Option<u32>) -> Dark
                 2,
                 "premise: each of the two gets stands behind its START, so its first retry in the dark is an ACK"
             );
-            retried.sort_unstable();
             assert_eq!(
-                retried, started,
-                "premise: the turn that counts the two ACK retries sends one ACK frame of each of the two gets toward the owner"
+                retried,
+                [(2, started)],
+                "premise: one turn counts the two ACK retries, and that turn sends one ACK frame of each of the two gets toward the owner"
             );
             let opened_us = (0..3 * ladder / ROUND_US).find_map(|_| {
                 scene.round();
