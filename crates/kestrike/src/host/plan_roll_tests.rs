@@ -367,3 +367,57 @@ fn a_tenure_whose_measured_pass_lets_in_more_than_half_the_region_holds_its_publ
         assert_eq!(left.last_published_version.len() as u64, KEYS);
     }
 }
+
+#[test]
+fn nine_tenures_in_a_row_run_one_pass_each_until_twice_the_blocks_under_the_bound_pass_half_the_region()
+ {
+    let (plan, bytes, volume) = standby_named();
+    let reach = super::delta_blocks(&plan.layout()) / 2;
+    let ahead = ExitKind::Roll { publish: false };
+    let (mut under, mut passes) = (Vec::new(), Vec::new());
+    for tenure in 0..9_u64 {
+        let role = match tenure {
+            0 => Role::Fresh,
+            _ => Role::Restart,
+        };
+        let paced = (1_000 * tenure, 1);
+        let left = stream(&plan, bytes, (role, &volume), paced, (Cut::Never, false));
+        assert_eq!(left.exit, Exit::Rerun(Rerun::Planned), "tenure {tenure}");
+        assert_eq!(left.started, [ahead], "tenure {tenure}: the roll");
+        assert_eq!(left.resumes, 0, "tenure {tenure}");
+        under.push(left.under_the_bound_at_the_open.expect("the log opened"));
+        passes.push(left.checkpoint_changes);
+    }
+    assert_eq!(
+        passes,
+        [2, 1, 1, 1, 1, 2, 1, 1, 1],
+        "the publications of each tenure: the fresh tenure's opening one and one ahead of its bound, one for \
+         each warm tenure, and a second one for the tenure whose first cut lies more than {reach} blocks, half \
+         the region, under its bound; the tenures opened {under:?} blocks under their bounds"
+    );
+    assert_eq!(
+        under[0], 0,
+        "the fresh tenure's capacity stands at its bound"
+    );
+    for tenure in 1..9 {
+        let (opened, earlier) = (under[tenure], under[tenure - 1]);
+        let first_cut_under_the_bound = MARGIN + 2 * opened;
+        assert_eq!(
+            passes[tenure] == 2,
+            first_cut_under_the_bound > reach,
+            "tenure {tenure}: a publication the margin and {opened} blocks ahead of a capacity {opened} blocks \
+             under the bound cuts {first_cut_under_the_bound} blocks under the bound"
+        );
+        match passes[tenure - 1] {
+            1 if tenure > 1 => assert_eq!(
+                opened,
+                MARGIN + 2 * earlier,
+                "tenure {tenure}: the blocks under the bound double from tenure to tenure, and the margin"
+            ),
+            _ => assert!(
+                opened > MARGIN && MARGIN + 2 * opened <= reach,
+                "tenure {tenure}: behind a publication ahead of the bound by a measured pass, {opened}"
+            ),
+        }
+    }
+}
