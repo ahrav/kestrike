@@ -23,10 +23,14 @@ use crate::failover::zone_loop::sources::ListedVolume;
 use crate::failover::zone_loop::status::{Blocker, EnrollPhase, ShardState};
 use crate::net::ownership::{ActivatedEpoch, Shard, session_of};
 
+mod abandoned;
 mod baseline;
 mod changed;
 mod complete;
+mod debt;
 mod detail;
+mod ended;
+mod ends;
 mod gate;
 mod handed;
 mod handover;
@@ -36,13 +40,16 @@ mod landed;
 mod moved;
 mod moves;
 mod operator_hold;
+mod own_build;
 mod parked;
 mod presumed;
+mod readings;
 mod refused;
 mod release;
 mod reopen;
 mod rules;
 mod send;
+mod stood;
 mod succession;
 mod unhealthy;
 mod unknown_build;
@@ -50,7 +57,8 @@ mod wait;
 mod ways_on;
 mod wide;
 
-pub(crate) use self::gate::{admitted_pairs, solo, tick};
+pub(crate) use self::gate::{admitted_pairs, solo, tick, with_row};
+pub(crate) use self::own_build::{reads_above, writes_above};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Plant {
@@ -82,7 +90,10 @@ pub(crate) enum Plant {
     /// The admission checks pass every host the volume listing leaves attached to a volume of a shard the view
     /// omits, where the host's own report lists none.
     ListingUnread,
+    DisplacedUnread,
+    OwnBuildUnread,
     SavedUnread,
+    EndsUncompared,
 }
 
 thread_local! {
@@ -148,6 +159,7 @@ pub(crate) struct Hosted {
     pub(crate) fresh: bool,
     pub(crate) reported: bool,
     pub(crate) recovery: Gauge,
+    pub(crate) schema: u16,
 }
 
 #[derive(Debug, Clone)]
@@ -270,6 +282,7 @@ impl World {
                     fresh: true,
                     reported: true,
                     recovery: Gauge::known(0, 1),
+                    schema: crate::failover::report::SCHEMA,
                 };
                 (host(number), hosted)
             })
@@ -351,6 +364,7 @@ impl World {
             .map(|(_, entry)| *entry);
         let entries = owned.chain(standing).chain(departed).collect();
         HostReport {
+            schema: hosted.schema,
             writer: WriterId {
                 host: number,
                 boot: [hosted.boot; 16],
@@ -430,6 +444,7 @@ impl World {
             retired: (self.reports.iter())
                 .filter(|report| self.retired.contains(&report.writer.host))
                 .collect(),
+            retirees: self.retired.clone(),
             inputs: self.inputs,
         }
     }
@@ -459,7 +474,11 @@ impl World {
         let mut entry = serving_entry(&record);
         entry.recovery.kind = kind;
         self.entries.insert(at, entry);
+        let reported = self.hosts[&serving].digest;
         self.renew(serving);
+        if matches!(action.kind, ActionKind::Transfer { .. }) {
+            self.hosts.get_mut(&serving).unwrap().digest = reported;
+        }
     }
 
     pub(crate) fn renew(&mut self, number: Host) {
@@ -548,11 +567,31 @@ pub(crate) fn departed(owned: VolumeEntry, id: ExitOperation) -> VolumeEntry {
     }
 }
 
+pub(crate) fn resumed_in_place(world: &mut World, action: &Action, operation: ExitOperation) {
+    let (at, generation, attempts) = action.shard;
+    let mark = exit(operation, resumed());
+    let owned = world.records.contains_key(&at);
+    match world.entries.get_mut(&at).filter(|_| owned) {
+        Some(entry) => entry.exit = mark,
+        None => {
+            let entry = VolumeEntry {
+                volume: action.volume,
+                shard: at,
+                tenure: Some((generation, ActivatedEpoch::new(attempts * 2).unwrap())),
+                exit: mark,
+                ..bare("vol-0a", RecordedRole::Owner)
+            };
+            world.departed.push((action.host, entry));
+        }
+    }
+}
+
 pub(crate) fn damaged() -> Option<Retention> {
     Some(Retention {
         first_damage: Some(crate::failover::report::Damage::Chunk),
-        installed: 1,
-        omitted: 0,
+        installed: Some(1),
+        omitted: Some(0),
+        expired: None,
         held_units: 0,
         failed_units: 0,
         unread_units: 0,

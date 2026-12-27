@@ -8,14 +8,18 @@ pub(crate) const EXCLUSION: &str =
 pub(crate) const CAPS: &str = "the in-flight set exceeded a cap";
 pub(crate) const SLOT: &str = "an action left flight with no verified evidence and no abandonment";
 pub(crate) const COLD: &str = "an action was admitted toward a build a present build cannot read";
+pub(crate) const INSTALLED: &str =
+    "a wave was installed toward a build a present build cannot read";
 pub(crate) const HEALTHY: &str = "an action was verified without fresh evidence of its new tenure";
 
 pub(crate) fn tick(gate: &mut Gate, world: &mut World, commands: Vec<Command>) -> TickOutcome {
     let observation = world.observation();
     let outcome = gate.tick(&observation, commands);
-    let waiting: Vec<ExitOperation> = (gate.unreleased())
-        .filter(|action| gate.deliverable(action.id, &observation).is_ok())
-        .map(|action| action.id)
+    let pair = (outcome.state, outcome.reason);
+    assert!(published(pair.0, pair.1), "{pair:?} is no published pair");
+    let unreleased: Vec<ExitOperation> = gate.unreleased().map(|action| action.id).collect();
+    let waiting: Vec<ExitOperation> = (unreleased.into_iter())
+        .filter(|id| gate.deliverable(*id, &observation).is_ok())
         .collect();
     for id in waiting {
         gate.sent(id);
@@ -240,7 +244,7 @@ fn with_volume(set: FormatSet, reads: (u32, u32), writes: (u32, u32)) -> FormatS
 fn compatibility_failures() -> (Vec<&'static str>, Vec<Decision>) {
     let current = FormatSet::current();
     let writer = with_volume(current, (2, 3), (2, 3));
-    let reader = with_volume(current, (2, 3), (2, 2));
+    let reader = with_volume(current, (2, 4), (2, 2));
     let early = with_volume(current, (2, 2), (2, 2));
     let ahead = with_volume(current, (2, 4), (4, 4));
     let mut failures = Vec::new();
@@ -269,6 +273,10 @@ fn compatibility_failures() -> (Vec<&'static str>, Vec<Decision>) {
         };
         let outcome = tick(&mut gate, &mut world, vec![command]);
         decisions.extend(outcome.decisions.iter().copied());
+        let installed = outcome.decisions == [Decision::Accepted];
+        if installed && !admissible && !failures.contains(&INSTALLED) {
+            failures.push(INSTALLED);
+        }
         if !outcome.admitted.is_empty() && !admissible && !failures.contains(&COLD) {
             failures.push(COLD);
         }
@@ -370,7 +378,8 @@ fn control_cold_on_mismatch_fails_the_compatibility_scenario() {
     let (failures, _) = with_plant(Plant::ColdOnMismatch, compatibility_failures);
     assert_eq!(
         failures,
-        ["an action was admitted toward a build a present build cannot read"]
+        ["a wave was installed toward a build a present build cannot read"],
+        "each wave is installed, and the comparison of each standby's build with the target admits no restart"
     );
 }
 
@@ -665,7 +674,7 @@ fn the_format_table_s_source_names_no_status_schema() {
     assert_eq!(status_schema_lines(comment), [""; 0]);
 }
 
-type Make = fn(Release) -> Command;
+pub(super) type Make = fn(Release) -> Command;
 
 /// The decision on a `Start` or a `Rollback` of color A for a release that lists `sets[0]` for the build the hosts
 /// report and `sets[1]` for the build sent. Where `third` is given, host 4, of color B and last in zone order,
@@ -694,10 +703,20 @@ fn sent(command: Make, sets: [FormatSet; 2], third: Option<FormatSet>, halt: boo
 }
 
 /// `set` with `versions` as the row of `family`.
-fn with_row(set: FormatSet, family: Family, versions: Versions) -> FormatSet {
+pub(crate) fn with_row(set: FormatSet, family: Family, versions: Versions) -> FormatSet {
     let mut rows = Family::ALL.map(|at| set.versions(at));
     rows[family.position()] = versions;
     FormatSet::new(rows).unwrap()
+}
+
+fn shard_readers() -> (FormatSet, FormatSet) {
+    let current = FormatSet::current();
+    let reads_to_7 = Versions {
+        reads: (2, 7),
+        writes: (2, 3),
+    };
+    let before = with_row(current, Family::ShardRecord, Versions::both(2, 3));
+    (before, with_row(current, Family::ShardRecord, reads_to_7))
 }
 
 fn product_block(atomic: u32, sealed: u32) -> Versions {
@@ -1050,6 +1069,71 @@ fn the_watermark_bridge_is_admitted_beside_format_2_alone_and_beside_the_writer_
 }
 
 #[test]
+fn a_wave_onto_a_build_one_link_version_ahead_and_its_rollback_verify_where_the_host_s_agent_restarts_in_its_place()
+ {
+    let current = FormatSet::current();
+    let link = current.versions(Family::Link).writes.0;
+    let (report, _) = current.versions(Family::Report).reads;
+    let ahead = |low: u32| Versions {
+        reads: (low, low + 1),
+        writes: (low + 1, low + 1),
+    };
+    let sealing = with_row(
+        with_row(current, Family::Link, ahead(link)),
+        Family::Report,
+        ahead(report),
+    );
+    let apart = with_row(current, Family::Link, Versions::one(link + 1));
+    let (onto, back): (Make, Make) = (|release| start(A, release), super::baseline::rollback_of);
+    let no = Decision::Refused(Reason::Incompatible);
+    for (what, command, sets) in [
+        (
+            "onto a build that reads no earlier version",
+            onto,
+            [current, apart],
+        ),
+        ("back from it", back, [apart, current]),
+    ] {
+        assert_eq!(sent(command, sets, None, false).decisions, [no], "{what}");
+    }
+    for (what, command, sets, agent_first) in [
+        ("onto the sealing build", onto, [current, sealing], true),
+        (
+            "back from the sealing build",
+            back,
+            [sealing, current],
+            false,
+        ),
+    ] {
+        let (mut gate, mut world) = (gate(), solo());
+        let mut release = release(2, NEW);
+        release.formats = vec![(OLD, sets[0]), (NEW, sets[1])];
+        if agent_first {
+            world.hosts.get_mut(&host(1)).unwrap().digest = Some(NEW);
+        }
+        let first = tick(&mut gate, &mut world, vec![command(release)]);
+        assert_eq!(first.decisions, [Decision::Accepted], "{what}");
+        let action = first.admitted[0];
+        assert_eq!(action.host, host(1), "{what}");
+        world.later(20);
+        world.complete(&action);
+        if !agent_first {
+            world.hosts.get_mut(&host(1)).unwrap().digest = Some(OLD);
+            tick(&mut gate, &mut world, Vec::new());
+            assert!(
+                gate.unreleased().any(|held| held.id == action.id),
+                "{what}: the agent still seals the earlier digest"
+            );
+            world.later(1);
+            world.renew(host(1));
+        }
+        tick(&mut gate, &mut world, Vec::new());
+        let held = gate.unreleased().any(|held| held.id == action.id);
+        assert_eq!((gate.halt(), held), (None, false), "{what}");
+    }
+}
+
+#[test]
 fn the_gate_refuses_a_wave_and_a_rollback_between_this_build_and_a_build_that_reads_through_version_1_alone()
  {
     let current = FormatSet::current();
@@ -1394,6 +1478,10 @@ fn each_row_of_the_format_table_holds_its_codec_s_version() {
                 let (low, high) = crate::storage::store::WATERMARK_READS;
                 (low.into(), high.into())
             }
+            Family::Report => {
+                let (low, high) = report::READS;
+                (low.into(), high.into())
+            }
             _ => range,
         };
         let range = match family {
@@ -1408,8 +1496,6 @@ fn each_row_of_the_format_table_holds_its_codec_s_version() {
     }
 }
 
-/// A build that writes the version one past this build's read range, in any one family, is refused as the target
-/// and as the present build.
 #[test]
 fn a_build_one_version_ahead_in_any_one_family_is_incompatible_in_both_directions() {
     let current = FormatSet::current();
@@ -1423,16 +1509,15 @@ fn a_build_one_version_ahead_in_any_one_family_is_incompatible_in_both_direction
             writes: (next, next),
         };
         let ahead = FormatSet::new(rows).unwrap();
-        assert_eq!(
-            compatible(&current, &ahead),
-            Err(FormatRefusal::PresentReads(family)),
-            "{family:?}"
-        );
-        assert_eq!(
-            compatible(&ahead, &current),
-            Err(FormatRefusal::TargetReads(family)),
-            "{family:?}"
-        );
+        let (onto, back) = match family {
+            Family::Link => (Ok(()), Ok(())),
+            _ => (
+                Err(FormatRefusal::PresentReads(family)),
+                Err(FormatRefusal::TargetReads(family)),
+            ),
+        };
+        assert_eq!(compatible(&current, &ahead), onto, "{family:?}");
+        assert_eq!(compatible(&ahead, &current), back, "{family:?}");
     }
     let with_shard = |reads, writes| {
         let mut rows = Family::ALL.map(|at| current.versions(at));
@@ -1458,16 +1543,7 @@ fn a_build_one_version_ahead_in_any_one_family_is_incompatible_in_both_direction
 #[test]
 fn a_build_that_reads_shard_formats_2_to_3_is_refused_beside_this_build() {
     let current = FormatSet::current();
-    let with_shard = |versions: Versions| {
-        let mut rows = Family::ALL.map(|family| current.versions(family));
-        rows[Family::ShardRecord.position()] = versions;
-        FormatSet::new(rows).unwrap()
-    };
-    let before = with_shard(Versions::both(2, 3));
-    let reader = with_shard(Versions {
-        reads: (2, 7),
-        writes: (2, 3),
-    });
+    let (before, reader) = shard_readers();
     let unread = Family::ShardRecord;
     let cases = [
         (
@@ -1527,20 +1603,12 @@ fn a_delivery_on_a_view_no_tick_read_is_refused_for_a_build_the_target_s_shard_w
     const UNLISTED: [u8; 32] = [0x5B; 32];
     let current = FormatSet::current();
     assert_eq!(current.versions(Family::ShardRecord).writes, (2, 7));
-    let with_shard = |versions: Versions| {
-        let mut rows = Family::ALL.map(|family| current.versions(family));
-        rows[Family::ShardRecord.position()] = versions;
-        FormatSet::new(rows).unwrap()
-    };
-    let before = with_shard(Versions::both(2, 3));
-    let reader = with_shard(Versions {
-        reads: (2, 7),
-        writes: (2, 3),
-    });
-    let short = with_shard(Versions {
+    let (before, reader) = shard_readers();
+    let reads_to_6 = Versions {
         reads: (2, 6),
         writes: (2, 3),
-    });
+    };
+    let short = with_row(current, Family::ShardRecord, reads_to_6);
     let cases = [
         ("reads formats 2 to 3", BEFORE, Err(Reason::Incompatible)),
         ("reads formats 2 to 6", SHORT, Err(Reason::Incompatible)),
@@ -2568,8 +2636,6 @@ fn an_unreadable_listing_of_an_omitted_shard_s_volume_counts_as_the_standby_s_at
     );
 }
 
-/// Host 2's report is stale and still lists shard 6's volume. The wave holds `Stale` on host 2's unknown build,
-/// and the transfer, which reads no build, reaches the listing.
 #[test]
 fn a_stale_report_still_names_an_omitted_shard_s_volume() {
     let stale: Spoil = |world| world.hosts.get_mut(&host(2)).unwrap().fresh = false;
@@ -3176,6 +3242,9 @@ fn sixth_admitted() -> (World, Gate, [Action; 2]) {
 /// Host 1 gains shard 5. The view omits shard 6, and the held reports omit its volume.
 fn omit_sixth(world: &mut World) {
     world.put(shard_record(5, 1, Some(4)));
+    for number in [3, 4] {
+        world.hosts.get_mut(&host(number)).unwrap().digest = Some(NEW);
+    }
     world.omitted.push(shard(6));
     world.unreported.push(shard(6));
     world.unlisted.push(shard(6));

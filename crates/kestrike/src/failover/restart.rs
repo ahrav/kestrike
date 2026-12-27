@@ -83,8 +83,11 @@
 //!   serving tenure, through its own preempt of this host's registration.
 //! - NoPredecessorEffectAfterFB: the ready wait returns only after every request of the earlier incarnation ended at
 //!   the card, the self Preempt-and-Abort aborts what remains under the own registration, and Report #2 confirms
-//!   the own pair still holds. A write of an earlier incarnation that lands, before FB or after it as a stale
-//!   attempt, carries that incarnation's session. A cold rerun's index starts empty and names only its own writes, so
+//!   the own pair still holds. A payload, journal or root write of an earlier incarnation that lands, before FB or
+//!   after it as a stale attempt, carries that incarnation's session. A clear command of an earlier incarnation's
+//!   first format writes zeros and carries no session: only the end of that incarnation's commands, as the ready
+//!   wait and the abort state it, keeps the zeros off a journal block that a later tenure writes. A cold rerun's
+//!   index starts empty and names only its own writes, so
 //!   the read check turns such a landing into a miss; a warm rerun restores the checkpoint's entries of earlier
 //!   sessions, and a read of a restored entry checks its header identity (allocation, session, version, key) and its
 //!   chunk checksums before any byte is exposed, so a landing that changed the bytes misses; one that passes both

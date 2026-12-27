@@ -911,6 +911,10 @@ impl<S: Store, L: WatermarkLog, P: Platform> Inline<'_, S, L, P> {
         self.deferred.get_or_insert_with(VecDeque::new);
     }
 
+    pub(crate) fn deferred_len(&self) -> usize {
+        self.deferred.as_ref().map_or(0, VecDeque::len)
+    }
+
     pub(crate) fn release_deferred(&mut self) -> bool {
         let Some(job) = self.deferred.as_mut().and_then(VecDeque::pop_front) else {
             return false;

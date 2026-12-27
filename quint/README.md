@@ -256,7 +256,7 @@ there where it is absent. `quint-check cases` starts neither program and
 makes none of these checks.
 
 The tool `quint-check` runs on Linux. `scripts/tool.sh` builds it with the
-pinned Rust toolchain. `quint-check cases` lists the 3,022 cases from all 47
+pinned Rust toolchain. `quint-check cases` lists the 3,034 cases from all 47
 families in declaration order, each with its input texts; `cases --fields`
 lists them without the texts, and `cases --case NAME` lists the named cases
 alone. The `--fields` form alone adds the member `stepped` to each case: for
@@ -689,6 +689,57 @@ more, up to the onset count, after a window that admitted a heartbeat and no
 healthy one, zero after a healthy heartbeat, the same after a window with
 none. A control breaks it by
 zeroing the count at an observed window with no heartbeat.
+The model opens a newer observation of the sender in two ways, one of them
+once in a trace, at generation 1. `retrack` stands for every change of the sender's
+targets but a rise of an attempt count alone, a new designation, a new
+generation, a changed owner or a move between partitions among them: it
+starts every count, the reading, the votes and the new-peer grace again.
+`reattempt` stands for a rise of the attempt count alone, which a restart of
+the owner's process on the same host causes: it starts the suspicion, the
+empty and stalled counts, the reading and the votes again, keeps the start of
+the new-peer grace, and keeps the declared count unless the open window
+admitted a healthy heartbeat. The scheduler `step` offers the retrack, and
+`restartStep` offers the reattempt beside every choice of `step`:
+`detect-safety` and the searches behind a prefix run `step` with the counts
+the registry pins for them, and `detect-safety-restart` runs `restartStep`
+and holds every invariant of `safety` there. Its seven turns leave no turn
+behind a reattempt that meets a count of three, so
+`detect-safety-restart-after-declared` runs `restartStep` for three turns
+after the declared prefix, and
+`detect-mutant-empty-window-declares-behind-reattempt`, which lets a window
+with no heartbeat read declared, breaks `DeclaredNeedsOnsetCount` in that
+search. `DeclaredCountFollowsWindows` states the count
+at both openings too: zero behind a retrack, and behind a reattempt the count
+as it stood, or zero where the open window admitted a healthy heartbeat.
+Three further controls break it: `detect-mutant-retrack-keeps-declared` keeps
+the count across a retrack, `detect-mutant-reattempt-ends-declared` ends it
+at a reattempt, and `detect-mutant-reattempt-keeps-declared-on-healthy` keeps
+it behind a healthy heartbeat. Three directed recipes take a reattempt.
+`detect-reach-witnessReattempted` takes it behind a healthy heartbeat, which
+ends a count above zero. `detect-reach-witnessDeclaredAfterReattempt` shows
+that one declaring window behind the reattempt reads declared where the
+count stood at three; its predicate asks a count of three ahead of that
+window, so a kept count of two that the window brings to three lies outside
+it. `detect-reach-witnessNominateAfterReattempt` collects both probes behind
+that window and ends in a nomination on declared votes of one class that
+names observation 2. The recipes carry the reattempt: a retrack at time 0
+leaves the state a reattempt of a fresh peer leaves, so no predicate over
+the model's state tells the two openings apart. The free scheduler nominates
+at observation 1, so the searches over `restartStep` accept no nomination
+behind a reattempt, and `GrayNominationHasSecondClass` holds there for want
+of one. The traces of the three recipes stand under
+`crates/kestrike/src/failover/detect_restart_fixtures`, and
+`detect-restart-replay` regenerates them and replays them through
+`Peer::reattempt`, comparing the grace start with the model's after every
+action. The choice between the two openings, which `Watch::sync` makes from
+the changed targets, and the declaration a reattempt carries for
+DECLARED-BRAKE lie outside the model and its replay: the cases of
+`failover::detect::tests::attempt` hold them. The
+verdict takes the holder's age as evidence, so the model does not state from
+where the host detector counts the holder grace: the detector counts it from
+the start that a reattempt keeps, and the cases of
+`failover::detect::tests::attempt` hold that at a holder grace of two
+windows.
 `DeclaredReadingIsFresh` holds: a declared reading comes only from an observed
 close of a window that admitted a heartbeat and no healthy one. A control
 breaks it by reading a held declaration declared at an unobserved close. A
@@ -698,7 +749,13 @@ DECLARED-BRAKE rules, which read declared evidence gray after a healthy
 heartbeat and under correlated declarations, and its SELF-SUSPICION exemption
 of fresh and recovering declarations lie outside the model: after a healthy
 heartbeat the model still nominates on the last close's declared reading,
-where the host detector refuses. The Rust tests and controls of
+where the host detector refuses. Its DECLARED-CONFIRMED rule lies outside the
+model as well: the model nominates on a declared reading at the close that
+read it, where the host detector's revalidation waits for a heartbeat of the
+owner that arrives at or after both the tick that published the nomination
+and the owner's last window close, or for two windows behind the first tick
+at which a nomination of the owner stood published on a declared reading.
+The Rust tests and controls of
 `declared-hold-nominates-on-the-ordinary-quorum` check those rules.
 `detect-safety-after-declared`, `detect-safety-after-gray` and
 `detect-safety-after-gray-declaring` run the free scheduler for three turns
@@ -781,10 +838,11 @@ actions against the Rust route core; `net::client::route::tests` and
 client's session table.
 
 [The detect and route family](../crates/kestrike-tools/src/quint_check/detect_route.rs) declares legal reachability and
-control recipes, and the tool `detect_route_fixtures` writes the four committed
-ITF fixtures. For each family, run
+control recipes, and the tool `detect_route_fixtures` writes the seven committed
+ITF fixtures of its three sets. For each family, run
 `bash scripts/tool.sh detect_route_fixtures --quint /path/to/quint --family detect --output /path/to/new-directory`
-with `detect` or `route`. Rust replay checks the committed model digest, that
+with `detect`, `route` or `restart`; `restart` writes the three traces of
+`crates/kestrike/src/failover/detect_restart_fixtures` from the detect model. Rust replay checks the committed model digest, that
 each recorded action and its arguments are the declared recipe action, and each
 decision's projected state. The lane's replay cases regenerate the traces with
 Quint and require them to equal the committed fixtures before replaying. The
@@ -3615,7 +3673,7 @@ stopped. It is not a registered case, and the native
 
 ### Cases and bounds
 
-[The preserve family](../crates/kestrike-tools/src/quint_check/preserve.rs) declares 95 cases. `preserve-safety`
+[The preserve family](../crates/kestrike-tools/src/quint_check/preserve.rs) declares 96 cases. `preserve-safety`
 checks `safety` under the free scheduler at `BOUND = 9` steps: 2,566,049
 distinct states, 5,318,276 generated, depth 10, 46 seconds at eight workers.
 `preserve-safety-damage` steps under `damageStep`, which adds `corrupt` to the
@@ -3722,6 +3780,7 @@ per recipe step.
 | `run-warmTakeover-no-end`, `run-chainABC-no-end`, `run-fencedCrash-no-end` | 9, 10, 12 | With `END = false`: `Retained`, `LossIsFaultLocal`, `NoResurrection`, `RecoveredInstalled` and the outcome hold. |
 | `run-faultLocal-no-end`, `run-faultLocalRow-no-end`, `run-faultLocalTwo-no-end`, `run-faultRepaired-no-end` | 10, 10, 11, 11 | With `END = false`: `LossIsFaultLocal`, `RecoveredInstalled`, the outcome and the intermediate checks hold. |
 | `mutant-total-eviction` | 9 | Recovery loading nothing breaks `LossIsFaultLocal`. |
+| `mutant-total-eviction-behind-a-fenced-crash` | 12 | The same recovery on the `fencedCrash` recipe: C loads nothing of the named cut at tenure 3, which breaks `LossIsFaultLocal`. |
 | `mutant-all-or-nothing-load` | 10 | Recovery that loads nothing when a payload unit is damaged breaks `LossIsFaultLocal`. |
 | `mutant-all-or-nothing-load-row` | 10 | The same recovery with a damaged row unit breaks `LossIsFaultLocal`. |
 | `mutant-all-or-nothing-load-two` | 11 | The same recovery with two damaged units breaks `LossIsFaultLocal`. |
@@ -3807,7 +3866,9 @@ credits P9 and R1 through `warmTakeover`, `chainABC` and `fencedCrash`: warm
 recovery after host loss at tenure 2 and, after a successor crashes before
 or after its fence, at tenure 3; their `-no-end` twins check retention, the
 installed index and each outcome with `END = false`, so that record carries
-no fence clause. The fault-local record credits R3's loss locality without
+no fence clause. Its control `total-eviction-behind-a-fenced-crash` runs the
+`fencedCrash` recipe with a recovery that loads nothing, and its replacement
+names the whole model line with its indentation. The fault-local record credits R3's loss locality without
 `END`: `LossIsFaultLocal`, `RecoveredInstalled`, each outcome and each
 intermediate check hold on `faultLocal`, `faultLocalRow`, `faultLocalTwo` and
 `faultRepaired` with `END = false`.
@@ -4497,7 +4558,7 @@ reductions, prefix, bound, witnesses and mutants, and `projection_cases` in
 | 1. A recovery from the pass's cut loads every eligible member of S, with abort, refusal and host loss between the boundaries | `join-capture-suffix-safety` (`CheckpointRecovered`); reach `witnessSavedExcluded`, `witnessSavedKept`, `witnessReuseAfterDurable`, `witnessLostMidPass`, `witnessAbandonedRecovered`, `witnessRefusedInPass` | new: capture with suffix |
 | 2. Page CAS monotonicity, fencing, carry-forward and refusal of covered FILLs | `coverage-safety`, `coverage-run-ackBeforeSuccessorFence`, `coverage-run-successorFenceBeforeCover`, `coverage-run-carryAfterConfirm`, `coverage-run-successorRefusesAckedFill` | coverage alone; not rechecked. `coverage-safety` and the family's other free searches run to `BOUND = 9` steps, and a FILL that tenure 2 decides beside an acknowledgment of tenure 1 takes at least ten steps: from a start with tenure 1 fenced, tenure 2 needs submission, commit and successful reply for each of its two fences, its FILL takes one step, and tenure 1's INVALIDATE needs submission, commit and successful reply. An unfenced start also requires tenure 1 to fence both pages, raising the minimum by six steps to sixteen. At `BOUND = 9` the family's free searches of the unmutated model cannot reach such a FILL. The following seven directed runs schedule one and check safety at each reached turn, with the stated outcome required if the recipe reaches its last turn: `successorRefusesAckedFill`, `successorRefusesAckedFillsOnBothPages`, `carryAfterConfirm`, `fenceLosesRace`, `successorRefusesFillOfAckedResident`, `successorAdmitsUncoveredKey` and `fencedBeforeFirstFill` |
 | 2. Recovery excludes an acknowledged invalidation it reads from the ghost set `acked` | `preserve-safety` (`NoResurrection`, `eligibleIn`) | preservation alone, atomic invalidation |
-| 2. Every invalidation exclusion recovery applies is covered by the successor's fenced coverage and no acknowledged INVALIDATE is reinstated, across CAS commit, failed condition, lost reply and timeout; recovery loads key 1's entry, which no INVALIDATE targets, and key 0's entry when its INVALIDATE failed its condition or committed without an acknowledgment | `join-coverage-preserve-safety` (`ExclusionCovered`, `InvalidationNotReinstated`, preservation's `LossIsFaultLocal` and `Retained`); reach `witnessAckedExcludedRetained`, `witnessSuccessorRefusesAcked`, `witnessFailedCasRetained`, `witnessLostReplyRetained`; mutants `recover-before-page-fence`, `exclusion-at-submission` | new: coverage with preservation |
+| 2. Every invalidation exclusion recovery applies is covered by the successor's fenced coverage and no acknowledged INVALIDATE is reinstated, across CAS commit, failed condition, lost reply and timeout; recovery loads key 1's entry, which no INVALIDATE targets, and key 0's entry when its INVALIDATE failed its condition or committed without an acknowledgment | `join-coverage-preserve-safety` (`ExclusionCovered`, `InvalidationNotReinstated`, preservation's `LossIsFaultLocal` and `Retained`); reach `witnessAckedExcludedRetained`, `witnessSuccessorRefusesAcked`, `witnessFailedCasRetained`, `witnessLostReplyRetained`; mutants `recover-before-page-fence`, `exclusion-at-submission`, `acknowledged-entry-stays-live` | new: coverage with preservation |
 | 2. At a successor's drop of the refused checkpoint, which follows its fence of every coverage page and writes none, that tenure's coverage covers every acknowledged invalidation (catalog entry G3 of the cold fallback's specification) | `join-coverage-preserve-safety` (`DropCovered`, `AcksAgree`); reach `witnessFallbackKeepsAcked`; mutant `fallback-before-page-fence` | new: coverage with preservation's fallback; the cold incarnation's own fences and fills need a third coverage tenure and are outside this instance |
 | 3. The possibly named set under exact-version Publishes and Confirms, unknown outcomes, shrink and slot quarantine | `prefix-safety`, `prefix-run-cxA2f`, `prefix-run-confirmExact`, `prefix-mutant-shrink-ignores-later`, `prefix-mutant-timeout-frees-slot` | prefix alone |
 | 3. Payload, row and tombstone-block quarantine, barrier-gated reuse, release of rows and of tombstone blocks below the new cut only at a settling acknowledgment, and one owner per unit | `preserve-safety` (`Partition`, `FreeUnexposed`, `CutsOwned`), `preserve-run-releaseReuse`, `preserve-run-journalWrap`, `preserve-mutant-release-named-rows`, `preserve-mutant-shrink-drops-named`, `preserve-mutant-reuse-after-grace` | preservation, Publish-only shrink: cited, discharged at that abstraction |
@@ -4590,17 +4651,20 @@ not return the shortest trace, and trace lengths vary between runs.
 run, and its count is from a run of that text; `witnessFallbackKeepsAcked`
 and `fallback-before-page-fence` came with the fallback, whose 1,014 more
 distinct states the `join-coverage-preserve-safety` row counts, and their
-steps are from a run of that text:
+steps are from a run of that text; `acknowledged-entry-stays-live`, whose
+acknowledgment adds the entry to `acked` and leaves it live, is from one
+run of this text on aarch64:
 
 | Projection | Witnesses (steps) | Mutants (property, steps) |
 |---|---|---|
 | capture-suffix | `witnessSavedExcluded` (18), `witnessSavedKept` (16), `witnessReuseAfterDurable` (24), `witnessLostMidPass` (11), `witnessAbandonedRecovered` (15), `witnessRefusedInPass` (12) | `release-ignores-hold` (`AllocatorHonorsHold`, 10), `pass-published-at-completion` (`CutIsCapture`, 15) |
-| coverage-preserve | `witnessAckedExcludedRetained` (18), `witnessSuccessorRefusesAcked` (19), `witnessFailedCasRetained` (18), `witnessLostReplyRetained` (18), `witnessFallbackKeepsAcked` (19) | `recover-before-page-fence` (`ExclusionCovered`, 12), `exclusion-at-submission` (`ExclusionCovered`, 16), `fallback-before-page-fence` (`DropCovered`, 14) |
+| coverage-preserve | `witnessAckedExcludedRetained` (18), `witnessSuccessorRefusesAcked` (19), `witnessFailedCasRetained` (18), `witnessLostReplyRetained` (18), `witnessFallbackKeepsAcked` (19) | `recover-before-page-fence` (`ExclusionCovered`, 12), `exclusion-at-submission` (`ExclusionCovered`, 16), `fallback-before-page-fence` (`DropCovered`, 14), `acknowledged-entry-stays-live` (`InvalidationNotReinstated`, 8) |
 | prefix-saturation | `witnessReuseAfterSettle` (8), `witnessConfirmSettles` (8), `witnessPendingKeepsFloor` (4), `witnessUnknownNamedRecovered` (5) | `floor-on-unknown-outcome` (`ReachableHistoryIntact`, 7), `floor-at-capture` (`ReachableHistoryIntact`, 6) |
 
 The 23 TLC join cases and `join-typecheck` took 544 seconds at eight
 workers on a shared development workstation, one case at a time, before the
-fallback's two cases; these are not lane measurements.
+fallback's two cases and the `acknowledged-entry-stays-live` mutant; these
+are not lane measurements.
 
 ### What the joins establish
 
@@ -11598,7 +11662,7 @@ states nothing for 28.
 | `mint-mutant-mint-from-the-read-phase` | `mint` from the read phase, the model's form of the plant `MintWithoutBump` | `MintAfterBump` | `NoEpochReuse` |
 | `mint-mutant-lost-reply-adopts-the-record` | a slot whose reply is lost adopts the record's higher `E` at its stop, in a directed run of 14 actions: two slots read one `E`, the first commits and crosses, the second's refusal is never delivered, and it adopts and crosses under the same session | `NoEpochReuse` | `MintAfterBump`, `EndedMintsNothing` |
 | `mint-mutant-late-reply-acknowledges` | a slot stopped with its outcome unknown accepts its reply | `EndedMintsNothing` | `MintAfterBump` |
-| `mint-mutant-late-reply-acknowledges-outside-the-flight` | the same change | `MintAfterBump`: `acks` counts a reply accepted in flight | `EndedMintsNothing` |
+| `mint-mutant-late-reply-acknowledges-outside-the-flight` | the sender accepts its reply's first delivery in any phase, so a slot stopped with its outcome unknown accepts its reply | `MintAfterBump`: `acks` counts a reply accepted in flight | `EndedMintsNothing` |
 | `mint-mutant-stopped-slot-mints` | a slot stopped behind its accepted acknowledgment mints | `EndedMintsNothing` | none: the commit and the acknowledgment are present |
 | `mint-mutant-reply-to-another-slot-acknowledges` | a reply that reached another slot acknowledges its sender | `MintAfterBump`, the commit present | none |
 | `mint-mutant-second-copy-acknowledges` | the sender accepts a second copy behind a first that reached another slot | `MintAfterBump`: `acks` counts first deliveries | none |
