@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 13 |
+| Revision | 14 |
 | Status | DRAFT |
 | Outcome | Each shard past the unserved bound has the runbook of its cause open, or is escalated with its records retained. This procedure changes nothing. |
 | Applies to / excludes | A shard whose record stands and whose owner has served nothing for longer than the bound, whatever its class. Excludes a shard whose clock stands still. Six inputs stop it: a warm-up (`warm-up-unended`), a directory that the loop did not admit (`sources-unread`), a zone with no fresh host report (`host-silent`), an unread record (`store-unread`), which is the zone's census for every shard of the zone and for one shard its own record, its active volume's, its spare's, its replacement receipt or that receipt's volume, a failed read of its owner's report, and a refused report of its owner (`report-forged` for its tag, `report-schema` for its schema). No other row names two of them: a failed read of the owner's report while the last report is still fresh, and a report refused for another reason than those two. |
@@ -40,10 +40,11 @@ row that reads `Served` while its owner withholds. No ticket names such a shard 
 shows each outage, as a number from the outage's first survey until 30 surveys have read the shard served.
 
 The clock reads the owner's report and no client's. Behind a takeover, a planned handoff or a drain the shard's
-new owner is another process on another host and answers at another address, and a client process names one owner
+new owner is another process on another host and answers at another address, and a client process reaches the
+hosts that its one slot lists and no other
 ([the hosted client's guide](../../agents/hosted-client.md#one-owner-a-process-and-what-one-owner-holds)). So
 once the new owner's entry reads serving, the zone reads the shard served and this page stays silent, while each
-client process that names the former owner reads nothing of the shard. No row of the alarm catalog reads a
+client process whose slot does not list the new owner reads nothing of the shard. No row of the alarm catalog reads a
 client's state. One ticket fires in this state: `owner-stalled`, once the new owner's `entries.served` showed no
 rise over six reports, and it fires on an idle owner too
 ([RB-blocker](RB-blocker.md#step-t1-confirm-the-stall)). The sign that tells the two apart stands at the client,

@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 83 |
+| Revision | 84 |
 | Status | DRAFT |
 | Outcome | Each shard of the plan moved to its recorded standby on the same volume and serves warm there, or it resumed in place on its owner before the withdrawal, or, after a withdrawal whose transfer write did not move the record, its owner restarted once on its own tenure and serves there, or a confirmed non-enqueue (`Closed` or `Full`) stopped the procedure at step 2 with no action admitted for that submission, or the gate refused the handoff at step 2 and the procedure stopped there: the gate admitted no action for it and this procedure wrote nothing, a read of the shard record issued after the refusal names the owner at step 1's `(g, E)` or a tenure that another writer recorded since step 1's read, from which a handoff starts again at step 1, and the escalation stays open where the reason reads `receipts`; a drained host takes no new role, and a drain in which a designation gave it a standby role is not complete: it stays open at step 5's escalation. |
 | Applies to / excludes | A planned transfer of one shard to the standby its record names, and a drain of one host (every shard it owns, one handoff at a time). Excludes a deploy wave's restarts in place ([RB-wave](RB-wave.md)) and the replacement of a host ([RB-host-replacement](RB-host-replacement.md)). |
@@ -696,11 +696,14 @@
 - **Effect:** REVERSIBLE
 - **Precondition:** a read of the shard record issued behind the withdrawal that step 3 watched names the
   target owner. The target is another owner process, on another host, and answers at the address of its own
-  network interface. A client process names
-  one owner: its configuration holds one peer and one slot, and a process takes one start
+  network interface. A client process reaches the hosts that its one slot lists and no other: its
+  configuration holds one slot, with one client and one peer for each host the slot lists, and a process
+  takes one start
   ([the hosted client's guide](../../agents/hosted-client.md#one-owner-a-process-and-what-one-owner-holds)).
-  So from the withdrawal on, each client process that names the former owner reads nothing of the shard,
-  whatever the target serves. Three things end that: this step's start of the process toward the target; a
+  A client process whose slot lists the target follows the shard there with no restart. So from the
+  withdrawal on, each client process whose slot does not list the target reads nothing of the shard,
+  whatever the target serves. A unit over `kestrike-client` is such a process: its one slot lists its one
+  peer. Three things end that: this step's start of the process toward the target; a
   second client process of the same service that stood ready toward the target ahead of the handoff (Expected
   invariant); or the shard's return to the former owner (Rollback or roll-forward). Behind a takeover no
   step 3 ran: this step then opens on a read of the shard record that names the new owner, beside a shard row
