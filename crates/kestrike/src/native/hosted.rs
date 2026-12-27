@@ -1895,10 +1895,12 @@ pub(crate) fn within<T: Send + 'static>(
 /// # Errors
 ///
 /// The error of a write or a flush the stream refused, `WriteZero` for a
-/// stream that took only part of the line, and `TimedOut` where [`within`]
+/// write that took zero bytes while bytes of the line remained, and `TimedOut` where [`within`]
 /// gave no result or `slot` held no stream. `TimedOut` does not show that
 /// the line is missing from the stream: a line can go out whole in time
 /// and its result still miss the caller's wait.
+/// After a short write, `write_all` retries with the remaining bytes.
+/// A stream that takes part of the line and then blocks past `bound` gives `TimedOut`.
 pub(crate) fn printed(
     slot: &mut Option<Stream>,
     line: String,
