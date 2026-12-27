@@ -5003,22 +5003,30 @@ fn another_type_at_the_second_report() -> World {
 /// its self preempt, on a reservation of another type. The request's target is then the record's
 /// `(g, owner, E)` behind the bump, and what the role read returned is the record's ahead of it: the two differ
 /// in `E`, so the row tells the one field from the other.
+///
+/// In the row behind it the caller's stop fails, as a stop that is not proven, and the intake refuses. The
+/// handover does not wait on the stop's answer: the intake is still called once behind the stop. No park follows
+/// the stop's error, so the incarnation leaves no park's end, the request comes back in the end and the cell
+/// still holds the `Starting` status.
 #[test]
 fn a_restart_s_request_is_handed_over_and_publishes_nothing() {
     let ahead = unheld_park::unrecorded_registrant;
-    // Each row's world, its intake's answer, the refusal's check and the bumps the restart commits.
-    let rows: [(fn() -> World, Answer, RecoveryCheck, u32); 4] = [
-        (ahead, Answer::Takes, RecoveryCheck::NotHolding, 0),
-        (ahead, Answer::Refuses, RecoveryCheck::NotHolding, 0),
-        (ahead, Answer::Unwinds, RecoveryCheck::NotHolding, 0),
+    // Each row's world, its intake's answer, the refusal's check, the bumps the restart commits and whether the
+    // caller's stop fails.
+    let rows: [(fn() -> World, Answer, RecoveryCheck, u32, bool); 5] = [
+        (ahead, Answer::Takes, RecoveryCheck::NotHolding, 0, false),
+        (ahead, Answer::Refuses, RecoveryCheck::NotHolding, 0, false),
+        (ahead, Answer::Unwinds, RecoveryCheck::NotHolding, 0, false),
         (
             another_type_at_the_second_report,
             Answer::Takes,
             RecoveryCheck::NotSole,
             1,
+            false,
         ),
+        (ahead, Answer::Refuses, RecoveryCheck::NotHolding, 0, true),
     ];
-    for (at, (world, answer, check, bumps)) in rows.into_iter().enumerate() {
+    for (at, (world, answer, check, bumps, unproven)) in rows.into_iter().enumerate() {
         let world = world();
         let link: &'static Link = Box::leak(Box::default());
         let (shard, holder) = (inputs().shard(), *inputs().holder());
@@ -5050,6 +5058,7 @@ fn a_restart_s_request_is_handed_over_and_publishes_nothing() {
                 }
             }),
             park: &mut park,
+            unproven,
             ..Drive::plain()
         };
         let ran = incarnation(&world, link, drive);
@@ -5076,23 +5085,40 @@ fn a_restart_s_request_is_handed_over_and_publishes_nothing() {
             ended: Label::Retire,
         };
         assert_eq!(*held.borrow(), [retiring], "row {at}: the one request");
+        let stopped = match &ending.stopped {
+            Stopped::Custody(stopped) => Some(*stopped),
+            Stopped::Nothing(_) => None,
+        };
+        let proven = if unproven { Err(()) } else { Ok(()) };
+        assert_eq!(stopped, Some(proven), "row {at}: the caller's stop");
         let starting = Some(Phase::Starting);
+        // A stop that failed is followed by no park, so the trace ends at the intake's call.
+        let calls = [
+            ("stop", starting, 0),
+            ("intake", starting, 0),
+            ("park", starting, 1),
+            ("park", None, 1),
+        ];
+        let (calls, events) = match unproven {
+            false => (&calls[..], &["told", "stop", "park", "park"][..]),
+            true => (&calls[..2], &["told", "stop"][..]),
+        };
         assert_eq!(
             *trace.borrow(),
-            [
-                ("stop", starting, 0),
-                ("intake", starting, 0),
-                ("park", starting, 1),
-                ("park", None, 1),
-            ],
+            calls,
             "row {at}: what the cell and the intake held at each call"
         );
         let kept = (answer != Answer::Takes).then_some(retiring);
         assert_eq!(ending.unreceived.as_deref(), kept.as_ref(), "row {at}");
         assert_eq!(
             (&ran.events[..], ending.left),
-            (&["told", "stop", "park", "park"][..], Some(Exit::Stopped)),
-            "row {at}: the park runs to its stop request"
+            (events, (!unproven).then_some(Exit::Stopped)),
+            "row {at}: the park runs to its stop request, and no park follows a stop that failed"
+        );
+        assert_eq!(
+            cell(),
+            unproven.then_some(Phase::Starting),
+            "row {at}: the status no park took still stands in the cell"
         );
         assert!(ending.unpublished.is_none(), "row {at}");
     }
