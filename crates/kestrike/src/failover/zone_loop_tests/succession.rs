@@ -1535,3 +1535,29 @@ fn a_draining_host_takes_no_attach_event_and_no_shard_until_it_is_active_again()
         );
     }
 }
+
+#[test]
+fn an_attached_disk_that_a_whole_listing_shows_off_its_bound_instance_takes_no_shard() {
+    let waits = |first: DiskEntry| NoDisk::Elsewhere(first.volume);
+    let detached = created(Reach::Attached);
+    let first = detached.1[1];
+    waits_then_moves(detached, ("detached", waits(first)), |cell, on| {
+        let world = &mut cell.fixture.world;
+        match on {
+            true => world.detach(first.volume, instance(4)),
+            false => world.attach(first.volume, instance(4)),
+        }
+    });
+    let shared = created(Reach::Attached);
+    waits_then_moves(shared, ("attached twice", waits(first)), |cell, on| {
+        let world = &mut cell.fixture.world;
+        match on {
+            true => world.attach(first.volume, instance(6)),
+            false => world.detach(first.volume, instance(6)),
+        }
+    });
+    let (mut cell, [_, first, _]) = created(Reach::Attached);
+    cell.fixture.world.faults.volumes = true;
+    ticks(&mut cell, 1);
+    moved_to(&cell, 1, &first, FIRST + 1);
+}

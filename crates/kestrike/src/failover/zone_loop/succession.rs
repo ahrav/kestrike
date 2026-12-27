@@ -149,8 +149,13 @@ pub(crate) fn crossing(
     if misstated(&stated(&view.hosts), disk.host, instance) || moving.holds(disk.host) {
         return Crossing::Wait(Blocker::OwnerNotReady);
     }
+    let shown = || view.listing(volume).unwrap_or_default();
+    let alone = || matches!(shown(), [listed] if listed == instance.as_str());
     match event {
         None => Crossing::Attach(disk.host, instance),
+        Some(_) if record.reach == Reach::Attached && view.volumes.is_ok() && !alone() => {
+            Crossing::Unfit(NoDisk::Elsewhere(volume))
+        }
         Some(_) => Crossing::Supersede(disk.host),
     }
 }
