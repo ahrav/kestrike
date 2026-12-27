@@ -2109,28 +2109,38 @@ fn a_discharge_behind_the_stop_counts_an_entry_only_while_something_of_its_reque
     assert_eq!(table.lend(64).unwrap_err(), Refusal::Stopped);
 }
 
-/// A discharge drops the cancel that no turn took, with the request it named. On an open table a get that the polling side answered behind its caller's cancel, with its retirement still owed and the cancel's notice untaken, is gone behind the discharge: the table holds no work for a turn and hands out no cancel, and the entry, whose buffer is home, takes the next request at the next generation.
+/// A discharge drops each cancel that no turn took, with the request it named, and only an entry whose buffer is home is free behind it. On an open table of two entries the polling side holds two gets that their callers cancelled: it answered the first, whose retirement is still owed, and it holds the second's buffer, with its terminal owed. Behind the discharge the table counts neither entry, holds no work for a turn and hands out no cancel. The first entry, whose buffer is home, takes the next request at the next generation. The second, whose buffer went with the polling side, takes none, so a further get is refused `Busy` with one of the two entries in use.
 #[test]
-fn a_discharge_drops_the_cancel_no_turn_took_and_frees_an_entry_owed_its_retirement_alone() {
-    let mut table = Table::new(1, LIMITS);
-    let ticket = get(&mut table, 1, 10, 90).unwrap();
+fn a_discharge_drops_each_cancel_no_turn_took_and_frees_only_an_entry_whose_buffer_is_home() {
+    let mut table = Table::new(2, LIMITS);
+    let [answered, held] = [1, 2].map(|mark| get(&mut table, mark, 10, 90).unwrap());
     let (started, answer) = start(&mut table, 20, Outcome::Complete);
-    assert!(table.cancel(ticket));
+    let _gone = begin(&mut table, 20);
+    assert!(table.cancel(answered) && table.cancel(held));
     assert_eq!(
         table.publish(started, answer, 30),
         Ok(false),
         "the cancel came ahead of the answer"
     );
-    assert!(table.waiting(), "the cancel waits for a turn");
-    assert_eq!(table.counters(), counters(1, 0, 1));
+    assert!(table.waiting(), "two cancels wait for a turn");
+    assert_eq!(table.counters(), counters(2, 0, 1));
     table.discharge();
     assert_eq!(table.counters(), counters(0, 0, 1));
-    assert!(!table.waiting(), "the cancel went with the polling side");
+    assert!(!table.waiting(), "the cancels went with the polling side");
     assert!(table.next(40).is_none());
-    let next = get(&mut table, 2, 41, 90).unwrap();
+    let next = get(&mut table, 3, 41, 90).unwrap();
     let after = Ticket {
-        entry: ticket.entry,
-        generation: ticket.generation + 1,
+        entry: answered.entry,
+        generation: answered.generation + 1,
     };
-    assert_eq!(next, after, "the freed entry takes the next request");
+    assert_eq!(
+        next, after,
+        "the entry whose buffer is home takes the next request"
+    );
+    assert_eq!(
+        get(&mut table, 4, 42, 90),
+        Err(Refusal::Busy),
+        "the entry whose buffer went with the polling side takes none"
+    );
+    assert_eq!(table.counters(), counters(1, 1, 1));
 }

@@ -1804,7 +1804,7 @@ fn a_loan_and_a_taken_completion_held_across_the_stop_stay_usable_and_return_the
     assert_eq!(handle.counters().entries_in_use, 0);
 }
 
-/// A stop whose release shows no proven stop of the port gives the requests it finds pending no outcome: the report names none, the request stays pending behind the stop, and it ends at its own deadline.
+/// A stop whose release shows no proven stop of the port gives the requests it finds pending no outcome and discharges none: the report names none, each request stays pending behind the stop and ends at its own deadline, and the entry of a get the driver held stays occupied behind its taken and dropped completion. Two gets stand at the stop: one the driver took behind a session with an owner that takes no further turn, its admission published, and one that still waits in its entry.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -1814,8 +1814,14 @@ fn a_stop_with_no_proven_port_stop_writes_no_outcome_and_its_request_ends_at_its
     let gate: Arc<Gate> = Arc::default();
     let runtime = link_up(None, &gate, Custody::Unproven);
     let handle = runtime.handle();
-    let _shut = gate.stall();
+    // The session is up, the owner takes no further turn, and the turns behind the first get offer it to the engine and publish its admission.
+    gate.passed(8);
+    gate.silent.store(true, Ordering::SeqCst);
     let deadline_us = handle.now_us() + 2_000_000;
+    let held = handle.get([0x61; 32], 0, deadline_us);
+    let held = held.expect("the table takes the get").ticket;
+    gate.passed(8);
+    let _shut = gate.stall();
     let submitted = handle.get(KEY, 0, deadline_us);
     let ticket = submitted.expect("the table takes the get").ticket;
     let stopper = thread::spawn(move || runtime.stop());
@@ -1835,6 +1841,19 @@ fn a_stop_with_no_proven_port_stop_writes_no_outcome_and_its_request_ends_at_its
     let expired = done(handle.wait(ticket));
     assert_eq!(expired.outcome(), Outcome::Expired);
     assert!(expired.decided_us() >= deadline_us);
+    drop(expired);
+    let driven = done(handle.wait(held));
+    assert_eq!(driven.outcome(), Outcome::Expired);
+    assert!(
+        driven.admitted_us().is_some(),
+        "the premise: a turn drove the get ahead of the stop: {driven:?}"
+    );
+    drop(driven);
+    assert_eq!(
+        handle.counters().entries_in_use,
+        1,
+        "a stop that proved nothing discharges nothing: the entry of the get the driver held stays occupied"
+    );
 }
 
 impl Scripted {
