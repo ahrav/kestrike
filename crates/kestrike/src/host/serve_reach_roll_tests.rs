@@ -106,6 +106,7 @@ enum Composed {
     Absent,
     Admits(u32),
     Reserving,
+    Window(u64),
 }
 
 struct Next {
@@ -127,9 +128,11 @@ impl Composes for Next {
 
 fn next_start(passes: u32) -> Box<dyn Composes> {
     let admitting = Composition::over(specs_with((16, BUFFER), (9, BUFFER), 4096, 2), 1 << 26)
-        .changed(|composition| composition.inputs = Some(limits()));
+        .changed(|composition| composition.inputs = Some(limits()))
+        .changed(|composition| composition.window_us = WINDOW);
     let refusing = Composition::over(specs_with((16, BUFFER), (9, BUFFER), 4096, 2), 1 << 26)
-        .changed(|composition| composition.storage.volume.read_commands = 8);
+        .changed(|composition| composition.storage.volume.read_commands = 8)
+        .changed(|composition| composition.window_us = WINDOW);
     Box::new(Next {
         admitting,
         refusing,
@@ -145,6 +148,19 @@ fn reserving_start() -> Box<dyn Composes> {
     Box::new(Next {
         admitting: reserving(),
         refusing: reserving(),
+        passes: u32::MAX,
+    })
+}
+
+fn windowed_start(window_us: u64) -> Box<dyn Composes> {
+    let windowed = || {
+        Composition::over(specs_with((16, BUFFER), (9, BUFFER), 4096, 2), 1 << 26)
+            .changed(|composition| composition.inputs = Some(limits()))
+            .changed(|composition| composition.window_us = window_us)
+    };
+    Box::new(Next {
+        admitting: windowed(),
+        refusing: windowed(),
         passes: u32::MAX,
     })
 }
@@ -318,6 +334,7 @@ fn incarnation(world: &World, plan: Plan, model: &mut Model) -> Left {
             Composed::Absent => {}
             Composed::Admits(passes) => duties = duties.composing(next_start(passes)),
             Composed::Reserving => duties = duties.composing(reserving_start()),
+            Composed::Window(window_us) => duties = duties.composing(windowed_start(window_us)),
         }
         let mut duties = duties.linked(Linked {
             link,
@@ -779,6 +796,43 @@ fn a_next_driver_that_reports_reservation_limits_holds_a_single_reach_roll_and_t
         assert_eq!(left.started, None, "{reach:?}: {left:?}");
         assert_eq!(left.attempts.2, left.attempts.1, "{reach:?}: no attempt");
         assert_eq!(left.mismatches, [], "{reach:?}: {left:?}");
+    }
+}
+
+#[test]
+fn a_next_serving_window_above_ten_seconds_holds_a_single_reach_roll_and_one_of_ten_seconds_rolls()
+{
+    for reach in reaches() {
+        let world = warm_world(reach);
+        let mut model = warm_model();
+        let plan = Plan {
+            past: 400,
+            composed: Composed::Window(10_000_001),
+            ..rolling(0)
+        };
+        let left = incarnation(&world, plan, &mut model);
+        assert_eq!(left.exit, None, "{reach:?}: {left:?}");
+        assert!(
+            left.due.is_some() && left.bound.is_some(),
+            "{reach:?}: {left:?}"
+        );
+        let above = StartRefusal::Window(10_000_001);
+        assert_eq!(left.refusal, Some(above), "{reach:?}: {left:?}");
+        assert!(!left.drained, "{reach:?}: {left:?}");
+        assert_eq!(left.started, None, "{reach:?}: {left:?}");
+        assert_eq!(left.attempts.2, left.attempts.1, "{reach:?}: no attempt");
+        assert_eq!(left.mismatches, [], "{reach:?}: {left:?}");
+
+        let world = warm_world(reach);
+        let mut model = warm_model();
+        let plan = Plan {
+            composed: Composed::Window(10_000_000),
+            ..rolling(0)
+        };
+        let left = incarnation(&world, plan, &mut model);
+        assert_eq!(left.exit, planned(), "{reach:?}: {left:?}");
+        let rolled = matches!(left.started, Some((ExitKind::Roll { .. }, _)));
+        assert!(rolled && left.resumed.is_none(), "{reach:?}: {left:?}");
     }
 }
 
