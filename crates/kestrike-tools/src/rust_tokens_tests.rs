@@ -343,7 +343,7 @@ fn git(top: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
     Ok(output.stdout)
 }
 
-fn tracked_rust_files(top: &Path) -> Result<Vec<String>, String> {
+pub(crate) fn tracked_rust_files(top: &Path) -> Result<Vec<String>, String> {
     let place = git(
         top,
         &["rev-parse", "--is-inside-work-tree", "--show-prefix"],
@@ -381,7 +381,7 @@ fn tracked_names(listed: &[u8]) -> Result<Vec<String>, String> {
         .collect()
 }
 
-fn tracked_text(top: &Path, name: &str) -> Result<String, String> {
+pub(crate) fn tracked_text(top: &Path, name: &str) -> Result<String, String> {
     let failed = |error: std::io::Error| format!("{name}: {error}");
     let mut parent = top.to_path_buf();
     let components: Vec<&str> = name.split('/').collect();

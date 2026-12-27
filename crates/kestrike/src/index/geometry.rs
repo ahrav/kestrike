@@ -88,6 +88,7 @@ pub struct IndexConfig<'a> {
     /// Each fill BEGIN, a PUT's or a local fill's through `Storage::begin_fill`, draws one record from its key's shard and refuses `FillSlotsFull` when that shard holds none Free, whatever the other shards hold.
     /// A record stays occupied from its grant until fill service frees it, after its owner departs.
     /// Owner start checks the pooled capacity `min(sum(F[s]), lease_limit / 2)` against `puts`: the record term `puts <= sum(F[s])` is necessary for every BEGIN at the PUT cap to find a record, and the lease term `lease_limit / 2` bounds the fills reserved at once.
+    /// With joins on and a record in some table, owner start also holds its lookup work to the largest `F[s]`: a GET's join scans its shard's whole table behind the proved miss, one paid visit for each record, so start refuses a `lookup_work` below `max(F[s]) + 14 + 15 (1 + depth)` by `OwnerError::LookupWork`, the least miss at `11 + 15 (1 + depth)` and the least join at `max(F[s]) + 3`. A larger table asks a larger lookup work.
     ///
     /// A sizing model places the keys of `L + D` occupied records independently and uniformly on `S` enabled shards of `fills` records each.
     /// `L` counts the other live attempts holding a record: at most `puts - 1` PUTs, run-waiters included, plus every local fill until fill service frees its record; `D` counts departed records awaiting release by fill service.
@@ -242,6 +243,8 @@ pub struct ValidatedIndex {
     /// The enabled shards in shard order; routing reduces a hash into this
     /// list so a disabled shard is never selected.
     enabled: Box<[EnabledShard]>,
+    load: Ratio,
+    overflow: Ratio,
     depth: usize,
     batch_max: usize,
     /// `F[s]` per shard, in shard order; zero for a shard without a table.
@@ -359,6 +362,8 @@ impl IndexConfig<'_> {
         Ok(ValidatedIndex {
             shards: shards.into_boxed_slice(),
             enabled: enabled.into_boxed_slice(),
+            load,
+            overflow: self.overflow,
             depth,
             batch_max: self.batch_max,
             fills: self.fills.into(),
@@ -457,6 +462,14 @@ impl ValidatedIndex {
     /// Shards routing may select, in index order.
     pub fn enabled(&self) -> &[EnabledShard] {
         &self.enabled
+    }
+
+    pub fn load(&self) -> Ratio {
+        self.load
+    }
+
+    pub fn overflow(&self) -> Ratio {
+        self.overflow
     }
 
     /// Overflow links a chain may follow, `D`.

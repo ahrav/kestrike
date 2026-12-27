@@ -1,6 +1,7 @@
 use super::binder::{BindError, BindRequest, EniRequest};
 use super::binder_tests::{ALLOWLISTED, PEERS, neighbors_untouched, new_binder, untouched};
 use super::eni::{EniClass, EniClasses, EniError};
+use super::fake_links;
 use super::fixture::{ENI, ENI_MAC, ENS6_ADDRESS, ENS6_LINK, FakeKernel, FakeMetadata, Fixture};
 
 pub(super) const ROUTES: &str = "ip -4 -o route show table all dev ens6";
@@ -816,7 +817,7 @@ fn assert_reads_alone(binder: &super::binder::Binder<FakeKernel>) {
     let listing = |run: &String| {
         let words: Vec<&str> = run.split(' ').collect();
         let object = (words.iter()).position(|word| !word.starts_with('-') && *word != "ip");
-        object.is_some_and(|at| words.get(at + 1) == Some(&"show"))
+        run == fake_links::VERSION || object.is_some_and(|at| words.get(at + 1) == Some(&"show"))
     };
     assert!(
         !runs.is_empty() && runs.iter().all(listing),

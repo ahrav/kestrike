@@ -2,7 +2,8 @@
 //! replaced whole by a rename so a reader sees one tick's complete file.
 //!
 //! - `status.json` (format [`FORMAT`]) renders the tick's `ZoneStatus`: per shard its state, blocker, closed
-//!   cause, census target, exposure, overdue flag and class, and per zone the census length and cap, the cap below the
+//!   cause, census target, exposure, overdue flag, `moved` (`null` or an object with `count` and `last_us`) and
+//!   class, and per zone the census length and cap, the cap below the
 //!   shard count, in-flight count, holds, verdict counts, source completeness, count of unnamed volumes, deploy gate
 //!   state and reason, tick and start time. The census length, the cap below the shard count, the in-flight count,
 //!   the verdict counts, the count of unnamed volumes and the gate are `null` on a tick whose `ZoneStatus` holds
@@ -11,30 +12,49 @@
 //!   own values under their variant names, and a shard's class is the one the status builder counted for it on the
 //!   same tick ([`Tick::classes`]), under its variant name; this module adds no classification. Beside them it names the zone, the tick's start and end on the loop's clock
 //!   and whether the tick ran longer than `tick_us`, the tick's wall-clock time, the directory version the tick
-//!   admitted, and the store client: `"Admitted"`, or `"ClientWithdrawn"` with the alarm that withdrew it.
+//!   admitted, and the store client: `"Admitted"`, or `"ClientWithdrawn"` with the alarm that withdrew it. The
+//!   member `run` holds the facts the run read at its start ([`Run`]), and `directory_read` the outcome of the
+//!   tick's read of the directory file ([`DirectoryRead`]).
 //! - `status.sealed` holds the tick's reconciler status: the zone part the loop's builder returned for the tick,
 //!   sealed by the status writer, in the encoding `failover::report::status` defines.
+//!
+//! The document reports status to the operator. The zone loop, each gate and each takeover decide from the store
+//! and the loop's sources alone.
 
 use std::collections::BTreeMap;
-use std::fs::{self, File, OpenOptions};
+use std::ffi::OsStr;
+use std::fmt;
 use std::io::{self, Write};
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::fd::{AsFd, AsRawFd};
 use std::path::PathBuf;
 
+use kestrike::bind::HeldDirectory;
 use kestrike::failover::loss::Phase;
-use kestrike::failover::report::status::{Class, SCHEMA, StoreAlarm, ZonePart};
+use kestrike::failover::records::Host;
+use kestrike::failover::report::ReportError;
+use kestrike::failover::report::status::{Class, MAX_LEN, SCHEMA, StatusKey, StoreAlarm, ZonePart};
+use kestrike::failover::rollout::GateReading;
+#[cfg(doc)]
 use kestrike::failover::zone_loop::Tick;
-use kestrike::failover::zone_loop::observe::Source;
+use kestrike::failover::zone_loop::config::ZoneConfig;
+use kestrike::failover::zone_loop::directory::MAX_HOSTS;
+use kestrike::failover::zone_loop::directory::SuccessionRefusal;
+use kestrike::failover::zone_loop::observe::{Source, ZoneView};
 use kestrike::failover::zone_loop::status::{ShardState, ShardStatus, ZoneStatus};
+use kestrike::net::ownership::Shard;
 use kestrike::storage::store::StoreError;
 use serde_json::{Map, Value, json};
 
+use crate::check;
+use crate::directory::DirectoryError;
+use crate::file::{self, Access, FileError};
 use crate::part;
-use crate::state::within;
 
-pub const FORMAT: u32 = 7;
+pub const FORMAT: u32 = 12;
 pub const JSON: &str = "status.json";
 pub const SEALED: &str = "status.sealed";
+/// The service manager sets this variable to one invocation ID for every process of a unit's invocation.
+pub const INVOCATION: &str = "INVOCATION_ID";
 
 pub fn schema_line() -> String {
     format!("status_schema={SCHEMA}")
@@ -58,6 +78,7 @@ pub fn name(state: &ShardState) -> &'static str {
         ShardState::Closed => "Closed",
         ShardState::StandbyUnknown => "StandbyUnknown",
         ShardState::StandbySilent => "StandbySilent",
+        ShardState::StandbyUnhealthy => "StandbyUnhealthy",
         ShardState::OwnerUnknown => "OwnerUnknown",
         ShardState::VolumeImpaired => "VolumeImpaired",
         ShardState::LossUnconfirmed => "LossUnconfirmed",
@@ -109,6 +130,7 @@ fn write_fields(state: &ShardState, fault: Option<&str>, row: &mut Map<String, V
         | ShardState::Closed
         | ShardState::StandbyUnknown
         | ShardState::StandbySilent
+        | ShardState::StandbyUnhealthy
         | ShardState::OwnerUnknown
         | ShardState::VolumeImpaired
         | ShardState::LossUnconfirmed
@@ -127,6 +149,8 @@ fn shard(status: &ShardStatus, fault: Option<&str>) -> Value {
     write_fields(&status.state, fault, &mut row);
     let blocker = status.blocker.map(|blocker| format!("{blocker:?}"));
     row.insert("blocker".into(), json!(blocker));
+    let limit = status.limit.map(|limit| format!("{limit:?}"));
+    row.insert("limit".into(), json!(limit));
     let closed = status.closed.map(|closed| format!("{closed:?}"));
     row.insert("closed".into(), json!(closed));
     let target = status.target.map(|target| {
@@ -146,7 +170,162 @@ fn shard(status: &ShardStatus, fault: Option<&str>) -> Value {
     );
     let past = unserved.is_some_and(|held| held.past);
     row.insert("unserved_past".into(), json!(past));
+    let moved =
+        (status.moved).map(|moved| json!({ "count": moved.count, "last_us": moved.last_us }));
+    row.insert("moved".into(), json!(moved));
     Value::Object(row)
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn gate(reading: &GateReading) -> Value {
+    let abandoned = reading.abandoned.iter().map(|row| {
+        json!({
+            "id": hex(&row.id.bytes()),
+            "host": row.host.get(),
+            "shard": row.shard.get(),
+            "generation": row.generation.get(),
+            "attempts": row.attempts,
+            "exiting": row.exiting,
+        })
+    });
+    let release = reading.release.as_ref().map(|held| {
+        json!({
+            "id": held.release.to_string(),
+            "target": hex(&held.target),
+            "until_us": held.until_us,
+            "on_target": held.on_target,
+            "canary_released": held.canary_released,
+            "color": held.color.0,
+            "done": held.done.iter().map(|color| color.0).collect::<Vec<_>>(),
+        })
+    });
+    json!({
+        "state": format!("{:?}", reading.state),
+        "reason": reading.reason.map(|reason| format!("{reason:?}")),
+        "hold_alarm": reading.hold_alarm,
+        "unreleased": reading.unreleased,
+        "transfers": reading.transfers,
+        "moves": reading.moves,
+        "rebuilt": reading.rebuilt,
+        "halt": reading.halt.map(|reason| format!("{reason:?}")),
+        "abandoned": abandoned.collect::<Vec<_>>(),
+        "abandoned_omitted": reading.abandoned_omitted,
+        "abandoned_rows": reading.abandoned_rows,
+        "rows_max": MAX_HOSTS,
+        "release": release,
+    })
+}
+
+/// `Run` supplies the fields of the JSON `run` member.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Run {
+    invocation: Option<String>,
+    directory: PathBuf,
+    debt_max_us: u64,
+    detach_settle_us: u64,
+}
+
+impl Run {
+    /// `Run::of` stores `invocation` as `Some` when it contains exactly 32 lowercase hexadecimal digits and as
+    /// `None` otherwise.
+    pub fn of(config: &ZoneConfig, invocation: Option<&OsStr>) -> Self {
+        let id = |text: &&str| {
+            text.len() == 32
+                && text
+                    .bytes()
+                    .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+        };
+        Self {
+            invocation: invocation
+                .and_then(OsStr::to_str)
+                .filter(id)
+                .map(str::to_owned),
+            directory: config.directory.clone(),
+            debt_max_us: config.debt_max_us,
+            detach_settle_us: config.detach_settle_us,
+        }
+    }
+
+    /// The `run` member represents a non-UTF-8 `directory` path as JSON `null`.
+    fn member(&self) -> Value {
+        json!({
+            "invocation": self.invocation,
+            "directory": self.directory.to_str(),
+            "debt_max_us": self.debt_max_us,
+            "detach_settle_us": self.detach_settle_us,
+        })
+    }
+}
+
+/// `DirectoryRead` represents the directory outcome reported for one tick.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DirectoryRead {
+    /// The version the loop admitted.
+    Admitted(u64),
+    /// `Check` stores the label reported in the `check` field: `Syntax`, `Format`, `Value`, or a `Debug`
+    /// representation.
+    Check(String),
+    Succession(SuccessionRefusal),
+    /// `Unread` preserves the `io::ErrorKind` from `FileError::Io`.
+    Unread(io::ErrorKind),
+    Unstated,
+}
+
+impl DirectoryRead {
+    pub fn failed(unread: &check::Unread) -> Self {
+        let error = match unread {
+            check::Unread::Zone { .. } => return Self::Check("Zone".to_owned()),
+            check::Unread::File(error) => error,
+        };
+        match error {
+            DirectoryError::File(FileError::Io(error)) => Self::Unread(error.kind()),
+            DirectoryError::File(
+                check @ (FileError::Relative
+                | FileError::NotRegular
+                | FileError::Owner
+                | FileError::Writable
+                | FileError::Shared
+                | FileError::Procfs
+                | FileError::TooLarge(_)),
+            ) => Self::Check(format!("{check:?}")),
+            DirectoryError::Syntax(_) => Self::Check("Syntax".to_owned()),
+            DirectoryError::Format(_) => Self::Check("Format".to_owned()),
+            DirectoryError::Disks(_) => Self::Check("Disks".to_owned()),
+            DirectoryError::Value(_) => Self::Check("Value".to_owned()),
+            DirectoryError::Refused(refusal) => Self::Check(format!("{refusal:?}")),
+        }
+    }
+
+    pub fn observed(zone: &Result<ZoneView, Source>) -> Self {
+        match zone {
+            Ok(view) => Self::Admitted(view.directory.version()),
+            Err(Source::Succession(refusal)) => Self::Succession(*refusal),
+            Err(source @ Source::Directory) => Self::Check(format!("{source:?}")),
+            Err(Source::Store(_)) => Self::Unstated,
+        }
+    }
+
+    fn version(&self) -> Option<u64> {
+        match self {
+            Self::Admitted(version) => Some(*version),
+            Self::Check(_) | Self::Succession(_) | Self::Unread(_) | Self::Unstated => None,
+        }
+    }
+
+    fn member(&self) -> Value {
+        match self {
+            Self::Admitted(version) => json!({ "outcome": "admitted", "version": version }),
+            Self::Check(check) => json!({ "outcome": "refused", "check": check }),
+            Self::Succession(refusal) => {
+                json!({ "outcome": "refused", "succession": format!("{refusal:?}") })
+            }
+            Self::Unread(kind) => json!({ "outcome": "unread", "kind": format!("{kind:?}") }),
+            Self::Unstated => Value::Null,
+        }
+    }
 }
 
 /// What one tick's status reports beside its `ZoneStatus`.
@@ -155,8 +334,8 @@ pub struct Context<'a> {
     pub zone: u16,
     /// The store client's alarm after the tick.
     pub alarm: StoreAlarm,
-    /// The version of the directory the tick admitted, `None` when it admitted none.
-    pub directory: Option<u64>,
+    pub run: &'a Run,
+    pub read: &'a DirectoryRead,
     /// The tick's start on the loop's clock.
     pub now_us: u64,
     /// The tick's end on the loop's clock: the reading after the tick's survey and seal.
@@ -204,34 +383,7 @@ impl Unread {
     }
 }
 
-impl<'a> Context<'a> {
-    /// The context of `tick` in `zone`, which started at `now_us` and ended at `ended_us` on the loop's clock, under
-    /// the tick period `tick_us`, and started at `wall_us` on the wall clock. `unread` holds the counts
-    /// [`Unread::count`] returned for the tick's status. Its `fault` is `None`; the run sets it from the tick's
-    /// failed reads.
-    pub fn of(
-        tick: &'a Tick,
-        zone: u16,
-        (now_us, ended_us): (u64, u64),
-        tick_us: u64,
-        wall_us: u64,
-        unread: &'a BTreeMap<u32, u64>,
-    ) -> Self {
-        let view = tick.survey.observation().zone.as_ref().ok();
-        Self {
-            zone,
-            alarm: tick.part.store.alarm,
-            directory: view.map(|view| view.directory.version()),
-            now_us,
-            ended_us,
-            tick_us,
-            wall_us,
-            classes: &tick.classes,
-            unread,
-            fault: None,
-        }
-    }
-
+impl Context<'_> {
     /// The tick's duration on the loop's clock.
     pub fn duration_us(&self) -> u64 {
         self.ended_us.saturating_sub(self.now_us)
@@ -250,8 +402,7 @@ impl<'a> Context<'a> {
 ///
 /// # Panics
 ///
-/// If `context.classes` and `status.shards` differ in length. Rows pair with classes by place, and [`Context::of`]
-/// holds one class for each row of its tick's own survey status.
+/// The function panics if `context.classes` and `status.shards` differ in length.
 ///
 /// `document` also panics if `part` names another zone than `context` or another tick than `status`, or if
 /// `context.unread` holds no count for an `Unobserved` row.
@@ -288,6 +439,9 @@ pub fn document(status: &ZoneStatus, part: &ZonePart, context: &Context) -> Valu
     let cap_below = status
         .cap_below
         .map(|below| json!({ "cap": below.cap, "shards": below.shards }));
+    let holder =
+        |(shard, host): &(Shard, Host)| json!({ "shard": shard.get(), "host": host.get() });
+    let holders = (status.holders.as_ref()).map(|held| held.iter().map(holder).collect::<Vec<_>>());
     json!({
         "format": FORMAT,
         "zone": context.zone,
@@ -297,13 +451,16 @@ pub fn document(status: &ZoneStatus, part: &ZonePart, context: &Context) -> Valu
         "overran": context.overran(),
         "observed_us": context.now_us,
         "observed_at_us": context.wall_us,
-        "directory_version": context.directory,
+        "run": context.run.member(),
+        "directory_version": context.read.version(),
+        "directory_read": context.read.member(),
         "client": client(alarm),
         "store_alarm": format!("{alarm:?}"),
         "census": status.census,
         "cap": status.cap,
         "cap_below": cap_below,
         "inflight": status.inflight,
+        "unit_holders": holders,
         "owed": status.owed,
         "holds": {
             "warm_up": status.holds.warm_up,
@@ -318,12 +475,7 @@ pub fn document(status: &ZoneStatus, part: &ZonePart, context: &Context) -> Valu
             "store": complete.store,
         },
         "unnamed_volumes": status.unnamed,
-        "gate": status.gate.map(|(state, reason)| {
-            json!({
-                "state": format!("{state:?}"),
-                "reason": reason.map(|reason| format!("{reason:?}")),
-            })
-        }),
+        "gate": status.gate.as_ref().map(gate),
         "shards": rows.collect::<Vec<_>>(),
         "part": part::view(part),
     })
@@ -357,10 +509,14 @@ pub fn line(status: &ZoneStatus, context: &Context) -> String {
     let zone = context.zone;
     let mut states: BTreeMap<&str, usize> = BTreeMap::new();
     let mut blockers: BTreeMap<String, usize> = BTreeMap::new();
+    let mut limits: BTreeMap<String, usize> = BTreeMap::new();
     for row in &status.shards {
         *states.entry(name(&row.state)).or_insert(0) += 1;
         if let Some(blocker) = row.blocker {
             *blockers.entry(format!("{blocker:?}")).or_insert(0) += 1;
+        }
+        if let Some(limit) = row.limit {
+            *limits.entry(format!("{limit:?}")).or_insert(0) += 1;
         }
     }
     let holds = status.holds;
@@ -371,7 +527,7 @@ pub fn line(status: &ZoneStatus, context: &Context) -> String {
         _ => format!("{}({alarm:?})", client(alarm)),
     };
     format!(
-        "tick={} zone={zone} shards={} states={} blockers={} census={} cap={} inflight={} owed={} holds={} complete={} client={store_client}",
+        "tick={} zone={zone} shards={} states={} blockers={} limits={} census={} cap={} inflight={} owed={} holds={} complete={} client={store_client}",
         status.tick,
         status.shards.len(),
         listed(states.iter().map(|(name, count)| format!("{name}:{count}"))),
@@ -380,6 +536,7 @@ pub fn line(status: &ZoneStatus, context: &Context) -> String {
                 .iter()
                 .map(|(name, count)| format!("{name}:{count}"))
         ),
+        listed(limits.iter().map(|(name, count)| format!("{name}:{count}"))),
         status
             .census
             .map_or("-".to_owned(), |census| census.to_string()),
@@ -407,20 +564,69 @@ pub(crate) fn staged(name: &str) -> String {
     format!(".{name}.staged")
 }
 
+/// The first condition of [`sealed_stamp`] that a state directory's `status.sealed` failed.
+#[derive(Debug)]
+pub enum Unstamped {
+    Absent,
+    /// The entry failed [`file::read`]'s checks of a private regular file of at most [`MAX_LEN`] bytes, or its open
+    /// or its read failed.
+    Unread(FileError),
+    /// `StatusReader::accept` refused the file's bytes under the run's writer and key.
+    Refused(ReportError),
+}
+
+impl fmt::Display for Unstamped {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Absent => write!(f, "the state directory holds no {SEALED}"),
+            Self::Unread(error) => {
+                write!(
+                    f,
+                    "the state directory's {SEALED} could not be read ({error})"
+                )
+            }
+            Self::Refused(error) => write!(
+                f,
+                "the state directory's {SEALED} does not verify as a status of this run's writer ({error:?})"
+            ),
+        }
+    }
+}
+
+/// Returns the seal stamp of `status.sealed` in the open state directory `directory`, the last status a run
+/// published there. The file must be a private regular file of at most [`MAX_LEN`] bytes whose bytes
+/// `StatusReader::accept` verifies under `key` as a status of `writer`.
+///
+/// # Errors
+///
+/// [`Unstamped`] with the first condition that failed.
+pub fn sealed_stamp(
+    directory: &HeldDirectory,
+    writer: Host,
+    key: StatusKey,
+) -> Result<u64, Unstamped> {
+    let held = directory.as_fd().as_raw_fd();
+    let path = PathBuf::from(format!("/proc/thread-self/fd/{held}")).join(SEALED);
+    let bytes = match file::read(&path, MAX_LEN as u64, Access::Private) {
+        Ok(bytes) => bytes,
+        Err(FileError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
+            return Err(Unstamped::Absent);
+        }
+        Err(error) => return Err(Unstamped::Unread(error)),
+    };
+    key.sealed_at(writer, &bytes).map_err(Unstamped::Refused)
+}
+
 /// `stage` writes and syncs `bytes` only to an inode it creates at the staged name of `name`, so an existing link
 /// at the staged path cannot redirect the write.
-fn stage(directory: &File, name: &str, bytes: &[u8]) -> io::Result<PathBuf> {
-    let staged = within(directory, &staged(name));
-    match fs::remove_file(&staged) {
+fn stage(directory: &HeldDirectory, name: &str, bytes: &[u8]) -> io::Result<String> {
+    let staged = staged(name);
+    match directory.unlink(OsStr::new(&staged)) {
         Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
         _ => {}
     }
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(&staged)?;
+    let flags = libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_NONBLOCK;
+    let mut file = directory.entry(OsStr::new(&staged), flags, 0o600)?;
     file.write_all(bytes)?;
     file.sync_all()?;
     Ok(staged)
@@ -438,7 +644,11 @@ fn named(name: &str) -> impl Fn(io::Error) -> io::Error + '_ {
 ///
 /// `publish` prefixes staging, rename, removal and directory sync errors with the affected status file's name.
 /// Staging errors preserve the previously published files.
-pub fn publish(directory: &File, document: &Value, sealed: Option<&[u8]>) -> io::Result<()> {
+pub fn publish(
+    directory: &HeldDirectory,
+    document: &Value,
+    sealed: Option<&[u8]>,
+) -> io::Result<()> {
     let mut text = serde_json::to_vec_pretty(document).map_err(io::Error::other)?;
     text.push(b'\n');
     let json = stage(directory, JSON, &text).map_err(named(JSON))?;
@@ -446,17 +656,21 @@ pub fn publish(directory: &File, document: &Value, sealed: Option<&[u8]>) -> io:
         .map(|bytes| stage(directory, SEALED, bytes).map_err(named(SEALED)))
         .transpose()?;
     match seal {
-        Some(staged) => fs::rename(&staged, within(directory, SEALED)).map_err(named(SEALED))?,
-        None => match fs::remove_file(within(directory, SEALED)) {
+        Some(staged) => directory
+            .rename(OsStr::new(&staged), OsStr::new(SEALED))
+            .map_err(named(SEALED))?,
+        None => match directory.unlink(OsStr::new(SEALED)) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => {
                 return Err(named(SEALED)(error));
             }
             _ => {}
         },
     }
-    directory.sync_all().map_err(named(SEALED))?;
-    fs::rename(&json, within(directory, JSON)).map_err(named(JSON))?;
-    directory.sync_all().map_err(named(JSON))
+    directory.sync().map_err(named(SEALED))?;
+    directory
+        .rename(OsStr::new(&json), OsStr::new(JSON))
+        .map_err(named(JSON))?;
+    directory.sync().map_err(named(JSON))
 }
 
 #[cfg(test)]

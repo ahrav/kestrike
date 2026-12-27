@@ -5147,6 +5147,80 @@ fn the_identity_of_a_held_child_answers_for_that_child_and_signals_it() {
     assert!(spared(second), "the second child of the leader's group");
 }
 
+#[test]
+fn a_forked_child_sends_its_own_process_descriptor_to_its_parent() {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::os::unix::process::CommandExt;
+
+    let pair = || {
+        let mut ends = [-1; 2];
+        let kind = libc::SOCK_SEQPACKET | libc::SOCK_CLOEXEC | libc::SOCK_NONBLOCK;
+        // SAFETY: `socketpair` writes two descriptors into `ends`, which outlives the call.
+        let made = unsafe { libc::socketpair(libc::AF_UNIX, kind, 0, ends.as_mut_ptr()) };
+        assert_eq!(made, 0, "a socket pair opens");
+        // SAFETY: `socketpair` returned two open descriptors, and each `OwnedFd` takes sole
+        // ownership of one.
+        unsafe { (OwnedFd::from_raw_fd(ends[0]), OwnedFd::from_raw_fd(ends[1])) }
+    };
+    let reporting = |sender: &OwnedFd| {
+        let sender = sender.as_raw_fd();
+        let mut command = Command::new("sleep");
+        command.arg("600");
+        // SAFETY: `sent_own` must use only async-signal-safe operations between `fork` and
+        // `execve`.
+        unsafe { command.pre_exec(move || super::sent_own(sender)) };
+        command.spawn()
+    };
+    let (report, reported) = pair();
+    assert!(
+        super::received(&report).is_none(),
+        "an empty queue holds no descriptor"
+    );
+    let mut child = reporting(&reported).expect("the child starts behind its report");
+    let first = super::received(&report).expect("the report holds a descriptor");
+    let again = super::received(&report).expect("the report stays queued");
+    for descriptor in [&first, &again] {
+        // SAFETY: `fcntl` with `F_GETFD` takes two integers and touches no memory of the caller.
+        let flags = unsafe { libc::fcntl(descriptor.as_raw_fd(), libc::F_GETFD) };
+        assert!(flags >= 0 && flags & libc::FD_CLOEXEC != 0, "{flags}");
+    }
+    let sent = super::killed_through(&again);
+    if sent.is_err() {
+        let _ = child.kill();
+    }
+    let status = child.wait().expect("the case reaps its child");
+    sent.expect("the descriptor names a process");
+    assert_eq!(
+        status.signal(),
+        Some(libc::SIGKILL),
+        "the descriptor names the child that sent it"
+    );
+    let reaped = super::killed_through(&first).map_err(|error| error.raw_os_error());
+    assert_eq!(reaped, Err(Some(libc::ESRCH)), "behind the child's reap");
+    let (report, reported) = pair();
+    // SAFETY: `report` keeps the socket descriptor open throughout the `shutdown` call.
+    let shut = unsafe { libc::shutdown(report.as_raw_fd(), libc::SHUT_RDWR) };
+    assert_eq!(shut, 0, "the receiving socket shuts down");
+    drop(report);
+    match reporting(&reported) {
+        Err(refused) => assert_eq!(refused.raw_os_error(), Some(libc::EPIPE), "{refused}"),
+        Ok(mut started) => {
+            let _ = started.kill();
+            let _ = started.wait();
+            panic!("a child started behind a report to a closed peer");
+        }
+    }
+    let (report, reported) = pair();
+    let byte = [0_u8];
+    // SAFETY: `send` reads one byte of `byte`, which outlives the call.
+    let sent = unsafe { libc::send(reported.as_raw_fd(), byte.as_ptr().cast(), 1, 0) };
+    assert_eq!(sent, 1, "the byte is sent");
+    assert!(
+        super::received(&report).is_none(),
+        "a message of one byte holds no descriptor"
+    );
+}
+
 /// When leader identification fails, the stop error preserves the cause's kind and names the
 /// leader, the call, and the cause. It names the Linux 5.4 minimum only for errors indicating
 /// missing pidfd support: `ENOSYS` from `pidfd_open` or `EINVAL` from `waitid` on the leader's
@@ -5295,6 +5369,11 @@ fn a_stop_whose_open_finds_no_descriptor_or_memory_kills_the_group_by_the_id() {
             .spawn();
         let mut member = Held::new(member.expect("a child in this process's group starts"));
         let unled = super::stop_opened(&mut member, &brief, &mut |_| Err(refusal(libc::EMFILE)));
+        assert!(
+            matches!(unled, Err(super::Unstopped::Failed(_))),
+            "{grace:?}"
+        );
+        let unled = unled.map_err(std::io::Error::from);
         assert_eq!(unled.map_err(|error| error.kind()), Err(kind), "{grace:?}");
         assert!(
             member.pinned.reaped(),
@@ -5313,6 +5392,11 @@ fn a_stop_whose_open_finds_no_descriptor_or_memory_kills_the_group_by_the_id() {
         let mut second = beside(&child);
         let pid = child.id();
         let stopped = super::stop_opened(&mut child, &stop, &mut |_| Err(refusal(code)));
+        assert!(
+            matches!(stopped, Err(super::Unstopped::Failed(_))),
+            "{code}"
+        );
+        let stopped = stopped.map_err(std::io::Error::from);
         let cause = refusal(code);
         let words = format!(
             "the leader {pid} could not be held by a process descriptor, so the stop requested SIGKILL \
@@ -5387,6 +5471,11 @@ fn a_stop_whose_open_is_refused_ends_before_any_signal() {
             None => Ok(OwnedFd::from(std::fs::File::open("/dev/null")?)),
         };
         let stopped = super::stop_opened(&mut child, &stop, &mut opened);
+        assert!(
+            matches!(stopped, Err(super::Unstopped::Refused(_))),
+            "{code:?}"
+        );
+        let stopped = stopped.map_err(std::io::Error::from);
         let cause = refusal(code.unwrap_or(libc::EBADF));
         let words =
             format!("the group of the leader {pid} was not stopped: {call}: {cause}{named}");
@@ -5495,7 +5584,8 @@ fn an_error_of_a_read_names_its_file_and_keeps_the_kind_of_the_failed_call() {
             Row::NoView => (failed(&status, libc::ENOENT), true),
             Row::ViewIsADirectory => {
                 std::fs::create_dir(&status).expect("made");
-                (failed(&status, libc::EISDIR), true)
+                let words = format!("{}: it is no regular file", status.display());
+                (refused(words), true)
             }
             Row::ViewOfAnotherId => {
                 view(own + 1);
@@ -7265,36 +7355,51 @@ fn a_hooked_start_runs_its_settings_hook_and_searches_from_the_childs_directory(
         OsString::from(format!("{long}:bin")),
     )];
     let mut settings = 0;
-    let child = super::spawned_hooked(
-        OsStr::new("tool"),
-        &environ,
-        super::Overlong::Skipped,
-        &mut |command| {
-            settings += 1;
-            command
-                .current_dir(&scratch.0)
-                .stdin(Stdio::null())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped());
-            // SAFETY: the hook runs in the forked child before `exec` and calls `umask` alone,
-            // which takes one integer, touches no memory of the caller and is async-signal-safe.
-            unsafe {
-                command.pre_exec(|| {
-                    libc::umask(0o027);
-                    Ok(())
-                });
-            }
-            Ok(())
-        },
-    )
-    .expect("the hooked start finds the program");
-    let done = super::captured_within(child, Duration::from_secs(60), &Interrupt::new())
-        .expect("the case records no signal")
-        .expect("the child's output reads")
-        .expect("the child exits within its minute");
-    assert!(done.status.success(), "{:?}", done.status);
-    assert_eq!(String::from_utf8_lossy(&done.stdout), "bin/tool 0027");
-    assert_eq!(settings, 1, "the hooked start settles one command");
+    let mut printed = |mask: Option<libc::mode_t>| {
+        let child = super::spawned_hooked(
+            OsStr::new("tool"),
+            &environ,
+            super::Overlong::Skipped,
+            &mut |command| {
+                settings += 1;
+                command
+                    .current_dir(&scratch.0)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped());
+                let Some(mask) = mask else {
+                    return Ok(());
+                };
+                // SAFETY: the hook runs in the forked child before `exec` and calls `umask` alone,
+                // which takes one integer, touches no memory of the caller and is async-signal-safe.
+                unsafe {
+                    command.pre_exec(move || {
+                        libc::umask(mask);
+                        Ok(())
+                    });
+                }
+                Ok(())
+            },
+        )
+        .expect("the hooked start finds the program");
+        let done = super::captured_within(child, Duration::from_secs(60), &Interrupt::new())
+            .expect("the case records no signal")
+            .expect("the child's output reads")
+            .expect("the child exits within its minute");
+        assert!(done.status.success(), "{:?}", done.status);
+        String::from_utf8_lossy(&done.stdout).into_owned()
+    };
+    let inherited = printed(None);
+    let mask = if inherited == "bin/tool 0027" {
+        0o077
+    } else {
+        0o027
+    };
+    let hooked = printed(Some(mask));
+    assert!(inherited.starts_with("bin/tool 0"), "{inherited}");
+    assert_ne!(inherited, hooked, "the hook's mask is the inherited one");
+    assert_eq!(hooked, format!("bin/tool {mask:04o}"));
+    assert_eq!(settings, 2, "each hooked start settles one command");
     let refused = super::spawned_hooked(
         OsStr::new("tool"),
         &environ,
@@ -7355,6 +7460,20 @@ fn a_hooked_start_refuses_a_sigchld_action_that_reaps_children() {
             FORKS.load(std::sync::atomic::Ordering::SeqCst),
             0,
             "the refused start forked a child"
+        );
+        let cleared = crate::restart::sigchld_set(libc::SIG_DFL, 0);
+        let cleared = cleared.map_err(|error| error.raw_os_error());
+        assert_eq!(
+            cleared,
+            Ok((libc::SIG_DFL, false)),
+            "the role clears SA_NOCLDWAIT"
+        );
+        let (missing, _) = started();
+        let missing = missing.expect_err("the program is missing");
+        assert_eq!(missing.raw_os_error(), Some(libc::ENOENT), "{missing}");
+        assert!(
+            FORKS.load(std::sync::atomic::Ordering::SeqCst) > 0,
+            "the counter missed the fork of an admitted start"
         );
         return;
     }
@@ -7716,4 +7835,32 @@ fn the_skip_lists_the_candidates_of_the_entries_below_path_max_bytes_in_order() 
     assert_eq!(list("a/t", &long), Ok(vec!["a/t".to_owned()]));
     let name = "n".repeat(libc::NAME_MAX as usize + 1);
     assert_eq!(list(&name, "/x"), Err(Some(libc::ENAMETOOLONG)));
+}
+
+#[test]
+fn a_fifo_at_the_view_s_name_ends_the_read_with_no_wait_for_a_writer() {
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let scratch = crate::paths::tests::Scratch::new("view-fifo");
+    let status = scratch.0.join("self/status");
+    std::fs::create_dir(scratch.0.join("self")).expect("made");
+    let name = std::ffi::CString::new(status.as_os_str().as_encoded_bytes()).expect("no NUL");
+    // SAFETY: `name` is a NUL-terminated path that outlives the call.
+    let made = unsafe { libc::mkfifo(name.as_ptr(), 0o600) };
+    assert_eq!(made, 0, "the FIFO is made");
+    let (root, own) = (scratch.0.clone(), std::process::id());
+    let (told, read) = std::sync::mpsc::channel();
+    std::thread::spawn(move || told.send(super::own_view(&root, own)));
+    let seen = read.recv_timeout(Duration::from_secs(5));
+    let writer = std::fs::OpenOptions::new()
+        .write(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(&status);
+    let error = seen
+        .expect("the read waited for a writer")
+        .expect_err("a FIFO is no view");
+    drop(writer);
+    assert_eq!(error.kind(), std::io::ErrorKind::InvalidData, "{error}");
+    let words = format!("{}: it is no regular file", status.display());
+    assert_eq!(error.to_string(), words);
 }

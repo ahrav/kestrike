@@ -39,7 +39,7 @@ fn surveyed(cell: &mut Cell) -> Tick {
     part_tick(cell)
 }
 
-fn round(cell: &mut Cell) -> (Tick, Vec<Outcome>) {
+pub(super) fn round(cell: &mut Cell) -> (Tick, Vec<Outcome>) {
     let tick = surveyed(cell);
     let outcomes = cell.actuate(&tick.survey);
     cell.after_actuate();
@@ -52,7 +52,7 @@ fn round_unactuated(cell: &mut Cell) -> Tick {
     tick
 }
 
-fn row_of(tick: &Tick, number: u32) -> (ShardState, Option<Blocker>) {
+pub(super) fn row_of(tick: &Tick, number: u32) -> (ShardState, Option<Blocker>) {
     let rows = &tick.survey.status().shards;
     let row = rows.iter().find(|row| row.shard.get() == number).unwrap();
     (row.state, row.blocker)
@@ -65,7 +65,7 @@ fn waited_on_the_owner(outcomes: &[Outcome], number: u32) -> bool {
     })
 }
 
-fn create_unstarted(cell: &mut Cell, number: u32, owner: Host) {
+pub(super) fn create_unstarted(cell: &mut Cell, number: u32, owner: Host) {
     let store = cell.store().clone();
     let client = Client::open(AsProvisioner(store.clone()), MemLog::default()).unwrap();
     let created = ShardRecord {
@@ -75,9 +75,18 @@ fn create_unstarted(cell: &mut Cell, number: u32, owner: Host) {
         spare: None,
         ..record()
     };
-    Reconciler::new(client).create_shard(created).unwrap();
+    Reconciler::new(client)
+        .create_shard_witnessed(created)
+        .unwrap();
     let mut reconciler = Reconciler::new(reconciler_client(&store));
-    reconciler.provision(volume(number), layout()).unwrap();
+    reconciler
+        .provision(
+            shard(number),
+            volume(number),
+            layout(),
+            crate::failover::records::Reach::Shared,
+        )
+        .unwrap();
     reconciler
         .record_attach(volume(number), owner, ERA)
         .unwrap();
@@ -152,7 +161,7 @@ fn a_new_shard_counts_once_its_first_owner_reads_lost_and_not_while_the_owner_li
     assert_ne!(cell.shard(1).owner, first);
     create_unstarted(&mut cell, 2, first);
     assert_eq!(cell.shard(2).attempts, 0);
-    assert_eq!(cell.volume(2).shard, None);
+    assert_eq!(cell.volume(2).shard, Some(shard(2)));
     assert!(receipt(&cell, 2).is_none());
     for _ in 0..8 {
         let (tick, _) = round(&mut cell);

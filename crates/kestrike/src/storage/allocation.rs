@@ -294,7 +294,7 @@ impl<'s, P: Platform> ExtentReservation<'s, P> {
         let Some(pool) = self.storage.live_pool() else {
             return true;
         };
-        abandon(pool, self.id, Owned::Filling, 0, false, None).1
+        abandon(pool, self.id, Owned::Filling, 0, Departure::Unmapped, None).1
     }
 
     /// Binds the slot's record for `key` and `expires_at_ticks` with the
@@ -464,6 +464,14 @@ pub(crate) enum Owned {
     Resident,
 }
 
+/// `Departure` classifies how a resident's mapping ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Departure {
+    Unmapped,
+    Evicted,
+    Expired,
+}
+
 impl Owned {
     fn slot_state(self) -> SlotState {
         match self {
@@ -530,22 +538,14 @@ pub(crate) fn abandon(
     id: AllocationId,
     from: Owned,
     marks: u64,
-    evicted: bool,
+    cause: Departure,
     counted: Option<u64>,
 ) -> (RetireOutcome, bool) {
     pool.prefetch_slot(id.slot.0);
     if let Ok(access) = pool.try_lock_quiet() {
         // Either answer of the retirement ends the hold through `release`, so its drop is a panic in the retirement, on a malformed slot word or on tables it cannot trust, and that drop poisons the gate also when a thread that was already unwinding took it.
         let mut access = access.poison_on_unwind();
-        let retired = retire_held(
-            pool,
-            &mut access.tables(),
-            id,
-            from,
-            marks,
-            evicted,
-            counted,
-        );
+        let retired = retire_held(pool, &mut access.tables(), id, from, marks, cause, counted);
         access.release();
         if retired {
             return (RetireOutcome::Recorded, true);
@@ -580,7 +580,7 @@ pub(crate) fn retire_held(
     id: AllocationId,
     from: Owned,
     marks: u64,
-    evicted: bool,
+    cause: Departure,
     counted: Option<u64>,
 ) -> bool {
     let slot = id.slot.0;
@@ -588,6 +588,7 @@ pub(crate) fn retire_held(
     if !describes(pool, from_state, id) {
         return false;
     }
+    let (evicted, expired) = (cause != Departure::Unmapped, cause == Departure::Expired);
     if tables.step(slot) != 0 {
         let Ok(mut capture) = pool.capture_membership_guard() else {
             return false;
@@ -636,7 +637,11 @@ pub(crate) fn retire_held(
         }
     };
     tables.mark_retired(slot);
-    tables.domain.retired_units += u64::from(units);
+    if expired && tables.apart_fits(u64::from(units), pool.image.apart_limit) {
+        tables.charge_apart(slot, units);
+    } else {
+        tables.domain.retired_units += u64::from(units);
+    }
     match from {
         Owned::Filling => {
             // Reserved bytes reach retired through resident, in this

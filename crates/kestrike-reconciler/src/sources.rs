@@ -24,7 +24,7 @@ use kestrike::failover::zone_loop::sources::{
     InstanceSource, ListedVolume, ReportSource, Unreachable, VolumeSource,
 };
 use kestrike::storage::store::dynamo::{Exchange, Fault};
-use kestrike::storage::store::{Item, Version, Write};
+use kestrike::storage::store::{Item, Key, Version, Watermark, WatermarkLog, Write};
 
 /// The report source that answers `Unreachable` for every host.
 #[derive(Debug, Clone, Copy, Default)]
@@ -109,7 +109,13 @@ impl Failures {
 
 /// The run's clock with the longest time between two of its readings since the last [`Marks::take`]. The run
 /// and the sources it reads through share one, so they mark one tick's progress.
-pub struct Marks<C>(RefCell<(C, Option<u64>, u64)>, Cell<Spans>);
+pub struct Marks<C>(RefCell<Readings<C>>, Cell<Spans>);
+
+struct Readings<C> {
+    clock: C,
+    last: Option<u64>,
+    longest: Result<u64, String>,
+}
 
 /// [`Spans`] attributes the interval between successive loop-clock readings to the source that ends the interval.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -118,6 +124,8 @@ pub struct Spans {
     pub volumes_us: u64,
     pub store_us: u64,
     pub store_reads: u64,
+    pub watermark_us: u64,
+    pub watermark_raises: u64,
 }
 
 impl Spans {
@@ -133,25 +141,42 @@ impl Spans {
         self.store_us = self.store_us.saturating_add(took_us);
         self.store_reads = self.store_reads.saturating_add(1);
     }
+
+    fn watermark(&mut self, took_us: u64) {
+        self.watermark_us = self.watermark_us.saturating_add(took_us);
+        self.watermark_raises = self.watermark_raises.saturating_add(1);
+    }
 }
 
 impl<C: FnMut() -> io::Result<u64>> Marks<C> {
     pub fn new(clock: C) -> Rc<Self> {
-        Rc::new(Self(RefCell::new((clock, None, 0)), Cell::default()))
+        let readings = Readings {
+            clock,
+            last: None,
+            longest: Ok(0),
+        };
+        Rc::new(Self(RefCell::new(readings), Cell::default()))
     }
 
-    /// Reads the clock. A failed reading counts as the longest time.
     pub fn mark(&self) -> io::Result<u64> {
-        let (clock, last, longest) = &mut *self.0.borrow_mut();
-        let now = clock().inspect_err(|_| *longest = u64::MAX)?;
-        if let Some(last) = last.replace(now) {
+        let readings = &mut *self.0.borrow_mut();
+        let now = match (readings.clock)() {
+            Ok(now) => now,
+            Err(error) => {
+                if readings.longest.is_ok() {
+                    readings.longest = Err(error.to_string());
+                }
+                return Err(error);
+            }
+        };
+        if let (Some(last), Ok(longest)) = (readings.last.replace(now), &mut readings.longest) {
             *longest = (*longest).max(now.saturating_sub(last));
         }
         Ok(now)
     }
 
     fn read(&self, add: fn(&mut Spans, u64)) -> io::Result<u64> {
-        let before = self.0.borrow().1;
+        let before = self.0.borrow().last;
         let now = self.mark()?;
         let mut spans = self.1.get();
         add(
@@ -168,13 +193,19 @@ impl<C: FnMut() -> io::Result<u64>> Marks<C> {
     }
 
     /// The longest time between two readings since the last call.
-    pub fn take(&self) -> u64 {
-        std::mem::take(&mut self.0.borrow_mut().2)
+    ///
+    /// # Errors
+    ///
+    /// `take` returns the error text from the first failed clock reading since the previous `take`.
+    pub fn take(&self) -> Result<u64, String> {
+        std::mem::replace(&mut self.0.borrow_mut().longest, Ok(0))
     }
 
-    /// The longest time between two readings since the last [`Marks::take`].
-    pub fn still_us(&self) -> u64 {
-        self.0.borrow().2
+    pub fn late(&self, bound_us: u64) -> bool {
+        match &self.0.borrow().longest {
+            Ok(longest) => *longest > bound_us,
+            Err(_) => true,
+        }
     }
 }
 
@@ -206,7 +237,13 @@ fn word(fault: &Fault) -> String {
             let bare = code
                 .rsplit_once('#')
                 .map_or(code.as_str(), |(_, bare)| bare);
-            bare.escape_debug().to_string()
+            // The `#` prefix distinguishes store codes named `Transport` or `Unsent` from the exchange faults of
+            // the same names.
+            let mark = match bare {
+                "Transport" | "Unsent" => "#",
+                _ => "",
+            };
+            format!("{mark}{}", bare.escape_debug())
         }
         Fault::Transport => "Transport".to_owned(),
         Fault::Unsent => "Unsent".to_owned(),
@@ -231,6 +268,42 @@ impl<X: Exchange, C: FnMut() -> io::Result<u64>> Exchange for Noted<X, C> {
 
     fn namespace(&self) -> Namespace {
         self.exchange.namespace()
+    }
+}
+
+pub struct Timed<L, C> {
+    log: L,
+    marks: Rc<Marks<C>>,
+}
+
+impl<L, C> Timed<L, C> {
+    pub fn new(log: L, marks: &Rc<Marks<C>>) -> Self {
+        Self {
+            log,
+            marks: Rc::clone(marks),
+        }
+    }
+}
+
+impl<L: WatermarkLog, C: FnMut() -> io::Result<u64>> WatermarkLog for Timed<L, C> {
+    fn load(&self) -> io::Result<Watermark> {
+        self.log.load()
+    }
+
+    fn record(&mut self, mark: &Watermark) -> io::Result<()> {
+        let recorded = self.log.record(mark);
+        let _ = self.marks.read(Spans::watermark);
+        recorded
+    }
+
+    fn raise(&mut self, mark: &Watermark, keys: &[Key]) -> io::Result<()> {
+        let raised = self.log.raise(mark, keys);
+        let _ = self.marks.read(Spans::watermark);
+        raised
+    }
+
+    fn reload(&mut self) -> io::Result<Watermark> {
+        self.log.reload()
     }
 }
 
@@ -268,7 +341,7 @@ where
     }
 
     fn late(&mut self) -> bool {
-        self.marks.still_us() > self.late_us
+        self.marks.late(self.late_us)
     }
 }
 
@@ -291,6 +364,10 @@ where
     }
 
     fn late(&mut self) -> bool {
-        self.marks.still_us() > self.late_us
+        self.marks.late(self.late_us)
     }
 }
+
+#[cfg(test)]
+#[path = "sources_tests.rs"]
+mod tests;

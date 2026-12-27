@@ -16,8 +16,16 @@
 //! evidence is taken over a streamed read through a block of fixed size, so the entry's `evidence`
 //! holds the SHA-256 of every byte of a file of any length. Each listing is read through the host
 //! module's reader with a bound, which stops one byte past [`LISTING_BYTES`], and a longer one
-//! fails the role and leaves the case unstarted, with neither count recorded. Behind the start, a
-//! case's two transcripts and the observer's log are read whole.
+//! fails the role and leaves the case unstarted, with neither count recorded. A case's two
+//! transcripts are read whole behind the start, and the observer's log is read whole ahead of the
+//! start and behind it.
+//!
+//! A case whose entry records a mappings file starts with [`RECORD_SHA256`] set to the digest of
+//! the read ahead of its start, the `sha256` of the entry's `mappings`, so the case can hold the
+//! record it acts on to the one the lane read. The lane sets the variable itself, as it sets
+//! `KESTRIKE_EPISODE`: the value is no input of the case, the entry's `inputs` do not hold it, and
+//! a case with no mappings file starts without the variable whatever the lane's own environment
+//! holds under the name.
 
 use std::ffi::OsString;
 use std::fs::{File, OpenOptions};
@@ -46,6 +54,12 @@ use crate::text::{Text, text};
 /// case meets it, and it holds the lane's read of a listing to that size whatever the executable
 /// prints.
 const LISTING_BYTES: usize = 1 << 20;
+
+/// The variable under which a case gets the SHA-256 the lane recorded of its mappings file ahead
+/// of its start, as 64 lowercase hexadecimal digits. The hardware release case reads it under this
+/// name (`crates/kestrike/src/bind/group_hardware_tests.rs`), and the manifest check refuses a case
+/// or a role's `env` that names it.
+const RECORD_SHA256: &str = "KESTRIKE_RECORD_SHA256";
 
 fn string(value: &Value) -> Text {
     match value {
@@ -364,6 +378,12 @@ impl Execution<'_> {
             }
         }
         crate::environ::set(&mut env, "KESTRIKE_EPISODE", self.args.episode.clone());
+        if let Some(Value::Object(facts)) = entry.get("mappings")
+            && let Some(Value::String(digest)) = facts.get("sha256")
+            && let Some(digest) = digest.to_os()
+        {
+            crate::environ::set(&mut env, RECORD_SHA256, digest);
+        }
         let arguments = match hl::case_arguments(case) {
             Ok(arguments) => arguments,
             Err(fault) => return Err(self.faulted(fault)),
@@ -539,6 +559,17 @@ impl Execution<'_> {
             _ => Value::Null,
         };
         entry.insert("closed", closed.clone());
+        // The lane's hold writes `stopped` where the census of the ending step finds a member in
+        // the group of a leader that has ended. Where the group is gone behind the hold's stop,
+        // the entry gains no `custody`. The judge turns down each entry that holds `stopped`, so
+        // a case that would pass with it fails the role here, in either kind of role.
+        let halted = entry.get("stopped").map(|proof| {
+            text!(
+                id,
+                "'s process group was stopped by the lane: ",
+                string(proof)
+            )
+        });
         if role.get("kill").is_some() {
             if entry.get("custody").is_some() && entry.get("killed").is_some() {
                 self.fail(text!(id, "'s process group outlived its scheduled SIGKILL"));
@@ -549,6 +580,8 @@ impl Execution<'_> {
                     " was not killed at its declared point; exit ",
                     shown
                 ));
+            } else if let Some(halted) = halted {
+                self.fail(halted);
             } else if !missing.is_empty() {
                 self.fail(text!(id, " lacks witnesses ", repr(&names(&missing))));
             }
@@ -583,6 +616,10 @@ impl Execution<'_> {
         }
         if entry.get("descendants").is_some() {
             self.fail(text!(id, " left descendants running"));
+            return Ok(());
+        }
+        if let Some(halted) = halted {
+            self.fail(halted);
             return Ok(());
         }
         if !missing.is_empty() {

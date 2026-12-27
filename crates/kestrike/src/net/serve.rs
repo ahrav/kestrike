@@ -1294,6 +1294,11 @@ impl ServeCore {
         }
     }
 
+    pub(super) fn replies_full(&self, peer: PeerId) -> bool {
+        let heads = self.reply_heads.get(usize::from(peer.0));
+        heads.is_some_and(|&(_, len)| len == self.config.replies)
+    }
+
     /// Offers INVALIDATED answering request `request` of key `key` under session `epoch`, for the interval `interval`, to `asker`'s reply ring and returns whether the ring took it. A full ring takes nothing and counts no drop: the caller decides whether it keeps the answer and offers it again. `asker` names a peer of the core, as every admitted session does.
     #[must_use = "a full ring took nothing, and the caller decides whether it keeps the answer"]
     pub(super) fn queue_invalidated(
@@ -1301,8 +1306,7 @@ impl ServeCore {
         asker: Asker,
         (key, interval): CoverageEntry,
     ) -> bool {
-        let heads = self.reply_heads.get(usize::from(asker.peer.0));
-        if heads.is_some_and(|&(_, len)| len == self.config.replies) {
+        if self.replies_full(asker.peer) {
             return false;
         }
         self.queue_reply(Reply {
