@@ -749,9 +749,9 @@
   session its requests end `OwnerUnavailable`, and it serves the shard from the target's first READY. It
   holds for this one move: the shard's next standby is another host at another address.
 - **Timeout:** the `{wave_progress_us}` of the handoff's action, shared with step 4. The gate counts it from the
-  action's first copy, the first tick behind its admission on which the gate stands rebuilt with no halt and no
-  zone hold ([RB-wave](RB-wave.md) step 3), and this step reads no document that shows that tick: the halt
-  `progress-unverified` is the event that ends the bound.
+  first tick behind the action's admission on which the gate stands rebuilt with no halt and no zone hold
+  ([RB-wave](RB-wave.md) step 3), whether or not a copy of the request has left by then, and this step reads no
+  document that shows that tick: the halt `progress-unverified` is the event that ends the bound.
 - **Deviation:** no holder, or one of the five things is missing: the clients stay at the former owner and
   the target completes no read. The action then stays unreleased, past `{wave_progress_us}` the gate halts
   `progress-unverified`, and it then refuses every handoff of the zone `halted` (step 3's Deviation states the
@@ -967,7 +967,7 @@
   at Report #1. A takeover from the owner's restarted tenure writes `E + 2`; the target's next restart bump at
   `E + 3` is too late for condition 6. A takeover from the admitted tenure writes `E + 1`; the next restart bump
   is at `E + 2`, where completed `lineage` can meet condition 6. A matching exit without `entries.withdrawal`
-  `planned` does not give condition 2. If the action or its retry stays unverified until the gate halts `progress-unverified`, escalate as for the takeover. The gate counts `{wave_progress_us}` from the action's first copy and not from its admission ([RB-wave](RB-wave.md) step 3), so a count from the admission ends early, and the halt is the event.
+  `planned` does not give condition 2. If the action or its retry stays unverified until the gate halts `progress-unverified`, escalate as for the takeover. The gate counts `{wave_progress_us}` from the first tick behind the admission on which it stands rebuilt with no halt and no zone hold, not from the admission ([RB-wave](RB-wave.md) step 3), so a count from the admission ends early, and the halt is the event.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** a second handoff to the former owner, once the shard record names it standby
   and the gate admits the action. Enrollment alone gives neither. Until a survey reads the target's served tenure,

@@ -204,8 +204,10 @@ values at equal versions as bytes by the `Item.val.B` strings of the two saved r
   `entries.recovery.store` and `entries.recovery.next`. For a planned transfer: `entries.exit.status` and the
   exit's operation, or, in an entry of the volume's next process, `entries.ended_exit.status` with
   `entries.ended_exit.operation` and `entries.ended_exit.tenure`, where the ticket `exit-restarting` reads it; a
-  planned transfer's unknown outcome lives in the exit, and its entry sets no
-  `entries.recovery.store`. Where the transfer was seen in a report entry with no alarm, keep that entry and
+  planned transfer's unknown outcome lives in the exit, and the ended process's own entry sets no
+  `entries.recovery.store`. An entry that carries `entries.ended_exit` is a later process's: its recovery fields
+  report that process's own recovery, and an `unknown` store class there is a write of its own with its own path
+  through this procedure, no evidence about the transfer. Where the transfer was seen in a report entry with no alarm, keep that entry and
   its `entries.exit.operation`, or its `entries.ended_exit.operation`, as they were seen: an entry read behind the
   record whose exit and ended exit name another operation, or that holds neither, is another observation. Record it apart; it is no evidence of the write
   that was seen, and the step goes on with the entry as first seen and the record. On this direct-transfer
