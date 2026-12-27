@@ -420,6 +420,9 @@ fn a_full_record_s_slot_host_that_states_another_instance_than_its_row_reads_row
     };
     assert_eq!(survey.plan().mismatched, [record]);
     assert_eq!(survey.plan().parked, []);
+    let unopened = Some(Blocker::NoEligibleHost);
+    let shards = &survey.plan().shards;
+    assert!(parked_under(&survey, 1, unopened), "{shards:?}");
     let outcomes = cell.actuate(&survey);
     cell.after_actuate();
     let refused = [Verdict::Alarm(Reason::RowMismatch)];
