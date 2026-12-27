@@ -46,6 +46,8 @@ struct Left {
     refused_ahead_of_the_exit: u32,
     refused: u32,
     cut: Option<Volume>,
+    under_the_bound_at_the_open: Option<u64>,
+    above_the_cut_at_each_start: Vec<u64>,
 }
 
 fn stream(
@@ -62,6 +64,7 @@ fn stream(
     let (mut changes, mut started, mut cut_volume) = (0_u32, Vec::new(), None::<Volume>);
     let mut published_behind_resume = 0_u32;
     let (mut refused, mut ahead) = (0_u32, 0_u32);
+    let (mut under, mut above) = (None, Vec::new());
     let script = &mut |round: &mut Round<'_, '_>| {
         if cut_volume.is_some() {
             return;
@@ -72,6 +75,8 @@ fn stream(
         }
         if roll_tests::starts() as usize > started.len() {
             started.extend(roll_tests::started_kind());
+            let head = round.storage.with_suffix(|log| log.head()).ok();
+            above.extend(head.map(|head| head.saturating_sub(volume.shard().cut)));
             round.pace.set(device_rounds_from_first_exit);
         }
         let resumed = roll_tests::resumes() > 0;
@@ -85,9 +90,10 @@ fn stream(
             }
             return;
         }
-        if !matches!(round.storage.with_suffix(|log| log.is_open()), Ok(true)) {
+        let Ok(Some((_, short))) = round.storage.with_suffix(|log| log.headroom()) else {
             return;
-        }
+        };
+        under.get_or_insert(short);
         let (n, version) = (sent % KEYS, first_version + sent / KEYS);
         let named = (key(n), version);
         let client = &mut round.clients[0];
@@ -118,6 +124,8 @@ fn stream(
         refused_ahead_of_the_exit: ahead,
         refused,
         cut: cut_volume,
+        under_the_bound_at_the_open: under,
+        above_the_cut_at_each_start: above,
     }
 }
 
@@ -222,4 +230,94 @@ fn a_power_cut_behind_the_resumed_roll_s_publication_restarts_warm_on_every_publ
         .map(|&(n, version)| (Fetched::Complete, object(n, version)))
         .collect();
     assert!(served == expected, "a published object is not served");
+}
+
+const MARGIN: u64 = 32;
+
+fn a_warm_tenure_under_its_bound(
+    under: u64,
+    lead: (Vec<ExitKind>, u64),
+    margin: (Vec<ExitKind>, u64),
+) {
+    for (by_margin, (kinds, above)) in [(false, lead), (true, margin)] {
+        let (plan, bytes, volume) = standby_named();
+        let reach = super::delta_blocks(&plan.layout()) / 2;
+        let chain = [
+            (Role::Fresh, 1),
+            (Role::Restart, SLOW_DEVICE_ROUNDS),
+            (Role::Restart, 1),
+        ];
+        let earlier = (under / MARGIN) as usize;
+        for (tenure, (role, pace)) in chain.into_iter().take(earlier).enumerate() {
+            let paced = (1_000 * tenure as u64, pace);
+            let left = stream(&plan, bytes, (role, &volume), paced, (Cut::Never, true));
+            assert_eq!(left.exit, Exit::Rerun(Rerun::Planned), "tenure {tenure}");
+        }
+        let warm = (Role::Restart, &volume);
+        let left = stream(
+            &plan,
+            bytes,
+            warm,
+            (1_000 * earlier as u64, 1),
+            (Cut::Never, by_margin),
+        );
+        assert_eq!(left.under_the_bound_at_the_open, Some(under), "the premise");
+        assert_eq!(left.exit, Exit::Rerun(Rerun::Planned), "{by_margin}");
+        assert_eq!(left.started, kinds, "{by_margin}: the roll");
+        assert_eq!(
+            (left.checkpoint_changes, left.resumes),
+            (1, 0),
+            "{by_margin}: the tenure's passes and resumes"
+        );
+        assert_eq!(
+            left.above_the_cut_at_each_start,
+            [above],
+            "{by_margin}: the head above the record's cut at the roll's start, within {reach}"
+        );
+        if by_margin {
+            continue;
+        }
+        assert_eq!(
+            left.refused_ahead_of_the_exit, 0,
+            "PUTs refused ahead of the roll"
+        );
+        let wanted: Vec<(u64, u64)> = left.last_published_version.into_iter().collect();
+        assert_eq!(wanted.len() as u64, KEYS);
+        let (mut fetch, mut served) = (None, Vec::new());
+        let script = &mut |round: &mut Round<'_, '_>| {
+            let Some(&(n, _)) = wanted.get(served.len()) else {
+                round.stop.store(true, Ordering::Relaxed);
+                return;
+            };
+            served.extend(get(&mut round.clients[0], &mut fetch, key(n), round.now));
+        };
+        let restart = (Role::Restart, &volume);
+        let (exit, warm) = tenure_by_margin(&plan, bytes, restart, 1, script);
+        assert_eq!((exit, warm), (Exit::Stopped, true));
+        let expected: Vec<_> = (wanted.iter())
+            .map(|&(n, version)| (Fetched::Complete, object(n, version)))
+            .collect();
+        assert!(served == expected, "a published object is not served");
+    }
+}
+
+#[test]
+fn a_warm_tenure_32_blocks_under_its_bound_runs_one_pass_beside_its_fills_and_rolls_with_none() {
+    let (ahead, own) = (
+        ExitKind::Roll { publish: false },
+        ExitKind::Roll { publish: true },
+    );
+    a_warm_tenure_under_its_bound(32, (vec![ahead], 64), (vec![own], 4_067));
+}
+
+#[test]
+fn a_warm_tenure_64_blocks_under_its_bound_runs_one_pass_beside_its_fills_and_rolls_with_none() {
+    let ahead = ExitKind::Roll { publish: false };
+    a_warm_tenure_under_its_bound(64, (vec![ahead], 128), (vec![ahead], 64));
+}
+
+#[test]
+fn a_warm_tenure_96_blocks_under_its_bound_runs_one_pass_beside_its_fills_and_rolls_with_none() {
+    let ahead = ExitKind::Roll { publish: false };
+    a_warm_tenure_under_its_bound(96, (vec![ahead], 192), (vec![ahead], 96));
 }
