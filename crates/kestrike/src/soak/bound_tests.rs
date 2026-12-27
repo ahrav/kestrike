@@ -1185,6 +1185,38 @@ fn a_ledger_capacity_past_the_volume_s_leases_and_reads_is_a_configuration_error
     );
 }
 
+/// A ledger that every attach shape refuses is refused ahead of the first build. The shape a grant below 262,144
+/// bytes selects holds 8 read operations, the fewest of any shape, and both bounds of `admit_reads` grow with
+/// that count. At a pressure of 4 the leases, 8 reads and one fill hold 13 entries, so a capacity of 13 is
+/// refused and 14 passes; 37 leases beside 8 reads leave none of a key's 45 rights, so a pressure of 37 is
+/// refused and 36 passes. An `admit` that reads no shape passes all four on to the first build and its attach.
+#[test]
+fn a_ledger_that_every_attach_shape_refuses_is_a_configuration_error_ahead_of_the_first_build() {
+    let ledger = |pressure, capacity| SoakConfig {
+        pressure,
+        capacity,
+        ..SMOKE
+    };
+    assert_eq!(
+        admit(&ledger(4, 13), &QUICK_BOUND),
+        Err(
+            "capacity: 13 at or below the 13 entries that 4 leases, the 8 read operations of the attach shape \
+             that holds the fewest and one fill hold at once"
+                .to_owned()
+        )
+    );
+    assert_eq!(admit(&ledger(4, 14), &QUICK_BOUND), Ok(()));
+    assert_eq!(
+        admit(&ledger(37, 64), &QUICK_BOUND),
+        Err(
+            "pressure: 37 leases and the 8 read operations of the attach shape that holds the fewest on one \
+             key leave none of its 45 rights for the read the volume refuses"
+                .to_owned()
+        )
+    );
+    assert_eq!(admit(&ledger(36, 64), &QUICK_BOUND), Ok(()));
+}
+
 type Reserved<'s, 'a> = Soak<'s, 'a, TestPlatform, Reserving, Vec<u8>>;
 
 const SOAK_STEP: u64 = 50;
@@ -4512,7 +4544,8 @@ fn a_fifo_receipt_whose_reader_stops_reading_fails_the_run_as_receipt_and_the_so
 /// The scripted run's steps for [`attach_and_drive`]. Attach `k` takes its queue entries and largest transfer from
 /// `grants[k]` and records the requested queue depth. Each attach after the first applies any configured `renamed`
 /// serial and `renumbered` nsid.
-/// Each build records its shape and keeps its storage's log.
+/// Each build records its shape and keeps its storage's log. `activations` counts the calls of the activation
+/// step that [`attached_from`] gives the run.
 struct Steps {
     address: &'static str,
     kind: DeviceKind,
@@ -4532,6 +4565,7 @@ struct Steps {
     first: Log,
     first_shape: AttachShape,
     config: SoakConfig,
+    activations: Rc<Cell<usize>>,
     receipt: Vec<u8>,
     served_buffer: Option<u32>,
     seen_at_second: Option<(usize, bool)>,
@@ -4577,6 +4611,7 @@ impl Steps {
             first: first.clone(),
             first_shape: EBS,
             config: PATIENT,
+            activations: Rc::default(),
             receipt: Vec::new(),
             served_buffer: None,
             seen_at_second: None,
@@ -4687,7 +4722,9 @@ fn attached_from(
         BufferArena<TestPlatform>,
     ),
 ) -> Result<Result<Option<SoakFailure>, String>, String> {
+    let activations = Rc::clone(&steps.activations);
     attached_with(steps, built, |shape| {
+        activations.set(activations.get() + 1);
         Ok(super::bound::Activated {
             session: crate::storage::next_session(),
             records: None,
@@ -5013,6 +5050,59 @@ fn a_ledger_of_16_entries_at_a_pressure_of_4_is_admitted_under_the_shape_a_131_0
     );
 }
 
+/// A ledger that the shape the first grant selects refuses ends the run on the first controller. Over a grant of
+/// 131,072 bytes, whose shape holds 8 read operations, a ledger of 13 entries at a pressure of 4 is refused with
+/// that shape's capacity line behind one attach: no rebuild, no activation and no run line. Under that shape the
+/// leases, the reads and one fill hold `pressure + 9` entries, so a capacity of 12 is refused and 13 passes at a
+/// pressure of 3, and 13 is refused and 14 passes at a pressure of 4. A run that holds the ledger to its bounds
+/// only behind the second attach asks for 40 commands and then 24, and builds a second storage first.
+#[test]
+fn a_ledger_that_the_first_grant_s_shape_refuses_ends_the_run_on_the_first_controller_with_no_rebuild()
+ {
+    const ADDRESS: &str = "scripted:soak-ledger-refused-ahead-of-a-rebuild";
+    let shape = selected(131_072);
+    for (pressure, capacity, admitted) in
+        [(3, 12, false), (3, 13, true), (4, 13, false), (4, 14, true)]
+    {
+        let config = SoakConfig {
+            pressure,
+            capacity,
+            ..PATIENT
+        };
+        assert_eq!(
+            admit_reads(&config, &shape).is_ok(),
+            admitted,
+            "pressure {pressure}, capacity {capacity}"
+        );
+    }
+    let grant = (QUEUE_ENTRIES, 131_072);
+    let (storage, mut steps) = first_steps(ADDRESS, &[grant, grant]);
+    steps.config = SoakConfig {
+        capacity: 13,
+        ..PATIENT
+    };
+    let outcome = attached_over(&mut steps, storage)
+        .expect("the controller stopped, so the run hands its outcome back");
+    assert_eq!(
+        outcome,
+        Err(
+            "capacity: 13 at or below the 13 entries that 4 leases, the attach shape's 8 read operations \
+             and one fill hold at once"
+                .to_owned()
+        )
+    );
+    assert_eq!(steps.requests, [40], "no second attach");
+    assert!(steps.builds.is_empty(), "no rebuild");
+    assert_eq!(
+        steps.activations.get(),
+        0,
+        "a refused ledger spends no attempt"
+    );
+    assert_no_run_line(&steps);
+    assert_unmapped_in_reverse(&steps.first);
+    assert!(!scripted_attached(ADDRESS));
+}
+
 #[test]
 fn a_second_attach_whose_queue_grants_fewer_than_24_commands_ends_the_run_with_the_shape_s_refusal()
 {
@@ -5167,6 +5257,40 @@ fn a_run_over_a_grant_below_the_record_chunk_ends_with_the_shape_s_refusal_behin
         !scripted_device_commanded(),
         "a refused shape reaches the device with no command"
     );
+    assert_unmapped_in_reverse(&steps.first);
+    assert!(!scripted_attached(ADDRESS));
+}
+
+/// A grant that selects no shape holds the ledger to no shape's bounds. Over a grant of 4,096 bytes, below the
+/// record chunk, a ledger of 16 entries at a pressure of 4 ends as a ledger of 48 does: the run activates, which
+/// spends its attempt, and ends with the shape's refusal. A run that holds the ledger to the first build's `ebs`
+/// shape there ends with that shape's capacity line, for 45 entries, and never activates.
+#[test]
+fn a_grant_below_the_record_chunk_ends_a_run_of_a_ledger_the_ebs_shape_refuses_with_the_shape_s_refusal()
+ {
+    const ADDRESS: &str = "scripted:soak-header-fit-small-ledger";
+    let (storage, mut steps) = first_steps(ADDRESS, &[(QUEUE_ENTRIES, 4096)]);
+    steps.config = SoakConfig {
+        capacity: 16,
+        ..PATIENT
+    };
+    let outcome = attached_over(&mut steps, storage)
+        .expect("the controller stopped, so the run hands its outcome back");
+    assert_eq!(
+        outcome,
+        Err(format!(
+            "attach shape: the driver's largest usable transfer of 4096 bytes selects a buffer below the record chunk of 8192 bytes; \
+             HeaderFit {{ granted: 4096, chunk: 8192 }} of {EBS:?}; {ACT}"
+        ))
+    );
+    assert_eq!(
+        steps.activations.get(),
+        1,
+        "the run activated ahead of the shape's refusal"
+    );
+    assert_eq!(steps.requests, [40], "no second attach");
+    assert!(steps.builds.is_empty(), "no rebuild");
+    assert_no_run_line(&steps);
     assert_unmapped_in_reverse(&steps.first);
     assert!(!scripted_attached(ADDRESS));
 }
@@ -5709,7 +5833,7 @@ fn a_run_refused_at_an_attach_or_its_identity_comparison_spends_no_attempt_and_o
             let serial = facts_for(1 << 30, 131_072).identity.serial;
             type Differ = fn(&mut Steps);
             let shape = selected(131_072);
-            let rows: [(&str, Differ, _, u32, Option<u64>); 7] = [
+            let rows: [(&str, Differ, _, u32, Option<u64>); 9] = [
                 (
                     "the first attach refuses",
                     |steps| steps.refused = Some(0),
@@ -5755,6 +5879,31 @@ fn a_run_refused_at_an_attach_or_its_identity_comparison_spends_no_attempt_and_o
                     None,
                 ),
                 (
+                    "the one attach's grant selects the ebs shape, which refuses the ledger",
+                    |steps| {
+                        steps.config.capacity = 16;
+                        steps.grants = vec![(QUEUE_ENTRIES, 262_144)];
+                    },
+                    Ok(Err(
+                        "capacity: 16 at or below the 45 entries that 4 leases, the attach shape's 40 read \
+                         operations and one fill hold at once"
+                            .to_owned(),
+                    )),
+                    1,
+                    None,
+                ),
+                (
+                    "the first grant selects a shape that refuses the ledger",
+                    |steps| steps.config.capacity = 13,
+                    Ok(Err(
+                        "capacity: 13 at or below the 13 entries that 4 leases, the attach shape's 8 read \
+                         operations and one fill hold at once"
+                            .to_owned(),
+                    )),
+                    1,
+                    None,
+                ),
+                (
                     "both attaches stand",
                     |_| {},
                     Ok(Ok(Some(SoakFailure::NeverServing))),
@@ -5782,11 +5931,12 @@ fn a_run_refused_at_an_attach_or_its_identity_comparison_spends_no_attempt_and_o
                 let (mut client, mut written) = (None, Vec::new());
                 let env = Environment::detached();
                 let line = |session, _: &AttachShape| format!("{{\"tenure_session\": {session}}}");
+                let config = steps.config;
                 let outcome = super::bound::attach_and_bump(
                     &env,
                     (EBS, storage, serving_arena()),
                     &mut steps,
-                    PATIENT,
+                    config,
                     (serving(), prepared, &mut client, line),
                     &QUICK_BOUND,
                     &mut written,
