@@ -6916,3 +6916,37 @@ fn the_label_tables_and_the_wire_table_change_only_with_the_schema() {
         "two wire rows in another order"
     );
 }
+
+/// A named pipe with no writer where the executable's file is read gives a build with no digest, inside three
+/// seconds: `of` reads a regular file alone, so its open of the pipe returns at once. A read that opens whatever
+/// stands at the path waits in that open for a writer that never comes, and a program's word `format-set` does
+/// not end. The read runs on a thread. Behind the wait the case opens the pipe for writing and closes it, so a
+/// read that did wait ends at the pipe's end.
+#[test]
+fn a_named_pipe_with_no_writer_where_the_executable_is_read_gives_no_digest_inside_three_seconds() {
+    use std::os::unix::fs::OpenOptionsExt;
+    let dir = crate::scratch::own_dir(&std::env::temp_dir(), "report-exe-pipe", 0o700);
+    let pipe = dir.join("exe");
+    crate::bind::fixture::make_fifo(&pipe);
+    let (sent, read) = std::sync::mpsc::channel();
+    let path = pipe.clone();
+    let reader = std::thread::spawn(move || {
+        let _ = sent.send(BuildIdentity::of(&path));
+    });
+    let build = read.recv_timeout(std::time::Duration::from_secs(3));
+    let writer = std::fs::OpenOptions::new()
+        .write(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(&pipe);
+    drop(writer);
+    reader.join().unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(
+        build,
+        Ok(BuildIdentity {
+            era: records::ERA,
+            digest: None
+        }),
+        "a read that waits for the pipe's writer gives no build inside three seconds"
+    );
+}

@@ -1283,9 +1283,14 @@ impl BuildIdentity {
     /// The running build: [`records::ERA`] and the SHA-256 of `/proc/self/exe`. Each call reads the whole
     /// executable; callers should cache the result for the process lifetime.
     pub fn running() -> Self {
+        Self::of(Path::new("/proc/self/exe"))
+    }
+
+    /// The build whose executable is the file at `executable`: [`records::ERA`] and the SHA-256 of that file's
+    /// bytes, with no digest where the file could not be read.
+    fn of(executable: &Path) -> Self {
         let mut hash = Sha256::new();
-        let read =
-            crate::bind::Host::stream(Path::new("/proc/self/exe"), |chunk| hash.update(chunk));
+        let read = crate::bind::Host::stream(executable, |chunk| hash.update(chunk));
         Self {
             era: records::ERA,
             digest: read.map(|()| hash.finalize().into()),
