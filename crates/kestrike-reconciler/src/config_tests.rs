@@ -799,7 +799,8 @@ fn the_times_line_states_each_time_under_its_own_name_in_microseconds_and_in_sec
     std::fs::remove_file(scratch.path().join("directory.json")).unwrap();
     assert_eq!(
         limits(narrow.times()),
-        "serves=1 of unread shards inside standby_target_us"
+        "serves=1 of 2 shards inside standby_target_us",
+        "the count of the directory the service loaded, with no second read of the file"
     );
     assert_eq!(super::seconds(0), "0 s");
     assert_eq!(super::seconds(u64::MAX), "18446744073709.551615 s");

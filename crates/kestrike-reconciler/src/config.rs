@@ -47,6 +47,8 @@ pub struct Service {
     pub(crate) status_key: StatusKey,
     /// The validated zone configuration; its `directory` is the fleet directory file's path.
     pub(crate) bounds: ZoneBounds,
+    /// The count of shards the fleet directory listed when the service loaded it.
+    pub(crate) shards: u64,
     pub(crate) inputs: [Input; 3],
 }
 
@@ -132,7 +134,7 @@ impl Service {
             attach_window_us,
             zone: _,
             name: _,
-            directory,
+            directory: _,
             controller: _,
             fresh_periods: _,
             silent_periods: _,
@@ -179,13 +181,7 @@ impl Service {
         // admits inside the target are its count times the windows that begin inside the target.
         let windows_inside = standby_target_us.div_ceil(*attach_window_us);
         let admitted = u64::from(*attach_starts_per_window).saturating_mul(windows_inside);
-        let serves = match crate::directory::read(directory) {
-            Ok(listed) => {
-                let shards = listed.shards().len() as u64;
-                format!("{} of {shards}", admitted.min(shards))
-            }
-            Err(_) => format!("{admitted} of unread"),
-        };
+        let serves = format!("{} of {}", admitted.min(self.shards), self.shards);
         format!(
             "times in force, in microseconds and in seconds: {fields}; windows: {windows}; limits: \
              enroll_inflight_max={enroll_inflight_max}, attach_starts_per_window={attach_starts_per_window}, \
@@ -603,6 +599,7 @@ fn loaded(path: &Path, read: Reader) -> Result<Service, ConfigError> {
             key_passed,
         ),
     ];
+    let shards = directory.shards().len() as u64;
     let service = Service {
         state: parsed.state,
         dynamodb,
@@ -612,6 +609,7 @@ fn loaded(path: &Path, read: Reader) -> Result<Service, ConfigError> {
         writer,
         status_key,
         bounds,
+        shards,
         inputs,
     };
     crate::aws::listings(&service).ok_or(ConfigError::Value("name"))?;

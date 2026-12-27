@@ -363,7 +363,7 @@ use crate::failover::zone_loop::observe::{
 };
 use crate::failover::zone_loop::reclaim::rows_of;
 use crate::failover::zone_loop::replace::Unissued;
-use crate::failover::zone_loop::silent::{Named, UNHEALTHY_REPORTS};
+use crate::failover::zone_loop::silent::{Named, Returns, UNHEALTHY_REPORTS};
 use crate::failover::zone_loop::slot::Slots;
 use crate::failover::zone_loop::sources::{
     InstanceSource, ReportSource, Unreachable, VolumeSource,
@@ -2092,7 +2092,25 @@ impl<'a> Zone<'a> {
             return done(ShardState::NoCandidate, Some(Blocker::DeviceFailureHold));
         }
         let silent = self.silent(records);
-        let (state, blocker, work, closed) = match self.enroll(records, need, ends) {
+        // LISTED-STANDBY: a standby whose clock alone gives the shard its need keeps its `Attach` step where the
+        // enrollment reserves no other host, and the row shows that enrollment's blocker.
+        let enrolled = match (
+            self.enroll(records, need, ends),
+            self.unlisted_alone(records),
+        ) {
+            ((_, blocker, Work::Idle, closed), Some(host)) => {
+                let phase = EnrollPhase::Recorded;
+                let step = Step::Attach {
+                    shard,
+                    host,
+                    target: Target::of(record),
+                };
+                let state = ShardState::Enrolling { need, phase, host };
+                (state, blocker, Work::InFlight(need, step), closed)
+            }
+            (enrolled, _) => enrolled,
+        };
+        let (state, blocker, work, closed) = match enrolled {
             (state, blocker, Work::InFlight(..) | Work::Start(_), closed)
                 if judged.health.is_none() =>
             {
@@ -2602,6 +2620,18 @@ impl<'a> Zone<'a> {
             .live(host)
             .filter(|_| !keeps && volume.enrolled(host).is_none());
         seq.is_some_and(|seq| self.stuck.contains(&(volume.volume, seq)))
+    }
+
+    /// LISTED-STANDBY: the enrolled named standby whose timed-out clock alone gives the shard its need, where no
+    /// host of the shard reads lost, displaced or silent.
+    fn unlisted_alone(&self, records: &ShardRecords) -> Option<Host> {
+        let (record, volume) = (&records.record, &records.active);
+        let other = need_of(records, |host| self.lost(host)).is_some()
+            || (self.displaced(records).is_some() && self.resumes(records))
+            || self.silent(records).is_some();
+        (record.standby)
+            .filter(|&host| volume.enrolled(host).is_some() && self.timed_out(records, host))
+            .filter(|_| !other)
     }
 
     fn need(&self, records: &ShardRecords) -> Option<Need> {
@@ -4511,6 +4541,8 @@ pub(crate) struct Memory {
     pub(super) unserved: Clocks,
     /// SILENT-STANDBY: each shard's current run of surveys on which the rule's evidence stands.
     pub(super) named: Named,
+    /// RETURN-ONCE: the return of an owner that last started each shard's run anew.
+    pub(super) returned: Returns,
     pub(super) slots: Slots,
     /// The census slots that hold an in-flight unit behind the last survey that read a census: those its plan
     /// counted, and those `ZoneLoop::actuate` reserved since (UNITS). A survey with no zone or no census leaves

@@ -197,7 +197,7 @@
     "`detach_settle_us` of 300 s and `tick_us` of 10 s",
     "makes a takeover up to 695 s later: those 620 s and the",
     "unit's `RestartSec` of 75 s",
-    "inside 630 s, the 620 s and one tick",
+    "every run ends inside about 620 s marks no",
     "to `fence_us`, 900 s, and to `unserved_us`, 1,083 s"
    ]
   }

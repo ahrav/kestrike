@@ -574,7 +574,8 @@ fn a_confirming_empty_read_whose_raise_loses_its_reply_counts_for_the_next_backo
 
 /// CALL-ROTATION at one call a tick keeps no call for an open receipt whose layout the provider refuses, from the
 /// first tick that plans its step over an admitted loss. One of the fixture's two attach steps sends its request
-/// on each tick. The replacement step reports `LayoutRefusal::TooWide`.
+/// on each tick. The replacement step reports `LayoutRefusal::TooWide` on the first tick that runs it over the
+/// admitted loss and on the tick behind it.
 #[test]
 fn an_open_receipt_the_provider_refuses_keeps_no_call_from_the_attach_steps() {
     let (mut cell, before, _) = two_attaches_requesting();
@@ -588,11 +589,15 @@ fn an_open_receipt_the_provider_refuses_keeps_no_call_from_the_attach_steps() {
         max: held.units - 1,
     };
     let alarm = Verdict::Alarm(Reason::Step(ReconcileError::Layout(clause)));
-    let mut alarms = Vec::new();
+    let (mut eligible, mut alarms) = (None, Vec::new());
     for tick in 1..=40 {
         let (_, outcomes) = cell.tick();
         assert_eq!(sent(&outcomes, 1) + sent(&outcomes, 2), 1, "tick {tick}");
         let step = replace_of(&outcomes, 3);
+        let unconfirmed = Verdict::Wait(Reason::Unconfirmed);
+        if step.is_some_and(|step| step.verdict != unconfirmed) {
+            eligible.get_or_insert(tick);
+        }
         if step.map(|step| step.verdict) == Some(alarm) {
             alarms.push(tick);
         }
@@ -600,10 +605,8 @@ fn an_open_receipt_the_provider_refuses_keeps_no_call_from_the_attach_steps() {
             break;
         }
     }
-    let [first, second] = alarms[..] else {
-        panic!("{alarms:?}")
-    };
-    assert_eq!(second, first + 1);
+    let eligible = eligible.expect("a tick runs shard 3's step over the admitted loss");
+    assert_eq!(alarms, [eligible, eligible + 1]);
     assert_eq!(cell.fixture.world.provider.calls, 0);
     assert_eq!(receipt(&cell, 3), Some(open));
 }

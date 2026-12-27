@@ -39,7 +39,8 @@
   the lost owner's entry two settle periods and two ticks behind its detach, 620 s at the default
   `detach_settle_us` of 300 s and `tick_us` of 10 s. A restart starts every fence in flight again, at 620 s
   from the new run's first survey, so one restart makes a takeover up to 695 s later: those 620 s and the
-  unit's `RestartSec` of 75 s. A service whose every run ends inside 630 s, the 620 s and one tick, marks no
+  unit's `RestartSec` of 75 s. A run can mark an owner 620 s behind the survey that reads the owner's detach,
+  the sample that has to stand ahead of the fence, so a service whose every run ends inside about 620 s marks no
   owner, and neither `fence-overdue` nor `shard-unserved` fires for it: each counts on the clock of one run,
   to `fence_us`, 900 s, and to `unserved_us`, 1,083 s. Ahead of a planned restart, read `zones.owners_ended` in
   the last `status.json`, and wait where it is above 0. A restart beside a loss of half the hosts of a zone

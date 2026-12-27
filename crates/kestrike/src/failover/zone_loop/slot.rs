@@ -100,6 +100,14 @@ impl Slots {
         }
     }
 
+    /// LISTED-STANDBY: an `Attach` step's own read of the volume showed `host`'s instance attached at `now_us`,
+    /// so the clock of `host`'s slot counts from that read.
+    pub(super) fn attached(&mut self, shard: Shard, host: Host, now_us: u64) {
+        if let Some(clock) = (self.clocks.get_mut(&shard)).filter(|clock| clock.host == host) {
+            clock.since_us = clock.since_us.max(now_us);
+        }
+    }
+
     pub(super) fn overran(&mut self) {
         for clock in self.clocks.values_mut() {
             clock.waited = true;

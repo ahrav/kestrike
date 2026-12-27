@@ -519,11 +519,15 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             // LOST-VOLUME-LAYOUT
             let held = records.active.layout;
             let creatable = held.check_created().is_ok();
-            if creatable && listed.layout != held {
+            // CORRELATED-HOLD: beside an impaired peer the step writes the held receipt under the record's layout
+            // ahead of both layout stops. A held receipt sends no create.
+            let stops = !(creatable && others > 0);
+            if stops && creatable && listed.layout != held {
                 let differs = LayoutRefusal::Tag { listed: Some(held) };
                 return (self.failed(ReconcileError::Layout(differs)), None);
             }
             let layout = if creatable { held } else { listed.layout };
+            let layout = (layout, stops);
             return self.decide(gate, (shard, &record), others, layout, (budget, &*effects));
         };
         if !next_generation(&record, &receipt) {
@@ -1096,11 +1100,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         gate: &StandbyGate,
         (shard, record): (Shard, &ShardRecord),
         others: usize,
-        layout: Layout,
+        (layout, stops): (Layout, bool),
         (budget, provider): (&mut Budget<'_>, &impl Provider),
     ) -> (Verdict, Option<Replaced>) {
         // ADMIT-BEFORE-RECEIPT
-        if let Err(refusal) = provider.admits(&layout) {
+        if stops && let Err(refusal) = provider.admits(&layout) {
             return (self.failed(ReconcileError::Layout(refusal)), None);
         }
         if !budget.spend_write() && others == 0 {

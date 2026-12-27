@@ -574,13 +574,20 @@ the lost shard, and every shard of the host is once its heartbeats stop.
   `error`, as step 5's Deviation says.
   `Replacing` at `Open` with no receipt, where `kestrike-record 'replacement#<shard>'` prints no receipt of the
   next generation, and `zones.events.errors.layout` rises from one document to the next: the loop starts no
-  replacement, since the directory states for the shard another layout than the lost volume's record holds or
-  the adapter refuses that layout, and no blocker names either. Compare the shard's `layout` in the directory
-  file with the `layout:` line of `kestrike-record 'volume#<volume id>'` for the lost volume. Where they differ,
-  the edit that ends it is the directory's: a file of a higher `version` whose `layout` of the shard is the
-  record's ([the guide's section on the directory file](../../agents/reconciler.md#directory-file)). Where they
-  agree, the adapter's volume spec refuses the layout, which no file of the service states: escalate to
-  `{escalation_owner}` with both layouts.
+  replacement, and no blocker names the cause. The count is the zone's and names no shard, so read the shard's
+  row and the directory beside it. It says one of three things, each with its own act. Compare the shard's
+  `layout` in the directory file with the `layout:` line of `kestrike-record 'volume#<volume id>'` for the lost
+  volume. Where they differ, the directory differs from the record: the edit that ends it is the directory's,
+  a file of a higher `version` whose `layout` of the shard is the record's
+  ([the guide's section on the directory file](../../agents/reconciler.md#directory-file)). Where they agree
+  and the record's delta region, `units` less 9 and less `slots` times `slot_units`, holds 6 blocks or more,
+  the adapter's volume spec refuses the record's layout, which no file of the service states: the act is a
+  larger bound of the adapter, so escalate to `{escalation_owner}` with both layouts. Where that region holds
+  fewer than 6 blocks, the record's own layout can be created for no volume and the replacement takes the
+  directory's: restate the shard's `layout` in the directory together with the owner's plan, as the same
+  section of the guide states. Beside another impaired volume the step writes the receipt held under the
+  record's layout ahead of the first two stops, so the shard reads `ReplacementHeld` and this page's hold
+  applies, with no create ahead of its release.
   `Replacing` at `Open` or `Issued` past the timeout, under a hold or under none, with the active loss
   confirmed: the replacement has not completed and the active volume still reads lost.
   With no retirement request or pending receipt, `assess` returns `Replacing` at `Open` for a confirmed lone

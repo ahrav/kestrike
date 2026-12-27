@@ -1411,8 +1411,7 @@ then `serves=<n> of <shards> shards inside standby_target_us`: the starts
 that the start window admits inside the standby target, which is
 `attach_starts_per_window` times the windows of `attach_window_us` that
 begin inside `standby_target_us`, held to the count of shards that the
-directory file lists as the line is printed. A directory file that the
-line cannot read prints the starts and `of unread shards`,
+directory listed when the service loaded it, with no second read of the file,
 then the four `owner` times in the owners'
 unit, as the file gives them. For the fixture configuration of the crate's
 tests:
@@ -1453,7 +1452,11 @@ that `kestrike-record` prints for the lost volume. The same count rises, with
 the same row, where the adapter's volume spec refuses the layout
 (`Provider::admits`): the step asks the adapter ahead of its write credit and
 of the receipt, and starts the replacement on the first tick the adapter
-admits the layout. The load holds each layout to the
+admits the layout. Beside another impaired volume the step writes the
+receipt held under the record's layout ahead of both stops, so the shard
+reads `ReplacementHeld` and no create leaves ahead of the operator's
+release ([RB-correlated-hold](../runbooks/failover/RB-correlated-hold.md)).
+The load holds each layout to the
 floor of a recorded layout and no further: it does not check that a volume of
 the layout can be created. A layout can be created where its delta region,
 `units` less 9 and less `slots` times `slot_units`, holds 6 blocks or more,

@@ -742,6 +742,49 @@ fn an_owner_that_reads_live_again_starts_the_bound_of_the_standby_s_silence_anew
     assert!(reserved_at.is_some_and(|at| at >= 8), "{reserved_at:?}");
 }
 
+/// RETURN-ONCE: the named standby's process never starts, and the owner's instance lists terminated and running
+/// by turns of 80 s, each turn shorter than the silence bound. The first return starts the run anew. The second
+/// keeps the run's start, so the plan reserves another host in the second turn that reads the owner live. A run
+/// that started anew at every return would count 80 s behind each and reserve no host in any turn.
+#[test]
+fn an_owner_s_second_return_keeps_the_bound_of_the_standby_s_silence() {
+    use crate::failover::zone_loop::evidence::InstanceState;
+    let mut cell = Cell::new(6, 1);
+    cell.fixture.waiting = true;
+    cell.run_until(80, Cell::designated);
+    let record = cell.shard(1);
+    let (owner, standby) = (record.owner.get(), record.standby.unwrap());
+    assert!(cell.bounds.standby_silent_us() > 80 * super::observe::S);
+    let turn = |cell: &mut Cell, gone: bool| {
+        let mut found = cell.fixture.world.instances.iter_mut();
+        let listed = found.find(|listed| listed.instance == super::directory::instance(owner));
+        listed.unwrap().state = match gone {
+            true => InstanceState::Terminated,
+            false => InstanceState::Running,
+        };
+        cell.silent.retain(|silent| *silent != owner);
+        if gone {
+            cell.silent.push(owner);
+        }
+    };
+    cell.fixture.stopped.insert((standby.get(), 1));
+    let mut reserved = Vec::new();
+    for at in 0..48 {
+        if at % 8 == 0 {
+            turn(&mut cell, at % 16 == 0);
+        }
+        let (survey, ..) = tick(&mut cell);
+        if kinds(&survey).iter().any(|(kind, _)| *kind == "reserve") {
+            reserved.push(at);
+        }
+    }
+    let first = reserved.first().copied();
+    assert!(
+        first.is_some_and(|at| (24..32).contains(&at)),
+        "{reserved:?}"
+    );
+}
+
 #[test]
 fn a_standby_whose_wait_seals_the_entry_of_a_refused_local_check_is_succeeded_and_the_successor_takes_over()
  {

@@ -8590,6 +8590,59 @@ fn a_layout_the_provider_refuses_opens_no_receipt_until_the_provider_admits_it()
     assert_eq!(record_of(&cell, cell.shard(1).active).layout, held);
 }
 
+/// CORRELATED-HOLD ahead of the layout stops: shard 1's volume is lost beside shard 2's impaired volume while a
+/// layout stop stands, first a directory that states another layout than the volume's record and then a provider
+/// that refuses the record's layout. The step writes the held receipt under the record's layout. The peer
+/// recovers and the stop's cause is put right, and the provider gets no create until the operator's release. A
+/// step that stopped ahead of the receipt would open an unheld receipt once the peer had recovered and send its
+/// create with no release.
+#[test]
+fn a_correlated_loss_at_a_layout_stop_holds_its_receipt_and_creates_nothing_ahead_of_the_release() {
+    for refusing in [false, true] {
+        let (mut cell, lost) = lost_zone();
+        let held = record_of(&cell, lost.active).layout;
+        cell.fixture.world.volume(volume(2), warning());
+        if refusing {
+            cell.fixture.world.provider.volume_units = Some(held.units + 1);
+        } else {
+            let listing = cell.fixture.listing.as_mut().unwrap();
+            listing.version += 1;
+            listing.shards[0].layout.units = 2 * held.units;
+        }
+        for _ in 0..10 {
+            cell.tick();
+        }
+        let latched = receipt(&cell, 1).expect("the hold latches a receipt at the stop");
+        assert!(latched.held, "refusing {refusing}: {latched:?}");
+        assert_eq!(latched.layout, held, "refusing {refusing}");
+        assert_eq!(calls(&cell), 0);
+        cell.fixture.world.volume(volume(2), in_use());
+        if refusing {
+            cell.fixture.world.provider.volume_units = None;
+        } else {
+            let listing = cell.fixture.listing.as_mut().unwrap();
+            listing.version += 1;
+            listing.shards[0].layout = held;
+        }
+        for _ in 0..10 {
+            cell.tick();
+        }
+        assert!(receipt(&cell, 1).unwrap().held, "refusing {refusing}");
+        assert_eq!(
+            calls(&cell),
+            0,
+            "refusing {refusing}: no create ahead of the release"
+        );
+        assert!(!flipped(&cell, &lost));
+        let mut operator = Reconciler::new(reconciler_client(cell.store()));
+        let released = operator.release_hold(&OperatorRelease::diagnosed(), latched.request);
+        assert!(released.unwrap().value().released);
+        cell.run_until(FLIP_TICKS, |cell| flipped(cell, &lost));
+        assert!(flipped(&cell, &lost), "refusing {refusing}");
+        assert_eq!(record_of(&cell, cell.shard(1).active).layout, held);
+    }
+}
+
 fn stop_between_the_create_s_writes(cell: &mut Cell) -> VolumeId {
     let key = Key::Replacement(shard(1));
     let mut armed = false;

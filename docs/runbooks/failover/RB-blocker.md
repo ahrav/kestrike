@@ -3772,10 +3772,14 @@ under QUORUM-PREMISE reads `SelfSuspect` or `QuorumUnreachable` ahead of this bl
 ([a lost owner whose standby cannot gather a quorum](#a-lost-owner-whose-standby-cannot-gather-a-quorum)), and a
 row whose active volume's record names another shard reads `ForeignVolume` ahead of it
 ([RB-shard-unserved](RB-shard-unserved.md#step-3-read-a-volume-record-that-names-another-shard)). A tick whose
-instance listing fails reads neither host lost nor live: its row carries another blocker, the bound keeps
-counting, and the next tick that lists the instances reads `StandbyStalled` again. Where the owner reads live
-again, the bound starts anew at that tick, so the standby reads `StandbySilent` only once a whole bound passes
-behind the owner's return with no wait entry.
+instance listing fails reads neither host lost nor live: its row carries another blocker, and the next tick
+that lists the instances reads `StandbyStalled` again. The bound keeps counting through such ticks only while
+the last survey that read both hosts lies inside the fresh window, 30 s at the default, so three failed
+listings in a row at a tick of 10 s start the bound anew. The bound also starts anew where the owner's held
+report reads `Unhealthy` with no serving entry of the shard, and where the owner reads live again. That return
+starts it anew once for a silence: the standby reads `StandbySilent` only once a whole bound passes behind the
+owner's first return with no wait entry, and a later return with no wait entry read since counts from the
+first.
 
 In both causes the act is on the standby's host. Read that host's fresh report
 ([reading a host report](README.md#reading-a-host-report)): `detector.clock`, and the entry of the shard's active

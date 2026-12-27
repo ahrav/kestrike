@@ -1235,6 +1235,14 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             {
                 self.survey.slots.stepped(shard, host, verdict);
             }
+            // LISTED-STANDBY: the step's own read of the volume shows the instance attached, so the slot's clock
+            // counts no absence that the zone's listing alone states.
+            if let Step::Attach { shard, host, .. } = step
+                && verdict == Verdict::Advance
+                && reply.is_none()
+            {
+                self.survey.slots.attached(shard, host, now_us);
+            }
             let mismatched = verdict == Verdict::Alarm(Reason::RowMismatch);
             if matches!(step, Step::Replace { .. }) && mismatched && self.loss_overdue(&tick, shard)
             {
