@@ -2410,6 +2410,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         }
         match self.reconciler.standby_ready(shard, volume, host) {
             Ok(Readiness::Ready) if self.survey.slots.unready(shard, host) => {
+                self.survey.slots.owner_ready(shard, host);
                 return (Verdict::Wait(Reason::Budget), false);
             }
             Ok(Readiness::Ready) => {}

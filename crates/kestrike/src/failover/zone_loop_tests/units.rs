@@ -663,6 +663,31 @@ fn a_named_standby_whose_bare_slot_opens_beside_another_start_waits_for_its_unit
     takes_its_unit_behind_the_other_start(&mut cell);
 }
 
+#[test]
+fn a_named_standby_s_bare_slot_beside_an_unfenced_owner_gives_its_unit_to_the_other_start() {
+    use crate::failover::zone_loop::actuate::Reason;
+    let (mut cell, standby, _) = reserved_standby(1, true);
+    release_named(&mut cell, 1, standby);
+    let generation = cell.shard(1).generation.get();
+    super::unfenced::stamp(&cell, (generation << 32) | 3);
+    let (_, outcomes) = cell.tick();
+    let record = |outcome: &&crate::failover::zone_loop::actuate::Outcome| matches!(outcome.step, Step::RecordAttach { host, .. } if host == standby);
+    let waited: Vec<Verdict> = (outcomes.iter().filter(record))
+        .map(|outcome| outcome.verdict)
+        .collect();
+    assert_eq!(waited, [Verdict::Wait(Reason::OwnerNotReady)]);
+    assert_eq!(slot_host(&cell, 1), Some(standby));
+    assert!(cell.volume(1).live(standby).is_none());
+    let behind = cell.survey();
+    let plan = behind.plan();
+    assert_eq!((plan.shards[0].unit, plan.inflight), (Unit::Absent, 0));
+    let started: Vec<_> = (plan.steps.iter())
+        .filter(|step| reserves(step))
+        .map(Step::shard)
+        .collect();
+    assert_eq!(started, [shard(2)], "{plan:?}");
+}
+
 /// A named standby whose entry binds `bound`, which the attach step refuses, stays in the stuck set on its own
 /// slot and gives its unit to shard 2's start. The entry then binds the directory's instance again.
 fn binding_repaired(bound: Option<crate::failover::attachments::InstanceId>) {
