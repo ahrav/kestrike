@@ -239,9 +239,9 @@ fn the_restart_forms_record_states_that_it_shows_no_abrupt_death() {
     );
     assert_eq!((every.len(), restart.len()), (4, 6));
     assert_eq!(restart[..4], every[..]);
-    let shown = "the restart's form records, for each write outstanding at a controller disable, the status \
-                 with which that write ended or, where the disable ended it with no status, that it had no \
-                 end there, a successor's connect and a completed self Preempt-and-Abort; between the disable \
+    let shown = "the restart's form records, for each write outstanding at a controller disable, a successor's \
+                 connect and a completed self Preempt-and-Abort, the status with which that write ended or, \
+                 where the disable ended it with no status, that it had no end there; between the disable \
                  and the self-preempt stand the reset the disable is, the detach, the connect, the ready \
                  check, the first Report and the epoch's bump";
     assert_eq!(restart[4], shown);

@@ -363,7 +363,7 @@ impl Ordered {
     }
 }
 
-// SAFETY: every call passes to the rig's double with its arguments unchanged, so the caller's obligations cover the inner call and the double keeps the contract. Beside the inner call the double only appends to a list of its own. A pick with `fence_first` set gives the inner pick a sink of the caller's room over a list of its own and pushes each completion of that list into the caller's sink once, so it hands on what the inner pick returned, in another order.
+// SAFETY: every call passes to the rig's double with its arguments unchanged, so the caller's obligations cover the inner call and the double keeps the contract. Beside the inner call the double only appends to a list of its own. A pick with `fence_first` set gives the inner pick a sink of the caller's room over a list of its own and pushes each completion of that list into the caller's sink once, so it hands on what the inner pick returned, in another order; an inner pick that unwinds behind its pushes would lose them with that list, and no case scripts the rig's double to unwind in a pick under this mode.
 unsafe impl Disk for Ordered {
     fn geometry(&self) -> DeviceGeometry {
         self.disk.geometry()
@@ -1252,84 +1252,122 @@ fn a_write_with_no_terminal_behind_the_own_fence_reads_failure_and_takes_no_scan
 /// the fence's deadline as its fault, takes no confirming Report and no scan, and names no veto. Its record
 /// holds the late terminal's status in a note, the kept write's end behind that note, and no write of the
 /// meeting without an end; and the idle table hands the driver back.
+///
+/// The second row holds a write's terminal that stands behind the late fence's in one poll. The trial runs
+/// over the ordered double, which hands the fence's completion on first, and the device releases the kept
+/// write on the turn that lets the late fence end, so one poll returns both. The side takes the write's
+/// terminal behind its note of the fence's, at the note's reading. A collection that left the poll's list at
+/// the late fence's terminal would drop it: the kept write's row would hold no end, and the meeting would
+/// count it under `none`.
 #[test]
 fn a_fence_that_ends_behind_its_deadline_ends_no_collection() {
-    let (rig, [own, _]) = Rig::new();
-    held_by_own(&rig);
-    let mut side = side(&rig, 9, 1);
-    // The fence's wait takes a turn for each millisecond of its thirty seconds and one more.
-    let (mut kept, late) = (None, STEP / MS + 10);
-    scripted(&rig, move |turn, device, registry| {
-        if turn == 0 {
-            let other = abort_the_first(device);
-            device.hold(other);
-            kept = Some(other);
-        } else if turn == late {
-            registry.budget = None;
-        } else if turn == late + 2 {
-            device.release(kept.expect("the write kept at turn 0"));
-        }
-    });
-    let released = fenced(&rig, &mut side, own);
-    assert!(
-        matches!(released, Release::Driver(_)),
-        "every command of the trial has its terminal, the late fence among them"
-    );
-    assert!(
-        !side.end(),
-        "a failure ends the side at a status other than 0"
-    );
-    let (text, lines) = rig.record("own-key");
-    let [_, line, _] = lines.as_slice() else {
-        panic!("a header, one trial and an end: {text}");
-    };
-    let fence = &line["fence"];
-    let fault = fence["status"].as_str().expect("how the fence ended");
-    assert!(fault.ends_with(" passed its deadline"), "{fault}");
-    assert_eq!(
-        (&line["word"], &line["fault"], &line["scans"]),
-        (&json!("failure"), &json!(fault), &Value::Null)
-    );
-    assert_eq!(fence["issuer_is_the_one_holder"], json!(false));
-    let (start, end) = (fence["start"].as_u64(), fence["end"].as_u64());
-    let (start, end) = (start.unwrap(), end.unwrap());
-    assert_eq!(
-        end - start,
-        STEP + MS,
-        "the first reading past thirty seconds"
-    );
-    let endings =
-        json!({"aborted": 1, "conflict": 0, "event": 0, "none": 0, "other": 0, "success": 1});
-    assert_eq!(
-        line["writes"]["fence_met"]["endings"], endings,
-        "the collection went on behind the late fence"
-    );
-    assert_eq!(line["writes"]["veto"], json!([]));
-    let said = "the fence ended behind its deadline: ";
-    let notes = line["notes"].as_array().expect("the trial's notes");
-    let of_the_fence = |note: &&Value| note[1].as_str().is_some_and(|note| note.starts_with(said));
-    let [note] = notes.iter().filter(of_the_fence).collect::<Vec<_>>()[..] else {
-        panic!("one note of the late fence: {notes:?}");
-    };
-    // The double completes the preempt with success once the script lets it go.
-    assert_eq!(note[1], json!(format!("{said}Some(Nvme(0))")));
-    let noted = note[0].as_u64().unwrap();
-    let [_, served] = in_flight(line)[..] else {
-        panic!("two writes in flight: {line}");
-    };
-    let taken = served[6].as_u64().expect("the kept write's end");
-    assert!(
-        end < noted && noted < taken && taken - end < STEP,
-        "the fence's end at {end}, its late terminal at {noted}, the kept write's at {taken}"
-    );
-    let reports: Vec<bool> = rig
-        .registry
-        .borrow()
-        .log
-        .iter()
-        .map(|command| command.is_report())
-        .collect();
-    assert_eq!(reports, [true, false], "no confirming Report");
+    for with_the_fence in [false, true] {
+        let (rig, [own, _]) = Rig::new();
+        held_by_own(&rig);
+        let mut side = side(&rig, 9, 1);
+        // The fence's wait takes a turn for each millisecond of its thirty seconds and one more.
+        let (mut kept, late) = (None, STEP / MS + 10);
+        // The kept write's release: two turns behind the turn that lets the late fence end, or on that turn.
+        let freed = if with_the_fence { late } else { late + 2 };
+        scripted(&rig, move |turn, device, registry| {
+            if turn == 0 {
+                let other = abort_the_first(device);
+                device.hold(other);
+                kept = Some(other);
+            }
+            if turn == late {
+                registry.budget = None;
+            }
+            if turn == freed {
+                device.release(kept.expect("the write kept at turn 0"));
+            }
+        });
+        let behind = Rc::new(Cell::new(0));
+        let released = if with_the_fence {
+            let ordered = Ordered {
+                disk: own,
+                calls: Rc::default(),
+                fence: None,
+                fence_first: Some(Rc::clone(&behind)),
+            };
+            handed(&fenced(&rig, &mut side, ordered))
+        } else {
+            handed(&fenced(&rig, &mut side, own))
+        };
+        assert_eq!(
+            released,
+            Handed::Driver,
+            "every command of the trial has its terminal, the late fence among them"
+        );
+        assert!(
+            !side.end(),
+            "a failure ends the side at a status other than 0"
+        );
+        let (text, lines) = rig.record("own-key");
+        let [_, line, _] = lines.as_slice() else {
+            panic!("a header, one trial and an end: {text}");
+        };
+        let fence = &line["fence"];
+        let fault = fence["status"].as_str().expect("how the fence ended");
+        assert!(fault.ends_with(" passed its deadline"), "{fault}");
+        assert_eq!(
+            (&line["word"], &line["fault"], &line["scans"]),
+            (&json!("failure"), &json!(fault), &Value::Null)
+        );
+        assert_eq!(fence["issuer_is_the_one_holder"], json!(false));
+        let (start, end) = (fence["start"].as_u64(), fence["end"].as_u64());
+        let (start, end) = (start.unwrap(), end.unwrap());
+        assert_eq!(
+            end - start,
+            STEP + MS,
+            "the first reading past thirty seconds"
+        );
+        let endings =
+            json!({"aborted": 1, "conflict": 0, "event": 0, "none": 0, "other": 0, "success": 1});
+        assert_eq!(
+            line["writes"]["fence_met"]["endings"], endings,
+            "the collection went on behind the late fence"
+        );
+        assert_eq!(line["writes"]["veto"], json!([]));
+        let said = "the fence ended behind its deadline: ";
+        let notes = line["notes"].as_array().expect("the trial's notes");
+        let of_the_fence =
+            |note: &&Value| note[1].as_str().is_some_and(|note| note.starts_with(said));
+        let [note] = notes.iter().filter(of_the_fence).collect::<Vec<_>>()[..] else {
+            panic!("one note of the late fence: {notes:?}");
+        };
+        // The double completes the preempt with success once the script lets it go.
+        assert_eq!(note[1], json!(format!("{said}Some(Nvme(0))")));
+        let noted = note[0].as_u64().unwrap();
+        let [_, served] = in_flight(line)[..] else {
+            panic!("two writes in flight: {line}");
+        };
+        let taken = served[6].as_u64().expect("the kept write's end");
+        // The first row's kept write ends behind the note; the second's, of the note's own poll, at its reading.
+        let in_order = if with_the_fence {
+            noted == taken
+        } else {
+            noted < taken
+        };
+        assert!(
+            end < noted && in_order && taken - end < STEP,
+            "with the fence {with_the_fence}: the fence's end at {end}, its late terminal at {noted}, the kept \
+         write's at {taken}"
+        );
+        assert_eq!(
+            behind.get(),
+            usize::from(with_the_fence),
+            "the completions that stood behind the late fence's in its poll"
+        );
+        let reports: Vec<bool> = rig
+            .registry
+            .borrow()
+            .log
+            .iter()
+            .map(|command| command.is_report())
+            .collect();
+        assert_eq!(reports, [true, false], "no confirming Report");
+    }
 }
 
 /// A count of writes that passes the table's depth fails the trial by value, whatever the count. With the
@@ -1499,7 +1537,8 @@ fn the_own_keys_record_names_its_form_and_the_standing_headers_keep_their_words(
     let counted = "the own key's form records, for each stamped write of the sender's own registration that its \
                    host had set up and whose terminal no poll had returned when it sent a Preempt-and-Abort of \
                    its own key over the attach that carries them, the status with which that write ended or, \
-                   for a write that no poll answered inside the collection's bound, that it had no terminal, with \
+                   for a write whose terminal no poll admitted by the collection's bound returned, that it had \
+                   no terminal, with \
                    no controller disable ahead of the fence; a counted trial holds an identified earlier write \
                    of the sender's own whose terminal the side received with the status of an abort by a \
                    preempt, status type 0 and code 0x1b; it shows neither that the service held no further \

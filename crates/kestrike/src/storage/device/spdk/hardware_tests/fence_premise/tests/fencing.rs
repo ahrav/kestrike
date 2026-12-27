@@ -359,6 +359,11 @@ fn a_report_with_another_holder_fails_and_a_further_registrant_is_recorded_apart
     );
     let last = usurped.trial.reports.last().map(|(step, ..)| *step);
     assert_eq!((last, usurped.clean), (Some("confirming"), false));
+    assert_eq!(
+        usurped.trial.fault.as_deref(),
+        Some("the confirming Report does not show the issuer as the one holder"),
+        "the refusal names the issuer's pair"
+    );
     let recorded = &usurped.record[1]["fence"];
     assert_eq!(
         (&recorded["status"], &recorded["issuer_is_the_one_holder"]),
@@ -556,24 +561,31 @@ fn a_failed_scan_reads_failure_and_the_side_still_closes_its_record() {
     assert_eq!((trial.word(), scans.scans.len()), (Word::Failure, 0));
 }
 
-/// A run whose regions do not lie whole on the volume takes no step of the issuer. The volume holds 1,048,576
-/// bytes, and trial 8's region starts past its last byte. The holder's pair holds the reservation. The
-/// issuer's trial reads `failure` in the check's words, with no Report kept, no fence and no scan, and hands
-/// its driver back. The double's log holds no command behind the holder's, and no medium command was
-/// submitted: the holder still holds, with the issuer's pair unregistered. An issuer without the check
-/// registers, preempts the holder and meets the region only at its first scan's read, which the device
-/// refuses.
+/// A run whose regions do not lie whole on the volume takes no step of the issuer, at any of its trials. The
+/// volume holds 1,048,576 bytes. The issuing side plans nine trials: the region of its first lies on the
+/// volume, and the ninth's starts past the volume's last byte. The holder's pair holds the reservation. The
+/// issuer's first trial reads `failure` in the check's words, with no Report kept, no fence and no scan, and
+/// hands its driver back. The double's log holds no command behind the holder's, and no medium command was
+/// submitted: the holder still holds, with the issuer's pair unregistered. An issuer without the check, and
+/// one that checked the region of its trial alone, registers and preempts the holder at this trial.
 #[test]
 fn regions_past_the_volume_fail_the_issuers_trial_with_no_reservation_command_sent() {
     let (rig, [holder, issuer]) = Rig::new();
     let (mut holding, mut issuing) = (rig.side(1, 7, PLAN), rig.side(2, 7, PLAN));
+    issuing.inputs.trials = 9;
+    let capacity = issuer.geometry().capacity;
+    let ends = |trial: u32| issuing.inputs.region_of(trial) + issuing.inputs.region_bytes;
+    assert!(
+        ends(0) <= capacity && issuing.inputs.region_of(8) > capacity,
+        "the first trial's region lies on the volume and the ninth's starts past it"
+    );
     let mut table = rig.table(holder, 1);
     take(&mut holding, &mut table, &mut Trial::new(0, 0), pair(2)).unwrap();
     let sent = {
         let registry = rig.registry.borrow();
         (registry.log.len(), registry.medium)
     };
-    let (driver, trial) = fenced(&rig, &mut issuing, issuer, 8);
+    let (driver, trial) = fenced(&rig, &mut issuing, issuer, 0);
     assert_eq!(
         (trial.fault.as_deref(), trial.word()),
         (

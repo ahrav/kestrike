@@ -394,8 +394,8 @@ fn no_two_writes_of_one_block_carry_the_same_bytes() {
 /// holder says `READY` behind its first completed write, stops at its first refused completion with both of its
 /// writes in flight, collects the terminal still owed, and reads `counted`. Its record holds the trial's line
 /// with every write as a row, and its `RESULT` names the SHA-256 of the record as the file holds it. Its header
-/// states the four standing limits, held here word for word: every other case compares a header's limits with
-/// the rig's own list or with another header's.
+/// states the four standing limits, held here word for word: every other case compares these four with the
+/// rig's own list or with another header's.
 #[test]
 fn the_holders_trial_ends_at_its_first_refused_completion_with_every_terminal_collected() {
     let (rig, [holder, _]) = Rig::new();
