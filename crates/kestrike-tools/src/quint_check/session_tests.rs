@@ -276,6 +276,39 @@ fn a_setting_on_a_typecheck_or_replay_refuses() {
 }
 
 #[test]
+fn a_session_replay_with_a_mutation_or_extra_text_is_refused_by_its_inputs_and_by_its_command() {
+    let clean = session_case("connect-replay");
+    let command =
+        |case: &Case| DISPATCH.command(case, OsStr::new("quint"), Path::new("/run"), None, None);
+    assert_eq!(DISPATCH.inputs(&clean, &source()).map(drop), Ok(()));
+    assert_eq!(command(&clean).map(drop), Ok(()));
+    let (old, new) = (
+        "          reboot(peer), reopen(peer) },",
+        "          reopen(peer) },",
+    );
+    let model = crate::quint_check::sweep_tests::source_text(&source(), "session.qnt");
+    // The target stands once in the model, so the mutation count admits the replacement.
+    assert_eq!(model.matches(old).count(), 1);
+    let mut mutated = clean.fields().clone();
+    mutated.mutations.push((old.into(), new.into()));
+    let mut extended = clean.fields().clone();
+    extended.extra = "  val more = true\n".into();
+    let refused = Refusal(
+        "connect-replay: the session replay's test reads the checkout's model, so the replay applies no mutation and no extra text"
+            .into(),
+    );
+    for (row, altered) in [("mutation", mutated), ("extra text", extended)] {
+        let case = Case::try_from(altered).unwrap();
+        let inputs = DISPATCH.inputs(&case, &source()).map(drop);
+        assert_eq!(inputs, Err(refused.clone()), "{row}: inputs");
+        let argv = command(&case).map(drop);
+        assert_eq!(argv, Err(refused.clone()), "{row}: command");
+        assert_eq!(DISPATCH.replay_traces(&case), Ok(None), "{row}");
+        assert_eq!(DISPATCH.replay_steps(&case), Ok(None), "{row}");
+    }
+}
+
+#[test]
 fn the_replay_instance_binds_the_runner_constants() {
     let case = session_case("connect-replay");
     let replay = crate::quint_check::sweep_tests::source_text(&source(), "replay.qnt");

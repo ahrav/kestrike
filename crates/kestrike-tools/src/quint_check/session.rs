@@ -110,7 +110,21 @@ fn replay_instance(text: String) -> Result<String, Refusal> {
     )))
 }
 
+/// The session replay's Cargo test reads the checkout's model and no staged copy, so a replay that carries a mutation
+/// or extra text is refused before a model file is read or the test is named.
+pub(super) fn unaltered_replay(case: &Case) -> Result<(), Refusal> {
+    let f = case.fields();
+    if f.command != Command::Replay || (f.mutations.is_empty() && f.extra.is_empty()) {
+        return Ok(());
+    }
+    Err(Refusal(format!(
+        "{}: the session replay's test reads the checkout's model, so the replay applies no mutation and no extra text",
+        f.name
+    )))
+}
+
 fn inputs(case: &Case, source: &Path) -> Result<InputTexts, Refusal> {
+    unaltered_replay(case)?;
     let read = |file| super::coverage::read(source, file);
     let model = apply_mutations(case, read(MODEL)?)?;
     let second = if case.fields().command == Command::Replay {
