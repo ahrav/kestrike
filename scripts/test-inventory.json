@@ -4356,7 +4356,12 @@
             "failover::zone_loop::tests::unfenced::a_page_0_stamp_that_no_session_writes_keeps_the_attach_waiting_and_counts_nothing",
             "failover::zone_loop::tests::unfenced::the_count_takes_the_target_the_attach_step_read_and_not_the_one_its_survey_planned",
             "failover::zone_loop::tests::unfenced::a_listing_gap_under_a_standing_loss_ends_no_firing_inside_the_row_s_count_of_clear_statuses",
-            "failover::report::status::build::tests::several_shards_under_one_lost_owner_count_once_each_and_a_live_owner_s_shard_counts_nothing"
+            "failover::report::status::build::tests::several_shards_under_one_lost_owner_count_once_each_and_a_live_owner_s_shard_counts_nothing",
+            "host::standby_tests::a_host_whose_plan_differs_from_the_records_ends_ahead_of_its_enrollment",
+            "host::standby_tests::an_enrolled_standby_whose_plan_differs_from_the_records_ends_ahead_of_its_takeover",
+            "host::standby_tests::a_layout_that_changes_behind_the_wait_s_comparison_refuses_the_takeover_ahead_of_its_write",
+            "host::standby_tests::a_takeover_whose_plan_differs_from_its_step_one_records_refuses_ahead_of_its_write",
+            "host::standby_tests::a_vetting_step_that_unwinds_ends_the_wait_unwound_ahead_of_the_enrollment_and_of_the_takeover"
           ]
         },
         "inspect_cli": {
