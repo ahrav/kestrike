@@ -3572,8 +3572,8 @@ impl Gate {
     /// The first zone hold input that stands determines the reason the gate reports.
     fn hold(&self, observation: &Observation<'_>) -> Option<Reason> {
         let inputs = observation.inputs;
-        let unread =
-            (self.wave.as_ref()).is_some_and(|started| own_build(&started.release, true).is_err());
+        let unread = (self.wave.as_ref())
+            .is_some_and(|started| own_build(&started.release, started.rollback).is_err());
         let holds = [
             (unread, Reason::OwnBuild),
             (inputs.warming, Reason::Rebuilding),
@@ -3609,7 +3609,7 @@ impl Gate {
         if let Some(decision) = self.replayed(&command, observation) {
             return (decision, receipt(&command, decision));
         }
-        let fault = format_fault(&command, observation);
+        let fault = format_fault(&command, observation, self.commanded());
         let decision = match command {
             Command::Start {
                 release,
@@ -3997,7 +3997,8 @@ impl Gate {
             Head::Decided(decision) => return decision,
         };
         let wave = authorization.wave;
-        if let Err((reason, _)) = own_build(&release, rollback) {
+        let compared = rolls_back(self.commanded(), &release, rollback);
+        if let Err((reason, _)) = own_build(&release, compared) {
             return Decision::Refused(reason);
         }
         let own = FormatSet::current();
@@ -4087,7 +4088,7 @@ impl Gate {
         self.wave = Some(Started {
             release,
             authorization,
-            rollback,
+            rollback: compared,
             lapsed: false,
             done,
             finished_hosts,
@@ -5502,7 +5503,7 @@ pub(super) const fn own(family: Family, rollback: bool) -> (bool, bool) {
 
 /// Starting a wave requires the build that runs the gate ([`FormatSet::current`]) and the release's target to pass
 /// each family in the directions that [`own`] marks. The gate reports the first incompatible family in
-/// [`Family::ALL`]. [`Gate::hold`] applies rollback checks to the active wave's release.
+/// [`Family::ALL`].
 fn own_build(release: &Release, rollback: bool) -> Result<(), (Reason, Option<Detail>)> {
     let digest = release.target;
     let target = release.formats(&digest).ok_or((Reason::Digest, None))?;
@@ -5526,6 +5527,11 @@ fn own_build(release: &Release, rollback: bool) -> Result<(), (Reason, Option<De
         }
     }
     Ok(())
+}
+
+fn rolls_back(held: Option<(&Release, bool)>, release: &Release, rollback: bool) -> bool {
+    let installed = held.filter(|(held, _)| held.id == release.id);
+    rollback && installed.is_none_or(|(_, mark)| mark)
 }
 
 fn requests_read(release: &Release, digest: &[u8; 32], own: &FormatSet) -> bool {
@@ -5558,7 +5564,11 @@ fn stalls<'a>(
 
 /// `format_fault` returns the first format fault for `Start` or `Rollback`.
 /// `format_fault` reads the target's set first and then the digest of each fresh report in host order.
-fn format_fault(command: &Command, observation: &Observation<'_>) -> Option<Detail> {
+fn format_fault(
+    command: &Command,
+    observation: &Observation<'_>,
+    held: Option<(&Release, bool)>,
+) -> Option<Detail> {
     let (Command::Start { release, .. } | Command::Rollback { release, .. }) = command else {
         return None;
     };
@@ -5567,7 +5577,7 @@ fn format_fault(command: &Command, observation: &Observation<'_>) -> Option<Deta
         let digest = release.target;
         return Some(Detail::Digest { host: None, digest });
     };
-    if let Err((_, Some(unread))) = own_build(release, rollback) {
+    if let Err((_, Some(unread))) = own_build(release, rolls_back(held, release, rollback)) {
         return Some(unread);
     }
     let own = FormatSet::current();
