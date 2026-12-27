@@ -137,7 +137,6 @@ pub(super) struct Capture {
     proved: Option<(u64, u64)>,
     pub(super) measured: Option<(u64, u64)>,
     paced: Option<(u64, u64)>,
-    ahead_seen: Option<u64>,
     /// The thread that ran the last encode.
     #[cfg(test)]
     pub(super) encoded_on: Option<String>,
@@ -378,7 +377,6 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             proved: None,
             measured: None,
             paced: None,
-            ahead_seen: None,
             #[cfg(test)]
             encoded_on: None,
         });
@@ -641,9 +639,8 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             return Ok(());
         }
         let storage = owner.storage();
-        let stamp = storage.suffix_stamp();
         let capture = self.counts();
-        if capture.publish_due || capture.ahead_seen == Some(stamp) {
+        if capture.publish_due {
             return Ok(());
         }
         let read =
@@ -671,6 +668,9 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             None if short > 0 => short,
             None => u64::MAX,
         };
+        if capture.measured.is_some() && let_in > reach {
+            return Ok(());
+        }
         let behind = (self.own_cut(owner)).map(|cut| head.saturating_add(left).saturating_sub(cut));
         let unpublished = self.read.is_some() && behind.is_none();
         let owed = short > 0 || unpublished || behind.is_some_and(|behind| behind > reach);

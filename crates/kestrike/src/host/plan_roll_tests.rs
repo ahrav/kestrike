@@ -54,8 +54,19 @@ fn stream(
     plan: &Plan,
     bytes: u64,
     at: (Role, &Volume),
+    paced: (u64, u64),
+    held: (Cut, bool),
+) -> Left {
+    stream_over(plan, bytes, at, paced, held, 1)
+}
+
+fn stream_over(
+    plan: &Plan,
+    bytes: u64,
+    at: (Role, &Volume),
     (first_version, device_rounds_from_first_exit): (u64, u64),
     (cut, by_margin): (Cut, bool),
+    device_rounds_to_first_publication: u64,
 ) -> Left {
     roll_tests::reset();
     let volume = at.1;
@@ -72,6 +83,14 @@ fn stream(
         let now = volume.shard().checkpoint;
         if now != named {
             (named, changes) = (now, changes + 1);
+        }
+        if started.is_empty() {
+            let slow = changes == 0 && named.is_none();
+            round.pace.set(if slow {
+                device_rounds_to_first_publication
+            } else {
+                1
+            });
         }
         if roll_tests::starts() as usize > started.len() {
             started.extend(roll_tests::started_kind());
@@ -320,4 +339,31 @@ fn a_warm_tenure_64_blocks_under_its_bound_runs_one_pass_beside_its_fills_and_ro
 fn a_warm_tenure_96_blocks_under_its_bound_runs_one_pass_beside_its_fills_and_rolls_with_none() {
     let ahead = ExitKind::Roll { publish: false };
     a_warm_tenure_under_its_bound(96, (vec![ahead], 192), (vec![ahead], 96));
+}
+
+#[test]
+fn a_tenure_whose_measured_pass_lets_in_more_than_half_the_region_holds_its_publication_to_the_margin()
+ {
+    let (ahead, own) = (
+        ExitKind::Roll { publish: false },
+        ExitKind::Roll { publish: true },
+    );
+    for (opening_pass_rounds, kind) in [(1, ahead), (SLOW_DEVICE_ROUNDS, own)] {
+        let (plan, bytes, volume) = standby_named();
+        let fresh = (Role::Fresh, &volume);
+        let held = (Cut::Never, false);
+        let left = stream_over(&plan, bytes, fresh, (0, 1), held, opening_pass_rounds);
+        assert_eq!(left.exit, Exit::Rerun(Rerun::Planned));
+        assert_eq!(left.started, [kind], "{opening_pass_rounds}: the roll");
+        assert_eq!(
+            (left.checkpoint_changes, left.resumes),
+            (2, 0),
+            "{opening_pass_rounds}: the opening publication and one more"
+        );
+        let above = [super::delta_blocks(&plan.layout()) - MARGIN];
+        if kind == own {
+            assert_eq!(left.above_the_cut_at_each_start, above);
+        }
+        assert_eq!(left.last_published_version.len() as u64, KEYS);
+    }
 }
