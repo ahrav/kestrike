@@ -601,10 +601,11 @@ fn doubt_keeps_the_reserved_host(doubt: &str) {
     let apart = |other: &Host| ![record.owner, quiet, successor].contains(other);
     let bystander = (1..=12).map(host).find(apart).unwrap();
     cell.fixture.world.faults.reports.insert(bystander);
+    let census = census_of(cell.store());
     let (survey, named, slot) = tick(&mut cell);
     let read = (kinds(&survey), named, slot);
     assert_eq!(read, (vec![], Some(quiet), Some(successor)), "{doubt}");
-    let census = census_of(cell.store());
+    assert_eq!(census_of(cell.store()), census, "{doubt}: a census write");
     let stuck_us = cell.bounds.config().attach_stuck_us;
     for at in 0..stuck_us / (10 * SECOND) + 5 {
         let survey = match doubt {
