@@ -38,7 +38,7 @@ fn control_a_token_whose_decision_the_rig_holds_back_is_refused_at_a_second_admi
 }
 
 /// A hold lasts its count of the rig's turns, whatever time a turn takes. The first turn decides
-/// the GET, the second is long and takes the stand-in's clock eight turns on, and the third
+/// the GET, the second is long and takes the stand-in's clock nine turns on, and the third
 /// hands the decision over: a hold kept as a reading of the clock would end inside the long turn.
 #[test]
 fn a_decision_the_rig_holds_back_is_handed_over_its_count_of_turns_later_though_a_turn_is_long() {

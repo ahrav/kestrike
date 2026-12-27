@@ -324,8 +324,9 @@ struct Named {
 pub(super) const CALLS: usize = 100_000;
 
 /// The stand-in with planted faults. The rig's records, its busy span and its long turn are on the
-/// stand-in's clock, which is the sample clock of a driver that takes its zero from the client and
-/// writes to a writer that moves no clock.
+/// stand-in's clock, which is a run's sample clock where the driver takes its zero from the client
+/// and neither a [`Slow`] writer, nor a read of the rig's counters, nor an offer moves the rig's
+/// clock.
 #[derive(Default)]
 pub(super) struct Rig {
     inner: StandIn,
