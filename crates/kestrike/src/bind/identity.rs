@@ -3849,7 +3849,9 @@ fn lookups(root: &Path, real: &Path, below: &Path) -> Option<(Vec<(Seen, PathBuf
 /// For a `base` that is not absolute, also where the working directory
 /// cannot be read, where its printed name is another directory than the
 /// held one, and where the kernel does not report the mount ID and the
-/// inode of both.
+/// inode of both. A walk that reaches the end of `base` does not show
+/// that the kernel resolves `base`: the walk steps a `..` back by the
+/// text, and [`Host::covered`] holds `base` to its directory first.
 pub(super) fn base_lookups(root: &Path, base: &Path) -> Option<Vec<(Seen, PathBuf)>> {
     let start = match base.is_absolute() {
         true => PathBuf::from("/"),
