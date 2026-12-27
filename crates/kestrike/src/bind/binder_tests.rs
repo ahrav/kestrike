@@ -2045,7 +2045,7 @@ const RUNBOOK: &str = "../../docs/runbooks/failover/RB-bind-volume.md";
 
 /// The bind runbook's text with each run of whitespace as one space, so a
 /// quoted diagnostic matches across the runbook's line breaks.
-fn runbook_words() -> String {
+pub(super) fn runbook_words() -> String {
     let runbook = Path::new(env!("CARGO_MANIFEST_DIR")).join(RUNBOOK);
     let text = fs::read_to_string(&runbook)
         .unwrap_or_else(|error| panic!("{}: {error}", runbook.display()));

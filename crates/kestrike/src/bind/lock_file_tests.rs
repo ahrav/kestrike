@@ -160,10 +160,13 @@ fn a_lock_file_of_another_owner_is_refused_with_its_own_error() {
     let refusal = refused.as_ref().err().and_then(LockOwnerRefusal::of);
     let kind = refused.as_ref().err().map(io::Error::kind);
     let free = OwnerLock::acquire(&dir).map(drop);
-    let given = std::os::unix::fs::chown(dir.join("bind.lock"), Some(other), None).is_ok();
+    let entry = dir.join("bind.lock");
+    let given = std::os::unix::fs::chown(&entry, Some(other), None).is_ok();
+    let reopens = given && fs::File::options().write(true).open(&entry).is_ok();
     let chowned = given.then(|| {
         let refused = OwnerLock::acquire(&dir).map(drop);
-        refused.as_ref().err().and_then(LockOwnerRefusal::of)
+        let kind = refused.as_ref().err().map(io::Error::kind);
+        (kind, refused.as_ref().err().and_then(LockOwnerRefusal::of))
     });
     let _ = fs::remove_dir_all(&dir);
     let expected = LockOwnerRefusal {
@@ -173,12 +176,17 @@ fn a_lock_file_of_another_owner_is_refused_with_its_own_error() {
     assert_eq!(refusal, Some(expected), "{refused:?}");
     assert_eq!(kind, Some(io::ErrorKind::PermissionDenied));
     free.expect("the refused call left the lock free");
-    if let Some(chowned) = chowned {
-        let expected = LockOwnerRefusal {
+    if let Some((kind, named)) = chowned {
+        let denied = Some(io::ErrorKind::PermissionDenied);
+        assert_eq!(kind, denied, "a lock file given to another user");
+        let expected = reopens.then_some(LockOwnerRefusal {
             owner: other,
             directory: own,
-        };
-        assert_eq!(chowned, Some(expected), "a lock file given to another user");
+        });
+        assert_eq!(
+            named, expected,
+            "the refusal where this user reopens: {reopens}"
+        );
     }
 }
 
@@ -197,7 +205,14 @@ fn a_second_acquisition_of_a_held_lock_displays_as_the_bare_kind_would_block() {
     let _ = fs::remove_dir_all(&dir);
     held.expect("the premise: the first acquisition holds the lock");
     let refused = second.expect_err("a held lock refuses a second acquisition");
-    assert_eq!(refused.to_string(), "Lock(Kind(WouldBlock))");
+    let runbook = super::binder_tests::runbook_words();
+    let item = "`: another holder has a lock the tool takes.";
+    let quoted: Vec<&str> = runbook
+        .match_indices(item)
+        .map(|(at, _)| runbook[..at].rsplit('`').next().unwrap_or_default())
+        .collect();
+    let printed = format!("kestrike-bind: {refused}");
+    assert_eq!(quoted, [printed], "the bind runbook's item for a held lock");
     free.expect("the lock is free once its holder let go");
 }
 
