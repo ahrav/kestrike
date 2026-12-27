@@ -5,7 +5,8 @@ kernel drivers.
 ```text
 kestrike-bind --wc-manifest <file> <devices> [--allow-no-iommu] [--earlier-boot] [--state-dir /run/kestrike]
     [--other-state-dir <dir>]...
-kestrike-bind --release [--state-dir /run/kestrike] [--other-state-dir <dir>]...
+kestrike-bind --release [--volume vol-0123456789abcdef0] [--state-dir /run/kestrike]
+    [--other-state-dir <dir>]...
 kestrike-bind --move-kept --state-dir <dir>
 kestrike-bind --help
 kestrike-bind --version
@@ -838,7 +839,7 @@ apart:
 
 | Status | Kind | Ends |
 | --- | --- | --- |
-| 0 | go | A bind or a release that completes, a release whose state directory holds no mappings record, which prints `nothing to release: the state directory "<directory>" holds no mappings record` on standard output, `--help` that prints the help text, and `--version` that prints the answer of a build that recorded its revision. |
+| 0 | go | A bind or a release that completes, a release with no `--volume` that confirms under the owner lock that `mappings` is absent, which prints `nothing to release: the state directory "<directory>" holds no mappings record` on standard output, `--help` that prints the help text, and `--version` that prints the answer of a build that recorded its revision. |
 | 1 | stop | Every refusal and failure the other rows leave. No caller starts the command again on this status: the printed line names the check or the repair. `AlreadyBound` is among them, for a record of the running boot and of an earlier one alike, since the bind reports it before it reads the record, and so is a release that a held lock refuses. |
 | 2 | usage | A request the parser refuses, with the usage line. |
 | 75 | again | A bind that `Lock(Kind(WouldBlock))` refuses, where another holder has a lock the tool takes, and `instance metadata: <error>` where the connection for the token request timed out, was refused, found the host or the network unreachable or found the network down. The refusal comes ahead of every record and driver write, and the same command may pass later. Status 75 is necessary for a new start and does not permit one by itself: a caller waits between starts, bounds them, and makes the reads that RB-bind-volume's item for the line states. |
@@ -924,7 +925,8 @@ bind with `--earlier-boot` and, for the record of an `--other-state-dir`,
 at every bind; a record of
 another instance or of another boot at a release and at a bind with
 `--earlier-boot` (`Mappings(Instance)`, `Mappings(Boot)`);
-`EarlierRecord(..)`; the identity codes
+`EarlierRecord(..)`; a record of another volume than a release's
+`--volume` names, or of none (`OtherVolume`); the identity codes
 `not-found`, `duplicate`, `serial-stated`, `serial-missing` and
 `inotify-instance`, and
 `kind-model` and `kind-pci` with the model or pair they read; and
@@ -1311,7 +1313,11 @@ these codes:
   and names step 9 of RB-wave, in which the build that wrote the record
   releases it; at a bind with no `--earlier-boot`, where the record is
   another owner's, the remedy withholds the host and escalates, since
-  that step crosses one state directory. `Boot`, at a release and at a
+  that step crosses one state directory; a release that names a volume
+  with `--volume` is sent to the escalation, since this build could not
+  compare a volume from the record whose format it refused, and its
+  remedy names no build and no step.
+  `Boot`, at a release and at a
   bind with `--earlier-boot`: a record of an earlier boot of this
   instance that the command kept, as stated below.
 - `NotRecorded(<device>)`: at a release, the device at a recorded address
@@ -1321,6 +1327,9 @@ these codes:
   is none the option binds over, and it stays in place. `ThisBoot`: the
   record holds this boot's ID. `Devices`: the record names other devices
   than the command.
+- `OtherVolume { expected: .., recorded: .. }`: at a release with
+  `--volume`, the record names another volume than the one the command
+  named, or none, as stated below.
 - `Network(<device>)`: the ENI's device did not return under its MAC
   behind a release, so its network state was not restored.
 - `Unrestored((<first>, <second>))`: a bind failed with the first code,
@@ -1351,8 +1360,8 @@ record then names a bind of an earlier boot, and a bind without
 A release of a state directory that holds no mappings record restores
 nothing. The release takes the state directory's lock and reads the
 record under it. Where that read finds no entry at `<state-dir>/mappings`,
-and the lookup of that name under the same lock finds none, the tool
-prints
+and the lookup of that name under the same lock finds none, a release
+with no `--volume` prints
 `nothing to release: the state directory "<directory>" holds no mappings record`
 on standard output and exits 0, with the directory's bytes outside
 printable ASCII escaped between the quotes. The line shows that the
@@ -1395,6 +1404,27 @@ holds other PCI IDs, sits on another driver or on none, as one bound to
 `vfio-pci` again does, or whose driver link could not be read. For a
 device, the cause line names it with the PCI IDs and the driver the
 release read and the original driver the record names.
+
+A release with `--volume <id>` names the volume it expects the record to
+name, in either form of the ID. Behind its checks of the record's
+instance and boot and ahead of every device lock, the release compares
+that ID, in its `vol-` form, with the volume the record names. Where the
+record names that volume, the release goes on as one with no `--volume`
+does: it restores a record of this boot and clears a record of an earlier
+boot. Where the record names another volume, or none, as the record of an
+ENI alone does, the release refuses with
+`OtherVolume { expected: .., recorded: .. }`, which prints the expected ID
+in the `vol-` form and the recorded volume as the record holds it, or
+`None`, keeps the record byte for byte, takes no device lock, reads
+no record of an `--other-state-dir`, writes no driver file and runs no
+command. Every release takes the state directory's lock ahead of its
+read, and the taking removes a whole or empty staging file of the
+directory's records whatever `--volume` names, so a release that then
+refuses has made that removal. When the named release's locked read
+finds no `mappings`, it refuses with `Mappings(Io(..))` of kind
+`NotFound` and exits 1. A release takes no
+`--kind` and no `--serial`: under every kind a record names its volume by
+the ID that the bind's `--volume` gave.
 
 A bind with `--earlier-boot` binds again, behind a reboot, the devices
 that the record of an earlier boot names. The record is the bind's one

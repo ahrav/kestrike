@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 88 |
+| Revision | 89 |
 | Status | DRAFT |
 | Outcome | The volume's NVMe controller is on `vfio-pci`, the mappings file of `{bind_state_dir}` records it, and no process held the volume's namespace open when the controller left the kernel's `nvme` driver. |
 | Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host on which the volume's controller reports the PCI pair `1d0f:8061`, a hardware lane's host included. Under kind `ebs` the tool binds a controller of the EBS model on that pair and on no other, and refuses one on another pair with `identity: kind-pci`, whose item in step 3's Deviation gives the stop: a virtualized instance showed `1d0f:8061`, and one bare-metal instance showed `1d0f:0065` on its data volume and `1d0f:0061` on its root volume. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). A bind of an instance's NVMe disk, kind `nvme`, takes both options and has a section of its own, [The bind of an instance's NVMe disk](#the-bind-of-an-instances-nvme-disk), apart from step 3. Excludes a bind of kind `hdd`, which takes those options, the ENI's own conditions, which `kestrike-bind --help` prints, beyond the act that step 3's Deviation gives for each of the ENI's refusals and the section on an ENI that the image's network service configures, and a release, whose procedure this runbook does not hold. The release of a host's build change across a mappings format step is item 6 of [RB-wave](RB-wave.md) step 9, made under the conditions of step 3's Rollback. One item of step 3's Deviation, the item on a kept staging entry, applies beyond a bind: it serves a line that ends `see RB-bind-volume step 3`, which `kestrike-bind` prints for a bind and for a release and which `kestrike-soak` and `kestrike-client` print as well. For a release, a `kestrike-soak` run, a client and a bind that this runbook excludes, that item holds its command alone, and none of step 1, step 2 or the bind of this runbook. Step 1's read of the volume's type and its Multi-Attach setting serves a bind of kind `hdd` of an EBS volume as well, with that kind's own line, and no other part of this runbook serves that bind. Step U1 applies ahead of an upgrade of the binaries and holds no bind. The section The bind at boot serves a bind of each kind that the unit `crates/kestrike/kestrike-bind.service` makes again behind a reboot, by `kestrike-bind --earlier-boot`: it states the unit's install, its read-back, its ends and its removal, and it sends a line of a bind of kind `ebs` to step 3's Deviation; for a unit of kind `nvme` or `hdd` that ends `failed` it gives the escalation and no read or act of steps 1 to 3. |
@@ -883,7 +883,8 @@ What the read does not see:
   Deviation states what each line of the read shows.
 - **Deviation:** each line the tool prints, and each end with no line, has one item below.
   The tool's exit status names the kind of its end, as its help states. Status `0`: the bind or the release
-  completed, or a release found no mappings record at its read under the state directory's lock and printed
+  completed, or a release with no `--volume` found no mappings record at its read under the state directory's
+  lock and printed
   `nothing to release: the state directory "<directory>" holds no mappings record` on standard output. That line
   shows that the directory recorded no binding at that read, and it shows no device's driver. A release is
   complete by the line that the item or the Rollback that makes it names, `released` or the cleared line, with
@@ -1648,8 +1649,9 @@ What the read does not see:
     tool prints a `remedy:` line that names a release, `kestrike-bind --release` with this directory and with
     `--other-state-dir` for each other owner's state directory, for a record that names this bind's devices and no
     other with their dataplane stopped. This step does not run that release, and its fix holds over the remedy line:
-    a release takes the directory alone, reads the record that stands there under its own lock and attempts to
-    restore the devices that record names, and no read a person makes ahead of it holds at that moment. Whether that
+    that release names no volume: it takes the directory alone, reads the record that stands there under its own lock
+    and attempts to restore the devices that record names, and no read a person makes ahead of it holds at that moment.
+    Whether that
     release is made is the escalation's to rule. The one release this step runs behind `AlreadyBound` is the one
     above, of a record of another boot, which the same remedy line names for a binding of an earlier boot and which
     restores no device.
@@ -1856,7 +1858,7 @@ What the read does not see:
       `; --help prints the usage and requirements`. Give the command as the Action writes it.
     - `kestrike-bind: choose one action; give ...`, with exit 2: the cause names `--eni` with no `--peer`, `--peer`
       with no `--eni`, a command that gives none of `--release`, `--volume` and `--eni`, or `--release` with an
-      option of a bind, one of them or more. Give the command as the planned bind writes it, which carries no
+      option that a bind alone takes, one of them or more. Give the command as the planned bind writes it, which carries no
       `--release`: `--eni` with a `--peer` for each peer it reaches, as the operator file gives them, where the bind
       takes the ENI, and no ENI option where it does not.
     - `kestrike-bind: must run as root` or `kestrike-bind: must run in the host's PID namespace`: take the Required
@@ -1936,6 +1938,8 @@ What the read does not see:
       `a kestrike-bind that writes format <n> and answers --version prints family=Mappings with writes=<n>-<n>`,
       and ends
       `a build from before that answer refuses --version with a usage line and exit status 2, and the binding's owner names the build that wrote a record`.
+      A release that names a volume with `--volume` is sent to the escalation: this build could not compare a
+      volume from the record whose format it refused, and its remedy names no build and no check of one.
       `kestrike-bind: Mappings(Version)` at the same requests: a record holds no `format=` line of this
       build's format and names no one other format, as a record with no such line, with several, or with
       another value. A record that holds this build's line and a second `format=` line prints
@@ -2013,6 +2017,12 @@ What the read does not see:
 - **Retry or reconcile:** each run of this step follows a fresh read of step 2.
 - **Rollback or roll-forward:** `kestrike-bind --release --state-dir {bind_state_dir}`, with
   `--other-state-dir {other_state_dir}` for each other owner as in the bind, returns the controller to `nvme`.
+  The same command takes `--volume {volume_id}` behind `--release`: the release then compares that ID with the
+  volume the record names, behind its checks of the record's instance and boot and ahead of every device lock, and
+  where the record names another volume, or none, as the record of an ENI alone does, it prints
+  `kestrike-bind: OtherVolume { expected: "<volume>", recorded: Some("<volume>") }`, with `recorded: None` for a
+  record that names none, restores and clears nothing and keeps the record; behind that print, and over the tool's
+  remedy line, make no further release and escalate to `{escalation_owner}` with the output.
   Where the recorded controller's PCI function has left `{bind_host}`, as behind a detach of the volume inside
   the boot, the same command returns no controller: it writes nothing at the recorded address, restores the
   record's ENI where it names one, removes the record, prints `released` and exits 0. It takes the function as
@@ -2034,11 +2044,13 @@ What the read does not see:
   `cleared the record of the earlier boot <boot>` and exits 0, or refuses and keeps it, as that item states; where
   it prints `mappings failed`, the unlink can have removed the record ahead of a directory open or sync that
   failed, and that item's escalation holds with no further release. Where `{bind_state_dir}` holds no mappings
-  record at the release's read, the command prints
+  record at the release's read, the command with no `--volume` prints
   `nothing to release: the state directory "<directory>" holds no mappings record` and exits 0: it restored no
   device and removed no record, the controller is where the last bind or release left it, and the directory named
   between the quotes is the one the command read, so compare it with `{bind_state_dir}` byte for byte and
-  escalate to `{escalation_owner}` with the output where a release was owed. A
+  escalate to `{escalation_owner}` with the output where a release was owed. With `--volume` the command prints
+  no such line there: it compared no volume, refuses with `kestrike-bind: Mappings(Io(...))` of kind `NotFound`
+  and exits 1, and its cause line names the directory it read, which the same compare and escalation take. A
   release reads the other owners' records by the same check (`Binder::release` in `bind/binder.rs`). It returns
   nothing that a process lost to a miss. Nor does it return a store that the count's set of the block size
   dropped. An unresolved stop of a hosted client on the present boot of `{bind_host}` is a stop
