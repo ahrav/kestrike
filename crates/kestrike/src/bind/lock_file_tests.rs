@@ -25,7 +25,7 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use super::binder::BindError;
-use super::fixture::{Live, StandInOverflow, euid, temp_base};
+use super::fixture::{Live, StandInOverflow, euid, make_fifo, temp_base};
 use super::lock::{LockOwnerRefusal, OverflowUserRefusal, OwnerLock};
 
 fn scratch(name: &str) -> PathBuf {
@@ -370,8 +370,8 @@ fn a_lock_file_whose_mode_reads_wider_behind_its_change_is_refused_and_its_lock_
 
 /// For an unprivileged owner, the owner write bit controls write access even when the group and other write
 /// bits are set. `OwnerLock::acquire` sets a lock file whose mode lacks that bit to `0o600`, then opens and
-/// locks it. Root can open all four modes for writing, so only an unprivileged run tests whether
-/// `OwnerLock::acquire` tightens permissions before opening the file.
+/// locks it. Root can open all four modes for writing, so the case requires mode `0o600` immediately before
+/// `OwnerLock::acquire` opens the file.
 ///
 /// `OwnerLock::acquire` requires the expected owner and a link count of one before tightening permissions.
 /// When `bind.lock` names the same inode as the record, refusal preserves mode `0o444` and both names. When
@@ -395,8 +395,16 @@ fn a_lock_file_whose_mode_withholds_writing_from_its_owner_is_tightened_and_take
         .map(|closed| {
             stand(&entry, closed);
             let stood = mode(&dir);
+            let read = std::rc::Rc::new(std::cell::Cell::new(None));
+            let (ahead_of_open, at) = (std::rc::Rc::clone(&read), entry.clone());
+            let ahead = super::replay_control::ahead_of("lockEntryOpened", move || {
+                let found = fs::metadata(&at).map(|found| found.mode() & 0o7777);
+                ahead_of_open.set(found.ok());
+            });
             let held = OwnerLock::acquire(&dir).map(|lock| (mode(&dir), lock));
-            (closed, stood, held.map(|(tightened, _)| tightened))
+            drop(ahead);
+            let tightened = held.map(|(tightened, _)| tightened);
+            (closed, stood, read.get(), tightened)
         })
         .collect();
     stand(&record, 0o444);
@@ -415,10 +423,15 @@ fn a_lock_file_whose_mode_withholds_writing_from_its_owner_is_tightened_and_take
     let unplaced = (unplaced.map_err(|error| error.kind()), mode(&dir));
     let placed = OwnerLock::acquire(&dir).map(|_lock| mode(&dir));
     let _ = fs::remove_dir_all(&dir);
-    for (closed, stood, tightened) in taken {
+    for (closed, stood, ahead_of_open, tightened) in taken {
         assert_eq!(
             stood, closed,
             "the premise: the lock file stood at {closed:o}"
+        );
+        assert_eq!(
+            ahead_of_open,
+            Some(0o600),
+            "a lock file left at {closed:o}, ahead of its open"
         );
         assert_eq!(tightened.unwrap(), 0o600, "a lock file left at {closed:o}");
     }
@@ -437,4 +450,33 @@ fn a_lock_file_whose_mode_withholds_writing_from_its_owner_is_tightened_and_take
     let unsupported = Err(io::ErrorKind::Unsupported);
     assert_eq!(unplaced, (unsupported, 0o444), "no mount ID is read");
     assert_eq!(placed.unwrap(), 0o600, "the control: a mount ID is read");
+}
+
+/// `OwnerLock::acquire` rejects a `bind.lock` FIFO at mode `0o444` with `PermissionDenied` and preserves its
+/// mode. The FIFO has one name and the directory's owner, so its type alone stops the mode change.
+#[test]
+fn a_fifo_in_the_lock_file_s_place_keeps_a_mode_that_withholds_writing_behind_its_refusal() {
+    use std::os::unix::fs::FileTypeExt;
+    let dir = scratch("unwritable-fifo");
+    let _live = Live::enter();
+    let entry = dir.join("bind.lock");
+    make_fifo(&entry);
+    fs::set_permissions(&entry, fs::Permissions::from_mode(0o444)).unwrap();
+    let read = || {
+        let found = fs::symlink_metadata(&entry).unwrap();
+        let kind = found.file_type().is_fifo();
+        (kind, found.mode() & 0o7777, found.nlink(), found.uid())
+    };
+    let stood = read();
+    let refused = OwnerLock::acquire(&dir).map(drop);
+    let left = read();
+    let _ = fs::remove_dir_all(&dir);
+    let fifo = (true, 0o444, 1, euid());
+    assert_eq!(
+        stood, fifo,
+        "the premise: (a FIFO, its mode, its names, its owner)"
+    );
+    let kind = refused.as_ref().err().map(io::Error::kind);
+    assert_eq!(kind, Some(io::ErrorKind::PermissionDenied), "{refused:?}");
+    assert_eq!(left, fifo, "the FIFO as the refused call left it");
 }
