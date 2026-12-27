@@ -375,7 +375,7 @@ use crate::failover::zone_loop::status::{
     Blocker, EnrollPhase, Exposure, Holds, Limit, ShardState, ShardStatus, VerdictCounts,
     ZoneStatus,
 };
-use crate::failover::zone_loop::succession::{Crossing, Drive, Picks, crossing, drive, row};
+use crate::failover::zone_loop::succession::{Crossing, Drive, Picks, crossing, drive, errs, row};
 use crate::failover::zone_loop::unserved::Clocks;
 use crate::net::ownership::Shard;
 use crate::storage::store::{Store, StoreError, WatermarkLog};
@@ -3385,17 +3385,19 @@ impl<'a> Zone<'a> {
         read: &DiskRecords,
         (hosts, disks): (&mut BTreeMap<Host, usize>, &mut BTreeSet<VolumeId>),
     ) -> Result<DiskEntry, NoDisk> {
-        let takes_role = |host: Host| {
+        let takes = |disk: &DiskEntry| {
+            let host = disk.host;
             let extra = hosts.get(&host).copied().unwrap_or_default();
-            self.hosts.get(&host).is_some_and(|view| {
-                let headroom = view.report.as_ref().map(|report| report.host.headroom);
-                self.takes_owners(view)
-                    && self.fits_owner(view, record.shard, extra)
-                    && headroom.is_some_and(|headroom| room(headroom.recovery, 0))
-            })
+            !errs(self.view, disk)
+                && self.hosts.get(&host).is_some_and(|view| {
+                    let headroom = view.report.as_ref().map(|report| report.host.headroom);
+                    self.takes_owners(view)
+                        && self.fits_owner(view, record.shard, extra)
+                        && headroom.is_some_and(|headroom| room(headroom.recovery, 0))
+                })
         };
         let listed = self.view.directory.disks();
-        let disk = pick(listed, read, (record, receipt), disks, takes_role)?;
+        let disk = pick(listed, read, (record, receipt), disks, takes)?;
         disks.insert(disk.volume);
         *hosts.entry(disk.host).or_default() += 1;
         Ok(disk)

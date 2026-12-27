@@ -2,7 +2,7 @@
 //!
 //! - DISK-PICK considers unpicked disks in `record.reach`, ordered by ascending volume within each group, with disks
 //!   on `record.owner` last. A disk whose record `left_by_create` accepts wins on any host. Next is the first disk
-//!   with no record whose units hold the layout and whose host `takes_role` admits.
+//!   with no record whose units hold the layout and which `takes` admits.
 //! - UNREAD-DISK: an `Issued` receipt's create may have written an unread record, so an unread record at `Issued`
 //!   yields [`NoDisk::Unread`] before a disk with no record is considered.
 
@@ -38,6 +38,7 @@ pub enum NoDisk {
     Rebound(Host),
     Draining(Host),
     Elsewhere(VolumeId),
+    Failed(VolumeId),
     /// Other replacements hold every unit of `replacements_inflight_max`.
     Unit,
 }
@@ -51,7 +52,7 @@ impl NoDisk {
     pub(super) fn blocker(self) -> Option<Blocker> {
         match self {
             Self::Unread(_) => Some(Blocker::StoreUnavailable),
-            Self::Unfit { .. } | Self::Draining(_) | Self::Elsewhere(_) => {
+            Self::Unfit { .. } | Self::Draining(_) | Self::Elsewhere(_) | Self::Failed(_) => {
                 Some(Blocker::NoEligibleHost)
             }
             Self::Rebound(_) => Some(Blocker::OwnerNotReady),
@@ -78,7 +79,7 @@ pub fn pick(
     read: &DiskRecords,
     (record, receipt): (&ShardRecord, &Receipt),
     picked: &BTreeSet<VolumeId>,
-    takes_role: impl Fn(Host) -> bool,
+    takes: impl Fn(&DiskEntry) -> bool,
 ) -> Result<DiskEntry, NoDisk> {
     let ours = |disk: &&DiskEntry| disk.reach == record.reach && !picked.contains(&disk.volume);
     let (owners, others): (Vec<&DiskEntry>, Vec<&DiskEntry>) =
@@ -101,7 +102,7 @@ pub fn pick(
         return Err(answer);
     }
     let holds = |disk: &DiskEntry| receipt.layout.check_created_on(disk.units).is_ok();
-    let fits = |disk: &&DiskEntry| holds(disk) && takes_role(disk.host);
+    let fits = |disk: &&DiskEntry| holds(disk) && takes(disk);
     free.into_iter().find(fits).copied().ok_or(answer)
 }
 

@@ -1561,3 +1561,28 @@ fn an_attached_disk_that_a_whole_listing_shows_off_its_bound_instance_takes_no_s
     ticks(&mut cell, 1);
     moved_to(&cell, 1, &first, FIRST + 1);
 }
+
+#[test]
+fn an_attached_disk_that_lists_error_takes_no_write_and_a_free_one_is_passed_over() {
+    let reach = Reach::Attached;
+    let first = disk(4, "vol-0b1", NEEDED, reach).volume;
+    let fails = |cell: &mut Cell, on: bool| {
+        let condition = if on { error() } else { in_use() };
+        cell.fixture.world.volume(first, condition);
+    };
+    let waits = NoDisk::Failed(first);
+    waits_then_moves(marked_disk(reach), ("ahead of the event", waits), fails);
+    waits_then_moves(created(reach), ("ahead of the shard write", waits), fails);
+
+    let mut cell = cell_of(&[reach, Reach::Shared]);
+    let second = disk(5, "vol-0b2", NEEDED, reach);
+    let free = disk(4, "vol-0b1", NEEDED, reach);
+    offer(&mut cell, &[own_disk(1, reach), free, second]);
+    ticks(&mut cell, 4);
+    end_owner(&mut cell, 1);
+    fails(&mut cell, true);
+    ticks(&mut cell, 12);
+    moved_to(&cell, 1, &second, FIRST + 1);
+    assert_eq!(record_of(&cell, first), None, "the failed disk stays free");
+    cell.clean();
+}

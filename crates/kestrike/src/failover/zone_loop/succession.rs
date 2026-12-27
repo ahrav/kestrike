@@ -20,7 +20,7 @@ use crate::failover::zone_loop::ZoneLoop;
 use crate::failover::zone_loop::actuate::{Budget, Reason, Tick, Verdict};
 use crate::failover::zone_loop::directory::{DirectoryState, DiskEntry};
 use crate::failover::zone_loop::disks::NoDisk;
-use crate::failover::zone_loop::evidence::HostEvidence;
+use crate::failover::zone_loop::evidence::{HostEvidence, ListedVolumeState};
 use crate::failover::zone_loop::observe::{ShardRecords, ShardView, ZoneView};
 use crate::failover::zone_loop::plan::{Moves, created, pending, stated};
 use crate::failover::zone_loop::replace::Replaced;
@@ -103,6 +103,12 @@ impl Crossing {
     }
 }
 
+pub(crate) fn errs(view: &ZoneView, disk: &DiskEntry) -> bool {
+    let rows = view.volumes.iter().flatten();
+    let mut errors = rows.filter(|row| row.condition.state == ListedVolumeState::Error);
+    disk.reach == Reach::Attached && errors.any(|row| row.volume == disk.volume)
+}
+
 pub(crate) fn crossing(
     view: &ZoneView,
     (records, volume): (&ShardRecords, VolumeId),
@@ -134,6 +140,9 @@ pub(crate) fn crossing(
     };
     if held.layout.check_created_on(disk.units).is_err() {
         return Crossing::Unfit(NoDisk::unfit(held.layout, Some(disk.units)));
+    }
+    if errs(view, disk) {
+        return Crossing::Unfit(NoDisk::Failed(volume));
     }
     let drains = host.is_some_and(|host| host.entry.state == DirectoryState::Draining);
     if drains && disk.host != record.owner {
