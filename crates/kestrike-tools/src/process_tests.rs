@@ -5264,7 +5264,8 @@ fn the_error_of_a_failed_identity_names_the_leader_and_the_kernel_the_stop_needs
 /// holds its child's status and an answer of running, as where another child of the process holds
 /// the id, it requests SIGKILL for the group and calls `kill` zero times: `try_wait` returns the
 /// stored status. With an answer of gone for a child that runs, it requests zero signals and its
-/// error says that the id names no child. A failed answer counts as a held child. In the control
+/// error says that the id names no child. A failed answer requests zero signals too, and
+/// its error says that the child was not read. In the control
 /// the handle's child still runs. `stop_by_id` calls `kill` once and reaps the child after SIGKILL
 /// terminates it. With no bound on the reap, the sender records the group's SIGKILL and sends
 /// nothing, so the leader runs until `kill`, and the stop returns with the leader reaped. Where

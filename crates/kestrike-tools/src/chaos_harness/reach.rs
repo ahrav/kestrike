@@ -148,7 +148,7 @@ pub const PROBES: [Fence; 3] = [
 ];
 
 /// `redact` cuts the encoded authorization message, then writes [`ROLE`] for each role name,
-/// [`INSTANCE`] for each instance id, `<id>` for each IAM unique id and `<account>` for each
+/// [`SESSION`] for each session name of an assumed role that is no instance id, [`INSTANCE`] for each instance id, `<id>` for each IAM unique id and `<account>` for each
 /// account number. A role name is the whole run of [`named`] characters behind [`ASSUMED`]. An
 /// instance id is `i-` and a whole run of lowercase hexadecimal digits that [`is_instance`]
 /// accepts. A unique id is a whole run of 20 or 21 ASCII capitals and digits that opens with `A`
@@ -186,7 +186,8 @@ fn named(c: char) -> bool {
     is_word(c) || "+=,.@-".contains(c)
 }
 
-/// `unnamed` writes [`ROLE`] for each nonempty run of [`named`] characters behind [`ASSUMED`].
+/// `unnamed` writes [`ROLE`] for each nonempty run of [`named`] characters behind [`ASSUMED`], and
+/// [`SESSION`] for the run behind that name's `/` where [`hosted`] does not accept it.
 fn unnamed(text: &str) -> String {
     let mut out = String::new();
     let mut rest = text;

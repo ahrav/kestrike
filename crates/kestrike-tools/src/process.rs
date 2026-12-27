@@ -851,7 +851,9 @@ fn spawnable(version: &std::ffi::CStr, linked: bool, command: &Command) -> bool 
 /// command its arguments, streams, working directory, process group and further variables, and
 /// leaves its `arg0`, the clearing of its environment and, for a searched program, its `PATH` as
 /// they are. A `pre_exec` hook that `set` registers, and a user id, a group id, supplementary
-/// groups or a root directory that it sets, moves the library's start to `fork` and `execvp`.
+/// groups or a root directory that it sets, moves the library's start to `fork` and `execvp`:
+/// the `set` of a caller of `spawned` holds none of them, and [`spawned_hooked`] starts a command
+/// whose `set` does.
 ///
 /// # Errors
 ///
