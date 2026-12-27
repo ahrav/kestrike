@@ -840,7 +840,7 @@ type Build = fn(&Value, bool) -> Vec<Step>;
 /// The history builder of each row's control, keyed by the name the row's `control` field holds; its clean twin is
 /// the same builder under the name the row's `clean` field holds.
 pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
-    let rows: [(&'static str, Build); 83] = [
+    let rows: [(&'static str, Build); 85] = [
         ("store_regression", |row, f| {
             entries(span(row), |_, e| e.watermark = store_regression().pick(f))
         }),
@@ -963,6 +963,18 @@ pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
             let rise = number(row, "at_least") - u64::from(!f);
             entries(span(row), |at, e| {
                 e.store.unknown = Some(if at == 0 { 0 } else { rise });
+            })
+        }),
+        ("store_refused_rate", |row, f| {
+            let rise = number(row, "at_least") - u64::from(!f);
+            entries(span(row), |at, e| {
+                e.store.refused = Some(if at == 0 { 0 } else { rise });
+            })
+        }),
+        ("store_unavailable_rate", |row, f| {
+            let rise = number(row, "at_least") - u64::from(!f);
+            entries(span(row), |at, e| {
+                e.store.unavailable = Some(if at == 0 { 0 } else { rise });
             })
         }),
         ("mutation_backlog_full", |row, f| {
