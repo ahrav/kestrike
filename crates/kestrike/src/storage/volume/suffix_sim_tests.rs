@@ -2348,15 +2348,15 @@ fn closed_return(arm: ReturnArm) -> ClosedReturn {
     // wrote, so the history publishes a pass of its own and the successor's load reads a checkpoint whose units
     // are on the media. The capture start seals the bystander's block, and a sealed block goes before a
     // checkpoint-unit write, so the suffix drains before the pass is published.
-    let _resident = publish(&storage, &mut dev, &key(BYSTANDER), &[BYSTANDER; 40]).unwrap();
+    let _resident = publish(storage, &mut dev, &key(BYSTANDER), &[BYSTANDER; 40]).unwrap();
     let counter = storage.start_capture(1024, true, 1024).unwrap();
-    settle(&storage, &mut dev.volume, &dev.control);
+    settle(storage, &mut dev.volume, &dev.control);
     let mut host = client(&records);
     let record = super::super::super::store::Key::Shard(shard());
     let read = host.read::<ShardRecord>(record).unwrap();
     let mut possible = PossiblyNamed::new((shard(), session), layout(), Some(named()));
     let published = entry_cap::publish_pass(
-        &storage,
+        storage,
         &mut dev,
         (&mut host, &mut possible),
         (&read, Own::of(read.value()), Some(named())),
@@ -2367,12 +2367,12 @@ fn closed_return(arm: ReturnArm) -> ClosedReturn {
         .is_some_and(|now| (now.session, now.capture) == (session, counter))
         && published.ancestry.as_slice() == [own];
     let cut = published.cut;
-    let lease = publish(&storage, &mut dev, &key(ENTRY), &[ENTRY; 40]).unwrap();
+    let lease = publish(storage, &mut dev, &key(ENTRY), &[ENTRY; 40]).unwrap();
     let id = lease.id();
     drop(lease);
-    settle(&storage, &mut dev.volume, &dev.control);
-    serve(&storage);
-    let lsn = log(&storage).1;
+    settle(storage, &mut dev.volume, &dev.control);
+    serve(storage);
+    let lsn = log(storage).1;
     let inserts = |lsns: std::ops::Range<u64>| -> Vec<_> {
         (lsns.flat_map(|lsn| block_records(&dev.control, lsn)))
             .map(|record| match record {
@@ -2384,7 +2384,7 @@ fn closed_return(arm: ReturnArm) -> ClosedReturn {
     let inserted =
         inserts(0..cut) == [Some(key(BYSTANDER))] && inserts(cut..lsn) == [Some(key(ENTRY))];
     let locator = storage.live_pool().unwrap().records()[id.slot_index()].locator();
-    let written = extent(&storage, &dev.control, locator);
+    let written = extent(storage, &dev.control, locator);
     let (start, end) = (
         locator.start_unit(),
         locator.start_unit() + u64::from(locator.len_units()),
@@ -2392,10 +2392,10 @@ fn closed_return(arm: ReturnArm) -> ClosedReturn {
     // The third reading is the bitmap's own: the units of the entry's extent that lie inside a free run. The
     // free-unit count and the slot's word alone would read the same for a return of another extent of this size.
     let sample = || {
-        let on_extent: u64 = (free_runs(&storage).into_iter())
+        let on_extent: u64 = (free_runs(storage).into_iter())
             .map(|(at, len)| (at + len).min(end).saturating_sub(at.max(start)))
             .sum();
-        (units(&storage).0, slot_state(&storage, id), on_extent)
+        (units(storage).0, slot_state(storage, id), on_extent)
     };
     // One slot-service call's report: whether its allowance ran out, and the retired slots it left waiting for
     // the journal.
@@ -2415,15 +2415,15 @@ fn closed_return(arm: ReturnArm) -> ClosedReturn {
             _ => None,
         }
     });
-    let tail = log(&storage).0;
-    let position = slot_position(&storage, id.slot_index());
+    let tail = log(storage).0;
+    let position = slot_position(storage, id.slot_index());
     let token = first_write(&mut dev, lsn);
     if let Some(token) = token {
         dev.control.hold(token);
     }
     let accepted = writes(&dev.control);
     let mut free = vec![sample()];
-    serve(&storage);
+    serve(storage);
     // The slot is kept by a service that reached it and refused it on its unwritten block: the call reports it
     // waiting for the journal.
     let mut waiting = vec![service()];
@@ -2442,7 +2442,7 @@ fn closed_return(arm: ReturnArm) -> ClosedReturn {
     for &stage in stages {
         match stage {
             CrashAfter::Close => storage.close(),
-            CrashAfter::Return => serve(&storage),
+            CrashAfter::Return => serve(storage),
             CrashAfter::Refusal => {
                 let fill = storage.begin_fill(&key(OTHER), CacheVersion(0), TRIES, &mut budget());
                 let claim = storage.reserve(Some(4), Some(40), &mut budget());
@@ -2461,14 +2461,14 @@ fn closed_return(arm: ReturnArm) -> ClosedReturn {
     let refilled = (arm == ReturnArm::OpenRefill).then(|| {
         // The held write stays outstanding through the refill, so the volume's ticks drive the fill's write to
         // its terminal.
-        let published = reserved(&storage, &key(OTHER), &other).is_ok_and(|mut fill| {
+        let published = reserved(storage, &key(OTHER), &other).is_ok_and(|mut fill| {
             let stream = payload(&key(OTHER), &other);
             receive_all(&mut fill, &mut dev.volume, &dev.control, &stream, 4096);
             turns(&mut dev);
             let published = fill.publish(&mut dev.volume, u64::MAX, TRIES, &mut budget());
             published.is_ok()
         });
-        serve(&storage);
+        serve(storage);
         waiting.push(service());
         free.push(sample());
         published
@@ -2505,15 +2505,8 @@ fn closed_return(arm: ReturnArm) -> ClosedReturn {
     }
     if arm == ReturnArm::Planted {
         let next = AllocationId::new(id.slot(), id.incarnation() + 1);
-        let record = record_bytes(
-            &storage,
-            key(OTHER),
-            next,
-            session,
-            &key(OTHER)[..4],
-            &other,
-        );
-        place(&storage, &dev.control, locator, &record);
+        let record = record_bytes(storage, key(OTHER), next, session, &key(OTHER)[..4], &other);
+        place(storage, &dev.control, locator, &record);
     }
 
     // Step 4.
@@ -2528,7 +2521,7 @@ fn closed_return(arm: ReturnArm) -> ClosedReturn {
     let (absent, kept) = {
         let media = media.borrow();
         let block = (DELTA + lsn) as usize * IO_UNIT;
-        let at = device_byte(&storage, locator);
+        let at = device_byte(storage, locator);
         (
             media[block..block + IO_UNIT].iter().all(|byte| *byte == 0),
             media[at..at + written.len()] == written[..],
