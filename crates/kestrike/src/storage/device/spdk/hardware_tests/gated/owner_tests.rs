@@ -20,8 +20,8 @@ use super::super::cell::owner::{CellRig, FORM, MARKED, Opened, Refused, Shape};
 use super::super::cell::sim::Sim;
 use super::super::cell::state;
 use super::owner::{
-    Admitting, Attacher, BOUNDS, Direct, Gated, Inside, Publisher, Recorded, Tenured, admitted,
-    boot_ticks, endpoint, receive_buffers, records, tenure,
+    Admitting, Attacher, BOUNDS, Direct, Gated, Inside, Publisher, Recorded, Stored, Tenured,
+    admitted, boot_ticks, endpoint, receive_buffers, records, tenure,
 };
 use super::sizing::{self, Pattern, Wide};
 use crate::bind::FreshRecords;
@@ -166,6 +166,7 @@ impl<'a> Inside<'a, Sim<'a>> for Doubled {
         rig: &mut Sim<'a>,
         _: &FreshRecords<'_>,
         _: Admitting,
+        _: &Stored,
     ) -> Result<(Capped<SimDisk>, Attacher), Refused> {
         self.gated(rig).map(|disk| (disk, Attacher::Rig))
     }
@@ -1124,12 +1125,15 @@ fn the_gated_connect_starts_the_device_rig_s_driver_under_the_medium_gate_ahead_
     assert_eq!(connect.matches(handed).count(), 1, "{connect}");
     // A restart over a device that one host reaches takes its driver from the adapter's `restart`, with the
     // record the connect read, the reach the incarnation's read named and the entry the fencer kept.
-    let restarted = "letrestart=held.ok().zip(restarting.get());letstarted=match(kept,restart){\
-                     (Some(Kept::Admission(admitted)),_)=>{letadmitted=(admitted,reach);\
-                     (inside.borrow_mut()).fresh(&mut**rig.borrow_mut(),&gated.local,admitted)}\
-                     (Some(Kept::Built(entry)),Some((record,reach)))=>{letheld=(record,reach,&entry);\
-                     letstarted=\
-                     (inside.borrow_mut()).restart(&mut**rig.borrow_mut(),&gated.local,held);";
+    let restarted = "letrestart=held.ok().zip(restarting.get());\
+                     letstarted=match(kept,restart,storage.as_ref()){\
+                     (Some(Kept::Admission(admitted)),_,Ok(storage))=>{\
+                     let(mutinside,mutrig)=(inside.borrow_mut(),rig.borrow_mut());\
+                     inside.fresh(&mut**rig,&gated.local,(admitted,reach),storage)}\
+                     (Some(Kept::Built(entry)),Some((record,reach)),Ok(storage))=>{\
+                     letheld=(record,reach,&entry);\
+                     let(mutinside,mutrig)=(inside.borrow_mut(),rig.borrow_mut());\
+                     letstarted=inside.restart(&mut**rig,&gated.local,held,storage);";
     assert_eq!(connect.matches(restarted).count(), 1, "{connect}");
     assert_eq!(connect.matches("rig.borrow_mut()").count(), 3, "{connect}");
     assert_eq!(connect.matches("Relayed::tapped(").count(), 1, "{connect}");
@@ -1176,10 +1180,12 @@ fn the_gated_connect_starts_the_device_rig_s_driver_under_the_medium_gate_ahead_
         starts += text.matches("fngated(").count();
         forwards += text.matches(forward).count();
         restarts += text.matches("fnrestart(").count();
-        inner_restarts += text.matches("{self.inner.restart(rig,local,held)}").count();
+        inner_restarts += text
+            .matches("{self.inner.restart(rig,local,held,storage)}")
+            .count();
         freshes += text.matches("fnfresh(").count();
         inner_freshes += text
-            .matches("{self.inner.fresh(rig,local,admitted)}")
+            .matches("{self.inner.fresh(rig,local,admitted,storage)}")
             .count();
     }
     assert_eq!(
@@ -1212,11 +1218,13 @@ fn the_gated_connect_starts_the_device_rig_s_driver_under_the_medium_gate_ahead_
                      ifcrate::bind::identity_reach(mapped.kind,mapped.pci)==Reach::Shared{returnNone;}\
                      Some(admitting(mapped,local,rig.depth))";
     assert_eq!(direct.matches(admission).count(), 1, "{direct}");
-    let fresh = "connected(rig,FRESH_REFUSED,|host,lock,registration|{\
-                 connect_single_fresh(host,lock,metadata,registration,admitted,reach,limits)})";
+    let fresh = "letstarted=connected(rig,FRESH_REFUSED,|host,lock,registration|{\
+                 connect_single_fresh(host,lock,metadata,registration,admitted,reach,limits)});\
+                 shaped(rig,started?,storage)";
     assert_eq!(direct.matches(fresh).count(), 1, "{direct}");
-    let restart = "connected(rig,RESTART_REFUSED,|host,lock,registration|{\
-                   connect_single_restart(host,lock,registration,config,held,limits)})";
+    let restart = "letstarted=connected(rig,RESTART_REFUSED,|host,lock,registration|{\
+                   connect_single_restart(host,lock,registration,config,held,limits)});\
+                   shaped(rig,started?,storage)";
     assert_eq!(direct.matches(restart).count(), 1, "{direct}");
     let admitting = body(owner, "\npub(crate) fn admitting<'s>(\n", "\n}\n");
     let admit = "letadmit=Box::new(move|reach|{admit_fresh(host,lock,metadata,config,reach)";
@@ -2232,6 +2240,7 @@ impl<'a> Inside<'a, Sim<'a>> for Swapping<'_> {
         rig: &mut Sim<'a>,
         _: &FreshRecords<'_>,
         _: Admitting,
+        _: &Stored,
     ) -> Result<(Capped<SimDisk>, Attacher), Refused> {
         self.gated(rig).map(|disk| (disk, Attacher::Rig))
     }
@@ -5133,6 +5142,7 @@ impl<'a> Inside<'a, Sim<'a>> for Shifting {
         rig: &mut Sim<'a>,
         _: &FreshRecords<'_>,
         _: Admitting,
+        _: &Stored,
     ) -> Result<(Capped<SimDisk>, Attacher), Refused> {
         self.gated(rig).map(|disk| (disk, Attacher::Rig))
     }
@@ -7206,6 +7216,7 @@ impl<'a> Inside<'a, Replanned<'a>> for Doubled {
         rig: &mut Replanned<'a>,
         _: &FreshRecords<'_>,
         _: Admitting,
+        _: &Stored,
     ) -> Result<(Capped<SimDisk>, Attacher), Refused> {
         self.gated(rig).map(|disk| (disk, Attacher::Rig))
     }

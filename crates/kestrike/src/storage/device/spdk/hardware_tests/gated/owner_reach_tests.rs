@@ -1,13 +1,15 @@
 use super::super::cell::cap::Capped;
 use super::super::cell::device::requested;
 use super::super::cell::measure::Stopped;
-use super::super::cell::owner::{CellRig, Opened, Refused, variant};
+use super::super::cell::owner::{CellRig, Opened, Refused, Shape, variant};
 use super::super::cell::sim::Sim;
 use super::owner::{
-    Admitting, Attacher, Inside, RESTART_PLAYED, RESTART_REFUSED, Restarting, admitting,
+    Admitting, Attacher, BOUNDS, Inside, RESTART_PLAYED, RESTART_REFUSED, Restarting,
+    SHAPE_REFUSED, Stored, admitting, shaped,
 };
 use super::owner_tests::{
-    Made, Run, alone as reached, entry, record, rig, shape, shard_record, tenured_by,
+    Made, PATTERN, Run, alone as reached, entry, record, rig, shape, shard_record, tenured_by,
+    widened,
 };
 use crate::bind::authority_tests::{Setup, owner_setup};
 use crate::bind::{DeviceKind, FreshRecords, NvmeBinding};
@@ -35,6 +37,7 @@ pub(super) struct Alone {
     rig_bound: bool,
     refusals: Option<Rc<RefCell<Vec<String>>>>,
     freshes: u32,
+    shaped: bool,
 }
 
 impl<'a> Inside<'a, Sim<'a>> for Alone {
@@ -90,9 +93,14 @@ impl<'a> Inside<'a, Sim<'a>> for Alone {
         rig: &mut Sim<'a>,
         _: &FreshRecords<'_>,
         _: Admitting,
+        storage: &Stored,
     ) -> Result<(Capped<SimDisk>, Attacher), Refused> {
         self.freshes += 1;
-        self.gated(rig).map(|disk| (disk, Attacher::Rig))
+        let started = self.gated(rig).map(|disk| (disk, Attacher::Rig))?;
+        match self.shaped {
+            true => shaped(rig, started, storage),
+            false => Ok(started),
+        }
     }
 
     fn restart(
@@ -100,6 +108,7 @@ impl<'a> Inside<'a, Sim<'a>> for Alone {
         rig: &mut Sim<'a>,
         local: &FreshRecords<'_>,
         (record, reach, entry): Restarting<'_>,
+        storage: &Stored,
     ) -> Result<(Capped<SimDisk>, Attacher), Refused> {
         self.restarts += 1;
         if self.rig_bound {
@@ -114,7 +123,11 @@ impl<'a> Inside<'a, Sim<'a>> for Alone {
         if let Some(control) = rig.control() {
             control.state_single_reach(own, reach);
         }
-        Ok((capped, Attacher::Cache(Compared::assumed())))
+        let started = (capped, Attacher::Cache(Compared::assumed()));
+        match self.shaped {
+            true => shaped(rig, started, storage),
+            false => Ok(started),
+        }
     }
 }
 
@@ -162,6 +175,7 @@ fn alone(mapped: &NvmeBinding) -> Alone {
         rig_bound: false,
         refusals: None,
         freshes: 0,
+        shaped: false,
     }
 }
 
@@ -425,8 +439,13 @@ fn a_local_record_an_entry_or_a_reach_that_disagrees_is_refused_by_the_attach_wi
         ("a shared reach", held(), Reach::Shared, &mapped),
     ];
     let named = format!("{RESTART_REFUSED}: Authority(Binding)");
+    let serial = shape();
+    let wide = widened(&serial);
+    let sized = super::sizing::sized(&wide, PATTERN, &BOUNDS).unwrap();
+    let storage = super::sizing::storage(&wide, PATTERN, &sized.layout).unwrap();
     for (arm, record, reach, entry) in rows {
-        let refused = alone(&mapped).restart(&mut sim, &local, (record, reach, entry));
+        let held = (record, reach, entry);
+        let refused = alone(&mapped).restart(&mut sim, &local, held, &storage);
         let Err(refused) = refused else {
             panic!("{arm}: admitted");
         };
@@ -545,5 +564,162 @@ fn the_cache_s_admission_refuses_another_volume_s_assignment_and_a_missing_one_a
                 }
             }
         }
+    }
+}
+
+const SHAPES: [(DeviceKind, [u32; 7]); 2] = [
+    (DeviceKind::Nvme, [8, 16, 1, 131_072, 24, 1, 0]),
+    (DeviceKind::Hdd, [8, 8, 0, 262_144, 16, 1, 0]),
+];
+
+fn members(shape: &Shape) -> [u32; 7] {
+    let values = shape.values();
+    [
+        values.read_ops,
+        values.read_commands,
+        u32::from(values.read_ahead),
+        values.buffer_bytes,
+        u32::from(values.table_depth),
+        values.metadata_commands,
+        values.write_join,
+    ]
+}
+
+#[test]
+fn a_thread_that_selected_a_single_host_kind_sizes_its_tenure_under_that_kind_s_attach_shape() {
+    assert_eq!(super::sizing::selected(), None);
+    let unselected = super::sizing::kinded(shape()).unwrap();
+    assert_eq!(
+        unselected,
+        shape(),
+        "a thread with no selection keeps the exercise's shape"
+    );
+    for (kind, shape_of_kind) in SHAPES {
+        let _labelled = crate::storage::device::assume_label(kind);
+        assert_eq!(super::sizing::selected(), Some(kind));
+        let kinded = super::sizing::kinded(shape()).unwrap();
+        assert_eq!(members(&kinded), shape_of_kind, "{kind:?}");
+        let rest = Shape {
+            record: None,
+            ..kinded
+        };
+        assert_eq!(rest, shape(), "{kind:?}: the record alone changes");
+    }
+    assert_eq!(super::sizing::selected(), None);
+}
+
+#[test]
+fn a_tenure_that_kept_its_default_shape_ends_with_the_shape_s_refusal_and_a_proven_stop() {
+    for (kind, shape_of_kind) in SHAPES {
+        let mapped = entry(kind);
+        let _supplied = crate::storage::device::assume_supplies(kind);
+        let checking = |mapped: &NvmeBinding| Alone {
+            shaped: true,
+            ..alone(mapped)
+        };
+
+        let setup = bound(&mapped);
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let (mut rig, drivers) = rig(&arena);
+        let refused = tenured_by(&mut rig, &mut checking(&mapped), &setup, Run::of(1));
+        assert_eq!(
+            (refused.open, refused.code.as_str(), &refused.stopped),
+            (Opened::Refused, SHAPE_REFUSED, &Stopped::Clean),
+            "{kind:?}: {refused:?}"
+        );
+        let departs = "Departs { member: ReadOps, held: 4, shape: 8 }";
+        assert_eq!(refused.reason.as_deref(), Some(departs), "{kind:?}");
+        assert_eq!((drivers.get(), rig.stops), (1, 1), "{kind:?}");
+        assert_eq!(SHAPE_REFUSED, "attach-shape");
+
+        let kinded = super::sizing::kinded(shape()).unwrap();
+        assert_eq!(members(&kinded), shape_of_kind, "{kind:?}: premise");
+        let setup = bound(&mapped);
+        let arena = kinded.arena(TestPlatform::heap(4096));
+        let mut rig = Sim::shaped(&arena, &kinded);
+        let mut inside = checking(&mapped);
+        for (ordinal, opened) in [
+            (1, (Opened::Cold, "opened fresh")),
+            (2, (Opened::Warm, "opened warm")),
+        ] {
+            let run = Run {
+                shape: kinded.clone(),
+                ..Run::of(ordinal)
+            };
+            let served = tenured_by(&mut rig, &mut inside, &setup, run);
+            assert_eq!(
+                (served.open, served.code.as_str()),
+                opened,
+                "{kind:?}, start {ordinal}: {served:?}"
+            );
+            assert_eq!(served.stopped, Stopped::Clean, "{kind:?}, start {ordinal}");
+        }
+        assert_eq!((inside.freshes, inside.restarts), (1, 1), "{kind:?}");
+    }
+}
+
+#[test]
+fn the_owner_of_a_single_host_disk_states_its_connector_its_kind_and_its_shape_in_one_line() {
+    use super::super::cell::inputs::Base;
+    let base = Base {
+        run: "run-1".to_owned(),
+        cycle: 7,
+        ..super::authority::based(std::path::PathBuf::new())
+    };
+    let stated = |setup: &Setup, shape: &Shape| {
+        let line = super::commands::connecting((&base, 3), &setup.lock, &widened(shape), PATTERN)?;
+        Some(serde_json::from_str::<serde_json::Value>(&line).unwrap())
+    };
+    let shared = owner_setup();
+    assert_eq!(
+        stated(&shared, &shape()),
+        None,
+        "a volume that several hosts reach"
+    );
+    let pairs = [
+        (DeviceKind::Nvme, "1d0f:cd01"),
+        (DeviceKind::Hdd, "1d0f:8061"),
+    ];
+    for ((kind, shape_of_kind), (_, pci)) in SHAPES.into_iter().zip(pairs) {
+        let mapped = entry(kind);
+        let setup = bound(&mapped);
+        let _labelled = crate::storage::device::assume_label(kind);
+        let kinded = super::sizing::kinded(shape()).unwrap();
+        let line = stated(&setup, &kinded).expect("a single-host disk");
+        let log = line["log_blocks"].as_u64().expect("the log's bound");
+        // One delta block for each fill and invalidation of the pattern, and the suffix bounds' margins:
+        // two steps and two margins of 64 and 32 blocks, and 64 uncertified blocks.
+        let least = PATTERN.fills + PATTERN.invalidations + 2 * (64 + 32) + 64;
+        assert!(log >= least, "{kind:?}: {log} blocks below {least}");
+        let layout = super::sizing::sized(&widened(&kinded), PATTERN, &BOUNDS)
+            .unwrap()
+            .layout;
+        let slots = u64::from(layout.slots) * u64::from(layout.slot_units);
+        assert_eq!(log, layout.units - 9 - slots, "{kind:?}: {layout:?}");
+        let [ops, commands, ahead, bytes, depth, metadata, join] = shape_of_kind;
+        assert_eq!(
+            line,
+            json!({
+                "run": "run-1",
+                "cycle": 7,
+                "ordinal": 3,
+                "connector": "product",
+                "kind": kind.to_string(),
+                "pci": pci,
+                "serial": mapped.serial,
+                "shape": {
+                    "read_ops": ops,
+                    "read_commands": commands,
+                    "read_ahead": ahead,
+                    "buffer_bytes": bytes,
+                    "table_depth": depth,
+                    "metadata_commands": metadata,
+                    "write_join": join,
+                },
+                "sizing": "carried",
+                "log_blocks": log,
+            }),
+            "{kind:?}"
+        );
     }
 }

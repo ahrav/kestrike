@@ -99,9 +99,9 @@ use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::recovery::suffix::SuffixLimits;
 use crate::storage::store::{Client, ITEM_LIMIT, Key, Store, StoreError, WatermarkLog};
 use crate::storage::{
-    BootClock, BufferArena, CaptureConfig, CommandTable, Disk, DomainReport, EngineBudget, IO_UNIT,
-    OpenReason, PoolKind, ReservationLimits, ServingAuthority, ServingClock, SpdkAttachError,
-    Storage,
+    AttachShape, BootClock, BufferArena, CaptureConfig, CommandTable, Disk, DomainReport,
+    EngineBudget, IO_UNIT, OpenReason, PoolKind, ReservationLimits, ServingAuthority, ServingClock,
+    SpdkAttachError, Storage,
 };
 
 const START_FORM: u64 = 1;
@@ -112,6 +112,7 @@ const PLAYED: [&str; 1] = ["attachment-listing"];
 pub(crate) const RESTART_PLAYED: &str = "restart-attach";
 pub(crate) const RESTART_REFUSED: &str = "the cache's restart attach refused the device";
 pub(crate) const FRESH_REFUSED: &str = "the cache's fresh attach refused the device";
+pub(crate) const SHAPE_REFUSED: &str = "attach-shape";
 const WORDS: (&str, &str) = ("gated", "store");
 pub(crate) const WINDOW_US: u64 = 10_000_000;
 const REPORT_PERIOD_US: u64 = 100_000;
@@ -218,6 +219,7 @@ pub(crate) trait Inside<'a, R: CellRig<'a>> {
         rig: &mut R,
         local: &FreshRecords<'_>,
         admitted: Admitting,
+        storage: &Stored,
     ) -> Result<(R::Disk, Attacher), Refused>;
 
     fn restart(
@@ -225,6 +227,7 @@ pub(crate) trait Inside<'a, R: CellRig<'a>> {
         rig: &mut R,
         _local: &FreshRecords<'_>,
         _held: Restarting<'_>,
+        _storage: &Stored,
     ) -> Result<(R::Disk, Attacher), Refused> {
         self.gated(rig).map(|disk| (disk, Attacher::Rig))
     }
@@ -270,6 +273,8 @@ impl Attacher {
 pub(crate) type Restarting<'r> = (LocalRecord, Reach, &'r crate::bind::NvmeBinding);
 
 pub(crate) type Admitting = (FreshAdmission, Reach);
+
+pub(crate) type Stored = Storage<TestPlatform>;
 
 impl Direct {
     pub(crate) fn new(limits: ReservationLimits) -> Self {
@@ -339,11 +344,13 @@ impl<'a, 'l> Inside<'a, Spdk<'a, 'l>> for Direct {
         rig: &mut Spdk<'a, 'l>,
         local: &FreshRecords<'_>,
         (admitted, reach): Admitting,
+        storage: &Stored,
     ) -> Result<(Capped<SpdkDisk<'l>>, Attacher), Refused> {
         let (limits, metadata) = (self.limits, local.metadata);
-        connected(rig, FRESH_REFUSED, |host, lock, registration| {
+        let started = connected(rig, FRESH_REFUSED, |host, lock, registration| {
             connect_single_fresh(host, lock, metadata, registration, admitted, reach, limits)
-        })
+        });
+        shaped(rig, started?, storage)
     }
 
     fn restart(
@@ -351,11 +358,13 @@ impl<'a, 'l> Inside<'a, Spdk<'a, 'l>> for Direct {
         rig: &mut Spdk<'a, 'l>,
         _: &FreshRecords<'_>,
         held: Restarting<'_>,
+        storage: &Stored,
     ) -> Result<(Capped<SpdkDisk<'l>>, Attacher), Refused> {
         let (limits, config) = (self.limits, requested(rig.depth));
-        connected(rig, RESTART_REFUSED, |host, lock, registration| {
+        let started = connected(rig, RESTART_REFUSED, |host, lock, registration| {
             connect_single_restart(host, lock, registration, config, held, limits)
-        })
+        });
+        shaped(rig, started?, storage)
     }
 }
 
@@ -431,6 +440,24 @@ fn halted<'l>(rig: &mut Spdk<'_, 'l>, disk: SpdkDisk<'l>, refused: Refused) -> R
         Err(_) => {
             rig.unstopped = true;
             refused.behind(Err(Cut::unproven("driver-stop")))
+        }
+    }
+}
+
+pub(crate) fn shaped<'a, R: CellRig<'a>>(
+    rig: &mut R,
+    (disk, attacher): (R::Disk, Attacher),
+    storage: &Stored,
+) -> Result<(R::Disk, Attacher), Refused> {
+    let depth = rig.planner().table_depth;
+    match AttachShape::admit_granted(storage, rig.arena(), &disk, depth) {
+        Ok(_) => Ok((disk, attacher)),
+        Err(refusal) => {
+            let refused = Refused {
+                reason: Some(format!("{refusal:?}")),
+                ..Refused::new(SHAPE_REFUSED)
+            };
+            Err(refused.behind(rig.stop_driver(disk)))
         }
     }
 }
@@ -1702,15 +1729,15 @@ where
             return Err(ConnectError::Attach(refused));
         }
         let restart = held.ok().zip(restarting.get());
-        let started = match (kept, restart) {
-            (Some(Kept::Admission(admitted)), _) => {
-                let admitted = (admitted, reach);
-                (inside.borrow_mut()).fresh(&mut **rig.borrow_mut(), &gated.local, admitted)
+        let started = match (kept, restart, storage.as_ref()) {
+            (Some(Kept::Admission(admitted)), _, Ok(storage)) => {
+                let (mut inside, mut rig) = (inside.borrow_mut(), rig.borrow_mut());
+                inside.fresh(&mut **rig, &gated.local, (admitted, reach), storage)
             }
-            (Some(Kept::Built(entry)), Some((record, reach))) => {
+            (Some(Kept::Built(entry)), Some((record, reach)), Ok(storage)) => {
                 let held = (record, reach, &entry);
-                let started =
-                    (inside.borrow_mut()).restart(&mut **rig.borrow_mut(), &gated.local, held);
+                let (mut inside, mut rig) = (inside.borrow_mut(), rig.borrow_mut());
+                let started = inside.restart(&mut **rig, &gated.local, held, storage);
                 started.inspect(|(_, attach)| {
                     let played = matches!(attach, Attacher::Rig);
                     scope.restart_played.store(played, Ordering::Release);

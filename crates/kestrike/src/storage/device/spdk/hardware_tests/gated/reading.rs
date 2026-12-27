@@ -158,7 +158,7 @@ use super::hold::{
     publications, refuted, summary,
 };
 use super::instant::Instant;
-use super::owner::{Admitting, Attacher, Inside, Restarting};
+use super::owner::{Admitting, Attacher, Inside, Restarting, Stored};
 use crate::bind::FreshRecords;
 use crate::failover::evidence::Pair;
 use crate::failover::records::{FIRST_SLOT_UNIT, ROOT_UNITS};
@@ -3901,8 +3901,9 @@ impl<'a, R: CellRig<'a>, W: Inside<'a, R>> Inside<'a, R> for Attached<'a, W> {
         rig: &mut R,
         local: &FreshRecords<'_>,
         admitted: Admitting,
+        storage: &Stored,
     ) -> Result<(R::Disk, Attacher), Refused> {
-        self.inner.fresh(rig, local, admitted)
+        self.inner.fresh(rig, local, admitted, storage)
     }
 
     fn restart(
@@ -3910,8 +3911,9 @@ impl<'a, R: CellRig<'a>, W: Inside<'a, R>> Inside<'a, R> for Attached<'a, W> {
         rig: &mut R,
         local: &FreshRecords<'_>,
         held: Restarting<'_>,
+        storage: &Stored,
     ) -> Result<(R::Disk, Attacher), Refused> {
-        self.inner.restart(rig, local, held)
+        self.inner.restart(rig, local, held, storage)
     }
 
     fn binds(&self, rig: &R, local: &FreshRecords<'_>) -> Result<(), String> {
