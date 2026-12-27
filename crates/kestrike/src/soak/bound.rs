@@ -6,16 +6,17 @@ use std::time::{Duration, Instant};
 
 use super::output::said;
 use super::run_lines::{RecordedHost, concluded_line, run_line};
-use super::store::{Hold, Locked, Opened, Prepared, SoakClient};
+use super::store::{Hold, Locked, Opened, Prepared, SoakClient, VolumeLabel};
 use super::{Closed, Ended, Receipt, ReceiptError, SMOKE, Soak, SoakConfig, SoakFailure};
 use crate::bind::{
-    CROSSING, Host, Mappings, MappingsError, NvmeBinding, OwnerLock, held_authority_directory,
-    shell_word,
+    CROSSING, Host, MAPPINGS_NAME, Mappings, MappingsError, NvmeBinding, OwnerLock, Trusted,
+    held_authority_directory, shell_word,
 };
 use crate::failover::bounds::{Bounds, BoundsError, Parameter};
 use crate::failover::records::Reach;
 use crate::host::renewal::Renewal;
 use crate::index::{IndexConfig, Ratio, ShardLimits};
+use crate::native::hosted::trust::{ruled_mappings, trust};
 use crate::native::{
     ArenaRegistration, DmaPolicy, EnvConfig, EnvError, Environment, Watchdog, pci_address,
 };
@@ -30,7 +31,7 @@ use crate::storage::{
     CpuSet, Disk, EngineBudget, FeedContract, Finalization, HugepageSize, IO_UNIT, LinuxPlatform,
     Native, NodeMask, PhysicalClock, PlacementConfig, Platform, PoolKind, PoolSpec, RecordConfig,
     Released, SegmentV2, ServingAuthority, Session, SpdkConfig, SpdkDisk, Storage, StorageConfig,
-    TickConfig, ValidatedConfig, Volume, VolumeConfig, VolumeWatermarks, WorkBudget,
+    StoreLabel, TickConfig, ValidatedConfig, Volume, VolumeConfig, VolumeWatermarks, WorkBudget,
 };
 
 pub const SMOKE_BOUND: BoundConfig = BoundConfig {
@@ -149,9 +150,8 @@ fn environment(name: &'static str) -> Result<String, OperatorInputError> {
 }
 
 pub(super) fn number(read: Read<'_>, input: Input) -> Result<u64, OperatorInputError> {
-    read(input.name())?
-        .parse::<u64>()
-        .map_err(|_| OperatorInputError::Invalid(input))
+    crate::bind::canonical_number(read(input.name())?.as_bytes())
+        .ok_or(OperatorInputError::Invalid(input))
 }
 
 pub(super) fn count(read: Read<'_>, input: Input) -> Result<u32, OperatorInputError> {
@@ -376,8 +376,21 @@ pub(super) fn announced(run: Duration) -> Serving {
     serving
 }
 
+#[cfg(test)]
+thread_local! {
+    /// When `COMPLAINED` is `Some`, `complain` records its formatted argument in the calling thread's list before
+    /// attempting the stderr write.
+    pub(super) static COMPLAINED: std::cell::RefCell<Option<Vec<String>>> = const { std::cell::RefCell::new(None) };
+}
+
 pub fn complain(line: impl std::fmt::Display) {
     use std::os::fd::AsFd;
+    #[cfg(test)]
+    COMPLAINED.with_borrow_mut(|lines| {
+        lines
+            .iter_mut()
+            .for_each(|lines| lines.push(line.to_string()))
+    });
     let _ = said(std::io::stderr().as_fd(), &line, SMOKE.patience);
 }
 
@@ -1248,6 +1261,7 @@ pub(super) struct Activated<'c> {
     pub(super) session: Session,
     pub(super) records: Option<Renewal<'c>>,
     pub(super) line: String,
+    pub(super) label: Option<VolumeLabel>,
 }
 
 pub(super) fn activated<'c>(
@@ -1259,11 +1273,13 @@ pub(super) fn activated<'c>(
         session,
         client: opened,
         read,
+        label,
     } = prepared.activate()?;
     Ok(Activated {
         line: line(session.get()),
         records: renewing(client.insert(opened), read),
         session,
+        label,
     })
 }
 
@@ -1298,10 +1314,17 @@ pub(super) fn receipted<W>(
     lock: &mut OwnerLock,
     receipt: impl FnOnce(&Locked<'_>) -> Result<W, String>,
 ) -> Result<(W, RecordedHost, StorePrepared), String> {
+    receipted_under(host, lock, trust()?, receipt)
+}
+
+pub(super) fn receipted_under<W>(
+    host: &Host,
+    lock: &mut OwnerLock,
+    trusted: Trusted,
+    receipt: impl FnOnce(&Locked<'_>) -> Result<W, String>,
+) -> Result<(W, RecordedHost, StorePrepared), String> {
     let locked = Locked::under(lock);
-    let read = locked
-        .mappings()
-        .map_err(|error| unread_record(&locked, &error));
+    let read = ruled(&locked, trusted)?.map_err(|error| unread_record(&locked, &error));
     if let Ok(Mappings {
         nvme: Some(nvme), ..
     }) = &read
@@ -1480,13 +1503,18 @@ pub(super) struct Recorded {
     pub(super) nvme: NvmeBinding,
 }
 
+fn ruled(lock: &OwnerLock, trusted: Trusted) -> Result<Result<Mappings, MappingsError>, String> {
+    let named = lock.state_dir().join(MAPPINGS_NAME);
+    ruled_mappings(lock, &named, trusted)
+}
+
 /// `recorded` returns the NVMe binding only when both recorded identifiers match the host's current instance and boot.
 ///
 /// # Errors
 ///
 /// `lock.mappings()` fails, or [`current`] refuses the file it read.
 pub(super) fn recorded(host: &Host, lock: &OwnerLock) -> Result<Recorded, String> {
-    let recorded = (lock.mappings()).map_err(|error| unread_record(lock, &error))?;
+    let recorded = ruled(lock, trust()?)?.map_err(|error| unread_record(lock, &error))?;
     current(host, lock.state_dir(), recorded)
 }
 
@@ -1631,6 +1659,7 @@ pub(super) fn drive<N: Native, P: Platform, W: Write>(
             session,
             records: None,
             line: DRIVEN.to_owned(),
+            label: None,
         })
     };
     drive_under(
@@ -1684,16 +1713,19 @@ fn drive_under<'c, N: Native, P: Platform, W: Write>(
             session,
             mut records,
             line,
+            label,
         }) => {
             let clock = Box::new(crate::storage::BootClock::default());
-            let authority = tenure(serving, session, disk.own(), clock, records.as_ref());
+            let kept = (label.as_ref()).map_or(StoreLabel::Unstated, VolumeLabel::kept);
+            let authority =
+                tenure(serving, session, disk.own(), clock, records.as_ref()).store_labeled(kept);
             run(
                 storage,
                 arena,
                 disk,
                 &shape,
                 config,
-                (authority, records.as_mut()),
+                (authority, records.as_mut(), label),
                 (bound.run, bound.clock_wait),
                 (&line, receipt),
             )
@@ -1842,7 +1874,11 @@ fn run<'l, N: Native, P: Platform, W: Write>(
     disk: SpdkDisk<'l, N>,
     shape: &AttachShape,
     config: SoakConfig,
-    (authority, mut records): (ServingAuthority, Option<&mut Renewal<'_>>),
+    (authority, mut records, label): (
+        ServingAuthority,
+        Option<&mut Renewal<'_>>,
+        Option<VolumeLabel>,
+    ),
     (run, clock_wait): (Duration, Duration),
     (first, receipt): (&str, W),
 ) -> (Outcome, SpdkDisk<'l, N>) {
@@ -1869,6 +1905,7 @@ fn run<'l, N: Native, P: Platform, W: Write>(
         Err((error, disk)) => return (Err(format!("volume: {error:?}")), disk),
     };
     let mut soak = Soak::new(storage, volume, reader, config, receipt);
+    soak.label = label;
     soak.begin(first, records.as_deref_mut());
     let ended = soaked(soak, run, records);
     let Closed::Drained(volume) = ended.closed else {

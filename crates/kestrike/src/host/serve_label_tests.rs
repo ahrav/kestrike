@@ -94,7 +94,7 @@ fn bring_up_stepped(
     fail: &[Option<Outcome>],
     stepping: Stepping,
 ) -> Run {
-    let world = World::new();
+    let world = World::first_generation();
     crate::failover::takeover::tests::rewrite(&world.store, |record| ShardRecord {
         label: held,
         attempts,
@@ -297,9 +297,12 @@ pub(super) fn device_refused(run: &Run) -> bool {
 
 #[test]
 fn a_blank_device_under_no_label_enrolls_pending_ahead_of_its_format_and_commits_before_live() {
-    let device = media(MEDIA);
-    let run = bring_up_over(&device, None, &[]);
-    enrolled(&run);
+    for fill in crate::storage::device::sim::Fill::ALL {
+        let _fill = fill.hold();
+        let device = media(MEDIA);
+        let run = bring_up_over(&device, None, &[]);
+        enrolled(&run);
+    }
 }
 
 fn the_format_takes_the_pending_label_s_id() {
@@ -455,7 +458,7 @@ struct HandedOver {
 
 fn handed_over(device: &Media, held: Option<Label>, handed: Handed) -> HandedOver {
     use crate::host::serve::tests::turns;
-    let world = World::new();
+    let world = World::first_generation();
     if held.is_some() {
         crate::failover::takeover::tests::rewrite(&world.store, |record| ShardRecord {
             label: held,
@@ -549,7 +552,7 @@ fn held_unwritten(case: &str, run: &HandedOver, held: Option<Label>) {
 fn a_bring_up_enrolls_no_read_of_another_tenure_and_holds_before_any_device_write() {
     use crate::failover::records::VolumeId;
     let other = VolumeId::new("vol-0fedcba9876543210").unwrap();
-    let record = shard_now(&World::new().store).1;
+    let record = shard_now(&World::first_generation().store).1;
     let edits = [
         (
             "another active volume",
@@ -653,7 +656,7 @@ fn unstarted(
         Some(_) => cut_with(&own_roots, None),
         None => media(MEDIA),
     };
-    let world = World::new();
+    let world = World::first_generation();
     crate::failover::takeover::tests::rewrite(&world.store, |record| ShardRecord {
         label: held,
         attempts: 1,
@@ -799,6 +802,7 @@ fn an_unenrolled_labeled_start_holds_ahead_of_an_issued_facade_and_of_a_refused_
             enrolled.exit
         );
         held_ahead_of(state, (Handle::Fresh, Read::Absent), behind);
+        held_ahead_of(state, (Handle::Absent, Read::Named), behind);
     }
 }
 
@@ -856,7 +860,7 @@ fn a_turn_handed_a_fresh_handle_under_a_label_holds_before_any_device_write() {
             Some(_) => cut_with(&own_roots, None),
             None => media(MEDIA),
         };
-        let world = World::new();
+        let world = World::first_generation();
         crate::failover::takeover::tests::rewrite(&world.store, |record| ShardRecord {
             label: held,
             attempts: 1,
@@ -994,7 +998,7 @@ fn commit_label_holds_a_pending_label_on_a_handle_with_no_enrolled_read() {
     let (own_roots, id) = formatted();
     let pending = label(LabelState::Pending, id);
     let device = cut_with(&own_roots, None);
-    let world = World::new();
+    let world = World::first_generation();
     crate::failover::takeover::tests::rewrite(&world.store, |record| ShardRecord {
         label: pending,
         attempts: 1,
@@ -1253,7 +1257,7 @@ fn every_cut_of_the_enrollment_ends_as_stated_with_the_own_a_blank_and_another_d
 fn a_stepped_enrollment_held_between_its_reset_roots_writes_no_commit_until_the_second_root_s_terminal()
  {
     use crate::storage::device::sim::Captured;
-    let world = World::new();
+    let world = World::first_generation();
     let arena = arena_with(16, 9);
     let device = media(MEDIA);
     let blank = device.borrow().clone();
@@ -1480,12 +1484,12 @@ fn live_moving<T>(
 #[test]
 fn a_recovered_tenure_s_label_writes_condition_on_its_sequence_s_read_and_on_the_pending_write() {
     use crate::failover::records::Reach;
-    use crate::failover::single_reach::tests::{fresh_store, single};
+    use crate::failover::single_reach::tests::{first_generation, fresh_store, single};
     use crate::host::recover_reach_tests::{recovered, tenure};
     use crate::host::serve::tests::turns;
     for reach in [Reach::Instance, Reach::Attached] {
         let store = fresh_store(single(
-            crate::failover::fresh::tests::shard_record(0),
+            first_generation(crate::failover::fresh::tests::shard_record(0)),
             reach,
         ));
         let device = media(MEDIA);
@@ -1633,7 +1637,7 @@ fn a_version_advance_behind_the_sequence_s_read_holds_the_pending_write_with_no_
 fn an_unknown_fresh_bump_is_followed_by_a_restart_that_reaches_live_cold_and_commits_its_label() {
     use crate::failover::records::Reach;
     use crate::failover::single_reach::SingleReachCheck;
-    use crate::failover::single_reach::tests::{fresh_store, single};
+    use crate::failover::single_reach::tests::{first_generation, fresh_store, single};
     use crate::host::cause::Cause;
     use crate::host::recover::{Recovery, Role, survey};
     use crate::host::recover_reach_tests::{recovered, tenure};
@@ -1642,7 +1646,7 @@ fn an_unknown_fresh_bump_is_followed_by_a_restart_that_reaches_live_cold_and_com
     use crate::storage::store::sim::Arm;
     for reach in [Reach::Instance, Reach::Attached] {
         let store = fresh_store(single(
-            crate::failover::fresh::tests::shard_record(0),
+            first_generation(crate::failover::fresh::tests::shard_record(0)),
             reach,
         ));
         let device = media(MEDIA);
@@ -1775,7 +1779,18 @@ fn warm_run_over(label: Labeled, plant: impl FnOnce(&mut [u8])) -> (Run, usize, 
     );
     let mut owner =
         started.unwrap_or_else(|unbrought| panic!("the start ended {:?}", unbrought.exit));
-    let run = inline(|| rise_to_end(&mut owner, &control, &gate, &mut renewal, &world));
+    let run = inline(|| {
+        if label == Labeled::Unlabeled {
+            let crossed = (0..64).any(|_| {
+                turn(&mut owner, &control, &gate, Some(&mut renewal), &world);
+                control.admissions() > 0
+            });
+            assert!(crossed, "premise: the gate crosses");
+            let waited = world.now() + crate::failover::single_reach::GENERATION_WAIT_US;
+            world.clock.set(waited);
+        }
+        rise_to_end(&mut owner, &control, &gate, &mut renewal, &world)
+    });
     let kept = *device.borrow() == before;
     (
         run,
@@ -1872,7 +1887,7 @@ fn a_single_reach_tenure_over_a_foreign_format_ends_as_a_fault_and_requests_no_f
         let device = media(MEDIA);
         device.borrow_mut()[..root.len()].copy_from_slice(root);
         let before = device.borrow().clone();
-        let world = World::new();
+        let world = World::first_generation();
         crate::failover::takeover::tests::rewrite(&world.store, |record| ShardRecord {
             label: held,
             attempts: u32::from(held.is_some()),
@@ -1997,7 +2012,7 @@ fn a_single_reach_bring_up_s_last_turn_entry_over_a_recorded_view_reads_foreign_
     ] {
         let device = media(MEDIA);
         device.borrow_mut()[..root.len()].copy_from_slice(root);
-        let world = World::new();
+        let world = World::first_generation();
         crate::failover::takeover::tests::rewrite(&world.store, |record| ShardRecord {
             label: held,
             attempts: u32::from(held.is_some()),
@@ -2531,9 +2546,9 @@ fn rerun(store: &crate::storage::store::sim::Shared, device: &Media) -> Run {
 
 fn single_store() -> crate::storage::store::sim::Shared {
     use crate::failover::records::Reach;
-    use crate::failover::single_reach::tests::{fresh_store, single};
+    use crate::failover::single_reach::tests::{first_generation, fresh_store, single};
     fresh_store(single(
-        crate::failover::fresh::tests::shard_record(0),
+        first_generation(crate::failover::fresh::tests::shard_record(0)),
         Reach::Instance,
     ))
 }

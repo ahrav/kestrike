@@ -49,7 +49,8 @@ CAMPAIGN_PERF_WC_MANIFEST and CAMPAIGN_PERF_STATE_ROOT too. It waits up to 120 s
 --limit-s (1 to 604800) where that is shorter, for <state root>/device.lock, and holds it for the run;
 the caller's kill bound stays at or above --limit-s plus 300 seconds. Under the lock it refuses to
 start while the state root holds an entry other than run directories and device.lock, while a run
-directory holds a cell-unstopped mark or a mappings record of this boot or of no boot, while the
+directory holds a cell-unstopped mark or a mappings record of this boot or of no boot, the record
+at mappings, in cell-release or at cell-discard, while the
 serial names another volume, or while the state root's file system holds under 9 GiB free. It hands
 the measure as KESTRIKE_CELL_COMMIT the commit CAMPAIGN_PERF_BASE_COMMIT names, or else the Git tree
 id of the checkout's files, and names it with its source on its first line and in check-commit of

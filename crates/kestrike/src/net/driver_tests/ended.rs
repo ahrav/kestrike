@@ -5,6 +5,7 @@ use crate::net::driver::{OperationId, Outcome, Request, Taken, Terminal};
 use crate::net::frame::{Kind, Status};
 use crate::net::link::Faults;
 use crate::net::owner_tests::{OWNER, key, payload};
+use crate::net::requests::RequestId;
 use crate::net::rules::{Chain, Effect, MANIFEST, Rule, Selector};
 use crate::storage::CacheVersion;
 
@@ -596,6 +597,92 @@ fn a_second_upload_the_owner_never_answered_leaves_the_first_ended_upload_its_pu
                 scene.driver.session_generation(0),
                 1,
                 "the session of the two ended uploads stands"
+            );
+        },
+    );
+}
+
+#[test]
+fn puts_behind_an_upload_whose_replies_one_dead_flow_lost_take_another_wire_slot_and_are_published()
+{
+    let stored = payload(200_000, 0xB0B);
+    let fresh = payload(1_000, 0xB0C);
+    let other = payload(1_000, 0xB0D);
+    scene_with(
+        0x1055,
+        slot_zero,
+        &[(key(1), 40, &stored[..])],
+        |mut scene| {
+            scene.open(1);
+            let dead = Selector::All(vec![Selector::Slot(0), Selector::Toward(0)]);
+            install(&scene, vec![Rule::new(dead, Effect::Drop)]);
+            let first = scene.submit(key(3), put_of(7, &fresh), &fresh, WAIT_US);
+            scene.round();
+            let began = scene.turn;
+            let mut get = scene.submit(key(1), Request::Get, &[], WAIT_US);
+            let mut gets = 0;
+            let ended = loop {
+                assert!(
+                    scene.turn < began + 1_000,
+                    "the first upload's resends run out"
+                );
+                scene.round();
+                if let Taken::Done(terminal) = scene.take(get) {
+                    assert_eq!(
+                        (terminal.outcome, terminal.status),
+                        (Outcome::Complete, None),
+                        "a get on a wire slot whose flow stands"
+                    );
+                    gets += 1;
+                    get = scene.submit(key(1), Request::Get, &[], WAIT_US);
+                }
+                if let Taken::Done(terminal) = scene.take(first) {
+                    break terminal;
+                }
+            };
+            assert_eq!(
+                ended.outcome,
+                Outcome::Unknown,
+                "no reply of the first upload reached the client"
+            );
+            assert!(gets > 0, "gets completed beside the first upload");
+            assert_eq!(scene.end(get, 100).outcome, Outcome::Complete);
+            let puts = |scene: &Scene<'_, '_>| {
+                let puts = scene.owner.as_ref().expect("an owner stands").put_report();
+                (
+                    puts.begun,
+                    puts.cancelled,
+                    puts.published,
+                    puts.refused_live,
+                )
+            };
+            assert_eq!(
+                (put_cancels(&scene), puts(&scene)),
+                (1, (1, 1, 0, 0)),
+                "a get's frame drew the first upload's PUT CANCEL, which ended it at the owner"
+            );
+            for attempt in 0..3 {
+                let put = scene.submit(key(4), put_of(8 + attempt, &other), &other, WAIT_US);
+                let terminal = scene.end(put, 2_000);
+                assert_eq!(
+                    (terminal.outcome, terminal.status),
+                    (Outcome::Published, None),
+                    "put {attempt} behind the upload whose replies the dead flow lost"
+                );
+            }
+            assert_eq!(puts(&scene), (4, 1, 3, 0), "the owner refused no put");
+            let slots: Vec<u16> = (scene.begins.iter())
+                .map(|wire| RequestId::from_wire(*wire).slot())
+                .collect();
+            assert_eq!(
+                slots,
+                [0, 1, 1, 1],
+                "the later puts passed over the first upload's wire slot"
+            );
+            assert_eq!(
+                scene.driver.session_generation(0),
+                1,
+                "the session stands throughout"
             );
         },
     );

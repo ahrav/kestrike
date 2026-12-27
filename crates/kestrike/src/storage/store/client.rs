@@ -53,7 +53,7 @@ use crate::failover::flip::{
     FlipRefusal, TenureRefusal, bound, bumped, designated, dropped, flipped, label_committed,
     label_pending, superseded, taken_over, transferred,
 };
-use crate::failover::loss::{self, Receipt};
+use crate::failover::loss::{self, Cause, Receipt};
 use crate::failover::reconcile::StandbyGate;
 use crate::failover::records::{
     CodecError, CoveragePage, Host, NamedCheckpoint, Namespace, Record, ShardRecord, SuccessorRule,
@@ -75,6 +75,9 @@ pub enum StoreError {
     Refused(Refusal),
     /// The write's outcome is unknown; nothing was adopted.
     Unknown,
+    /// The store class returned [`Outcome::Throttled`] for a write of [`Client::replace_all`], which may have
+    /// committed. Each other write of the client returns [`StoreError::Unknown`] for that reply.
+    Throttled,
     /// The store holds no record under the key, and the watermark holds no mark for it.
     Absent,
     /// The stored bytes, or the encoding of a value to write, did not decode as a record of the key.
@@ -115,7 +118,7 @@ impl StoreError {
     /// Callers must establish that the error came from a write before interpreting `may_commit`.
     pub(crate) fn may_commit(&self) -> bool {
         match self {
-            Self::Unknown | Self::Log | Self::Regression(_) => true,
+            Self::Unknown | Self::Throttled | Self::Log | Self::Regression(_) => true,
             Self::Unavailable
             | Self::Refused(_)
             | Self::Absent
@@ -770,6 +773,9 @@ impl Tracked for Receipt {
         if fence || judged {
             return Err(CodecError::Version);
         }
+        if self.cause != Cause::Loss {
+            return Err(CodecError::Field);
+        }
         self.encoded(key)
     }
 
@@ -778,7 +784,12 @@ impl Tracked for Receipt {
         let tenure = |receipt: &Self| (receipt.request, receipt.judged);
         let fence = self.fence.is_some() && attempt(prior) != attempt(self);
         let judged = self.judged.is_some() && tenure(prior) != tenure(self);
-        match (fence && !loss::marks_written()) || (judged && !loss::judged_written()) {
+        let caused =
+            self.cause != Cause::Loss && (prior.request, prior.cause) != (self.request, self.cause);
+        let unwritten = (fence && !loss::marks_written())
+            || (judged && !loss::judged_written())
+            || (caused && !loss::causes_written());
+        match unwritten {
             true => Err(SuccessorRule::State),
             false => Ok(()),
         }
@@ -936,6 +947,30 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
             (read, raised)
         });
         self.settle_one(read)
+    }
+
+    /// Reads `key` as [`Client::read`] does and calls `admits` on the record after the watermark check and
+    /// before the log write. The client withdraws with [`Alarm::Log`] while `admits` runs because any mark
+    /// the read raised exists in memory alone (WATERMARK). If `admits` returns `Err(e)`, the client remains
+    /// withdrawn with that alarm, and the call returns `Ok(Err(e))`.
+    ///
+    /// # Errors
+    ///
+    /// `read_one` can return a `StoreError` before `admits` runs. After `admits` succeeds, `settle_one` can
+    /// return a `StoreError` while recording a raised watermark.
+    pub(crate) fn read_where<R: Tracked, E>(
+        &mut self,
+        key: Key,
+        admits: impl FnOnce(&R) -> Result<(), E>,
+    ) -> Result<Result<Read<R>, E>, StoreError> {
+        let (read, raised) = self.read_one(key)?;
+        let alarm = self.alarm;
+        self.withdraw(Alarm::Log);
+        if let Err(refused) = admits(read.value()) {
+            return Ok(Err(refused));
+        }
+        self.alarm = alarm;
+        self.settle_one(Ok((read, raised))).map(Ok)
     }
 
     /// # Errors
@@ -1229,7 +1264,8 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     ///
     /// # Errors
     ///
-    /// Each pair's result carries [`Client::replace`]'s errors. When the log fails to make the raised marks durable,
+    /// Each pair's result carries [`Client::replace`]'s errors, with [`StoreError::Throttled`] for a write the store
+    /// throttled. When the log fails to make the raised marks durable,
     /// the client withdraws and replaces every `Ok` result whose key is among the raised keys with
     /// [`StoreError::Log`]; the store may hold the written value.
     pub fn replace_all<'r, R: Tracked + 'r>(
@@ -1684,6 +1720,10 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     fn submit(&mut self, key: &Key, write: &Write) -> Result<Version, StoreError> {
         let outcome = self.store.write(key, write);
         self.judge(key, write, outcome)
+            .map_err(|error| match error {
+                StoreError::Throttled => StoreError::Unknown,
+                error => error,
+            })
     }
 
     /// If an earlier outcome withdraws the client, the client counts each later commit in the same
@@ -1698,6 +1738,10 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
             Outcome::Committed(_) | Outcome::Unknown => {
                 self.tally.add(key, Tallied::Unknown);
                 return Err(StoreError::Unknown);
+            }
+            Outcome::Throttled => {
+                self.tally.add(key, Tallied::Unknown);
+                return Err(StoreError::Throttled);
             }
         };
         let reused = self.mark.reuses(key, version);
