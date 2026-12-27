@@ -1426,7 +1426,8 @@ launch, and exits 1 where another start stands last behind the launch.
 `returned_read` reads three variables and no other: `KESTRIKE_CELL_RETURNED`, the path of a record;
 `KESTRIKE_CELL_PEER_OPEN`, the path of the peer's open record of its takeover start; and
 `KESTRIKE_CELL_PEER_SUCCESSOR`, the path of the peer's record `cell-successor.<ordinal>`. It exits 2 for a
-record that is not canonical, that lacks or adds a member, or whose stated rows differ from its Report's
+record that is not canonical, that lacks or adds a member, whose write states another outcome than the
+three or a status beside `refused` or `outstanding`, or whose stated rows differ from its Report's
 bytes. A record that states a served or an unsettled write exits 3 ahead of the read of the peer's two
 records. It exits 2 for a peer's open record that is refused or names another run or cycle; and for a
 successor's record that is absent, names another run or cycle, states no takeover or a refused open, states

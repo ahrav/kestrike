@@ -1303,14 +1303,21 @@ fn written_of(top: &Members) -> Result<Option<Written<'_>>, String> {
     let write = members(stated, &WRITE)?;
     at_of(write, "ended")?;
     optional(write, "why").map_or(Ok(""), |_| text(write, "why"))?;
+    let (outcome, status) = (text(write, "outcome")?, status_of(write, "status")?);
+    if !matches!(
+        (outcome, status),
+        ("ended", _) | ("refused" | "outstanding", None)
+    ) {
+        return Err("the write states an outcome or a status outside its form".to_owned());
+    }
     Ok(Some(Written {
         byte: number(write, "byte")?,
         len: number(write, "len")?,
         line: text(write, "line")?,
         sha256: text(write, "sha256")?,
         at: at_of(write, "at")?.ok_or("the write states no instant")?,
-        outcome: text(write, "outcome")?,
-        status: status_of(write, "status")?,
+        outcome,
+        status,
     }))
 }
 

@@ -1305,6 +1305,14 @@ fn the_reader_passes_a_whole_record_beside_the_peer_s_two_records_and_refuses_ea
     let mut rows = case.record.clone();
     rows["report"]["registrants"][0]["holder"] = json!(false);
     let spaced = record.replace("\"cycle\":", "\"cycle\": ");
+    let write = &case.record["write"];
+    assert_eq!(write["outcome"], "ended", "premise: {write}");
+    assert_ne!(write["status"], Value::Null, "premise: {write}");
+    let ending = |outcome: &str| {
+        let mut ended = case.record.clone();
+        ended["write"]["outcome"] = json!(outcome);
+        line(&ended)
+    };
     let records = [
         line(&lacking),
         line(&added),
@@ -1312,6 +1320,9 @@ fn the_reader_passes_a_whole_record_beside_the_peer_s_two_records_and_refuses_ea
         line(&rows),
         spaced,
         record.trim_end().to_owned(),
+        ending("pending"),
+        ending("refused"),
+        ending("outstanding"),
     ];
     for text in &records {
         let given = Given {
