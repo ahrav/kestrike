@@ -902,6 +902,10 @@ fn unverifiable(what: &str) -> Option<String> {
              lies inside 127.0.0.0/8"
         }
         "peer" => "an IPv4 address of the interface names a peer",
+        "broadcast" => {
+            "the link is up and an IPv4 address of the interface is the broadcast address of \
+             another of its addresses, that address's brd or the last address of its prefix"
+        }
         "deprecated" => "an IPv4 address of the interface is deprecated",
         "ipv6" => "the interface holds an IPv6 address other than one link-local address",
         "text" => {
@@ -943,7 +947,7 @@ fn unverifiable(what: &str) -> Option<String> {
         _ => return None,
     };
     let listing = match what {
-        "label" | "scope" | "peer" | "deprecated" => "ip -4 addr show dev <device>",
+        "label" | "scope" | "peer" | "deprecated" | "broadcast" => "ip -4 addr show dev <device>",
         "ipv6" => "ip -6 addr show dev <device>",
         "master" => "ip link show dev <device>",
         "upper" => "ls /sys/class/net/<device>",
@@ -5557,7 +5561,7 @@ mod tests {
         let (eni, release) = (eni_request(), release_request(&[]));
         let escalate = "kestrike-bind: remedy: escalate with this output to the owner of the \
                         host's bindings";
-        let stated: [(&str, &str); 12] = [
+        let stated: [(&str, &str); 13] = [
             ("master", "a port of a bond, a bridge or a VRF"),
             ("upper", "stacked on the interface"),
             (
@@ -5566,6 +5570,10 @@ mod tests {
             ),
             ("scope", "lists no scope or another scope than global"),
             ("peer", "names a peer"),
+            (
+                "broadcast",
+                "is the broadcast address of another of its addresses",
+            ),
             ("deprecated", "is deprecated"),
             ("ipv6", "an IPv6 address other than one link-local address"),
             ("text", "opens with no index"),
@@ -5608,7 +5616,7 @@ mod tests {
             assert_slip(&lines, &first, &[&condition], &[]);
             assert_eq!(lines[2], escalate, "{word}");
             let listing = match word {
-                "label" | "scope" | "peer" | "deprecated" => {
+                "label" | "scope" | "peer" | "deprecated" | "broadcast" => {
                     "; ip -4 addr show dev <device> shows it"
                 }
                 "ipv6" => "; ip -6 addr show dev <device> shows it",

@@ -4617,7 +4617,7 @@ fn release_refuses_a_recorded_device_whose_driver_link_it_cannot_read() {
 #[test]
 fn an_unrecordable_mtu_or_broadcast_address_refuses_before_any_write() {
     type Edit = (fn(&Fixture, &FakeKernel), EniError);
-    let edits: [Edit; 3] = [
+    let edits: [Edit; 4] = [
         (
             |f, _| fs::remove_file(f.host.sys.join("class/net/ens6/mtu")).unwrap(),
             EniError::Unverifiable("mtu"),
@@ -4634,6 +4634,17 @@ fn an_unrecordable_mtu_or_broadcast_address_refuses_before_any_write() {
                 );
             },
             EniError::Unverifiable("addresses"),
+        ),
+        (
+            |_, kernel| {
+                let under =
+                    "3: ens6    inet 10.0.1.6/24 brd 10.0.1.5 scope global secondary ens6\n";
+                kernel.outputs.borrow_mut().insert(
+                    "ip -4 -o addr show dev ens6".into(),
+                    Some(format!("{ENS6_ADDRESS}{under}")),
+                );
+            },
+            EniError::Unverifiable("broadcast"),
         ),
     ];
     for (edit, expected) in edits {
@@ -4848,9 +4859,8 @@ fn the_eni_s_second_check_refuses_a_changed_network_state() {
     // Each swap keeps every address, every route and each prefix's primary.
     let primaries_swapped = format!("{other}{ENS6_ADDRESS}{six}{seven}");
     let secondaries_swapped = format!("{ENS6_ADDRESS}{other}{seven}{six}");
-    let shadowing = "3: ens6    inet 10.0.1.6/24 brd 10.0.2.8 scope global secondary ens6\n";
-    let eight = line("10.0.2.8/24", "secondary noprefixroute ");
-    let across = [[shadowing, &eight], [&eight, shadowing]]
+    let second_six = line("10.0.2.6/24", "secondary noprefixroute ");
+    let across = [[&six, &second_six], [&second_six, &six]]
         .map(|[first, second]| format!("{ENS6_ADDRESS}{other}{first}{second}"));
     // 10.0.2.6 replaces 10.0.2.5 as the primary of 10.0.2.0/24. Both addresses carry `noprefixroute`, so the
     // promotion preserves the recorded main-table routes. The promotion changes `src` in the local-table
@@ -4922,11 +4932,7 @@ fn the_eni_s_second_check_refuses_a_changed_network_state() {
             [two, secondaries_swapped],
             routes,
         ),
-        (
-            "two secondaries of two prefixes swapped, one's broadcast address the other's address",
-            across,
-            routes,
-        ),
+        ("two secondaries of two prefixes swapped", across, routes),
         (
             "a changed broadcast address",
             [

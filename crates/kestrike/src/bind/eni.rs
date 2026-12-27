@@ -17,7 +17,7 @@
 //! `noprefixroute`, each a local address of `scope global` labeled with the
 //! device's name outside 127.0.0.0/8, and main-table IPv4 routes with one
 //! next hop whose every listed word release replays as the same route (see
-//! `RouteWords::read`), each with a listed scope unless it is a unicast
+//! `RouteWords::captured`), each with a listed scope unless it is a unicast
 //! route through a gateway, and each gateway reached by an address or a
 //! route release replays first (see `Reach`), an
 //! IPv6 gateway only at an MTU of at least 1280 and on a host whose
@@ -600,10 +600,12 @@ pub enum EniError {
     /// of another scope or in 127.0.0.0/8 (`"scope"`), a label other than the device's name,
     /// an alias such as `ens6:1` included (`"label"`), a `peer`
     /// (`"peer"`), `deprecated` (`"deprecated"`) or another word
-    /// (`"addresses"`), a route in another table, a local-table entry of
+    /// (`"addresses"`), on a link that is up, a listed address whose `brd`,
+    /// or the last address of whose prefix, is the local address of another
+    /// listed address (`"broadcast"`), a route in another table, a local-table entry of
     /// another address, a main-table route of type `local`, `broadcast` or
     /// `anycast`, a main-table route with a word outside the attributes
-    /// `RouteWords::read` admits, or with no scope word and no gateway, or
+    /// `RouteWords::captured` admits, or with no scope word and no gateway, or
     /// of type multicast with no scope word, or `default` through an IPv6
     /// gateway, or through a gateway no address or route that release
     /// replays first reaches, or through an IPv6 gateway on a device whose
@@ -738,10 +740,9 @@ impl NetState {
     ///
     /// Release assigns the addresses in recorded order, and the kernel uses
     /// that order: the first address of a network and prefix length is the
-    /// prefix's primary, a route with no `src` takes its source from the
-    /// first primary its lookup admits, and an earlier address's
-    /// `broadcast` entry precedes a later address's local entry (see
-    /// `Reach`).
+    /// prefix's primary, and a route with no `src` takes its source from the
+    /// first primary its lookup admits. The comparison therefore checks
+    /// every address.
     pub(crate) fn same_configuration(&self, other: &Self) -> bool {
         fn sorted(items: &[String]) -> Vec<&str> {
             let mut items: Vec<&str> = items.iter().map(String::as_str).collect();
@@ -1496,6 +1497,20 @@ impl Host {
                 None => rules.push(line),
             }
         }
+        // The local table holds the `broadcast` entry of one address and the `local` entry of another at
+        // one destination in the order of their assignments, and a lookup returns the first. The address
+        // listing can reverse assignment order: the kernel lists a primary ahead of a secondary assigned
+        // before it. A release assigns the addresses as listed, so it can leave the other entry first. The
+        // kernel derives a `broadcast` entry only when the link is up.
+        let crossed = |(place, address): (usize, &Assigned)| {
+            address.broadcasts().any(|broadcast| {
+                (assigned.iter().enumerate())
+                    .any(|(other, listed)| other != place && listed.local == broadcast)
+            })
+        };
+        if flags & IFF_UP != 0 && assigned.iter().enumerate().any(crossed) {
+            return Err(EniError::Unverifiable("broadcast"));
+        }
         for line in route_lines.iter().copied() {
             // A line of whitespace holds nothing.
             if first_word(line, plain).is_none() {
@@ -2220,7 +2235,9 @@ fn address(line: &str, netdev: &str) -> Result<Option<String>, EniError> {
     let (head, lifetimes) = line.split_once('\\').unwrap_or((line, ""));
     // The words after `inet`: the address, its attributes and the label.
     let mut words = head.split_whitespace();
-    if !words.any(|word| word == "inet") {
+    // `ip` rule lines can contain `inet`, so the parser checks for `inet` in the third field of an address line.
+    let family = head.split_ascii_whitespace().nth(2);
+    if family != Some("inet") || !words.any(|word| word == "inet") {
         return Ok(None);
     }
     if words.next_back() != Some(netdev) || words.clone().next().is_none() {
@@ -2476,7 +2493,8 @@ impl<'r> RouteWords<'r> {
     /// `captured` returns `None` where a `strict` read does, and for a
     /// destination with a bit set below its prefix length, for a numeric
     /// `scope`, a `metric`, a `realm`, a side of `realms` or a numeric
-    /// metric outside [`canonical`] decimal, and for a `hoplimit` above
+    /// metric outside [`canonical`] decimal, for a `scope` of `nowhere` or
+    /// 255, for a `realm` above 65535, and for a `hoplimit` above
     /// 255, an `mtu` above 65520 or an `advmss` above 65495.
     fn captured(listed: &[&'r str]) -> Option<Self> {
         Self::parse(listed, true, true)
@@ -2566,7 +2584,8 @@ impl<'r> RouteWords<'r> {
                                 .or_else(|| canonical(scope)),
                             false => scope_number(scope).map(u32::from),
                         };
-                        listed.filter(|scope| *scope <= 255)?;
+                        let most = if exact { 254 } else { 255 };
+                        listed.filter(|scope| *scope <= most)?;
                     }
                     route.scope = Some(scope);
                 }
@@ -2618,7 +2637,8 @@ impl<'r> RouteWords<'r> {
                 "onlink" => route.onlink = true,
                 "realm" => {
                     let realm = *words.next()?;
-                    if strict && number(realm).is_none() {
+                    let single = |realm: u32| !exact || realm <= 65_535;
+                    if strict && !number(realm).is_some_and(single) {
                         return None;
                     }
                 }
@@ -3119,13 +3139,16 @@ impl Reach {
         let Some(gateway) = route.gateway else {
             return true;
         };
-        if route.onlink {
-            return true;
-        }
         if route.inet6 {
-            return gateway
-                .parse::<Ipv6Addr>()
-                .is_ok_and(|gateway| gateway.is_unicast_link_local());
+            let local = |gateway: Ipv6Addr| gateway.is_unicast_link_local();
+            return route.onlink || gateway.parse().is_ok_and(local);
+        }
+        if route.onlink {
+            let held = |gateway: u32| {
+                self.locals.binary_search(&gateway).is_ok()
+                    || self.broadcasts.binary_search(&gateway).is_ok()
+            };
+            return (gateway.parse::<Ipv4Addr>()).is_ok_and(|gateway| !held(gateway.into()));
         }
         let scope = route.scope.map_or(Some(0), scope_number);
         let (Ok(gateway), Some(scope)) = (gateway.parse::<Ipv4Addr>(), scope) else {

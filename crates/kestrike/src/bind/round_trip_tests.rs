@@ -1272,6 +1272,8 @@ fn a_route_that_a_release_would_replay_as_another_refuses_the_bind() {
         ("10.0.0.0/08 via 10.0.1.1", "10.0.0.0/8 via 10.0.1.1"),
         ("10.8.0.0/16 scope 0253", "10.8.0.0/16 scope 253"),
         ("10.8.0.0/16 scope +253", "10.8.0.0/16 scope 253"),
+        ("10.8.0.0/16 scope 255", "10.8.0.0/16 scope 254"),
+        ("10.8.0.0/16 scope nowhere", "10.8.0.0/16 scope host"),
     ]
     .map(|(refused, bound)| (refused.to_owned(), bound.to_owned()))
     .into();
@@ -1283,6 +1285,7 @@ fn a_route_that_a_release_would_replay_as_another_refuses_the_bind() {
         ("realm 010", "realm 10"),
         ("realms 010/5", "realms 10/5"),
         ("realms 5/010", "realms 5/10"),
+        ("realm 65536", "realm 65535"),
     ] {
         rows.push((format!("{gateway} {refused}"), format!("{gateway} {bound}")));
     }
@@ -1312,7 +1315,7 @@ fn a_route_that_a_release_would_replay_as_another_refuses_the_bind() {
             ));
         }
     }
-    assert_eq!(rows.len(), 36);
+    assert_eq!(rows.len(), 39);
     let bound_as_listed = |route: &str| {
         let listed = format!("{PREFIX_ROUTE}{route} \n");
         let batch = released_batch(PRIMARY, &listed)?;

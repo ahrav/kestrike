@@ -545,7 +545,25 @@ An IPv4 address of the ENI refuses the bind with `label` under a label
 other than the ENI's name, as `ens6:1` is, with `scope` at a scope other
 than `global` or inside 127.0.0.0/8, with `peer` where it names a peer,
 and with `deprecated` where it is deprecated; an IPv6 address of the ENI
-other than one link-local address refuses it with `ipv6`. A route of the
+other than one link-local address refuses it with `ipv6`. On a link that
+is up, an IPv4 address of the ENI that is the broadcast address of
+another of its addresses, that address's `brd` or the last address of its
+prefix, refuses the bind with `broadcast`. The kernel's local table holds
+the broadcast entry and the address's own entry in the order in which the
+two addresses were assigned, and a lookup returns the first; the address
+listing shows no such order, and a release assigns the addresses as
+listed, so it could leave the other entry first. The refusal comes at
+the bind's first check, ahead of the record and of every driver write,
+and the cause names `ip -4 addr show dev <device>`. Where the address
+arrives between the bind's two checks, the second check refuses the same
+way, with no driver write for the ENI, and a bind that names a volume as
+well returns its controller as stated for `Changed` below. To bind such
+an ENI, the owner of its addresses takes off the interface the address
+whose `brd`, or whose prefix's last address, is the other address, and
+assigns it again with the `brd` and the prefix length it is meant to
+have; under RB-bind-volume the line goes to step 3's item on
+`Eni(Unverifiable("<what>"))` with any other word, which sets no address
+and escalates. A route of the
 ENI in a table other
 than main, apart from the kernel's local-table entries of its addresses,
 refuses the bind with `routes`. So does a main-table route of the ENI
@@ -563,17 +581,19 @@ refuses with `Eni(Management)` where it resolves the ENI, since such an
 ENI manages the host. Release replays a unicast
 or multicast route whose every word is its destination, a `via` gateway
 or one of these attributes: `proto`, `scope` as `host`, `link`, `global`,
-`site`, `nowhere` or a number, `src`, `metric`, `tos`, `onlink`, a
-numeric `realm`, a numeric `realms` pair with each side at most 255,
+`site` or a number below 255, `src`, `metric`, `tos`, `onlink`, a
+numeric `realm` of at most 65535, a numeric `realms` pair with each side
+at most 255,
 `mtu`, `advmss`, `window`, `ssthresh`, `cwnd`, `initcwnd`, `initrwnd`,
 `reordering`, `hoplimit` and `congctl`, each with an optional `lock`,
 `quickack` and `fastopen_no_cookie` of 0 or 1, and `features` of one
 feature. A bind refuses a route whose destination holds a bit below its
 prefix length, one whose prefix length, `metric`, numeric `scope`,
 `realm`, side of `realms` or numeric metric stands in another form than
-decimal digits with no leading zero, and one whose `hoplimit` is above
-255, `mtu` above 65520 or `advmss` above 65495: a release would write
-another route for it, or none. `ip` prints the route state flags `linkdown` and `dead` where a
+decimal digits with no leading zero, one at scope `nowhere` or 255, one
+whose `realm` is above 65535, and one whose `hoplimit` is above 255,
+`mtu` above 65520 or `advmss` above 65495: a release would write another
+route for it, or none. `ip` prints the route state flags `linkdown` and `dead` where a
 word may stand; a bind reads past each, and a release writes the route
 without them. A route with any other word refuses, for example a tunnel
 encapsulation, an `rtt`, `rttvar` or `rto_min` metric, an offload or trap
@@ -584,7 +604,9 @@ gateway. The ENI's routes refuse together when two share one
 destination, type of service and metric, and when a route's gateway is
 neither one of the ENI's addresses nor inside a prefix route the kernel
 adds with an address or a link-scope or host-scope route that release
-replays first; a route with `onlink` needs neither, and an IPv6 gateway
+replays first; a route with `onlink` needs neither, and its IPv4 gateway
+must be no address of the ENI and no broadcast address of one, which the
+kernel refuses at the release; an IPv6 gateway
 must be link-local or `onlink`, on an ENI whose MTU is at least 1280 and
 a host whose `net.ipv6.conf.default.disable_ipv6` is 0. An address or
 route line with whitespace outside ASCII refuses.
@@ -1266,7 +1288,8 @@ text, as in `Lock(Kind(WouldBlock)): operation would block`:
   answers `Unrestored` with the record kept where that return fails, as
   stated above for the route-step lock. Such a change of place costs one
   refused bind and one more run of the same command, which reads the new
-  order in both checks unless the refused bind's record stayed.
+  order in both checks unless the refused bind's record stayed; under
+  RB-bind-volume, follow its step 3, which escalates that line.
   At a release, the device sits on a driver that a release does not
   unbind, its driver could not be read, or another hand bound it again
   behind the release's unbind, to `vfio-pci` or to any driver but its
@@ -1347,8 +1370,9 @@ Make a release or a bind only where no hosted client ran on this boot of
 the host, whatever state directory it used and also where it has exited,
 as the Entry conditions of RB-bind-volume state. The rule is the
 operator's to hold: the tool reads no hosted client's history. Where one
-ran, or where that cannot be shown, release and bind nothing, leave the
-record in place and escalate to the owner of the host's bindings.
+ran, or where that cannot be shown, release and bind nothing, start
+nothing on the host, leave a client that runs running and the record in
+place, and escalate to the owner of the host's bindings.
 
 A release of a state directory whose record names a bind of an earlier
 boot clears the record. Where the record names
