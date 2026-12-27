@@ -406,7 +406,7 @@ free of a `0x8005` root.
   Each of the two files is a set that a program of the build compared printed by its own word `format-set`,
   which [RB-activation](RB-activation.md) step 11 names for each program with its start. The comparison's
   status binds the result to no digest: hold the `executable-sha256` line of each file to the digest of the
-  build compared; a run of the word that ended 2 printed no set and counts for none. The
+  build compared; a run of the word that ended 2 printed no set and counts for none. Make each comparison over fresh captures, taken for that comparison alone, whose bytes and whose names stay unchanged from the successful run of the word that printed each and from that check of each digest until the comparing process has returned; where that cannot be established, record no verdict, as [RB-activation](RB-activation.md) step 11 states. The
   owner's program answers the word in a lab build alone (`kestrike-owner format-set`), and an artifact built before
   the word has none: for a build with no set the comparison tool: `TBD - BLOCKS EXECUTION`. This step uses the earlier artifact's declared set and the reported
   digests' sets from the format comparison record, which shows the comparison of each listed set with its artifact. The
