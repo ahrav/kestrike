@@ -42,6 +42,7 @@ pub mod actuate;
 pub mod config;
 pub mod deploy;
 pub mod directory;
+pub mod disks;
 pub mod evidence;
 #[cfg(kani)]
 mod evidence_kani;
@@ -53,6 +54,8 @@ mod silent;
 #[cfg(test)]
 pub(crate) use silent::UNCOUNTED;
 mod slot;
+#[cfg(test)]
+pub(crate) use slot::UNCOUNTED as MOVES_UNCOUNTED;
 pub mod sources;
 pub mod status;
 mod unserved;
@@ -103,10 +106,11 @@ pub struct ZoneLoop<S, L> {
     clean: reclaim::Clean,
     doubts: reclaim::Doubts,
     confirmed: reclaim::Confirmed,
+    retried: reclaim::Retried,
     /// The loop's last create of each shard's replacement, which spaces its creates.
     creates: replace::Creates,
     called: replace::Called,
-    deferred: std::collections::BTreeSet<Shard>,
+    early: actuate::Early,
     unissued: replace::Unissued,
     hold_barred: replace::HoldBarred,
     /// The volumes each shard's flips displaced, until their retirements settle.
@@ -137,6 +141,7 @@ pub struct ZoneLoop<S, L> {
     fences: reclaim::Fences,
     unfenced: reclaim::Unfenced,
     abandoned: reclaim::Abandoned,
+    attempts: reclaim::Attempts,
     deposing: reclaim::Deposing,
     nominated: reclaim::Nominated,
     tried: actuate::Tried,
@@ -195,9 +200,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             clean: reclaim::Clean::new(),
             doubts: reclaim::Doubts::default(),
             confirmed: reclaim::Confirmed::new(),
+            retried: reclaim::Retried::new(),
             creates: replace::Creates::new(),
             called: replace::Called::new(),
-            deferred: std::collections::BTreeSet::new(),
+            early: actuate::Early::default(),
             unissued: replace::Unissued::new(),
             hold_barred: replace::HoldBarred::new(),
             displaced: replace::Displaced::new(),
@@ -214,6 +220,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             fences: reclaim::Fences::new(),
             unfenced: reclaim::Unfenced::new(),
             abandoned: reclaim::Abandoned::new(),
+            attempts: reclaim::Attempts::new(),
             deposing: reclaim::Deposing::new(),
             nominated: reclaim::Nominated::new(),
             tried: actuate::Tried::new(),

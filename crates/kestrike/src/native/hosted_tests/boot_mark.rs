@@ -173,7 +173,8 @@ fn started_over(
     let (counts, marks) = counted(site.entry());
     let prepare = scripting(&scene, script, outcomes);
     let start = (Kind::StartFail, words);
-    let streams = Streams { out, err };
+    let swept = Box::new(std::io::sink());
+    let streams = Streams { out, err, swept };
     let status = hosted_native(
         &site.host,
         start,
@@ -193,7 +194,7 @@ fn started_over(
     }
 }
 
-/// Asserts that the start `ran` of `words` was refused by the mark of `site`'s mappings' directory with `line`, ahead of everything a start does behind its locks: it ended at 1 with that one line, read no count and called no stage, the state directory holds the records that `stood` in it, the mark holds `mark`, and both locks are free again.
+/// Asserts that the start `ran` of `words` was refused by the mark of `site`'s mappings' directory with `line`, ahead of the sweep, the removal of the earlier run's records, the first count and every stage: it ended at 1 with that one line, read no count and called no stage, the state directory holds the records that `stood` in it, the mark holds `mark`, and both locks are free again.
 fn refused(
     site: &Site,
     words: &Start,
@@ -225,7 +226,7 @@ const UNBOOTED_LINE: &str = "the mappings' directory: cell-unstopped stands and 
 /// The line of a start that a mark refuses on a host whose boot ID does not read.
 const UNREAD_LINE: &str = "the mappings' directory: cell-unstopped stands and the host's boot id cannot be read; reboot the host before the next start";
 
-/// A start in a boot that its mappings' directory is marked for is refused under both its locks and ahead of everything it does behind them: it ends at 1 with the line that names the reboot, removes no record of the earlier run and no staged record, reads no count, calls no stage, keeps the mark and gives both locks back.
+/// A start in a boot that its mappings' directory is marked for is refused under both its locks and ahead of its sweep, its removal of the earlier run's records, its first count and every stage: it ends at 1 with the line that names the reboot, removes no record of the earlier run and no staged record, reads no count, calls no stage, keeps the mark and gives both locks back.
 ///
 /// The case rejects a start that reads no mark, one that reads it behind the sweep of staged records, behind the removal of the earlier run's records or behind its first count, and one that lifts a mark of the running boot.
 #[cfg_attr(
@@ -376,7 +377,8 @@ fn a_start_whose_stop_is_proved_lifts_its_mark_and_the_next_start_is_admitted() 
     crate::exact_child::run(LIFTED, DEADLINE, || {
         let site = Site::new();
         let words = &site.client.start;
-        let admitted = super::super::hosted::admitted_on(&site.host, words, Duration::ZERO);
+        let admitted =
+            super::super::hosted::admitted_on(&site.host, words, Duration::ZERO, &mut Vec::new());
         let ((lock, own), inventory, run) = admitted.expect("an unmarked directory admits");
         let (counts, marks) = counted(site.entry());
         let scene = Arc::new(Scene::default());

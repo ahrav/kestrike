@@ -63,9 +63,17 @@ pub enum Family {
 
 const CHECKPOINT_READS: (u32, u32) = (
     crate::storage::CHECKPOINT_LEAST_READ_FORM,
-    crate::storage::CHECKPOINT_READ_FORM,
+    crate::storage::CHECKPOINT_KEYED_VERSION,
 );
-const CHECKPOINT_WRITES: u32 = crate::storage::CHECKPOINT_WRITTEN_FORM;
+const CHECKPOINT_WRITES: u32 = crate::storage::CHECKPOINT_WRITTEN_VERSION;
+const CHECKPOINT_KEPT: u32 = {
+    let kept = crate::storage::CHECKPOINT_KEPT_VERSION;
+    if kept > CHECKPOINT_WRITES {
+        kept
+    } else {
+        CHECKPOINT_WRITES
+    }
+};
 const _: () = assert!(
     crate::storage::CHECKPOINT_WRITTEN_FORM != 1 || CHECKPOINT_WRITES.saturating_sub(1) != 0,
     "a build that writes checkpoint form 1 declares a family version above the reads of a build that loads it within the row charge"
@@ -227,8 +235,8 @@ impl FormatSet {
     /// 3 only while the other build of the comparison declares writes of format 4. A stored volume record keeps the
     /// shard it names under every later build, and a build that reads formats 2 and 3 refuses that record at its
     /// length check, whichever builds a later comparison holds. Every row passes the rule of [`FormatSet::new`]:
-    /// Each family reads every version it writes. The recovery block and the checkpoint unit also read a version above
-    /// their write ranges, and so does the watermark log: this build writes format 2 and reads formats 2 to 3, so
+    /// Each family reads every version it writes. The recovery block also reads a version above its write range,
+    /// and so does the watermark log: this build writes format 2 and reads formats 2 to 3, so
     /// [`compatible`] admits it beside a build that reads and writes format 2 alone and beside one that reads both and
     /// writes format 3.
     ///
@@ -255,7 +263,7 @@ impl FormatSet {
             Family::Receipt => Versions {
                 reads: (
                     version(loss::RECEIPT_VERSION),
-                    version(loss::RECEIPT_JUDGED_VERSION),
+                    version(loss::RECEIPT_CAUSE_VERSION),
                 ),
                 writes: (
                     version(loss::RECEIPT_VERSION),
@@ -272,7 +280,7 @@ impl FormatSet {
             }
             Family::CheckpointUnit => Versions {
                 reads: CHECKPOINT_READS,
-                writes: (CHECKPOINT_WRITES, CHECKPOINT_WRITES),
+                writes: (CHECKPOINT_WRITES, CHECKPOINT_KEPT),
             },
             Family::Watermark => {
                 let (low, high) = crate::storage::store::WATERMARK_READS;
@@ -288,8 +296,22 @@ impl FormatSet {
                 Versions::one(u32::from(crate::storage::portable::CONTRACT_VERSION))
             }
             Family::Mappings => Versions::one(crate::bind::MAPPINGS_VERSION),
-            Family::Link => Versions::one(version(crate::host::link::VERSION)),
-            Family::Report => Versions::one(version(report::SCHEMA)),
+            Family::Link => {
+                let (low, high) = crate::host::link::READS;
+                let written = version(crate::host::link::VERSION);
+                Versions {
+                    reads: (version(low), version(high)),
+                    writes: (written, written),
+                }
+            }
+            Family::Report => {
+                let (low, high) = report::READS;
+                let written = version(report::SCHEMA);
+                Versions {
+                    reads: (version(low), version(high)),
+                    writes: (written, written),
+                }
+            }
             Family::Request => Versions::one(version(planned::SCHEMA)),
             Family::Heartbeat => Versions::one(version(detect::beat::VERSION)),
             Family::Probe => Versions::one(version(detect::probe::VERSION)),
@@ -303,21 +325,33 @@ impl FormatSet {
     pub fn versions(&self, family: Family) -> Versions {
         self.0[family.position()]
     }
+
+    pub fn reads(&self, writer: &Self, family: Family) -> bool {
+        self.versions(family).reads_all(&writer.versions(family))
+    }
 }
 
-/// Whether the builds of `present` and `target` each read every version in the other's declared write range.
+/// For [`Family::Link`], `target` must read every version `present` writes when `rollback` is false; `present`
+/// must read every version `target` writes when `rollback` is true. For all other families, each build must read
+/// every version the other writes.
 ///
 /// # Errors
 ///
 /// [`compatible`] reports the first incompatible family in [`Family::ALL`] order. The refusal identifies which
 /// build cannot read a version the other writes.
-pub fn compatible(present: &FormatSet, target: &FormatSet) -> Result<(), FormatRefusal> {
+pub fn compatible(
+    present: &FormatSet,
+    target: &FormatSet,
+    rollback: bool,
+) -> Result<(), FormatRefusal> {
     for family in Family::ALL {
         let (old, new) = (present.versions(family), target.versions(family));
-        if !old.reads_all(&new) {
+        let (reads, read) = (old.reads_all(&new), new.reads_all(&old));
+        let ordered = family == Family::Link && if rollback { reads } else { read };
+        if !reads && !ordered {
             return Err(FormatRefusal::PresentReads(family));
         }
-        if !new.reads_all(&old) {
+        if !read && !ordered {
             return Err(FormatRefusal::TargetReads(family));
         }
     }
