@@ -238,7 +238,7 @@ impl Drop for Started {
     }
 }
 
-/// Starts the program with `args` and its output streams piped, and
+/// Starts `program` with `args` and its output streams piped, and
 /// returns at once. `inherited` is the child's disposition and mask of
 /// SIGTERM, which stand across its `exec`. The caller runs inside
 /// [`alone`]: it holds a lock while the child runs.
