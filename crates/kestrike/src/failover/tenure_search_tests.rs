@@ -10,8 +10,9 @@
 //! commits the transfer at `E + 1`. The monitor table checks the mint clause of monitor 1 and the commit clauses of
 //! monitors 2, 3 and 4, the step tests check the arms a write takes, the store effects the lost-reply and target-bump
 //! witnesses require and the transfer's budget and refusal, the reply-contract test checks which replies end the
-//! search, the ledger tests check the ledger's citations, and the stub model checks the search's exits and the
-//! replay's `Disabled`, `Violation` and `Unexpected` exits.
+//! search, the ledger tests check the ledger's citations, the stub model checks the search's exits and the
+//! replay's `Disabled`, `Violation` and `Unexpected` exits, and the capped record searches and the fan model check that
+//! a search reports the same on every thread count.
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -19,7 +20,9 @@ use std::path::Path;
 use super::flip::flipped;
 use super::records::{CodecError, ShardRecord, SuccessorRule};
 use super::retire::{Retirement, Role, Stale, Target, Trigger};
-use super::search::{End, Model, Replay, Report, Seen, Totals, Verdict, control, replay, search};
+use super::search::{
+    End, Model, Replay, Report, Seen, Totals, Verdict, control, replay, search, search_on,
+};
 use super::tenure_search::{
     Action, BOUND, BUMP_AFTER_LOST_COMMIT, BUMP_AT_OWN_GENERATION, Bound, CEILING, COPIED,
     Canonical, Commit, DECISIONS, Event, KINDS, Kind, LOST_AFTER_COMMIT, LOST_WITHOUT_COMMIT,
@@ -879,6 +882,131 @@ fn a_cap_equal_to_the_transitions_exhausts_and_one_less_ends_incomplete() {
     };
     assert_eq!(exhausted.totals, totals);
     assert_eq!(search(&Stub::default(), 3).verdict, Verdict::Incomplete);
+}
+
+/// The record world's search under three caps, as a search that takes one state at a time from a first-in, first-out
+/// queue reports it: the cap, the states stored, the depth of the deepest of them and the witnesses observed. Each
+/// cap stops the search inside a depth of several hundred states, where the states stored and the witnesses observed
+/// follow from the order in which that depth's transitions were counted.
+const CAPPED: [(u64, usize, u32, usize); 3] =
+    [(400, 221, 5, 7), (1_500, 740, 6, 10), (3_000, 1_343, 7, 12)];
+
+/// ORDERED-MERGE of the search: on one thread and on several, a search the cap stops inside a depth reports the
+/// totals and the witnesses of [`CAPPED`]. A merge that takes the threads' claims in the order the threads ended
+/// stores other states under the cap, and a merge that records a round's names ahead of the cap's check observes
+/// witnesses of transitions the cap never counted.
+#[test]
+fn a_capped_search_reports_the_same_on_every_thread_count() {
+    let records = Records::new(Plant::None);
+    for (cap, states, depth, witnesses) in CAPPED {
+        for threads in [1, 2, 3, 8] {
+            let report = search_on(&records, cap, threads);
+            let totals = Totals {
+                states,
+                transitions: cap,
+                depth,
+            };
+            assert_eq!(
+                (&report.verdict, report.totals, report.seen.witnesses.len()),
+                (&Verdict::Incomplete, totals, witnesses),
+                "cap {cap} on {threads} threads"
+            );
+        }
+    }
+}
+
+/// A model whose root reaches [`Fan::LEAVES`] leaves, one by each action, and whose every leaf takes action 0 to an
+/// end of its own. The leaf `refuses` returns a refusal from that step, and the leaf `panics` panics in it.
+#[derive(Default)]
+struct Fan {
+    refuses: Option<u8>,
+    panics: Option<u8>,
+}
+
+impl Fan {
+    const LEAVES: u8 = 64;
+    const ACTIONS: [u8; Self::LEAVES as usize] = {
+        let mut actions = [0; Self::LEAVES as usize];
+        let mut at = 0;
+        while at < actions.len() {
+            actions[at] = at as u8;
+            at += 1;
+        }
+        actions
+    };
+}
+
+impl Model for Fan {
+    type World = u8;
+    type Action = u8;
+    type Event = ();
+    type Canon = u8;
+
+    fn root(&self) -> u8 {
+        0
+    }
+
+    fn alphabet(&self) -> &[u8] {
+        &Self::ACTIONS
+    }
+
+    /// The root is world 0, the leaf of action `a` is world `a + 1`, and that leaf's end is world `a + 101`.
+    fn enabled(&self, world: &u8, action: u8) -> bool {
+        *world == 0 || (*world <= Self::LEAVES && action == 0)
+    }
+
+    fn kind(&self, _: u8) -> &'static str {
+        "fan"
+    }
+
+    fn step(&self, world: &u8, action: u8, _: &mut Seen) -> Result<(u8, ()), String> {
+        match *world {
+            0 => Ok((action + 1, ())),
+            leaf if self.refuses == Some(leaf) => Err(format!("refused at {leaf}")),
+            leaf if self.panics == Some(leaf) => panic!("the step of leaf {leaf}"),
+            leaf => Ok((leaf + 100, ())),
+        }
+    }
+
+    fn monitor(&self, _: &u8, _: Option<&()>) -> Option<&'static str> {
+        None
+    }
+
+    fn canonical(&self, world: &u8) -> u8 {
+        *world
+    }
+}
+
+/// ORDERED-MERGE of the search: the 64 leaves are one round, which four threads expand. A search that ends at leaf
+/// 20's refusal returns it, although leaf 40's step, which the round also ran, panicked; with no refusal ahead of
+/// it the search reaches that step and its panic leaves the search. A search that let a round's panic out where a
+/// thread met it would panic in the first case too.
+#[test]
+fn a_panic_behind_the_step_that_ends_a_search_stays_in_its_round() {
+    let refused = Fan {
+        refuses: Some(20),
+        panics: Some(40),
+    };
+    let report = search_on(&refused, CAP, 4);
+    assert_eq!(
+        report.verdict,
+        Verdict::Unexpected {
+            refusal: "refused at 20".to_owned(),
+            path: vec![19, 0]
+        }
+    );
+    // The root's 64 transitions, then one from each of the leaves 1 to 20.
+    assert_eq!(report.totals.transitions, 84);
+    let panics = Fan {
+        panics: Some(40),
+        ..Fan::default()
+    };
+    let unwound = std::panic::catch_unwind(|| search_on(&panics, CAP, 4).totals)
+        .expect_err("the search reaches the step of leaf 40");
+    assert_eq!(
+        unwound.downcast_ref::<String>().map(String::as_str),
+        Some("the step of leaf 40")
+    );
 }
 
 #[test]

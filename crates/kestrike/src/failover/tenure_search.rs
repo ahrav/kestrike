@@ -83,12 +83,12 @@
 //! `Client::transfer` decides its clauses. Within [`TRANSFER_BOUND`] every call is over A's bumped tenure at `g = 3`,
 //! so the search reaches its standby refusal, `Stale::Target` after the bump committed, and none of its checkpoint,
 //! tenure, shard, owner-as-target or attempt refusals. The target's bump of the exact tenure the transfer wrote is
-//! enabled on a read at `E` below `top + handoff`. The instance runs with no lost or parked reply. A search of
-//! [`BOUND`] with its one fault and a transfer runs longer than the five-second budget set for this development-build
-//! search, so [`BOUND`] issues no transfer. Outside the transfer instance lie a write between the owner's bump and its
-//! transfer, a transfer by C, `Client::transfer`'s refusals other than the standby clause and its failed version
-//! condition, a transfer under a lost or parked reply, and the planned exit's step order and inline checks around the
-//! write.
+//! enabled on a read at `E` below `top + handoff`. The instance runs with no lost or parked reply. On one thread a
+//! search of [`BOUND`] with its one fault and a transfer runs longer than the five-second budget set for this
+//! development-build search, so [`BOUND`] issues no transfer. Outside the transfer instance lie a write between the
+//! owner's bump and its transfer, a transfer by C, `Client::transfer`'s refusals other than the standby clause and its
+//! failed version condition, a transfer under a lost or parked reply, and the planned exit's step order and inline
+//! checks around the write.
 //!
 //! A host takes over toward the `(g, owner, E)` of its own read, and the reconciler designates toward that of its read,
 //! so the target clauses of `Client::take_over` and `Client::designate` never refuse. Within the bound every refusal of
