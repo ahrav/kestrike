@@ -286,7 +286,7 @@ const RETRIES: &str = "the failure branch retries and returns no outcome";
 /// `IncrementError::Contended` when its budget ends after a failed exchange,
 /// the outcome of the `exchange-lost` point.
 #[cfg(test)]
-pub(crate) const DECLINED: [Candidate; 50] = [
+pub(crate) const DECLINED: [Candidate; 52] = [
     Candidate {
         function: "TableImage::try_lock",
         file: "storage/tables.rs",
@@ -472,6 +472,32 @@ pub(crate) const DECLINED: [Candidate; 50] = [
         ),
     },
     Candidate {
+        function: "Mappings::staged_in",
+        file: "bind/mappings.rs",
+        kind: Attempt::TryLock,
+        outcome: "`WouldBlock` while another open file holds the lock of the write's unnamed \
+                  staging file",
+        disposition: Disposition::Declined(
+            "the staging file is unnamed and its one descriptor is this call's until the link \
+             behind the attempt, so no other open file holds its lock and the attempt meets \
+             no holder",
+        ),
+    },
+    Candidate {
+        function: "Mappings::cleared",
+        file: "bind/mappings.rs",
+        kind: Attempt::TryLock,
+        outcome: "`AlreadyExists` with a text that names an empty file that a write in progress \
+                  holds locked, while another write of the name stands between its link and \
+                  its rename",
+        disposition: Disposition::Declined(
+            "no profile enters the function: by the callers in the source, only \
+             `Mappings::write_kept` calls it, and only `Mappings::write`, through \
+             `Mappings::write_bytes`, and the measurement cell's record write call that; the \
+             cell and the crates' tests call `Mappings::write`, and no profile's plan runs them",
+        ),
+    },
+    Candidate {
         function: "Record::open",
         file: "bind/supervise/record.rs",
         kind: Attempt::TryLock,
@@ -524,16 +550,17 @@ pub(crate) const DECLINED: [Candidate; 50] = [
         ),
     },
     Candidate {
-        function: "DirectoryLock::of",
+        function: "DirectoryLock::through",
         file: "soak/store.rs",
         kind: Attempt::TryLock,
         outcome: "`WouldBlock` with the directory's path while another store value holds \
                   the store directory's lock",
         disposition: Disposition::Declined(
             "no profile enters the function: by the callers in the source, only \
-             `LocalStore::over` calls it, once for a store value, and only the soak run's \
-             store open, the measure build's shared store and the crate's tests call that; \
-             no profile's plan runs them",
+             `LocalStore::over` calls it through `DirectoryLock::of`, once for a store value, \
+             and `move_kept` of the bind tool through `DirectoryLock::held`; only the soak \
+             run's store open, the measure build's shared store, the bind tool's move and the \
+             crate's tests call those; no profile's plan runs them",
         ),
     },
     Candidate {

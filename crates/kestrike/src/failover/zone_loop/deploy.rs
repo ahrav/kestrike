@@ -102,6 +102,10 @@
 //!   the opened phase is the zone's first. With `Predecessor::Unread`, a first open halts the opened gate
 //!   ([`Gate::presume`]). After rebuild, `ZoneLoop::moving` reports the hosts holding moves even while the gate
 //!   is halted.
+//!   `ZoneLoop::handover` returns `None` for a closed phase and for an open phase whose gate awaits its first
+//!   successful rebuild. `ZoneLoop::rebuilt` returns `None` for the closed phase and `Some(false)` for the open phase.
+//!   For the open phase, the caller opens the successor with `Predecessor::Unread`, which carries a halt latched by
+//!   [`Gate::presume`], and passes the caller's last record to the successor's rebuild.
 //!   A reopen takes its gate from [`Gate::succeeding`], which keeps the halt of the open phase's gate.
 //! - DESIGNATING: `designating` counts every `Replace` step that can attach, name or flip
 //!   its replacement on the step's host this tick, and the gate holds `Enrolling` on a tick with a designation.
@@ -195,6 +199,8 @@ pub enum Predecessor {
     /// The caller read the preceding gate after its last deploy phase, or the opened phase is the zone's first.
     /// `Read` requires the caller of a successor to pass the [`ZoneLoop::handover`] record of that reading to
     /// [`ZoneLoop::rebuild_deploy`].
+    /// The pair (`None` from [`ZoneLoop::handover`], `Some(false)` from [`ZoneLoop::rebuilt`]) identifies a gate that
+    /// awaits its first successful rebuild. The caller passes `Unread` for the successor of that gate.
     Read,
     /// With `Unread`, a first open latches `Reason::Halted` on the opened gate.
     Unread,
@@ -299,6 +305,12 @@ fn answered(view: &ZoneView, action: &Action) -> bool {
     })
 }
 
+/// Whether the owner's report shows the transfer's request not taken: the owner's host reads live, the tick's read
+/// of its report answered, and the report holds an entry of the shard on `active` at the admitted tenure with no
+/// exit of the action in progress. The final entry of an incarnation that ended held ([`VolumeEntry::held_shape`])
+/// is left out, whichever session its tenure names: its incarnation is held and serves nothing, so it shows
+/// nothing of an exit of the action. A report that holds no other entry of the shard there reads as a report that
+/// holds none.
 fn idle(view: &ZoneView, action: &Action, active: VolumeId) -> bool {
     let owner = (view.hosts.iter()).find(|host| host.entry.host == action.host);
     let read = owner.filter(|host| host.verdict == HostEvidence::Live && host.answered);
@@ -314,7 +326,10 @@ fn idle(view: &ZoneView, action: &Action, active: VolumeId) -> bool {
             .flatten()
             .any(|exit| exit.operation == action.id)
     };
-    let mut entries = transfer_entries(report, action, Some(active)).peekable();
+    let own = |entry: &&VolumeEntry| entry.held_shape().is_none();
+    let mut entries = transfer_entries(report, action, Some(active))
+        .filter(own)
+        .peekable();
     entries.peek().is_some() && !entries.any(exits)
 }
 
@@ -458,6 +473,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
 
     /// The controller hands the phase gate's complete [`Gate::handover`] record to its successor. The controller
     /// keeps its last record on `None`, and `Some` replaces that record.
+    /// `handover` returns `None` for a closed phase and for an open phase whose gate awaits its first successful
+    /// rebuild. [`ZoneLoop::rebuilt`] returns `None` for the closed phase and `Some(false)` for the open phase. For
+    /// the open phase, the controller opens the successor with [`Predecessor::Unread`], which carries a halt latched
+    /// by [`Gate::presume`], and passes the controller's last record to the successor's rebuild.
     pub fn handover(&self) -> Option<Handover> {
         let seeded = (self.deploy.as_ref()).filter(|deploy| deploy.gate.seeded());
         seeded.map(|deploy| deploy.gate.handover())
@@ -931,7 +950,9 @@ pub(super) fn status(
 
 /// The shards of the gate's unreleased transfers whose record still names the outgoing owner at the admitted tenure,
 /// less each whose owner reads lost with its named standby absent, lost, or holding a live attach of the active
-/// volume with no enrolled pair ([`Need::Fresh`]).
+/// volume with no enrolled pair ([`Need::Fresh`]). `idle` takes out of the owner's report each final entry of an
+/// incarnation that ended held ([`VolumeEntry::held_shape`]), so a report that holds no other entry of the shard at
+/// the admitted tenure keeps the shard held.
 pub(super) fn held(deploy: Option<&Deploy>, observation: &Observation) -> BTreeMap<Shard, Host> {
     let (Some(deploy), Ok(view)) = (deploy, observation.zone.as_ref()) else {
         return BTreeMap::new();

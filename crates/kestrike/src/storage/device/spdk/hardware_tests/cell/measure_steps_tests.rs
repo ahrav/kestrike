@@ -1193,8 +1193,8 @@ fn a_seal_refused_by_a_staging_conflict_retires_the_record_at_its_name() {
         let (refused, reached) = sealed_under(dir, end, vec![], Box::new(|_| {}));
         assert_eq!(
             (publications(&reached), refused.exit),
-            (1, 1),
-            "regular: {regular}: one publication, and the end reads exit 1"
+            (0, 1),
+            "regular: {regular}: no publication reaches its create, and the end reads exit 1"
         );
         assert!(refused.record["unsynced"].is_string(), "{}", refused.record);
         assert!(
@@ -1377,8 +1377,8 @@ fn a_seal_whose_first_record_was_renamed_over_leaves_the_other_writer_s_file_beh
     let (refused, reached) = sealed_under(dir, end, unsynced, observe);
     assert_eq!(
         (publications(&reached), refused.exit),
-        (2, 1),
-        "two publications, and the end reads exit 1"
+        (1, 1),
+        "one publication reaches its create, and the end reads exit 1"
     );
     assert_failure_record(&refused);
     let planted = planted
@@ -1532,8 +1532,8 @@ fn a_seal_removes_its_own_first_record_behind_an_amended_publication_that_a_stag
     let (refused, reached) = sealed_under(dir, end, unsynced, observe);
     assert_eq!(
         (publications(&reached), refused.exit),
-        (2, 1),
-        "two publications, and the end reads exit 1"
+        (1, 1),
+        "one publication reaches its create, and the end reads exit 1"
     );
     assert_failure_record(&refused);
     let renames = reached.iter().filter(|step| **step == RecordStep::Rename);
