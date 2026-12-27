@@ -55,7 +55,11 @@
 //!   process's end, so a line a native library logs behind the
 //!   environment's finish or at the process's exit is taken as well. Such
 //!   a line stands behind every [`written`]: it is written only where the
-//!   queue's thread runs before the process ends.
+//!   queue's thread runs before the process ends. The queue's thread takes
+//!   the CPU set of the thread that set the destination up: where that
+//!   thread was bound to one CPU ahead of the environment's initialization,
+//!   as the owner program binds its polling thread, the queue's thread
+//!   writes on that CPU.
 //!
 //! One limit is the handoff's: a line the descriptor took a part of ends
 //! the native log for the process's life. The handoff's thread writes no

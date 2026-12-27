@@ -74,14 +74,19 @@
 //!   over a duplicate of descriptor 2. The stream takes a line without a
 //!   wait, or drops it and counts it in its place, so no thread that polls
 //!   a port and no step of a start writes a native log line to the error
-//!   stream itself. The environment's first pre-init hook sets the
-//!   destination up, and a start that cannot set it up is refused
-//!   ([`EnvError::PreInit`]). The one wait for the destination is bounded
-//!   and stands where the calling thread polls no port: an initialization
-//!   that returns a refusal, and the environment's finish, wait at most
-//!   two seconds for the lines it holds to be written, so a process that
-//!   exits right behind either has given a draining error stream the
-//!   native lines the call produced.
+//!   stream itself. The exception is a process whose start ran under a
+//!   hold of the native log, as the soak's acceptance mode starts: it has
+//!   no destination, and there a line SPDK logs outside the hold is still
+//!   written to the error stream on the thread that logs it (the `log`
+//!   module states what such a process has). The environment's first
+//!   pre-init hook sets the destination up, and a start that cannot set
+//!   it up is refused ([`EnvError::PreInit`]). The one wait for the
+//!   destination is bounded and stands where the calling thread polls no
+//!   port: an initialization that returns a refusal, the environment's
+//!   finish, and the C boundary's start that is refused at its
+//!   environment's stage, wait at most two seconds for the lines it holds
+//!   to be written, so a process that exits right behind one of them has
+//!   given a draining error stream the native lines the call produced.
 //! - Memory falls in three accounts:
 //!   - The engine budget holds the Rust heap state that [`PacketMempool`]'s
 //!     constructors, [`Wire::new`] and [`Burst::over`] retain:

@@ -9,7 +9,7 @@
 //! place of that echo. The first pre-init hook sets up that stream's
 //! destination (the `log` module beside this one), which takes a line
 //! without a wait, so no native call of an initialization and no later one
-//! writes a log line to the process's error stream on its own thread. [`Environment::finish`] refuses while a registration made through
+//! writes a log line to the process's error stream on its own thread. The exception is an initialization under a hold of the native log: it builds no destination, and behind it a line SPDK logs outside the hold is still written to the error stream on the thread that logs it (the `log` module states what such a process has). [`Environment::finish`] refuses while a registration made through
 //! the environment is live, then finalizes the timers and the environment
 //! under the caller's watchdog. A refusal returns the live environment; a
 //! watchdog expiry after the timer finalizer returns a [`Contained`] value
