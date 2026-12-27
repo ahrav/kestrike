@@ -162,16 +162,6 @@ thread_local! {
     pub(super) static LANE_ENDS: RefCell<Option<Box<dyn FnMut()>>> = const { RefCell::new(None) };
     pub(super) static DOMAIN: RefCell<Option<Domain>> = const { RefCell::new(None) };
     pub(super) static SERVICING: RefCell<Option<Box<dyn FnMut()>>> = const { RefCell::new(None) };
-    /// The serving clock the next tenure on this thread takes in place of the host's boot clock, where a case
-    /// plants one. The command plants none, so its tenure reads the boot clock. The crash points' cases plant
-    /// the clock of their rig, which adds at each reading what the boot clock added since the reading before
-    /// it, 10 ms at the most. The 10 ms are a working value. On a volume that answers, two readings of a
-    /// serving turn ahead of the tenure's hold stand apart by the syncs of that turn's lines of the writes
-    /// record at the most, a few milliseconds, so such a turn stays under the value and the clock reads as
-    /// the boot clock does. The owner reads a Report's completion at the turn behind its submit, so the
-    /// value is also far from adding up to the Report's deadline.
-    pub(super) static SERVING_CLOCK: RefCell<Option<Box<dyn ServingClock>>> =
-        const { RefCell::new(None) };
     pub(super) static UNBROUGHT: RefCell<Option<Box<dyn FnMut()>>> = const { RefCell::new(None) };
     /// A tenure runs the hook after `prepared` returns `Ok`.
     pub(super) static PREPARED: RefCell<Option<Box<dyn FnMut()>>> = const { RefCell::new(None) };
@@ -1981,9 +1971,7 @@ where
             clock: &turns,
             single,
         },
-        clock: SERVING_CLOCK
-            .take()
-            .unwrap_or_else(|| Box::new(BootClock::default())),
+        clock: Box::new(BootClock::default()),
         recovery: &mut status,
         attachment: Attachment {
             storage,
