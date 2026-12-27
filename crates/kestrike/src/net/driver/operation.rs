@@ -179,7 +179,7 @@ pub struct OperationId {
 pub struct Object {
     pub metadata_len: u32,
     pub body_len: u32,
-    /// The manifest's allocation. The engine hands a manifest out with a fragment lease alone, and an object with no byte has no fragment, so `None` says the driver did not observe the allocation, never that the owner allocated nothing.
+    /// The manifest's allocation, never zero where present: a get whose fragments came under a manifest that names allocation zero ends `Failed`. The engine hands a manifest out with a fragment lease alone, and an object with no byte has no fragment, so `None` says the driver did not observe the allocation, never that the owner allocated nothing.
     pub allocation: Option<u64>,
 }
 
@@ -187,7 +187,7 @@ pub struct Object {
 #[derive(PartialEq, Eq)]
 pub struct Terminal {
     pub outcome: Outcome,
-    /// The status the engine's outcome carries: of a `Pressure` or `Failed` get as the engine decided it, and of a `Failed` put as the owner gave it. `None` says the driver observed no status, never that the owner gave none: a `Missing` get carries none whichever status the owner's reply gave, and an `Unknown` put none also where the owner's own PUT ERROR said it could not tell.
+    /// The status the engine's outcome carries: of a `Pressure` or `Failed` get as the engine decided it, or the integrity status of a get the driver failed for a fragment's manifest that names allocation zero, and of a `Failed` put as the owner gave it. `None` says the driver observed no status, never that the owner gave none: a `Missing` get carries none whichever status the owner's reply gave, and an `Unknown` put none also where the owner's own PUT ERROR said it could not tell.
     pub status: Option<Status>,
     /// The index of the endpoint whose reply decided the operation, where the engine's outcome names one. `None` says the driver observed no deciding reply, never that the owner sent none: it stands where the deadline, a cancel, a stop, an admission refusal, the activating READY of a later session, which ends a sent invalidate `Failed`, or the engine itself decided the operation, by its own wait, a session's end, a route that stopped admitting the session or its refusal of an object above the get's caps, and for an `Unknown` put also where the owner's own PUT ERROR said it could not tell.
     pub endpoint: Option<u32>,
@@ -710,7 +710,7 @@ impl Operation {
         replied
     }
 
-    /// Moves the engine's request forward and returns the ending its outcome gives, once it has one. A get copies each received fragment to its offset in the buffer; a put declares its lengths once the owner's authority arrived and then copies its fragments, in order, into the source slots the engine has free; a sent invalidate has nothing to move.
+    /// Moves the engine's request forward and returns the ending its outcome gives, once it has one. A get copies each received fragment to its offset in the buffer, and one the engine completed whose fragments came under a manifest that names allocation zero ends `Failed` with the integrity status; a put declares its lengths once the owner's authority arrived and then copies its fragments, in order, into the source slots the engine has free; a sent invalidate has nothing to move.
     fn progress<'m, D: Datagrams<'m>>(&mut self, client: &mut Client<'m, D>) -> Option<Ending> {
         let buffer = self.buffer.as_deref_mut()?;
         match &mut self.engine {
@@ -719,6 +719,12 @@ impl Operation {
                 // One copy a fragment. Each lease drops before the next is taken and before the caller reads the engine's deadline, which returns its box and raises the request's grant.
                 while let Some(lease) = client.take(*id) {
                     *manifest = Some(lease.manifest());
+                    #[cfg(test)]
+                    if planted(Plant::ZeroAllocation)
+                        && let Some(manifest) = manifest
+                    {
+                        manifest.allocation = 0;
+                    }
                     #[cfg(test)]
                     if planted(Plant::LastFragmentDropped)
                         && lease.index() + 1 == lease.manifest().count()
@@ -731,6 +737,12 @@ impl Operation {
                 }
                 let decided = client.terminal(*id)?;
                 let (outcome, status) = match decided.outcome {
+                    // No completion names allocation zero. The wire admits a manifest that names it on START, DATA and COMPLETE, so the driver is the first to judge it, where a fragment's lease gave the manifest: the get fails with no byte, under the endpoint whose frames carried the manifest, and the fragments it copied are cleared where it ends.
+                    fetch::Outcome::Complete
+                        if manifest.is_some_and(|manifest| manifest.allocation == 0) =>
+                    {
+                        (Outcome::Failed, Some(Status::IntegrityError))
+                    }
                     fetch::Outcome::Complete => (Outcome::Complete, None),
                     fetch::Outcome::Missing => (Outcome::Missing, None),
                     fetch::Outcome::Pressure(status) => (Outcome::Pressure, Some(status)),

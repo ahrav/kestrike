@@ -21530,8 +21530,11 @@ fn an_unwinding_scope_s_write_to_a_terminal_takes_no_wait_for_room_another_write
     use std::os::unix::fs::OpenOptionsExt;
     use std::time::{Duration, Instant};
     const WAIT: Duration = Duration::from_millis(300);
+    // Without `O_CLOEXEC` a child that a case on another thread starts inherits the terminal. A recipe's shell that
+    // got it as descriptor 7 read `/dev/fd/7` from the terminal and waited without end.
+    let flags = libc::O_RDWR | libc::O_NOCTTY | libc::O_CLOEXEC;
     // SAFETY: `posix_openpt` takes flags alone and returns a new descriptor or -1.
-    let opened = unsafe { libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY) };
+    let opened = unsafe { libc::posix_openpt(flags) };
     if opened < 0 {
         println!("not run: this host gives no pseudoterminal");
         return;

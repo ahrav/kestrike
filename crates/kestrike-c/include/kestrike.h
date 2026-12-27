@@ -631,8 +631,12 @@ typedef struct kestrike_stop_report {
 
 /*
  * One snapshot of a runtime's counters. The first two are read at the
- * call: the entries that are not free and the calls refused for a full
- * table. `late_results` counts the results that came too late for their
+ * call: the entries that hold something (a loan, a request, its unread
+ * completion, a kept completion, or what a request left to return) and
+ * the calls refused for a full table. An entry outside the first count is
+ * not thereby free: one whose tickets are spent, and one a stop that gave
+ * its outcome discharged with its buffer gone, take no further request.
+ * `late_results` counts the results that came too late for their
  * ticket, behind a terminal or a cancel, where a reply of the owner decided
  * them: the table's at the call and the driver's as the last finished
  * turn left it. The members `fetch_*` are the engine's fetch counters. The
@@ -662,7 +666,11 @@ typedef struct kestrike_counters_record {
 	uint64_t fetch_reordered;
 	uint64_t fetch_dropped;
 	uint64_t fetch_data_pressure;
-	/* Gets decided, by outcome class. */
+	/*
+	 * Gets decided, by the engine's outcome class. A get the engine
+	 * completed and the library then ended KESTRIKE_OUTCOME_FAILED, for
+	 * fragments whose manifest names allocation zero, counts as complete.
+	 */
 	uint64_t fetch_complete;
 	uint64_t fetch_missing;
 	uint64_t fetch_pressure;
@@ -1377,15 +1385,19 @@ int32_t kestrike_cancel(kestrike_handle_token handle, kestrike_ticket ticket,
  * Releases the completion that a take or a wait kept under `ticket`: the
  * caller's hold of its entry ends, and the completion's `bytes` are dead
  * from this call on. The entry takes a request again once the polling
- * thread owes it nothing more and its buffer is back, which for a request
- * the polling thread still held at a stop is never: the count of entries in
- * use need not fall with a release. Returns KESTRIKE_REFUSED for a ticket
- * that keeps no completion, a released one among them: a completion is
- * released once. A completion never released keeps its entry until the
- * process exits. The calls that name one ticket are the caller's to order:
- * a release beside a take or a wait of the same ticket can end the bytes
- * that call's record names, and KESTRIKE_TAKEN_GONE from a take says
- * nothing of whether a release would answer at that moment.
+ * thread owes it nothing more and its buffer is back, so while the runtime
+ * serves the count of entries in use need not fall with a release. The
+ * entry of a request the polling thread still held at a stop takes no
+ * further request. A stop that gave its outcome discharges such a request:
+ * its entry leaves the count once the stop has returned and the completion
+ * is released, whichever comes later. Behind a stop that gave no outcome
+ * the entry stays counted. Returns KESTRIKE_REFUSED for a ticket that keeps
+ * no completion, a released one among them: a completion is released once.
+ * A completion never released keeps its entry until the process exits. The
+ * calls that name one ticket are the caller's to order: a release beside a
+ * take or a wait of the same ticket can end the bytes that call's record
+ * names, and KESTRIKE_TAKEN_GONE from a take says nothing of whether a
+ * release would answer at that moment.
  */
 int32_t kestrike_completion_release(kestrike_handle_token handle,
 				    kestrike_ticket ticket);

@@ -1080,6 +1080,10 @@ mod waiting_flag_refusal_tests;
 mod walk_link_tests;
 #[cfg(all(test, not(loom), target_os = "linux", target_pointer_width = "64"))]
 mod weak_memory_tests;
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+mod window;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod window_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod witness_tests;
 mod word;
