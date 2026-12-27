@@ -73,7 +73,7 @@
 //! every user that namespace leaves unmapped reads as the kernel's overflow
 //! user ID, so `acquire` refuses an expected owner equal to that ID. The
 //! caller's user must differ from that ID, and the caller must be able to
-//! read `/proc/sys/kernel/overflowuid`. The
+//! read `/proc/sys/kernel/overflowuid`, which must reside on procfs. The
 //! lock directory's mount affects the directory owner reported to the
 //! caller: an ID-mapped mount can show another user's directory with the
 //! caller's owner.
@@ -898,6 +898,8 @@ impl DeviceLock {
     ///   `/proc` or the kernel predates Linux 3.17.
     /// - `InvalidInput` when `bdf` is not a canonical PCI address: `dddd:bb:dd.f` in lowercase hexadecimal with the
     ///   device below 32 and the function below 8.
+    /// - `InvalidData` when the file opened at `/proc/sys/kernel/overflowuid` resides on a file system other than
+    ///   procfs.
     /// - `InvalidData` when `/proc/sys/kernel/overflowuid` holds text other than decimal digits and one line feed.
     /// - `PermissionDenied` when the expected owner is the kernel's overflow user ID. Every check above runs before
     ///   `dir` is touched.
@@ -1115,7 +1117,8 @@ impl std::fmt::Display for RouteStepRefusal {
 
 impl std::error::Error for RouteStepRefusal {}
 
-/// Reads the user ID that the kernel reports for every user the caller's user namespace leaves unmapped.
+/// Reads the user ID that the kernel reports for every user the caller's user namespace leaves unmapped. The
+/// file opened at `/proc/sys/kernel/overflowuid` must reside on procfs.
 pub(crate) fn overflow_uid() -> io::Result<u32> {
     #[cfg(test)]
     if let Some(path) = STAND_IN_OVERFLOW.with_borrow(Clone::clone) {
@@ -1137,9 +1140,17 @@ pub(super) fn overflow_uid_at(path: &Path) -> io::Result<u32> {
     overflow_uid_held(path, None)
 }
 
+/// `overflow_uid_held` reads the overflow user ID from the regular file at `path`. With `Some(kind)`, the opened
+/// file's `fstatfs` type must equal `kind`.
+///
+/// # Errors
+///
+/// `overflow_uid_held` reports both failures through [`OverflowUserRefusal`]. A filesystem type mismatch sets
+/// the cause to `OverflowUserCause::Unread(io::ErrorKind::InvalidData)`; an `fstatfs` error sets it to
+/// `OverflowUserCause::Unread(error.kind())`.
 pub(super) fn overflow_uid_held(
     path: &Path,
-    _kind: Option<super::local_fs::Magic>,
+    kind: Option<super::local_fs::Magic>,
 ) -> io::Result<u32> {
     let unread = |error: io::Error| {
         OverflowUserRefusal::error(
@@ -1157,6 +1168,15 @@ pub(super) fn overflow_uid_held(
     };
     let bytes = HeldDirectory::regular_at(path, false)
         .and_then(|file| {
+            if let Some(kind) = kind {
+                let found = super::local_fs::type_of(file.as_fd())?;
+                if found != kind {
+                    let other = format!(
+                        "its file system's type reads {found:#x}, and the kernel's file stands on type {kind:#x}"
+                    );
+                    return Err(io::Error::new(io::ErrorKind::InvalidData, other));
+                }
+            }
             let read = || super::host::Host::bytes_within(file, OVERFLOW_BYTES);
             Opened::Named(path.as_os_str()).read("read", read)
         })

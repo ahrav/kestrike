@@ -146,7 +146,7 @@
 //!   reads as the calling thread's effective user, with all group and other
 //!   permission bits cleared. That user must differ from the kernel's
 //!   overflow user ID, and the caller must be able to read
-//!   `/proc/sys/kernel/overflowuid`. [`prepare_state_dir`] and
+//!   `/proc/sys/kernel/overflowuid` on procfs. [`prepare_state_dir`] and
 //!   [`private_state_dir`] reject a state directory when the reported owner
 //!   of any checked entry matches the overflow user ID, or when reading
 //!   `/proc/sys/kernel/overflowuid` fails to yield a user ID. A bind refuses
