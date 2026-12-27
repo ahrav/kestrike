@@ -3487,7 +3487,7 @@ impl Cell {
     }
 
     pub(super) fn fenced_tenure(&self, tenure: Tenure, record: &ShardRecord) -> bool {
-        super::fenced_at(&self.world.records, tenure, record).is_some()
+        super::fenced_at(&self.world.records, tenure, record, None).is_some()
     }
 
     pub(super) fn marked_tenure(&self, tenure: Tenure, record: &ShardRecord) -> bool {

@@ -5101,8 +5101,32 @@ fn an_unscripted_duty_exit_fails_the_credit_by_name() {
         Verdict::Pass,
         "a fenced tenure's withdrawal on a conflict behind the fence's mark"
     );
+    let last = versions.iter().rposition(names);
+    let last = last.expect("the last version that names the boot tenure");
+    let next = versions.get(last + 1).expect("the successor's write");
+    let successor = (next.generation.get(), u64::from(next.attempts) * 2);
+    let behind = stored[last + 1];
+    assert_eq!(
+        fenced(
+            &left,
+            (behind, Some(marked)),
+            successor,
+            (Some(conflict), false)
+        ),
+        Verdict::Pass,
+        "a fenced tenure's withdrawal on a conflict behind its successor's write"
+    );
     let no = |cause: Cause| (Some(cause), false);
     for (exit, read, named, cause) in [
+        (&left, (behind, Some(look)), successor, no(conflict)),
+        (
+            &left,
+            (behind, Some(marked)),
+            successor,
+            (Some(Cause::Unverified), true),
+        ),
+        (&left, (met, Some(marked)), successor, no(conflict)),
+        (&holder, (behind, Some(marked)), successor, (None, false)),
         // A regression behind a lapse keeps the lapse's cause, and no turn read that lapse verified.
         (&left, (met, Some(look)), own(boot), no(Cause::Unverified)),
         (&left, (met, Some(marked)), own(boot), no(Cause::Unverified)),

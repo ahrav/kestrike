@@ -2809,8 +2809,17 @@ impl<'w> Serving<'w> {
         let other = entries
             .into_iter()
             .any(|entry| entry.holder && entry.pair != self.own);
-        let fenced = fenced_at(&self.records, self.tenure, &record);
         let withdrawal = self.owner.authority_withdrawal();
+        let conflict = withdrawal
+            == Some(crate::failover::serving::Cause::Status(
+                crate::failover::serving::Deposing::Conflict,
+            ));
+        let fenced = fenced_at(
+            &self.records,
+            self.tenure,
+            &record,
+            conflict.then_some(self.host),
+        );
         let lapse = self.owner.lapse_verified() && !self.duties_named;
         (named, other, item.version.get(), fenced, withdrawal, lapse)
     }
@@ -3399,14 +3408,22 @@ fn sample_units(records: &Shared, shard: crate::net::ownership::Shard, landed: &
     landed.borrow_mut().sample(version);
 }
 
-fn fenced_at(records: &Shared, tenure: Tenure, record: &ShardRecord) -> Option<u64> {
+fn fenced_at(
+    records: &Shared,
+    tenure: Tenure,
+    record: &ShardRecord,
+    conflicted: Option<Host>,
+) -> Option<u64> {
     use crate::failover::records::{EventKind, VolumeRecord};
-    let own = (record.generation.get(), u64::from(record.attempts) * 2) == (tenure.g, tenure.a);
+    let named = (record.generation.get(), u64::from(record.attempts) * 2);
+    let own = named == (tenure.g, tenure.a);
+    let succeeded = conflicted.filter(|&host| named > (tenure.g, tenure.a) && record.owner != host);
+    let owner = succeeded.unwrap_or(record.owner);
     let store = records.0.borrow();
     let item = store.current(&crate::storage::store::Key::Volume(record.active))?;
     let volume = VolumeRecord::decode(&item.value).ok()?;
-    let (_, entry) = volume.latest_entry(record.owner)?;
-    (own && entry.kind == EventKind::Ended).then(|| item.version.get())
+    let (_, entry) = volume.latest_entry(owner)?;
+    ((own || succeeded.is_some()) && entry.kind == EventKind::Ended).then(|| item.version.get())
 }
 
 fn detached_in(held: &crate::failover::records::VolumeRecord, host: Host) -> bool {
