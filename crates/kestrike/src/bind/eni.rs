@@ -63,7 +63,9 @@
 //! capture is therefore asked for its route listings first:
 //! a line of its output is read as a route only ahead of the first line an
 //! index leads, and a line behind that one that no index leads refuses
-//! with `"text"`. The listing by device prints no route's device and the
+//! with `"text"`. An alternative name of the device that holds a line feed
+//! refuses with `"text"` as well, since a rule that selects by it prints
+//! over two lines and an index can lead the second. The listing by device prints no route's device and the
 //! complete listing prints the device of each route that has one, so the
 //! first route that names its device ends the listing by device. `ip` looks the word `all` of `table all` up among the
 //! host's table names before it reads it as every table, and on a host
@@ -675,7 +677,8 @@ pub enum EniError {
     /// local table's `local` entry of its one link-local address and the
     /// local table's `multicast ff00::/8` (`"routes"`), a line behind the first rule of
     /// either family that no index leads, as the words behind a newline of
-    /// the device name a rule selects by print
+    /// the device name a rule selects by print, or an alternative name of
+    /// the device that holds a line feed
     /// (`"text"`), IPv4 route listings in which no
     /// route without an `encap` block lists a `table`, as `ip` prints the
     /// one table a host names `all`, or such IPv6 route listings in a
@@ -2227,15 +2230,35 @@ fn derived_entry6(listed: &[&str], link_local: Option<Ipv6Addr>) -> bool {
     }
 }
 
+/// What a capture takes from `output`, the JSON of the address listing of
+/// `netdev`: the device's alternative names and its IPv4 addresses, as
+/// [`listing::addressed`] reads them. The capture and the classes of a
+/// refusal both read the listing here.
+///
+/// # Errors
+///
+/// `Unverifiable` with the word of an address outside its row; `"ip"` for
+/// a listing outside the closed form, of another device or with no
+/// `addr_info` array; and `"text"` for an alternative name that holds a
+/// line feed. `ip` prints the name a rule selects by as it stands in the
+/// rule's line, so a rule that selects by such a name prints over two
+/// lines, and where an index leads the second, as behind the name of a line
+/// feed and `7:`, both read as rules' lines and no word of either is a
+/// word of the name: the rules would name no name of the device. The
+/// printed link line refused such a name the same way.
 fn addressed(output: &str, netdev: &str) -> Result<listing::Addressed, EniError> {
     let read = || {
         let [devices] = listing::arrays(output)?;
         listing::addressed(&devices, netdev)
     };
-    read().map_err(|refusal| match refusal {
+    let device = read().map_err(|refusal| match refusal {
         listing::Refusal::Address(word) => EniError::Unverifiable(word),
         _ => EniError::Unverifiable("ip"),
-    })
+    })?;
+    if device.altnames.iter().any(|name| name.contains('\n')) {
+        return Err(EniError::Unverifiable("text"));
+    }
+    Ok(device)
 }
 
 /// The route types that name no device. `ip` lists a route of one by its

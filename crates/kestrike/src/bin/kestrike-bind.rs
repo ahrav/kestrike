@@ -906,7 +906,8 @@ fn unverifiable(what: &str) -> Option<String> {
         "ipv6" => "the interface holds an IPv6 address other than one link-local address",
         "text" => {
             "a line behind the routes of an ip listing opens with no index, as the words behind \
-             a newline in the device name of a rule print"
+             a newline in the device name of a rule print, or an alternative name of the \
+             interface holds a line feed"
         }
         "tables" => {
             "the IPv4 route listings, or the IPv6 ones in a network namespace that holds an \

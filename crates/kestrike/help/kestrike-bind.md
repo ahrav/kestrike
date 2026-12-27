@@ -350,6 +350,9 @@ hold:
   `ip` prints the name
   as it stands in the rule's line, so the words behind the newline print on a
   line of their own. Where no index opens that line, a bind refuses with `text`.
+  No alternative name of the ENI holds a line feed: a rule that selects
+  by such a name prints over two lines, an index can open the second, and
+  a bind beside that name refuses with `text`.
   A bind reads the ENI's addresses and names, and a release the host's
   links, as JSON, in
   which a label and an alias are each one string, and a release's route
@@ -396,7 +399,7 @@ So a deployment that binds an ENI holds these for the bind tool: the
 network namespace whose devices its `/sys` shows; the ENI's name and the word `if<N>`
 reserved against other devices' names and alternative names, and the
 ENI's interface index kept through a release; rule device
-names with no newline; names
+names with no newline and alternative names of the ENI with no line feed; names
 files in which each name stands for one value and no name spells
 another value's number, with each built-in name at its built-in value
 and each recorded name at its value through the release; one device
