@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 24 |
+| Revision | 27 |
 | Status | DRAFT |
 | Outcome | Each shard past the unserved bound has the runbook of its cause open, or is escalated with its records retained. This procedure changes nothing. |
 | Applies to / excludes | A shard whose record stands and whose owner has served nothing for longer than the bound, whatever its class. Excludes a shard whose clock stands still. Six inputs stop it: a warm-up (`warm-up-unended`), a directory that the loop did not admit (`sources-unread`), a zone with no fresh host report (`host-silent`), an unread record (`store-unread`), which is the zone's census for every shard of the zone and for one shard its own record, its active volume's, its spare's, its replacement receipt or that receipt's volume, a failed read of its owner's report, and a refused report of its owner (`report-forged` for its tag, `report-schema` for its schema). No other row names two of them: a failed read of the owner's report while the last report is still fresh, and a report refused for another reason than those two. |
@@ -40,10 +40,11 @@ row that reads `Served` while its owner withholds. No ticket names such a shard 
 shows each outage, as a number from the outage's first survey until 30 surveys have read the shard served.
 
 The clock reads the owner's report and no client's. Behind a takeover, a planned handoff or a drain the shard's
-new owner is another process on another host and answers at another address, and a client process names one owner
+new owner is another process on another host and answers at another address, and a client process reaches the
+hosts that its one slot lists and no other
 ([the hosted client's guide](../../agents/hosted-client.md#one-owner-a-process-and-what-one-owner-holds)). So
 once the new owner's entry reads serving, the zone reads the shard served and this page stays silent, while each
-client process that names the former owner reads nothing of the shard. No row of the alarm catalog reads a
+client process whose slot does not list the new owner reads nothing of the shard. No row of the alarm catalog reads a
 client's state. One ticket fires in this state: `owner-stalled`, once the new owner's `entries.served` showed no
 rise over six reports, and it fires on an idle owner too
 ([RB-blocker](RB-blocker.md#step-t1-confirm-the-stall)). The sign that tells the two apart stands at the client,
@@ -158,7 +159,7 @@ shard, and hears nothing of it while its clock stands still.
 | Blocker `ReplacementExhausted` | No generation is left for a replacement | [RB-correlated-hold](RB-correlated-hold.md#an-exhausted-generation) |
 | Blocker `VolumeImpaired` | The volume reads impaired and its owner does not serve | [RB-hold-device](RB-hold-device.md#an-impaired-volume) |
 | Blocker `QuorumUnreachable` | The owner's host reads lost or silent, and its standby can gather no quorum | [RB-blocker](RB-blocker.md#a-lost-owner-whose-standby-cannot-gather-a-quorum) |
-| Blocker `StandbyStalled` | A lost owner's standby, on a live host, does not take the shard over: its clock reads untrusted, its wait entry is missing, or it waits and has stated no nomination of the record for the loop's bound | [RB-blocker](RB-blocker.md#a-lost-owner-whose-standby-does-not-act) |
+| Blocker `StandbyStalled` | A lost owner's standby, on a live host, does not take the shard over: its clock reads untrusted, its wait entry is missing, or it waits and has stated no nomination of the record for the loop's bound. Where its entry of the shard reads `entries.recovery.kind` `takeover`, `entries.recovery.outcome` `refused` and a check other than `unfenced`, a takeover stopped | [RB-blocker](RB-blocker.md#a-lost-owner-whose-standby-does-not-act), which sends that entry to [a stopped takeover](RB-blocker.md#a-stopped-takeover) |
 | State `StandbyUnknown` under blocker `LossUnconfirmed`, and the named standby's host sends no report while its instance lists `running` with both status checks `ok` | The owner is lost or reads other than live beside a standby that nothing waits in: no host takes the shard over, and the loop moves no role. While the owner read live the shard stood one fault from no owner, and the loop replaces such a standby only behind its bound, on surveys that read the owner live and the report source whole, at the reservation and at each step to the designation. The orders that stay with a person: an owner lost inside that bound, an owner lost behind the reservation and ahead of the designation, an owner lost first, an owner whose attach of the active volume a fence ended, and an owner that is not ready ahead of the reservation or behind it. In the second of them the shard has no serving owner although a successor stands reserved, attached or enrolled, and the volume can hold three of its three attaches: the record names the silent standby and the census slot names the successor. Escalate that order to `{escalation_owner}` at once, with the row, the shard record and the census slot as read. The unserved state ends with a serving owner that the loop reads as such, and with nothing else: the silent host reports again and its takeover commits, or the owner's host returns and serves. A report of the silent host that brings no takeover, and a lost reading of that host, only change the row, and the steps of [RB-host-replacement](RB-host-replacement.md) retire no host while a shard that names it standby has no serving owner | [RB-blocker](RB-blocker.md#a-standby-whose-host-is-silent-beside-a-healthy-instance) |
 | Blocker `RestartHeld` | A restart holds behind a bump of unknown outcome | [RB-unknown-write](RB-unknown-write.md#step-1-identify-the-write) |
 | Blocker `RecordedHolderHold` | A recorded holder holds the device | [RB-blocker](RB-blocker.md#a-recorded-holder-hold) |

@@ -5084,7 +5084,10 @@ model ran under: Loom takes them from the model's builder in the source
 at the judged commit wherever no `LOOM_` variable reaches the test. The
 recipe is the hosted `loom` job's two steps under the
 workflow's `STABLE`, `NIGHTLY`, `LOOM`, `CARGO_BUILD_JOBS` and
-`RUST_TEST_THREADS`, and then the lane's receipt step. `--mutant` applies
+`RUST_TEST_THREADS`, and then the lane's receipt step. Both steps run
+under a home that the recipe makes beside the scratch copy's worktree,
+and an entry at its name that is no directory of the caller's alone ends
+the run at exit 2 ahead of the next step. `--mutant` applies
 the row's line and reruns each test of the selection through
 `reproduce-test --release` under `RUSTFLAGS="--cfg loom"`, with no
 `LOOM_` variable in the rerun's environment and a watchdog of 3,600

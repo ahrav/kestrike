@@ -283,6 +283,10 @@ impl<X: Exchange, C: FnMut() -> io::Result<u64>> Exchange for Noted<X, C> {
         self.exchange.write(key, write)
     }
 
+    fn limit(&self, key: &str) -> usize {
+        self.exchange.limit(key)
+    }
+
     fn namespace(&self) -> Namespace {
         self.exchange.namespace()
     }

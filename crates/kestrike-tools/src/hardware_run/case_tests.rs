@@ -855,6 +855,65 @@ fn the_release_case_reads_the_record_s_digest_under_the_name_the_lane_sets() {
     assert_eq!(lines, 1, "{} reads {read} on one line", source.display());
 }
 
+/// `declared` adds `name` to the `inputs` of each case of `manifest` whose `id` is `id`, at any depth,
+/// and returns the count of those cases.
+fn declared(manifest: &mut Value, id: &str, name: &str) -> usize {
+    let members = match manifest {
+        Value::Array(items) => return items.iter_mut().map(|item| declared(item, id, name)).sum(),
+        Value::Object(members) => members,
+        _ => return 0,
+    };
+    if members.get("id") == Some(&text(id)) {
+        let Some(Value::Array(inputs)) = members.get_mut("inputs") else {
+            return 0;
+        };
+        inputs.push(text(name));
+        return 1;
+    }
+    let names: Vec<String> = members.iter().map(|(name, _)| name.to_string()).collect();
+    let mut cases = 0;
+    for member in names {
+        cases += members
+            .get_mut(&member)
+            .map_or(0, |inner| declared(inner, id, name));
+    }
+    cases
+}
+
+/// The manifest check refuses a case that names the variable of the record's digest, under the name
+/// the lane sets that variable by. The committed manifest passes the check, and the same document
+/// with [`super::RECORD_SHA256`] among the inputs of its one release case is refused with the
+/// sentence that names the case and the variable. The check holds the name as a text of its own:
+/// where that text and the lane's constant differ, the check passes the changed document, and a
+/// case could declare as an input the variable that the lane sets.
+#[test]
+fn the_manifest_check_refuses_the_name_under_which_the_lane_sets_the_record_s_digest() {
+    const RELEASE: &str = "bind::group_hardware_tests::a_device_only_holder_refuses_release";
+    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let committed = fs::read_to_string(crate::hardware_lane::manifest_path(&top))
+        .expect("the committed manifest reads");
+    let mut manifest = json::parse_unique(&committed).expect("the committed manifest is JSON");
+    let checked = crate::hardware_lane::check_manifest(&manifest).map(drop);
+    assert!(
+        checked.is_ok(),
+        "the committed manifest passes: {checked:?}"
+    );
+    assert_eq!(
+        declared(&mut manifest, RELEASE, super::RECORD_SHA256),
+        1,
+        "the committed manifest holds the release case once, with a list of inputs"
+    );
+    let refused = crate::hardware_lane::check_manifest(&manifest).map(drop);
+    let sentence = format!(
+        "malformed hardware manifest: case {RELEASE} names {}, which the lane sets itself",
+        super::RECORD_SHA256
+    );
+    assert!(
+        matches!(&refused, Err(crate::hardware_lane::Error::Refused(said)) if *said == sentence.as_str()),
+        "the check refuses the lane's own name: {refused:?}"
+    );
+}
+
 /// `waits` returns one shell command for the stand-in's `then`: it blocks reading from the bench's
 /// `cue`.
 pub(crate) fn waits(bench: &Bench) -> String {

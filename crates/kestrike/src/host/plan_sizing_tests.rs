@@ -11,9 +11,13 @@ use crate::failover::zone_loop::config::{
     ATTACH_STARTS_PER_WINDOW, ATTACH_WINDOW_US, HOST_ROLES_MAX, REPLACEMENTS_INFLIGHT_MAX,
     STANDBY_TARGET_US, STANDBYS_PER_HOST_MAX,
 };
+use crate::failover::zone_loop::tests::config as zone_tests;
 use crate::host::config::{CLIENTS_MAX, Client, Config, RESERVATION_COMMANDS};
 use crate::host::lane::Plane;
+use crate::net::ownership::Shard;
 use crate::storage::page_coverage::{ENTRY_LEN, FENCE_SPAN_US, fence_fits, page_len};
+use crate::storage::store::dynamo::text;
+use crate::storage::store::{ITEM_LIMIT, Key};
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::{
     CpuSet, EXTENT_PAYLOAD, IO_UNIT, ReservationLimits, SUFFIX_PAYLOAD_BLOCKS, StorageCharges,
@@ -482,6 +486,23 @@ fn the_sizing_page_states_the_plan_s_figures() {
         FENCE_SPAN_US / 1_000_000
     ));
     let (ceiling, pages) = (coverage_ceiling(), pages as u64);
+    let beside = "pkvervalwid".len() + 11 + 16;
+    let first = Key::Page(Shard::new(1).unwrap(), 0);
+    let table = ITEM_LIMIT - beside - text(&first).len();
+    let full = ((table - page_len(0)) / ENTRY_LEN) as u64;
+    page.states(&format!(
+        "commits a page of at most {} bytes less {beside} and the length of its key `page#<shard>#<page>`, \
+         {} bytes at the most, so a page holds at most {} entries",
+        grouped(ITEM_LIMIT as u64),
+        grouped(table as u64),
+        grouped(full)
+    ));
+    page.states(&format!(
+        "`B` pages take at most `B x {}` entries, and the next bound is the lower one only from {} pages on",
+        grouped(full),
+        ceiling / full + 1
+    ));
+    assert!((ceiling / full) * full <= ceiling && (ceiling / full + 1) * full > ceiling);
     page.states(&format!(
         "refuses pages that take more than {} entries",
         grouped(ceiling)
@@ -508,6 +529,26 @@ fn the_sizing_page_states_the_plan_s_figures() {
          standby for {} s",
         ATTACH_WINDOW_US / 1_000_000,
         STANDBY_TARGET_US / 1_000_000
+    ));
+    let zone = zone_tests::bounds();
+    let seconds = |us: u64| us / 1_000_000;
+    let timers = zone.config();
+    let (period, tick) = (seconds(timers.report_period_us), seconds(timers.tick_us));
+    let settle = seconds(timers.detach_settle_us);
+    let marks = 2 * settle + 2 * tick;
+    page.states(&format!(
+        "The loop marks the owner's entry two settle times and two ticks behind the detach, {marks} s at a \
+         `detach_settle_us` of {settle} s and a `tick_us` of {tick} s"
+    ));
+    page.states(&format!(
+        "So at those values and a report period of {period} s the mark stands {} to {} s behind the \
+         detector's reading.",
+        tick + marks,
+        period + 2 * tick + marks
+    ));
+    page.states(&format!(
+        "The page `shard-unserved` counts a shard that nobody serves to {} s at that configuration",
+        grouped(seconds(zone.unserved_us()))
     ));
     page.states(&format!(
         "{REPLACEMENTS_INFLIGHT_MAX} replacement at a time in the zone"
@@ -583,10 +624,6 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(example.rest),
         grouped(example.rest.div_ceil(delta)),
         grouped(example.rest.div_ceil(delta - margin))
-    ));
-    page.states(&format!(
-        "and the two records share a block, so {} PUTs fill a tenure's blocks",
-        grouped(delta)
     ));
     let four = 4 * sized(1024 * GIB, most_keys(1024 * GIB, 20_000), 20_000).rest;
     page.states(&format!(

@@ -1157,7 +1157,7 @@ fn accepted_reads(control: &SimControl) -> Vec<(u64, u32)> {
     reads
 }
 
-fn cold_store() -> Shared {
+pub(crate) fn cold_store() -> Shared {
     cold_store_at(4)
 }
 
