@@ -2,6 +2,7 @@
 
 use std::sync::mpsc;
 
+use super::super::dataplane_tests::BOOT;
 use super::super::pci_tests::{command_at, function_files};
 use super::*;
 use crate::net::ena_hardware_tests::{Unexpected, stopped_or_held};
@@ -41,12 +42,14 @@ fn started(
     // The script keeps no mock over the start's arena behind the call, however the call ends.
     let stages = Uncached(&mut process.stages);
     let (inventory, platform) = (&process.inventory, TestPlatform::heap(4096));
+    let mark = process.lock.as_ref();
     let ended = catch_unwind(AssertUnwindSafe(|| {
         if alone {
             return stopped_or_held(
                 &mut *stages.0,
                 &config,
                 inventory,
+                mark,
                 supervisor,
                 platform,
                 &mut (),
@@ -60,6 +63,7 @@ fn started(
             &mut *stages.0,
             &config,
             inventory,
+            mark,
             supervisor,
             platform,
             &mut process.caller,
@@ -472,5 +476,45 @@ fn the_runner_starts_a_stage_that_brings_no_device_over_the_record_with_no_contr
         let told = owned((None, None, false), true).recv_timeout(PROMPT);
         let left: Owned = (Ok(SERVED), (0, Some(QUIET)), Some(LIVE), None);
         assert_eq!(told, Ok(Ok(left)));
+    });
+}
+
+const MARKED: &str = concat!(
+    "native::bringup_tests::runner::",
+    "the_runner_s_start_keeps_the_boot_mark_under_the_lock_it_is_given",
+);
+
+#[cfg_attr(
+    miri,
+    ignore = "reads the overflow user ID for its scratch base, which Miri's isolation refuses"
+)]
+#[test]
+fn the_runner_s_start_keeps_the_boot_mark_under_the_lock_it_is_given() {
+    run_in_scratch(MARKED, CHILD, || {
+        let base = crate::bind::fixture::disk_temp_base();
+        let state = crate::scratch::own_dir(&base, "runner-mark", 0o700);
+        let mark = || std::fs::read(state.join("cell-unstopped")).ok();
+        let start = |lock: OwnerLock, ending: Ending| {
+            let mut process = Process::new();
+            process.lock = Some(lock);
+            let supervisor: Arc<dyn Supervisor> = process.supervisor.clone();
+            let ended = started(&mut process, supervisor, ending, false);
+            let lock = process.lock.take().expect("the start's lock");
+            (ended, process.script.counted.read(), lock)
+        };
+        let lock = OwnerLock::acquire(&state).expect("the case's own directory locks");
+        let (ended, _, lock) = start(lock, (None, None, false));
+        assert_eq!((ended, mark()), (Ok(SERVED), None), "a served start");
+        let (ended, _, lock) = start(lock, (None, None, true));
+        assert_eq!(ended, Err(UNWOUND.to_owned()));
+        let laid = Some(BOOT.as_bytes().to_vec());
+        assert_eq!(mark(), laid, "an unwound body leaves the mark");
+        let (ended, steps, _lock) = start(lock, (None, None, false));
+        let refused = ended.expect_err("the mark refuses the next start");
+        let named = refused.starts_with("the start failed at BootMark(");
+        assert!(named, "{refused}");
+        assert_eq!(steps, (0, 0), "no stage is called");
+        assert_eq!(mark(), laid, "the refused start leaves the mark");
+        let _ = std::fs::remove_dir_all(&state);
     });
 }

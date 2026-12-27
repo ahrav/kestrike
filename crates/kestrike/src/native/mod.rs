@@ -244,8 +244,8 @@ pub(crate) mod wire_fuzz_tests;
 mod wire_tests;
 
 pub use bringup::{
-    CallerStage, Cause, Dataplane, DataplaneConfig, Ended, Held, Release, ReleaseReport,
-    ReleaseStage, Returned, Stage, StartError, bring_up,
+    CallerStage, Cause, Dataplane, DataplaneConfig, Ended, Held, MarkKeeper, Release,
+    ReleaseReport, ReleaseStage, Returned, Stage, StartError, bring_up,
 };
 #[cfg(test)]
 pub(crate) use bringup::{Native, Stages, run};

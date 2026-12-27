@@ -278,6 +278,7 @@ pub(crate) fn probed<E>(refused: &bringup::StartError<E>) -> bool {
         | Refused::CallerClaim(_)
         | Refused::Second
         | Refused::Core
+        | Refused::BootMark(_)
         | Refused::Config(_)
         | Refused::Arena(_) => false,
         Refused::Environment(refused) => refused.probed(),
@@ -872,6 +873,7 @@ where
         &mut rig.stages,
         &charged.config.dataplane.config(),
         &rig.mappings,
+        None,
         Some(reservation),
         rig.supervisor,
         None,

@@ -92,7 +92,7 @@ use kestrike::host::link::Incarnation;
 use kestrike::host::plan::{self, Plan};
 use kestrike::host::time_namespace::{self, Source};
 use kestrike::host::{HostGate, Inputs, LabQualification};
-use kestrike::native::{Ended, bring_up};
+use kestrike::native::{Ended, MarkKeeper, bring_up};
 use kestrike::net::OwnerConfig;
 use kestrike::storage::{CpuSet, EngineBudget, LinuxPlatform, Storage};
 
@@ -622,7 +622,7 @@ impl Start<'_> {
                     bring_up(
                         &dataplane,
                         &mappings,
-                        lock,
+                        MarkKeeper::Caller(lock),
                         Arc::new(Parked),
                         &lines.err,
                         LinuxPlatform,

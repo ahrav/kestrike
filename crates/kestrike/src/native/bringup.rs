@@ -156,7 +156,7 @@ use super::registration::{
 };
 use super::watchdog::{Supervisor, Watchdog};
 use super::wire::{Station, Wire, WireError};
-use crate::bind::{Host, Mappings, OwnerLock};
+use crate::bind::{BootMark, Host, Mappings, OwnerLock};
 use crate::net::{PacketPool, PacketPoolError};
 use crate::storage::{
     ArenaFailure, BufferArena, BufferConfig, BufferConfigError, EngineBudget, Platform, PoolKind,
@@ -287,6 +287,7 @@ pub enum StartError<E> {
     Core,
     /// The arena's configuration is invalid; nothing was mapped.
     Config(BufferConfigError),
+    BootMark(String),
     Arena(ArenaFailure),
     /// The environment's initialization failed. A failure behind a started
     /// EAL leaves the EAL started: the arena's release is safe, since
@@ -355,7 +356,8 @@ impl<E> StartError<E> {
             | Self::Role(_)
             | Self::CallerClaim(_)
             | Self::Second
-            | Self::Core => return None,
+            | Self::Core
+            | Self::BootMark(_) => return None,
             Self::Config(_) | Self::Arena(_) => Stage::Arena,
             Self::Environment(_) => Stage::Environment,
             Self::Registration(_) => Stage::Registration,
@@ -476,6 +478,12 @@ pub type Release<E> = Result<ReleaseReport, Held<E>>;
 pub struct Ended<R, E> {
     pub body: Result<R, StartError<E>>,
     pub release: Release<E>,
+}
+
+#[derive(Clone, Copy)]
+pub enum MarkKeeper<'l> {
+    Start(&'l OwnerLock),
+    Caller(&'l OwnerLock),
 }
 
 /// The caller's own device beside the port, on the one registration: none
@@ -1313,7 +1321,7 @@ impl<P: Platform> Stages<P> for Native {
 pub fn bring_up<P, C, B, R>(
     config: &DataplaneConfig<'_>,
     mappings: &Mappings,
-    _lock: &OwnerLock,
+    mark: MarkKeeper<'_>,
     supervisor: Arc<dyn Supervisor>,
     lines: &Handoff,
     platform: P,
@@ -1330,6 +1338,10 @@ where
         &mut Native::default(),
         config,
         mappings,
+        match mark {
+            MarkKeeper::Start(lock) => Some(lock),
+            MarkKeeper::Caller(_) => None,
+        },
         None,
         supervisor,
         Some(lines),
@@ -1367,6 +1379,7 @@ pub(crate) fn run<P, S, C, B, R>(
     stages: &mut S,
     config: &DataplaneConfig<'_>,
     mappings: &Mappings,
+    mark: Option<&OwnerLock>,
     reserved: Option<Reservation<'static>>,
     supervisor: Arc<dyn Supervisor>,
     lines: Option<&Handoff>,
@@ -1385,6 +1398,7 @@ where
         body: Err(error),
         release: Ok(ReleaseReport::default()),
     };
+    let _: (Option<&OwnerLock>, Option<BootMark>) = (mark, None);
     if let Err(error) = stages.current(mappings) {
         return unstarted(StartError::Inventory(error));
     }

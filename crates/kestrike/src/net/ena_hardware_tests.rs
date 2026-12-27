@@ -112,8 +112,8 @@ use crate::native::mock::{self, Forged, MockPort, iova};
 use crate::native::registration_tests::Recorder;
 use crate::native::{
     ArenaRegistration, BUS_MASTER, Burst, CAUSE_TURNS, CallerStage, Dataplane, DataplaneConfig,
-    DataplaneError, DeviceStopped, DmaPolicy, EnaPort, Ended, Handoff, Link, Native, OpsReport,
-    Port, PortError, RecoveryStage, RecoveryWatch, ReleaseStage, Returned, Role, Stages,
+    DataplaneError, DeviceStopped, DmaPolicy, EnaPort, Ended, Handoff, Link, MarkKeeper, Native,
+    OpsReport, Port, PortError, RecoveryStage, RecoveryWatch, ReleaseStage, Returned, Role, Stages,
     StartError, StartupReport, Station, StopFailure, Supervisor, Unregistered, Watchdog, Wire,
     bring_up, ignore_write_signals, in_reach, probed, run, watched,
 };
@@ -743,7 +743,7 @@ pub(super) fn served<C>(
 /// release.
 pub(super) fn served_under<C>(
     mappings: &Mappings,
-    _lock: &OwnerLock,
+    lock: &OwnerLock,
     (port, peers): (u16, &[(Ipv4Addr, u16)]),
     supervisor: Arc<dyn Supervisor>,
     caller: &mut C,
@@ -756,6 +756,7 @@ pub(super) fn served_under<C>(
         &mut Native::default(),
         &config(port, peers),
         mappings,
+        Some(lock),
         supervisor,
         TestPlatform::linux(),
         &mut Edges(caller),
@@ -847,6 +848,7 @@ pub(crate) fn stopped_or_held<P, S, C, R>(
     stages: &mut S,
     config: &DataplaneConfig<'_>,
     mappings: &Mappings,
+    mark: Option<&OwnerLock>,
     supervisor: Arc<dyn Supervisor>,
     platform: P,
     caller: &mut C,
@@ -878,6 +880,7 @@ where
             &mut *stages,
             config,
             inventory,
+            mark,
             None,
             supervisor,
             None,
@@ -1175,7 +1178,7 @@ const FAILED_BEHIND_ATTACH: [ReleaseStage; 7] = [
 fn started<C: CallerStage<TestPlatform>>(
     config: &DataplaneConfig<'_>,
     mappings: &Mappings,
-    lock: &OwnerLock,
+    mark: MarkKeeper<'_>,
     caller: &mut C,
 ) -> Ended<(), C::Error> {
     // No case that starts through this polls its port or runs a recovery, so the writer takes no line. A
@@ -1194,7 +1197,7 @@ fn started<C: CallerStage<TestPlatform>>(
     bring_up(
         config,
         inventory,
-        lock,
+        mark,
         Arc::new(Unexpected),
         &lines,
         TestPlatform::linux(),
@@ -1236,7 +1239,7 @@ fn started<C: CallerStage<TestPlatform>>(
 fn a_start_whose_view_refuses_releases_everything_and_exits_clean() {
     let (mappings, lock) = mappings();
     let Ended { body, release } = view_start(protected(&mappings), |refused| {
-        started(refused, &mappings, lock, &mut ())
+        started(refused, &mappings, MarkKeeper::Start(lock), &mut ())
     });
     let error = body.expect_err("the view refuses a reserve of every receive buffer");
     assert_eq!(error, StartError::View(PacketPoolError::Reserve));
@@ -1353,7 +1356,8 @@ fn a_start_whose_port_attach_refuses_releases_everything_and_exits_clean() {
             bdf: &bdf,
             seen: None,
         };
-        let Ended { body, release } = started(config, &mappings, lock, &mut caller);
+        let kept = MarkKeeper::Start(lock);
+        let Ended { body, release } = started(config, &mappings, kept, &mut caller);
         assert_eq!(
             caller.seen,
             Some((c"net_ena".to_owned(), recorded)),
@@ -1628,7 +1632,7 @@ fn a_start_whose_callers_check_unwinds_leaves_a_process_that_exits_clean() {
     let mut caller = Unwinds::default();
     let unwound = under_an_iommu(protected(&mappings), |config| {
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            started(config, &mappings, lock, &mut caller)
+            started(config, &mappings, MarkKeeper::Caller(lock), &mut caller)
         }))
     })
     .expect("the unwind case starts only where the host shows its function under an IOMMU");

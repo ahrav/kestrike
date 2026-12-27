@@ -20,8 +20,8 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use super::bringup::{
-    CallerStage, Cause, Custody, Dataplane, DataplaneConfig, Ended, Held, Native, Release,
-    ReleaseReport, ReleaseStage, Returned, Stage, Stages, StartError, run,
+    CallerStage, Cause, Custody, Dataplane, DataplaneConfig, Ended, Held, MarkKeeper, Native,
+    Release, ReleaseReport, ReleaseStage, Returned, Stage, Stages, StartError, run,
 };
 use super::burst::{Burst, BurstError, BurstRefusal, BurstReport, Link, Port, Unproven};
 use super::dataplane::{
@@ -59,6 +59,7 @@ use crate::storage::{
     ReleaseBlocked, Released, RetainedMapping, ValidatedBufferConfig,
 };
 
+mod boot_mark;
 mod runner;
 
 /// The acquisition order.
@@ -1294,6 +1295,7 @@ pub(super) struct Process {
     pub(super) supervisor: Arc<Recorder>,
     /// The inventory each start is given.
     inventory: Mappings,
+    lock: Option<OwnerLock>,
     /// The platform log of the last start's arena.
     memory: Option<Log>,
     /// What the last start's budget holds: the stages' charges and the body's.
@@ -1339,6 +1341,7 @@ impl Process {
             },
             supervisor: Arc::new(Recorder::new()),
             inventory: mappings(false),
+            lock: None,
             script,
             memory: None,
             charged: 0,
@@ -1408,6 +1411,7 @@ impl Process {
             &mut *stages.0,
             config,
             &self.inventory,
+            self.lock.as_ref(),
             None,
             self.supervisor.clone(),
             lines,
@@ -2556,6 +2560,7 @@ fn started_as<C: CallerStage<TestPlatform>>(
         &config(),
         inventory,
         None,
+        None,
         Arc::new(Recorder::new()),
         None,
         platform,
@@ -3680,6 +3685,7 @@ fn a_caller_s_lease_without_a_stop_proof_holds_the_release_at_the_caller_s_stop(
         &config(),
         &mappings(false),
         None,
+        None,
         process.supervisor.clone(),
         None,
         TestPlatform::heap(4096),
@@ -3711,6 +3717,7 @@ fn a_start_without_a_caller_s_stage_or_a_peer_runs_every_other_stage() {
         &mut process.stages,
         &peerless,
         &mappings(false),
+        None,
         None,
         process.supervisor.clone(),
         None,
@@ -3859,7 +3866,7 @@ fn the_native_binding_refuses_a_stale_inventory_and_a_second_start_with_nothing_
             let ended = super::bring_up(
                 config,
                 inventory,
-                &lock,
+                MarkKeeper::Start(&lock),
                 Arc::new(Recorder::new()),
                 &lines,
                 platform,
