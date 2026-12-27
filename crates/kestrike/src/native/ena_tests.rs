@@ -10,7 +10,7 @@ use std::time::Duration;
 use spdk_sys as sys;
 
 use super::burst::{Port, PortCounts};
-use super::dataplane::{StopFailure, stop_port_watched};
+use super::dataplane::{StopFailure, stop_port, stop_port_watched};
 use super::dma::DmaPolicy;
 use super::ena::{
     CAUSE_TURNS, Cadence, EnaConfig, EnaPort, Llq, Lookup, MTU, PortClaim, PortError, PortReading,
@@ -180,6 +180,7 @@ fn a_native_close_returns_the_close_s_own_status_and_not_the_unregistration_s() 
     assert_eq!(failed.error(), PortError::Native("close", -libc::ENODEV));
 }
 
+/// A leased port ahead of its stop: configured, so the public stop stops it.
 fn leased_port(
     dir: &Dir,
     registration: &mut ArenaRegistration<'_>,
@@ -190,7 +191,7 @@ fn leased_port(
         Function::file_backed(&dir.0).unwrap(),
         None,
         registration.id(),
-        true,
+        false,
         supervisor,
     )
     .leased(lease)
@@ -418,6 +419,45 @@ fn a_proven_stop_is_not_repeated_over_a_function_that_stopped_reading_back() {
             }
         }
     }
+}
+
+/// The public stop of a port whose stop is already proven gives the proof
+/// the port holds and makes no access to its function: over a command
+/// register that no longer reads back, the call returns the proof, asks
+/// for no containment and leaves the port stopped. Behind the taken proof
+/// a further call is unproven, as a proof is given once, and still writes
+/// nothing and asks nothing.
+///
+/// The case rejects a public stop that stops the port again ahead of
+/// taking its proof: that stop's read of the register, ahead of its
+/// write, is refused here, which loses the port and asks for containment.
+#[test]
+fn the_public_stop_of_a_stopped_port_gives_its_proof_and_writes_no_register() {
+    let (env, arena) = (Environment::detached(), new_arena());
+    let mut registration = ready(&env, &arena);
+    let dir = Dir::new(0x0406, None);
+    let supervisor = Arc::new(Recorder::new());
+    let lease = registration.device_attached();
+    let mut port = EnaPort::detached(
+        Function::file_backed(&dir.0).unwrap(),
+        None,
+        registration.id(),
+        false,
+        supervisor.clone(),
+    )
+    .leased(lease);
+    Port::stop(&mut port).expect("the premise: the port's stop is proven");
+    assert_eq!(dir.command(), 0x0402, "the stop cleared bus mastering");
+    // An all-zero command register is a read the function refuses.
+    std::fs::write(dir.0.join("config"), [0u8; 256]).unwrap();
+    let proof = stop_port(&mut port).expect("a stopped port gives its proof");
+    assert_eq!(supervisor.requests(), 0, "no containment is asked");
+    assert!(port.is_stopped(), "the port stays stopped");
+    registration.device_stopped(proof).unwrap();
+    assert!(stop_port(&mut port).is_err(), "a proof is given once");
+    assert_eq!(supervisor.requests(), 0, "behind the taken proof");
+    assert!(port.is_stopped(), "the port stays stopped");
+    let _undone = undone(registration);
 }
 
 /// The placement comes from the probe's one low-latency report and its entry size, the push prefix two descriptors shorter; a regular placement, a missing size, two probes or a descriptor fallback prove nothing.
