@@ -2066,6 +2066,39 @@ fn on_the_lane_thread_under_a_store_of_ten_milliseconds_fewer_than_one_put_in_tw
 }
 
 #[test]
+fn on_the_lane_thread_under_a_store_of_eight_milliseconds_fewer_than_one_put_in_ten_of_two_clients_is_refused_at_a_view_period_of_half_a_second()
+ {
+    let stepping = Stepping {
+        view_us: 500_000,
+        store_us: 8_000,
+        threaded: true,
+        ..LAB
+    };
+    let (published, refused, _) = loaded(&lab().0, 2, stepping);
+    assert!(
+        refused * 10 <= published,
+        "{refused} refused beside {published} published"
+    );
+    assert!(published >= 800, "{published} published");
+}
+
+#[test]
+fn on_the_lane_thread_under_a_store_of_ten_milliseconds_fewer_than_one_put_in_ten_is_refused_at_the_lab_s_view_period()
+ {
+    let stepping = Stepping {
+        store_us: 10_000,
+        threaded: true,
+        ..LAB
+    };
+    let (published, refused, _) = loaded(&lab().0, 1, stepping);
+    assert!(
+        refused * 10 <= published,
+        "{refused} refused beside {published} published"
+    );
+    assert!(published >= 800, "{published} published");
+}
+
+#[test]
 fn one_client_s_puts_below_the_journals_bound_are_each_published_beside_one_rewrite_of_the_shard_record()
  {
     let (published, refused, _) = loaded_beside(&lab().0, 1, LAB, Some(1_000));
@@ -2128,17 +2161,18 @@ fn blocks_and_commits(stepping: Stepping) -> (u64, u64) {
 }
 
 #[test]
-fn one_client_s_puts_commit_the_shard_record_at_most_once_in_twelve_blocks() {
+fn one_client_s_puts_commit_the_shard_record_at_most_once_in_twenty_four_blocks() {
     let (blocks, commits) = blocks_and_commits(LAB);
     assert!(blocks >= 800, "{blocks} blocks");
     assert!(
-        commits * 12 <= blocks,
+        commits * 24 <= blocks,
         "{commits} commits in {blocks} blocks"
     );
 }
 
 #[test]
-fn duties_that_step_at_the_period_alone_commit_the_shard_record_at_most_once_in_twelve_blocks() {
+fn duties_that_step_at_the_period_alone_commit_the_shard_record_at_most_once_in_twenty_four_blocks()
+{
     let stepping = Stepping {
         period_only: true,
         ..LAB
@@ -2146,7 +2180,7 @@ fn duties_that_step_at_the_period_alone_commit_the_shard_record_at_most_once_in_
     let (blocks, commits) = blocks_and_commits(stepping);
     assert!(blocks >= 800, "{blocks} blocks");
     assert!(
-        commits * 12 <= blocks,
+        commits * 24 <= blocks,
         "{commits} commits in {blocks} blocks"
     );
 }

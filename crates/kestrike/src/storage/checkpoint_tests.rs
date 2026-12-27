@@ -7189,8 +7189,8 @@ fn an_opening_and_a_step_under_bounds_the_rule_refuses_return_the_refusal_before
             let control = (requests, log_state(&attached));
             assert_eq!(
                 control,
-                (2, (true, raised)),
-                "{row}: the control's two writes"
+                (1, (true, raised)),
+                "{row}: the control's one write of both ends"
             );
         }
     }

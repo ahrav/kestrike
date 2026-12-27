@@ -981,8 +981,8 @@ fn a_store_step_under_another_layout_than_the_attach_bound_sends_no_request_and_
             );
             assert_eq!(
                 (due.is_some(), sent),
-                (true, 2),
-                "{arm}: the signals and the two requests"
+                (true, 1),
+                "{arm}: the signals and the one request for both ends"
             );
             assert_eq!(stored(&mut host).1.ancestry.as_slice(), [extended], "{arm}");
         }
