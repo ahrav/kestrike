@@ -59,6 +59,11 @@ pub(crate) enum Arm {
     /// The exchange returns [`Fault::Unsent`], preserving store state. [`Dynamo`] maps the fault to its production
     /// reply.
     Unsent,
+    /// The exchange returns a throttling code for the write, and the store applies the write only when `commit` is
+    /// true. [`Dynamo`] maps the code to its production reply.
+    Throttled {
+        commit: bool,
+    },
     /// Contract arm: a read that overlaps a write's commit misses it and returns the record's previous version. A
     /// stale arm on a record with fewer than two committed versions panics, so a schedule that tests nothing fails.
     StaleRead,
@@ -355,6 +360,13 @@ impl SimStore {
             }
             Arm::Unavailable => Outcome::Unknown,
             Arm::Unsent => Dynamo(Faulting(Fault::Unsent)).write(key, write),
+            Arm::Throttled { commit } => {
+                if commit {
+                    self.apply(key, write, serial, false);
+                }
+                let code = "com.amazonaws.dynamodb.v20120810#ThrottlingException";
+                Dynamo(Faulting(Fault::Error(code.to_owned()))).write(key, write)
+            }
             Arm::LostWrite => {
                 let next = self
                     .current(key)
@@ -989,6 +1001,29 @@ impl WatermarkLog for Journal {
 pub(crate) struct AsReconciler<S>(pub(crate) S);
 
 #[cfg(test)]
+thread_local! {
+    static PAGE_ZERO_GRANTED: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+pub(crate) struct PageZeroGranted;
+
+#[cfg(test)]
+impl PageZeroGranted {
+    pub(crate) fn set() -> Self {
+        PAGE_ZERO_GRANTED.set(true);
+        Self
+    }
+}
+
+#[cfg(test)]
+impl Drop for PageZeroGranted {
+    fn drop(&mut self) {
+        PAGE_ZERO_GRANTED.set(false);
+    }
+}
+
+#[cfg(test)]
 impl<S: Store> Store for AsReconciler<S> {
     fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
         self.0.read(key)
@@ -996,6 +1031,7 @@ impl<S: Store> Store for AsReconciler<S> {
 
     fn write(&mut self, key: &Key, write: &Write) -> Outcome {
         match key {
+            Key::Page(_, 0) if PAGE_ZERO_GRANTED.get() => self.0.write(key, write),
             Key::Page(..) => Outcome::NotCommitted(Refusal::Denied),
             Key::Shard(_) | Key::Volume(_) | Key::Standbys(_) | Key::Replacement(_) => {
                 self.0.write(key, write)
@@ -1008,9 +1044,6 @@ impl<S: Store> Store for AsReconciler<S> {
     }
 }
 
-/// A store as the shard-provisioning principal reaches it under the deployed table policy, which grants it shard
-/// records and coverage pages. A write of a volume record, a standby census or a replacement receipt is denied, and a
-/// read of one returns no value, since [`Store::read`] reports a refusal as unavailability.
 #[cfg(test)]
 pub(crate) struct AsProvisioner<S>(pub(crate) S);
 
@@ -1024,11 +1057,13 @@ impl<S: Store> Store for AsProvisioner<S> {
     }
 
     fn write(&mut self, key: &Key, write: &Write) -> Outcome {
-        match key {
-            Key::Volume(_) | Key::Standbys(_) | Key::Replacement(_) => {
+        match (key, write) {
+            (Key::Volume(_), Write::Exact { .. }) | (Key::Standbys(_) | Key::Replacement(_), _) => {
                 Outcome::NotCommitted(Refusal::Denied)
             }
-            Key::Shard(_) | Key::Page(..) => self.0.write(key, write),
+            (Key::Volume(_), Write::Create(_)) | (Key::Shard(_) | Key::Page(..), _) => {
+                self.0.write(key, write)
+            }
         }
     }
 

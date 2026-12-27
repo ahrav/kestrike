@@ -68,7 +68,7 @@ fn other_key(i: u64, pages: std::num::NonZeroU16, page: u16) -> [u8; 32] {
 }
 
 /// The owner takes INVALIDATE(`key`, `interval`) and holds it toward its page write.
-fn hold(serving: &mut Serving<'_>, key: &[u8; 32], interval: Interval) {
+pub(super) fn hold(serving: &mut Serving<'_>, key: &[u8; 32], interval: Interval) {
     let mut budget = WorkBudget::new(1 << 20);
     (serving.owner)
         .invalidate_interval(key, interval, 4, &mut budget)
@@ -76,7 +76,7 @@ fn hold(serving: &mut Serving<'_>, key: &[u8; 32], interval: Interval) {
 }
 
 /// Whether the tenure's coverage covers `version` of `key`.
-fn covered(serving: &mut Serving<'_>, key: &[u8; 32], version: CacheVersion) -> bool {
+pub(super) fn covered(serving: &mut Serving<'_>, key: &[u8; 32], version: CacheVersion) -> bool {
     (serving.owner.coverage_mut())
         .expect("premise: the tenure's fencing is installed")
         .coverage()
@@ -85,7 +85,7 @@ fn covered(serving: &mut Serving<'_>, key: &[u8; 32], version: CacheVersion) -> 
 }
 
 /// Runs the held INVALIDATEs through their page writes; returns how many the owner acknowledged.
-fn acknowledge(world: &World, serving: &mut Serving<'_>) -> usize {
+pub(super) fn acknowledge(world: &World, serving: &mut Serving<'_>) -> usize {
     let mut acknowledged = Vec::new();
     for _ in 0..64 {
         let now = serving.step();

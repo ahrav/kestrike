@@ -424,6 +424,46 @@ fn a_schema_2_report_counts_one_schema_refusal() {
     );
 }
 
+/// Host 2's sealed report with a clock label one code above the reader's table, delivered as its latest report for
+/// one tick, raises `refused.flag` by one through the loop's intake and raises no other refusal; the genuine report
+/// on the next tick raises nothing.
+#[test]
+fn a_report_with_a_label_above_the_reader_s_table_counts_one_flag_refusal() {
+    use crate::failover::report::status::{REFUSED, Refused};
+    let mut fixture = Fixture::new(3, 1);
+    warm(&mut fixture, 12);
+    let quiet = tick(&mut fixture, START + 200 * S).part;
+    let flag = REFUSED.iter().position(|kind| *kind == Refused::Flag);
+    let flag = flag.unwrap();
+    let genuine_bytes = fixture.sealed(2, &[]);
+    let key = super::directory::host_key(2);
+    let bytes = crate::failover::report::tests::mislabelled(genuine_bytes, &key);
+    fixture.publish(1, &[]);
+    fixture.publish(3, &[]);
+    fixture.world.reports.insert(host(2), bytes);
+    let refused = fixture
+        .zone
+        .tick(Ok(fixture.directory()), &mut fixture.world, START + 210 * S)
+        .part;
+    assert_eq!(refused.events.refused[flag], 1);
+    assert_eq!(
+        refused.events.refused.iter().sum::<u32>(),
+        1,
+        "only the flag refusal counts"
+    );
+    let after = tick(&mut fixture, START + 220 * S).part;
+    assert_eq!(after.events.refused, refused.events.refused);
+    let counts = [quiet.events.refused[flag], refused.events.refused[flag]];
+    assert_eq!(
+        Twin {
+            fault: counts,
+            clean: genuine(Refused::Flag)
+        },
+        controls::report_label(),
+        "report-label"
+    );
+}
+
 fn genuine(kind: crate::failover::report::status::Refused) -> [u32; 2] {
     let mut fixture = Fixture::new(3, 1);
     warm(&mut fixture, 12);
@@ -1072,9 +1112,8 @@ fn the_warm_up_hold_reaches_the_part_flags() {
 /// STALE-SERVING through the tick: after a takeover raises the shard record's tenure, the predecessor's last serving
 /// report, held unchanged, ages out before it counts, so every tick reads no stale entry; the same entry in reports
 /// that keep advancing counts once it has been observed stale for longer than the fresh window.
-/// A tick whose directory read fails adds zero to the stale count and preserves each stale entry's dwell: every tick
-/// after the failed read reads the stale count and the oldest dwell of the uninterrupted run, whether the read fails
-/// before the dwell passes the fresh window or on the tick it passes it.
+/// A failed directory read preserves the preceding tick's stale count and oldest dwell. Subsequent ticks match the
+/// uninterrupted run on both metrics.
 #[test]
 fn a_predecessor_s_last_serving_report_ages_out_before_it_counts() {
     use super::observe::{entry, owner_of};
@@ -1135,13 +1174,13 @@ fn a_predecessor_s_last_serving_report_ages_out_before_it_counts() {
         advancing,
         "a report that keeps claiming the lower tenure counts once its dwell passes the fresh window"
     );
-    for outage in [2, 4] {
+    for outage in [2, 4, 6] {
         let mut expected = advancing.clone();
-        expected[outage] = (0, None);
+        expected[outage] = advancing[outage - 1];
         assert_eq!(
             stale(true, Some(outage)),
             expected,
-            "a tick without its directory counts nothing, and the dwell continues across it (tick {outage})"
+            "a tick without its directory reads the count and the dwell of the tick ahead of it (tick {outage})"
         );
     }
 }
@@ -2064,8 +2103,7 @@ fn a_volume_that_stays_lost_fires_volume_lost_once_through_ticks_whose_directory
     for succession in [false, true] {
         for refused in [&[4][..], &[4, 5], &[4, 5, 6]] {
             let counted = lost_counts_across_refused_directories(refused, succession, lost);
-            let read_lost = |step: u64| u32::from(step > 0 && !refused.contains(&step));
-            let expected: Vec<u32> = (0..12).map(read_lost).collect();
+            let expected: Vec<u32> = (0..12).map(|step| u32::from(step > 0)).collect();
             assert_eq!(
                 counted,
                 (expected, 1),
@@ -2084,8 +2122,9 @@ fn a_volume_that_changes_state_under_a_refused_directory_counts_by_the_listings_
         let left = lost_counts_across_refused_directories(&[4, 5], succession, (error, warning));
         assert_eq!(
             left,
-            (vec![0, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0], 1),
-            "a volume that left state `error` under the refusal (succession {succession})"
+            (vec![0, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0], 1),
+            "a volume that left state `error` under the refusal counts through it and leaves the count on the \
+             first listing behind it (succession {succession})"
         );
         let healthy = super::observe::in_use();
         let turned = lost_counts_across_refused_directories(&[4, 5], succession, (healthy, error));
@@ -2159,9 +2198,10 @@ fn a_volume_a_complete_listing_shows_in_state_error_under_a_failed_store_read_st
         .collect();
     assert_eq!(
         lost,
-        [0, 1, 0, 1, 1, 1],
-        "step 2 reads no shard beside a complete listing that shows the volume in state `error`; step 3 starts \
-         25 s behind it, so its listing starts the error run anew and the shard reads impaired"
+        [0, 1, 1, 1, 1, 1],
+        "step 2 reads no shard beside a complete listing that shows the volume in state `error`, and counts the \
+         kept volume; step 3 starts 25 s behind it, so its listing starts the error run anew and the shard reads \
+         impaired"
     );
     assert_eq!(fired_on_parts("volume-lost", &parts), 1);
 }

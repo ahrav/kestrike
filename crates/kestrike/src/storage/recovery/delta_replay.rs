@@ -64,6 +64,8 @@ pub struct SuffixReport {
     pub superseded: Vec<Identity>,
     /// Identities withheld because an entry of their level shares a unit or slot.
     pub withheld: Vec<Identity>,
+    /// `withheld_suffixes` lists the ancestry position of each suffix that holds a withheld entry, in ascending order.
+    pub withheld_suffixes: Vec<usize>,
     /// The inserts behind their suffix's first hole, each in a whole record that passes its own checks.
     pub dropped: Vec<Identity>,
     /// `paired` counts discarded inserts that store a present portable pair.
@@ -89,6 +91,7 @@ pub struct SuffixReport {
     pub limited: Vec<u64>,
     /// `missed` counts blocks whose decode returned `BlockHole::Unread`.
     pub missed: u64,
+    pub first_missed: Option<u64>,
 }
 
 impl SuffixReport {
@@ -104,6 +107,11 @@ impl SuffixReport {
         self.unread.is_empty() && self.damage.is_empty() && self.other.is_empty()
     }
 
+    fn miss(&mut self, lsn: u64) {
+        self.missed += 1;
+        self.first_missed = Some(self.first_missed.map_or(lsn, |first| first.min(lsn)));
+    }
+
     pub(super) fn withhold(&mut self, blocks: impl IntoIterator<Item = (u64, bool)>) {
         let listed = self.unread.len();
         for (lsn, disputed) in blocks {
@@ -112,7 +120,7 @@ impl SuffixReport {
             self.limited.retain(|&held| held != lsn);
             if !self.unread.contains(&lsn) {
                 self.unread.push(lsn);
-                self.missed += 1;
+                self.miss(lsn);
             }
             let holes = self.damage.iter_mut().chain(&mut self.tails);
             for hole in holes.filter(|hole| hole.lsn == lsn) {
@@ -471,6 +479,8 @@ pub(crate) enum Plant {
     /// `OpenTail` reads the entire predecessor suffix when another session's suffix follows it, including records
     /// above its certified end.
     OpenTail,
+    /// With `HideUnread`, a failed read increments `load.missed` and leaves `load.unread` unchanged.
+    HideUnread,
 }
 
 #[cfg(test)]
@@ -686,7 +696,11 @@ fn records(
             let from = opened.then(|| began.unwrap_or(ahead));
             let mut failed = (decoded.as_ref().err()).map(|&hole| (hole, crossed, from));
             let missed = matches!(failed, Some((BlockHole::Unread, ..)));
-            load.missed += u64::from(missed);
+            if missed {
+                load.miss(lsn);
+            }
+            #[cfg(test)]
+            let missed = missed && !planted(Plant::HideUnread);
             load.unread.extend(missed.then_some(lsn));
             if let (Some(first), true) = (first.as_mut(), passed) {
                 if !first.damaged && first.hole.cause != BlockHole::Unread {
@@ -886,6 +900,10 @@ fn resolve(
     });
     let fated = |mark| entries.iter().zip(&fate).filter(move |e| *e.1 == mark);
     load.withheld.extend(fated(1).map(|e| identity_of(e.0)));
+    let suffix = |at: usize| levels.partition_point(|&end| end <= at).checked_sub(1);
+    let withheld = (0..fate.len()).filter(|&at| fate[at] == 1);
+    load.withheld_suffixes.extend(withheld.filter_map(suffix));
+    load.withheld_suffixes.dedup();
     load.superseded.extend(fated(2).map(|e| identity_of(e.0)));
     let (mut fates, mut at) = (fate.iter(), 0);
     entries.retain(|entry| {

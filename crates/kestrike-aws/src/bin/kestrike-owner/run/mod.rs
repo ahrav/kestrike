@@ -2,7 +2,7 @@
 //! to a serving tenure or to the incarnation's one exit, with each open's line on standard output and a
 //! status that names the end.
 //!
-//! `run --config FILE --incarnation N --ended LABEL`, in this order:
+//! `run --config FILE --incarnation N --ended LABEL --takeover STATE`, in this order:
 //!
 //! 1. The command line is read: `N` is the incarnation its starter assigns the run, and `LABEL` the label of
 //!    the volume's last end, or `none`. Another form ends the run with status 2 and the usage text.
@@ -17,6 +17,7 @@
 //!    A sample of the thread's CPUs that fails, ahead of the plan, and a storage the host does not
 //!    initialize end it with status 1. Each stands ahead of the owner lock and of the first device, store or
 //!    port.
+//!    `time_namespace::check` runs after `Plan::of` and before `plan.storage`.
 //! 3. The two handoffs in front of the process's streams are made and the stop guard is installed, which
 //!    stands until the run's last line is drained. The start then binds its thread to the owner's CPU,
 //!    which it sampled once beside the recovery CPUs, and takes the state directory's owner lock. An end

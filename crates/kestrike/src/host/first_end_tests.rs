@@ -13,6 +13,7 @@ use super::recover::{Role, Sources, recover, role};
 use super::recover_tests::{inputs, reached_over};
 use super::serve::loop_tests::{ROUND_START, Short, Stage, TRUSTED, staged_reading_by};
 use super::serve::tests::{content, host_over};
+use super::time_namespace::Source;
 use super::{Exit, HostGate};
 use crate::bind::authority_tests::{Setup, marker_path, owner_records, owner_setup};
 use crate::failover::evidence::Pair;
@@ -35,6 +36,9 @@ use crate::storage::warm_sim::storage;
 use crate::storage::{
     DeviceStatus, Fenced, FillPublishError, IO_UNIT, MetadataOutcome, WorkBudget,
 };
+
+#[path = "first_end_resume_tests.rs"]
+mod resume;
 
 /// The unwind payload of a process exit.
 struct Exited;
@@ -274,7 +278,7 @@ fn second_start<R>(
         move |disk, arena, fencing_clock, serving| {
             let mut attempts = RecoveryStatus::NO_ATTEMPT;
             let recovery = recover(
-                &HostGate::qualified(),
+                (&HostGate::qualified(), &Source::INITIAL),
                 (Role::Restart, reached_over(&store)),
                 (&inputs(), &[]),
                 Sources {
@@ -407,6 +411,19 @@ fn a_restart_completes_and_serves_after_a_failed_activation_write_whose_process_
         );
         assert!(census.writes > 0, "{faulting:?}: the tenure wrote");
     }
+}
+
+#[test]
+#[should_panic(expected = "a capture overflowed, so the census misses commands")]
+fn a_census_whose_capture_overflowed_in_one_round_is_refused_behind_later_whole_rounds() {
+    let volume = first_start(Written::Failed);
+    second_start(&volume, Faulting::Nothing, |staged, _| {
+        let stage = staged.unwrap_or_else(|short| panic!("{short:?}"));
+        let control = stage.rounds.control.clone();
+        control.set_capture_bound(0);
+        let whole = || control.set_capture_bound(usize::MAX);
+        serve_one_fill(stage, Some(&whole));
+    });
 }
 
 #[test]

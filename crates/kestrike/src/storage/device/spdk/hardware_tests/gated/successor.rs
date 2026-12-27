@@ -35,6 +35,7 @@ use crate::failover::restart::LocalSource;
 use crate::failover::retire::Target;
 use crate::failover::standbys::{Population, Zone};
 use crate::host::incarnation::{Device, Waiting};
+use crate::host::time_namespace::Source;
 use crate::host::{Exit, HostGate, Inputs, Link};
 use crate::native::Environment;
 use crate::net::ownership::{Shard, session_of};
@@ -584,7 +585,7 @@ impl Taking {
         (lock, pair): (&crate::bind::OwnerLock, Pair),
         inputs: &Inputs,
         (client, local): (&mut Client<S, L>, &FreshRecords<'_>),
-        (arena, clock): (&BufferArena<TestPlatform>, &dyn ServingClock),
+        (arena, clock, time): (&BufferArena<TestPlatform>, &dyn ServingClock, &Source<'_>),
     ) -> Result<(), Refusal> {
         let Some(words) = &self.words else {
             return Ok(());
@@ -640,11 +641,16 @@ impl Taking {
             let ticks = crate::storage::os::clock_ticks(libc::CLOCK_BOOTTIME);
             ticks.map_or(u64::MAX, |ticks| ticks / 1_000)
         };
+        let mut plane = crate::failover::fresh::tests::plane_of(&holder);
         let waited = crate::host::incarnation::standby(
-            (&gate, &standby),
-            (&link, crate::host::link::tests::run(std::process::id())),
-            (inputs, &|_| None),
-            (client, local),
+            (&gate, &standby, time),
+            (
+                &link,
+                crate::host::link::tests::run(std::process::id()),
+                &mut crate::host::Settling::new(false),
+            ),
+            (inputs, &|_| None, &mut |_, _, _, _| Ok(())),
+            (client, &mut plane, local),
             Device {
                 connect,
                 arena,

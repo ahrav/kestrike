@@ -82,6 +82,8 @@ fn help_prints_the_help_file_and_exits_zero_before_any_effect() {
         "kestrike-bind --wc-manifest <file> <devices>",
         "[--allow-no-iommu] [--earlier-boot] [--state-dir /run/kestrike]",
         "kestrike-bind --release [--state-dir /run/kestrike]",
+        "kestrike-bind --move-kept --state-dir <dir>\n",
+        "moved the staging entry \"<name>\" to \"<new name>\" in \"<directory>\": <type>, user <uid>, names <count>, bytes <size>, device <number>, inode <number>, sha256 <hex>\n",
         "kestrike-bind --help\n",
         "kestrike-bind --version\n",
         "<devices> is <volume>, <eni>, or <volume> <eni>:\n",
@@ -95,7 +97,7 @@ fn help_prints_the_help_file_and_exits_zero_before_any_effect() {
         "A bind records `patch` in the mappings file as `wc.patch`, the dataplane's startup report carries it on its `wc` line, and the deployment that approves the modules names it; the host checks read `kernel`, `config_sha256` and the `module=` lines, and a manifest that differs in `patch` alone gets the same answer from each of them.",
         "The tool gives `patch` no meaning: it takes any text of that form and compares it with nothing on the host, so a deployment whose kernel carries no patch revision still writes the line, with a label of its own.",
         "among the controllers on the kernel's `nvme` driver, and refuses with `identity: not-found` where none of them reports it, as where the volume is not attached, where the serial looked up is another than the one its controller reports, or where its controller is bound to another driver, as a bind under another state directory leaves it on `vfio-pci`.",
-        "a record of another format than this build writes (`Mappings(Version)`), at a release, at a bind with `--earlier-boot` and, for the record of an `--other-state-dir`, at every bind; a record of another instance or of another boot at a release and at a bind with `--earlier-boot` (`Mappings(Instance)`, `Mappings(Boot)`); `EarlierRecord(..)`;",
+        "a record of another format than this build writes (`Mappings(Version)`, and `Mappings(OtherVersion { record: <n>, build: <m> })` where the record's one `format` line names the format `<n>` and this build reads and writes the format `<m>`), at a release, at a bind with `--earlier-boot` and, for the record of an `--other-state-dir`, at every bind; a record of another instance or of another boot at a release and at a bind with `--earlier-boot` (`Mappings(Instance)`, `Mappings(Boot)`); `EarlierRecord(..)`;",
         "A state directory on a file system that a reboot clears, as a tmpfs is, loses its record with the reboot. A state directory on persistent storage keeps the record through a reboot: the record then names a bind of an earlier boot, and a bind without `--earlier-boot` in that directory refuses with `AlreadyBound`.",
         "A release of such a directory clears the record. Where the record names this instance and a boot ID of the kernel's form other than this boot's, and each device it names stands at its recorded address with PCI IDs the record admits, on its kernel driver, `nvme` for a controller and `ena` for an ENI, which the record names as its original driver, the release removes the record and moves no device: it writes no driver, no override and no network state, leaves the directory's `bind.lock` and `soak-store` in place, prints `cleared the record of the earlier boot <boot>` on standard output and exits 0.",
         "The release takes the state directory's lock, whose taking removes a whole or empty staging file of the directory's records as for every bind and release, and the lock of each recorded device, and refuses a device that the record of an `--other-state-dir` names, as every release does: on a host with other owners, give it their directories as the bind gives them.",
@@ -116,32 +118,45 @@ fn help_prints_the_help_file_and_exits_zero_before_any_effect() {
         "`write-combining manifest <file>: Manifest(\"<what>\")`: the manifest could not be opened or read (`file`), stands on a file system type outside the list above (`file system`), grants its group or other users write permission (`mode`), has another owner than root (`owner`), holds a line with no `=` (`line`) or a key other than the four (`key`), holds a `kernel`, `config_sha256` or `patch` line that is absent, repeated, empty or holds a `=`, or holds a `module=` line the parser refuses (`module`).",
         "RB-bind-volume step 3 routes the line of a kept entry, which names the step unless its cause is that the mount of the entry or of its directory could not be read: that line ends at its cause. The line of a failed sweep names no entry and no step.",
         "Behind a bind or a release that took the state directory's lock, the tool prints `owner lock: <report>` on standard error",
+        "once for each staging entry the lock removed, as `removed the staging entry \"<name>\" in <state-dir>: a file of user <uid> with one name, empty`, or with `<n> bytes that its record's proof accepts` in the place of `empty`,",
+        "The line of a removed entry reports a removal that is made and names no step.",
         "The lines stand ahead of a refusal's line and also beside a `bound` or `released` line or the line of a release that cleared the record of an earlier boot, and the exit status is the bind's or the release's with them or without.",
-        "while another error of its open, file system type read, `fstat` or read prints `Manifest(\"file\")` alone and a manifest on a file system type outside the list prints `Manifest(\"file system\")` alone",
+        "while another error of its open, file system type read, `fstat` or read prints the failed call and its error as the cause and a manifest on a file system type outside the list prints `Manifest(\"file system\")` alone",
         "A `patch` that ends in a carriage return, which a last line with no line feed behind it can hold, passes the parser and fails the bind at its `mappings` step, before any driver write: the record would not read back as written.",
         "For the state directory, and for every entry on the way to it, the kernel must report a local file system type: tmpfs, ext2, ext3, ext4, XFS, Btrfs, F2FS, bcachefs or overlayfs.",
-        "The manifest must be a regular file on one of those file system types: the tool refuses with `Manifest(\"file system\")` a manifest on another type, and with `Manifest(\"file\")` a path that names a symbolic link, a FIFO, a directory or a device, and a manifest whose open, file system type read, `fstat` or read fails.",
+        "The manifest must be a regular file on one of those file system types: the tool refuses with `Manifest(\"file system\")` a manifest on another type, and with `Manifest(\"file\")` a path that names a symbolic link, a FIFO, a directory or a device, a manifest whose open, file system type read, `fstat` or read fails, and one that holds more than 1,048,576 bytes.",
         "The state directory's file system must take an unnamed file (`O_TMPFILE`): a bind stages its mappings record in one, and refuses at its `mappings` step, before any driver write, where the file system refuses that open.",
         "A volume owner gives `--state-dir` a 0700 directory outside `/run` and `/var/run`, on ext2, ext3, ext4, XFS, Btrfs, F2FS, bcachefs or overlayfs: the owner's attach of the volume refuses a state directory on tmpfs and one in `/run` or `/var/run`, the default `/run/kestrike` among them, so a bind there moves the device and the attach then refuses.",
         "`--kind` and `--serial` each need `--volume`.",
         "A bind refuses an ENI that is a port of a bond, bridge or VRF with `master`, and one that another device is stacked on with `upper`.",
         "An IPv4 address of the ENI refuses the bind with `label` under a label other than the ENI's name, as `ens6:1` is, with `scope` at a scope other than `global` or inside 127.0.0.0/8, with `peer` where it names a peer, and with `deprecated` where it is deprecated; an IPv6 address of the ENI other than one link-local address refuses it with `ipv6`.",
-        "the release holds the link-type field of that index's line to the recorded MAC",
-        "or the line's link-type field is not `link/ether` with the recorded MAC as its next word",
+        "the release holds the device at that index to the recorded MAC",
+        "or the device's `link_type` and `address` are not `ether` and the recorded MAC",
         "A loaded module other than those three, `vfio_iommu_type1` for one, needs no line. At a bind each listed module's file must hash to its line's digest and declare its line's `srcversion`: once the kernel, interface and loaded checks pass, a bind refuses with `Wc(Module(\"<name>\"))` the first listed module, in the manifest's order, whose file cannot be read or does not.",
         "Where standard output loses the `bound` line, the state directory's mappings file holds the mappings that line prints: the bind writes it before its first driver write and keeps it once the bind completes.",
         "`--version` or `-V`, at any place on the command line, a value's place included, answers ahead of `--help` and of every other argument and check.",
         "`the version text: <error>`: standard output refused the answer to `--version` or `-V`; exit 1.",
         "`this build recorded no source revision: its build command gave no KESTRIKE_SOURCE_REVISION`: the answer to `--version` or `-V` of a build that recorded none, behind the answer's lines on standard output; exit 1.",
         "A bind run under a file size limit below its mappings record's size, with `SIGXFSZ` at its default action and unblocked on the thread that runs the bind, ends by that signal at its `mappings` step, before any driver write, and leaves no `mappings.tmp` in the state directory: the record's bytes go to a file with no name, which takes that name only once they are whole and synced; with the signal blocked or ignored, the write fails and the bind exits 1 at that step.",
-        "The act is the escalation, which RB-bind-volume step 3 states for a bind of an `ebs` volume: a bind takes the ENI only while no class holds an entry, and what keeps a network service from writing the routes and the rule again is not yet shown.",
+        "The act is the escalation, which RB-bind-volume step 3 states for a bind of an `ebs` volume: a bind takes the ENI only while no class holds an entry. A network service that configures every `ena` device, as `amazon-ec2-net-utils` does on Amazon Linux 2023, writes such entries and writes them again when the ENI returns to `ena` at a release, until the deployment takes the ENI out of that service, as RB-bind-volume states.",
         "A remedy names no removal of a record by hand, of a route or of a rule, and no change of an entry another user could have written",
+        "`--move-kept --state-dir <dir>` moves each entry at a staging name of the state directory, and of its `soak-store`, to a name that ends in `.legacy` in the same directory. It binds and releases nothing, reads no device and no driver file, writes no record and keeps every entry in its directory.",
+        "Where a bind, a release, a client, a soak or an owner holds the lock, the run refuses with `Lock(Kind(WouldBlock))`, as a second bind does, and moves nothing.",
+        "It holds its locks until its last sync has returned, so no process that takes the lock runs between the run's first read of the directory and that sync.",
+        "Exit 0, with the last line `move-kept: <count> moved; \"<dir>\" synced` on standard output: every entry at a staging name is moved aside, a whole staged `watermark` apart, and each directory is synced.",
+        "Exit 1, with the last line `move-kept: refused, nothing moved` on standard error: the run renamed nothing.",
+        "Exit 3, with the last line `move-kept: stopped after <count> renames with its directory syncs incomplete` on standard error: the run renamed that many entries and did not reach the end of its syncs.",
+        "Each of them goes to escalation: a later run that ends at exit 0 moves what still stands at a staging name and shows nothing of the renames this run made.",
+        "The lock excludes a process that takes it on the same `bind.lock`: nothing may remove or replace `bind.lock` or the state directory while the run lasts.",
+        "The receipt check refuses a `KESTRIKE_SOAK_RECEIPT` whose last name is a `.legacy` name that the move gives a staging entry of these directories, or that is another name of the file under such a name, as it refuses a staging name and ahead of the write that empties a receipt.",
+        "A run refuses over a symbolic link of these two directories that leads to an entry it would move, as the lines of exit 1 state, since the receipt check refuses over a link it follows to no target; a link elsewhere than in the two directories is outside that read and dangles behind the move.",
         "The record is the bind's one licence: the bind runs only where the record names this instance, a boot ID other than this boot's, and the devices of the command, which are the volume under its `--kind`, with the serial the bind looks up, which is the `--serial` or, where the command gives none, the volume ID's `vol` form, and the ENI, each by its ID, with no volume and no ENI on one side alone.",
         "Ahead of every lock of a device and with the record kept, it refuses with `Mappings(Io(..))` of kind `NotFound` where the directory holds no record, as ahead of a first bind and behind a release, with `EarlierRecord(ThisBoot)` where the record holds this boot's ID, and with `EarlierRecord(Devices)` where the record names other devices.",
         "The record of the earlier boot stands until the bind's own record takes its name at the bind's `mappings` step, ahead of the first driver write, so a bind that refuses ahead of that step leaves it byte for byte.",
         "Each record write of a bind with the option replaces the entry at the record's name by one rename, under the state directory's lock, so the directory holds a record at every moment of the run.",
         "A bind that refuses behind that step with its devices on their kernel drivers, and a bind whose `mappings` step fails, writes in the place of its own record a record of the earlier boot's ID that names the devices this run resolved, at the addresses whose locks the run holds, so the next run with the option binds over it.",
-        "Where that write failed ahead of its rename, the bind's own record stands, of this boot and over devices on their kernel drivers, and each later run of this boot with the option refuses with `EarlierRecord(ThisBoot)`.",
+        "Where that write failed ahead of its rename, the record that stood at the record's name ahead of it stands. That is the bind's own record, of this boot and over devices on their kernel drivers, where the `mappings` step had put it there, and each later run of this boot with the option refuses with `EarlierRecord(ThisBoot)`. It is the record of the earlier boot where the `mappings` step had failed ahead of its own rename, and the next run with the option binds over it.",
+        "One command line takes neither answer: where the first word is `--earlier-boot`, each of `--help`, `-h`, `--version` and `-V`, at any place, exits 2 with the usage line and no answer.",
         "The same holds behind a power cut on XFS and on ext4 with its journal and its write barriers, where a rename replaces an entry whole; on another file system the tool states nothing for a power cut.",
         "The cases behind these sentences end a run by an unwind in the test's process on a running host, and no run cut a host's power.",
         "A bind that completes prints `cleared the record of the earlier boot <boot>` and then its `bound` line on standard output.",
@@ -456,7 +471,7 @@ fn assert_usage_lines(stderr: &str) {
 fn choose_one_action_names_the_condition_the_request_meets() {
     let dir = scratch("choose-one");
     let state = dir.join("state");
-    let usage = "kestrike-bind: choose one action; give --wc-manifest <file> with --volume <id> [--kind <ebs|nvme|hdd>] [--serial <text>], --eni <id> --peer <ipv4>..., or both, [--allow-no-iommu] [--earlier-boot]; or --release; and optionally --state-dir <dir> and --other-state-dir <dir>...; --help prints the usage and requirements";
+    let usage = "kestrike-bind: choose one action; give --wc-manifest <file> with --volume <id> [--kind <ebs|nvme|hdd>] [--serial <text>], --eni <id> --peer <ipv4>..., or both, [--allow-no-iommu] [--earlier-boot]; or --release; or --move-kept with --state-dir <dir>; and optionally --state-dir <dir> and --other-state-dir <dir>...; --help prints the usage and requirements";
     let cases: [(&[&str], &str); 5] = [
         (
             &["--release", "--peer", "10.0.0.1"],
@@ -1063,6 +1078,19 @@ fn every_invalid_request_exits_with_usage_before_any_effect() {
 }
 
 #[test]
+fn an_empty_state_directory_word_exits_with_usage_ahead_of_the_privilege_check() {
+    let empty: [&OsStr; 3] = ["--release".as_ref(), "--state-dir".as_ref(), "".as_ref()];
+    let output = bind(&empty);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "{stderr}");
+    assert!(
+        stderr.starts_with("kestrike-bind: --state-dir needs a path; give --wc-manifest"),
+        "{stderr}"
+    );
+    assert_usage_lines(&stderr);
+}
+
+#[test]
 fn a_kind_or_serial_outside_its_grammar_twice_without_a_volume_or_with_release_exits_with_usage() {
     let dir = scratch("kind-serial");
     let state = dir.join("state");
@@ -1326,6 +1354,442 @@ fn non_utf8_paths_and_valid_requests_pass_argument_validation() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+const MOVE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(60);
+
+fn move_scratch(name: &str) -> PathBuf {
+    let base = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .filter(|home| home.is_absolute())
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")))
+        .join(".tmp/kestrike-bind-cli-move");
+    // SAFETY: `geteuid` has no caller-side safety preconditions.
+    let owner = unsafe { libc::geteuid() };
+    kestrike::bind::prepare_state_dir(&base, owner)
+        .expect("premise: a base the move's path rule admits");
+    scratch::own_dir(&base, &format!("bind-cli-{name}"), 0o700)
+}
+
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the wait for the binary's process, which runs on the host, is bounded with host time"
+)]
+fn move_kept(cwd: &std::path::Path, state: &OsStr) -> (Option<i32>, String, String) {
+    use std::io::Read;
+    use std::process::Stdio;
+    let mut child = command(&["--move-kept".as_ref(), "--state-dir".as_ref(), state])
+        .current_dir(cwd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("premise: the binary starts");
+    let until = std::time::Instant::now() + MOVE_DEADLINE;
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if std::time::Instant::now() >= until {
+            child.kill().unwrap();
+            child.wait().unwrap();
+            panic!("the move ran past its deadline of {MOVE_DEADLINE:?}");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    };
+    let mut streams = [Vec::new(), Vec::new()];
+    child
+        .stdout
+        .take()
+        .unwrap()
+        .read_to_end(&mut streams[0])
+        .unwrap();
+    child
+        .stderr
+        .take()
+        .unwrap()
+        .read_to_end(&mut streams[1])
+        .unwrap();
+    let [out, err] = streams.map(|bytes| String::from_utf8(bytes).expect("the lines are UTF-8"));
+    (status.code(), out, err)
+}
+
+fn state_dir(at: &std::path::Path) {
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+    fs::DirBuilder::new().mode(0o700).create(at).unwrap();
+    let lock = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(at.join("bind.lock"));
+    lock.expect("premise: the lock file of a directory that a bind used");
+}
+
+fn listed(dir: &std::path::Path) -> Vec<OsString> {
+    let mut names: Vec<OsString> = fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    names.sort();
+    names
+}
+
+const ABC_SHA256: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+const EMPTY_SHA256: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+
+#[test]
+fn move_kept_takes_the_state_directory_alone() {
+    let dir = move_scratch("move-usage");
+    let state = dir.join("state");
+    state_dir(&state);
+    fs::write(state.join("mappings.tmp"), b"abc").unwrap();
+    let usage = "kestrike-bind: choose one action; give --wc-manifest <file> with --volume <id> [--kind <ebs|nvme|hdd>] [--serial <text>], --eni <id> --peer <ipv4>..., or both, [--allow-no-iommu] [--earlier-boot]; or --release; or --move-kept with --state-dir <dir>; and optionally --state-dir <dir> and --other-state-dir <dir>...; --help prints the usage and requirements";
+    let with: [&OsStr; 2] = ["--state-dir".as_ref(), state.as_os_str()];
+    let cases: [(Vec<&OsStr>, &str); 4] = [
+        (vec![], "--move-kept came with no --state-dir"),
+        (
+            vec![with[0], with[1], "--earlier-boot".as_ref()],
+            "--move-kept came with --earlier-boot, which a bind or a release takes",
+        ),
+        (
+            vec![with[0], with[1], "--release".as_ref()],
+            "--move-kept came with --release, which a bind or a release takes",
+        ),
+        (
+            vec![
+                with[0],
+                with[1],
+                "--other-state-dir".as_ref(),
+                dir.as_os_str(),
+                "--volume".as_ref(),
+                "vol-0123456789abcdef0".as_ref(),
+            ],
+            "--move-kept came with --volume, --other-state-dir, which a bind or a release takes",
+        ),
+    ];
+    for (extra, cause) in cases {
+        let mut args: Vec<&OsStr> = vec!["--move-kept".as_ref()];
+        args.extend(extra);
+        let output = bind(&args);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let lines: Vec<&str> = stderr.lines().collect();
+        assert_eq!(output.status.code(), Some(2), "{args:?}: {stderr}");
+        assert_eq!(lines.len(), 3, "{args:?}: {stderr}");
+        assert_eq!(
+            (lines[0], lines[1]),
+            (usage, format!("kestrike-bind: cause: {cause}").as_str()),
+            "a move that takes a default directory or a bind's words acts on a directory nobody named"
+        );
+        assert!(output.stdout.is_empty(), "{args:?}");
+    }
+    let after = listed(&state);
+    let _ = fs::remove_dir_all(&dir);
+    assert_eq!(after, ["bind.lock", "mappings.tmp"].map(OsString::from));
+}
+
+#[test]
+fn move_kept_prints_each_name_escaped_on_one_line_for_a_directory_named_with_a_line_feed_a_dash_or_a_byte_outside_utf_8()
+ {
+    let dir = move_scratch("move-names");
+    let entry = OsString::from_vec(b"mappings.tmp\xff".to_vec());
+    let beside = [
+        OsString::from("-mappings.tmp"),
+        OsString::from("mappings.tmp\nq"),
+    ];
+    let cases: [(&[u8], &str); 3] = [
+        (b"sta\nte", r#"/sta\nte""#),
+        (b"-state", r#""-state""#),
+        (b"st\xffate", r#"/st\xFFate""#),
+    ];
+    for (name, shown) in cases {
+        let name = OsString::from_vec(name.to_vec());
+        let state = dir.join(&name);
+        state_dir(&state);
+        fs::write(state.join(&entry), b"abc").unwrap();
+        for other in &beside {
+            fs::write(state.join(other), b"abc").unwrap();
+        }
+        let given = match name.as_bytes().first() {
+            Some(b'-') => name.clone(),
+            _ => state.clone().into_os_string(),
+        };
+        let (status, out, err) = move_kept(&dir, &given);
+        let lines: Vec<&str> = out.lines().collect();
+        let after = listed(&state);
+        assert_eq!(
+            (status, lines.len(), err.as_str()),
+            (Some(0), 2, ""),
+            "a move that prints a name as it stands breaks its line at the line feed: {out}"
+        );
+        let moved =
+            r#"moved the staging entry "mappings.tmp\xFF" to "mappings.tmp\xFF.legacy" in "#;
+        assert!(
+            lines[0].starts_with(moved)
+                && lines[0].contains(&format!("{shown}: regular file, user "))
+                && lines[0].contains(", names 1, bytes 3, device ")
+                && lines[0].ends_with(&format!(", sha256 {ABC_SHA256}")),
+            "{name:?}: {out}"
+        );
+        assert!(
+            lines[1].starts_with("move-kept: 1 moved; \"")
+                && lines[1].ends_with(&format!("{shown} synced")),
+            "{name:?}: {out}"
+        );
+        let mut expected = vec![
+            beside[0].clone(),
+            OsString::from("bind.lock"),
+            beside[1].clone(),
+            OsString::from_vec(b"mappings.tmp\xff.legacy".to_vec()),
+        ];
+        expected.sort();
+        assert_eq!(
+            after, expected,
+            "{name:?}: a move that reads a leading dash as an option, or a name as text, takes another entry"
+        );
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the case binds a socket of the host's file system as the entry the binary moves"
+)]
+fn move_kept_ends_at_0_inside_its_deadline_over_an_empty_file_a_fifo_with_no_writer_a_socket_a_directory_and_a_link()
+ {
+    use std::os::unix::fs::{DirBuilderExt, symlink};
+    for round in 0..20 {
+        let dir = move_scratch("move-types");
+        let state = dir.join("state");
+        state_dir(&state);
+        fs::write(state.join("mappings.tmp"), b"").unwrap();
+        let fifo = std::ffi::CString::new(state.join("authority.tmp").as_os_str().as_bytes());
+        let fifo = fifo.unwrap();
+        // SAFETY: `fifo` is a NUL-terminated path that outlives the call.
+        assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+        let socket = std::os::unix::net::UnixListener::bind(state.join("ready.tmp")).unwrap();
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(state.join("end.tmp"))
+            .unwrap();
+        symlink("absent", state.join("host.key.tmp")).unwrap();
+        let (status, out, err) = move_kept(&dir, state.as_os_str());
+        drop(socket);
+        let after = listed(&state);
+        let _ = fs::remove_dir_all(&dir);
+        let kinds: Vec<&str> = (out.lines())
+            .filter(|line| line.starts_with("moved the staging entry "))
+            .filter_map(|line| line.split_once(": ")?.1.split(", user ").next())
+            .collect();
+        assert_eq!(
+            (status, err.as_str(), kinds),
+            (
+                Some(0),
+                "",
+                vec![
+                    "FIFO",
+                    "directory",
+                    "symbolic link",
+                    "regular file",
+                    "socket"
+                ]
+            ),
+            "round {round}: a move that opens an entry for data waits on the FIFO's writer: {out}"
+        );
+        assert!(
+            out.contains(", bytes 0, ") && out.contains(&format!(", sha256 {EMPTY_SHA256}\n")),
+            "round {round}: a move that reads the type as stat prints it reads `regular empty file`: {out}"
+        );
+        assert!(
+            out.ends_with(" synced\n") && out.contains("\nmove-kept: 5 moved; "),
+            "{out}"
+        );
+        assert_eq!(
+            after,
+            [
+                "authority.tmp.legacy",
+                "bind.lock",
+                "end.tmp.legacy",
+                "host.key.tmp.legacy",
+                "mappings.tmp.legacy",
+                "ready.tmp.legacy"
+            ]
+            .map(OsString::from),
+            "round {round}"
+        );
+    }
+}
+
+#[test]
+fn move_kept_beside_a_process_that_holds_the_lock_exits_1_with_the_lock_s_code_and_renames_nothing()
+{
+    for round in 0..20 {
+        let dir = move_scratch("move-held");
+        let state = dir.join("state");
+        state_dir(&state);
+        fs::write(state.join("mappings.tmp"), b"abc").unwrap();
+        let holder = fs::OpenOptions::new()
+            .write(true)
+            .open(state.join("bind.lock"))
+            .unwrap();
+        holder
+            .try_lock()
+            .expect("premise: this process takes the lock");
+        let (status, out, err) = move_kept(&dir, state.as_os_str());
+        let beside = listed(&state);
+        holder.unlock().unwrap();
+        let (freed, _, _) = move_kept(&dir, state.as_os_str());
+        let _ = fs::remove_dir_all(&dir);
+        let held = format!(
+            "kestrike-bind: Lock(Kind(WouldBlock))\nkestrike-bind: a bind, a release, a client, a soak or an owner holds the lock of {state:?}; run the command again once that process has ended\nkestrike-bind: move-kept: refused, nothing moved\n"
+        );
+        assert_eq!(
+            (status, out.as_str(), err),
+            (Some(1), "", held),
+            "round {round}: a move that takes no lock renames an entry under the process that writes the directory"
+        );
+        assert_eq!(beside, ["bind.lock", "mappings.tmp"].map(OsString::from));
+        assert_eq!(freed, Some(0), "round {round}");
+    }
+}
+
+#[test]
+fn move_kept_exits_3_where_a_rename_fails_behind_one_that_moved_and_1_where_nothing_moved() {
+    let dir = move_scratch("move-stopped");
+    let state = dir.join("state");
+    state_dir(&state);
+    let long = OsString::from_vec([&b"mappings.tmp"[..], &[0xff; 240]].concat());
+    fs::write(state.join("mappings.tmp"), b"abc").unwrap();
+    fs::write(state.join(&long), b"abc").unwrap();
+    let (status, out, err) = move_kept(&dir, state.as_os_str());
+    let (again, quiet, refused) = move_kept(&dir, state.as_os_str());
+    let after = listed(&state);
+    let _ = fs::remove_dir_all(&dir);
+    assert_eq!(
+        (status, out.lines().count(), err.lines().count()),
+        (Some(3), 1, 2),
+        "a move with one status for both ends tells an operator that nothing moved over a moved entry: {err}"
+    );
+    assert!(
+        err.contains("\": its rename to \"mappings.tmp\\xFF")
+            && err.contains("failed: File name too long (os error 36); escalate")
+            && err.ends_with("kestrike-bind: move-kept: stopped after 1 renames with its directory syncs incomplete\n"),
+        "{err}"
+    );
+    assert_eq!(
+        (again, quiet.as_str()),
+        (Some(1), ""),
+        "the second run renames nothing: {refused}"
+    );
+    assert!(
+        refused.ends_with("kestrike-bind: move-kept: refused, nothing moved\n"),
+        "{refused}"
+    );
+    assert_eq!(
+        after,
+        [
+            OsString::from("bind.lock"),
+            OsString::from("mappings.tmp.legacy"),
+            long
+        ]
+    );
+}
+
+#[test]
+fn move_kept_exits_1_over_a_followed_link_or_a_directory_with_no_lock_file_and_0_with_nothing_to_move()
+ {
+    use std::os::unix::fs::{DirBuilderExt, symlink};
+    let dir = move_scratch("move-refused");
+    let state = dir.join("state");
+    state_dir(&state);
+    let link =
+        "authority-refused-0000000000000000000000000000000000000000000000000000000000000000.tmp";
+    symlink("absent", state.join(link)).unwrap();
+    fs::write(state.join("mappings.tmp"), b"abc").unwrap();
+    let (status, out, err) = move_kept(&dir, state.as_os_str());
+    let beside = listed(&state);
+    fs::remove_file(state.join(link)).unwrap();
+    fs::remove_file(state.join("mappings.tmp")).unwrap();
+    let (empty, verdict, quiet) = move_kept(&dir, state.as_os_str());
+    let bare = dir.join("bare");
+    fs::DirBuilder::new().mode(0o700).create(&bare).unwrap();
+    let (unlocked, _, unmade) = move_kept(&dir, bare.as_os_str());
+    let made = listed(&bare);
+    let _ = fs::remove_dir_all(&dir);
+    let left = format!(
+        "kestrike-bind: left the staging entry {link:?} in {state:?}: a symbolic link at a name where a soak's receipt check follows a link, under a .legacy name as well; escalate with this output to the owner of the host's bindings\nkestrike-bind: move-kept: refused, nothing moved\n"
+    );
+    assert_eq!(
+        (status, out.as_str(), err),
+        (Some(1), "", left),
+        "a move that renames the link leaves the receipt check's refusal standing"
+    );
+    assert_eq!(
+        beside,
+        [link, "bind.lock", "mappings.tmp"].map(OsString::from)
+    );
+    assert_eq!(
+        (empty, verdict, quiet.as_str()),
+        (
+            Some(0),
+            format!("move-kept: 0 moved; {state:?} synced\n"),
+            ""
+        ),
+    );
+    assert_eq!(
+        (unlocked, made),
+        (Some(1), Vec::new()),
+        "a move that makes a lock file leaves one in a mistyped directory: {unmade}"
+    );
+    assert!(
+        unmade.starts_with("kestrike-bind: Lock(Custom { kind: NotFound,"),
+        "{unmade}"
+    );
+}
+
+#[test]
+fn move_kept_exits_1_over_a_link_that_leads_to_an_entry_it_would_move_and_names_the_link_and_the_entry()
+ {
+    use std::os::unix::fs::symlink;
+    let dir = move_scratch("move-led");
+    let state = dir.join("state");
+    state_dir(&state);
+    fs::write(state.join("mappings.tmp"), b"abc").unwrap();
+    symlink("mappings.tmp", state.join("host.key")).unwrap();
+    let (status, out, err) = move_kept(&dir, state.as_os_str());
+    let beside = listed(&state);
+    let resolves = fs::metadata(state.join("host.key")).is_ok();
+    fs::remove_file(state.join("host.key")).unwrap();
+    let (alone, _, quiet) = move_kept(&dir, state.as_os_str());
+    let moved = listed(&state);
+    let _ = fs::remove_dir_all(&dir);
+    let led = format!(
+        "kestrike-bind: the symbolic link \"host.key\" in {state:?} leads to the staging entry \"mappings.tmp\" in {state:?}, and a move of that entry leaves the link with no target; escalate with this output to the owner of the host's bindings\nkestrike-bind: move-kept: refused, nothing moved\n"
+    );
+    assert_eq!(
+        (status, out.as_str(), err),
+        (Some(1), "", led),
+        "a move that renames the entry leaves the link with no target, and a soak's receipt check then refuses over the link"
+    );
+    assert_eq!(
+        (beside, resolves),
+        (
+            ["bind.lock", "host.key", "mappings.tmp"]
+                .map(OsString::from)
+                .to_vec(),
+            true
+        )
+    );
+    assert_eq!(
+        (alone, quiet.as_str(), moved),
+        (
+            Some(0),
+            "",
+            ["bind.lock", "mappings.tmp.legacy"]
+                .map(OsString::from)
+                .to_vec()
+        ),
+        "the same entry moves once no link leads to it"
+    );
+}
 #[test]
 fn the_bind_unit_takes_no_restart_behind_the_exit_status_of_a_refused_command_line() {
     let unit = fs::read_to_string(concat!(
@@ -1333,16 +1797,24 @@ fn the_bind_unit_takes_no_restart_behind_the_exit_status_of_a_refused_command_li
         "/kestrike-bind.service"
     ))
     .unwrap();
-    let kept: Vec<&str> = (unit.lines())
-        .filter_map(|line| line.strip_prefix("RestartPreventExitStatus="))
+    let settings = || unit.lines().filter_map(|line| line.split_once('='));
+    let kept: Vec<&str> = settings()
+        .filter(|(key, _)| key.trim() == "RestartPreventExitStatus")
+        .map(|(_, value)| value)
         .collect();
+    assert!(
+        !settings().any(|(key, _)| key.trim() == "SuccessExitStatus"),
+        "the unit names an exit status of a refusal a success"
+    );
     let [kept] = kept[..] else {
         panic!(
             "the unit holds {} RestartPreventExitStatus= lines",
             kept.len()
         );
     };
-    let kept: i32 = kept.parse().expect("one exit status");
+    let kept: Vec<i32> = (kept.split_whitespace())
+        .map(|status| status.parse().expect("an exit status"))
+        .collect();
     let dir = scratch("unit-exit");
     let state = dir.join("state");
     let manifest = dir.join("absent-manifest");
@@ -1378,7 +1850,8 @@ fn the_bind_unit_takes_no_restart_behind_the_exit_status_of_a_refused_command_li
     for (at, slip) in slips.into_iter().enumerate() {
         let unset = bind(&words(Some(at)));
         let stderr = String::from_utf8_lossy(&unset.stderr);
-        assert_eq!(unset.status.code(), Some(kept), "{slip}: {stderr}");
+        assert_eq!(unset.status.code(), Some(2), "{slip}: {stderr}");
+        assert!(kept.contains(&2), "{kept:?}");
         assert!(
             stderr.starts_with(&format!("kestrike-bind: {slip}; give --wc-manifest")),
             "{slip}: {stderr}"
@@ -1391,7 +1864,7 @@ fn the_bind_unit_takes_no_restart_behind_the_exit_status_of_a_refused_command_li
     let refused = bind(&words(None));
     let stderr = String::from_utf8_lossy(&refused.stderr);
     assert_eq!(refused.status.code(), Some(1), "{stderr}");
-    assert_ne!(kept, 1);
+    assert!(!kept.contains(&1), "{kept:?}");
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -1400,8 +1873,12 @@ fn a_help_or_version_word_behind_a_leading_earlier_boot_exits_2_with_no_answer_a
     let dir = scratch("unit-answers");
     let state = dir.join("state");
     let manifest = dir.join("absent-manifest");
-    for answer in ["--help", "-h", "--version", "-V"] {
-        let words: Vec<&OsStr> = vec![
+    let behind = [None, Some("--allow-no-iommu")];
+    for (answer, behind) in ["--help", "-h", "--version", "-V"]
+        .into_iter()
+        .flat_map(|answer| behind.map(|behind| (answer, behind)))
+    {
+        let mut words: Vec<&OsStr> = vec![
             "--earlier-boot".as_ref(),
             "--wc-manifest".as_ref(),
             manifest.as_os_str(),
@@ -1413,9 +1890,14 @@ fn a_help_or_version_word_behind_a_leading_earlier_boot_exits_2_with_no_answer_a
             "ebs".as_ref(),
             answer.as_ref(),
         ];
+        words.extend(behind.map(OsStr::new));
         let output = bind(&words);
         let stderr = String::from_utf8_lossy(&output.stderr);
-        assert_eq!(output.status.code(), Some(2), "{answer}: {stderr}");
+        assert_eq!(
+            output.status.code(),
+            Some(2),
+            "{answer} ahead of {behind:?}: {stderr}"
+        );
         assert!(output.stdout.is_empty(), "{answer} printed an answer");
         assert!(
             stderr.starts_with(
@@ -1424,8 +1906,7 @@ fn a_help_or_version_word_behind_a_leading_earlier_boot_exits_2_with_no_answer_a
             "{answer}: {stderr}"
         );
         assert!(!state.exists(), "{answer} created the state directory");
-        let behind: Vec<&OsStr> = words[1..].to_vec();
-        let answered = bind(&behind);
+        let answered = bind(&words[1..]);
         assert!(
             !answered.stdout.is_empty(),
             "{answer}: premise: the same words with no leading --earlier-boot answer"

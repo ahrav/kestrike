@@ -687,3 +687,38 @@ fn a_store_that_returns_fewer_outcomes_than_writes_leaves_every_write_of_the_cal
     }
     assert_eq!(owner.alarm(), Alarm::Clear);
 }
+
+#[test]
+fn a_throttled_reply_is_throttled_to_a_batch_and_unknown_to_every_other_write() {
+    let store = seeded();
+    let mut owner = client(&store);
+    let read = owner.read::<CoveragePage>(page(0)).unwrap();
+    let next = || CoveragePage {
+        fence: 9,
+        ..read.value().clone()
+    };
+    store.schedule(Arm::Throttled { commit: false });
+    let batch: Vec<Result<(), StoreError>> = owner
+        .replace_all([(&read, next())])
+        .into_iter()
+        .map(|result| result.map(drop))
+        .collect();
+    assert_eq!(batch, [Err(StoreError::Throttled)]);
+    assert!(StoreError::Throttled.may_commit());
+    store.schedule(Arm::Throttled { commit: false });
+    assert_eq!(
+        owner.replace(&read, next()).map(drop),
+        Err(StoreError::Unknown)
+    );
+    let record = owner.read::<ShardRecord>(Key::Shard(shard())).unwrap();
+    store.schedule(Arm::Throttled { commit: false });
+    assert_eq!(owner.bump(&record).map(drop), Err(StoreError::Unknown));
+    assert_eq!(
+        nonzero(owner.outcomes()),
+        [
+            (RecordClass::Shard, Tallied::Unknown, 1),
+            (RecordClass::Page, Tallied::Unknown, 2),
+        ]
+    );
+    assert_eq!(owner.alarm(), Alarm::Clear);
+}

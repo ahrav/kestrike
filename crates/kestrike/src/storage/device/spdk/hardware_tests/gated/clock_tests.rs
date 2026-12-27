@@ -107,9 +107,13 @@ fn the_shipped_provider_s_arguments_and_contract_are_the_soak_s() {
     let bracket = assigned(soak, "const CLOCK_BRACKET_NS: u64 = ");
     assert_eq!((attempts, bracket), (u64::from(READ_ATTEMPTS), BRACKET_NS));
     let open = "SegmentV2::open_waiting(\n        Path::new(DEFAULT_SEGMENT),\n        Path::new(DEFAULT_MARKER),\n        \
-                CLOCK.scale,\n        CLOCK_READ_ATTEMPTS,\n        CLOCK_BRACKET_NS,\n        clock_wait,\n        Serving::requested,\n        CLOCK.max_uncertainty_ns,\n    )";
+                CLOCK.scale,\n        CLOCK_READ_ATTEMPTS,\n        CLOCK_BRACKET_NS,\n        wait,\n        Serving::requested,\n        CLOCK.max_uncertainty_ns,\n    )";
     assert_eq!(soak.matches("SegmentV2::open_waiting(").count(), 1);
     assert!(soak.contains(open), "the soak's open");
+    assert!(
+        soak.contains("match owner_clock(clock_wait) {"),
+        "the soak's start reads through that open"
+    );
     let own = include_str!("clock.rs");
     let opens = "SegmentV2::open_waiting(";
     assert_eq!(own.matches("SegmentV2::open_waiting(").count(), 1);

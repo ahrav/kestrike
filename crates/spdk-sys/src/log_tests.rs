@@ -44,6 +44,7 @@ unsafe extern "C" {
     fn _exit(status: c_int) -> !;
     fn getrlimit(resource: c_int, limit: *mut [u64; 2]) -> c_int;
     fn setrlimit(resource: c_int, limit: *const [u64; 2]) -> c_int;
+    fn ioctl(fd: c_int, request: std::ffi::c_ulong, ...) -> c_int;
 }
 
 /// `ERROR`, `NOTICE`, and `DEBUG` correspond to `SPDK_LOG_ERROR`, `SPDK_LOG_NOTICE`, and `SPDK_LOG_DEBUG` in `spdk/log.h`.
@@ -576,9 +577,10 @@ fn a_line_above_the_limit_outside_a_hold_is_formatted_once_and_printed_whole() {
     assert_eq!(stderr.get(STAMP..), Some(&*whole), "{stderr:?}");
 }
 
-/// `EINVAL`, `EIO`, `SOL_SOCKET` and `SO_SNDBUF` hold the values of Linux's headers on aarch64 and x86-64.
+/// `EINVAL`, `EIO`, `EACCES`, `SOL_SOCKET` and `SO_SNDBUF` hold the values of Linux's headers on aarch64 and x86-64.
 const EINVAL: c_int = 22;
 const EIO: c_int = 5;
+const EACCES: c_int = 13;
 const SOL_SOCKET: c_int = 1;
 const SO_SNDBUF: c_int = 7;
 
@@ -609,22 +611,41 @@ fn a_line_whose_conversion_fails_outside_a_hold_runs_its_conversions_once() {
 
 const ERRNO_CHILD: &str = "log_tests::an_errno_child_reads_errno_behind_an_unheld_line";
 
+fn errno_behind(ahead: c_int, log: impl FnOnce()) -> c_int {
+    // SAFETY: `__errno_location` returns a valid, writable pointer to the calling thread's `errno`.
+    unsafe { *__errno_location() = ahead };
+    log();
+    // SAFETY: `__errno_location` returns a valid, readable pointer to the calling thread's `errno`.
+    unsafe { *__errno_location() }
+}
+
 #[test]
 fn an_errno_child_reads_errno_behind_an_unheld_line() {
+    use std::os::fd::AsRawFd;
     if std::env::var_os(MARKER).is_none() {
         return;
     }
     installed();
     said(ERROR, c"first");
-    let line = c"unheld\n";
-    // SAFETY: `__errno_location` returns a valid, writable pointer to the calling thread's `errno`.
-    unsafe { *__errno_location() = EIO };
-    said_bare(ERROR, line);
-    // SAFETY: `__errno_location` returns a valid, readable pointer to the calling thread's `errno`.
-    let read = unsafe { *__errno_location() };
+    let read = errno_behind(EIO, || {
+        said_bare(ERROR, c"unheld\n");
+    });
     assert_eq!(read, EIO, "errno behind the unheld line");
+    let mut stalled = Stalled::begin();
+    // SAFETY: both descriptors are open, and `dup2` repoints descriptor 2, which no `OwnedFd` owns.
+    assert_eq!(unsafe { dup2(stalled.filling.as_raw_fd(), 2) }, 2);
+    let read = errno_behind(EACCES, || {
+        said_bare(ERROR, c"refused\n");
+    });
+    stalled.free(stalled.filled);
+    stalled.end();
+    assert_eq!(
+        read, EACCES,
+        "errno behind a line that the full pipe refused"
+    );
 }
 
+/// The `refused` case checks that the caller retains `EACCES` when the pipe is full.
 #[test]
 fn an_unheld_line_leaves_the_caller_s_errno() {
     let stderr = child_stderr(ERRNO_CHILD);
@@ -909,6 +930,7 @@ const WRITES: &str = "64 0x2 ";
 #[cfg(target_arch = "x86_64")]
 const WRITES: &str = "1 0x2 ";
 const O_NONBLOCK: c_int = 0o4000;
+const FIONREAD: std::ffi::c_ulong = 0x541B;
 const SIGTERM: u32 = 15;
 const RLIMIT_NOFILE: c_int = 7;
 #[cfg(not(spdk_sys_asan))]
@@ -917,13 +939,13 @@ const RETURNS: Duration = Duration::from_secs(10);
 const QUEUE_BYTES: usize = 262_144;
 const QUEUE_LINES: usize = 4096;
 
-fn writing_task(other: &str) -> (std::path::PathBuf, String) {
+fn writing_task() -> std::path::PathBuf {
     let began = Instant::now();
     loop {
         for task in std::fs::read_dir("/proc/self/task").unwrap().flatten() {
             let call = std::fs::read_to_string(task.path().join("syscall")).unwrap_or_default();
-            if call.starts_with(WRITES) && call != other {
-                return (task.path(), call);
+            if call.starts_with(WRITES) {
+                return task.path();
             }
         }
         if began.elapsed() >= RETURNS {
@@ -992,6 +1014,31 @@ impl Stalled {
         self.filled -= len;
     }
 
+    /// `leave` refills the emptied pipe except for `room` bytes at the end of its last page. A write of at most `room` bytes then succeeds, and a longer write of at most `PIPE_BUF` bytes fails whole.
+    fn leave(&mut self, room: usize) {
+        use std::io::Write;
+        let whole = self.filled;
+        self.free(whole);
+        for _ in 1..whole / PART {
+            self.filling.write_all(&[0u8; PART]).unwrap();
+        }
+        self.filling
+            .write_all(&std::vec![0u8; PART - room])
+            .unwrap();
+        self.filled = whole - room;
+        let longer = self.filling.write(&std::vec![0u8; room + 1]);
+        assert!(longer.is_err(), "premise: {room} bytes of room");
+    }
+
+    fn held(&self) -> usize {
+        use std::os::fd::AsRawFd;
+        let mut bytes: c_int = 0;
+        // SAFETY: the reader is open, and `bytes` is writable for the one count that `FIONREAD` stores.
+        let read = unsafe { ioctl(self.reader.as_raw_fd(), FIONREAD, &raw mut bytes) };
+        assert_eq!(read, 0, "the pipe's count");
+        usize::try_from(bytes).unwrap()
+    }
+
     fn read(&mut self, len: usize) -> String {
         self.free(self.filled);
         let mut text = Vec::new();
@@ -1030,7 +1077,7 @@ fn a_behind_child_holds_twice_behind_a_stalled_dpdk_line() {
     installed();
     let mut stalled = Stalled::begin();
     let forward = std::thread::spawn(|| dpdk_said("stalled\n"));
-    writing_task("");
+    writing_task();
     let kept = ["first\n", "second\n"].map(|line| {
         hold();
         let returned = returns(move || dpdk_said(line));
@@ -1048,6 +1095,39 @@ fn a_behind_child_holds_twice_behind_a_stalled_dpdk_line() {
 #[test]
 fn a_hold_behind_a_dpdk_line_stalled_outside_it_keeps_dpdk_s_lines() {
     assert_eq!(child_stderr(BEHIND_CHILD), "");
+}
+
+const SPDK_BEHIND_CHILD: &str =
+    "log_tests::an_spdk_child_logs_in_a_hold_behind_a_stalled_dpdk_line";
+
+#[test]
+fn an_spdk_child_logs_in_a_hold_behind_a_stalled_dpdk_line() {
+    if std::env::var_os(MARKER).is_none() {
+        return;
+    }
+    installed();
+    let mut stalled = Stalled::begin();
+    dpdk_said("stalled\n");
+    writing_task();
+    hold();
+    let returned = returns(|| {
+        said(ERROR, c"held");
+    });
+    release();
+    let (held, refused) = taken(HELD);
+    let text = stalled.read("stalled\n".len());
+    stalled.end();
+    assert_eq!(text, "stalled\n");
+    let expected = format!("{SAID}held\n");
+    assert_eq!(
+        (returned, held.get(STAMP..), refused),
+        (true, Some(&*expected), 0)
+    );
+}
+
+#[test]
+fn a_hold_behind_a_dpdk_line_stalled_outside_it_keeps_an_spdk_line() {
+    assert_eq!(child_stderr(SPDK_BEHIND_CHILD), "");
 }
 
 const OVERFLOW_CHILD: &str = "log_tests::an_overflow_child_fills_the_queue_behind_a_stalled_line";
@@ -1081,7 +1161,7 @@ fn an_overflow_child_fills_the_queue_behind_a_stalled_line() {
     for (texts, dropped, ended) in rows {
         let mut stalled = Stalled::begin();
         dpdk_said("taken\n");
-        let (writer, first) = writing_task("");
+        let writer = writing_task();
         let status = std::fs::read_to_string(writer.join("status")).unwrap();
         let lines = texts.iter().flat_map(|text| text.split_inclusive('\n'));
         let lines: Vec<&str> = lines.collect();
@@ -1090,12 +1170,12 @@ fn an_overflow_child_fills_the_queue_behind_a_stalled_line() {
         let whole = format!("taken\n{kept}{ended}{count}behind\n");
         let returned = returns(move || texts.iter().for_each(|text| dpdk_said(text)));
         if !returned {
-            std::process::exit(4);
+            unsafe { _exit(4) };
         }
-        stalled.free(4096);
-        writing_task(&first);
+        // The extra byte confirms that output has advanced past `taken\n` before the test submits `behind\n`.
+        let mut text = stalled.read("taken\n".len() + 1);
         dpdk_said("behind\n");
-        let text = stalled.read(whole.len());
+        text += &stalled.read(whole.len().saturating_sub(text.len()));
         stalled.end();
         assert!(text == whole, "{dropped} dropped: {:?}", text.get(..200));
         let blocked = status
@@ -1118,15 +1198,20 @@ fn queued_lines() -> String {
     (1..QUEUE_LINES).map(line).collect()
 }
 
+/// The text without a newline stays in the stream's buffer until a flush.
+fn queues_lines_and_leaves_a_text_unflushed() {
+    queued_lines().split_inclusive('\n').for_each(dpdk_said);
+    // SAFETY: the shim's stream is open, and the text is NUL-terminated.
+    unsafe { fputs(c"unflushed".as_ptr(), spdk_sys_log_stream().cast()) };
+}
+
 #[test]
 fn an_exit_child_ends_behind_queued_lines_and_an_unflushed_text() {
     if std::env::var_os(MARKER).is_none() {
         return;
     }
     installed();
-    queued_lines().split_inclusive('\n').for_each(dpdk_said);
-    // SAFETY: the shim's stream is open, and the text is NUL-terminated.
-    unsafe { fputs(c"unflushed".as_ptr(), spdk_sys_log_stream().cast()) };
+    queues_lines_and_leaves_a_text_unflushed();
 }
 
 #[test]
@@ -1139,7 +1224,7 @@ fn an_exit_writes_the_queue_and_the_stream_s_unflushed_text() {
 const HANDLER_CHILD: &str = "log_tests::a_handler_child_logs_from_an_exit_handler_ahead_of_a_hold";
 
 extern "C" fn logs_at_exit() {
-    queued_lines().split_inclusive('\n').for_each(dpdk_said);
+    queues_lines_and_leaves_a_text_unflushed();
 }
 
 #[test]
@@ -1151,10 +1236,12 @@ fn a_handler_child_logs_from_an_exit_handler_ahead_of_a_hold() {
     installed();
 }
 
+/// After the handler returns, a stream flush makes `unflushed` available to the writer thread.
 #[test]
 fn an_exit_writes_the_lines_of_an_exit_handler_registered_ahead_of_the_first_hold() {
+    let whole = format!("{}unflushed", queued_lines());
     let text = child_stderr(HANDLER_CHILD);
-    assert!(text == queued_lines(), "{} bytes", text.len());
+    assert!(text == whole, "{} of {}", text.len(), whole.len());
 }
 
 const STUCK_CHILD: &str = "log_tests::a_stuck_child_ends_behind_a_stalled_dpdk_line";
@@ -1168,7 +1255,7 @@ fn a_stuck_child_ends_behind_a_stalled_dpdk_line() {
     installed();
     std::mem::forget(Stalled::begin());
     dpdk_said("stalled\n");
-    writing_task("");
+    writing_task();
     std::thread::spawn(|| {
         std::thread::sleep(DRAINED);
         unsafe { _exit(5) }
@@ -1193,7 +1280,7 @@ fn an_unheld_child_ends_behind_a_stalled_spdk_line() {
     installed();
     std::mem::forget(Stalled::begin());
     std::thread::spawn(|| said(ERROR, c"stalled"));
-    writing_task("");
+    writing_task();
     std::thread::spawn(|| {
         std::thread::sleep(DRAINED);
         unsafe { _exit(5) }
@@ -1217,7 +1304,7 @@ fn a_beside_child_logs_through_dpdk_beside_a_line_in_parts() {
     let whole = format!("{SAID}{}\nbeside\n", "s".repeat(PARTED));
     let line = CString::new("s".repeat(PARTED)).unwrap();
     let long = std::thread::spawn(move || said(ERROR, &line));
-    writing_task("");
+    writing_task();
     dpdk_said("beside\n");
     std::thread::sleep(Duration::from_millis(20));
     let text = stalled.read(STAMP + whole.len());
@@ -1244,13 +1331,10 @@ fn a_locked_child_logs_under_the_c_stream_s_lock_beside_a_logger() {
         // SAFETY: `C_STDERR` points to the C library's open `stderr` stream.
         unsafe { flockfile(C_STDERR) };
         let beside = std::thread::spawn(|| said(ERROR, c"beside"));
-        let began = Instant::now();
-        while !beside.is_finished() && began.elapsed() < Duration::from_millis(200) {
-            std::thread::sleep(Duration::from_millis(1));
-        }
+        // The second logger returns while this thread owns the C stream's lock.
+        beside.join().unwrap();
         said(ERROR, c"under the lock");
         unsafe { funlockfile(C_STDERR) };
-        beside.join().unwrap();
     });
     if !returned {
         unsafe { _exit(4) };
@@ -1270,6 +1354,9 @@ fn an_owner_of_the_c_stream_s_lock_logs_beside_another_logger() {
 
 const FULL_CHILD: &str = "log_tests::a_full_child_logs_to_a_full_nonblocking_pipe";
 
+/// The pipe reserves `2 * MARK.len()` bytes so both marks fit while each round's longer log lines exceed the available space.
+const MARK: &str = "mark\n";
+
 #[test]
 fn a_full_child_logs_to_a_full_nonblocking_pipe() {
     use std::os::fd::AsRawFd;
@@ -1280,31 +1367,69 @@ fn a_full_child_logs_to_a_full_nonblocking_pipe() {
     let mut stalled = Stalled::begin();
     // SAFETY: both descriptors are open, and `dup2` repoints descriptor 2, which no `OwnedFd` owns.
     assert_eq!(unsafe { dup2(stalled.filling.as_raw_fd(), 2) }, 2);
-    let logged = || {
-        dpdk_said("lost\n");
-        returns(|| {
-            for _ in 0..100 {
-                said(ERROR, c"lost");
-                std::thread::sleep(Duration::from_millis(1));
+    stalled.leave(2 * MARK.len());
+    // Observing a round's `MARK` confirms the writer has attempted that round's preceding line.
+    let logged = |round: usize| {
+        dpdk_said("refused by the full pipe\n");
+        dpdk_said(MARK);
+        let began = Instant::now();
+        while stalled.held() < stalled.filled + round * MARK.len() {
+            if began.elapsed() >= RETURNS {
+                return false;
             }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        returns(|| {
+            said(ERROR, c"refused");
         })
     };
-    let returned = [logged(), limited(RLIMIT_NOFILE, 0, logged)];
+    let returned = [logged(1), limited(RLIMIT_NOFILE, 0, || logged(2))];
     if returned != [true; 2] {
         unsafe { _exit(if returned[0] { 5 } else { 4 }) };
     }
+    let whole = format!("{MARK}{MARK}behind\n");
     stalled.free(stalled.filled);
     dpdk_said("behind\n");
-    let mut text = String::new();
-    while !text.ends_with("behind\n") {
-        text += &stalled.read(1);
-    }
+    let text = stalled.read(whole.len());
     stalled.end();
+    assert_eq!(text, whole, "the text behind four refused lines");
 }
 
+/// After the filler drains, the pipe yields exactly two `MARK` lines followed by `behind\n`.
 #[test]
 fn a_line_on_a_full_nonblocking_standard_error_blocks_no_later_line() {
     assert_eq!(child_stderr(FULL_CHILD), "");
+}
+
+const TORN_CHILD: &str =
+    "log_tests::a_torn_child_logs_a_long_line_where_its_second_part_alone_fits";
+const ROOM: usize = 1024;
+
+#[test]
+fn a_torn_child_logs_a_long_line_where_its_second_part_alone_fits() {
+    use std::io::Write;
+    use std::os::fd::AsRawFd;
+    if std::env::var_os(MARKER).is_none() {
+        return;
+    }
+    installed();
+    let second = STAMP + SAID.len() + LONG + 1 - LINE;
+    assert!(second <= ROOM && ROOM < LINE, "premise: {second} bytes");
+    let mut stalled = Stalled::begin();
+    // SAFETY: both descriptors are open, and `dup2` repoints descriptor 2, which no `OwnedFd` owns.
+    assert_eq!(unsafe { dup2(stalled.filling.as_raw_fd(), 2) }, 2);
+    stalled.leave(ROOM);
+    said(ERROR, &CString::new("x".repeat(LONG)).unwrap());
+    let fits = stalled.filling.write(&std::vec![0u8; second]).ok();
+    stalled.filled += fits.unwrap_or(0);
+    stalled.free(stalled.filled);
+    stalled.end();
+    assert_eq!(fits, Some(second), "premise: the room takes a second part");
+}
+
+#[test]
+fn a_long_line_whose_first_part_is_refused_writes_no_second_part() {
+    assert_eq!(child_stderr(TORN_CHILD), "");
 }
 
 #[cfg(not(spdk_sys_asan))]
@@ -1317,7 +1442,17 @@ fn queued_where_no_thread_starts() {
     dpdk_said("held\n");
     assert_eq!(taken(HELD), (String::from("held\n"), 0));
     release();
-    limited(RLIMIT_AS, 1, || dpdk_said("queued\n"));
+    let queued = c"queued\n";
+    let behind = limited(RLIMIT_AS, 1, || {
+        errno_behind(EACCES, || {
+            // SAFETY: both strings are NUL-terminated and outlive the call, and the format's one `%s` reads `queued`.
+            unsafe { rte_log(DPDK_ERROR, DPDK_EAL, c"%s".as_ptr(), queued.as_ptr()) };
+        })
+    });
+    assert_eq!(
+        behind, EACCES,
+        "errno behind a DPDK line whose thread start failed"
+    );
 }
 
 #[cfg(not(spdk_sys_asan))]
@@ -1332,7 +1467,7 @@ fn an_unstarted_child_logs_again_once_a_thread_can_start() {
     queued_where_no_thread_starts();
     let mut stalled = Stalled::begin();
     dpdk_said("behind\n");
-    writing_task("");
+    writing_task();
     let text = stalled.read("queued\nbehind\n".len());
     stalled.end();
     assert_eq!(text, "queued\nbehind\n");

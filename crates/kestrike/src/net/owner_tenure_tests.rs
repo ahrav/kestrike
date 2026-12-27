@@ -306,6 +306,110 @@ fn install_view_at(scene: &mut Scene<'_, '_>, token: Token) {
     );
 }
 
+/// A standalone owner observes, at `now_us`, the same shard and volume view that [`install_view_at`] supplies to a [`Scene`] under the owner's own serving token.
+pub(crate) fn install_view_of<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
+    owner: &mut Owner<'_, 'a, '_, P, D, T>,
+    now_us: u64,
+) {
+    let token = owner.volume.serving_token().unwrap();
+    let record = shard_at(token, token.generation.get(), token.epoch.get() / 2);
+    let binding = (record.owner, token.exhid);
+    let volume = volume_record("vol-0a", VolumeState::Active);
+    let (shard_read, volume_read) = reads(Some(record), Some(volume));
+    owner.observe_shard_view(
+        VolumeId::new("vol-0a").unwrap(),
+        shard_read.as_ref(),
+        volume_read.as_ref(),
+        Some(binding),
+        now_us,
+    );
+}
+
+pub(crate) fn install_retired_view_of<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
+    owner: &mut Owner<'_, 'a, '_, P, D, T>,
+    now_us: u64,
+) {
+    let token = owner.volume.serving_token().unwrap();
+    let record = shard_at(token, token.generation.get(), token.epoch.get() / 2);
+    let volume = volume_record("vol-0a", VolumeState::Retired);
+    let (shard_read, volume_read) = reads(Some(record), Some(volume));
+    owner.observe_shard_view(
+        VolumeId::new("vol-0a").unwrap(),
+        shard_read.as_ref(),
+        volume_read.as_ref(),
+        None,
+        now_us,
+    );
+}
+
+pub(crate) fn install_flipped_view_of<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
+    owner: &mut Owner<'_, 'a, '_, P, D, T>,
+    now_us: u64,
+) {
+    let token = owner.volume.serving_token().unwrap();
+    let record = ShardRecord {
+        owner: crate::failover::records::Host::new(99).unwrap(),
+        active: VolumeId::new("vol-0b").unwrap(),
+        spare: None,
+        ..shard_at(token, token.generation.get() + 1, 0)
+    };
+    let volume = volume_record("vol-0a", VolumeState::Retired);
+    let (shard_read, volume_read) = reads(Some(record), Some(volume));
+    owner.observe_shard_view(
+        VolumeId::new("vol-0a").unwrap(),
+        shard_read.as_ref(),
+        volume_read.as_ref(),
+        None,
+        now_us,
+    );
+}
+
+pub(crate) fn install_returned_view_of<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
+    owner: &mut Owner<'_, 'a, '_, P, D, T>,
+    now_us: u64,
+) {
+    let token = owner.volume.serving_token().unwrap();
+    let record = shard_at(token, token.generation.get(), token.epoch.get() / 2 + 2);
+    let volume = volume_record("vol-0a", VolumeState::Active);
+    let (shard_read, volume_read) = reads(Some(record), Some(volume));
+    owner.observe_shard_view(
+        VolumeId::new("vol-0a").unwrap(),
+        shard_read.as_ref(),
+        volume_read.as_ref(),
+        None,
+        now_us,
+    );
+}
+
+pub(crate) fn install_deposed_view_of<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
+    owner: &mut Owner<'_, 'a, '_, P, D, T>,
+    now_us: u64,
+) {
+    let token = owner.volume.serving_token().unwrap();
+    let record = ShardRecord {
+        owner: crate::failover::records::Host::new(99).unwrap(),
+        ..shard_at(token, token.generation.get(), token.epoch.get() / 2 + 1)
+    };
+    let volume = volume_record("vol-0a", VolumeState::Active);
+    let (shard_read, volume_read) = reads(Some(record), Some(volume));
+    owner.observe_shard_view(
+        VolumeId::new("vol-0a").unwrap(),
+        shard_read.as_ref(),
+        volume_read.as_ref(),
+        None,
+        now_us,
+    );
+}
+
+/// The owner clears every peer's active and pending sessions, then retires peer 0's requests at `now_us`.
+pub(crate) fn drop_session_of<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
+    owner: &mut Owner<'_, 'a, '_, P, D, T>,
+    now_us: u64,
+) {
+    owner.sessions.end_sessions();
+    owner.retire_peer(PeerId(0), now_us, None);
+}
+
 /// What one Holder reply asserts: its validity bits, the volume it names with its state, and its tenure.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Holder {
@@ -892,7 +996,7 @@ fn shard_view_judges_reads_against_the_session() {
 
     let mut view = OwnerView::default();
     let elsewhere = ShardRecord {
-        owner: Host::new(99).unwrap(),
+        owner: crate::failover::records::Host::new(99).unwrap(),
         ..own
     };
     assert_eq!(

@@ -24,10 +24,11 @@ use super::super::cell::measure::{
     Ahead, Left, Reads, Steps, Stopped, Unlocated, Untenured, clock_us, kernel_node,
 };
 use super::super::cell::ops::Op;
-use super::super::cell::owner::{Cpus, OpenRecord, Opened, Refused, Shape};
+use super::super::cell::owner::{Cpus, ENGINE_BUDGET, OpenRecord, Opened, Refused, Shape};
 use super::super::cell::rules::Composition;
+use super::super::cell::said::Deferred;
 use super::super::cell::tools::sha256_of;
-use super::super::cell::units::{Systemd, unit_name};
+use super::super::cell::units::{Systemd, Units, named as shown, prefix, unit_name};
 use super::clock::{self, Provider};
 use super::endings;
 use super::hold::{self, Arming, Header, WRITES, Writes};
@@ -38,8 +39,10 @@ use super::owner::{
 };
 use super::reading::{self, Admission, Prebind};
 use super::sizing::{self, Pattern, Wide};
+use crate::bind::{format_pci, identity_reach};
 use crate::failover::evidence::Pair;
 use crate::failover::record::Binding;
+use crate::failover::records::{Reach, delta_blocks};
 use crate::failover::restart::LocalSource;
 use crate::native::Environment;
 use crate::net::serving::Serving;
@@ -53,7 +56,7 @@ const BYTES: &str = "BYTES";
 pub(crate) const OWNER_CASE: &str = "storage::device::spdk::hardware_tests::gated::commands::owner";
 
 pub(crate) fn usage(why: &str) -> i32 {
-    told(format_args!("{why}\n{USAGE}"));
+    told(format_args!("{}", commands::closed(why, USAGE)));
     2
 }
 
@@ -144,16 +147,26 @@ pub(super) const CRASH_AT_CHECK: &str = "a crash's instant names no state of the
 /// As [`named`], and [`instant::refused`] with the reason of [`hold::armed`].
 pub(super) fn arms(var: Var<'_>, dir: &Path, scope: (&str, u64)) -> Result<hold::Armed, String> {
     let (point, state) = (instants::pointed(var)?, named(var)?);
+    let (pointed, instant) = (
+        Reader::name(instants::POINT),
+        Reader::name(instant::INSTANT),
+    );
     if point.and(state).is_some() {
-        let (point, instant) = (
-            Reader::name(instants::POINT),
-            Reader::name(instant::INSTANT),
-        );
         return Err(format!(
-            "{point}: it admits no word beside a state of {instant}"
+            "{pointed}: it admits no word beside a state of {instant}"
         ));
     }
-    let armed = hold::armed(point.or(state), dir, scope).map_err(|why| instant::refused(&why))?;
+    let worded = |word: Option<String>| word.is_some_and(|word| !word.is_empty());
+    if point.is_some() && worded(Reader(var).set(instant::INSTANT)?) {
+        return Err(format!(
+            "{pointed}: it admits no word beside a word of {instant}"
+        ));
+    }
+    let refused = |why: String| match point {
+        Some(_) => format!("{pointed}: {why}\n{}", instant::WORDS),
+        None => instant::refused(&why),
+    };
+    let armed = hold::armed(point.or(state), dir, scope).map_err(refused)?;
     let pointing = match armed {
         hold::Armed::Later(..) => hold::pointing(dir).map_err(|why| instant::refused(&why))?,
         _ => None,
@@ -624,6 +637,7 @@ pub(crate) fn carried(
         ));
     }
     let (acts, shape) = exercise.shaped(&workload, cpus)?;
+    let shape = sizing::kinded(shape)?;
     let base = &exercise.base;
     let width = Workload::parse(&workload)
         .map(|read| read.plan(&base.run, base.bytes, u64::MAX).shape.concurrency)
@@ -906,6 +920,11 @@ pub(crate) fn served(
     armed: hold::Armed,
     clock: Provider,
 ) -> i32 {
+    let kinded = match sizing::kinded(shape.clone()) {
+        Ok(kinded) => kinded,
+        Err(why) => return usage(&why),
+    };
+    let shape = &kinded;
     let pattern = match carried(exercise, loaded.1, crash, shape.cpus) {
         Ok(pattern) => pattern,
         Err(why) => return usage(&why),
@@ -1212,6 +1231,7 @@ fn tenure(
         }
     };
     let guard = AbortOnUnwind;
+    let unwound = Deferred::begin();
     let parting = hand.looked();
     let readying = std::cell::RefCell::new(None);
     let ready_dir = std::cell::RefCell::new(Some(Readying::held(&lock)));
@@ -1233,6 +1253,7 @@ fn tenure(
     };
     let intake = || (readying.borrow().as_ref()).is_some_and(Readying::confirmed);
     let timed = || in_host_time(Path::new("/proc")).unwrap_or(false);
+    let time = crate::host::time_namespace::Source::host();
     let mut rig = Spdk {
         lock: &lock,
         host: Host::system(),
@@ -1249,6 +1270,7 @@ fn tenure(
         cycle: base.cycle,
         bytes: shape.bytes,
         depth: shape.values().table_depth,
+        budget: ENGINE_BUDGET,
         unstopped: false,
         io: None,
         started: Vec::new(),
@@ -1273,6 +1295,7 @@ fn tenure(
         ticks_ns: &ticks,
         clock_us: &clock_us,
         timed: &timed,
+        time: &time,
         publish: &commands::put,
         launch: base.launch.as_ref().map(|launch| launch.id.clone()),
         successor: records.successor,
@@ -1280,6 +1303,9 @@ fn tenure(
         endings: (crash.endings).then_some(&endings::filed as &endings::Create<'_>),
     };
     let direct = road.adapter(direct, &rig, &gated.local);
+    if let Some(line) = connecting((base, ordinal), &lock.0, shape, pattern) {
+        told(format_args!("CONNECT {line}"));
+    }
     let (tenured, latched) = super::hold::tenured(&mut rig, direct, arming, gated);
     let stop_requested = requested.load(Ordering::Acquire);
     road.caused(cause(
@@ -1293,6 +1319,7 @@ fn tenure(
     reported(&mut rig.started);
     let idle = rig.idle();
     drop(rig);
+    drop(unwound);
     drop(guard);
     let stopped = tenure_stopped_by(idle, &tenured.stopped, (env, arena), |(env, arena)| {
         finish(env, arena)
@@ -1314,11 +1341,47 @@ fn tenure(
     if latched {
         told(format_args!(
             "{WRITES} latched with no hold standing: the record lacks a line, its hold's trip record \
-             did not publish or was withdrawn behind a mark that did not come away, or a token was \
-             submitted again over a write whose submit unwound"
+             did not publish or was withdrawn behind a mark that did not come away, a token was \
+             submitted again over a write whose submit unwound, or the wait for the read at the hold \
+             unwound"
         ));
     }
     parted && served && !latched
+}
+
+pub(super) fn connecting(
+    (base, ordinal): (&Base, u64),
+    lock: &crate::bind::OwnerLock,
+    shape: &Wide<'_>,
+    pattern: Pattern,
+) -> Option<String> {
+    let mapped = lock.mappings().ok()?.nvme?;
+    if identity_reach(mapped.kind, mapped.pci) == Reach::Shared {
+        return None;
+    }
+    let values = shape.values();
+    let sized = sizing::sized(shape, pattern, &BOUNDS).ok();
+    let line = serde_json::json!({
+        "run": base.run,
+        "cycle": base.cycle,
+        "ordinal": ordinal,
+        "connector": "product",
+        "kind": mapped.kind.to_string(),
+        "pci": format_pci(mapped.pci),
+        "serial": mapped.serial,
+        "shape": {
+            "read_ops": values.read_ops,
+            "read_commands": values.read_commands,
+            "read_ahead": values.read_ahead,
+            "buffer_bytes": values.buffer_bytes,
+            "table_depth": values.table_depth,
+            "metadata_commands": values.metadata_commands,
+            "write_join": values.write_join,
+        },
+        "sizing": "carried",
+        "log_blocks": sized.map(|sized| delta_blocks(&sized.layout)),
+    });
+    Some(line.to_string())
 }
 
 pub(super) fn tenure_on(
@@ -1551,6 +1614,7 @@ pub(crate) fn tenure_served(
 
 /// The gated start's command: [`start_under`] over [`hosted`]'s caller and launch and the host's service manager.
 fn start_command(var: Var<'_>) -> i32 {
+    let var: Var<'_> = &commands::passed_once(var);
     start_with(var, &networked)
 }
 
@@ -1750,6 +1814,171 @@ pub(super) fn armed(exercise: &Exercise, crash: &Given) -> i32 {
             1
         }
     }
+}
+
+/// A wipe preserves the lifecycle, owner, and node admission lock files.
+const KEPT: [&str; 3] = [
+    commands::LIFECYCLE,
+    super::super::cell::exercise::OWNER_LOCK,
+    reading::ADMISSION,
+];
+
+fn wiped_of(var: Var<'_>, placed: super::super::cell::inputs::Placed<'_>) -> Result<Base, String> {
+    let reader = Reader(var);
+    let (run, cycle) = (reader.run()?, reader.number("CYCLE")?);
+    let (state, unread) = reader.state(placed)?;
+    if let Some(kind) = unread {
+        return Err(format!("device-directory view {kind:?}"));
+    }
+    let limit_s = reader.limit_s()?;
+    Ok(Base {
+        run,
+        cycle,
+        limit_s,
+        ..super::authority::based(state)
+    })
+}
+
+fn emptied(dir: &Path) -> Result<usize, String> {
+    let unlisted =
+        |error: std::io::Error| format!("the state directory does not list: {:?}", error.kind());
+    let mut removed = 0;
+    for entry in std::fs::read_dir(dir).map_err(unlisted)? {
+        let entry = entry.map_err(unlisted)?;
+        let name = entry.file_name();
+        if KEPT.iter().any(|kept| name == *kept) {
+            continue;
+        }
+        let unremoved =
+            |error: std::io::Error| format!("{}: {:?}", name.to_string_lossy(), error.kind());
+        let tree = entry.file_type().map_err(unremoved)?.is_dir();
+        let path = dir.join(&name);
+        let gone = match tree {
+            true => std::fs::remove_dir_all(path),
+            false => std::fs::remove_file(path),
+        };
+        gone.map_err(unremoved)?;
+        removed += 1;
+    }
+    Ok(removed)
+}
+
+pub(crate) fn unused(
+    held: &std::fs::File,
+    base: &Base,
+    units: &mut dyn Units,
+    boot: Option<&str>,
+) -> Result<(std::fs::File, OwnerLock), String> {
+    use super::super::cell::commands::{pinned, within};
+    use std::io::ErrorKind;
+    let dir = within(held);
+    let cycle = commands::lifecycle(&dir).map_err(|error| match error.kind() {
+        ErrorKind::WouldBlock => format!("the lifecycle lock is held: {}", commands::BUSY),
+        kind => format!("{}: {kind:?}", commands::LIFECYCLE),
+    })?;
+    let lock = OwnerLock::acquire(&pinned(held))
+        .map_err(|error| super::authority::unlocked(error.kind()))?;
+    let limit =
+        super::super::cell::tools::window(&mut clock_us, base.limit_s).ok_or("the clock")?;
+    let live = units
+        .active(&prefix(base), limit)
+        .map_err(|why| format!("the units of {} are unread: {why}", prefix(base)))?;
+    if !live.is_empty() {
+        return Err(format!("the unit {} is still active", shown(&live)));
+    }
+    match std::fs::symlink_metadata(dir.join("mappings")) {
+        Err(error) if error.kind() == ErrorKind::NotFound => {}
+        Ok(_) => {
+            return Err(
+                "a mappings record stands, so the device of an earlier cycle is not confirmed handed \
+                 back: run the cell's stop until it ends with 0"
+                    .to_owned(),
+            );
+        }
+        Err(error) => return Err(format!("the mappings record is unread: {:?}", error.kind())),
+    }
+    let boot = boot.ok_or("the host's boot id is unreadable")?;
+    super::super::cell::measure::marked(&dir, boot)
+        .map_err(|why| format!("a custody mark stands: {why}"))?;
+    Ok((cycle, lock))
+}
+
+pub(crate) fn wiped(
+    held: &std::fs::File,
+    base: &Base,
+    units: &mut dyn Units,
+    boot: Option<&str>,
+    out: &mut impl std::io::Write,
+) -> i32 {
+    let locks = match unused(held, base, units, boot) {
+        Ok(locks) => locks,
+        Err(why) => {
+            told(format_args!("wipe removed nothing: {why}"));
+            return 1;
+        }
+    };
+    let removed = emptied(&commands::within(held)).and_then(|removed| {
+        let synced = held.sync_all();
+        synced
+            .map(|()| removed)
+            .map_err(|error| format!("the state directory's sync: {:?}", error.kind()))
+    });
+    drop(locks);
+    let removed = match removed {
+        Ok(removed) => removed,
+        Err(why) => {
+            told(format_args!(
+                "wipe stopped at an entry it could not remove: {why}"
+            ));
+            return 1;
+        }
+    };
+    let line = serde_json::json!({"removed": removed, "kept": KEPT});
+    match super::super::cell::measure::tagged(out, "WIPED", &line.to_string()) {
+        Ok(()) => 0,
+        Err(error) => {
+            told(format_args!(
+                "standard output: {:?}; the state directory is wiped",
+                error.kind()
+            ));
+            1
+        }
+    }
+}
+
+pub(crate) fn wipe_under<U: Units>(
+    var: Var<'_>,
+    (owner, caller): (u32, (u32, &Host)),
+    units: impl FnOnce(&Base) -> U,
+    out: &mut impl std::io::Write,
+    placed: super::super::cell::inputs::Placed<'_>,
+) -> i32 {
+    let base = match wiped_of(var, placed) {
+        Ok(base) => base,
+        Err(why) => return usage(&why),
+    };
+    let held = super::super::cell::commands::ruled(&base, owner, caller)
+        .and_then(|()| super::authority::held_by(&base.state, owner, placed));
+    let held = match held {
+        Ok(held) => held,
+        Err(why) => return usage(&why),
+    };
+    let boot = caller.1.instance_and_boot().map(|(_, boot)| boot);
+    wiped(&held, &base, &mut units(&base), boot.as_deref(), out)
+}
+
+fn wipe_command(var: Var<'_>) -> i32 {
+    let host = Host::system();
+    let units = |base: &Base| Systemd::new(base.limit_s);
+    let out = &mut super::super::cell::tools::Printed;
+    let placed = super::super::cell::inputs::placed;
+    wipe_under(var, (0, (own_euid(), &host)), units, out, &placed)
+}
+
+#[test]
+#[ignore = "needs a cell: root, a state directory of this cell alone that no command, owner or unit of the cycle uses and that holds no mappings record, and the variables KESTRIKE_CELL_STATE, KESTRIKE_CELL_RUN, KESTRIKE_CELL_CYCLE and KESTRIKE_CELL_LIMIT_S of the usage text; the exercise's step wipe runs it ahead of prepare"]
+fn wipe() {
+    commands::run(wipe_command);
 }
 
 #[test]

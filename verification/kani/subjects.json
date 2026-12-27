@@ -116,7 +116,8 @@
    "crates/kestrike/src/host/agent.rs",
    "crates/kestrike/src/host/link.rs",
    "crates/kestrike/src/host/supervise.rs",
-   "crates/kestrike/src/host/supervise_rules.rs"
+   "crates/kestrike/src/host/supervise_rules.rs",
+   "crates/kestrike/src/host/time_namespace.rs"
   ],
   "crates/kestrike/src/index/bucket_kani.rs": [
    "crates/kestrike/src/index/bucket.rs",

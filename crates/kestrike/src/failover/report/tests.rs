@@ -88,6 +88,8 @@ pub(crate) fn bare(name: &str, role: RecordedRole) -> VolumeEntry {
             side_list: false,
         },
         exit: None,
+        ended_exit: None,
+        witness: None,
         pressure: unavailable_pressure(),
         registrants: None,
         hold: None,
@@ -128,6 +130,7 @@ pub(crate) fn unobserved(build: BuildIdentity, headroom: Headroom) -> HostState 
         producer_missing: Members::Unavailable,
         recovery_io: Gauge::Unavailable,
         instance: None,
+        entries_refused: None,
     }
 }
 
@@ -151,10 +154,12 @@ fn owner_serving() -> (HostState, Vec<VolumeEntry>) {
             peers: Members::Known { used: 1, limit: 12 },
             self_suspect_us: Some(0),
             nominations: Some(2),
+            clock: Some(ClockTrust::Untrusted),
         },
         producer_missing: Members::Known { used: 0, limit: 1 },
         recovery_io: known(1 << 20, 128 << 20),
         instance: InstanceId::new(STATED),
+        entries_refused: Some(1),
     };
     let entry = VolumeEntry {
         tenure: Some((
@@ -188,6 +193,18 @@ fn owner_serving() -> (HostState, Vec<VolumeEntry>) {
             operation: operation(0x77),
             status: ExitStatus::Received,
         }),
+        ended_exit: Some(EndedExit {
+            exit: Exit {
+                operation: operation(0x55),
+                status: ExitStatus::Restarting(Restart::Planned),
+            },
+            tenure: (
+                ShardGeneration::new(3).unwrap(),
+                ActivatedEpoch::new(2).unwrap(),
+            ),
+            withdrawal: Some(Withdrawal::Planned),
+        }),
+        witness: Some(true),
         pressure: Pressure {
             frontier: known(10, 64),
             ancestry: known(2, 4),
@@ -222,8 +239,9 @@ fn owner_serving() -> (HostState, Vec<VolumeEntry>) {
         },
         retention: Some(Retention {
             first_damage: Some(Damage::Chunk),
-            installed: 37,
-            omitted: 2,
+            installed: Some(37),
+            omitted: Some(2),
+            expired: Some(1),
             held_units: 40,
             failed_units: 1,
             unread_units: 0,
@@ -375,11 +393,22 @@ fn boots(reader: &Reader, host: Host) -> &[KeptBoot] {
     reader.seen.get(&host).map_or(&[], Vec::as_slice)
 }
 
-fn retagged(mut bytes: Vec<u8>) -> Vec<u8> {
+fn retagged(bytes: Vec<u8>) -> Vec<u8> {
+    tagged(bytes, &KEY)
+}
+
+fn tagged(mut bytes: Vec<u8>, host_key: &[u8; 32]) -> Vec<u8> {
     let body = bytes.len() - TAG_LEN;
-    let tag = hmac(&ReportKey::derive(&KEY).0, &[DOMAIN, &bytes[..body]]);
+    let tag = hmac(&ReportKey::derive(host_key).0, &[DOMAIN, &bytes[..body]]);
     bytes[body..].copy_from_slice(&tag);
     bytes
+}
+
+/// The sealed report `bytes` with its clock label one code above [`CLOCK_TRUST`], tagged under `host_key`: the
+/// report of a build whose table of that label is one entry longer than the reader's.
+pub(crate) fn mislabelled(mut bytes: Vec<u8>, host_key: &[u8; 32]) -> Vec<u8> {
+    bytes[CLOCK_AT] = u8::try_from(CLOCK_TRUST.len()).unwrap() + 1;
+    tagged(bytes, host_key)
 }
 
 /// The body `writer` encodes for `host` and `entries` at its next sequence, sealed at `sealed_at_us`.
@@ -516,6 +545,7 @@ pub(crate) fn exit_label(status: ExitStatus) -> &'static str {
         ExitStatus::Restarting(Restart::Planned) => "restarting-planned",
         ExitStatus::Restarting(Restart::TransferRefused) => "restarting-transfer-refused",
         ExitStatus::Restarting(Restart::TransferUnknown) => "restarting-transfer-unknown",
+        ExitStatus::Overtaken => "overtaken",
     }
 }
 
@@ -577,6 +607,13 @@ fn entry_view(e: &VolumeEntry) -> Value {
             "operation": hex(&exit.operation.bytes()),
             "status": exit_label(exit.status),
         })),
+        "ended_exit": e.ended_exit.map(|ended| json!({
+            "operation": hex(&ended.exit.operation.bytes()),
+            "status": exit_label(ended.exit.status),
+            "tenure": { "g": ended.tenure.0.get(), "a": ended.tenure.1.get() },
+            "withdrawal": ended.withdrawal.map(withdrawal_label),
+        })),
+        "witness": e.witness,
         "pressure": {
             "frontier": gauge(e.pressure.frontier),
             "ancestry": gauge(e.pressure.ancestry),
@@ -612,7 +649,7 @@ fn entry_view(e: &VolumeEntry) -> Value {
     let retention = e.retention.map(|k| {
         json!({
             "first_damage": k.first_damage.map(kebab), "installed": k.installed, "omitted": k.omitted,
-            "held_units": k.held_units, "failed_units": k.failed_units, "unread_units": k.unread_units,
+            "expired": k.expired, "held_units": k.held_units, "failed_units": k.failed_units, "unread_units": k.unread_units,
             "suffix_damage": k.suffix_damage, "suffix_tails": k.suffix_tails,
             "suffix_dropped": k.suffix_dropped, "suffix_unread": k.suffix_unread,
             "slot_superseded": k.slot_superseded, "slot_withheld": k.slot_withheld,
@@ -662,10 +699,12 @@ pub(crate) fn view(report: &HostReport) -> Value {
         "health": report.host.health.map(kebab),
         "detector": {
             "peers": members(d.peers), "self_suspect_us": d.self_suspect_us, "nominations": d.nominations,
+            "clock": d.clock.map(kebab),
         },
         "producer": { "missing": members(report.host.producer_missing) },
         "recovery_io": gauge(report.host.recovery_io),
         "instance": report.host.instance.map(|id| id.as_str().to_owned()),
+        "entries_refused": report.host.entries_refused,
         "entries": report.entries.iter().map(entry_view).collect::<Vec<_>>(),
     })
 }
@@ -715,8 +754,9 @@ fn contract() -> Value {
 
 /// Each label field of the contract with the offset of its byte in a report of one entry: the host part's health
 /// label, then the labels of the entry.
-const LABEL_BYTES: [(&str, usize); 24] = [
+const LABEL_BYTES: [(&str, usize); 25] = [
     ("health", HEALTH_AT),
+    ("clock", CLOCK_AT),
     ("role", ENTRY + 26),
     ("volume_state", ENTRY + 35),
     ("serving", ENTRY + 36),
@@ -754,6 +794,7 @@ fn label_of(report: &HostReport, field: &str) -> Option<String> {
     let r = e.recovery;
     match field {
         "health" => report.host.health.map(kebab),
+        "clock" => report.host.detector.clock.map(kebab),
         "role" => e.role.map(role_label).map(str::to_owned),
         "volume_state" => e.volume_state.map(volume_state_label).map(str::to_owned),
         "serving" => e.serving.map(serving_label).map(str::to_owned),
@@ -1022,9 +1063,11 @@ fn assert_wire_row(contract: &Value, row: &Value, bytes: &[u8], scope: &Value, e
     let field = row["field"].as_str().unwrap();
     let encoding = row["encoding"].as_str().unwrap();
     let width = match encoding {
-        "u8" | "count" | "zero" | "label" | "flags" | "known_flags" | "presence" => Some(1),
+        "u8" | "count" | "zero" | "label" | "flags" | "known_flags" | "presence" | "account" => {
+            Some(1)
+        }
         "u16" => Some(2),
-        "u32" | "magic" => Some(4),
+        "u32" | "known_u32" | "magic" => Some(4),
         "u64" => Some(8),
         "flagged_u32" => Some(5),
         "flagged_u64" => Some(9),
@@ -1040,8 +1083,10 @@ fn assert_wire_row(contract: &Value, row: &Value, bytes: &[u8], scope: &Value, e
         let path = path.strip_prefix("entries.").unwrap_or(path);
         path.split('.').try_fold(scope, |value, key| value.get(key))
     };
-    let parent = field.rsplit_once('.').map(|(parent, _)| parent);
-    if parent.is_some_and(|parent| at(parent) == Some(&Value::Null)) {
+    let mut above = std::iter::successors(field.rsplit_once('.'), |(parent, _)| {
+        parent.rsplit_once('.')
+    });
+    if above.any(|(parent, _)| at(parent) == Some(&Value::Null)) {
         assert!(
             bytes.iter().all(|&byte| byte == 0),
             "{field} under a null field"
@@ -1064,6 +1109,19 @@ fn assert_wire_row(contract: &Value, row: &Value, bytes: &[u8], scope: &Value, e
     let got = match encoding {
         "magic" => return assert_eq!(bytes, MAGIC),
         "zero" => return assert_eq!(bytes, [0]),
+        "zeros" => return assert!(bytes.iter().all(|&byte| byte == 0), "{field}"),
+        "account" => {
+            let witness = row["witness"].as_str().unwrap();
+            assert_eq!(bytes[0] >> 2, 0, "{field}");
+            let present = bytes[0] & 1 == 1;
+            assert_eq!(at(field) != Some(&Value::Null), present, "{field}");
+            let set = (bytes[0] & 2 != 0).then_some(true);
+            return assert_eq!(at(witness), Some(&json!(set)), "{witness}");
+        }
+        "known_u32" => match be(bytes) {
+            unknown if unknown == u64::from(u32::MAX) => Value::Null,
+            count => json!(count),
+        },
         "count" => return assert_eq!(usize::from(bytes[0]), entries),
         "presence" => {
             return assert_eq!(
@@ -1236,6 +1294,9 @@ fn assert_wire_table(contract: &Value) {
         for bit in row["after"].as_array().into_iter().flatten() {
             named.insert(bit.as_str().unwrap().to_owned());
         }
+        if let Some(witness) = row["witness"].as_str() {
+            named.insert(witness.to_owned());
+        }
         for part in ["label", "class"] {
             if let Some(label) = row[part]["field"].as_str() {
                 named.insert(label.to_owned());
@@ -1353,6 +1414,7 @@ fn fields_and_fixtures() {
         ("entry", ENTRY_LEN),
         ("entry_authority", AUTHORITY_LEN),
         ("entry_recovery", RECOVERY_LEN),
+        ("entry_ended_exit", ENDED_EXIT),
         ("tag", TAG_LEN),
         ("max_entries", MAX_ENTRIES),
         ("max_len", MAX_LEN),
@@ -1373,6 +1435,7 @@ fn fields_and_fixtures() {
         let bytes = unhex(case["bytes"].as_str().unwrap());
         let report = Reader::default().accept(&bytes, key_of).unwrap();
         let expected = HostReport {
+            schema: SCHEMA,
             writer: writer(next).envelope.id,
             sequence: next,
             sealed_at_us: SEALED,
@@ -1559,6 +1622,7 @@ fn fields_and_fixtures() {
         },
         VolumeEntry {
             retention: None,
+            witness: None,
             ..distinct()
         },
     ];
@@ -1820,7 +1884,7 @@ fn fields_and_fixtures() {
                 saturated: Some(0),
             },
             attaches: known(0, 3),
-            invalidations: known(0, 64),
+            invalidations: known(0, 4096),
             read_defects: Some(0),
             served: Some(0),
             absent_pairs: Some(0),
@@ -2088,6 +2152,11 @@ fn fields_and_fixtures() {
     );
     assert_eq!(ram("MemTotal: 4 kB\n"), Gauge::Unavailable);
     assert_eq!(
+        ram("MemTotal: 4 kB\nMemTotal: 8 kB\nMemAvailable: 0 kB\n"),
+        Gauge::Unavailable,
+        "a gauge that keeps the first or the last of two MemTotal lines reads a limit"
+    );
+    assert_eq!(
         ram("MemTotal: 4 kB\nMemAvailable: 0 kB\n"),
         known(4096, 4096)
     );
@@ -2197,11 +2266,8 @@ mod field_by_field {
             recovery: gauge()?,
         };
         let health = optional(&mut r, HEALTH)?;
-        let detector = Detector {
-            peers: take_members(&mut r)?,
-            self_suspect_us: take_u64(&mut r)?,
-            nominations: take_u64(&mut r)?,
-        };
+        let (peers, self_suspect_us, nominations) =
+            (take_members(&mut r)?, take_u64(&mut r)?, take_u64(&mut r)?);
         let (producer_missing, recovery_io) = (take_members(&mut r)?, take_gauge(&mut r)?);
         let stated = r.take::<20>()?;
         let len = usize::from(stated[0]);
@@ -2213,6 +2279,13 @@ mod field_by_field {
             }
             _ => return Err(ReportError::Field),
         };
+        let detector = Detector {
+            peers,
+            self_suspect_us,
+            nominations,
+            clock: optional(&mut r, CLOCK_TRUST)?,
+        };
+        let entries_refused = take_u64(&mut r)?;
         let mut entries: Vec<VolumeEntry> = Vec::with_capacity(count);
         for _ in 0..count {
             let entry = take_entry(&mut r)?;
@@ -2222,6 +2295,7 @@ mod field_by_field {
             entries.push(entry);
         }
         Ok(HostReport {
+            schema: SCHEMA,
             writer,
             sequence,
             sealed_at_us,
@@ -2233,6 +2307,7 @@ mod field_by_field {
                 producer_missing,
                 recovery_io,
                 instance,
+                entries_refused,
             },
             entries,
         })
@@ -2375,14 +2450,24 @@ mod field_by_field {
         if !(ordered && retained) {
             return Err(ReportError::Field);
         }
-        let retention = match (r.u8()?, r.take::<{ RETENTION - 1 }>()?) {
-            (0, rest) if rest == [0; RETENTION - 1] => None,
-            (1, rest) => {
+        let counted = |count: u32| (count != u32::MAX).then_some(u64::from(count));
+        let (retention, witness) = match (r.u8()?, r.take::<{ RETENTION - 1 }>()?) {
+            (0, rest) if rest == [0; RETENTION - 1] => (None, None),
+            (first @ (1 | 3), rest) => {
                 let mut rest = Bytes(&rest);
+                let first_damage = optional(&mut rest, DAMAGES)?;
+                let (installed, omitted, expired) = (rest.u32()?, rest.u32()?, rest.u32()?);
+                if rest.u32()? != 0 {
+                    return Err(ReportError::Flag);
+                }
+                if omitted != u32::MAX && expired != u32::MAX && expired > omitted {
+                    return Err(ReportError::Field);
+                }
                 let retention = Retention {
-                    first_damage: optional(&mut rest, DAMAGES)?,
-                    installed: rest.u64()?,
-                    omitted: rest.u64()?,
+                    first_damage,
+                    installed: counted(installed),
+                    omitted: counted(omitted),
+                    expired: counted(expired),
                     held_units: rest.u64()?,
                     failed_units: rest.u32()?,
                     unread_units: rest.u32()?,
@@ -2403,7 +2488,7 @@ mod field_by_field {
                 if !consistent {
                     return Err(ReportError::Field);
                 }
-                Some(retention)
+                (Some(retention), (first == 3).then_some(true))
             }
             _ => return Err(ReportError::Flag),
         };
@@ -2433,6 +2518,7 @@ mod field_by_field {
         let invalidations = take_gauge(r)?;
         let (read_defects, served) = (take_u64(r)?, take_u64(r)?);
         let absent_pairs = take_u64(r)?;
+        let ended_exit = take_ended_exit(r)?;
         Ok(VolumeEntry {
             volume,
             shard,
@@ -2454,6 +2540,8 @@ mod field_by_field {
             checkpoint_age_us,
             captures,
             exit,
+            ended_exit,
+            witness,
             pressure,
             registrants,
             hold,
@@ -2493,24 +2581,51 @@ mod field_by_field {
             }
         }
     }
+    fn take_ended_exit(r: &mut Bytes<'_>) -> Result<Option<EndedExit>, ReportError> {
+        let status = optional(r, EXITS)?;
+        let operation = r.take::<16>()?;
+        let (g, a) = (r.u32()?, r.u32()?);
+        let withdrawal = optional(r, WITHDRAWALS)?;
+        let Some(status) = status else {
+            let zero = operation == [0; 16] && (g, a) == (0, 0) && withdrawal.is_none();
+            return zero.then_some(None).ok_or(ReportError::Flag);
+        };
+        let operation = ExitOperation::new(operation).ok_or(ReportError::Field)?;
+        let tenure = ShardGeneration::new(g.into())
+            .zip(ActivatedEpoch::new(a))
+            .ok_or(ReportError::Field)?;
+        let ahead = matches!(
+            status,
+            ExitStatus::Received | ExitStatus::Draining | ExitStatus::Resumed(_)
+        );
+        if ahead {
+            return Err(ReportError::Field);
+        }
+        Ok(Some(EndedExit {
+            exit: Exit { operation, status },
+            tenure,
+            withdrawal,
+        }))
+    }
 }
 
 /// The offset of the first entry.
 const ENTRY: usize = HEADER_LEN + HOST_LEN;
 /// The offset of the host part's health label.
 const HEALTH_AT: usize = 204;
+const CLOCK_AT: usize = 294;
 /// The flag and zero bytes of the header and host part: the zero byte, the digest flag and the gauge flags.
-const HOST: [usize; 15] = [
-    47, 52, 85, 102, 119, 136, 153, 170, 187, 204, 205, 222, 231, 240, 257,
+const HOST: [usize; 17] = [
+    47, 52, 85, 102, 119, 136, 153, 170, 187, 204, 205, 222, 231, 240, 257, 294, 295,
 ];
 /// The label and flag bytes of an entry, from its start: role, the seven label bytes, the flags of the Report age,
 /// own-record count, checkpoint, checkpoint age and capture counts, the exit code and the four gauge flags; then the
 /// twelve label bytes and the second flags byte of the recovery part, the flags of the attempt count, the age and
 /// the five times, the retention flag and its first-damage label, and the flags of the remaining gauges and counts.
-const LABELS: [usize; 56] = [
+const LABELS: [usize; 58] = [
     26, 35, 36, 37, 38, 39, 40, 41, 42, 51, 56, 77, 86, 95, 104, 121, 138, 155, 172, 189, 190, 191,
     192, 193, 194, 195, 196, 197, 198, 199, 200, 201, 202, 207, 216, 225, 234, 243, 252, 261, 262,
-    335, 352, 361, 378, 387, 404, 413, 422, 431, 440, 457, 474, 491, 500, 509,
+    335, 352, 361, 378, 387, 404, 413, 422, 431, 440, 457, 474, 491, 500, 509, 518, 543,
 ];
 
 /// REPORT-AUTHENTICATED and REPORT-BOUNDED: a flipped bit refuses with `Magic`, `Schema` or `Length` in the header
@@ -2553,9 +2668,8 @@ fn mac_and_bounds() {
         flipped[at] ^= 1;
         let expected = match at {
             0..4 => ReportError::Magic,
-            4..6 => ReportError::Schema {
-                found: u16::from_be_bytes([flipped[4], flipped[5]]),
-            },
+            4 => ReportError::Schema { found: 0x010a },
+            5 => ReportError::Schema { found: 11 },
             _ if at == HEADER_LEN - 2 => ReportError::Length,
             _ => ReportError::Tag,
         };
@@ -2605,7 +2719,7 @@ fn mac_and_bounds() {
     assert_eq!(refused, Err(SealError::Entries));
     let mut counted = body(&writer(1), &state, &full, SEALED);
     counted.extend([0; TAG_LEN]);
-    assert_eq!(counted.len(), report_len(MAX_ENTRIES + 1));
+    assert_eq!(counted.len(), report_len(MAX_ENTRIES + 1, ENTRY_LEN));
     let calls = Cell::new(0);
     let refused = Reader::default().accept(&retagged(counted), |host| {
         calls.set(calls.get() + 1);
@@ -2695,7 +2809,7 @@ fn mac_and_bounds() {
         move |b: &mut [u8]| b[at..at + 8].copy_from_slice(&value.to_be_bytes())
     };
     let (full, bare) = (&full[..], &bare[..]);
-    let rules: [(&[u8], Edit, ReportError); 44] = [
+    let rules: [(&[u8], Edit, ReportError); 47] = [
         (full, Box::new(|b| b[HEADER_LEN - 1] = 1), ReportError::Flag),
         (full, Box::new(u64_at(30, 0)), ReportError::Field),
         (full, Box::new(|b| b[52] = 2), ReportError::Flag),
@@ -2743,6 +2857,9 @@ fn mac_and_bounds() {
         ),
         (full, Box::new(|b| b[ENTRY + 121] = 2), ReportError::Flag),
         (full, Box::new(|b| b[HEALTH_AT] = 3), ReportError::Flag),
+        (full, Box::new(|b| b[CLOCK_AT] = 3), ReportError::Flag),
+        (full, Box::new(|b| b[CLOCK_AT + 1] = 2), ReportError::Flag),
+        (bare, Box::new(|b| b[CLOCK_AT + 9] = 1), ReportError::Flag),
         (bare, Box::new(|b| b[223] = 1), ReportError::Flag),
         (full, Box::new(u64_at(241, 2)), ReportError::Field),
         (full, Box::new(u64_at(258, u64::MAX)), ReportError::Field),
@@ -2785,7 +2902,8 @@ fn mac_and_bounds() {
         assert_eq!(Reader::default().accept(&bytes, key_of), expected, "{case}");
     };
     let checked = LABELS.iter().chain(&[
-        0, 25, 34, 50, 55, 60, 85, 94, 103, 120, 129, 137, 206, 215, 224, 270, 343, 351, 412, 508,
+        0, 25, 34, 50, 55, 60, 85, 94, 103, 120, 129, 137, 206, 215, 224, 266, 270, 274, 275, 278,
+        343, 351, 412, 508, 510, 525, 529, 533,
     ]);
     // The four values every byte takes hold neither the flip bit nor the `unverified` withdrawal code, so two more
     // edits write them: each kind then pairs the label with every serving, flag and refusal byte, and the withdrawn
@@ -3113,11 +3231,12 @@ fn write_paths(sources: &[(String, String)]) -> Vec<(String, &'static str)> {
 /// that build a candidate's report, the host agent and link that build and carry a host's entries, the standby's
 /// wait that builds its own entry, and the deploy gate and its phase, which grade admitted actions from accepted
 /// reports.
-const READERS: [&str; 16] = [
+const READERS: [&str; 18] = [
     "failover/report.rs",
     "failover/report/status/build.rs",
     "failover/standbys.rs",
     "failover/standbys/population_kani.rs",
+    "failover/loss_kani.rs",
     "failover/reconcile.rs",
     "net/owner.rs",
     "failover/zone_loop/evidence.rs",
@@ -3127,6 +3246,7 @@ const READERS: [&str; 16] = [
     "host/link.rs",
     "host/agent.rs",
     "host/recover.rs",
+    "host/incarnation.rs",
     "failover/rollout/gate.rs",
     "failover/rollout/grade.rs",
     "failover/zone_loop/deploy.rs",
@@ -3272,6 +3392,21 @@ fn no_production_source_outside_the_status_module_reads_a_status() {
         );
     }
     assert_eq!(status_readers(sources), Vec::<String>::new());
+    let stamp_readers: Vec<&str> = sources
+        .iter()
+        .filter(|(path, text)| {
+            let module = path.starts_with("crates/kestrike/src/failover/report/status/");
+            let mut tokens = crate::oracle::guard_tests::tokens(text).into_iter();
+            !test_source(path) && !module && tokens.any(|token| token == "sealed_at")
+        })
+        .map(|(path, _)| path.as_str())
+        .collect();
+    assert_eq!(
+        stamp_readers,
+        ["crates/kestrike-reconciler/src/status.rs"],
+        "the reconciler's read of the last seal stamp in its state directory is the one production call of \
+         StatusKey::sealed_at"
+    );
     let plant = |text: &str| (run.to_owned(), text.to_owned());
     for named in [
         "// a StatusReader in prose",
@@ -3393,6 +3528,35 @@ fn a_sealed_schema_4_report_refuses_by_schema() {
 }
 
 #[test]
+fn a_sealed_schema_8_report_refuses_by_schema() {
+    let contract = contract();
+    let refusal = &contract["refusals"]["schema-8"];
+    assert_eq!(refusal["error"], "schema 8");
+    let bytes = unhex(refusal["bytes"].as_str().unwrap());
+    assert_eq!(
+        (&bytes[..6], bytes.len()),
+        (&b"HRPT\0\x08"[..], 48 + 246 + 518 + 32)
+    );
+    let (body, tag) = bytes.split_at(bytes.len() - TAG_LEN);
+    assert_eq!(hmac(&ReportKey::derive(&KEY).0, &[DOMAIN, body]), tag);
+    let (state, entries) = owner_serving();
+    let mut reader = Reader::default();
+    reader.accept(&sealed(1, &state, &entries), key_of).unwrap();
+    let kept = boots(&reader, host(WRITER_HOST)).to_vec();
+    let calls = Cell::new(0);
+    let refused = reader.accept(&bytes, |host| {
+        calls.set(calls.get() + 1);
+        key_of(host)
+    });
+    assert_eq!(
+        (refused, calls.get()),
+        (Err(ReportError::Schema { found: 8 }), 0)
+    );
+    assert_eq!(boots(&reader, host(WRITER_HOST)), kept);
+    assert_eq!(reader.seen.len(), 1);
+}
+
+#[test]
 fn a_sealed_schema_6_report_refuses_by_schema() {
     let contract = contract();
     let refusal = &contract["refusals"]["schema-6"];
@@ -3424,7 +3588,7 @@ fn a_sealed_schema_6_report_refuses_by_schema() {
 #[test]
 fn the_stated_instance_round_trips_and_a_field_that_is_no_instance_id_refuses() {
     let (state, entries) = owner_serving();
-    let at = HEADER_LEN + HOST_LEN - 20;
+    let at = HEADER_LEN + HOST_LEN - 30;
     assert_eq!(at, 48 + 226);
     for stated in [Some(STATED), Some("i-01234567"), None] {
         let host = HostState {
@@ -3804,7 +3968,11 @@ fn a_reader_of_the_schema_before_the_class_refuses_each_class_s_report_at_the_sc
         let calls = Cell::new(0);
         let refused = authenticated(
             &bytes,
-            (MAGIC, SCHEMA_BEFORE_THE_CLASS, DOMAIN),
+            (
+                MAGIC,
+                (SCHEMA_BEFORE_THE_CLASS, SCHEMA_BEFORE_THE_CLASS),
+                DOMAIN,
+            ),
             |bytes| layout(bytes, TAG_LEN).map(drop),
             |host| {
                 calls.set(calls.get() + 1);
@@ -3870,6 +4038,18 @@ fn largest(at: usize) -> VolumeEntry {
             operation: operation(0xFF),
             status: *EXITS.last().unwrap(),
         }),
+        ended_exit: Some(EndedExit {
+            exit: Exit {
+                operation: operation(0xFF),
+                status: *EXITS.last().unwrap(),
+            },
+            tenure: (
+                ShardGeneration::new(u32::MAX.into()).unwrap(),
+                ActivatedEpoch::new(ActivatedEpoch::MAX).unwrap(),
+            ),
+            withdrawal: last(WITHDRAWALS),
+        }),
+        witness: Some(true),
         pressure: Pressure {
             frontier: top,
             ancestry: top,
@@ -3907,8 +4087,9 @@ fn largest(at: usize) -> VolumeEntry {
         },
         retention: Some(Retention {
             first_damage: Some(Damage::Content),
-            installed: u64::MAX,
-            omitted: u64::MAX,
+            installed: Some(u64::from(u32::MAX - 1)),
+            omitted: Some(u64::from(u32::MAX - 1)),
+            expired: Some(u64::from(u32::MAX - 1)),
             held_units: u64::MAX,
             failed_units: u32::MAX,
             unread_units: u32::MAX,
@@ -3972,6 +4153,7 @@ fn a_maximum_report_seals_and_accepts_at_max_len() {
             },
             self_suspect_us: Some(u64::MAX),
             nominations: Some(u64::MAX),
+            clock: CLOCK_TRUST.last().copied(),
         },
         producer_missing: Members::Known {
             used: u64::MAX,
@@ -3979,6 +4161,7 @@ fn a_maximum_report_seals_and_accepts_at_max_len() {
         },
         recovery_io: top,
         instance: InstanceId::new(STATED),
+        entries_refused: Some(u64::MAX),
     };
     let entries: Vec<VolumeEntry> = (0..MAX_ENTRIES).map(largest).collect();
     let flipped = largest(0);
@@ -4006,6 +4189,7 @@ fn a_maximum_report_seals_and_accepts_at_max_len() {
     assert_eq!(bytes.len(), MAX_LEN);
     let report = Reader::default().accept(&bytes, key_of).unwrap();
     let expected = HostReport {
+        schema: SCHEMA,
         writer: writer(1).envelope.id,
         sequence: u64::MAX - 1,
         sealed_at_us: u64::MAX,
@@ -5390,6 +5574,53 @@ fn a_draining_exit_withdraws_and_a_resumed_one_keeps_its_reason() {
     assert_eq!(status(&resumed), store, "a resumed exit has ended");
 }
 
+#[test]
+fn a_later_tenure_reads_overtaken_behind_a_first_answer_that_refused_and_ahead_of_every_answer() {
+    type Observe = fn(&mut ExitTracker, &AuthorityReport, Option<&ShardRecord>);
+    let serving = authority(serving::State::Serving, 2, None);
+    let planned = authority(serving::State::Withdrawn, 2, Some(Cause::Planned));
+    let later = ShardRecord {
+        attempts: 2,
+        ..shard_record(3)
+    };
+    let status = |tracker: &ExitTracker| tracker.last().map(|exit| exit.status);
+    let rows: [(&[bool], ExitStatus, ExitStatus); 5] = [
+        (&[], ExitStatus::Exited, ExitStatus::Overtaken),
+        (&[false], ExitStatus::Exited, ExitStatus::Exited),
+        (&[true], ExitStatus::Overtaken, ExitStatus::Overtaken),
+        (&[false, true], ExitStatus::Exited, ExitStatus::Exited),
+        (&[true, false], ExitStatus::Overtaken, ExitStatus::Overtaken),
+    ];
+    for (answers, committed, outstanding) in rows {
+        let modes: [(&str, Observe, ExitStatus); 2] = [
+            ("committed", ExitTracker::observe_handoff, committed),
+            ("outstanding", ExitTracker::observe_outstanding, outstanding),
+        ];
+        for (mode, observe, expected) in modes {
+            let mut tracker = ExitTracker::new(later.shard, later.owner);
+            tracker.received(operation(0xC3), &serving);
+            observe(&mut tracker, &planned, None);
+            for &refused in answers {
+                tracker.transfer_answered(refused);
+            }
+            let withdrawn = Some(ExitStatus::Withdrawn);
+            assert_eq!(status(&tracker), withdrawn, "{mode} {answers:?}");
+            observe(&mut tracker, &planned, Some(&later));
+            assert_eq!(status(&tracker), Some(expected), "{mode} {answers:?}");
+            tracker.transfer_answered(true);
+            observe(&mut tracker, &planned, Some(&later));
+            assert_eq!(status(&tracker), Some(expected), "{mode} {answers:?}");
+            tracker.received(operation(0xD4), &serving);
+            tracker.observe_handoff(&planned, Some(&later));
+            assert_eq!(
+                status(&tracker),
+                Some(ExitStatus::Exited),
+                "a second request"
+            );
+        }
+    }
+}
+
 /// Under a handoff a record of the tracked shard at the receipt's generation and owner but a later `E` supersedes the
 /// withdrawn tenure and exits the request, and only the receipt's own `(g, owner, E)` sets it waiting. Outside a
 /// handoff the same later record of this host sets the withdrawn request waiting, as a same-host restart's does.
@@ -5785,8 +6016,9 @@ fn a_held_load_entry_is_one_closed_shape_the_codec_carries() {
     );
     let account = Retention {
         first_damage: None,
-        installed: 0,
-        omitted: 0,
+        installed: Some(0),
+        omitted: Some(0),
+        expired: None,
         held_units: 0,
         failed_units: 0,
         unread_units: 0,
@@ -5922,8 +6154,9 @@ fn a_held_load_entry_is_one_closed_shape_the_codec_carries() {
 pub(crate) fn undamaged(omitted: u64) -> Retention {
     Retention {
         first_damage: None,
-        installed: 0,
-        omitted,
+        installed: Some(0),
+        omitted: Some(omitted),
+        expired: None,
         held_units: 0,
         failed_units: 0,
         unread_units: 0,
@@ -6246,4 +6479,69 @@ fn an_entry_serves_from_its_serving_state_under_no_phase_and_under_each_phase_bu
             assert!(!entry(phase, state).in_service(), "{phase:?} {state:?}");
         }
     }
+}
+
+/// The digest of `contract`'s label tables, their first codes and its wire table, in that order.
+pub(crate) fn tables_digest(contract: &Value) -> String {
+    fn canonical(value: &Value, out: &mut String) {
+        match value {
+            Value::Object(map) => {
+                let mut keys: Vec<&String> = map.keys().collect();
+                keys.sort_unstable();
+                out.push('{');
+                for key in keys {
+                    out.push_str(&Value::from(key.as_str()).to_string());
+                    out.push(':');
+                    canonical(&map[key], out);
+                    out.push(',');
+                }
+                out.push('}');
+            }
+            Value::Array(items) => {
+                out.push('[');
+                for item in items {
+                    canonical(item, out);
+                    out.push(',');
+                }
+                out.push(']');
+            }
+            scalar => out.push_str(&scalar.to_string()),
+        }
+    }
+    let mut text = String::new();
+    for part in ["labels", "label_first_code", "wire"] {
+        canonical(&contract[part], &mut text);
+    }
+    (Sha256::digest(text.as_bytes()).iter())
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+const TABLES: (u16, &str) = (
+    10,
+    "692faaab3b9202e96e7e08b87d985bfb1fc5019c1ae4b701e6ca7225d74e890c",
+);
+
+#[test]
+fn the_label_tables_and_the_wire_table_change_only_with_the_schema() {
+    let contract = contract();
+    let digest = tables_digest(&contract);
+    assert_eq!(
+        (SCHEMA, digest.as_str()),
+        TABLES,
+        "a label table, a first code or a wire row of the report changed: the schema's number moves with it, and \
+         this pin moves with the schema"
+    );
+    let mut added = contract.clone();
+    let checks = added["labels"]["recovery.check"].as_array_mut().unwrap();
+    checks.push("a-later-label".into());
+    assert_ne!(tables_digest(&added), digest, "a label added to one table");
+    let mut widened = contract.clone();
+    let flags = widened["wire"]["entry"].as_array_mut().unwrap();
+    flags.swap(0, 1);
+    assert_ne!(
+        tables_digest(&widened),
+        digest,
+        "two wire rows in another order"
+    );
 }

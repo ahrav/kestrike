@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-reconciler-status-codec-bounded-labelled-and-authenticated-fourth",
+  "kind": "contract-change",
+  "changed": "The invariant of reconciler-status-codec-bounded-labelled-and-authenticated in verification/obligations.json names the migration of the mappings step from 3 to 4 as the operator's crossing of one host by step 9 of the wave runbook, where it named that migration as owed with the link, report, frame and checkpoint unit steps. The written list of breaks holds the mappings step under a migration of its own kind, a crossing, with the two rows of the step and the text that names the runbook step; the link, report, frame and checkpoint unit steps keep their owed migrations, and the status steps keep the evaluator's reader. The deploy gate's comparison is unchanged: the mappings family stays in the format table, and a build of mappings format 3 beside this build is refused in both orders.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "reconciler-status-codec-bounded-labelled-and-authenticated",
+    "reason": "Its invariant states the list of breaks with each break's migration. failover::rollout::tests::landed::the_last_landed_build_and_this_build_are_compatible_outside_the_recorded_breaks judges the copy of the last landed build against this build's table under the list and fails on a break that names no migration, a crossing among them. failover::rollout::tests::landed::an_owed_break_excuses_a_refusal_between_its_two_rows_alone holds an owed break, the last step of the link, to its two rows, and failover::rollout::tests::landed::a_crossing_break_excuses_a_refusal_between_its_two_rows_alone holds the mappings step from 3 to 4 to its two rows under a crossing. failover::rollout::tests::landed::the_mappings_break_s_road_names_the_wave_runbook_s_step_on_a_host_s_crossing reads the wave runbook and fails where the text the break names is no step 9 of that runbook, and failover::rollout::tests::gate::a_start_and_a_rollback_across_the_mappings_step_from_3_to_4_are_refused_in_both_directions holds the gate's refusal of a Start and a Rollback across the step."
+  }
+}

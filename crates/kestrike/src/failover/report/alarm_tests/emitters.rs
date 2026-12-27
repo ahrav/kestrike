@@ -610,6 +610,7 @@ fn the_recorded_ancestry_gives_the_chain_row() {
 fn the_exit_tracker_gives_the_restarting_row() {
     use crate::failover::report::{Restart, VolumeEntry};
     use crate::failover::retire::Stale;
+    use crate::host::agent::tests::sealed_behind;
     let record = |generation: u64| ShardRecord {
         generation: crate::net::ownership::ShardGeneration::new(generation).unwrap(),
         ..crate::storage::store_tests::record()
@@ -640,17 +641,16 @@ fn the_exit_tracker_gives_the_restarting_row() {
             ExitStatus::Restarting(Restart::Refused(stale)),
             "{label}"
         );
-        assert_eq!(super::signal_on_entry(row, entry(&refused)), label);
-        assert_eq!(
-            super::fired_on_entries(row, &[entry(&refused)]),
-            1,
-            "{label}"
-        );
+        let sealed = sealed_behind(entry(&refused));
+        assert_eq!(super::signal_on_entry(row, sealed[1]), label);
+        assert_eq!(super::fired_on_entries(row, &sealed), 1, "{label}");
     }
     let mut exited = received();
     exited.observe(&withdrawn, Some(&record(4)));
     assert_eq!(status(&exited), controls::exit_restarting().clean);
-    assert_eq!(super::fired_on_entries(row, &[entry(&exited)]), 0);
+    let sealed = sealed_behind(entry(&exited));
+    assert_eq!(super::signal_on_entry(row, sealed[1]), "exited");
+    assert_eq!(super::fired_on_entries(row, &sealed), 0);
 }
 
 /// `exit-stuck`: an exit request whose authority withdrew, with the shard record still naming the tenure it was
@@ -846,6 +846,7 @@ mod survey {
             exposure_us: Some(1),
             overdue,
             unserved: None,
+            moved: None,
         }
     }
 
@@ -870,6 +871,7 @@ mod survey {
     /// Shard 1's records owned by host 11 with `change` applied, on the restart fixture's volume.
     pub(super) fn records(change: impl FnOnce(&mut ShardRecords)) -> ShardRecords {
         let mut records = ShardRecords {
+            receipt_version: None,
             record: ShardRecord {
                 shard: Shard::new(1).unwrap(),
                 owner: host(11),
@@ -882,6 +884,7 @@ mod survey {
             spare: None,
             receipt: None,
             replacement: None,
+            page_zero: None,
             entries: Vec::new(),
             held: false,
             unsent: false,
@@ -911,6 +914,7 @@ mod survey {
             held,
             released: false,
             fence: None,
+            cause: crate::failover::loss::Cause::Loss,
             judged: None,
         }
     }
@@ -1238,6 +1242,13 @@ fn the_status_builder_gives_the_status_rows() {
             refusals(None, Refused::Schema)
         ),
         controls::report_schema()
+    );
+    assert_eq!(
+        twin(
+            refusals(Some(ReportError::Flag), Refused::Flag),
+            refusals(None, Refused::Flag)
+        ),
+        controls::report_label()
     );
     let stale = |serving| {
         let mut entry = super::controls::owner();
@@ -1590,10 +1601,23 @@ fn the_status_builder_gives_the_owner_ended_and_held_fresh_rows() {
 /// so a gate halted past its progress bound reads `halted` and a verifying gate the clean value.
 #[test]
 fn the_status_builder_gives_the_wave_halted_row() {
-    use crate::failover::rollout::{Reason, State};
+    use crate::failover::rollout::{GateReading, Reason, State};
     let gate = |state, reason| {
         let mut status = survey::zone(Some(0));
-        status.gate = Some((state, reason));
+        status.gate = Some(GateReading {
+            state,
+            reason,
+            hold_alarm: false,
+            unreleased: 0,
+            transfers: 0,
+            moves: 0,
+            rebuilt: true,
+            halt: None,
+            abandoned: Vec::new(),
+            abandoned_omitted: 0,
+            abandoned_rows: 0,
+            release: None,
+        });
         let bounds = crate::failover::bounds::Bounds::new(8, 2, 100, 10, 20, 5).unwrap();
         let tally = crate::storage::store::Tally::default();
         let clock = crate::failover::report::status::Clock {
@@ -1616,6 +1640,46 @@ fn the_status_builder_gives_the_wave_halted_row() {
     let halted = gate(State::Halted, Some(Reason::ProgressUnverified));
     let verifying = gate(State::Verifying, None);
     assert_eq!(twin(halted, verifying), controls::wave_halted());
+}
+
+#[test]
+fn the_status_builder_gives_the_wave_held_row() {
+    use crate::failover::rollout::{GateReading, Reason, State};
+    let alarm = |hold_alarm| {
+        let mut status = survey::zone(Some(0));
+        status.gate = Some(GateReading {
+            state: State::Held,
+            reason: Some(Reason::Authorization),
+            hold_alarm,
+            unreleased: 0,
+            transfers: 0,
+            moves: 0,
+            rebuilt: true,
+            halt: None,
+            abandoned: Vec::new(),
+            abandoned_omitted: 0,
+            abandoned_rows: 0,
+            release: None,
+        });
+        let bounds = crate::failover::bounds::Bounds::new(8, 2, 100, 10, 20, 5).unwrap();
+        let tally = crate::storage::store::Tally::default();
+        let clock = crate::failover::report::status::Clock {
+            now_us: 5,
+            fresh_us: FRESH_US,
+            stuck_us: STUCK_US,
+        };
+        let mut memory = Memory::default();
+        let builder = Builder::new(
+            (crate::failover::standbys::Zone(1), &status),
+            std::iter::empty(),
+            &mut memory,
+            &bounds,
+            (crate::storage::store::Alarm::Clear, &tally),
+            clock,
+        );
+        builder.finish().gate_hold_alarm
+    };
+    assert_eq!(twin(alarm(true), alarm(false)), controls::wave_held());
 }
 
 /// `owner-ended-fault` and `metadata-unsupported`: the labels the report derives give each row's control pair. An

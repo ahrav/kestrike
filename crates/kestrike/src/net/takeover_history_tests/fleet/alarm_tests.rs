@@ -1652,6 +1652,10 @@ fn a_warm_up_status_neither_counts_nor_ends_a_silent_run_and_a_quiet_status_ends
         part.rows.retain(|row| row.class == Class::Silent);
         part.classes = [0; CLASSES.len()];
         part.classes[silent] = 1;
+        (
+            part.owners_lost_unfenced,
+            part.owners_lost_unfenced_replaced,
+        ) = (0, 0);
         part
     };
     let (zone, shard) = (part().zone, part().rows[0].shard);
@@ -2149,7 +2153,7 @@ fn a_due_report_a_hosts_writer_refuses_in_a_run_fails_the_alarm_verdict() {
 /// The catalog rows, in catalog order, that no judged scenario's expected set holds and that [`alarms::IDLE`] does
 /// not hold: the fleet's alarm oracle judges each of them by its absence alone, as an extra row of a run that fires
 /// it.
-const UNJUDGED: [&str; 51] = [
+const UNJUDGED: [&str; 54] = [
     "hold-recorded-holder",
     "hold-no-holder",
     "hold-store",
@@ -2175,6 +2179,7 @@ const UNJUDGED: [&str; 51] = [
     "replacement-issued",
     "replacement-exhausted",
     "report-schema",
+    "report-label",
     "stale-serving",
     "shard-recovering",
     "sources-unread",
@@ -2189,6 +2194,7 @@ const UNJUDGED: [&str; 51] = [
     "store-unknown-rate-reconciler",
     "registrant-ended",
     "withdrawn-unverified",
+    "wave-held",
     "fresh-held-operator",
     "instances-unread",
     "volumes-unread",
@@ -2200,6 +2206,7 @@ const UNJUDGED: [&str; 51] = [
     "metadata-unsupported",
     "owner-lost-unfenced",
     "absent-pair",
+    "first-format-held",
     "record-uncompletable",
 ];
 

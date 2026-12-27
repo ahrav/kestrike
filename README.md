@@ -75,6 +75,13 @@ cargo build --locked --release -p kestrike --bins      # target/release/kestrike
 cargo build --locked --release -p kestrike-aws --bins  # target/release/kestrike-owner
 ```
 
+A build whose command gives no `KESTRIKE_SOURCE_REVISION`, as each command
+of this section, records no source revision, so each of the five programs of
+the second command answers `--version` with the word `unrecorded` and a
+receipt of `kestrike-soak` holds that word as its `revision`:
+`crates/kestrike/help/kestrike-bind.md` gives the build command that records
+the revision.
+
 Build the C library with its own command, the first above, as
 `crates/kestrike-c/src/lib.rs` says: a build of the whole workspace can give
 another artifact. `kestrike-measure` is built only with the feature `measure`,

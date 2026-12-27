@@ -49,10 +49,20 @@
  * a host gives the library an error stream that cannot reach that limit, or
  * sets the action of SIGXFSZ to ignore ahead of kestrike_start. The two
  * signals bind every write of the library to the error stream but the line
- * of a refused load and the
- * notices written through the hold, whose thread first blocks both: the
- * notice of a start that holds, and the notice of a containment, which the
- * hosted client writes where the port's stop stays unproven, where the
+ * of a refused load, the writes of the polling thread, the native log of a
+ * port's recovery first among them, and the notices written through the
+ * hold: of the writes this comment names, they bind the report of a panic
+ * on the calling thread alone. The polling thread blocks both on itself as
+ * the first act of its body, and SIGTTOU with them, so it writes its log,
+ * and the report of a panic of its own, with the three blocked: a write of
+ * that thread that one of the two would answer fails as a write, and its
+ * line of a process in the background of a terminal that has TOSTOP set
+ * goes to that terminal and stops no thread. The thread of a notice written
+ * through the hold first blocks both, and
+ * SIGTTOU with them, so that a notice of a process in the background of a
+ * terminal that has TOSTOP set goes to that terminal and stops no thread:
+ * the notice of a start that holds, and the notice of a containment, which
+ * the hosted client writes where the port's stop stays unproven, where the
  * teardown passes its deadline, and where a recovery of the port in place
  * passes its own. The first line of a containment's notice speaks of a stop
  * in each of the three, and the notice can come while the runtime serves: it
@@ -90,8 +100,12 @@ extern "C" {
 /*
  * A panic inside the call, which the library caught: the library is built
  * with panics that unwind and compiles under no other strategy. The panic's
- * report is written to the error stream ahead of this return, so a host
- * that reads this number kept that stream readable or SIGPIPE ignored. From
+ * report is written to the error stream ahead of this return. Where the
+ * calling thread panicked, that thread wrote the report, so a host that
+ * reads this number for such a panic kept that stream readable or SIGPIPE
+ * ignored. Where the polling thread panicked, it wrote its report with
+ * SIGXFSZ, SIGPIPE and SIGTTOU blocked on itself, so there the number says
+ * nothing of the stream. From
  * kestrike_start or
  * kestrike_stop it says that the polling thread may have ended with no
  * release run: the process then stays alive until the host or the device is
@@ -127,11 +141,13 @@ extern "C" {
  * not enter the environment's native initialization, whose probe maps,
  * enables and resets the function, and touched no function.
  * KESTRIKE_START_STAGE_ENVIRONMENT: this call did not enter that
- * initialization, or the function's bus mastering read off, by a read where
- * the library made no write. KESTRIKE_START_STAGE_REGISTRATION through
+ * initialization, or the function's bus mastering read off with no
+ * request of its own pending, by reads where the library made no write.
+ * KESTRIKE_START_STAGE_REGISTRATION through
  * KESTRIKE_START_STAGE_DRIVER, by their numbers: the function's bus
- * mastering read off, by a proven stop of the port, by the library's own
- * clear read back, or by a read where the library made no write. The
+ * mastering read off with no request of its own pending, by a proven stop
+ * of the port, by the library's own clear read back, or by a read where
+ * the library made no write. The
  * library clears a function's bus mastering only where a port of this
  * start's environment holds the function; where none does, it writes
  * nothing and reads the function's command register once. So behind each
@@ -205,9 +221,10 @@ extern "C" {
 /* `slots` */
 #define KESTRIKE_START_CONFIG_SLOTS 124
 /*
- * The polling thread: the operating system refused it, its core is
- * unreadable, or it is allowed a CPU at or above the native environment's
- * limit on a core's number and none below it.
+ * The polling thread: the operating system refused it, or refused it the
+ * block of its three write signals, its core is unreadable, or it is
+ * allowed a CPU at or above the native environment's limit on a core's
+ * number and none below it.
  */
 #define KESTRIKE_START_STAGE_THREAD 200
 /* The sixteen stages of the dataplane's bring-up, in the start's order. */
@@ -342,6 +359,12 @@ extern "C" {
  * frames the request sends, and the library tells no key from the
  * principal's credential, which has the same length: the credential is
  * never passed as a key.
+ *
+ * The first eight bytes of a key choose the one coverage page of its shard
+ * that holds the intervals of the key's invalidates, and a page that fills
+ * refuses every put of its keys from then on. A caller forms a key as a
+ * hash of its own name for the object, which spreads its keys over the
+ * pages.
  */
 #define KESTRIKE_OBJECT_KEY_LEN 32
 
@@ -739,14 +762,16 @@ uint32_t kestrike_version(void);
  *     KESTRIKE_START_STAGE_ENVIRONMENT
  *                               may end: this call did not enter that
  *                               initialization, or the network function's
- *                               bus mastering read off, by a read where
- *                               the library made no write. Where neither
+ *                               bus mastering read off with no request of
+ *                               its own pending, by reads where the
+ *                               library made no write. Where neither
  *                               holds, the call does not return
  *     KESTRIKE_START_STAGE_REGISTRATION through
  *     KESTRIKE_START_STAGE_DRIVER, by their numbers
  *                               may end: the network function's bus
- *                               mastering read off, by a proven stop of
- *                               the port, by the library's own clear read
+ *                               mastering read off with no request of its
+ *                               own pending, by a proven stop of the
+ *                               port, by the library's own clear read
  *                               back, or by a read where the library made
  *                               no write. Where none shows it, the call
  *                               does not return
@@ -757,8 +782,9 @@ uint32_t kestrike_version(void);
  *   kestrike_stop returns
  *     KESTRIKE_OK               may end, whatever the report reads: the
  *                               network function's bus mastering read
- *                               off, by a proven stop of the port or by
- *                               the library's own clear read back. Where
+ *                               off with no request of its own pending,
+ *                               by a proven stop of the port or by the
+ *                               library's own clear read back. Where
  *                               neither shows it, the call does not
  *                               return. `held` names what the process
  *                               keeps until it ends
@@ -799,21 +825,30 @@ uint32_t kestrike_version(void);
  *
  * The call does not return where the start ends at or behind the
  * environment's native initialization with no stop of a port proven and the
- * network function's bus mastering is not shown off. Where a port of the
+ * network function is not shown stopped: its bus mastering off and, read
+ * behind that, no request of its own pending. Where a port of the
  * start's environment holds the function, the library clears its bus
  * mastering through the function's command register, once, and reads the
  * clear back; where none does, it writes nothing and reads that register
- * once. Where neither shows bus mastering off, a thread of the library's
+ * once. Behind either it reads the function's Transactions Pending bit
+ * until it reads clear, at most 100 times, 10 ms apart. Where bus
+ * mastering is not shown off, or that bit stays set or cannot be read, a
+ * thread of the library's
  * own parks for the life of the process, and the call waits on it and
  * writes nothing into `result`. Ahead of the park that thread attempts one
  * line on the error stream, at most once, `kestrike: the client's network
  * function may still reach memory: no stop of its port is proven, and the
  * clear of its bus mastering did not read back; custody stays held until
- * the host is contained`, in the same words where no clear was made. The
- * attempt is skipped where that thread cannot first block the two signals
- * such a write can raise whose default action would end the process there,
- * SIGXFSZ and SIGPIPE, and a stream that does not take the line gets no
- * second attempt. The same attempt writes a second line behind the first,
+ * the host is contained`, in the same words where no clear was made, and
+ * where the clear read back and a request of the function's own stayed
+ * pending or could not be read. The
+ * attempt is skipped where that thread cannot first block the three
+ * signals such a write can raise: SIGXFSZ and SIGPIPE, whose default
+ * action would end the process there, and SIGTTOU, whose default action
+ * would stop it where the line goes to a terminal that has TOSTOP set and
+ * the process runs in that terminal's background. A stream that does not
+ * take the line gets no second attempt. The same attempt writes a second
+ * line behind the first,
  * `kestrike: SIGKILL, another fatal signal or a unit's stop timeout ends
  * this custody, and none of them proves the device contained`. Ahead of the
  * attempt, and where the attempt is skipped, the thread sets the action of
@@ -861,8 +896,9 @@ int32_t kestrike_start(const kestrike_config *config,
  * behind a proven stop of the port, or holds the recovery watchdog's
  * thread where a recovery of the port in place passed its own deadline.
  * The second is the function in reach: the
- * polling thread parks because the network function's bus mastering could
- * not be shown off behind a release with no proven stop of the port. In
+ * polling thread parks because the network function could not be shown
+ * stopped, its bus mastering off and no request of its own pending,
+ * behind a release with no proven stop of the port. In
  * both cases the parking thread sets the action of SIGINT, SIGHUP and
  * SIGQUIT to ignore for the whole process, as the head of this file states.
  * A program ends
@@ -1002,6 +1038,18 @@ typedef struct kestrike_lend_result {
  * time to live in milliseconds and is not zero. `intended_us` is the
  * caller's own instant, carried to the completion unread, and `deadline_us`
  * an instant on the runtime's clock behind the call.
+ *
+ * `version` is the cache version of the bytes: the number the caller's
+ * source gives the state of the object that the bytes were read from,
+ * taken in one snapshot with them. The caller counts a key's versions from
+ * 1 and raises the number with each change of the object. The owner holds
+ * a put's version against the intervals of the key's invalidates and
+ * compares it with no stored object: a put the owner publishes replaces
+ * the key's object whatever version that object carries, a higher one
+ * among them. A late put of bytes read earlier therefore replaces newer
+ * ones and ends KESTRIKE_OUTCOME_PUBLISHED. An invalidate alone keeps a
+ * version out, and a caller counts on it from that invalidate's
+ * KESTRIKE_OUTCOME_ACKNOWLEDGED on, as kestrike_invalidate states.
  */
 typedef struct kestrike_put {
 	const uint8_t *key;
@@ -1012,6 +1060,39 @@ typedef struct kestrike_put {
 	uint32_t body_len;
 	uint32_t ttl_ms;
 } kestrike_put;
+
+/*
+ * Each row pairs a completion's wire `status` number with its engine name.
+ *
+ *    1  Missing
+ *    2  Expired
+ *    3  Contended
+ *    4  LeasePressure
+ *    5  ObjectPressure
+ *    6  ReceivePressure
+ *    7  RequestPressure
+ *    8  RetransmissionPressure
+ *    9  StoragePressure
+ *   10  ReadOpsPressure
+ *   11  TooLarge
+ *   12  ClockUnavailable
+ *   13  Closed
+ *   14  DeviceError
+ *   15  Short
+ *   16  IntegrityError
+ *   17  TimedOut
+ *   18  Cancelled
+ *   19  OwnerUnavailable
+ *   20  SessionMismatch
+ *   21  ConflictingRequest
+ *   22  CounterExhausted
+ *   23  InvalidRequest
+ *   24  UnknownOutcome
+ *   25  InProgress
+ *   26  PermissionDenied
+ *   27  AttemptExhausted
+ *   28  ConflictingData
+ */
 
 /*
  * One request's completion: its one answer.
@@ -1114,6 +1195,21 @@ int32_t kestrike_get(kestrike_handle_token handle, const uint8_t *key,
  * Submits an invalidate of the cache versions `low` through `high` of the
  * object under the KESTRIKE_OBJECT_KEY_LEN bytes at `key`. A null `key` is
  * refused.
+ *
+ * An invalidate the owner newly holds removes the key's object where its
+ * version is 0 or at or below `high`, leaves one at a higher version that
+ * the key's fences still admit, and fences the interval: the owner refuses
+ * each later put of the key at a version from `low` through `high`, and at
+ * version 0, and such a put ends KESTRIKE_OUTCOME_FAILED with wire
+ * status 3 where the refusal decides it ahead of its deadline.
+ * KESTRIKE_OUTCOME_ACKNOWLEDGED
+ * is the one outcome that shows the owner applied the invalidate, and an
+ * acknowledged interval stays fenced behind a restart of the owner and
+ * behind a takeover. A fenced interval stays fenced for good, so a caller
+ * invalidates no version above the one that a change of the object
+ * replaces. An interval whose `high` is UINT64_MAX fences every version
+ * from its `low` up: with a `low` of 0 or 1 it ends the caching of the key
+ * for good.
  */
 int32_t kestrike_invalidate(kestrike_handle_token handle, const uint8_t *key,
 			    uint64_t low, uint64_t high, uint64_t intended_us,
@@ -1192,7 +1288,10 @@ int32_t kestrike_take(kestrike_handle_token handle, kestrike_ticket ticket,
  * KESTRIKE_TAKEN_PENDING. A stop that gave its outcome and a cancel of the
  * request wake it; behind a stop whose report holds no outcome, and while a
  * stop does not return, a pending wait lasts to its request's deadline. A
- * caller held to the product's latency polls kestrike_take.
+ * caller held to the product's latency polls kestrike_take up to the
+ * request's deadline, where the take writes the terminal: a get that ends
+ * there is one its own wait ended, which kestrike_cancel tells from a
+ * cancelled one.
  */
 int32_t kestrike_wait(kestrike_handle_token handle, kestrike_ticket ticket,
 		      kestrike_taken *taken);
@@ -1204,6 +1303,31 @@ int32_t kestrike_wait(kestrike_handle_token handle, kestrike_ticket ticket,
  * take follows a cancel. It says nothing of the request's effect at the
  * owner: a cancelled put may still publish or have published, and an
  * invalidate that was sent may have applied.
+ *
+ * The client reads silence of the owner from a get whose first frame was
+ * sent and that its own wait ends, at its deadline or at the end of its
+ * fetch ladder, and from a put that a send call was offered a frame of and
+ * that no reply of the owner settled, which ends KESTRIKE_OUTCOME_UNKNOWN
+ * or, at its deadline, KESTRIKE_OUTCOME_EXPIRED, each with zero datagrams
+ * of the owner accepted since its admission. That silence opens a
+ * session again behind a restart of the owner in place. A get that a
+ * cancel ends ahead of its wait enters that reading from one boundary on,
+ * the configuration's `silence_floor_us`: where a frame of the get was
+ * sent in a turn ahead of the one that takes the cancel, and the turn
+ * that takes the cancel comes at or past one floor behind the get's
+ * admission, it reads as a get its own wait ended at that instant. A get
+ * that a cancel ends sooner is left out, also where a frame of it was
+ * sent. A program that cancels every get sooner than three retry
+ * intervals, three times the larger of `fetch_retry_us` and
+ * `upload_retry_us` and 9 ms under the shipped values, as 5 ms behind the
+ * submit, can therefore stay on the session of the owner that left, for
+ * as long as it cancels so: its later gets draw no answer and its
+ * invalidates end KESTRIKE_OUTCOME_EXPIRED. A get or a put that waits
+ * three retry intervals with zero datagrams of the owner accepted since
+ * its admission has the client ask its owner which tenure holds the
+ * shard, and an answer that names a later tenure opens a session too.
+ * Where no such answer comes, the floor is the boundary. A caller gives
+ * each get the deadline it is willing to wait and lets the get end there.
  */
 int32_t kestrike_cancel(kestrike_handle_token handle, kestrike_ticket ticket,
 			uint32_t *ended);

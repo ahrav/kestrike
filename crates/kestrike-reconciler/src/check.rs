@@ -40,6 +40,7 @@ pub enum Change {
 #[derive(Debug, PartialEq, Eq)]
 pub struct Checked {
     pub compared: PathBuf,
+    pub disks: usize,
     pub change: Change,
     pub digest: String,
 }
@@ -50,6 +51,9 @@ const ALONE: &str =
 impl fmt::Display for Checked {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let compared = self.compared.display();
+        if self.disks > 0 {
+            write!(f, "disks listed: {}; ", self.disks)?;
+        }
         let admits = format!("a loop that last admitted directory file {compared} admits it: ");
         match &self.change {
             Change::Repeats(version) => write!(
@@ -414,6 +418,7 @@ pub(crate) fn judge(
     let digest = sha256_hex(candidate);
     Ok(Checked {
         compared,
+        disks: next.0.disks().len(),
         change,
         digest,
     })

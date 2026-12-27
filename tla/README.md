@@ -801,7 +801,8 @@ a version that every record write raises. Two devices can stand under the one
 device name; each holds two root slots, blank or carrying a format ID, and
 the saved state written to it, tagged with the device and the generation of
 the tenure that wrote it. `served` holds every state served, with
-the device, the record's generation at the serve and the IDs the device's roots carried.
+the device, the record's generation at the serve and the ID of the device's
+highest valid root, the root the serve stands under.
 
 The owner is one process. `Attach` takes the device under the name, and the
 open then decides on the label and the roots. Under no label or a pending
@@ -815,13 +816,20 @@ tagged with its device and the record's generation, and `Serve` serves a
 saved state of that device. `Resume` takes up
 a pending label on a device with at least one valid root, every valid root
 carrying the label's ID, and resets over the roots.
-`Admit` serves under a committed label on a device with at least one valid
-root, every valid root carrying the label's ID.
+`Admit` serves under a committed label on a device whose roots carry the
+label (`Carries`): at least one valid root with every valid root carrying
+the label's ID, or one root of the label's ID beside a root of an ID drawn
+earlier (`Outranks`).
 `RefuseOther` ends the open held with `OtherDevice` for a valid root under no
-label or a valid root of another ID, and `RefuseBlank` ends it held with
-`BlankDevice` for two invalid roots under a committed label. `Stop` ends the
+label, a valid root of another ID under a pending label, or roots that do
+not carry a committed label, and `RefuseBlank` ends it held with
+`BlankDevice` for two blank slots under a committed label. `Stop` ends the
 process at any step, so every cut of the enrollment is a state the next open
-decides from. `Substitute` puts the other device, enrolled or blank, under
+decides from. A stop ahead of an enrollment's first root may leave that
+write with the device, and `LateFormat` lands it in the first slot at any
+later step, also behind a later attach and behind the next enrollment's
+roots; the write changes that slot alone and leaves the saved state as it
+is. `Substitute` puts the other device, enrolled or blank, under
 the name, and `Return` puts the first one back.
 
 `Decide` is a decider's read of the record, and `Succeed` is the successor
@@ -841,7 +849,10 @@ provider's statement behind a successor write, that the predecessor's
 processes have ended. The model reads it as a premise on serving, a constant
 that `Device.cfg` sets true: an old tenure serves nothing, which disables `OldServe`,
 an old tenure's serve of its device's saved state with the record at a later
-generation. `Done` is
+generation. The statement rests on the evidence of loss that permits the successor
+write; no check here shows that each form of that evidence ends the predecessor.
+The 20 s that a tenure of a new generation waits, where its record held no label
+at its open, is a precaution beside the evidence, and the model has no step for it. `Done` is
 the terminal stutter, an open held at the last generation; `Stop` and
 `Attach` leave every state a successor, so deadlock checking passes with or
 without it.
@@ -850,7 +861,7 @@ without it.
 |---|---|
 | `ServedWhereWritten` | Every served state was written on the device that serves it and in the record's generation at the serve. Saved state stays on the device it was written to, so the generation is the half a step can break. |
 | `ReplacementIsNewGeneration` | A generation serves only a device it enrolled, it enrolls at most one (`EnrollsOneDevice`), and the record never stands below a generation that enrolled a device (`RecordNotBelowEnrolled`). So another device is served only under another generation, and that generation is a higher one. |
-| `SupersededNeverServed` | No blank device is served (`BlankNeverServed`), and no device is served while a root of it carries an ID drawn in a lower generation than the record's at the serve (`LowerRootsNeverServed`). |
+| `SupersededNeverServed` | No blank device is served (`BlankNeverServed`), and no device is served under a highest valid root that carries an ID drawn in a lower generation than the record's at the serve (`LowerRootsNeverServed`). |
 
 The three invariants are checked under the provider's statement: every serve in the checked
 model is the owner's, under the record's generation at that serve. Where the
@@ -872,10 +883,15 @@ entries and `home`. `home[g]` is the set of every device generation `g`
 enrolled, so a second enrollment in one generation violates
 `EnrollsOneDevice` at its `Commit`. `CommitAfterBothRoots` is an action
 property outside `Safety`: the label commits only in a step that starts with
-both roots of the owner's device carrying the pending ID. The positive case
-checks it and, by name, the four named parts of the invariants.
+the second root of the owner's device carrying the pending ID and the first
+root carrying that ID or an ID drawn earlier, which a late root leaves
+there. `LabelRootNeverRefused` is an invariant outside `Safety`: an open
+under a committed label ends held with `OtherDevice` only on a device that
+holds no root of the label's ID, so a root that lands late beside the
+label's root holds no open. The positive case checks both and, by name, the
+four named parts of the invariants.
 
-The model abstracts six things. A decider reads at any time, so a
+The model abstracts seven things. A decider reads at any time, so a
 successor write can follow any moment, one where the old tenure still
 writes through `OldFormat` and `OldSave` included. The invariants are
 claimed with `PredecessorEnded` true; which evidence permits a successor is outside what the model
@@ -884,17 +900,31 @@ enrollment cannot commit because the successor write ends it as the owner. Sessi
 outside the model, so `Resume` has no `StaleSession` refusal, and `Attach`
 writes no record: the returning owner's bump, which races a decider on one
 read version, has no step, and a decider whose read precedes an attach may
-still commit. A root slot changes only by an enrollment's RESET root: a slot
+still commit. Two roots of different IDs are ordered by the order of their
+draws, which stands for the `(generation, root sequence)` the code compares:
+a root's generation is its writer's session, each tenure that writes a root
+of an ID holds the label of that ID, and sessions rise from tenure to
+tenure. The model reaches no tie and no root of a later ID beside a
+committed label's root, so the code's refusal of both has no case here. A
+root slot changes only by an enrollment's RESET root: a slot
 that turns invalid or unreadable beside a valid one and an operator who clears
-the root slots have no step, so a device enrolls at most once. A process that
-resumes with no open is left out: every tenure starts at `Attach`. The
-step's write-back behind a successor write whose reply is unknown
-(`settle_successor` in `failover/reconcile.rs`) has no step: it writes the
-read record back at the read's version, which raises the store's version
-and changes no field, and each step of the model that raises the version
-(`Draw`, `Commit` and `Succeed`) also changes the label or the generation, so
-the model check covers no interleaving of that write with a decider, an
-owner's label write or a parked successor write.
+the root slots have no step, so a device enrolls at most once. `LateFormat`
+lands an enrollment's first root alone: a second root that lands late
+carries the ID its first root left, which a resumed enrollment writes
+again. No measurement shows that a device lands a write behind a later
+attach; the step states what the open decides where one does. A damaged slot has
+no state: under a committed label and beside no valid root of its ID, a blank slot
+of the model stands for a slot of zeros, and the code ends an open
+`SlotUnreadable` at a slot of other bytes that holds no root. A process that
+resumes with no open is left out: every tenure starts at `Attach`. Two
+write-backs of a single-reach shard's record have no step: in
+`failover/reconcile.rs`, the one ahead of a retirement (`retire_single`) and
+the one ahead of a claim over a receipt that names the active volume (`claim`). Each raises the store's
+version and changes no field, and each step of the model that raises the version
+(`Draw`, `Commit` and `Succeed`) also changes the label or the generation.
+The model check therefore covers no interleaving of either write with a
+decider, an owner's label write or a parked successor write; `A1` and `W0` of
+`quint/succession.qnt` are those writes.
 
 The invariants are over served state, apart from `EnrollsOneDevice` and
 `RecordNotBelowEnrolled`, which read the record and `home` and can fail
@@ -914,9 +944,11 @@ that performs it, or to a declared abstraction, in one row of
 of what a pass shows. Nine actions are anchored: `Draw`, `Resume`, `Admit`,
 `RefuseOther` and `RefuseBlank` to the label compare of the cold decision
 (`decide_under`), the last three also to the compare ahead of a warm load
-(`warm_gate_under`); `Draw` and `Commit` to the two label writers; and
+(`warm_gate_under`), `Admit` and `RefuseOther` to the pair both compares
+read (`under`), and the two refusals to the rule both take under a
+committed label (`unowned`); `Draw` and `Commit` to the two label writers; and
 `Decide`, `Succeed` and `Lose` to the successor step, its rule and its
-writer. The other eleven are abstractions, each with its reason in its row.
+writer. The other twelve are abstractions, each with its reason in its row.
 The
 [unreached span report](#unreached-spans) reads three models and leaves this
 one out.
@@ -931,9 +963,11 @@ pending label (last step `RefuseOther`) and one under a committed label
 each served (`Serve`), a refused device that holds saved state of a lower
 generation (`RefuseOther`), a label redrawn within one generation (`Draw`),
 the last generation (`Succeed`) and, as violated action properties, an
-`OtherDevice` refusal step that starts under no label (`RefuseOther`) and a
+`OtherDevice` refusal step that starts under no label (`RefuseOther`), a
 decider that loses with the record one generation and one version past its
-read, which is the loser of two deciders on one read version (`Lose`). Each
+read, which is the loser of two deciders on one read version (`Lose`), and
+an open under a committed label that takes a device with a root of another
+ID, the root that landed late (`Admit`). Each
 mutation removes one rule from its action and must violate its invariant or
 action property; a mutation case checks `TypeOK` and its named property
 alone. Each violation case, witness or mutation, declares in the `ends`
@@ -947,6 +981,7 @@ and the table's last column gives each mutation's:
 |---|---|---|---|
 | `open-skips-label-compare` | `Admit` serves under a committed label a device with a valid root, without comparing the roots' ID | `SupersededNeverServed` | `Serve` |
 | `open-admits-blank-device` | `Admit` serves under a committed label a device with no valid root | `BlankNeverServed` | `Serve` |
+| `open-refuses-late-root` | `Carries` reads a root of an ID drawn earlier beside the label's root as another device | `LabelRootNeverRefused` | `RefuseOther` |
 | `successor-keeps-label` | `Succeed` keeps the label and its ID | `ReplacementIsNewGeneration` | `Serve` |
 | `kept-label-serves-old-state` | the same mutation of `Succeed` | `ServedWhereWritten` | `Serve` |
 | `successor-without-version` | `Succeed` drops the version condition | `RecordNotBelowEnrolled` | `Succeed` |
@@ -970,12 +1005,16 @@ runs twice: `kept-label-serves-old-state` is the case that violates
 provider's statement true, and `provider-statement-false` reaches that
 invariant through `OldServe` alone. With
 the old tenures of an attached device left running, a superseded enrollment
-writes its root beside the next generation's, and the device is served with
-roots of two generations.
+writes both its roots over the next generation's, and the device is served
+under a root of the lower generation. Without the root that landed late in
+`Carries`, the open of the device the label records ends held with
+`OtherDevice` once a stopped enrollment's first root lands beside the
+label's root.
 
-The twenty cases run in the `pr` tier. With eight workers on a 32-vCPU
-aarch64 host `device` takes about 4 seconds, `device-old-serve` about 5,
-and each other case under 3 seconds.
+The twenty-two cases run in the `pr` tier. With eight workers on a 32-vCPU
+aarch64 host `device` takes about 57 seconds and `device-old-serve` about
+71, over 6,742,292 and 10,275,956 distinct states, and each other case
+under 3 seconds.
 
 ## Loss flip and its fence
 
@@ -1104,7 +1143,8 @@ of either loop outlast its tick, with no restart, no abandon and no wait
 ahead of the fence (`LOSS_FENCE_STALLED`). `loss-fence-late` lets a step
 outlast it ahead of its witness's read as well (`Lates`), holds each new origin
 pending (`Pends`) and runs the clock to tick 4, with no binder, no abandon and
-no wait ahead of the fence (`LOSS_FENCE_LATE`). `loss-fence-turning` checks the
+no wait ahead of the fence (`LOSS_FENCE_LATE`); it also checks
+`LfNoFlipBehindLateWitness`, which holds at that bound. `loss-fence-turning` checks the
 same bounds with the loss evidence turning (`LOSS_FENCE_TURNING`), the
 configuration under which the model's earlier origin on a moved read, that
 survey's time, violates `FlipBehindDetaches` in 27 states. The liveness pair
@@ -1233,9 +1273,9 @@ The model abstracts these things, and each bounds what a pass shows:
   behind it are two steps, and no reread orders a provider call against a
   later hold. `DetachUnheld` reads the receipt at the barrier's receipt
   write-back, the authorization of the batch's first request, and at the
-  reread ahead of each later one (`Reread`). A hold that latches between the
-  write-back and the first request does not stop that request;
-  `LfNoHeldRequest` reaches it in 8 states. A hold that latches
+  reread ahead of each later one (`Reread`). A receipt written held between
+  the write-back and the first request does not stop that request;
+  `LfNoHeldRequest` reaches it in 8 states. A receipt written held
   between a later request's reread and that request does not stop it;
   `LfNoHeldLaterRequest` reaches it in 15 states. The code rereads both
   records at the barrier's end (`Reconciler::bar_marked`) and ahead of the
@@ -1298,14 +1338,15 @@ The model abstracts these things, and each bounds what a pass shows:
     its flip a further settle period: 310 and 610 seconds at the defaults
     (`TICK_US`, `DETACH_SETTLE_US`).
   - The pause stays below a tick up to the loop's last read of its clock.
-    `ZoneLoop::promote` reads the loop's clock (`LoopClock`) ahead of the
-    barrier and ahead of each request, and sends none from a tick on. A thread
+    `ZoneLoop::promote` reads the loop's clock (`Budget::in_tick`) ahead of the
+    barrier and ahead of each request, and sends none from a tick past its
+    survey's time on. A thread
     that stands still between that last read and the send is held by no check,
     and the request's one deadline starts just before its send
     (`fn send` in `crates/kestrike-aws/src/ec2/actions.rs`).
-  - `Reconciler::barred_stands` rereads the receipt and the shard record, and
-    the displaced volume's record for a takeover's mark, ahead of each request,
-    and stops the batch where either version moved or the mark stands. A loop
+  - `Reconciler::barred_stands` rereads the receipt, the shard record and the
+    displaced volume's record ahead of each request, and stops the batch where
+    one of the three stands past the version the barrier wrote. A loop
     can settle over clean listings with no write of any of the three, so the
     reread passes until that loop's flip commits. At most one request of the
     paused batch goes out behind the commit, the one whose reread stood ahead
@@ -1531,12 +1572,25 @@ The model abstracts these things, and each bounds what a pass shows:
   request of tick 1 whose barrier stands at tick 0 falls inside it. A renewal
   with no moved shard read keeps its origin and can still flip at tick 3.
   `loss-fence-late`, to tick 4, reaches a flip behind the flipping loop's own
-  detach of tick 1, and none behind a detach of tick 2 or later.
+  detach of tick 1, and none behind a detach of tick 2 or later. It reaches no
+  flip whose fence read its witness later than its survey and behind another
+  loop's detach: the case checks `LfNoFlipBehindLateWitness`, whose ghost
+  `behind` records each such read, and the property holds to tick 4. The
+  pending origin puts the earliest such flip at tick 5. So the case shows
+  that no such flip stands inside that detach's settle by tick 4, and nothing
+  of a flip behind it.
 - A pending origin stands in `loss-fence-late` alone. A fence made fresh, or
   made again over a moved version, takes no first listing until its loop's
   next survey raises the origin to that survey's time plus a tick (`Unkept`,
   `Fencing`'s `pending`). So its settle covers a witness read later than its
-  survey, behind another loop's detach. The other cases leave it out
+  survey, behind another loop's detach. A run of `loss-fence-late` to tick 5
+  reaches such a flip and keeps `Safety`; no lane holds it, since the loss
+  fence's cases already pass the lane's allowance on its runner class. The
+  configuration is the one the runner writes for `loss-fence-late`, with
+  `MaxTime = 5`: TLC reports `LfNoFlipBehindLateWitness` violated by a trace of
+  27 states whose last step is `Land`, and without that property it finds no
+  error in 9,085,804 distinct states (the tlaplus `v1.8.0` build of
+  2026-12-24). The other cases leave the pending origin out
   (`Pends = 0`): their fences take a first listing a survey ahead of the
   code's, and a flip falls inside tick 3. A step that outlasts its tick
   between the survey and its witness's read is outside every other case. No
@@ -1556,6 +1610,19 @@ The model abstracts these things, and each bounds what a pass shows:
   `barrier-skips-receipt` removes the version check and the held check
   together. A reread checks the versions alone, and a hold moves the
   receipt's.
+- The barrier of the code has a third write, which ends the entry of each host
+  but the owner that the step detaches, and each reread holds the displaced
+  record to the version of that write (`Reconciler::end_named`,
+  `Reconciler::barred_stands`). The model leaves both out. An ended entry stays
+  bound, so the third write changes nothing the model's listings or witnesses
+  compare. Where either check refuses, the code sends no request; the model
+  sends it, and a run in which that request takes no effect stands for the
+  code's. So the model's runs hold every order of the code's requests and
+  more. The order between that write and a takeover's mark is outside the
+  model, and `failover/zone_loop_tests/replace_closure.rs` runs it.
+- The withdrawal of an attempt over a volume that reads available again, and
+  the rejection of its replacement, have no step. The withdrawal makes the
+  writes of `Abandon`.
 - A same-volume takeover, the reach of the shard record and the volume's
   retirement behind the flip are outside the model; `End` changes no bound
   entry.
@@ -1633,9 +1700,9 @@ hold refuses behind the committed shard write-back that ends its listing's
 window (`Detach`), the five windows of the split steps (a commit that lands
 behind a listing whose barrier has yet to run, `LfNoLandBehindListing`,
 `Land`; one behind a return whose post-pass has yet to run,
-`LfNoLandBehindReturn`, `Land`; a detach request behind a hold that latched
-behind its barrier, `LfNoHeldRequest`, `Send`; a later request of a batch
-behind a hold that latched behind its reread, `LfNoHeldLaterRequest`,
+`LfNoLandBehindReturn`, `Land`; a batch's first detach request over a receipt
+written held behind its barrier, `LfNoHeldRequest`, `Send`; a later request
+over a receipt written held behind its reread, `LfNoHeldLaterRequest`,
 `Send`; a commit between a hold's two writes, `LfNoLandInsideHold`, `Land`),
 a `Wait` behind a restart that raises `Fence` (`LfNoRestartedAlarm`, `Wait`,
 under the liveness pair's settings), and a flip that commits on the attempt
@@ -1676,7 +1743,7 @@ refusal, ends the listing's window with nothing written, and a commit that
 lands behind it violates `FlipUnreachable`. `DetachUnheld` reads the receipt
 at the barrier's receipt write-back and at each later request's reread, so
 `barrier-skips-receipt` violates it at `Detach` and
-`later-request-without-reread` at `Reread`, a hold having latched behind the
+`later-request-without-reread` at `Reread`, the receipt written held behind the
 batch's first request. `refusal-without-second-write` passes where every
 step ends within its tick: no other loop can settle and park a flip between
 a step's witness and its barrier there, so the control runs under the

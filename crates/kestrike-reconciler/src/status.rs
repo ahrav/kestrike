@@ -2,7 +2,8 @@
 //! replaced whole by a rename so a reader sees one tick's complete file.
 //!
 //! - `status.json` (format [`FORMAT`]) renders the tick's `ZoneStatus`: per shard its state, blocker, closed
-//!   cause, census target, exposure, overdue flag and class, and per zone the census length and cap, the cap below the
+//!   cause, census target, exposure, overdue flag, `moved` (`null` or an object with `count` and `last_us`) and
+//!   class, and per zone the census length and cap, the cap below the
 //!   shard count, in-flight count, holds, verdict counts, source completeness, count of unnamed volumes, deploy gate
 //!   state and reason, tick and start time. The census length, the cap below the shard count, the in-flight count,
 //!   the verdict counts, the count of unnamed volumes and the gate are `null` on a tick whose `ZoneStatus` holds
@@ -22,17 +23,21 @@
 
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
-use std::fs::{self, File, OpenOptions};
+use std::fmt;
 use std::io::{self, Write};
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::fd::{AsFd, AsRawFd};
 use std::path::PathBuf;
 
+use kestrike::bind::HeldDirectory;
 use kestrike::failover::loss::Phase;
 use kestrike::failover::records::Host;
-use kestrike::failover::report::status::{Class, SCHEMA, StoreAlarm, ZonePart};
+use kestrike::failover::report::ReportError;
+use kestrike::failover::report::status::{Class, MAX_LEN, SCHEMA, StatusKey, StoreAlarm, ZonePart};
+use kestrike::failover::rollout::GateReading;
 #[cfg(doc)]
 use kestrike::failover::zone_loop::Tick;
 use kestrike::failover::zone_loop::config::ZoneConfig;
+use kestrike::failover::zone_loop::directory::MAX_HOSTS;
 use kestrike::failover::zone_loop::directory::SuccessionRefusal;
 use kestrike::failover::zone_loop::observe::{Source, ZoneView};
 use kestrike::failover::zone_loop::status::{ShardState, ShardStatus, ZoneStatus};
@@ -42,11 +47,10 @@ use serde_json::{Map, Value, json};
 
 use crate::check;
 use crate::directory::DirectoryError;
-use crate::file::FileError;
+use crate::file::{self, Access, FileError};
 use crate::part;
-use crate::state::within;
 
-pub const FORMAT: u32 = 9;
+pub const FORMAT: u32 = 12;
 pub const JSON: &str = "status.json";
 pub const SEALED: &str = "status.sealed";
 /// The service manager sets this variable to one invocation ID for every process of a unit's invocation.
@@ -166,7 +170,53 @@ fn shard(status: &ShardStatus, fault: Option<&str>) -> Value {
     );
     let past = unserved.is_some_and(|held| held.past);
     row.insert("unserved_past".into(), json!(past));
+    let moved =
+        (status.moved).map(|moved| json!({ "count": moved.count, "last_us": moved.last_us }));
+    row.insert("moved".into(), json!(moved));
     Value::Object(row)
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn gate(reading: &GateReading) -> Value {
+    let abandoned = reading.abandoned.iter().map(|row| {
+        json!({
+            "id": hex(&row.id.bytes()),
+            "host": row.host.get(),
+            "shard": row.shard.get(),
+            "generation": row.generation.get(),
+            "attempts": row.attempts,
+            "exiting": row.exiting,
+        })
+    });
+    let release = reading.release.as_ref().map(|held| {
+        json!({
+            "id": held.release.to_string(),
+            "target": hex(&held.target),
+            "until_us": held.until_us,
+            "on_target": held.on_target,
+            "canary_released": held.canary_released,
+            "color": held.color.0,
+            "done": held.done.iter().map(|color| color.0).collect::<Vec<_>>(),
+        })
+    });
+    json!({
+        "state": format!("{:?}", reading.state),
+        "reason": reading.reason.map(|reason| format!("{reason:?}")),
+        "hold_alarm": reading.hold_alarm,
+        "unreleased": reading.unreleased,
+        "transfers": reading.transfers,
+        "moves": reading.moves,
+        "rebuilt": reading.rebuilt,
+        "halt": reading.halt.map(|reason| format!("{reason:?}")),
+        "abandoned": abandoned.collect::<Vec<_>>(),
+        "abandoned_omitted": reading.abandoned_omitted,
+        "abandoned_rows": reading.abandoned_rows,
+        "rows_max": MAX_HOSTS,
+        "release": release,
+    })
 }
 
 /// `Run` supplies the fields of the JSON `run` member.
@@ -243,6 +293,7 @@ impl DirectoryRead {
             ) => Self::Check(format!("{check:?}")),
             DirectoryError::Syntax(_) => Self::Check("Syntax".to_owned()),
             DirectoryError::Format(_) => Self::Check("Format".to_owned()),
+            DirectoryError::Disks(_) => Self::Check("Disks".to_owned()),
             DirectoryError::Value(_) => Self::Check("Value".to_owned()),
             DirectoryError::Refused(refusal) => Self::Check(format!("{refusal:?}")),
         }
@@ -424,12 +475,7 @@ pub fn document(status: &ZoneStatus, part: &ZonePart, context: &Context) -> Valu
             "store": complete.store,
         },
         "unnamed_volumes": status.unnamed,
-        "gate": status.gate.map(|(state, reason)| {
-            json!({
-                "state": format!("{state:?}"),
-                "reason": reason.map(|reason| format!("{reason:?}")),
-            })
-        }),
+        "gate": status.gate.as_ref().map(gate),
         "shards": rows.collect::<Vec<_>>(),
         "part": part::view(part),
     })
@@ -518,20 +564,69 @@ pub(crate) fn staged(name: &str) -> String {
     format!(".{name}.staged")
 }
 
+/// The first condition of [`sealed_stamp`] that a state directory's `status.sealed` failed.
+#[derive(Debug)]
+pub enum Unstamped {
+    Absent,
+    /// The entry failed [`file::read`]'s checks of a private regular file of at most [`MAX_LEN`] bytes, or its open
+    /// or its read failed.
+    Unread(FileError),
+    /// `StatusReader::accept` refused the file's bytes under the run's writer and key.
+    Refused(ReportError),
+}
+
+impl fmt::Display for Unstamped {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Absent => write!(f, "the state directory holds no {SEALED}"),
+            Self::Unread(error) => {
+                write!(
+                    f,
+                    "the state directory's {SEALED} could not be read ({error})"
+                )
+            }
+            Self::Refused(error) => write!(
+                f,
+                "the state directory's {SEALED} does not verify as a status of this run's writer ({error:?})"
+            ),
+        }
+    }
+}
+
+/// Returns the seal stamp of `status.sealed` in the open state directory `directory`, the last status a run
+/// published there. The file must be a private regular file of at most [`MAX_LEN`] bytes whose bytes
+/// `StatusReader::accept` verifies under `key` as a status of `writer`.
+///
+/// # Errors
+///
+/// [`Unstamped`] with the first condition that failed.
+pub fn sealed_stamp(
+    directory: &HeldDirectory,
+    writer: Host,
+    key: StatusKey,
+) -> Result<u64, Unstamped> {
+    let held = directory.as_fd().as_raw_fd();
+    let path = PathBuf::from(format!("/proc/thread-self/fd/{held}")).join(SEALED);
+    let bytes = match file::read(&path, MAX_LEN as u64, Access::Private) {
+        Ok(bytes) => bytes,
+        Err(FileError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
+            return Err(Unstamped::Absent);
+        }
+        Err(error) => return Err(Unstamped::Unread(error)),
+    };
+    key.sealed_at(writer, &bytes).map_err(Unstamped::Refused)
+}
+
 /// `stage` writes and syncs `bytes` only to an inode it creates at the staged name of `name`, so an existing link
 /// at the staged path cannot redirect the write.
-fn stage(directory: &File, name: &str, bytes: &[u8]) -> io::Result<PathBuf> {
-    let staged = within(directory, &staged(name));
-    match fs::remove_file(&staged) {
+fn stage(directory: &HeldDirectory, name: &str, bytes: &[u8]) -> io::Result<String> {
+    let staged = staged(name);
+    match directory.unlink(OsStr::new(&staged)) {
         Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
         _ => {}
     }
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(&staged)?;
+    let flags = libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_NONBLOCK;
+    let mut file = directory.entry(OsStr::new(&staged), flags, 0o600)?;
     file.write_all(bytes)?;
     file.sync_all()?;
     Ok(staged)
@@ -549,7 +644,11 @@ fn named(name: &str) -> impl Fn(io::Error) -> io::Error + '_ {
 ///
 /// `publish` prefixes staging, rename, removal and directory sync errors with the affected status file's name.
 /// Staging errors preserve the previously published files.
-pub fn publish(directory: &File, document: &Value, sealed: Option<&[u8]>) -> io::Result<()> {
+pub fn publish(
+    directory: &HeldDirectory,
+    document: &Value,
+    sealed: Option<&[u8]>,
+) -> io::Result<()> {
     let mut text = serde_json::to_vec_pretty(document).map_err(io::Error::other)?;
     text.push(b'\n');
     let json = stage(directory, JSON, &text).map_err(named(JSON))?;
@@ -557,17 +656,21 @@ pub fn publish(directory: &File, document: &Value, sealed: Option<&[u8]>) -> io:
         .map(|bytes| stage(directory, SEALED, bytes).map_err(named(SEALED)))
         .transpose()?;
     match seal {
-        Some(staged) => fs::rename(&staged, within(directory, SEALED)).map_err(named(SEALED))?,
-        None => match fs::remove_file(within(directory, SEALED)) {
+        Some(staged) => directory
+            .rename(OsStr::new(&staged), OsStr::new(SEALED))
+            .map_err(named(SEALED))?,
+        None => match directory.unlink(OsStr::new(SEALED)) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => {
                 return Err(named(SEALED)(error));
             }
             _ => {}
         },
     }
-    directory.sync_all().map_err(named(SEALED))?;
-    fs::rename(&json, within(directory, JSON)).map_err(named(JSON))?;
-    directory.sync_all().map_err(named(JSON))
+    directory.sync().map_err(named(SEALED))?;
+    directory
+        .rename(OsStr::new(&json), OsStr::new(JSON))
+        .map_err(named(JSON))?;
+    directory.sync().map_err(named(JSON))
 }
 
 #[cfg(test)]

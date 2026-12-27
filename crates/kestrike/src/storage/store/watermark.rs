@@ -747,6 +747,9 @@ impl Watermark {
                 }
             }
         }
+        if mark.marks.is_empty() && count > MIN_SLOTS {
+            return Err(CodecError::Length);
+        }
         Ok((mark, indices, count))
     }
 }
@@ -1033,12 +1036,17 @@ impl FileLog {
     /// After the write-back, the log's name must still link the written-back file on the directory's mount
     /// before the sweep unlinks the stage.
     /// For a stage with marks, `beside` refuses a log file that has more than one hard link, and the sweep retains the stage.
+    /// `swept` returns `(removed, kept)`: `removed` lists the staging entries the sweep unlinked, and `kept`
+    /// includes the staging entries the sweep retains.
     #[must_use]
-    pub fn swept(&self, directory: std::os::fd::BorrowedFd<'_>) -> Vec<crate::bind::KeptStaging> {
+    pub fn swept(
+        &self,
+        directory: std::os::fd::BorrowedFd<'_>,
+    ) -> (Vec<crate::bind::KeptStaging>, Vec<crate::bind::KeptStaging>) {
         use std::os::unix::ffi::OsStrExt;
         let names = |stem: &[u8]| stem == self.name.as_bytes();
         let whole = |_: &[u8], file: &File| -> io::Result<bool> {
-            match self.judged(directory, Self::staged_bytes(file, |_| true)?)? {
+            match self.judged(directory, Self::staged_bytes(file, |_| true)?, true)? {
                 None => Ok(false),
                 Some(None) => Ok(true),
                 Some(Some((live, held))) => {
@@ -1052,7 +1060,7 @@ impl FileLog {
             bound: LOAD_LIMIT,
             whole: &whole,
         };
-        crate::bind::sweep_at(directory, &[family])
+        crate::bind::KeptStaging::parted(crate::bind::sweep_at(directory, &[family]))
     }
 
     /// `judged` returns `None` when the sweep keeps the stage that holds `staged`, `Some(None)` for an empty
@@ -1063,6 +1071,7 @@ impl FileLog {
         &self,
         directory: std::os::fd::BorrowedFd<'_>,
         staged: Vec<u8>,
+        write: bool,
     ) -> io::Result<Option<Option<Live>>> {
         let converted = match Staged::of(&staged) {
             Staged::Unproved => return Ok(None),
@@ -1081,7 +1090,7 @@ impl FileLog {
             Staged::Converted(marks, slots) => Some((marks, slots)),
         };
         drop(staged);
-        let (live, held, beside, capacity) = self.beside(directory)?;
+        let (live, held, beside, capacity) = self.beside(directory, write)?;
         match converted.is_some_and(|(marks, slots)| beside != marks || capacity != slots) {
             true => Ok(None),
             false => Ok(Some(Some((live, held)))),
@@ -1091,6 +1100,7 @@ impl FileLog {
     fn beside(
         &self,
         directory: std::os::fd::BorrowedFd<'_>,
+        write: bool,
     ) -> io::Result<(File, Vec<u8>, Watermark, usize)> {
         let refused = |error: io::Error| match crate::bind::Misplaced::of(&error) {
             Some(_) => error,
@@ -1111,7 +1121,7 @@ impl FileLog {
             )
         })?;
         let held = crate::bind::HeldDirectory::duplicate(directory)?;
-        let file = held.regular_placed(&self.name, true).map_err(refused)?;
+        let file = held.regular_placed(&self.name, write).map_err(refused)?;
         let bytes = own_bytes(&file, owner, || ()).map_err(refused)?;
         let (mark, _, slots, _) =
             Watermark::decode_slots(&bytes).map_err(|_| refused(undecoded(&bytes)))?;
@@ -1302,6 +1312,10 @@ impl FileLog {
                 .write_all_at(&slot(index, entry, held), offset as u64)?;
         }
         table.file.sync_data()?;
+        #[cfg(test)]
+        if let Some(change) = WRITTEN.take() {
+            change();
+        }
         if !self.dir.links_placed(&self.name, &table.file)? {
             return Err(io::ErrorKind::NotFound.into());
         }
@@ -1478,18 +1492,20 @@ impl FileLog {
         displaced
     }
 
-    /// `clears` reports whether a reload unlinks the entry at the log's displaced name.
-    pub(crate) fn clears(&self, live: &Watermark, owner: u32) -> bool {
+    /// `clears` returns `(device, inode)` for a regular file at the log's displaced name that passes the `owner`
+    /// check, has exactly one link, and holds a watermark that `live` covers.
+    pub(crate) fn clears(&self, live: &Watermark, owner: u32) -> Option<(u64, u64)> {
         let met = (self.dir.regular_placed(&self.displaced(), false)).and_then(|file| {
             let bytes = own_bytes(&file, owner, || ())?;
             let (mark, ..) = Watermark::decode_slots(&bytes).map_err(|_| undecoded(&bytes))?;
-            Ok(file.metadata()?.nlink() == 1 && live.covers(&mark))
+            let entry = file.metadata()?;
+            Ok((entry.nlink() == 1 && live.covers(&mark)).then_some((entry.dev(), entry.ino())))
         });
-        met.is_ok_and(|met| met)
+        met.ok().flatten()
     }
 
     fn cleared(&self, live: &Watermark, owner: u32) {
-        if self.clears(live, owner) {
+        if self.clears(live, owner).is_some() {
             let _ = step(RecordStep::Unlink, || self.dir.unlink(&self.displaced()));
         }
     }
@@ -1520,6 +1536,8 @@ impl FileLog {
             }
             false => {
                 drop((bytes, slots));
+                step(RecordStep::FileSync, || file.sync_data()).map_err(unconverted)?;
+                crate::bind::Mappings::sync_in(&self.dir).map_err(unconverted)?;
                 let over = Published::Over(&file);
                 written(&self.dir, &self.name, &mark, capacity, over, owner).map_err(unconverted)?
             }
@@ -1761,6 +1779,8 @@ thread_local! {
     pub(crate) static DECODED: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
     /// A change a case makes behind the reload's look at its file's metadata and ahead of its read.
     pub(crate) static SIZED: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
+    /// An in-place raise runs the `WRITTEN` test hook once after `sync_data` succeeds and before `dir.links_placed` rechecks the path.
+    pub(super) static WRITTEN: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
     pub(super) static SYNCED: std::cell::RefCell<Vec<(u64, u64)>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
