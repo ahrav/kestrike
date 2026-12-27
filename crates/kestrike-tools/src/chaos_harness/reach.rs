@@ -64,6 +64,9 @@ const ROLE: &str = "<role>";
 const USER: &str = "<user>";
 /// [`redact`] substitutes `INSTANCE` for EC2 instance ids.
 const INSTANCE: &str = "<instance>";
+/// In assumed-role ARNs, [`redact`] uses [`INSTANCE`] for session names that match EC2 instance
+/// ids and `SESSION` for other session names.
+const SESSION: &str = "<session>";
 /// The ARN of an assumed role holds `ASSUMED` ahead of the role's name.
 const ASSUMED: &str = "assumed-role/";
 /// The probe drops each inherited variable whose name starts with one of these, then sets [`PINNED`].
@@ -195,9 +198,27 @@ fn unnamed(text: &str) -> String {
             out.push_str(ROLE);
         }
         rest = &behind[name..];
+        let Some(session) = rest.strip_prefix('/').filter(|_| name > 0) else {
+            continue;
+        };
+        let session = &session[..session.find(|c| !named(c)).unwrap_or(session.len())];
+        if !session.is_empty() && !hosted(session) {
+            out.push('/');
+            out.push_str(SESSION);
+            rest = &rest[1 + session.len()..];
+        }
     }
     out.push_str(rest);
     out
+}
+
+fn hosted(session: &str) -> bool {
+    let hex = |c: char| matches!(c, '0'..='9' | 'a'..='f');
+    let Some(digits) = session.strip_prefix("i-") else {
+        return false;
+    };
+    let id = 2 + digits.find(|c| !hex(c)).unwrap_or(digits.len());
+    is_instance(&session[..id]) && !session[id..].contains(is_word)
 }
 
 /// `unhosted` replaces `i-` and the maximal run of lowercase hexadecimal digits following it with

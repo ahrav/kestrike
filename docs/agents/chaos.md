@@ -107,8 +107,9 @@ For the four credential fences
 of the contract's base both strings start `bash scripts/tool.sh chaos-reach-probe` from the
 working tree, which builds the probe from the checkout's sources. The commands the probe
 starts, `id`, `aws` and `gh`, inherit the environment, which `trusted_base` lists. The probe
-writes `<role>` for the name of the campaign's AWS role and `<instance>` for an EC2 instance
-id in each line it writes, so a fence receipt holds those words in its identity line and in
+writes `<role>` for the name of the campaign's AWS role, `<instance>` for an EC2 instance
+id and `<session>` for a role session's name that is no instance id in each line it writes, so
+a fence receipt holds those words in its identity line and in
 its recorded refusal. The identity line also holds `<user>` for the Unix user's name, and it
 names the GitHub credential by its kind, a login or an App installation on one repository, and
 as reduced where that credential may not write workflow files.

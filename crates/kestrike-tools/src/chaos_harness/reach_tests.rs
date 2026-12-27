@@ -275,13 +275,34 @@ fn no_field_of_a_fence_receipt_names_the_role_or_the_instance_of_an_assumed_role
         ("assumed-role/r", "assumed-role/<role>"),
         (
             "assumed-role/r/s assumed-role/t/s",
-            "assumed-role/<role>/s assumed-role/<role>/s",
+            "assumed-role/<role>/<session> assumed-role/<role>/<session>",
         ),
-        ("assumed-role/123456789012/s", "assumed-role/<role>/s"),
+        (
+            "assumed-role/123456789012/s",
+            "assumed-role/<role>/<session>",
+        ),
         (
             "assumed-role/AROAABCDEFGHIJKLMNOPQ/s",
-            "assumed-role/<role>/s",
+            "assumed-role/<role>/<session>",
         ),
+        (
+            "assumed-role/r/Some.One+x=y,z@w-1_\u{e9} is",
+            "assumed-role/<role>/<session> is",
+        ),
+        (
+            "assumed-role/r/i-0123456x/more",
+            "assumed-role/<role>/<session>/more",
+        ),
+        (
+            "assumed-role/r/i-01234567-alice",
+            "assumed-role/<role>/<session>",
+        ),
+        (
+            "assumed-role/r/i-01234567. Encoded",
+            "assumed-role/<role>/<instance>. Encoded",
+        ),
+        ("assumed-role/r/", "assumed-role/<role>/"),
+        ("assumed-role/r//s", "assumed-role/<role>//s"),
         ("assumed-role//s", "assumed-role//s"),
         ("assumed-role/", "assumed-role/"),
         ("assumed-role", "assumed-role"),
