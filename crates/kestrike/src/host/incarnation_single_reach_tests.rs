@@ -603,11 +603,6 @@ fn fresh_at(reach: Reach) -> (Shared, Locals) {
     (store, Locals::default())
 }
 
-fn first_at(reach: Reach) -> (Shared, Locals) {
-    let record = first_generation(single(fresh_tests::shard_record(0), reach));
-    (fresh_store(record), Locals::default())
-}
-
 fn restart_at(reach: Reach) -> (Shared, Locals) {
     use crate::failover::restart::tests as restart_tests;
     let record = restart_tests::shard_record(3);
@@ -739,7 +734,6 @@ fn refused_under(
     let before = shard_now(&store);
     let device = media(MEDIA);
     let untouched = device.borrow().clone();
-    let in_sequence = usize::from(matches!(check, SingleReachCheck::Window(_)));
     let handed = (handed, false, connector);
     let ran = connected_by((&store, &device), &mut local, handed, drive);
     match refused {
@@ -781,13 +775,13 @@ fn refused_under(
     let volume = inputs().holder().volume;
     let role_read = [Key::Volume(volume), Key::Shard(shard())].map(Request::Read);
     let role_reads = match refused {
-        Refused::Parks => 1 + in_sequence + PARK_CALLS / 2,
+        Refused::Parks => 1 + PARK_CALLS / 2,
         Refused::Leaves => 1,
     };
     assert_eq!(
         ran.requests,
         vec![role_read; role_reads].concat(),
-        "{arm}: the role reads, and the record step's own for a window"
+        "{arm}: the role reads alone"
     );
     assert_eq!(
         (local.persists, local.markers, local.stands()),
@@ -1209,7 +1203,8 @@ fn a_window_above_the_ceiling_parks_a_single_reach_incarnation_and_a_corrected_o
         refused_under(Drive::Window(10_000_001), world, handed, refusal, arm);
     };
     over(restart_at(one), "restart");
-    let (store, _) = first_at(one);
+    let record = first_generation(single(fresh_tests::shard_record(0), one));
+    let store = fresh_store(record);
     over((store.clone(), Locals::default()), "fresh");
     let (device, mut local) = (media(MEDIA), Locals::default());
     let world = (&store, &device);
@@ -1738,8 +1733,8 @@ fn parks_on_the_device(
 fn an_owner_over_another_or_a_blank_device_parks_at_one_attempt_and_the_recorded_device_opens_warm()
 {
     for reach in [instance(), attached()] {
-        let (other_store, mut other_local) = first_at(reach);
-        let other = media(MEDIA);
+        let (elsewhere, other) = (fresh_at(reach), media(MEDIA));
+        let (other_store, mut other_local) = elsewhere;
         let handed = (Handed::Single(reach), false);
         let enrolled = incarnation(
             (&other_store, &other),
@@ -1768,7 +1763,7 @@ fn an_owner_over_another_or_a_blank_device_parks_at_one_attempt_and_the_recorded
         );
         assert_eq!(ran.fetched, [(Fetched::Complete, content(2, 0xee))]);
 
-        let (unlabeled, mut first) = first_at(reach);
+        let (unlabeled, mut first) = fresh_at(reach);
         let arm = format!("{reach:?}: another device under no label");
         parks_on_the_device(
             (&unlabeled, &other),
