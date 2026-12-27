@@ -1768,10 +1768,10 @@ fn stop_on(
             (operation, true, kind)
         );
     }
-    let held = witness(&mut table, &mut out).expect("an outstanding witness");
+    let outstanding = witness(&mut table, &mut out).expect("an outstanding witness");
     assert!(table.driver_witness().leased, "the driver holds its lease");
     owe(format_args!(
-        "dispatched before stop: {held} accepted without a staged terminal; room and no loss ahead of the pick, the pick reported drained, nothing delivered and no loss behind it"
+        "outstanding before stop: {outstanding} accepted without a staged terminal; room and no loss ahead of the pick, the pick reported drained, nothing delivered and no loss behind it"
     ));
     owe(format_args!(
         "census before stop: {:?}",
