@@ -3278,6 +3278,37 @@ fn a_fill_under_a_held_ledger_sends_no_request_and_the_holders_row_stands() {
 }
 
 #[test]
+fn a_fill_that_the_owner_refuses_names_the_status_the_owner_states() {
+    struct Refusing(Option<&'static str>);
+    impl Call for Refusing {
+        fn call(&mut self, _: Request) -> Result<Reply, String> {
+            Ok(Reply {
+                session: COUNTED,
+                replied: Replied::Refused,
+            })
+        }
+
+        fn refused_as(&self) -> Option<&str> {
+            self.0
+        }
+    }
+    let rows = [
+        (
+            Some("ObjectPressure"),
+            "the owner answered Refused as ObjectPressure to Act",
+        ),
+        (None, "the owner answered Refused to Act"),
+    ];
+    for (status, named) in rows {
+        let cycle = Cycle::new();
+        let (dir, header) = (cycle.dir(), header(&cycle.base));
+        let refused = fill(&mut Refusing(status), dir, (&header, COUNTED), &pattern()).unwrap_err();
+        assert!(refused.starts_with(named), "{refused}");
+        assert!(cycle.ledger().0.lines.is_empty(), "{status:?}");
+    }
+}
+
+#[test]
 fn a_fill_whose_ledger_directory_sync_fails_sends_no_request() {
     use super::binding::{RecordStep, SCRIPT, Script, Scripted};
     let cycle = Cycle::new();
