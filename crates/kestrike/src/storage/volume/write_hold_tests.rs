@@ -473,6 +473,38 @@ fn a_run_that_a_flush_sealed_goes_out_at_the_next_flush_with_the_count_at_the_de
     drain(&mut volume, &control);
 }
 #[test]
+fn a_run_that_the_count_would_hold_is_sealed_at_a_spent_allowance_and_goes_out_at_the_next_turn_s_flush()
+ {
+    let storage = deep_storage(JOIN);
+    let arena = deep_arena();
+    let (mut volume, control) = deep(&storage, &arena);
+    let mut units = vec![1; CASE];
+    units.extend([1, 1]);
+    let sets = adjacent(&storage, &mut volume, &units);
+    occupy(&mut volume, &arena, &control, &sets, HOLD);
+    assert_eq!(segment(&mut volume, &arena, sets[CASE].1, 1, 1), Ok(()));
+    volume.begin_write_turn(0);
+    volume.flush_writes();
+    assert_eq!(
+        (accepted_writes(&control).len(), newest(&volume)),
+        (HOLD, (RunState::Sealed, 1, UNIT)),
+        "a spent allowance seals the run that the count would hold open"
+    );
+    volume.begin_write_turn(1);
+    volume.flush_writes();
+    assert_eq!(
+        accepted_writes(&control)[HOLD..],
+        [(start(&storage, &sets, CASE), UNIT)],
+        "the sealed run goes out at the next turn's flush with the count at the device"
+    );
+    assert_eq!(
+        (volume.open_runs.len(), control.outstanding()),
+        (0, HOLD + 1)
+    );
+    held_matches_census(&volume, "the sealed run sent");
+    drain(&mut volume, &control);
+}
+#[test]
 fn a_read_takes_the_kept_slot_beside_a_held_run_and_a_second_read_waits_for_one_write_terminal() {
     use super::super::volume_tests::last_submitted;
     const READS: u32 = 3;

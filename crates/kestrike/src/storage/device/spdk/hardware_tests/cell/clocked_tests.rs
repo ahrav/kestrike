@@ -235,10 +235,16 @@ fn with_no_shape_record_a_measure_attaches_the_product_s_shape_for_its_kind() {
     let (nvme, ebs, hdd) = (of("nvme"), of("ebs"), of("hdd"));
     assert!(nvme.is_some() && ebs.is_some(), "{nvme:?} {ebs:?}");
     let joined = ebs.map(|ebs| Values {
+        table_depth: 48,
         write_join: 262_144,
+        write_buffers: Some(96),
         ..ebs
     });
-    assert_eq!(hdd, joined, "hdd holds the shape of ebs with joined writes");
+    assert_eq!(
+        hdd, joined,
+        "hdd holds the reads and the read buffers of ebs at a table of 48, with 96 write buffers and \
+         joined writes"
+    );
     assert_ne!(nvme, ebs);
     assert_eq!(of("made"), None);
     for word in ["nvme", "ebs", "hdd"] {
@@ -376,7 +382,8 @@ fn an_attach_holds_the_product_s_shape_only_at_its_whole_table_and_the_pairs_its
         ("nvme", 48, Some(2), false),
         ("ebs", 24, Some(1), true),
         ("ebs", 24, None, true),
-        ("hdd", 24, None, true),
+        ("hdd", 48, None, true),
+        ("hdd", 24, None, false),
     ] {
         let read = admitted(word, queue_depth, pairs);
         assert_eq!(read, Some(held), "{word}: {queue_depth} commands, {pairs:?} pairs");
