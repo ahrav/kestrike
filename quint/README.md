@@ -5050,10 +5050,9 @@ invalidated, once a tenure; a history holds three tenures at most, and at most
 one crash of generation 1, one lost reply and one return of disk 1; each disk
 takes one capture; the generation write is one step with its decider's read
 and the next tenure's bump, since a lost reply of either is settled by the
-next read of the record;
-the enrollment's pending label and its two roots are one step with the open;
-a tenure adopts its fence replies in page order behind its last submission,
-as `Fencing::fence_pages` does. Four orders are fixed because the steps
+next read of the record; the enrollment's pending label and its two roots are
+one step with the open; a tenure adopts its fence replies in page order behind
+its last submission, as `Fencing::fence_pages` does. Four orders are fixed because the steps
 commute or the fixed order asks the most of the invariants: `restart` follows
 `lose` at once, `recover` follows `open` at once, the client observes an
 acknowledgment at once, and a generation write behind a crash is the history
