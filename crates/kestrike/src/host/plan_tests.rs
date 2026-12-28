@@ -609,6 +609,58 @@ fn the_plan_and_the_serving_gate_agree_on_the_shape_of_each_kind() {
 }
 
 #[test]
+fn the_plan_of_each_kind_holds_the_rule_s_result_under_the_kind_s_one_grant_member_for_member() {
+    use crate::storage::{DriverGrant, HostGrant, ReportShare};
+    let config = configured();
+    for entry in [
+        mapped(DeviceKind::Ebs),
+        mapped(DeviceKind::Nvme),
+        mapped(DeviceKind::Hdd),
+        direct_hdd(),
+    ] {
+        let plan = Plan::of(&config, cpus(), Some(&entry)).expect("the configuration plans");
+        let report = match crate::bind::identity_reach(entry.kind, entry.pci) {
+            Reach::Shared => Some(ReportShare::of(config.limits)),
+            Reach::Instance | Reach::Attached => None,
+        };
+        let driver = DriverGrant::expected(entry.kind, report);
+        let grant = HostGrant::planned(entry.kind);
+        let derived = AttachShape::derive(Some(entry.kind), &driver, 8192, &grant);
+        assert_eq!(
+            derived,
+            Ok(plan.shaped()),
+            "{entry:?}: the shape and the counts a caller derives under the kind's grant are the plan's"
+        );
+        let held = plan.grant();
+        assert_eq!(
+            (held.read_bytes, held.write_bytes),
+            (grant.read_bytes, grant.write_bytes),
+            "{entry:?}: the plan's grant holds the kind's bytes"
+        );
+        assert_eq!(
+            plan.owner.batch,
+            AttachShape::batch(entry.kind),
+            "{entry:?}"
+        );
+    }
+    let bytes = |kind| {
+        let grant = HostGrant::planned(kind);
+        (grant.read_bytes >> 20, grant.write_bytes >> 20)
+    };
+    assert_eq!(
+        bytes(DeviceKind::Nvme),
+        (32, 8),
+        "256 and 64 buffers of 131,072 bytes, of which a table of 96 uses 216 and 46"
+    );
+    assert_eq!(
+        (bytes(DeviceKind::Ebs), bytes(DeviceKind::Hdd)),
+        ((64, 24), (64, 24))
+    );
+    let batches = [DeviceKind::Nvme, DeviceKind::Ebs, DeviceKind::Hdd].map(AttachShape::batch);
+    assert_eq!(batches, [32, 16, 16]);
+}
+
+#[test]
 fn the_serving_gate_lowers_an_nvme_plan_s_counts_to_a_driver_that_keeps_48_or_24_commands_and_refuses_one_of_23()
  {
     let nvme = Composed::of(DeviceKind::Nvme);
