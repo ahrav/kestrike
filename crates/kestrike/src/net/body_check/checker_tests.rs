@@ -530,3 +530,31 @@ fn the_copied_keys_give_a_session_the_ring_s_data_hash_and_none_for_another_epoc
         None
     );
 }
+
+/// On little-endian AArch64 with NEON, AES, SHA3, and CRC, the kept-key check takes the body's CRC32C from the digest pass. The 1-byte and 3,000-byte bodies cover lengths below one 1,024-byte step and between whole steps, respectively.
+#[test]
+fn the_copied_keys_check_a_body_of_any_length_with_one_read_of_it() {
+    use crate::isa_witness::{Kernel, detected, runs};
+    let ring = keyed(&KEY, 1);
+    let keys = ring.body_keys();
+    let crc = Crc32c::detect();
+    for len in [3_000, 1_024, 1] {
+        let datagram = sealed(&ring, 1, &body(len));
+        let header: &[u8; HEADER_LEN] = datagram.first_chunk().expect("a whole header");
+        let body = &datagram[BODY_AT..];
+        let first = keys.check((PEER, 1), ENDPOINT, header, body);
+        let scans = runs(Kernel::CrcPmull);
+        let kept = keys.check((PEER, 1), ENDPOINT, header, body);
+        let scans = runs(Kernel::CrcPmull) - scans;
+        let reference = crc.checksum(body);
+        for checked in [first, kept] {
+            assert!(checked.passed(), "{len} bytes");
+            assert_eq!(checked.checksum(), reference, "{len} bytes");
+        }
+        if cfg!(target_endian = "little")
+            && detected!(aarch64: "neon", "aes", "sha3", "crc").present
+        {
+            assert_eq!(scans, 0, "{len} bytes: the digest pass gave the checksum");
+        }
+    }
+}
