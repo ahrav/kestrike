@@ -992,9 +992,13 @@ impl<'v> Route<'v> {
         })
     }
 
-    /// Whether every member of the route's object is one of `names`.
-    pub(crate) fn holds_only(&self, names: &[&str]) -> bool {
-        (self.members.iter()).all(|(name, _)| names.contains(&name.as_str()))
+    /// Whether the members of the route's object are exactly `names`, in
+    /// whatever order. The form refuses a member name twice in one object,
+    /// so as many members as `names`, each of them one of `names`, are
+    /// each name once.
+    pub(crate) fn holds_exactly(&self, names: &[&str]) -> bool {
+        self.members.len() == names.len()
+            && (self.members.iter()).all(|(name, _)| names.contains(&name.as_str()))
     }
 
     /// Whether the route's member `name` is the string `text`.

@@ -75,6 +75,16 @@ fn alone() -> NetState {
     captured(&[]).expect("premise: the fixture's ENI is captured beside the kernel's entries")
 }
 
+/// `listing` with the first `from` behind `marker` replaced by `to`:
+/// one change of the one object of a listing's text that `marker` opens.
+fn in_object(listing: &str, marker: &str, from: &str, to: &str) -> String {
+    let at = listing.find(marker);
+    let (ahead, object) = listing.split_at(at.expect("premise: the listing holds the object"));
+    let changed = object.replacen(from, to, 1);
+    assert_ne!(changed, object, "premise: {from} stands behind {marker}");
+    format!("{ahead}{changed}")
+}
+
 /// The fixture renders a route listing and a rule listing as the tool
 /// printed them: the typed entries of the kernel's own routes and of a
 /// host's two rules give, byte for byte, the listings that builds of
@@ -200,15 +210,23 @@ fn a_name_that_spells_a_route_s_words_is_one_member_of_its_route() {
 }
 
 /// A route of the ENI is one of the kernel's own entries member for
-/// member, or the capture refuses it. Each row is one of those entries
-/// with one member changed or one member more: another protocol, table or
-/// metric, a gateway, a flag the kernel's entry does not carry, a type of
-/// service under its number and under a name, an expiry, another type,
-/// an encapsulation. The same route on another device leaves the capture
-/// as it is: of a route that is not the ENI's the capture reads only what
-/// decides whose route it is. The kernel's own entries with the flags
-/// `linkdown` and `dead`, which a device that is down carries, are
-/// admitted.
+/// member, or the capture refuses it. Each row is one of those three
+/// entries with one member changed or one member more: another protocol,
+/// table or metric, a gateway, a flag the kernel's entry does not carry,
+/// a type of service under its number and under a name, an expiry,
+/// another type, an encapsulation. The same route on another device
+/// leaves the capture as it is: of a route that is not the ENI's the
+/// capture reads only what decides whose route it is. The kernel's own
+/// entries with the flags `linkdown` and `dead`, which a device that is
+/// down carries, are admitted. The rows behind them change the listing's
+/// text, since the typed fixture prints `flags` on every route and the
+/// scope 0: an entry of the ENI without its `flags` member, with a flag
+/// twice, or with another scope refuses, and so does the main-table
+/// entry or the multicast entry under another destination; the same
+/// change of another device's entry refuses nothing. A reader that asks
+/// only that each member of an entry is one of the nine names, and each
+/// flag one of the two, admits the entry without `flags` and the one
+/// with a flag twice.
 #[test]
 fn a_route_of_the_device_is_one_of_the_kernel_s_entries_member_for_member() {
     let alone = alone();
@@ -232,8 +250,13 @@ fn a_route_of_the_device_is_one_of_the_kernel_s_entries_member_for_member() {
         ("type", Box::new(|route| route.kind(4))),
         ("encap", Box::new(|route| route.ahead(encap))),
     ];
+    let entries: [&dyn Fn(&str) -> Route; 3] = [
+        &Route::link_local,
+        &|dev| Route::local(ADDRESS, dev),
+        &Route::multicast,
+    ];
     for (row, change) in &changed {
-        for own in [Route::link_local, Route::multicast] {
+        for own in entries {
             assert_eq!(captured(&[change(own("ens6"))]), ROUTES, "{row}");
             assert_eq!(
                 captured(&[change(own("ens5"))]),
@@ -241,6 +264,42 @@ fn a_route_of_the_device_is_one_of_the_kernel_s_entries_member_for_member() {
                 "{row}, on another device"
             );
         }
+    }
+    let listing = fake_routes::json(&own6());
+    let entries =
+        ["fe80::/64", ADDRESS, "ff00::/8"].map(|dst| format!("\"dst\":\"{dst}\",\"dev\":\"ens6\""));
+    let other = "\"dst\":\"::1\",\"dev\":\"lo\"";
+    let raw = [
+        ("no flags member", ",\"flags\":[]", ""),
+        (
+            "a flag twice",
+            "\"flags\":[]",
+            "\"flags\":[\"dead\",\"dead\"]",
+        ),
+        (
+            "both flags and one of them again",
+            "\"flags\":[]",
+            "\"flags\":[\"dead\",\"linkdown\",\"dead\"]",
+        ),
+        ("another scope", "\"scope\":\"0\"", "\"scope\":\"253\""),
+    ];
+    for (row, from, to) in raw {
+        for entry in &entries {
+            let changed = in_object(&listing, entry, from, to);
+            assert_eq!(scripted(1, &changed), ROUTES, "{row}: {entry}");
+        }
+        assert_eq!(
+            scripted(1, &in_object(&listing, other, from, to)),
+            Ok(alone.clone()),
+            "{row}, on another device"
+        );
+    }
+    for (entry, from, to) in [
+        (&entries[0], "fe80::/64", "fe80:1::/64"),
+        (&entries[2], "ff00::/8", "ff02::/16"),
+    ] {
+        let changed = in_object(&listing, entry, from, to);
+        assert_eq!(scripted(1, &changed), ROUTES, "the destination {to}");
     }
     let (fixture, kernel) = host6();
     kernel.routes6.replace(vec![

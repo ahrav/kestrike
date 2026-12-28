@@ -2307,17 +2307,24 @@ fn names6(
 /// device's one link-local address `link_local` at metric 0, and the
 /// local table's `multicast ff00::/8` at metric 256, which a device can
 /// hold with or without an address. Each holds the kernel's protocol, the
-/// global scope, the preference `medium`, no flag beside `linkdown` and
-/// `dead`, and no member beside these.
+/// global scope, the preference `medium`, each of the flags `linkdown`
+/// and `dead` once at the most and no other flag, and exactly these nine
+/// members, `flags` among them: the tool prints that member on every
+/// route under `-details`. The check holds a route to the shape of an
+/// entry the kernel makes again; it does not show who wrote the route.
 fn kernel_entry6(route: &listing::Route<'_>, link_local: Option<Ipv6Addr>) -> bool {
     const MEMBERS: [&str; 9] = [
         "type", "dst", "dev", "table", "protocol", "scope", "metric", "flags", "pref",
     ];
-    let own = route.holds_only(&MEMBERS)
+    let flags = matches!(
+        route.flags[..],
+        [] | ["linkdown" | "dead"] | ["linkdown", "dead"] | ["dead", "linkdown"]
+    );
+    let own = route.holds_exactly(&MEMBERS)
         && route.protocol == KERNEL
         && route.scope == 0
         && route.holds("pref", "medium")
-        && (route.flags.iter()).all(|flag| matches!(*flag, "linkdown" | "dead"));
+        && flags;
     own && match (route.kind, route.destination, route.table, route.metric) {
         (UNICAST, "fe80::/64", listing::MAIN, Some(256)) => link_local.is_some(),
         (LOCAL, address, LOCAL_TABLE, Some(0)) => address
