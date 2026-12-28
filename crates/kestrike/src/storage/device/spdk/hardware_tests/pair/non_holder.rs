@@ -524,7 +524,7 @@ fn parked() {
 fn the_non_holder_hands_the_library_no_command_its_run_does_not_name() {
     use super::super::super::native::Spdk;
     use super::super::{
-        AbortOnUnwind, CONFIG, arena_on, bound, held_to_entry, locked_as_read, mapped, recorded,
+        AbortOnUnwind, CONFIG, arena_on, bound, locked_as_read, mapped, recorded_as,
     };
     use super::inputs;
     use super::station::{Started, limits, on_stderr};
@@ -546,8 +546,8 @@ fn the_non_holder_hands_the_library_no_command_its_run_does_not_name() {
     // read and the lock's end the case here, ahead of every attach.
     locked_as_read(&lock, &read, None).unwrap_or_else(|why| panic!("{why}"));
     if run == Run::Register {
-        recorded(&mut lock, &host, &Imds::connect(60).unwrap(), 1);
-        held_to_entry(&lock, 1).unwrap_or_else(|why| panic!("{why}"));
+        recorded_as(&mut lock, &host, 1, || Imds::connect(60).unwrap())
+            .unwrap_or_else(|why| panic!("{why}"));
     }
     let arena = arena_on(TestPlatform::linux(), 16, 5);
     let registration = ArenaRegistration::register(&env, &arena, dma(run)).unwrap();

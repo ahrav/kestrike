@@ -3543,6 +3543,26 @@ fn held_to_entry(lock: &OwnerLock, entry: u32) -> Result<(), String> {
     ))
 }
 
+/// The records' step of a case that attaches as `entry` and as no other: `connect`, the case's connection to
+/// the metadata service, then [`recorded`], then the hold of the directory to the entry ([`held_to_entry`]).
+/// Returns the connected metadata.
+///
+/// # Errors
+///
+/// The refusal of [`held_to_entry`].
+#[cfg(test)]
+fn recorded_as<M: crate::bind::Metadata>(
+    lock: &mut OwnerLock,
+    host: &Host,
+    entry: u32,
+    connect: impl FnOnce() -> M,
+) -> Result<M, String> {
+    let metadata = connect();
+    recorded(lock, host, &metadata, entry);
+    held_to_entry(lock, entry)?;
+    Ok(metadata)
+}
+
 /// A production attach reaches Live and round-trips a record on the bound volume: the state directory holds a host
 /// key, a signed assignment naming this instance, volume and zone, and the local record the fresh path writes;
 /// `SpdkDisk::attach` admits them and closes the medium gate; a read before the volume's gate refuses

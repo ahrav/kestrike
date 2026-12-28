@@ -6,6 +6,7 @@
 //! run's bound claim holds the function to. The driver stands on the counting seam over the scripted layer, so a
 //! case reads both what the seam counted and what reached the layer below it.
 
+use std::cell::Cell;
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
@@ -20,7 +21,8 @@ use super::super::super::disk::{BoundClaim, SpdkAttachError, attached};
 use super::super::super::disk_tests::{Call, SCRIPT, Script, Scripted, calls};
 use super::super::super::native::Native;
 use super::super::super::withheld::{Pending, StopCause};
-use super::super::{PATIENCE, held_to_entry, locked_as_read, masks, recorded};
+use super::super::fence_premise::start_behind;
+use super::super::{PATIENCE, held_to_entry, locked_as_read, masks, recorded, recorded_as};
 use super::found::Found;
 use super::holder_tests::slow_stop_poll;
 use super::inputs::{End, Form, Run};
@@ -753,6 +755,90 @@ fn the_records_helper_keeps_another_entry_s_records_and_the_hold_to_an_entry_is_
         "the standing records are entry 0's still"
     );
     assert!(held_to_entry(&rig.setup.lock, 1).is_err());
+}
+
+/// A state directory of another attach entry is refused ahead of the environment's start, of the request to the
+/// metadata service and of any write. The holder's entry, 0, runs over a directory whose local record is entry
+/// 1's, and the registration's entry, 1, over one whose record is entry 0's, each with no host key and no
+/// assignment. The records' step runs through `start_behind` as each case runs it, with stand-ins that count
+/// the connections to the metadata service and the environment's starts: it refuses in the words of the hold
+/// to an entry, neither stand-in is called, and each file of the directory reads as it did. A step that holds
+/// the directory to its entry only behind the records helper connects once and writes a host key and an
+/// assignment beside the other entry's record. Entry 1 over its own records, all standing, connects once,
+/// starts once and writes nothing, where a step that refused every directory gives a refusal.
+#[test]
+fn a_state_directory_of_another_attach_entry_is_refused_with_nothing_started_asked_or_written() {
+    use crate::failover::record::LocalRecord;
+    use crate::failover::records::attachment_key;
+    let read = |path: std::path::PathBuf| (path.clone(), std::fs::read(path).ok());
+    let files = |state: &Path| -> std::collections::BTreeMap<_, _> {
+        let listed = std::fs::read_dir(state).unwrap();
+        listed.map(|entry| read(entry.unwrap().path())).collect()
+    };
+    let begun = |entry: u32, standing: u32, bare: bool| {
+        let mut setup = Setup::new();
+        let binding = setup.lock.local().unwrap().binding().clone();
+        let key = attachment_key(standing).unwrap();
+        let record = LocalRecord::fresh(binding, key, || Some([6; 16])).unwrap();
+        setup.lock.persist_local(&record).unwrap();
+        for name in ["host.key", "assignment"].iter().filter(|_| bare) {
+            std::fs::remove_file(setup.state.join(name)).unwrap();
+        }
+        let (before, host) = (files(&setup.state), setup.host().clone());
+        let (asked, starts) = (Cell::new(0), Cell::new(0));
+        let connect = || {
+            asked.set(asked.get() + 1);
+            Placement
+        };
+        let check = || recorded_as(&mut setup.lock, &host, entry, connect);
+        let behind = start_behind(check, || starts.set(starts.get() + 1)).map(drop);
+        let kept = files(&setup.state) == before;
+        (behind, asked.get(), starts.get(), kept)
+    };
+    let refused = |held: u32, entry: u32| {
+        let words = format!(
+            "the state directory's records carry key incarnation {held}, and this run attaches as entry \
+             {entry}, whose key incarnation is one above its number"
+        );
+        (Err(words), 0, 0, true)
+    };
+    assert_eq!(
+        [begun(0, 1, true), begun(1, 0, true), begun(1, 1, false)],
+        [refused(2, 0), refused(1, 1), (Ok(()), 1, 1, true)],
+        "each run's result, its metadata connections, its environment's starts, and its files kept"
+    );
+}
+
+/// The holder's case and the non-holder's case start their environment through their check alone. No device
+/// runs either body here, so its text is read, from its file's one `#[test]` to the line that closes the case:
+/// it names no `bound(`, `bound_to(` or `Environment::initialize`, and it holds `start_behind(`, `recorded_as(`
+/// and `started(` once each, in two statements that read, white space apart, as the check held here for it
+/// and the start behind that check. A body that kept `bound` ahead of its check, one that started its
+/// environment or took its records' step outside them, and one whose check dropped the step's refusal would
+/// each pass the case above and are refused here.
+#[test]
+fn the_pair_s_cases_start_their_environment_through_their_check_alone() {
+    let holder = "let check = || recorded_as(&mut lock, &host, 0, || Imds::connect(60).unwrap());";
+    let non_holder = "let check = || { locked_as_read(&lock, &read, None)?; if run == Run::Register { \
+                      recorded_as(&mut lock, &host, 1, || Imds::connect(60).unwrap())?; } Ok(()) };";
+    let start = "let behind = start_behind(check, || super::super::started(&mappings));";
+    let flat = |text: &str| text.split_whitespace().collect::<String>();
+    for (side, file, check) in [
+        ("holder", include_str!("holder.rs"), holder),
+        ("non-holder", include_str!("non_holder.rs"), non_holder),
+    ] {
+        let body = file.rsplit_once("#[test]").map(|(_, behind)| behind);
+        let body = body.and_then(|behind| behind.split_once("\n}\n"));
+        let (body, _) = body.expect("the case, from its attribute to the line that closes it");
+        for word in ["bound(", "bound_to(", "Environment::initialize"] {
+            assert!(!body.contains(word), "the {side}'s case names `{word}`");
+        }
+        for word in ["start_behind(", "recorded_as(", "started("] {
+            assert_eq!(body.matches(word).count(), 1, "the {side}'s case: {word}");
+        }
+        let held = flat(body).contains(&(flat(check) + &flat(start)));
+        assert!(held, "the {side}'s case does not hold `{check} {start}`");
+    }
 }
 
 /// WAITS-FOR-A-KILL: a kill run whose verdict already failed at the wait does not wait. A barred command reaches
