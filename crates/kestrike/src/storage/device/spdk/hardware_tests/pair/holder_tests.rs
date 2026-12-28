@@ -1167,15 +1167,9 @@ fn ended(
     registration: Registering,
     script: fn(&mut Script),
 ) -> Result<(String, bool), String> {
-    use std::sync::mpsc::RecvTimeoutError;
-    let (holding, held) = std::sync::mpsc::channel();
-    let run = std::thread::spawn(move || {
+    parked(move || {
         let setup = bound(bdf);
         SCRIPT.with_borrow_mut(script);
-        crate::storage::device::connect::HELD.set(Some(Box::new(move |why: &str| {
-            let detached = calls().contains(&Call::Detach);
-            holding.send((why.to_owned(), detached)).unwrap();
-        })));
         let (env, arena) = (Environment::detached(), arena());
         let config = super::super::super::disk::SpdkConfig {
             timeout_admin_us,
@@ -1194,11 +1188,25 @@ fn ended(
             |_| {},
             |console| hold::<Scripted>(station, &Placement, bound, console),
         );
+    })
+}
+
+/// `parked` runs `run` on a separate thread and returns the reason for its first park, with whether a detach
+/// preceded that park.
+pub(super) fn parked(run: impl FnOnce() + Send + 'static) -> Result<(String, bool), String> {
+    use std::sync::mpsc::RecvTimeoutError;
+    let (holding, held) = std::sync::mpsc::channel();
+    let ran = std::thread::spawn(move || {
+        crate::storage::device::connect::HELD.set(Some(Box::new(move |why: &str| {
+            let detached = calls().contains(&Call::Detach);
+            holding.send((why.to_owned(), detached)).unwrap();
+        })));
+        run();
     });
     let parked = held.recv_timeout(Duration::from_secs(30));
     parked.map_err(|error| match error {
         RecvTimeoutError::Timeout => "the run neither parked nor ended".to_owned(),
-        RecvTimeoutError::Disconnected => match run.join() {
+        RecvTimeoutError::Disconnected => match ran.join() {
             Ok(()) => "the run returned".to_owned(),
             Err(panic) => *panic.downcast::<String>().expect("a formatted panic"),
         },

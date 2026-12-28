@@ -15,8 +15,8 @@ use super::binding::OwnerLock;
 use super::inputs::Workload;
 use super::measure::published;
 use super::measure_tests::{
-    Quoted, WORKLOAD, clock, counts_of_no_get, inputs, provenance, released, sh, shell_word,
-    stand_in,
+    Quoted, WORKLOAD, clock, counts_of_no_get, inputs, provenance, released, sh, shell_in,
+    shell_word, stand_in,
 };
 use super::owner_tests::Scratch;
 use super::phases_tests::TAPE;
@@ -2775,7 +2775,8 @@ fn the_stage_the_image_and_the_samples_each_name_a_write_past_the_limit() {
     assert!(ignored(libc::SIGXFSZ));
     let scratch = Scratch::new();
     let inputs = inputs(scratch.path());
-    let held = sh();
+    let shell = shell_in(&scratch);
+    let held = Tools::pinned(&shell).unwrap();
     stand_in(&inputs, "head -c 1000000 /dev/zero");
     let limit = libc::rlimit {
         rlim_cur: 4096,
@@ -2793,7 +2794,7 @@ fn the_stage_the_image_and_the_samples_each_name_a_write_past_the_limit() {
     );
     let named = "cell-out: its output: FileTooLarge".to_owned();
     assert_eq!(staged, Err(named));
-    let copied = Tools::pinned(std::path::Path::new("/bin/sh")).err();
+    let copied = Tools::pinned(&shell).err();
     let named = "the tools image: copy: FileTooLarge".to_owned();
     assert_eq!(copied, Some(Unpinned::Image(named)));
     let text = "0".repeat(1 << 16);
@@ -3242,12 +3243,10 @@ fn a_tools_file_rewritten_and_restored_inside_one_child_leaves_the_child_on_the_
 #[test]
 fn the_recheck_reads_the_file_the_pin_opened_and_no_file_put_at_its_path_since() {
     let scratch = Scratch::new();
-    let file = scratch.path().join("tools");
-    std::fs::copy("/bin/sh", &file).unwrap();
-    std::fs::set_permissions(&file, PermissionsExt::from_mode(0o755)).unwrap();
+    let file = shell_in(&scratch);
     let held = Tools::pinned(&file).unwrap();
     let opened = OpenOptions::new().write(true).open(&file).unwrap();
-    let other = scratch.path().join("other");
+    let other = scratch.anchored().join("other");
     std::fs::copy("/bin/false", &other).unwrap();
     std::fs::rename(&other, &file).unwrap();
     assert_eq!(digest_of(file.to_str().unwrap()), digest_of("/bin/false"));
@@ -3282,9 +3281,7 @@ fn position_on(file: &std::path::Path) -> u64 {
 #[test]
 fn a_tools_file_that_grows_behind_the_pin_is_refused_by_its_length_with_no_byte_read() {
     let scratch = Scratch::new();
-    let file = scratch.path().join("tools");
-    std::fs::copy("/bin/sh", &file).unwrap();
-    std::fs::set_permissions(&file, PermissionsExt::from_mode(0o755)).unwrap();
+    let file = shell_in(&scratch);
     let held = Tools::pinned(&file).unwrap();
     let len = held.image().metadata().unwrap().len();
     let changed = Err("the tools binary changed behind its digest".to_owned());
@@ -3356,7 +3353,7 @@ fn a_bounded_hash_reads_one_byte_past_its_bound_and_asks_the_clock_ahead_of_each
 /// The image refuses a write, a truncation and a growth through the descriptor the run holds and through a second descriptor opened on it for writing, and reads the same digest behind every attempt.
 #[test]
 fn the_tools_image_refuses_a_write_through_every_descriptor_the_run_holds() {
-    let held = Tools::pinned(std::path::Path::new("/bin/sh")).unwrap();
+    let held = sh();
     let shell = digest_of("/bin/sh");
     let len = held.image().metadata().unwrap().len();
     assert_eq!(len, std::fs::metadata("/bin/sh").unwrap().len());
@@ -3396,7 +3393,9 @@ fn the_tools_image_refuses_a_write_through_every_descriptor_the_run_holds() {
 /// A kernel that refuses the memory file, or a memory file that refuses its seals, is a named refusal of the image and no tools; a kernel without the execute flag is asked once more without it; a file with no ELF magic or above the image's bound is refused.
 #[test]
 fn a_refused_image_is_named_by_its_step_and_leaves_no_tools() {
-    let source = File::open("/bin/sh").unwrap();
+    let scratch = Scratch::new();
+    let shell = shell_in(&scratch);
+    let source = File::open(&shell).unwrap();
     let image = |refused: String| Err(Unpinned::Image(refused));
     let calls = std::cell::RefCell::new(Vec::new());
     let refusing = |code: i32| {
@@ -3452,7 +3451,7 @@ fn a_refused_image_is_named_by_its_step_and_leaves_no_tools() {
         match kept {
             true => assert_eq!(
                 (right.ok(), digest.ok()),
-                (Some(true), Some(digest_of("/bin/sh")))
+                (Some(true), Some(digest_of(shell.to_str().unwrap())))
             ),
             false => assert_eq!(digest.map_err(Clone::clone), image(unexecutable)),
         }
@@ -3469,7 +3468,6 @@ fn a_refused_image_is_named_by_its_step_and_leaves_no_tools() {
         "{refused:?}"
     );
 
-    let scratch = Scratch::new();
     let script = scratch.path().join("script");
     std::fs::write(&script, "#!/bin/sh\n").unwrap();
     std::fs::set_permissions(&script, PermissionsExt::from_mode(0o755)).unwrap();
@@ -3693,8 +3691,7 @@ fn a_tools_file_of_another_owner_or_with_a_write_right_beyond_its_owner_is_refus
     );
 
     let scratch = Scratch::new();
-    let copy = scratch.path().join("tools");
-    std::fs::copy("/bin/sh", &copy).unwrap();
+    let copy = shell_in(&scratch);
     let pinned = |mode: u32| {
         std::fs::set_permissions(&copy, PermissionsExt::from_mode(mode)).unwrap();
         Tools::pinned(&copy).map(|tools| tools.sha256().to_owned())

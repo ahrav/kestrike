@@ -2,7 +2,6 @@ use std::path::PathBuf;
 
 use crate::failover::bounds::{Bounds, BoundsError, Parameter};
 
-use crate::failover::sim::layout;
 use crate::failover::standbys::{MAX_SLOTS, Zone};
 use crate::failover::zone_loop::config::*;
 use crate::failover::zone_loop::directory::{Directory, ReconcilerProjection};
@@ -683,7 +682,7 @@ fn the_first_failed_check_in_the_documented_order_names_the_refusal() {
 }
 
 #[test]
-fn the_name_path_owner_bounds_and_layout_refuse() {
+fn the_name_path_and_owner_bounds_refuse() {
     let names = [
         String::new(),
         "us east".into(),
