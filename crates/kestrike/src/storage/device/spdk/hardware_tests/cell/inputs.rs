@@ -603,7 +603,7 @@ A get ends mismatched in each of these states: its read handed off a chunk of ot
 a chunk of another version than its first chunk's, or more bytes than its class holds, whether the read then completed or failed; its read completed under another
 key than the one asked; it completed under another version than its first chunk's or its get's; it completed with another
 split of metadata and body than its class's; it completed with another count of bytes than its class's. A read
-that did not complete and handed off the pattern's bytes alone, no more than its class holds, or none, ends
+that did not complete and handed off the pattern's bytes alone, each chunk under its first chunk's version, no more than its class holds, or none, ends
 error. A samples file in which a get ended mismatched is one the judge refuses: it exits 1 and the command ends
 with exit 1 and no MEASURE line.
 Exit 1: the identity record stood linked and unsynced, or
