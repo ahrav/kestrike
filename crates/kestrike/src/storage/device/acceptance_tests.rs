@@ -11,8 +11,10 @@ use super::identify::{
     AttachFacts, BlockWrite, IdentifyMalformed, IdentifyRaw, IdentifySnapshot, ReadShare,
 };
 use super::identify_fixture::{
-    EBS, Fields, HDD_8061, HDD_CD02, MULTI_ATTACH_IO2, NVME_CD01, edited, facts, shared,
+    EBS, Fields, HDD_8061, HDD_CD02, MULTI_ATTACH_IO2, NVME_CD01, edited, facts, facts_sized,
+    shared,
 };
+use super::identify_saved_pages_tests::{page as saved_page, sha256};
 use super::profile::{AtomicsRefusal, DeriveRefusal, ProfileRefusal, UnitSource};
 use crate::bind::{DeviceKind, NvmeBinding};
 use crate::failover::admission::AdmissionError;
@@ -1865,6 +1867,41 @@ fn the_readings_of_a_multi_attach_volume_reserve_under_ebs_and_end_an_hdd_attach
         [0, 1, 3].map(|slot| hdd.verdicts()[slot]),
         [ACCEPTED_S1, ACCEPTED_S2, LABEL_AT_OPEN],
         "{hdd}: the sharing bit refuses S3 alone"
+    );
+}
+
+/// `st1_namespace.hex` holds the Identify Namespace page of one `st1` volume of 4,194,304,000 blocks. The
+/// case pairs the saved namespace page with the [`HDD_8061`] controller page. An `hdd` attach at the EBS
+/// identity reads NMIC bit 0 clear and accepts S3 by single reach. The reading and verdict assertions
+/// precede the byte and digest assertions, so a page with NMIC bit 0 set fails at the sharing reading.
+#[test]
+fn the_saved_page_of_an_st1_volume_reads_the_sharing_bit_clear_and_an_hdd_attach_accepts_single_reach()
+ {
+    let page = saved_page(include_str!(
+        "identify_saved_pages_fixtures/st1_namespace.hex"
+    ));
+    assert_eq!(page.len(), 4096);
+    let read = edited(facts_sized(HDD_8061, 4_194_304_000), |_, namespace| {
+        namespace.copy_from_slice(&page);
+    });
+    let _label = super::acceptance::assume_label(DeviceKind::Hdd);
+    let hdd = record_at(DeviceKind::Hdd, EBS_PCI, &read, true);
+    let shared = match hdd.ownership().reading() {
+        Observation::Read(reading) => Some(reading.shared_namespace),
+        Observation::Undecodable(_) => None,
+    };
+    assert_eq!(shared, Some(false), "{hdd}");
+    assert_eq!(
+        hdd.verdicts(),
+        [ACCEPTED_S1, ACCEPTED_S2, SINGLE_REACH, LABEL_AT_OPEN],
+        "{hdd}"
+    );
+    assert!(hdd.accepted() && !hdd.unsupplied(), "{hdd}");
+    let nmic = offset_of!(spdk_sys::spdk_nvme_ns_data, nmic);
+    assert_eq!((nmic, page[nmic]), (30, 0), "NMIC");
+    assert_eq!(
+        sha256(&page),
+        "d628ef25bb8c5c6137fabf6aec514dd995a060e77bd904def9a61030bc09f685"
     );
 }
 
