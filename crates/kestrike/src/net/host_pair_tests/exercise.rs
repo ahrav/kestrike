@@ -117,6 +117,15 @@
 //! and `supervised-restart` and prints the kill's note and the restart's line as `observe:` lines, both
 //! behind its reading that each names the incarnation of the readiness line: witnesses of another
 //! child's kill are printed by no run.
+//!
+//! The second case reads its configuration through the owner's loader and fails ahead of every command
+//! where `no_iommu` is set. With that key set, whatever IOMMU the host has, each start of the owner lays
+//! the mark of the boot ahead of its bring-up and lifts it behind a stop that it proved; a killed owner
+//! lifts none, a start that finds a mark of the running boot is refused, and the mark goes by a boot of
+//! the host alone, behind which an admission reads it as stale: no word and no option lifts it. So under
+//! such a configuration the restart behind the kill cannot be admitted, and the case would leave a bound
+//! volume, a killed holder and a host that needs a boot. The first case stays open to such a
+//! configuration.
 
 use std::io::Write as _;
 
@@ -1660,6 +1669,16 @@ fn supervised(refusing: Option<&str>, kill: bool) {
     let seconds = std::env::var("KESTRIKE_SERVE_SECONDS").map_or(600, |text| text.parse().unwrap());
     let serve = Duration::from_secs(seconds);
     let bind: Vec<&str> = bind.split(' ').collect();
+    if kill {
+        // Under `no_iommu` every start lays the mark of the boot, and a killed owner lifts none: the
+        // restart would be refused. So nothing is bound and no signal sent for such a configuration.
+        let loaded = crate::host::config::Config::load(std::path::Path::new(&config));
+        let loaded = loaded.unwrap_or_else(|refused| panic!("{config} loads: {refused:?}"));
+        assert!(
+            !loaded.no_iommu,
+            "{config} sets `no_iommu`: the mark of the boot refuses the start behind a kill"
+        );
+    }
     let mappings = std::path::Path::new(&state).join(crate::bind::MAPPINGS_NAME);
     let absent = || matches!(mappings.symlink_metadata(), Err(error) if error.kind() == std::io::ErrorKind::NotFound);
     // The stated directory is the bind's own where its mappings file is absent ahead of `start` and
