@@ -668,8 +668,12 @@ fn a_record_that_reads_back_at_attempt_1_of_the_start_s_tenure_ends_it_for_the_r
 #[test]
 fn a_record_that_reads_back_at_any_other_tenure_keeps_the_refusal_of_the_unknown_bump() {
     type Moved = fn(ShardRecord) -> ShardRecord;
-    let rows: [(&str, Moved); 5] = [
+    let rows: [(&str, Moved); 6] = [
         ("attempt 2", |_| shard_record(2)),
+        ("attempt 1 on another active volume", |_| ShardRecord {
+            active: VolumeId::new("vol-0c").unwrap(),
+            ..shard_record(1)
+        }),
         ("attempt 1 with a checkpoint", |_| ShardRecord {
             checkpoint: Some(NamedCheckpoint {
                 slot: 0,

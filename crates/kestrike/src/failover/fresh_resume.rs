@@ -1,19 +1,7 @@
-//! [`Fresh::resume`] completes a first acquisition whose process ended between its acknowledged bump and its
-//! Acquire. The shard record then names this host owner of this volume at `E > 0` while the reservation is unheld,
-//! and the restart sequence refuses `Unheld` (NO-HOLDER-HOLD in `failover::restart`).
-//!
 //! `host::recover` calls [`Fresh::resume`] after an `Unheld` restart refusal when `resumes()` returns `true`.
 //!
 //! Invariants:
 //!
-//! - RESUME-UNFENCED: [`Fresh::resume`] issues its bump only after every term of `Fresh::admitted` passes, in
-//!   this order. The shard record has shared reach, names this host owner of this active volume at `E > 0`, and
-//!   has an empty checkpoint and an empty ancestry. The volume record names this shard or leaves its shard unset,
-//!   and [`poll::resumed`] returns [`Verdict::Continue`] for the two records and the control plane's listing. The
-//!   host-local record passes `bound_record`, which refuses a retained refusal. Page 0 of the shard's coverage
-//!   holds a fence whose generation is below the shard record's. The resume's own Report shows an unheld
-//!   reservation and either an empty registrant list or a single entry for the own pair. A term that refuses
-//!   returns its [`Hold`].
 //! - NoEpochReuse: the session comes from the acknowledged success of the resume's own bump, an exact-version
 //!   write against the shard record the admission read. A bump error ends the resume before Register and
 //!   Acquire with `flip` `None`.
@@ -63,15 +51,12 @@ pub(crate) enum Hold {
     Fenced(u64),
     Report(Failed),
     Unparsed(NotSole),
-    /// The Report shows a holder, a second record of the own host ID or a registrant other than the own pair.
     Registrants,
     /// The Report shows one holder.
     Held,
 }
 
 impl Hold {
-    /// `rerun` returns a fresh `Check` when either condition ends the incarnation: a read yields no observation or a
-    /// Report shows one holder. It returns `None` for every other hold.
     pub(crate) fn rerun(self) -> Option<Check> {
         match self {
             Self::Page(StoreError::Absent | StoreError::Codec(_)) => None,

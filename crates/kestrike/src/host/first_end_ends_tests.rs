@@ -10,14 +10,17 @@ use crate::failover::attachments::{ControlPlane, Unlisted};
 use crate::failover::fresh::Check;
 use crate::failover::fresh::resume::Resuming;
 use crate::failover::fresh::tests::twin::{Life, Seam};
-use crate::failover::records::{ShardRecord, VolumeId};
+use crate::failover::records::{CoveragePage, ShardRecord, VolumeId};
 use crate::failover::report::{
     Ended as Label, Phase, RecordedRole, Recovery as Reported, RecoveryCheck, RecoveryKind,
     RecoveryNext, RecoveryOutcome,
 };
+use crate::storage::CacheVersion;
+use crate::storage::page_coverage::{Interval, encode_entries, page_of};
 use crate::storage::store::sim::{Arm, MemLog, Point, hooked};
 use crate::storage::store::{Client, Refusal as Rejected, StoreError};
 use crate::storage::test_platform::TestPlatform;
+use crate::storage::warm_sim::object_key;
 
 type Listing = Result<Vec<String>, Unlisted>;
 
@@ -414,8 +417,35 @@ fn a_resume_that_succeeds_over_a_table_with_a_command_out_holds_at_its_bumped_te
 #[test]
 fn a_first_start_of_a_flipped_spare_s_host_that_ended_behind_its_bump_is_resumed_and_serves() {
     let flipped = crate::bind::refusal_marker_tests::flipped_shard();
+    let generation = fresh_tests::shard_now(&flipped).generation.get();
+    let key = object_key(3);
+    let page = Key::Page(shard(), page_of(&key, fresh_tests::shard_record(0).pages));
+    let invalidated = CoveragePage {
+        fence: ((generation - 1) << 32) | 4,
+        saturated: false,
+        entries: encode_entries(&[(
+            key,
+            Interval::new(CacheVersion(5), CacheVersion(9)).unwrap(),
+        )]),
+    };
+    let mut displaced = client(&flipped);
+    let read = displaced.read::<CoveragePage>(page).unwrap();
+    displaced.replace(&read, invalidated.clone()).unwrap();
     let volume = super::resume::first_start_over(flipped, Behind::Bump);
-    serves(&volume, Behind::Bump, 2);
+    let served = resumed_start(&volume, Behind::Bump, 2, |staged| {
+        let mut stage = staged.unwrap_or_else(|short| panic!("{short:?}"));
+        let fencing = stage.owner.as_mut().unwrap().coverage_mut().unwrap();
+        let admitted = [4, 5, 9, 10].map(|version| fencing.admits(&key, CacheVersion(version)));
+        assert_eq!(admitted, [true, false, false, true]);
+        serve_one_fill(stage, None)
+    });
+    assert_eq!(served, whole());
+    let kept = client(&volume.store).read::<CoveragePage>(page).unwrap();
+    let fenced = CoveragePage {
+        fence: (generation << 32) | 4,
+        ..invalidated
+    };
+    assert_eq!(kept.value(), &fenced);
 }
 
 #[test]
