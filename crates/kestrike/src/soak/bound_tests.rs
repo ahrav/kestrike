@@ -2959,18 +2959,16 @@ fn a_binding_of_a_namespace_or_a_geometry_no_attach_accepts_refuses_before_the_s
     assert_eq!(epochs, (2, 4), "the bump is the usable binding's alone");
 }
 
-/// For each `hdd` binding, the reach check returns `unruled(reach)`.
 /// The attach check rejects crossed mappings: `nvme` on the EBS PCI pair and `ebs` on either instance-store PCI pair.
 /// Both checks preserve the soak store's presence and contents.
 #[test]
 fn a_binding_of_a_kind_the_driver_does_not_attach_refuses_before_the_soak_store() {
-    use super::policy::tests::{mapped, unruled};
+    use super::policy::tests::{UNRULED, mapped};
     use crate::bind::authority_tests::Setup;
     use crate::failover::records::Reach;
     let _assumed = crate::storage::device::assume_label(DeviceKind::Hdd);
     let unattachable = [
         (DeviceKind::Hdd, 0xcd02, Some(Reach::Instance)),
-        (DeviceKind::Hdd, 0x8061, Some(Reach::Attached)),
         (DeviceKind::Nvme, 0x8061, None),
         (DeviceKind::Ebs, 0xcd01, None),
         (DeviceKind::Ebs, 0xcd02, None),
@@ -2996,7 +2994,7 @@ fn a_binding_of_a_kind_the_driver_does_not_attach_refuses_before_the_soak_store(
             mapped(setup, kind, (0x1d0f, device));
             let refused: Result<u32, String> = open(setup);
             let expected = match reach {
-                Some(reach) => unruled(reach).to_owned(),
+                Some(_) => UNRULED.to_owned(),
                 None => {
                     format!("the mappings record kind {kind}, which the driver does not attach")
                 }
@@ -3110,20 +3108,16 @@ fn the_run_s_claim_holds_the_live_pci_pair_to_the_recorded_one_ahead_of_its_envi
 }
 
 /// `receipted` must return the `hdd` refusal before the callback can truncate an existing receipt.
-fn each_hdd_row_ends_by_its_reach(
+fn the_direct_hdd_row_ends_by_its_reach(
     context: &str,
     prepare: impl Fn(&crate::bind::authority_tests::Setup) -> crate::bind::Host,
 ) {
     use super::bound::receipted;
-    use super::policy::tests::{mapped, unruled};
+    use super::policy::tests::{UNRULED, mapped};
     use crate::bind::authority_tests::Setup;
-    use crate::failover::records::Reach;
     let _assumed = crate::storage::device::assume_label(DeviceKind::Hdd);
-    let rows = [
-        (DeviceKind::Hdd, 0xcd02, Reach::Instance),
-        (DeviceKind::Hdd, 0x8061, Reach::Attached),
-    ];
-    for (kind, device, reach) in rows {
+    let rows = [(DeviceKind::Hdd, 0xcd02)];
+    for (kind, device) in rows {
         let mut setup = Setup::new();
         mapped(&setup, kind, (0x1d0f, device));
         let host = prepare(&setup);
@@ -3137,7 +3131,7 @@ fn each_hdd_row_ends_by_its_reach(
                 .map_err(|error| error.to_string())
         });
         let at = format!("{kind} on {device:04x}{context}");
-        assert_eq!(ended.map(drop), Err(unruled(reach).to_owned()), "{at}");
+        assert_eq!(ended.map(drop), Err(UNRULED.to_owned()), "{at}");
         assert!(!called.get(), "{at}: the callback is unreached");
         assert_eq!(
             fs::read(&receipt).unwrap(),
@@ -3234,12 +3228,12 @@ fn the_remedy_of_a_record_of_another_boot_names_its_directory_as_one_shell_word_
 }
 
 #[test]
-fn an_hdd_mapping_ends_by_its_reach_ahead_of_the_receipt_s_callback() {
-    each_hdd_row_ends_by_its_reach("", |setup| setup.host().clone());
+fn a_direct_hdd_mapping_ends_by_its_reach_ahead_of_the_receipt_s_callback() {
+    the_direct_hdd_row_ends_by_its_reach("", |setup| setup.host().clone());
 }
 
 #[test]
-fn an_hdd_mapping_of_another_boot_or_instance_ends_by_its_reach_with_no_receipt() {
+fn a_direct_hdd_mapping_of_another_boot_or_instance_ends_by_its_reach_with_no_receipt() {
     use super::bound::receipted;
     use super::policy::tests::mapped;
     use crate::bind::authority_tests::Setup;
@@ -3252,7 +3246,7 @@ fn an_hdd_mapping_of_another_boot_or_instance_ends_by_its_reach_with_no_receipt(
         mappings.write(&setup.state.join("mappings")).unwrap();
     };
     for boot in [true, false] {
-        each_hdd_row_ends_by_its_reach(&format!(", boot={boot}"), |setup| {
+        the_direct_hdd_row_ends_by_its_reach(&format!(", boot={boot}"), |setup| {
             moved(setup, boot);
             setup.host().clone()
         });
@@ -3279,7 +3273,7 @@ fn an_hdd_mapping_of_another_boot_or_instance_ends_by_its_reach_with_no_receipt(
 }
 
 #[test]
-fn an_hdd_mapping_on_a_host_with_neither_identifier_ends_by_its_reach_with_no_receipt() {
+fn a_direct_hdd_mapping_on_a_host_with_neither_identifier_ends_by_its_reach_with_no_receipt() {
     use super::bound::receipted;
     use super::policy::tests::mapped;
     use crate::bind::authority_tests::Setup;
@@ -3294,7 +3288,7 @@ fn an_hdd_mapping_on_a_host_with_neither_identifier_ends_by_its_reach_with_no_re
         );
         host
     };
-    each_hdd_row_ends_by_its_reach("", unidentified);
+    the_direct_hdd_row_ends_by_its_reach("", unidentified);
     let mut setup = Setup::new();
     mapped(&setup, DeviceKind::Ebs, (0x1d0f, 0x8061));
     let host = unidentified(&setup);
@@ -3562,6 +3556,7 @@ fn an_admitted_mapping_reaches_the_receipt_s_callback_ahead_of_its_store_and_of_
     let rows = [
         (DeviceKind::Ebs, 0x8061, Reach::Shared),
         (DeviceKind::Nvme, 0xcd01, Reach::Instance),
+        (DeviceKind::Hdd, 0x8061, Reach::Attached),
     ];
     for (kind, device, expected) in rows {
         let mut setup = Setup::new();

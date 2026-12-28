@@ -62,6 +62,8 @@ mod run_lines;
 mod scripted;
 #[cfg(test)]
 mod second_failure_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod second_host_tests;
 #[cfg(test)]
 mod second_store_tests;
 #[cfg(test)]
