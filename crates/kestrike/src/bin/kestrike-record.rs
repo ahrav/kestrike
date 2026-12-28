@@ -218,6 +218,19 @@ fn or_none<T>(value: Option<T>, shown: impl FnOnce(T) -> String) -> String {
     value.map_or_else(|| "none".to_owned(), shown)
 }
 
+/// A session or a page's fence `g * 2^32 + a` behind which stand its generation `g` and its epoch `a`, the pair an
+/// owner entry's tenure holds. Zero packs no pair and prints alone.
+fn packed(value: u64) -> String {
+    match value {
+        0 => "0".to_owned(),
+        _ => format!(
+            "{value} (generation {} epoch {})",
+            value >> 32,
+            value & 0xFFFF_FFFF
+        ),
+    }
+}
+
 /// A layout `(M, K, S, N_max)` by its field names. `Layout` is packed, so each field is read by value.
 fn layout(layout: Layout) -> String {
     let Layout {
@@ -261,6 +274,13 @@ fn shard_lines(out: &mut String, record: &ShardRecord) {
     line(out, "active", active.as_str());
     line(out, "owner", owner.get());
     line(out, "attempts", attempts);
+    // An owner entry at the record's tenure holds the generation and twice the attempt counter.
+    let tenure = format!(
+        "generation {} epoch {}",
+        generation.get(),
+        2 * u64::from(attempts)
+    );
+    line(out, "tenure", tenure);
     let spare = or_none(spare, |(volume, host)| {
         format!("{} host {}", volume.as_str(), host.get())
     });
@@ -272,6 +292,7 @@ fn shard_lines(out: &mut String, record: &ShardRecord) {
             capture,
             units,
         } = named;
+        let session = packed(session);
         format!("slot {slot} session {session} capture {capture} units {units}")
     });
     line(out, "checkpoint", checkpoint);
@@ -288,6 +309,7 @@ fn shard_lines(out: &mut String, record: &ShardRecord) {
         end,
     } in suffixes
     {
+        let session = packed(session);
         let shown = format!("session {session} start {start} certified {certified} end {end}");
         line(out, "suffix", shown);
     }
@@ -420,7 +442,7 @@ fn page_lines(out: &mut String, page: &CoveragePage) {
         saturated,
         entries,
     } = page;
-    line(out, "fence", fence);
+    line(out, "fence", packed(*fence));
     line(out, "saturated", saturated);
     line(out, "entries", format!("{} bytes", entries.len()));
     for chunk in entries.chunks(BYTES_PER_LINE) {
@@ -934,7 +956,9 @@ mod tests {
         );
         assert_eq!(bytes[2], "404142434445");
         assert!(
-            lines.starts_with("fence: 5\nsaturated: true\nentries: 70 bytes\n"),
+            lines.starts_with(
+                "fence: 5 (generation 0 epoch 5)\nsaturated: true\nentries: 70 bytes\n"
+            ),
             "{lines}"
         );
     }

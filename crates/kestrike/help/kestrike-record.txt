@@ -142,7 +142,9 @@ version that follows the 4-byte magic, then labeled lines for the fields.
 Compound values can share a line. Collections print a count and item lines:
 
 - a shard record: `shard`, `generation` (g), `active`, `owner`, `attempts`
-  (E), `spare` (a volume and its host, or none), `checkpoint`, `cut`,
+  (E), `tenure` (the generation and twice the attempt counter, the pair
+  that an owner entry's tenure holds while it stands at the record's),
+  `spare` (a volume and its host, or none), `checkpoint`, `cut`,
   `pages`, `page_cap`, `namespace` in hexadecimal, `ancestry` with one
   `suffix` line for each suffix, `standby`, `reach`, `label` (its state and
   its format ID in hexadecimal, or none) and `binding` (its instance and its
@@ -178,7 +180,11 @@ Compound values can share a line. Collections print a count and item lines:
 Hosts print by their fleet number, volumes and instances by their IDs. A
 session prints as the number g * 2^32 + a of its generation g and epoch a,
 and so does a volume's nonzero fence; a volume's fence of 0 is no fence yet.
-A page's fence prints as the page stores it.
+A page's fence prints as the page stores it. Behind a session and behind a
+page's fence above 0 the line prints, in parentheses, the generation and
+the epoch that the number holds, its quotient by 4294967296 and the
+remainder, as in `fence: 12884901900 (generation 3 epoch 12)`. A volume's
+fence prints the number alone.
 
 A coverage page holds no shard and no page number of its own, so a page's
 value read under another page's key decodes and prints as that key's page.

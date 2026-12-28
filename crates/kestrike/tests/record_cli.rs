@@ -93,6 +93,7 @@ fn single_reach_value() -> Vec<u8> {
 fn shard_lines(format: u16, middle: &str, tail: &str) -> String {
     format!(
         "key: shard#7\nformat: {format}\nshard: 7\ngeneration: 3\nactive: vol-0a\nowner: 11\nattempts: 4\n\
+         tenure: generation 3 epoch 8\n\
          {middle}pages: 2\npage_cap: 4096\nnamespace: {NAMESPACE}\n{tail}"
     )
 }
@@ -128,7 +129,8 @@ fn each_record_kind_prints_under_its_key_with_its_format_line() {
          event: seq 2 ended host 12 era 2 instance i-0a1b2c3d\n"
     );
     assert_prints("volume#vol-0a", &volume_record().encode(), &volume_lines);
-    let page_lines = "key: page#7#1\nformat: 1\nfence: 9\nsaturated: false\nentries: 40 bytes\n\
+    let page_lines = "key: page#7#1\nformat: 1\nfence: 9 (generation 0 epoch 9)\nsaturated: false\n\
+         entries: 40 bytes\n\
          bytes: 000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f\n\
          bytes: 2021222324252627\n";
     assert_prints("page#7#1", &page().encode(), page_lines);
@@ -159,6 +161,30 @@ fn a_page_value_prints_under_the_key_of_another_page() {
     assert_eq!(text(&elsewhere.stdout), expected);
 }
 
+/// `2^32` is generation 1 at epoch 0, and `2^64 - 1` is generation `2^32 - 1` at epoch `2^32 - 1`. A split at
+/// another bit than 32, a split that swaps the two parts and one that narrows a part each print another pair.
+#[test]
+fn a_fence_at_a_bound_of_its_two_parts_prints_the_generation_and_the_epoch_it_holds() {
+    let cases = [
+        (1 << 32, "4294967296 (generation 1 epoch 0)"),
+        (
+            u64::MAX,
+            "18446744073709551615 (generation 4294967295 epoch 4294967295)",
+        ),
+    ];
+    for (fence, shown) in cases {
+        let page = CoveragePage {
+            fence,
+            saturated: false,
+            entries: Vec::new(),
+        };
+        let printed = format!(
+            "key: page#7#1\nformat: 1\nfence: {shown}\nsaturated: false\nentries: 0 bytes\n"
+        );
+        assert_prints("page#7#1", &page.encode(), &printed);
+    }
+}
+
 #[test]
 fn shard_formats_2_3_and_4_print_their_format_label_and_binding() {
     let spare = "spare: vol-0b host 12\ncheckpoint: none\ncut: 0\n";
@@ -170,9 +196,10 @@ fn shard_formats_2_3_and_4_print_their_format_label_and_binding() {
     );
     let three = shard_lines(
         3,
-        "spare: vol-0b host 12\ncheckpoint: slot 1 session 12884901894 capture 2 units 5\ncut: 100\n",
-        "ancestry: 2\nsuffix: session 12884901894 start 100 certified 150 end 200\n\
-         suffix: session 12884901896 start 200 certified 250 end 300\nstandby: 13\n\
+        "spare: vol-0b host 12\n\
+         checkpoint: slot 1 session 12884901894 (generation 3 epoch 6) capture 2 units 5\ncut: 100\n",
+        "ancestry: 2\nsuffix: session 12884901894 (generation 3 epoch 6) start 100 certified 150 end 200\n\
+         suffix: session 12884901896 (generation 3 epoch 8) start 200 certified 250 end 300\nstandby: 13\n\
          reach: shared\nlabel: none\nbinding: none\n",
     );
     assert_prints("shard#7", &standby_record().encode(), &three);
@@ -203,9 +230,11 @@ fn a_shard_record_whose_suffix_ends_at_two_to_the_32_prints_format_6_and_the_who
     let lines = |format: u16| {
         shard_lines(
             format,
-            "spare: vol-0b host 12\ncheckpoint: slot 1 session 12884901894 capture 2 units 5\ncut: 100\n",
-            "ancestry: 1\nsuffix: session 12884901894 start 100 certified 150 end 4294967296\nstandby: 13\n\
-             reach: shared\nlabel: none\nbinding: none\n",
+            "spare: vol-0b host 12\n\
+             checkpoint: slot 1 session 12884901894 (generation 3 epoch 6) capture 2 units 5\ncut: 100\n",
+            "ancestry: 1\n\
+             suffix: session 12884901894 (generation 3 epoch 6) start 100 certified 150 end 4294967296\n\
+             standby: 13\nreach: shared\nlabel: none\nbinding: none\n",
         )
     };
     assert_eq!(value.len(), 267);
