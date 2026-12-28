@@ -1306,6 +1306,12 @@ fn a_refused_configuration_names_its_field_acquires_no_stage_and_its_corrected_v
     for row in config_tests::ROWS {
         let mut refused = config();
         (row.change)(&mut refused);
+        // A row the checks let through fails here by its name, ahead of the table's build: the start's first half asks for its reservation only behind the checks, and the table of a row of the largest count of entries is no allocation a case survives.
+        let unasked =
+            || -> Option<Reservation<'static>> { panic!("{} passed the checks", row.bound) };
+        let first_half = reserved(refused.clone(), unasked).err();
+        let checked = matches!(first_half, Some(StartError::Config(_)));
+        assert!(checked, "{}: {first_half:?}", row.bound);
         match scene.start(refused, None, None).err() {
             Some(StartError::Config(error)) => {
                 assert_eq!(error.field(), row.field, "{}: {error:?}", row.bound);
