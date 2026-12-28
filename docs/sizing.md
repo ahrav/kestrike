@@ -82,7 +82,8 @@ filled for this page.
 Set `object_bytes` to the largest body that arrives and no higher. The owner
 keeps one free run, of the longest object that stood at its load or that a
 PUT found no run for, and makes it by evicting the residents of one
-window around its longest free run. On a simulated device, on a volume whose
+window around its longest free run, or, on a long table of middle and large
+objects, by the policy's order. On a simulated device, on a volume whose
 units bind, objects of one unit under an `object_bytes` of 253,888 held 90
 percent of the units or more at every publication behind the fill.
 
