@@ -428,6 +428,9 @@ mod metadata;
 mod metadata_tests;
 #[cfg(test)]
 mod mount_order_tests;
+mod names;
+#[cfg(test)]
+mod names_tests;
 #[cfg(test)]
 mod neighbor_listing_tests;
 #[cfg(test)]
@@ -616,6 +619,7 @@ pub(crate) use mappings::{
 };
 pub(crate) use mappings::{Unconfirmed, Unlooked, Unsynced};
 pub use metadata::{Answered, ENDPOINT, Imds, LIMITS, Limits, Metadata};
+pub use names::NamesRefusal;
 #[cfg(any(test, feature = "measure"))]
 pub(crate) use owner_budgets::node_of;
 pub use owner_budgets::{BudgetsRefusal, NodePages, OwnerBudgets, Running, Seat, Seating};
