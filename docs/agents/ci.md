@@ -93,11 +93,13 @@ Pull requests and pushes to `main` run, in dependency order:
    not to the process's.
    Cases of `net_unit` start the launcher's fresh build of the tools
    binary, whose compiler of the tools crate's library read 4,432 MiB on
-   an aarch64 host on 2026-12-22 and 6,980 to 7,191 MiB in eight whole
-   runs of 2026-12-28, where the test process itself read
-   2,972 to 3,441 MiB in seven runs; the entry of 2026-12-23 under
-   "Judges and receipts" in `docs/DECISIONS.md` that opens
-   "The peak record of a started test binary" holds the measurement.
+   an aarch64 host on 2026-12-22, where the test process itself read
+   2,972 to 3,441 MiB in seven runs, and 6,980 to 7,191 MiB in eight whole
+   runs of 2026-12-28; the entries of 2026-12-23 and 2026-12-28 under
+   "Judges and receipts" in `docs/DECISIONS.md` that open
+   "The peak record of a started test binary" and
+   "The largest process of a test binary's tree may peak at 8,192 MiB"
+   hold the measurements.
    A test executable of the `kestrike` crate fixes glibc's trim
    threshold at 128 KiB at its start where `PEAK_RSS_OWN` and
    `PEAK_RSS_RUNNER` are set, the process that `PEAK_RSS_RUNNER` names
