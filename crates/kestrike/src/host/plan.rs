@@ -174,6 +174,8 @@ use std::time::Duration;
 
 use super::config::Config;
 use super::duties::Periods;
+#[cfg(any(test, feature = "measure"))]
+pub(crate) use super::duties::{Ahead, publish_ahead_due};
 use super::incarnation::Serving;
 use super::lane::Plane;
 use crate::bind::{NvmeBinding, identity_reach};

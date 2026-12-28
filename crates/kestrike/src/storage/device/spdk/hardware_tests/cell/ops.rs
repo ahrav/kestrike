@@ -1159,6 +1159,7 @@ impl<'a, R: Rig<'a>> Ops for Local<'_, '_, 'a, R> {
                     }
                 }
             }
+            let stepped = stepped.and_then(|()| journal.beside(self.volume, true));
             journal.timed(began.zip(clock_ns()));
             if let Err(cut) = stepped {
                 self.ended.get_or_insert(cut.what);

@@ -2105,6 +2105,8 @@ fn cause(trigger: &Trigger) -> Cause {
 
 #[path = "duties_capture.rs"]
 mod capture;
+#[cfg(any(test, feature = "measure"))]
+pub(crate) use capture::{Ahead, publish_ahead_due};
 pub use capture::{CaptureRefusal, Uncaptured};
 #[path = "duties_status.rs"]
 mod status;

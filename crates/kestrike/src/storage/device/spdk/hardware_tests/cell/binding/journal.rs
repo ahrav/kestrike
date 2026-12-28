@@ -1,8 +1,10 @@
+mod beside;
 mod pass;
 mod refused;
 
+use self::beside::Pace;
 use self::pass::{Pass, driven};
-use super::super::journal::{Admit, Clock, Counts, Ended, Planned, Refused, Stored};
+use super::super::journal::{Admit, Cause, Clock, Counts, Ended, Planned, Refused, Stored};
 use super::super::owner::{CellRig, Cut};
 use super::planned_record;
 use crate::failover::records::{CoveragePage, Layout, ShardRecord};
@@ -25,6 +27,7 @@ pub(crate) struct Store {
     read: Read<ShardRecord>,
     own: Target,
     fencing: Fencing,
+    moved: (u64, u64),
     #[cfg(test)]
     shared: Shared,
 }
@@ -78,6 +81,7 @@ impl Store {
             client,
             own,
             fencing: fencing.map_err(|refused| Cut::new(format!("coverage {refused:?}")))?,
+            moved: (0, 0),
             #[cfg(test)]
             shared,
         })
@@ -90,9 +94,13 @@ pub(crate) struct Journal {
     policy: CapturePolicy,
     stamp: Option<u64>,
     counts: Counts,
+    beside: Option<Pass>,
+    pace: Pace,
     /// When `cut` is `Some(entries)`, `last` models a power cut by pairing the store's existing checkpoint with `entries`, or returns `Cut` if the checkpoint is absent.
     #[cfg(test)]
     pub(crate) cut: Option<usize>,
+    #[cfg(test)]
+    pub(crate) held: bool,
 }
 
 impl Journal {
@@ -139,8 +147,12 @@ impl Journal {
             policy,
             stamp: None,
             counts: Counts::default(),
+            beside: None,
+            pace: Pace::default(),
             #[cfg(test)]
             cut: None,
+            #[cfg(test)]
+            held: false,
         })
     }
 
@@ -187,15 +199,20 @@ impl Journal {
         self.counts.passes += 1;
         let parts = (&mut self.store, &mut self.policy);
         let ended = driven(rig, volume, parts, pass, (now, admit))?;
-        match &ended {
+        self.ended(&ended);
+        Ok(Some(ended))
+    }
+
+    fn ended(&mut self, ended: &Ended) {
+        match ended {
             Ended::Published { .. } => {
                 self.counts.publications += 1;
                 self.stamp = None;
+                self.pace.published();
             }
             Ended::Quarantined(_) => self.counts.quarantined += 1,
-            Ended::Unwritten(_) => {}
+            Ended::Unwritten(_) => self.pace.unwritten(),
         }
-        Ok(Some(ended))
     }
 }
 
@@ -228,9 +245,10 @@ impl Journal {
         let mut lost = LostTries::default();
         let (stepped, due) = suffix_step(client, possible, held, storage, self.bounds, &mut lost);
         *read = stepped.map_err(|refused| Cut::new(format!("suffix-step {refused:?}")))?;
-        if due.is_some() {
+        if let Some(due) = due {
             self.stamp = Some(storage.suffix_stamp());
             self.counts.steps += 1;
+            self.pace.due |= due.publication;
         }
         Ok(())
     }
@@ -240,6 +258,10 @@ impl Journal {
         let limits = self.bounds.limits;
         let read = storage.with_suffix(|log| refused::cause(log, &limits, now));
         let refused = match read {
+            Ok(Some(Cause::Room)) if self.frees() => {
+                self.pace.due = true;
+                Refused::By(Cause::Capacity)
+            }
             Ok(Some(cause)) => Refused::By(cause),
             Ok(None) => Refused::Closed,
             Err(_) => Refused::Unread,
@@ -249,7 +271,16 @@ impl Journal {
     }
 
     pub(crate) fn counts(&self) -> Counts {
-        self.counts
+        let (pass_written_bytes, pass_read_bytes) = self.store.moved;
+        Counts {
+            pass_written_bytes,
+            pass_read_bytes,
+            ..self.counts
+        }
+    }
+
+    pub(crate) fn pace(&self) -> (u64, u32) {
+        (self.policy.paced_unit_ns(), self.policy.run_units())
     }
 
     pub(crate) fn acked(&mut self, records: u64, bytes: u64) {
@@ -354,6 +385,13 @@ impl Journal {
                 return Err(Cut::new(format!("read-step {failure}")));
             }
             self.certify(storage)?;
+            if self.beside.is_some() {
+                self.beside(volume, false)?;
+                (since, polls) = (std::time::Instant::now(), 0);
+                admit()?;
+                super::super::owner::idle(rig, volume, &mut out);
+                continue;
+            }
             let read = storage.with_suffix(|log| (log.is_open(), log.idle(), log.durable()));
             match read {
                 Ok((false, ..)) => return Err(Cut::new("journal: the log closed")),

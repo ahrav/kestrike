@@ -319,7 +319,11 @@ fn written<D: Disk>(
         }
         Unit::Written(at) => match volume.take_unit_for(&mut staged) {
             None => unit,
-            Some(UnitDone::Written { count, .. }) => Unit::Read(at, at.saturating_add(count)),
+            Some(UnitDone::Written { count, .. }) => {
+                let bytes = u64::from(count) * crate::storage::IO_UNIT as u64;
+                store.moved.0 = store.moved.0.saturating_add(bytes);
+                Unit::Read(at, at.saturating_add(count))
+            }
             Some(done) => {
                 return abandoned(
                     counter,
@@ -347,6 +351,8 @@ fn written<D: Disk>(
         Unit::Reading(at, end) => match volume.take_unit_for(&mut staged) {
             None => unit,
             Some(UnitDone::Read { .. }) => {
+                let bytes = u64::from(end.saturating_sub(at)) * crate::storage::IO_UNIT as u64;
+                store.moved.1 = store.moved.1.saturating_add(bytes);
                 match (at..end).find(|&unit| !staged.unit_verified(unit)) {
                     Some(unequal) => {
                         let step = format!("unit {unequal}: read back other bytes");

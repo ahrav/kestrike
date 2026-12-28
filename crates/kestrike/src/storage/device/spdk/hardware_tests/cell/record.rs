@@ -429,6 +429,8 @@ fn opening(opening: Opening) -> Value {
         "region_blocks": opening.region,
         "share_bytes": opening.share_bytes,
         "share_interval_us": opening.share_interval,
+        "pass_unit_ns": opening.pass_unit_ns,
+        "pass_run_units": opening.pass_run_units,
     })
 }
 

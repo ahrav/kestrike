@@ -2430,6 +2430,18 @@ impl Journal {
         match *self {}
     }
 
+    pub(crate) fn beside<D: crate::storage::Disk>(
+        &mut self,
+        _volume: &mut crate::storage::warm_cycle::RigVolume<'_, '_, D>,
+        _starts: bool,
+    ) -> Result<(), super::owner::Cut> {
+        match *self {}
+    }
+
+    pub(crate) fn pace(&self) -> (u64, u32) {
+        match *self {}
+    }
+
     pub(crate) fn laid(_keys: u64) -> Option<(u64, u64)> {
         None
     }
