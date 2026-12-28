@@ -1782,6 +1782,7 @@
             "failover::rollout::tests::rules::a_rebuilt_row_under_a_retry_identity_replaces_nothing_with_another_count_or_kind_and_is_refused_on_another_volume",
             "failover::rollout::tests::rules::a_rebuilt_row_under_a_retry_identity_that_names_another_shard_replaces_nothing_and_takes_the_retry_s_place",
             "failover::rollout::tests::rules::a_refused_rebuild_closes_the_gate_and_a_logged_row_needs_its_admission_report_and_the_wave_s_target",
+            "failover::rollout::tests::rules::a_rebuild_refuses_a_logged_row_and_a_record_s_row_whose_baseline_no_accepted_report_gives",
             "failover::rollout::tests::rules::a_refused_rollback_leaves_the_halt_latched",
             "failover::rollout::tests::rules::a_reinstalled_release_reads_no_color_done_from_a_restart_kept_for_the_spacing_through_another_release",
             "failover::rollout::tests::rules::a_reinstalled_release_restarts_a_shard_whose_restart_was_kept_for_the_spacing_through_another_release",
