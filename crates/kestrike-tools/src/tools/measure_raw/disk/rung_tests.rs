@@ -352,11 +352,21 @@ fn the_edges_that_fio_s_clock_and_its_last_bin_set_are_read_as_they_are() {
         refusal.contains("queue 0: its read side ran 998 ms"),
         "{refusal}"
     );
-    let last = text.replace(
+    let one = Job {
+        queues: 1,
+        ..job(Load::Read)
+    };
+    let slow = made(&one).replace(
         "\"700\": 0, \"90\": 1000",
         "\"90\": 980, \"17112760320\": 20",
     );
-    let group = &taken(&last, &read).expect("a slow drive")[0];
+    let within = |elapsed_s| {
+        let elapsed = Duration::from_secs(elapsed_s);
+        groups(slow.as_bytes(), std::slice::from_ref(&one), elapsed)
+    };
+    let refusal = within(16).expect_err("a latency longer than its run");
+    assert!(refusal.contains("a latency of 17112760320 ns"), "{refusal}");
+    let group = &within(17).expect("a slow drive")[0];
     let figures = [50, 90, 99].map(|percent| group.sides[0].percentile_ns(percent));
     assert_eq!(figures, [Some(90), Some(90), None]);
 }
@@ -380,4 +390,19 @@ fn a_drawn_side_moves_no_more_and_no_less_than_its_sizes_allow() {
         let refusal = of(bytes).expect_err("no such draw");
         assert!(refusal.contains("requests of 4096 to 16384"), "{refusal}");
     }
+}
+
+#[test]
+fn a_paced_side_completes_no_more_than_its_rate_gives_from_fio_s_start() {
+    let paced = |rate: u64| Job {
+        rates: Some([rate, 0, 0]),
+        ..job(Load::Read)
+    };
+    let read = |job: &Job| taken(&made(job), job).map(drop);
+    assert_eq!(read(&paced(498)), Ok(()));
+    let refusal = read(&paced(497)).expect_err("a rate that fio did not hold");
+    assert!(
+        refusal.contains("completed 1000 requests, above the 998"),
+        "{refusal}"
+    );
 }

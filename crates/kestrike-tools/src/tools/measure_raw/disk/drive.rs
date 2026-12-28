@@ -120,7 +120,9 @@ pub(super) fn held_name(file: &File) -> io::Result<PathBuf> {
 }
 
 fn numbered(name: &OsStr, ahead: &str) -> Option<u32> {
-    name.to_str()?.strip_prefix(ahead)?.parse().ok()
+    let text = name.to_str()?.strip_prefix(ahead)?;
+    let number: u32 = text.parse().ok()?;
+    (number.to_string() == text).then_some(number)
 }
 
 fn block_device(place: &Path) -> Result<u64, String> {

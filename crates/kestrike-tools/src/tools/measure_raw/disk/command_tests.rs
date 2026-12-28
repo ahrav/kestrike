@@ -42,6 +42,7 @@ group() {
   local flight=$((held[iodepth] * held[numjobs])) reads=0 writes=0 trims=0
   unit=${held[bs]:-8192} span=$((${held[runtime]:-1} * 1000))
   latency=$((unit + flight + 100 * number))
+  [ -z "${held[runtime]}" ] && latency=4096
   flight=$((flight * ${gain:-1}))
   [ "$flight" -gt "${cap:-4}" ] && flight=${cap:-4}
   local all=$((flight * span / held[numjobs]))
@@ -274,7 +275,7 @@ fn a_refusal_ahead_of_the_first_write_starts_no_fio_and_makes_no_record() {
             |cell| fs::remove_file(cell.at("proc/self/io")).expect("the counts"),
             "proc/self/io\" does not read",
         ),
-        (|cell| cell.fact(0, "mq/none/cpu9", ""), "is no queue"),
+        (|cell| cell.fact(0, "mq/01/cpu9", ""), "is no queue"),
         (
             |cell| fs::remove_file(cell.at("sys/dev/block/259:0/mq/1/cpu1")).expect("a queue"),
             "has no queue for one of [1]",
@@ -1164,7 +1165,7 @@ fn a_drawn_split_takes_regions_whose_ends_force_few_of_its_sizes() {
             .map_err(|refusal| (refusal, cell.starts()))
     };
     run(2 * 669, "").expect("the least span");
-    run(2, " --rate 1000").expect("a paced size is a job of its own");
+    run(2, " --rate 10000").expect("a paced size is a job of its own");
     let cell = Cell::new("measure-raw-region");
     let (drive, workload) = (cell.drive(0), workload());
     let span = (4 * 668) << 19;
@@ -1521,13 +1522,16 @@ fn a_paced_split_runs_one_job_a_size_and_holds_each_size_s_p99() {
     let shape = "--load mixed-95-5 --depth 2 --queues 2";
     cell.fact(0, "device/sqsize", "5\n");
     let point = |rate: u64| format!("{drive} {COMMON} --workload {workload} {shape} --rate {rate}");
-    cell.run(Word::Point, &point(1_000))
+    cell.run(Word::Point, &point(20_010))
         .expect("the point is taken");
     let words = fs::read_to_string(cell.at("words")).expect("the stand-in's words");
     let rates = words
         .split_whitespace()
         .filter_map(|word| word.strip_prefix("--rate_iops="));
-    assert_eq!(rates.collect::<Vec<_>>(), ["237,12", "118,6", "118,6"]);
+    assert_eq!(
+        rates.collect::<Vec<_>>(),
+        ["4752,250", "2376,125", "2376,125"]
+    );
     let part = 1_u64 << 30;
     let sizes = [part, part, 4_443 * 241_664].map(|size| size.to_string());
     assert_eq!(given(&words, "--size="), sizes);
@@ -1542,12 +1546,12 @@ fn a_paced_split_runs_one_job_a_size_and_holds_each_size_s_p99() {
     let payload = 4_000 * (8_134 + 15_743 + 241_011);
     assert_eq!(*of(rung, "payload_bytes_per_s"), Value::Integer(payload));
     assert_eq!(*of(rung, "pacing.form"), text("linear"));
-    assert_eq!(*of(rung, "pacing.asked_per_s"), Value::Integer(1_000));
+    assert_eq!(*of(rung, "pacing.asked_per_s"), Value::Integer(20_010));
     assert_eq!(
         *of(rung, "processor_percent"),
         Value::Decimal("10.50".to_owned())
     );
-    let offered = 2 * (237 + 12 + 118 + 6 + 118 + 6);
+    let offered = 2 * (4_752 + 250 + 2_376 + 125 + 2_376 + 125);
     assert_eq!(*of(rung, "pacing.offered_per_s"), Value::Integer(offered));
     let parts = items(of(rung, "parts"));
     assert_eq!(parts.len(), 3);
