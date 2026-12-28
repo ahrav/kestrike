@@ -2677,10 +2677,23 @@ mod format_words {
     }
 
     fn compared(dir: &Path, present: &str, target: &str) -> (Option<i32>, String, String) {
+        commanded(dir, present, target, None)
+    }
+
+    fn commanded(
+        dir: &Path,
+        present: &str,
+        target: &str,
+        command: Option<&str>,
+    ) -> (Option<i32>, String, String) {
         let (old, new) = (dir.join("present.set"), dir.join("target.set"));
         fs::write(&old, present).unwrap();
         fs::write(&new, target).unwrap();
-        let output = inspect(&words(&old, &new));
+        let mut args = words(&old, &new).to_vec();
+        if let Some(command) = command {
+            args.extend(["--command".as_ref(), OsStr::new(command)]);
+        }
+        let output = inspect(&args);
         (
             status(&output),
             String::from_utf8(output.stdout).unwrap(),
@@ -2785,8 +2798,9 @@ mod format_words {
         assert_ne!(old.lines().nth(1), both.lines().nth(1));
         let mut lines: Vec<&str> = both.lines().collect();
         lines[2..].reverse();
-        assert_eq!(lines[2], "family=SuffixRun reads=1-1 writes=1-1");
-        assert_eq!(lines[7], "family=Probe reads=2-2 writes=2-2");
+        assert_eq!(lines[2], "family=SuffixBound reads=1-1 writes=1-1");
+        assert_eq!(lines[3], "family=SuffixRun reads=1-1 writes=1-1");
+        assert_eq!(lines[8], "family=Probe reads=2-2 writes=2-2");
         let reversed = format!("{}\n", lines.join("\n"));
         assert_eq!(compared(&dir, &old, &reversed), said("PresentReads"));
         let _ = fs::remove_dir_all(&dir);
@@ -2834,18 +2848,47 @@ mod format_words {
                 (&own, &ahead, unread("PresentReads")),
                 (&ahead, &own, unread("TargetReads")),
             ] {
-                fs::write(&old, present).unwrap();
-                fs::write(&new, target).unwrap();
-                let mut args = words(&old, &new).to_vec();
-                if let Some(command) = command {
-                    args.extend(["--command".as_ref(), OsStr::new(command)]);
-                }
-                let output = inspect(&args);
-                let read = (
-                    status(&output),
-                    String::from_utf8(output.stdout).unwrap(),
-                    String::from_utf8(output.stderr).unwrap(),
-                );
+                let read = commanded(&dir, present, target, command);
+                assert_eq!(read, expected, "{command:?}");
+            }
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn format_compare_refuses_a_set_with_no_suffix_bound_row_and_a_build_that_reads_bound_1_beside_a_writer_of_2()
+     {
+        const OLDER: &str = "family=SuffixBound reads=1-1 writes=1-1\n";
+        const READER: &str = "family=SuffixBound reads=1-2 writes=1-1\n";
+        const WRITER: &str = "family=SuffixBound reads=1-2 writes=2-2\n";
+        let dir = scratch("format-bound");
+        let own = String::from_utf8(inspect(&["format-set".as_ref()]).stdout).unwrap();
+        assert_eq!(own.matches(WRITER).count(), 1, "this build's own row");
+        let older = plain();
+        assert_eq!(older.matches(OLDER).count(), 1);
+        let (reader, writer) = (older.replace(OLDER, READER), older.replace(OLDER, WRITER));
+        let rowless = older.replace(OLDER, "");
+        let passed = (Some(0), "compatible\n".to_owned(), String::new());
+        let unread = |side: &str| {
+            let answer = format!("incompatible refusal={side}(SuffixBound)\n");
+            (Some(1), answer, String::new())
+        };
+        let (old, new) = (dir.join("present.set"), dir.join("target.set"));
+        let missing = "the family SuffixBound is missing";
+        let unset =
+            |name: &str, path: &Path| (Some(2), String::new(), refusal(name, path, missing));
+        for command in [None, Some("start"), Some("rollback")] {
+            for (present, target, expected) in [
+                (&older, &reader, passed.clone()),
+                (&reader, &older, passed.clone()),
+                (&reader, &writer, passed.clone()),
+                (&writer, &reader, passed.clone()),
+                (&older, &writer, unread("PresentReads")),
+                (&writer, &older, unread("TargetReads")),
+                (&reader, &rowless, unset("--target", &new)),
+                (&rowless, &reader, unset("--present", &old)),
+            ] {
+                let read = commanded(&dir, present, target, command);
                 assert_eq!(read, expected, "{command:?}");
             }
         }

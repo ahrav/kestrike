@@ -2331,3 +2331,47 @@ fn a_log_whose_queue_holds_more_blocks_than_its_region_does_not_turn() {
     log.covered(5);
     refused(&mut log, 0, &insert(5, 40), SuffixRefusal::Exhausted);
 }
+
+#[test]
+fn the_most_a_tenure_records_above_a_settled_cut_stands_beside_its_version() {
+    const J: u64 = 2 * 1_027;
+    const ROWS: [(u32, u64, SuffixRefusal); 2] = [
+        (1, 42_577, SuffixRefusal::Capacity),
+        (2, 41 * J, SuffixRefusal::Exhausted),
+    ];
+    let limits = SuffixLimits {
+        flush_ns: 1,
+        queue_blocks: 8,
+        oldest_ns: 1 << 40,
+        uncertified: 1 << 40,
+    };
+    assert_eq!(room(), 3_980);
+    let written = |log: &mut SuffixLog| {
+        while let Some((lsn, _)) = take(log) {
+            log.written(lsn);
+        }
+    };
+    let mut log = opened((limits, J), (0, J), 0);
+    let mut taken = 0_u64;
+    let refusal = loop {
+        let insert = Record::Insert(wide(taken as usize, 8 * taken, 1));
+        if let Err(refusal) = log.append(1, &insert) {
+            break refusal;
+        }
+        taken += 1;
+        if taken.is_multiple_of(41) {
+            written(&mut log);
+            log.flush_due(2);
+            written(&mut log);
+        }
+    };
+    let row = ROWS.iter().find(|row| row.0 == BOUND_VERSION);
+    let (_, records, refused) = row.expect("each version of `BOUND_VERSION` has its literal row");
+    assert_eq!(
+        (taken, refusal),
+        (*records, *refused),
+        "the log's bound on a tenure's records changed under `suffix::BOUND_VERSION` {BOUND_VERSION}: a log \
+         that records more above a settled cut takes the version of its bound, which a build reads only where \
+         its warm start charges that suffix (`delta_replay::BOUNDS_CHARGED`)"
+    );
+}
