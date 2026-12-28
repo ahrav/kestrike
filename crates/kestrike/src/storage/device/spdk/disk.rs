@@ -2930,9 +2930,8 @@ impl<N: Native> SpdkDisk<'_, N> {
 /// makes no poll, and `$answer` its result behind each poll, an expression over the result ahead of that poll,
 /// bound to `$taken`, and the poll's own result, bound to `$rc`.
 ///
-/// The body is a macro and no function generic over the poll, so the ordinary pick's source expands to the
-/// statements it held as a function of its own. Whether a build then gives the ordinary pick the same
-/// instructions is a property of that build, which a compare of two builds shows for those two alone.
+/// The body is a macro and no function generic over the poll, so each of the two picks expands its own body,
+/// with no generic call between the pick and that body.
 macro_rules! pick_through {
     ($disk:ident, $sink:ident, $poll:ident, $none:expr, |$taken:ident, $rc:ident| $answer:expr) => {{
         $disk.drained = false;

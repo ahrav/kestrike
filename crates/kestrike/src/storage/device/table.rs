@@ -671,9 +671,8 @@ pub(crate) fn check_reserve(
 /// is 0. `$answer` is the poll's result, an expression over the report, bound to `$report`, and the pick's answer,
 /// bound to `$taken`.
 ///
-/// The body is a macro and no function generic over the pick, so the ordinary poll's source expands to the
-/// statements it held as a function of its own. Whether a build then gives the ordinary poll the same
-/// instructions is a property of that build, which a compare of two builds shows for those two alone.
+/// The body is a macro and no function generic over the pick, so each of the two polls expands its own body,
+/// with no generic call between the poll and that body.
 macro_rules! poll_through {
     ($table:ident, $out:ident, $pick:ident, $none:expr, |$report:ident, $taken:ident| $answer:expr) => {{
         if !custody::reaches_driver($table.admission) {
