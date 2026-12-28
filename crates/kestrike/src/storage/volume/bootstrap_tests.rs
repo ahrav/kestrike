@@ -388,6 +388,25 @@ fn format_refuses_and_writes_nothing_unless_both_slots_decode_invalid() {
         assert!(writes(&control).is_empty(), "{refused:?}");
         assert!(*store.borrow() == before, "{refused:?} left the media");
     }
+    // Two invalid slots under a label: `format` draws its own ID and returns the outcome, and `format_from` formats.
+    let store = media(MEDIA);
+    let storage = plain(2);
+    let (disk, control) = over(&store);
+    let unlabeled = crate::storage::ServingAuthority::fixture().labeled(Labeled::Unlabeled);
+    let mut volume = attach_with(&storage, &arena, disk, unlabeled);
+    assert_eq!(run(&mut volume, &control), MetadataOutcome::Unformatted);
+    assert_eq!(volume.format(), Err(MetadataOutcome::Unformatted));
+    for _ in 0..8 {
+        tick(&mut volume, &control);
+    }
+    assert!(
+        writes(&control).is_empty(),
+        "a refused format writes nothing"
+    );
+    volume
+        .format_from(fixture_format)
+        .expect("the format under the label's ID");
+    assert_eq!(run(&mut volume, &control), MetadataOutcome::Open);
 }
 
 /// FOREIGN-FORMAT at the cold probe: a whole root of version `0x8003` in slot A beside an invalid slot B refuses
