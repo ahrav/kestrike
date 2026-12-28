@@ -1578,10 +1578,11 @@ text, as in `Lock(Kind(WouldBlock)): operation would block`:
   so it can show the recorded driver and admitted PCI IDs for a device
   that the release refused. At a release with `--detached`, the
   recorded controller's address fails the check whatever the two reads
-  show, as stated below. The refusal does not show that a device stands at the address:
+  show, as stated below. Over a record of format 5, a function that
+  shows no mark fails the check as well. The refusal does not show that a device stands at the address:
   an address whose PCI function is gone fails the check as well, and a
-  release passes over the controller's address alone, where it
-  certifies that the function left, as stated below.
+  release passes over a recorded address where it certifies that the
+  function left, as stated below.
 - `EarlierRecord(<unmet>)`: at a bind with `--earlier-boot`, the record
   is none the option binds over, and it stays in place. `ThisBoot`: the
   record holds this boot's ID. `Devices`: the record names other devices
@@ -1589,6 +1590,15 @@ text, as in `Lock(Kind(WouldBlock)): operation would block`:
 - `OtherVolume { expected: .., recorded: .. }`: at a release with
   `--volume`, the record names another volume than the one the command
   named, or none, as stated below.
+- `Unmarked { bdf: .. }`: at a bind, the tool read no inode number of
+  the function's directory at `/sys/bus/pci/devices/<address>`, the mark
+  that the record states for each device. The bind wrote no record and
+  no driver file.
+- `Exchanged { bdf: .. }`: at a bind, behind its move the address
+  showed another mark than the bind recorded, or none: the function
+  that the bind resolved left the address while the bind ran. The bind
+  restored each device it moved, and the record is as it stood ahead of
+  the bind.
 - `Network(<device>)`: at a release, no single network device with the
   recorded MAC was found on the recorded ENI. The release answers it at
   one of two places, and the line does not say which. Ahead of every
@@ -1643,25 +1653,37 @@ bind left it. A link or any other entry at the record's name is refused
 with its `Mappings` line and exit 1, and a state directory that does not
 stand is refused by name with exit 1.
 
-A release of a record of this boot whose recorded controller's PCI
-function has left the host, as a detach of the volume inside the boot
-leaves it, writes nothing at that address, restores the record's ENI
-where it names one, removes the record, prints
+A release of a record of this boot whose recorded controller's or
+ENI's PCI function has left the host, as a detach inside the boot
+leaves it, writes nothing at that address, runs no network command for
+such an ENI, restores each other recorded device, removes the record,
+prints one line for each function it skipped,
 `skipped the controller <address>, whose PCI function has left the host, and removed the record`
-on standard output and exits 0. The release takes the function as gone
-only where the recorded address fails its device check, a row of the
-identity table holds the recorded kind and PCI IDs, and the kernel's
-listing of PCI functions, `/sys/bus/pci/devices` under a whole `/sys`
-with no mount over the listing, inside it or under `/sys/devices`,
-holds no entry of the address, by its read to its end and by a lookup
-of the name. Where the listing shows the function, or its read is not
-certified so, the release refuses with `NotRecorded(<device>)` and keeps
-the record.
+or the same line with `network interface` in the place of
+`controller`, on standard output and exits 0. The release takes a
+function as gone in two cases. First, the record is of format 5, a row
+of the identity table holds the recorded kind and PCI IDs, and the
+function's directory at `/sys/bus/pci/devices/<address>` shows another
+inode number than the mark that the record states for the device:
+another function took the address, and the line then reads
+`whose PCI function has left the host and whose address another PCI function holds`.
+Second, the recorded address fails the release's device check, a row
+of the identity table holds the recorded kind and PCI IDs, and the
+kernel's listing of PCI functions, `/sys/bus/pci/devices` under a
+whole `/sys` with no mount over the listing, inside it or under
+`/sys/devices`, holds no entry of the address, by its read to its end
+and by a lookup of the name. Where the record states a mark and the
+address shows none, or the listing shows a function that fails the
+check, or its read is not certified so, the release refuses with
+`NotRecorded(<device>)` and keeps the record.
 A release that prints `released` passed a device at each recorded
-address through its check and restored it. That check reads the PCI
-IDs and the driver and no serial: a controller of the recorded PCI IDs
-that stands at the recorded address on `nvme`, on `vfio-pci` or on no
-driver is restored as the record's own, whichever volume it serves.
+address through its check and restored it. Over a record of format 5
+that device showed the record's mark, so it is the function that the
+record's bind moved. A record of format 4 states no mark, and its
+check reads the PCI IDs and the driver and no serial: a controller of
+the recorded PCI IDs that stands at the recorded address on `nvme`, on
+`vfio-pci` or on no driver is restored as the record's own, whichever
+volume it serves.
 A release with `--volume <id> --detached` restores no controller, as
 stated below.
 
@@ -1738,16 +1760,18 @@ was detached from the instance and stays detached. Over a record of this
 boot, the recorded controller's address then fails the release's device
 check whatever PCI IDs and driver stand there. Where a row of the identity table holds the
 recorded kind and PCI IDs and the kernel's listing of PCI functions holds
-no entry of that address, each as stated above, the release
+no entry of that address, or the function there shows another mark than
+a record of format 5 states, each as stated above, the release
 skips the address, restores the record's ENI where it names one, removes
 the record, prints the skip's line and exits 0. In every other case, as
-where a function stands at the address, the release refuses
+where the function of the record's mark stands at the address, or any
+function under a record of format 4, the release refuses
 with `NotRecorded(<device>)` ahead of every VFIO group guard, driver
 write and command and keeps the record: a controller that stands at the
 address behind the detach, as one of another volume does, keeps its
 driver and its override, on `nvme`, on `vfio-pci` or on no driver. A
 release with `--detached` prints `released` in no case. While a function
-stands at the recorded address, the record stays, a release with
+stands at the recorded address of a record of format 4, the record stays, a release with
 `--detached` refuses, and a bind in that state directory refuses with
 `AlreadyBound`. The record goes by the same command once that function
 has left the host, or behind a reboot by the clear of a record of an
@@ -1915,8 +1939,10 @@ with `Wc` before any driver write, keeping the mappings file. A release
 that clears the record of an earlier boot writes no driver file and runs
 none of those checks, so it clears under another kernel or other VFIO
 modules than the record's manifest names.
-The tool writes mappings format 4 and reads formats 4 and 5; format 5
-is format 4 with a mark of each recorded device's instance. It refuses a
+The tool writes mappings format 5 and reads formats 4 and 5; format 5
+is format 4 with a mark of each recorded device's instance, the inode
+number of the function's directory under `/sys/bus/pci/devices`, which
+the bind reads ahead of its record and again behind its move. It refuses a
 mappings file of any other `format`. Where the file's one `format` line
 names another format, the refusal names that format and this build's, and
 within step 9 of RB-wave the

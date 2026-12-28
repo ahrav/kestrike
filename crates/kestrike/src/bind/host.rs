@@ -911,6 +911,10 @@ impl InstanceMark {
     pub(crate) const fn of(mark: u64) -> Self {
         Self(mark)
     }
+
+    pub(crate) const fn number(self) -> u64 {
+        self.0
+    }
 }
 
 /// The file of a test host's function directory that holds the function's mark.
@@ -1340,13 +1344,12 @@ impl Host {
         function.is_dir().then(|| function.ino())
     }
 
-    /// The mark of the function at `bdf` as a test's host shows it: the number its fixture wrote into the file
-    /// [`INSTANCE_MARK`] beside the function's sysfs files, and none where no such file stands. A case scripts a
-    /// function that holds the recorded mark, another one or none.
     #[cfg(test)]
     pub fn instance_mark(&self, bdf: &str) -> Option<InstanceMark> {
-        let mark = self.kernel_text(&self.pci(bdf).join(INSTANCE_MARK))?;
-        mark.parse().ok().map(InstanceMark)
+        match self.kernel_text(&self.pci(bdf).join(INSTANCE_MARK)) {
+            Some(mark) => mark.parse().ok().map(InstanceMark),
+            None => self.function_inode(bdf).map(InstanceMark),
+        }
     }
 
     /// The network devices whose MAC is `mac`, from a listing of the class

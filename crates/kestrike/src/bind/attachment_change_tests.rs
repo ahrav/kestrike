@@ -17,7 +17,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use super::binder::{
-    BindError, BindRequest, Binder, EarlierBoot, OtherRecord, Released, mappings_path,
+    BindError, BindRequest, Binder, EarlierBoot, Left, OtherRecord, Released, mappings_path,
 };
 use super::binder_tests::{ALLOWLISTED, ENI_REPLAY, bind_eni, observed};
 use super::fixture::{
@@ -25,9 +25,10 @@ use super::fixture::{
     group_of, listened, make_fifo, release as reader_of,
 };
 use super::held_directory::HeldDirectory;
+use super::host::{INSTANCE_MARK, InstanceMark};
 use super::identity::{ControllerIdentity, IdentityError};
 use super::kind::DeviceRequest;
-use super::mappings::Mappings;
+use super::mappings::{Mappings, Marks};
 use super::unused_again_tests::{NEXT_TRY, ROUNDS, SECOND_READING, Step, WALK_ROUND, under};
 use crate::exact_child;
 use crate::seccomp_tests::reporting;
@@ -121,7 +122,30 @@ impl World {
         self.next += 1;
         self.fixture
             .controller(&name, bdf, &volume.replacen('-', "", 1), 4096);
+        self.mark(bdf, u64::MAX - u64::from(self.next));
         self.at.insert(bdf, name);
+    }
+
+    fn mark(&self, bdf: &str, mark: u64) {
+        let file = self.fixture.host.pci(bdf).join(INSTANCE_MARK);
+        fs::write(file, format!("{mark}\n")).unwrap();
+    }
+
+    fn unmark(&self, owner: Owner) {
+        let path = mappings_path(&self.dir(owner));
+        let text = fs::read_to_string(&path).unwrap();
+        let (format, fields) = text.split_once('\n').unwrap();
+        assert_eq!(format, "format=5", "premise: a bind writes format 5");
+        let kept: String = (fields.split_inclusive('\n'))
+            .filter(|line| !line.starts_with("nvme.mark=") && !line.starts_with("eni.mark="))
+            .collect();
+        fs::write(&path, format!("format=4\n{kept}")).unwrap();
+        let read = Mappings::read(&path).unwrap();
+        assert_eq!(
+            read.marks,
+            Marks::default(),
+            "premise: a record of format 4"
+        );
     }
 
     fn group_node(&self, bdf: &str) -> PathBuf {
@@ -339,10 +363,23 @@ fn released(writes: &[(String, String)]) -> Outcome {
     }
 }
 
+fn left(bdf: &str, eni: bool, taken: bool) -> Left {
+    let bdf = bdf.to_owned();
+    Left { bdf, eni, taken }
+}
+
 fn skipped() -> Outcome {
-    let bdf = X.to_owned();
+    let left = vec![left(X, false, false)];
     Outcome {
-        end: Some(Released::Skipped { bdf }),
+        end: Some(Released::Skipped { left }),
+        ..released(&[])
+    }
+}
+
+fn taken(bdf: &str, eni: bool) -> Outcome {
+    let left = vec![left(bdf, eni, true)];
+    Outcome {
+        end: Some(Released::Skipped { left }),
         ..released(&[])
     }
 }
@@ -408,8 +445,8 @@ fn a_release_behind_a_left_controller_restores_the_recorded_eni_and_the_volume_b
     world.leave(X);
     let outcome = world.release(Owner::A, true);
     assert_eq!(outcome.answer, "ok");
-    let bdf = X.to_owned();
-    assert_eq!(outcome.end, Some(Released::Skipped { bdf }));
+    let left = vec![left(X, false, false)];
+    assert_eq!(outcome.end, Some(Released::Skipped { left }));
     assert!(!outcome.writes.is_empty(), "the release wrote for the ENI");
     assert!(outcome.writes.iter().all(on_eni), "{:?}", outcome.writes);
     assert_eq!(
@@ -568,18 +605,25 @@ fn a_release_behind_a_left_controller_refuses_while_the_eni_s_group_is_held() {
 }
 
 #[test]
-fn a_release_keeps_the_record_where_the_controller_and_the_recorded_eni_both_left() {
-    let world = World::detached_with_eni();
-    fs::remove_dir_all(world.fixture.host.pci(ENI_BDF)).unwrap();
-    let before = world.bytes(Owner::A);
-    let outcome = world.release(Owner::A, true);
-    kept(
-        &world,
-        &before,
-        &outcome,
-        ENI_BDF,
-        "a controller and an ENI that left",
-    );
+fn a_release_skips_the_controller_and_the_recorded_eni_that_both_left_and_removes_the_record() {
+    for marked in [true, false] {
+        let world = World::detached_with_eni();
+        fs::remove_dir_all(world.fixture.host.pci(ENI_BDF)).unwrap();
+        if !marked {
+            world.unmark(Owner::A);
+        }
+        let outcome = world.release(Owner::A, true);
+        let left = vec![left(X, false, false), left(ENI_BDF, true, false)];
+        let expected = Outcome {
+            end: Some(Released::Skipped { left }),
+            ..released(&[])
+        };
+        assert_eq!(outcome, expected, "marked {marked}");
+        assert!(
+            world.gone(Owner::A),
+            "marked {marked}: the record is removed"
+        );
+    }
 }
 
 #[test]
@@ -716,6 +760,7 @@ fn listed_calls_refuse_while_two_records_name_one_address() {
 #[test]
 fn an_unlisted_stale_release_moves_another_owner_s_controller_unless_its_group_is_held() {
     let world = two_records_of_one_address();
+    world.unmark(Owner::A);
     world.fixture.hold(&world.group_node(X));
     world.refuses(Op::Release(Owner::A), false, "VfioInUse");
     world.fixture.unhold(&world.group_node(X));
@@ -740,22 +785,72 @@ fn an_unlisted_stale_release_moves_another_owner_s_controller_unless_its_group_i
 fn a_stale_release_at_an_address_another_volume_took_writes_that_controller_s_override() {
     let mut world = World::detached(true);
     world.attach(V2, X);
+    world.unmark(Owner::A);
     let stale = world.release(Owner::A, true);
     assert_eq!(stale, released(&[(override_of(X), "\n".to_owned())]));
     assert_eq!(world.record(Owner::A), None);
 }
 
 #[test]
+fn a_stale_release_writes_nothing_where_the_function_at_the_recorded_address_shows_another_mark() {
+    for unlisted_owner in [false, true] {
+        let world = match unlisted_owner {
+            true => two_records_of_one_address(),
+            false => {
+                let mut world = World::detached(true);
+                world.attach(V2, X);
+                world
+            }
+        };
+        if unlisted_owner {
+            world.fixture.hold(&world.group_node(X));
+        }
+        let before = (world.record(Owner::B), world.driver(X));
+        let stale = world.release(Owner::A, !unlisted_owner);
+        assert_eq!(stale, taken(X, false), "unlisted owner {unlisted_owner}");
+        assert_eq!(world.record(Owner::A), None);
+        assert_eq!((world.record(Owner::B), world.driver(X)), before);
+    }
+}
+
+#[test]
+fn a_release_keeps_the_record_where_the_function_at_the_recorded_address_shows_no_mark() {
+    let world = World::new();
+    world.bound(Owner::A, true);
+    let before = world.bytes(Owner::A);
+    fs::write(world.fixture.host.pci(X).join(INSTANCE_MARK), "none\n").unwrap();
+    let outcome = world.release(Owner::A, true);
+    kept(
+        &world,
+        &before,
+        &outcome,
+        X,
+        "a function that shows no mark",
+    );
+    assert_eq!(world.driver(X), on_vfio());
+}
+
+#[test]
 fn a_detached_release_writes_nothing_where_another_volume_s_controller_stands_on_nvme_at_the_address()
  {
+    for on_nvme in [true, false] {
+        let mut world = World::detached(true);
+        world.attach(V2, X);
+        if !on_nvme {
+            fs::remove_file(world.fixture.host.pci(X).join("driver")).unwrap();
+        }
+        let driver = world.driver(X);
+        let outcome = world.call(Op::Detached(Owner::A), true);
+        assert_eq!(outcome, taken(X, false), "on nvme {on_nvme}");
+        assert_eq!(world.record(Owner::A), None, "on nvme {on_nvme}");
+        assert_eq!(world.driver(X), driver, "on nvme {on_nvme}");
+    }
     let mut world = World::detached(true);
     world.attach(V2, X);
+    world.unmark(Owner::A);
     let before = world.bytes(Owner::A);
     let outcome = world.call(Op::Detached(Owner::A), true);
-    kept(&world, &before, &outcome, X, "a controller on nvme");
-    fs::remove_file(world.fixture.host.pci(X).join("driver")).unwrap();
-    let outcome = world.call(Op::Detached(Owner::A), true);
-    kept(&world, &before, &outcome, X, "a controller on no driver");
+    kept(&world, &before, &outcome, X, "a record of format 4");
 }
 
 /// `Owner::B`'s idle [`V2`] controller occupies [`X`] on `vfio-pci`. When the release omits `Owner::B`'s
@@ -764,9 +859,17 @@ fn a_detached_release_writes_nothing_where_another_volume_s_controller_stands_on
 fn a_detached_release_writes_nothing_where_an_unlisted_owner_s_idle_controller_stands_at_the_address()
  {
     let world = two_records_of_one_address();
+    let devices = |world: &World| (world.record(Owner::B), world.driver(X));
+    let stood = devices(&world);
+    let outcome = world.call(Op::Detached(Owner::A), false);
+    assert_eq!(outcome, taken(X, false));
+    assert_eq!(world.record(Owner::A), None);
+    assert_eq!(devices(&world), stood);
+    let world = two_records_of_one_address();
+    world.unmark(Owner::A);
     let (before, state) = (world.bytes(Owner::A), world.state());
     let outcome = world.call(Op::Detached(Owner::A), false);
-    kept(&world, &before, &outcome, X, "a controller on vfio-pci");
+    kept(&world, &before, &outcome, X, "a record of format 4");
     assert!(world.state() == state, "{:?}", world.state());
 }
 
@@ -900,12 +1003,87 @@ fn a_detached_release_holds_the_recorded_eni_of_an_earlier_boot_s_record_to_its_
 }
 
 #[test]
-fn a_release_keeps_the_record_where_the_recorded_eni_left() {
-    let world = World::with_eni();
-    fs::remove_dir_all(world.fixture.host.pci(ENI_BDF)).unwrap();
-    let before = world.bytes(Owner::A);
-    let outcome = world.release(Owner::A, true);
-    kept(&world, &before, &outcome, ENI_BDF, "an ENI that left");
+fn a_release_skips_the_recorded_eni_that_left_and_removes_the_record() {
+    for marked in [true, false] {
+        let world = World::with_eni();
+        fs::remove_dir_all(world.fixture.host.pci(ENI_BDF)).unwrap();
+        if !marked {
+            world.unmark(Owner::A);
+        }
+        let outcome = world.release(Owner::A, true);
+        let left = vec![left(ENI_BDF, true, false)];
+        assert_eq!(outcome.end, Some(Released::Skipped { left }), "{outcome:?}");
+        assert!(!outcome.writes.iter().any(on_eni), "{:?}", outcome.writes);
+        assert_eq!(outcome.commands, [""; 0], "marked {marked}");
+        assert_eq!(world.driver(X).as_deref(), Some("nvme"), "marked {marked}");
+        assert!(
+            world.gone(Owner::A),
+            "marked {marked}: the record is removed"
+        );
+    }
+}
+
+#[test]
+fn a_release_writes_nothing_where_another_interface_stands_on_vfio_pci_at_the_recorded_eni_s_address()
+ {
+    for held in [false, true] {
+        let world = World::with_eni();
+        world.mark(ENI_BDF, u64::MAX);
+        if held {
+            world.fixture.hold(&world.group_node(ENI_BDF));
+        }
+        let outcome = world.release(Owner::A, true);
+        let left = vec![left(ENI_BDF, true, true)];
+        assert_eq!(outcome.end, Some(Released::Skipped { left }), "{outcome:?}");
+        assert!(!outcome.writes.iter().any(on_eni), "{:?}", outcome.writes);
+        assert_eq!(outcome.commands, [""; 0], "held {held}");
+        assert_eq!(world.driver(ENI_BDF), on_vfio(), "held {held}");
+        assert_eq!(world.driver(X).as_deref(), Some("nvme"), "held {held}");
+        assert!(world.gone(Owner::A), "held {held}: the record is removed");
+    }
+}
+
+#[test]
+fn a_bind_records_the_mark_that_each_function_shows_and_writes_format_5() {
+    let world = World::new();
+    world.mark(X, 41);
+    world.mark(ENI_BDF, 42);
+    let bound = bind_eni(&world.tool(Owner::A), Some(V1), &FakeMetadata::new()).unwrap();
+    let marks = Marks {
+        nvme: Some(InstanceMark::of(41)),
+        eni: Some(InstanceMark::of(42)),
+    };
+    assert_eq!(bound.marks, marks);
+    let text = String::from_utf8(world.bytes(Owner::A)).unwrap();
+    assert!(text.starts_with("format=5\n"), "{text}");
+    for line in ["\nnvme.mark=41\n", "\neni.mark=42\n"] {
+        assert_eq!(text.matches(line).count(), 1, "{line:?} in {text}");
+    }
+}
+
+#[test]
+fn a_bind_writes_nothing_where_a_function_shows_no_mark() {
+    let world = World::new();
+    fs::write(world.fixture.host.pci(X).join(INSTANCE_MARK), "none\n").unwrap();
+    let outcome = world.call(Op::Bind(Owner::A), true);
+    assert!(outcome.refused("Unmarked"), "{outcome:?}");
+    assert!(world.gone(Owner::A), "no record is written");
+    assert_eq!(world.driver(X).as_deref(), Some("nvme"));
+}
+
+#[test]
+fn a_bind_restores_its_device_where_the_function_shows_another_mark_behind_the_move() {
+    let world = World::new();
+    let binder = world.tool(Owner::A);
+    let mark = world.fixture.host.pci(X).join(INSTANCE_MARK);
+    let exchange = Box::new(move || fs::write(mark, "7\n").unwrap());
+    (binder.kernel.after_write).replace(Some(("vfio-pci/bind", exchange)));
+    let outcome = world.run(&binder, Op::Bind(Owner::A), true);
+    assert_eq!(outcome.answer, "Exchanged", "{outcome:?}");
+    let unbind = ("bus/pci/drivers/vfio-pci/unbind".to_owned(), X.to_owned());
+    assert!(outcome.writes.contains(&unbind), "{:?}", outcome.writes);
+    assert_eq!(world.driver(X).as_deref(), Some("nvme"));
+    assert!(world.gone(Owner::A), "the record is removed");
 }
 
 /// `release` checks the recorded MAC when `ena` owns the function at the recorded PCI address. A different
@@ -1162,6 +1340,34 @@ fn two_owners_whose_volumes_exchanged_their_addresses_behind_a_stop_both_bind_ov
 }
 
 #[test]
+fn a_bind_over_an_earlier_boot_s_record_of_format_5_records_the_mark_the_running_boot_shows() {
+    let mut world = World::new();
+    world.mark(X, 41);
+    world.bound(Owner::A, true);
+    let path = mappings_path(&world.dir(Owner::A));
+    let earlier = Mappings::read(&path).unwrap();
+    assert_eq!(earlier.marks.nvme, Some(InstanceMark::of(41)));
+    world.restarted(&[(V1, X)]);
+    let shown = world.fixture.host.instance_mark(X);
+    assert!(shown.is_some() && shown != earlier.marks.nvme, "{shown:?}");
+    let failing = world.tool(Owner::A);
+    failing.kernel.fail.replace(Some("vfio-pci/bind"));
+    let refused = world.run(&failing, Op::Earlier(Owner::A), true);
+    assert_eq!(refused.answer, "Step", "{refused:?}");
+    let kept = Mappings::read(&path).unwrap();
+    assert_eq!(
+        kept.boot, earlier.boot,
+        "a record of the earlier boot stands"
+    );
+    assert_eq!(world.driver(X).as_deref(), Some("nvme"));
+    let bound = world.call(Op::Earlier(Owner::A), true);
+    assert_eq!(bound.answer, "ok", "{bound:?}");
+    let now = Mappings::read(&path).unwrap();
+    assert_eq!((now.boot.as_str(), now.marks.nvme), (LATER_BOOT, shown));
+    assert_eq!(world.driver(X), on_vfio());
+}
+
+#[test]
 fn a_volume_at_the_address_of_another_owner_s_departed_volume_binds_and_releases_beside_that_record()
  {
     let mut world = World::two_owners();
@@ -1317,9 +1523,32 @@ fn a_release_that_failed_behind_its_driver_restores_runs_again_beside_an_earlier
 }
 
 #[test]
+fn a_release_of_a_marked_record_restores_its_eni_from_no_driver_beside_another_owner_s_earlier_record()
+ {
+    let world = World::with_eni();
+    world.copied(Owner::B, another_volume_and_eni_of_an_earlier_boot);
+    let failing = world.tool(Owner::A);
+    failing.kernel.fail.replace(Some("ena/bind"));
+    let failed = world.run(&failing, Op::Release(Owner::A), true);
+    assert_eq!(failed.answer, "Step", "{failed:?}");
+    assert_eq!(
+        [X, ENI_BDF].map(|bdf| world.driver(bdf)),
+        [Some("nvme".to_owned()), None],
+        "premise: the failed release left the ENI on no driver"
+    );
+    let dead = world.bytes(Owner::B);
+    let retried = world.release(Owner::A, true);
+    assert_eq!(retried.end, Some(Released::Restored), "{retried:?}");
+    assert_eq!(world.driver(ENI_BDF).as_deref(), Some("ena"));
+    assert!(world.gone(Owner::A), "the released record");
+    assert!(world.bytes(Owner::B) == dead, "the other owner's record");
+}
+
+#[test]
 fn a_release_keeps_its_record_where_its_eni_stands_on_no_driver_at_an_address_of_another_owner_s_earlier_record()
  {
     let world = World::with_eni();
+    world.unmark(Owner::A);
     world.copied(Owner::B, another_volume_and_eni_of_an_earlier_boot);
     let failing = world.tool(Owner::A);
     failing.kernel.fail.replace(Some("ena/bind"));

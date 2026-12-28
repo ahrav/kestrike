@@ -675,8 +675,7 @@ impl Start<'_> {
             .as_ref()
             .map(|(instance, boot)| (instance.as_str(), boot.as_str()));
         let pool = dataplane.hugepage_dir;
-        let recorded = lock.mappings().ok().and_then(|record| record.marks.nvme);
-        if let Err(ended) = quiet_boot(host, &lock, shown, recorded, ahead, pool) {
+        if let Err(ended) = quiet_boot(host, &lock, shown, ahead, pool) {
             return (End::Marked, ended);
         }
         if let Some(stands) = lock.held_note(pool) {
