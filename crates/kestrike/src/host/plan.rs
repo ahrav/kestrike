@@ -16,8 +16,7 @@
 //!   endpoint's request slots, the clients' and a session's shares, the followers, the bursts of a storage
 //!   poll ([`Plan::tick`]), the index's fill records,
 //!   the storage's lease credits and object rights, and the two maintenance watermarks that count requests and
-//!   PUTs. With no rate stated the result is the kind's shape and counts of [`AttachShape::granted`], so such
-//!   a plan holds what it held before the rule. The layout's entries, slots and delta blocks follow the three
+//!   PUTs. The layout's entries, slots and delta blocks follow the three
 //!   sizing keys and [`SPARE`] alone, so a volume's layout is one at every grant and rate.
 //! - LOWERED-FROM-THE-PLAN: the plan asks the driver for its table ([`Plan::spdk`]). Where the driver keeps
 //!   fewer commands, the serving start derives the rule again under the driver's answer and starts the owner
