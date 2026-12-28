@@ -1,9 +1,10 @@
 use super::*;
 use crate::failover::records::{FIRST_SLOT_UNIT, Reach};
 use crate::host::duties::Set;
-use crate::storage::IO_UNIT;
+use crate::host::duties::capture::{Ahead, Pace, publish_ahead_due};
 use crate::storage::device::sim::{Captured, Fault};
 use crate::storage::device::{DeviceStatus, Operation};
+use crate::storage::{IO_UNIT, LSN_LIMIT};
 
 #[derive(Debug, Default)]
 struct Passes {
@@ -213,5 +214,215 @@ fn a_tenure_stages_no_slot_and_writes_no_unit_or_block_while_a_unit_write_s_comp
         (3, 0, (5_000, 0)),
         "through 5,000 turns with the completion out the pass holds its stage and the tenure submits no write \
          of a slot unit or a delta block; the pass publishes behind the completion: {seen:?}"
+    );
+}
+
+/// The delta region of [`carried`]'s log in blocks, the duties' margin and the time of one pass.
+const REGION: u64 = 4_096;
+const MARGIN: u64 = 128;
+const PASS_US: u64 = 12_000_000;
+/// One step of [`carried`]'s clock.
+const TICK_US: u64 = 1_000;
+
+#[derive(Debug, PartialEq, Eq)]
+struct Carried {
+    /// The blocks by which each pass raised the floor that the log's capacity counts.
+    freed: Vec<u64>,
+    /// The blocks the log took until the last pass ended, and that time in microseconds.
+    taken: (u64, u64),
+    /// The longest time over which the log took no block, in microseconds.
+    longest_stop_us: u64,
+}
+
+fn carried(blocks_a_pass: u64) -> Carried {
+    tenure(|_| blocks_a_pass, (10, TICK_US), None)
+}
+
+/// [`tenure`] stops on the first tick with `now >= END_US` if passes remain.
+const END_US: u64 = 600_000_000;
+
+/// Each `tick_us` step calls [`publish_ahead_due`] if the log is between passes. The simulation ends when `passes`
+/// passes finish or on the first tick at or after [`END_US`]. `load(now)` gives the offered rate in blocks per
+/// [`PASS_US`]: the three windows state that rate when `view_us` is `None`. With `Some(view_us)`,
+/// [`Pace::sample`] derives the windows from `head`. A pass cuts at its starting `head`. The first tick at or after
+/// the `PASS_US` deadline advances `floor` to that cut.
+fn tenure(
+    load: impl Fn(u64) -> u64,
+    (passes, tick_us): (usize, u64),
+    view_us: Option<u64>,
+) -> Carried {
+    let start = 1_000;
+    let (mut floor, mut head, mut now) = (start, start, 0);
+    let mut pass: Option<(u64, u64)> = None;
+    let (mut freed, mut pace) = (Vec::new(), Pace::default());
+    let (mut offered, mut stop_us, mut longest_stop_us) = (0, 0, 0);
+    loop {
+        if let Some((cut, _)) = pass.take_if(|(_, ends)| *ends <= now) {
+            freed.push(cut - floor);
+            floor = cut;
+        }
+        if freed.len() == passes || now >= END_US {
+            break;
+        }
+        let capacity = floor + REGION;
+        if pass.is_none() {
+            let log = Ahead {
+                head,
+                room: Some((capacity - head, LSN_LIMIT + 1 - capacity)),
+                turning: Some((floor, 0)),
+                reach: REGION / 2,
+            };
+            let (windows, moving) = match view_us {
+                Some(view_us) => {
+                    let sampled = pace.sample(view_us, now, head);
+                    (sampled.seen, sampled.moving)
+                }
+                None => ([(load(now), PASS_US); 3], true),
+            };
+            let pass_us = u128::from(PASS_US);
+            let record = (true, Some(floor));
+            if publish_ahead_due(&log, record, MARGIN, pass_us, windows, moving) {
+                pass = Some((head, now + PASS_US));
+                pace.pass_starts();
+            }
+        }
+        stop_us = match capacity - head {
+            0 => stop_us + tick_us,
+            _ => 0,
+        };
+        longest_stop_us = longest_stop_us.max(stop_us);
+        offered += load(now) * tick_us;
+        let came = (offered / PASS_US).min(capacity - head);
+        head += came;
+        offered = match capacity - head {
+            0 => 0,
+            _ => offered - came * PASS_US,
+        };
+        now += tick_us;
+    }
+    Carried {
+        freed,
+        taken: (head - start, now),
+        longest_stop_us,
+    }
+}
+
+#[test]
+fn a_log_that_fills_in_a_quarter_of_a_pass_starts_each_pass_at_its_margin_and_frees_the_region_less_the_margin()
+ {
+    let seen = carried(4 * REGION);
+    assert!(
+        seen.freed.iter().all(|&freed| freed >= REGION - MARGIN),
+        "each pass starts with at most the margin left, so its cut frees the region less the margin, above the \
+         four fifths of a region that are wanted; a pass that leads the capacity by the blocks it lets in starts \
+         at once and frees nothing or the whole region in turn, half a region a pass: {seen:?}"
+    );
+    let (taken, span_us) = seen.taken;
+    let fill_us = PASS_US / 4;
+    assert!(
+        taken >= 10 * (REGION - MARGIN) && span_us <= 10 * (PASS_US + fill_us),
+        "ten passes take ten regions less the margin within ten passes and ten fills of the log, J / (P + J / r) \
+         where passes back to back take J / (2 P): {seen:?}"
+    );
+    assert!(
+        seen.longest_stop_us <= PASS_US,
+        "the log stands full from the margin's fill to the pass's end, one pass at the most: {seen:?}"
+    );
+}
+
+#[test]
+fn a_log_that_fills_in_more_than_one_pass_leads_its_capacity_by_the_blocks_a_pass_lets_in_and_the_margin()
+ {
+    let [quarter, half, under_one] = [REGION / 4, REGION / 2, REGION - 1].map(carried);
+    assert_eq!(
+        quarter,
+        Carried {
+            freed: vec![REGION - REGION / 4 - MARGIN; 10],
+            taken: (30_464, 357_000_000),
+            longest_stop_us: 0,
+        },
+        "each pass starts with the quarter it lets in and the margin left and ends with the margin left, so the \
+         log takes every offered block: 2,944 a pass and the tenth pass's 1,024"
+    );
+    assert_eq!(
+        half,
+        Carried {
+            freed: vec![
+                1_920, 2_048, 2_048, 2_048, 2_048, 2_048, 2_048, 2_048, 2_048, 2_048
+            ],
+            taken: (22_400, 131_250_000),
+            longest_stop_us: 0,
+        },
+        "the first pass starts with a half and the margin left; each later one starts where the last ended and \
+         fills the log at its own end"
+    );
+    assert_eq!(
+        under_one,
+        Carried {
+            freed: vec![0, 4_095, 1, 4_095, 1, 4_095, 1, 4_095, 1, 4_095],
+            taken: (20_480, 120_000_000),
+            longest_stop_us: 11_997_000,
+        },
+        "the passes run back to back and take five regions in ten passes, J / (2 P), which a pass at a full log \
+         does not better while a pass lets in less than the region"
+    );
+}
+
+#[test]
+fn a_tenure_that_samples_its_log_s_head_starts_no_pass_on_a_running_window_under_a_quarter_view_old()
+ {
+    let seen = tenure(|_| 4 * REGION, (20, 100), Some(50_000));
+    assert!(
+        seen.freed.iter().all(|&freed| freed >= REGION - MARGIN),
+        "behind a pass the running window climbs from no block to the load's rate within a quarter view, and a \
+         window read on that climb states a pass's blocks just under the region, which starts a pass over the \
+         log that was just freed: 3,968 and 132 blocks in turn, half a region a pass: {seen:?}"
+    );
+}
+
+#[test]
+fn a_burst_that_ends_above_the_margin_gets_its_pass_in_the_quiet_behind_it_and_the_next_burst_is_taken_whole()
+ {
+    const BURST_US: u64 = 2_250_000;
+    const SECOND_US: u64 = 30_000_000 + BURST_US;
+    let bursts = |now: u64| match now < BURST_US || (SECOND_US..SECOND_US + BURST_US).contains(&now)
+    {
+        true => 4 * REGION,
+        false => 0,
+    };
+    let seen = tenure(bursts, (2, TICK_US), Some(50_000));
+    assert_eq!(
+        seen,
+        Carried {
+            freed: vec![3_072; 2],
+            taken: (6_144, 46_551_000),
+            longest_stop_us: 0,
+        },
+        "a burst of 2.25 s at four regions a pass offers 3,072 blocks and ends with 1,024 left, above the margin; \
+         51 ms behind its last block the head has stood for more than a view period, so the pass is due by the \
+         blocks the burst's rate lets in and ends inside the quiet of 30 s; the second burst finds the region \
+         whole, the log takes all 6,144 blocks and never stands full, and the second pass ends 12.051 s behind \
+         that burst; a pass held to the margin's lead through the quiet starts 897 blocks into the second burst \
+         and the log refuses the burst's last 2,048"
+    );
+}
+
+#[test]
+fn a_tenure_that_published_no_checkpoint_starts_its_pass_at_once_over_a_log_that_fills_within_a_pass()
+ {
+    let log = Ahead {
+        head: 1_000,
+        room: Some((REGION, LSN_LIMIT + 1 - (1_000 + REGION))),
+        turning: Some((1_000, 0)),
+        reach: REGION / 2,
+    };
+    let windows = [(4 * REGION, PASS_US); 3];
+    let pass_us = u128::from(PASS_US);
+    let due = |cut| publish_ahead_due(&log, (true, cut), MARGIN, pass_us, windows, true);
+    assert_eq!(
+        (due(None), due(Some(1_000))),
+        (true, false),
+        "over an empty log the tenure's first pass is due at once, and a pass behind its own checkpoint waits \
+         for the margin"
     );
 }

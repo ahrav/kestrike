@@ -8,6 +8,7 @@ use std::time::Instant;
 
 use super::aside::{ESCALATE, Unmoved, move_kept};
 use super::cut_tests::{DEADLINE, LIFETIME, STRAY, handed, reached, rendezvous};
+use super::fixture::{acquired_once_free, kept_moved_once_free};
 use super::held_directory::HeldDirectory;
 use super::lock::{LOCK_NAME, OwnerLock};
 use super::record_step::{RecordStep, Scripted, scripted_run};
@@ -239,17 +240,17 @@ fn a_moved_line_and_five_refusals_show_their_directory_with_the_bytes_outside_pr
     };
     file(&state.join("authority.tmp"), b"abc");
     super::held_directory::UNREAD.set(Some(libc::EIO));
-    let unread = refusal(run(&state).0);
+    let unread = refusal(kept_moved_once_free(&state).0);
     super::held_directory::UNREAD.take();
     let store = store_in(&state);
     file(&store.join("shard-1.tmp"), b"abc");
     symlink(format!("{STORE_DIR}/shard-1.tmp"), state.join("host.key")).unwrap();
-    let led = refusal(run(&state).0);
+    let led = refusal(kept_moved_once_free(&state).0);
     fs::remove_file(state.join("host.key")).unwrap();
     fs::set_permissions(&store, fs::Permissions::from_mode(0o750)).unwrap();
-    let reached = refusal(run(&state).0);
+    let reached = refusal(kept_moved_once_free(&state).0);
     fs::set_permissions(&store, fs::Permissions::from_mode(0o700)).unwrap();
-    let holder = OwnerLock::acquire(&state).unwrap();
+    let holder = acquired_once_free(&state).unwrap();
     let held = refusal(run(&state).0);
     drop(holder);
     let shown = |escaped: &str| format!("\"{}/{escaped}\"", root.display());
@@ -540,7 +541,7 @@ fn a_store_directory_whose_lock_a_store_value_holds_refuses_the_run_whole() {
     let held = DirectoryLock::held(&HeldDirectory::open(&store).unwrap()).unwrap();
     let (ended, _) = run(&state);
     drop(held);
-    let freed = run(&state).0;
+    let freed = kept_moved_once_free(&state).0;
     fs::remove_dir_all(root).unwrap();
     let Err(Unmoved::Refused(causes)) = ended else {
         panic!("a run beside a store value that holds the store directory's lock: {ended:?}");
@@ -692,7 +693,7 @@ fn a_sync_that_fails_stops_the_run_and_a_second_run_syncs_both_directories_with_
     let refused = [(RecordStep::DirectorySync, Scripted::Errno(libc::EIO))];
     let ((ended, lines), _) = scripted_run(&refused, |_| {}, || run(&state));
     let between = (names(&state), names(&store));
-    let ((again, _), steps) = scripted_run(&[], |_| {}, || run(&state));
+    let ((again, _), steps) = scripted_run(&[], |_| {}, || kept_moved_once_free(&state));
     let after = (names(&state), names(&store));
     fs::remove_dir_all(&root).unwrap();
     let error = std::io::Error::from_raw_os_error(libc::EIO);

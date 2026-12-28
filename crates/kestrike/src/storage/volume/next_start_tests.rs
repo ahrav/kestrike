@@ -371,16 +371,21 @@ fn attached_over<D: Disk>(
     next: &NextStart<'_>,
 ) -> Result<(), StartRefusal> {
     // The start attaches as the serving bring-up does: with the counts of the shape its gate returns.
-    let counts = match next.shaped {
+    let (counts, tick) = match next.shaped {
         true => {
             let held = Composed::of(storage).shape_held(&Pooled::of(arena));
             let kind = disk.attach_facts().map(|facts| facts.kind);
             let granted = (disk.geometry(), disk.reservation_limits());
             let kept = AttachShape::admit_derived(&held, granted, kind, next.depth, &next.grant);
             let kept = kept.map_err(StartRefusal::Shape)?;
-            Counts::under(storage, &kept.shape).map_err(StartRefusal::Shape)?
+            let counts = Counts::under(storage, &kept.shape).map_err(StartRefusal::Shape)?;
+            let tick = match kept.shape.table_depth < next.depth {
+                true => crate::host::plan::lowered_tick(next.tick, &kept),
+                false => next.tick,
+            };
+            (counts, tick)
         }
-        false => Counts::of(storage, next.depth),
+        false => (Counts::of(storage, next.depth), next.tick),
     };
     let mut budget = next.budget;
     let shares = next.owner_bytes + next.side_list_bytes;
@@ -392,7 +397,7 @@ fn attached_over<D: Disk>(
         clock_on(next.clock.scale),
         &mut lent,
         &counts,
-        next.tick,
+        tick,
         (&mut budget, shares),
     );
     let volume = attached.map_err(|(refused, _)| StartRefusal::Attach(refused))?;
@@ -1467,8 +1472,106 @@ fn a_restart_over_a_device_of_a_262_144_grant_is_admitted_in_the_shape_of_the_de
 /// that held a start on 64 commands to the table of 192 would refuse it for the device.
 #[test]
 fn a_start_on_a_smaller_queue_attaches_with_that_queue_s_counts_and_is_admitted() {
-    let written = written();
-    let grant = HostGrant {
+    let departs = Err(StartRefusal::Shape(ShapeRefusal::Departs {
+        member: ShapeMember::ReadOps,
+        held: 48,
+        shape: 128,
+    }));
+    let (asked, lower) = ((128, 192), (48, 64));
+    starts_and_is_admitted_alike(
+        RATED,
+        &[
+            (asked, 192, TICK, Ok(())),
+            (asked, 64, TICK, Ok(())),
+            (lower, 64, TICK, departs),
+            (lower, 192, TICK, departs),
+        ],
+    );
+}
+
+#[test]
+fn a_start_whose_poll_takes_its_table_is_admitted_on_a_smaller_queue_where_its_bring_up_attaches() {
+    let asked = (128, 192);
+    starts_and_is_admitted_alike(
+        RATED,
+        &[
+            (asked, 192, bursts(192), Ok(())),
+            (asked, 64, bursts(192), Ok(())),
+            (asked, 192, bursts(193), above_the_table(193, 192)),
+            (asked, 15, bursts(192), below_the_table(15, 16)),
+        ],
+    );
+}
+
+#[test]
+fn a_restart_of_hdd_that_asks_48_commands_is_admitted_on_queues_of_24_and_16_under_bursts_of_48() {
+    let (asked, hdd) = ((8, 48), (DeviceKind::Hdd, 0, 262_144, 262_144));
+    starts_and_is_admitted_alike(
+        (hdd, granted(16 << 20, 24 << 20)),
+        &[
+            (asked, 48, bursts(48), Ok(())),
+            (asked, 24, bursts(48), Ok(())),
+            (asked, 16, bursts(48), Ok(())),
+            (asked, 15, bursts(48), below_the_table(15, 16)),
+            (asked, 48, bursts(49), above_the_table(49, 48)),
+        ],
+    );
+}
+
+#[test]
+fn a_restart_of_nvme_that_asks_96_commands_is_admitted_on_queues_of_48_and_24_under_bursts_of_96() {
+    let (asked, nvme) = ((72, 96), (DeviceKind::Nvme, 1, 131_072, 0));
+    starts_and_is_admitted_alike(
+        (nvme, granted(32 << 20, 8 << 20)),
+        &[
+            (asked, 96, bursts(96), Ok(())),
+            (asked, 48, bursts(96), Ok(())),
+            (asked, 24, bursts(96), Ok(())),
+            (asked, 23, bursts(96), below_the_table(23, 24)),
+            (asked, 96, bursts(97), above_the_table(97, 96)),
+        ],
+    );
+}
+
+fn bursts(burst: u32) -> TickConfig {
+    TickConfig {
+        submit_burst: burst,
+        terminal_burst: burst,
+        ..TICK
+    }
+}
+
+fn above_the_table(burst: u32, depth: u16) -> Result<(), StartRefusal> {
+    Err(StartRefusal::Attach(AttachError::BurstAboveDepth {
+        burst,
+        depth,
+    }))
+}
+
+fn below_the_table(derived: u32, today: u32) -> Result<(), StartRefusal> {
+    Err(StartRefusal::Shape(ShapeRefusal::BelowToday {
+        member: ShapeMember::TableDepth,
+        derived,
+        today,
+    }))
+}
+
+fn granted(read_bytes: u64, write_bytes: u64) -> HostGrant {
+    HostGrant {
+        read_bytes,
+        write_bytes,
+        clients: 2,
+        ..HostGrant::UNSTATED
+    }
+}
+
+type QueueRow = ((u32, u16), u32, TickConfig, Result<(), StartRefusal>);
+
+type AskedShape = ((DeviceKind, u8, u32, u32), HostGrant);
+
+const RATED: AskedShape = (
+    (DeviceKind::Ebs, 0, 262_144, 0),
+    HostGrant {
         read_bytes: 64 << 20,
         write_bytes: 24 << 20,
         operations: Some(256_000),
@@ -1476,17 +1579,24 @@ fn a_start_on_a_smaller_queue_attaches_with_that_queue_s_counts_and_is_admitted(
         clients: 2,
         extents: 1,
         open_writes: None,
-    };
-    let shaped = |(reads, depth): (u32, u16), queue: u32| {
-        let pools = specs_with((4, 262_144), (9, 262_144), maintenance_len(), 0);
+    },
+);
+
+fn starts_and_is_admitted_alike(
+    ((kind, ahead, buffer, join), grant): AskedShape,
+    rows: &[QueueRow],
+) {
+    let written = written();
+    let shaped = |(reads, depth): (u32, u16), queue: u32, tick: TickConfig| {
+        let pools = specs_with((4, buffer), (9, buffer), maintenance_len(), 0);
         Composition::over(pools, BUDGET).changed(|c| {
             let volume = &mut c.storage.volume;
-            (volume.read_ops, volume.read_commands, volume.read_ahead) = (reads, reads, 0);
+            (volume.read_ops, volume.read_commands, volume.read_ahead) = (reads, reads, ahead);
+            volume.write_join = join;
             (c.depth, c.queue_depth, c.grant) = (depth, queue, grant);
-            c.shaped = true;
+            (c.shaped, c.tick) = (true, tick);
         })
     };
-    let (asked, lower) = ((128, 192), (48, 64));
     let (storage, arena) = (
         storage(1),
         super::super::volume_fixture::arena_with(POOLS.0, POOLS.1),
@@ -1495,7 +1605,7 @@ fn a_start_on_a_smaller_queue_attaches_with_that_queue_s_counts_and_is_admitted(
     let attached = Volume::attach(
         &storage,
         &arena,
-        wide_of(DeviceKind::Ebs, &written, u32::from(DEPTH)),
+        wide_of(kind, &written, u32::from(DEPTH)),
         ScriptedClock::trusted(),
         authority,
         DEPTH,
@@ -1505,21 +1615,16 @@ fn a_start_on_a_smaller_queue_attaches_with_that_queue_s_counts_and_is_admitted(
     let volume = attached.map_err(|(refused, _)| refused);
     let volume = volume.expect("the serving composition attaches");
     let layout = layout();
-    let departs = Err(StartRefusal::Shape(ShapeRefusal::Departs {
-        member: ShapeMember::ReadOps,
-        held: 48,
-        shape: 128,
-    }));
-    for (members, queue, expected) in [
-        (asked, 192, Ok(())),
-        (asked, 64, Ok(())),
-        (lower, 64, departs),
-        (lower, 192, departs),
-    ] {
-        let next = shaped(members, queue);
-        let disk = wide_of(DeviceKind::Ebs, &written, queue);
+    for &(members, queue, tick, expected) in rows {
+        let next = shaped(members, queue, tick);
+        let disk = wide_of(kind, &written, queue);
         let started = started_on(&next, &written, disk);
-        assert_eq!(started, expected, "the start on a queue of {queue}");
+        let burst = tick.submit_burst;
+        assert_eq!(
+            started, expected,
+            "{kind}: the start on a queue of {queue} with a poll of {burst}"
+        );
+        let _selected = crate::storage::device::assume_label(kind);
         let admitted = volume.admit_start(&next.start(), Some(sourced(&written, &layout)));
         assert_eq!(admitted, expected, "the admission of that start");
     }
