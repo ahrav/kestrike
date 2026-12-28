@@ -755,3 +755,6 @@ fn a_window_whose_commit_meets_a_poisoned_shard_rests_and_tries_no_resident_of_i
     );
     assert_eq!(storage.maintain_totals().evicted, 0);
 }
+
+#[path = "outside_window_step_tests.rs"]
+mod outside_window_step;

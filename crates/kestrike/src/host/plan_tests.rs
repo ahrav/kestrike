@@ -6657,3 +6657,6 @@ fn a_fill_of_five_units_taken_from_the_kept_run_is_found_behind_the_run_s_repair
         &each[13..]
     );
 }
+
+#[path = "outside_window_scene_tests.rs"]
+mod outside_window_scene;
