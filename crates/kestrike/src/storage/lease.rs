@@ -134,7 +134,6 @@
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use super::allocation::{AllocationId, Departure, Owned, RetireOutcome, abandon};
-use super::attempt::CacheVersion;
 use super::budget::{WorkBudget, WorkKind};
 #[cfg(test)]
 use super::completed::Completed;
@@ -1453,11 +1452,6 @@ impl<P: Platform> ExtentLease<'_, P> {
     /// The key the lease was taken for.
     pub(crate) fn key(&self) -> &Key {
         &self.key
-    }
-
-    pub(crate) fn cache_version(&self) -> CacheVersion {
-        let versions = self.storage.pool().versions();
-        CacheVersion(versions[self.id.slot().0].load(Ordering::Relaxed))
     }
 
     /// Ends the lease into a volume read: returns the credit to its source

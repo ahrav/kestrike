@@ -559,7 +559,7 @@ Outcome numbers and wire status numbers are two lists. Outcome 3 is `Published` 
 | 22 | `CounterExhausted` | The owner's status for a retired wire identity |
 | 26 | `PermissionDenied` | A put by a principal that may not change |
 | 27 | `AttemptExhausted` | A put of a key that can start no fill: its index shard's fill serials are spent, or its coverage page is saturated |
-| 29 | `Held` | A put at the nonzero version the key's object carries, ended at its BEGIN |
+| 29 | `Held` | Listed by wire version 5 for a put at the nonzero version the key's object carries; no owner of this build sends it |
 | 30 | `Covered` | A put at a version that an interval of the key holds, or at version 0 while any interval of the key is held |
 
 ### Allocation
@@ -775,7 +775,7 @@ Writers and invalidators of a key share its versions, counted from 1. Version 0 
 - A put at a nonzero version is refused with status 30 while an interval holds that version.
 - A saturated coverage page refuses every version of the key: with status 27 at the BEGIN of a key whose coverage page the owner knows saturated, and with status 30 otherwise. The owner checks its limits on live requests ahead of the page, and a BEGIN at such a limit ends with status 7.
 - Status 3 alone is no instruction to retry. Status 30 says that an interval of the key holds the put's version: the same version is refused again, and the service reads its source again.
-- The owner holds a put's version against the key's intervals and, where the version is nonzero, against the version of the key's object. A put at the nonzero version that object carries ends `Failed` with status 29 (`Held`) at its BEGIN, ahead of any byte of the put, and the object stays as it is; the owner reads the object as a get's lookup does, so an object that has expired holds no version. A put at any other version, and a put at version 0, that the owner publishes replaces the key's object whatever version that object carries: a late put at a lower version replaces a higher one and ends `Published`, unless an interval holds the lower version.
+- The owner holds a put's version against the key's intervals and compares it with no stored object. A put the owner publishes replaces the key's object whatever version that object carries: a late put at a lower version replaces a higher one and ends `Published`, unless an interval holds the lower version.
 - A key's versions never start again, since coverage gives back no interval. A source object that is deleted and made again under its key takes its next version above the highest one the key ever had. The service keeps that number beyond the object's life, or gives the new object a key of its own.
 - A key's first version has nothing to purge ahead of it. An interval of 1 through 0 is refused `Invalid`, so the save that makes version 1 submits no invalidate.
 - An interval whose `high` is `u64::MAX` fences every version from its `low` up. With a `low` of 0 or 1 it ends the caching of the key for good, so the delete of a source object purges through that object's last version and no further.

@@ -660,8 +660,6 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
     ///
     /// The owner rejects every version with [`Status::AttemptExhausted`](super::Status::AttemptExhausted) when it knows `key`'s coverage page is saturated.
     ///
-    /// The owner rejects a nonzero version with [`Status::Held`](super::Status::Held) when its lookup of `key` finds an object of that version, and the upload ends at its BEGIN.
-    ///
     /// # Errors
     ///
     /// `NoSession` without an active owner session, `Unrouted` as for [`get`](Self::get), and `RequestPressure` when the session's slot cap, the request table or the wire generations refuse the request.

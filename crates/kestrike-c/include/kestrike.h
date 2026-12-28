@@ -1082,12 +1082,10 @@ typedef struct kestrike_lend_result {
  * source gives the state of the object that the bytes were read from,
  * taken in one snapshot with them. The caller counts a key's versions from
  * 1 and raises the number with each change of the object. The owner holds
- * a put's version against the intervals of the key's invalidates. A put at
- * the nonzero version the key's object carries ends with status 29 at its
- * BEGIN, ahead of any byte, and the object stays. A put at any other
- * version that the owner publishes replaces the key's object whatever
- * version that object carries, a higher one among them. A late put of
- * bytes read earlier therefore replaces newer
+ * a put's version against the intervals of the key's invalidates and
+ * compares it with no stored object: a put the owner publishes replaces
+ * the key's object whatever version that object carries, a higher one
+ * among them. A late put of bytes read earlier therefore replaces newer
  * ones and ends KESTRIKE_OUTCOME_PUBLISHED. An invalidate alone keeps a
  * version out, and a caller counts on it from that invalidate's
  * KESTRIKE_OUTCOME_ACKNOWLEDGED on, as kestrike_invalidate states.
