@@ -9691,6 +9691,42 @@ fn the_header_digest_refuses_a_listing_above_its_bound_and_reads_no_further() {
     );
 }
 
+/// The reader of the listing is `head`, and a reader that fails has handed on a part of the
+/// listing. A stand-in GCC lists two headers on one line, and with the host's `head` the script
+/// gives the digest of the two. A stand-in `head` then takes the whole listing, so that the
+/// compiler ends at status 0, hands on the part that ends behind the first header's name and
+/// exits 1. That part reads as a whole rule of one header, and a script that kept the compiler's
+/// status alone printed the digest of that header: the script ends at the reader's status, with
+/// its line and no digest.
+#[test]
+fn the_header_digest_ends_where_the_reader_of_its_listing_failed_behind_a_part_of_it() {
+    let tree = Tree::new("header-digest-reader");
+    let root = &tree.0;
+    let (krate, stub, include) = listing_tree(root);
+    std::fs::write(include.join("b.h"), "int b;\n").unwrap();
+    let at = include.display();
+    let part = std::format!("x: native/bindings.h {at}/a.h");
+    std::fs::write(stub.join("deps"), std::format!("{part} {at}/b.h\n")).unwrap();
+    std::fs::write(stub.join("part"), &part).unwrap();
+    executable(&stub, "cc", &std::format!("{GCC}cat \"${{0%/*}}/deps\"\n"));
+    let whole = listing_digest(&krate, &stub, &[include.as_os_str()]);
+    let stderr = String::from_utf8_lossy(&whole.stderr);
+    assert!(whole.status.success(), "{stderr}");
+    assert_eq!(
+        String::from_utf8(whole.stdout).unwrap(),
+        stream_digest(root, b"a.h\0int a;\nb.h\0int b;\n")
+    );
+    let failing = "cat > /dev/null\ncat \"${0%/*}/part\"\nexit 1\n";
+    executable(&stub, "head", failing);
+    let cut = listing_digest(&krate, &stub, &[include.as_os_str()]);
+    assert_eq!(cut.status.code(), Some(1));
+    assert!(cut.stdout.is_empty(), "a digest of a part of the listing");
+    assert_eq!(
+        String::from_utf8_lossy(&cut.stderr),
+        "header-digest.sh: head, which reads cc's listing to its bound, ended with status 1\n"
+    );
+}
+
 /// The digest script reads the listing in GCC's form and checks its driver first: it gives `cc`
 /// three names to preprocess, and GCC alone gives a number for `__GNUC__` and leaves `__clang__`
 /// and `__clang_version__` as they stand. A stand-in that answers as Clang does, with its

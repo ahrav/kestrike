@@ -109,16 +109,23 @@ for flag in "$@"; do
 done
 # Row L2. The listing is read to one byte past the bound, and the read's end closes the pipe. The final `.`
 # keeps the listing's last line feeds, which a command substitution drops, so the count is the listing's own.
+# The subshell keeps the status of the compiler and of the reader: a reader that failed handed on a part of
+# the listing, which can read as a whole rule.
 failed=0
 listing=$(set +o pipefail
   env -i "${kept[@]}" cc -Inative "$@" -M -MT x native/bindings.h | head -c "$((LISTING_BYTES_MAX + 1))"
-  status=${PIPESTATUS[0]}
+  statuses=("${PIPESTATUS[@]}")
   echo .
-  exit "$status") || failed=$?
+  [ "${statuses[1]}" -eq 0 ] || {
+    echo "header-digest.sh: head, which reads cc's listing to its bound, ended with status ${statuses[1]}" >&2
+    exit "${statuses[1]}"
+  }
+  exit "${statuses[0]}") || failed=$?
 listing=${listing%.}
 [ "${#listing}" -le "$LISTING_BYTES_MAX" ] \
   || { echo "header-digest.sh: cc lists more than $LISTING_BYTES_MAX bytes (row L2 $TABLE" >&2; exit 1; }
-# A compiler that failed said why on standard error, and its listing is no rule to read.
+# A compiler that failed said why on standard error, the subshell said it of a reader that failed, and the
+# listing of either is no rule to read.
 [ "$failed" -eq 0 ] || exit "$failed"
 # Rows L3 to L6. The program keeps the first refusal and prints it at its end, in the place of every name. Of a
 # listing inside the form, the install's headers are the names that open with the include root as spelled, or
