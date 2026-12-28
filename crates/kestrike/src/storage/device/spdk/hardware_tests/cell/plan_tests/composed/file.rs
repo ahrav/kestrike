@@ -40,6 +40,7 @@ pub(super) struct Phased {
     pub(super) tally: Tally,
     pub(super) evicted: u64,
     pub(super) elapsed_us: Option<u64>,
+    pub(super) fill_bytes: Option<u64>,
 }
 
 #[derive(Debug)]
@@ -119,7 +120,7 @@ impl Lines {
         let maintained: Map<String, Value> = (tally.maintained.iter())
             .map(|(&result, &(calls, us))| (result.to_owned(), json!({"calls": calls, "us": us})))
             .collect();
-        let line = json!({
+        let mut line = json!({
             "phase": phased.phase,
             "open": phased.open,
             "rows": self.rows,
@@ -135,6 +136,9 @@ impl Lines {
             "maintained": maintained,
             "elapsed_us": phased.elapsed_us,
         });
+        if let Some(bytes) = phased.fill_bytes {
+            line["fill_bytes"] = bytes.into();
+        }
         self.appended(&format!("{line}\n"))?;
         self.rows = 0;
         Ok(())

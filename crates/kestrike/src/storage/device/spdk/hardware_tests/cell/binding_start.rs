@@ -41,6 +41,17 @@ pub(crate) fn kinds_subcommand(_: super::subcommands::Kinds) -> ! {
     std::process::exit(super::subcommands::LISTED)
 }
 
+/// `by_kind` returns the EBS binder for every workload kind. Its `attached` method checks the requested kind against `KIND` and reports the requested name on mismatch.
+pub(crate) fn by_kind(
+    _: &dyn Fn(&str) -> Option<std::ffi::OsString>,
+    _: &str,
+    binder: Binder,
+) -> Result<Box<dyn super::measure::Steps>, String> {
+    Ok(Box::new(binder))
+}
+
+pub(crate) fn labelled(_: &dyn Fn(&str) -> Option<std::ffi::OsString>) {}
+
 /// `quiet` is the read of the stop mark ahead of an environment. The start commit holds no proof of a quiet controller, so the start form's read is [`marked`]'s whole, and a mark of this boot refuses the start.
 pub(crate) fn quiet(_: &Host, _: &Recorded, state: &Path, boot: &str) -> Result<(), String> {
     marked(state, boot)
