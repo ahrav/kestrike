@@ -698,3 +698,43 @@ fn three_owners_that_hold_apart_each_lose_their_shard_on_their_host_s_own_word()
         );
     }
 }
+
+fn renamed(change: Option<(usize, u64)>) -> Zone {
+    let held = Process::HeldFrom(110 * SECOND);
+    let shards = [
+        (1, 1, 4, held),
+        (2, 2, 4, held),
+        (3, 3, 4, Process::HeldFrom(111 * SECOND)),
+        (4, 1, 5, held),
+        (5, 5, 1, Process::Serves),
+    ];
+    let mut zone = Zone::out(bounds(SECOND, SECOND / 2), 0, &shards);
+    while zone.now <= RUN {
+        if let Some((record, standby)) = change.filter(|_| zone.now == 150 * SECOND) {
+            zone.records[record].standby = Some(host(standby));
+        }
+        zone.turn();
+    }
+    zone
+}
+
+#[test]
+fn no_shard_of_three_hosts_that_declare_together_moves_where_a_record_names_their_standby_for_one_more_shard()
+ {
+    let declaring = |zone: &Zone| zone.turned[..3].iter().all(|turned| turned.len() == 1);
+    let still = renamed(None);
+    assert_eq!(still.moved, [], "the records do not change");
+    assert!(declaring(&still), "{:?}", still.turned);
+    let serving = renamed(Some((4, 4)));
+    assert_eq!(
+        serving.moved,
+        [],
+        "host 4 is named standby of a shard of host 5, which serves"
+    );
+    let zone = renamed(Some((3, 4)));
+    assert_eq!(
+        zone.moved,
+        [],
+        "host 4 is named standby of a further held shard of host 1"
+    );
+}
