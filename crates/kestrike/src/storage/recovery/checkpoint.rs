@@ -1449,8 +1449,6 @@ pub struct SlotLoad {
     pub slot_found: u64,
     pub disputed_units: u32,
     pub(crate) pair: Option<KeyPair>,
-    /// Unit 0 supplies the hand slot when the hand's session matches the checkpoint's session.
-    pub(crate) hand: Option<u32>,
     /// `second_reads` counts rereads when the decoder returns them for issuance, saturating at `u32::MAX`.
     pub second_reads: u32,
     /// The replay's patch, which the load holds until it is dropped: finishing a load then releases no large
@@ -1475,7 +1473,6 @@ impl SlotLoad {
             slot_found: 0,
             disputed_units: 0,
             pair: None,
-            hand: None,
             second_reads: 0,
             patch: Arc::new(Patch::new(&SuffixReport::default(), std::iter::empty())),
         }
@@ -2628,7 +2625,6 @@ pub struct SlotDecode {
     helper_failed: bool,
     settled: bool,
     pair: Option<KeyPair>,
-    hand: Option<Hand>,
     routing: bool,
     waiting: Vec<Waiting>,
     /// Emptied read buffers of landed windows, at most [`SPARES`], which [`spare`](Self::spare) hands out for the
@@ -2753,7 +2749,6 @@ impl SlotDecode {
             helper_failed: false,
             settled: false,
             pair: None,
-            hand: None,
             routing: false,
             waiting: Vec::new(),
             spares: Vec::new(),
@@ -2990,13 +2985,13 @@ impl SlotDecode {
     /// `stated` is `None` for a unit 0 that failed its checks or went unread; its slot's rows may carry read marks.
     fn settle(&mut self, stated: Option<Stated>) {
         let marks = stated.is_none_or(|(_, hand)| hand.is_some());
-        let (pair, hand) = stated.unwrap_or_default();
+        let (pair, _) = stated.unwrap_or_default();
         #[cfg(test)]
         let pair = pair.filter(|_| !OWN_PAIR.with(std::cell::Cell::get));
         let stated = pair.map(KeyHasher::keyed);
         let _ = self.context.routing.set(stated);
         let _ = self.context.marks.set(marks);
-        (self.settled, self.pair, self.hand) = (true, pair, hand);
+        (self.settled, self.pair) = (true, pair);
     }
 
     pub(in crate::storage) fn window_of(
@@ -3745,9 +3740,6 @@ impl SlotDecode {
             slot_found: found,
             disputed_units: self.disputed,
             pair: self.pair,
-            hand: (self.hand)
-                .filter(|hand| hand.session == self.context.checkpoint.session)
-                .map(|hand| hand.slot),
             second_reads: self.reissued,
             patch,
         })

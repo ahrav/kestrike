@@ -85,8 +85,7 @@ fn stated(units: &Units, at: usize) -> u64 {
 }
 
 #[test]
-fn a_slot_that_states_the_hand_restores_each_member_s_mark_and_the_hand_its_capturing_session_set()
-{
+fn a_slot_that_states_the_hand_restores_each_member_s_mark() {
     let entries = entries(100);
     let every: Vec<usize> = (0..100).collect();
     let thirds: Vec<usize> = (0..100).filter(|&at| third(at)).collect();
@@ -99,14 +98,14 @@ fn a_slot_that_states_the_hand_restores_each_member_s_mark_and_the_hand_its_capt
             }
             let load = landed(write, &units);
             assert_eq!((load.verdict, &load.damage), (Ok(()), &None), "{write:?}");
-            assert_eq!((load.pair, load.hand), (pair, Some(77)), "{write:?}");
+            assert_eq!(load.pair, pair, "{write:?}");
             assert_eq!(marks(&load), (every.clone(), thirds.clone()), "{write:?}");
         }
     }
 }
 
 #[test]
-fn a_hand_that_no_selection_of_the_capturing_session_set_gives_the_load_its_marks_and_no_hand() {
+fn a_hand_that_no_selection_of_the_capturing_session_set_states_session_zero_and_keeps_the_marks() {
     let entries = entries(100);
     let thirds: Vec<usize> = (0..100).filter(|&at| third(at)).collect();
     let unswept = CutHand {
@@ -123,12 +122,12 @@ fn a_hand_that_no_selection_of_the_capturing_session_set_gives_the_load_its_mark
     let words = [24, 48, 56].map(|at| stated(&units, at));
     assert_eq!(words, [3, 77, 0], "unit 0 states the hand under no session");
     let load = landed(BlockWrite::Atomic, &units);
-    assert_eq!((load.verdict, load.hand), (Ok(()), None));
+    assert_eq!(load.verdict, Ok(()));
     assert_eq!(marks(&load).1, thirds);
 }
 
 #[test]
-fn a_slot_that_states_no_hand_restores_every_member_with_a_clear_mark_and_gives_no_hand() {
+fn a_slot_that_states_no_hand_restores_every_member_with_a_clear_mark() {
     let entries = entries(100);
     let every: Vec<usize> = (0..100).collect();
     for write in BOTH {
@@ -140,7 +139,7 @@ fn a_slot_that_states_no_hand_restores_every_member_with_a_clear_mark_and_gives_
             }
             let load = landed(write, &units);
             assert_eq!((load.verdict, &load.damage), (Ok(()), &None), "{write:?}");
-            assert_eq!((load.pair, load.hand), (pair, None), "{write:?}");
+            assert_eq!(load.pair, pair, "{write:?}");
             assert_eq!(marks(&load), (every.clone(), Vec::new()), "{write:?}");
         }
     }
@@ -181,7 +180,7 @@ fn a_unit_0_that_goes_unread_leaves_each_data_unit_s_marked_rows_decoded() {
     let load = fed.finish();
     let damage = load.damage.clone().expect("the slot is damaged");
     assert_eq!((damage.failed, damage.unread), (vec![], vec![0]));
-    assert_eq!((load.slot_found, load.hand), (100, None));
+    assert_eq!(load.slot_found, 100);
 }
 
 #[test]
@@ -204,7 +203,7 @@ fn a_unit_0_damaged_at_rest_in_one_read_with_marked_data_units_leaves_their_rows
             (vec![0], vec![]),
             "{write:?}"
         );
-        assert_eq!((load.slot_found, load.hand), (100, None), "{write:?}");
+        assert_eq!(load.slot_found, 100, "{write:?}");
         assert_eq!(marks(&load), (every.clone(), thirds.clone()), "{write:?}");
     }
 }
@@ -235,7 +234,7 @@ fn a_member_the_suffix_binds_to_a_marked_member_s_slot_restores_with_a_clear_mar
         fed.land(at, &unit[..]);
     }
     let load = fed.finish();
-    assert_eq!((load.verdict, load.hand), (Ok(()), Some(77)));
+    assert_eq!(load.verdict, Ok(()));
     let every: Vec<usize> = (0..100).collect();
     let kept: Vec<usize> = (0..100).filter(|&at| third(at) && at != 3).collect();
     assert_eq!(marks(&load), (every, kept));
@@ -288,8 +287,5 @@ fn a_unit_0_that_states_a_form_or_a_part_above_this_build_s_reads_refuses_with_t
     let mut units = encoded(write, checkpoint(5), &entries, hand);
     super::checkpoint_tests::reseal(&mut units[0], 0);
     let load = landed(write, &units);
-    assert_eq!(
-        (load.verdict, load.cause, load.hand),
-        (Ok(()), None, Some(77))
-    );
+    assert_eq!((load.verdict, load.cause), (Ok(()), None));
 }

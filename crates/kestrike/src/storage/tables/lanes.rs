@@ -82,14 +82,6 @@ pub(crate) fn lane_len(slots: usize, lanes: usize) -> usize {
     slots.div_ceil(lanes.max(1)).div_ceil(64).max(1) * 64
 }
 
-/// [`Tables::fold_lanes`] starts its tail search at `min(hand, slots)` when the load's checkpoint supplies a hand,
-/// and at [`drawn_slot`] for `writer` otherwise.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Turn {
-    pub(crate) writer: u64,
-    pub(crate) hand: Option<u32>,
-}
-
 impl<'t> Tables<'t> {
     /// Splits the slot tables into lanes of `len` slots, a value of [`lane_len`] or, for one lane, the slot count, each with `reserve[k]` insertion
     /// steps from the pool's clock reserved in lane order. The lanes borrow the capture guard, which serializes the
@@ -168,13 +160,14 @@ impl<'t> Tables<'t> {
 
     /// Folds the lanes' pending effects into the tables, in lane order, consuming each, and returns whether the earliest deadline
     /// lowered, which the caller publishes. `turn` holds the writer session at the load's last install tick and is
-    /// `None` at every earlier fold.
+    /// `None` at every earlier fold. When `self.domain.head != self.domain.tail`, a fold that holds a session links
+    /// the members by slot starting at [`drawn_slot`] for that session.
     pub(in crate::storage) fn fold_lanes(
         &mut self,
         live: &Pool,
         _capture: &MutexGuard<'_, Capture>,
         folds: impl IntoIterator<Item = Folded>,
-        turn: Option<Turn>,
+        turn: Option<u64>,
     ) -> bool {
         let slots = self.records.len();
         let mut free = super::super::free::FreeSlots::attach(self.free_slots, slots);
@@ -204,12 +197,8 @@ impl<'t> Tables<'t> {
         }
         self.state.ledger.free -= installed;
         self.state.ledger.resident += installed;
-        if let Some(turn) = turn.filter(|_| self.domain.head != self.domain.tail) {
-            let from = match turn.hand {
-                Some(hand) => (hand as usize).min(slots),
-                None => drawn_slot(turn.writer, slots),
-            };
-            self.link_from(from);
+        if let Some(writer) = turn.filter(|_| self.domain.head != self.domain.tail) {
+            self.link_from(drawn_slot(writer, slots));
         }
         live.insert_step.store(clock, Ordering::Relaxed);
         live.eligible.fetch_add(installed, Ordering::Relaxed);
