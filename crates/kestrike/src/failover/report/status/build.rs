@@ -121,6 +121,9 @@ pub struct Memory {
     spare: Vec<(Shard, u64)>,
     /// LOST-CARRIED: per shard, the active volume whose judgement last read lost.
     lost: BTreeMap<Shard, VolumeId>,
+    /// EXHAUSTED-CARRIED: the shards the last tick counted under `Blocker::ReplacementExhausted` beside a lost
+    /// active volume.
+    exhausted: BTreeSet<Shard>,
     /// For each alarm reason, `standing` records each shard's last alarmed tick and the time of its last counted
     /// alarm beginning.
     standing: [BTreeMap<Shard, Stood>; ALARMS.len()],
@@ -240,6 +243,8 @@ pub struct Builder<'a> {
     enrolling: Vec<(Shard, u64)>,
     /// These entries replace [`Memory::lost`] at the end of the tick.
     lost: BTreeMap<Shard, VolumeId>,
+    /// These shards replace [`Memory::exhausted`] at the end of the tick.
+    exhausted: BTreeSet<Shard>,
     errored: BTreeSet<VolumeId>,
     /// UNFENCED-LOST: per shard, the `(g, owner, E)` of an unfenced read of its coverage page 0, as the caller
     /// reports it through [`Builder::page_zero`].
@@ -409,6 +414,7 @@ impl<'a> Builder<'a> {
             unread_stale: BTreeMap::new(),
             enrolling,
             lost: BTreeMap::new(),
+            exhausted: BTreeSet::new(),
             errored: BTreeSet::new(),
             page_zero: BTreeMap::new(),
             unlisted: false,
@@ -541,6 +547,7 @@ impl<'a> Builder<'a> {
             {
                 self.lost.insert(status.shard, volume);
                 count_one(&mut self.part.volumes[health_at(Some(Health::Lost))]);
+                self.exhausted(status, volume);
             }
             return class;
         };
@@ -573,6 +580,9 @@ impl<'a> Builder<'a> {
         }
         let health = self.carried(status.shard, records);
         count_one(&mut self.part.volumes[health_at(health)]);
+        if health == Some(Health::Lost) {
+            self.exhausted(status, record.active);
+        }
         self.attaches(&records.active);
         if records.active.volume == record.active && records.active.ended(record.owner) {
             count_one(&mut self.part.owners_ended);
@@ -618,6 +628,23 @@ impl<'a> Builder<'a> {
         }
         self.lost.insert(shard, volume);
         Some(Health::Lost)
+    }
+
+    /// EXHAUSTED-CARRIED for one shard whose active `volume` this tick counts lost. [`Builder::shard`] counts the
+    /// row's own blocker. For a kept shard, `exhausted` adds the `ReplacementExhausted` count when `status.blocker`
+    /// is `None` or names a different blocker.
+    fn exhausted(&mut self, status: &ShardStatus, volume: VolumeId) {
+        let shard = status.shard;
+        let read = status.blocker == Some(Blocker::ReplacementExhausted);
+        let kept = self.memory.exhausted.contains(&shard)
+            && self.memory.lost.get(&shard) == Some(&volume)
+            && !status.state.retires_or_replaces();
+        if kept && !read {
+            count_one(&mut self.part.blockers[Blocker::ReplacementExhausted.position()]);
+        }
+        if kept || read {
+            self.exhausted.insert(shard);
+        }
     }
 
     /// ENROLLING-PAST for one shard. A shard that reads `enrolling` with its exposure clock open (`exposed`) keeps the
@@ -826,6 +853,7 @@ impl<'a> Builder<'a> {
         self.memory.held = self.held;
         self.memory.stale = self.stale;
         self.memory.lost = self.lost;
+        self.memory.exhausted = self.exhausted;
         self.memory.spare = std::mem::replace(&mut self.memory.enrolling, self.enrolling);
         part
     }

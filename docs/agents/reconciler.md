@@ -1391,7 +1391,16 @@ that is the second or a later one of such a run, and `LossUnconfirmed` on
 every other tick that reads the shard, for as long as the volume stays lost.
 In the example the row reads `Replacing` on 994 documents in 1,000 at 1,000
 shards and on three in four at 4,096. `volume-lost` and `shard-blocked`
-keep one firing each through those changes.
+keep one firing each through those changes. At the last generation a
+replacement can activate the decided row reads `ReplacementExhausted`, and
+`replacement-exhausted` keeps one firing as well: the status counts the
+shard under `zones.blockers.replacement-exhausted` on each later tick that
+counts its volume lost and whose row reads none of `Replacing`,
+`ReplacementHeld` and `RetirementRequested`, so on a tick that decides no
+loss the count stands beside a row with another blocker and
+`.shards[] | select(.blocker == "ReplacementExhausted")` does not name
+that shard (EXHAUSTED-CARRIED in
+`crates/kestrike/src/failover/report/status/build.rs`).
 
 The store table has to give a tick's reads inside each tick period: for
 1,000 shards at the default `tick_us`, 3,001 reads every 10 s, 300 a second.
