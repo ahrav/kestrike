@@ -9262,6 +9262,9 @@ fn lane_lines(rows: impl IntoIterator<Item = (String, bool)>) -> (Read, Read) {
 ///   of mixed line ends: the carriage return is the commit's own, Bash hands the name on with
 ///   it, and the name is refused. A reader that takes a carriage return off every line that ends
 ///   in CR LF places the name there.
+/// - The same command with `--list` as its last word runs no test and places nothing, with CR
+///   LF as with a line feed. A reader that leaves the carriage return in a command's last word
+///   reads no `--list` there and places the name.
 #[test]
 fn a_carriage_return_in_a_lane_script_line_ends_no_line() {
     let rows = [
@@ -9305,6 +9308,7 @@ fn a_carriage_return_in_a_lane_script_line_ends_no_line() {
             refused.clone(),
         ),
         (true, format!("{command}\r\n"), vec![]),
+        (true, format!("{command} --list\r\n"), refused.clone()),
         (false, format!("{command}\r\n"), refused),
     ];
     let found: Vec<_> = lists
