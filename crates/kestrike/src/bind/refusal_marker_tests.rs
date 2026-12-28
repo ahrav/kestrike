@@ -756,7 +756,7 @@ pub(crate) fn flipped_shard() -> Shared {
     store
 }
 
-const EFFECTS: [&str; 12] = [
+const EFFECTS: [&str; 13] = [
     "local record",
     "store volume",
     "store shard",
@@ -769,6 +769,7 @@ const EFFECTS: [&str; 12] = [
     "store shard",
     "store page 0",
     "store page 1",
+    "store shard",
 ];
 
 type Origin = (&'static str, fn() -> Shared);
@@ -1321,8 +1322,8 @@ fn a_confirm_the_store_refused_or_the_log_left_unrecorded_requests_nothing_keeps
             restarted(&world, &second, &name);
             assert_eq!(
                 world.commits(),
-                created + commits + 1,
-                "{name}: the restart's bump is the one commit behind the first start's"
+                created + commits + 2,
+                "{name}: the restart's bump and its close are the two commits behind the first start's"
             );
         }
     }
@@ -1356,7 +1357,7 @@ fn a_confirm_whose_write_behind_the_reread_ends_unknown_requests_nothing_and_the
             );
             let second = world.start(Start::default());
             restarted(&world, &second, &name);
-            assert_eq!(world.commits(), commits + 1, "{name}");
+            assert_eq!(world.commits(), commits + 2, "{name}");
         }
     }
 }
@@ -1436,7 +1437,7 @@ fn a_confirm_that_landed_unseen_is_followed_by_one_owner_under_a_bump_of_its_own
         } else {
             let second = world.start(Start::default());
             restarted(&world, &second, &name);
-            assert_eq!(world.commits(), created + 3, "{name}");
+            assert_eq!(world.commits(), created + 4, "{name}");
         }
     }
 }
@@ -1462,7 +1463,7 @@ fn a_confirm_that_lands_late_commits_ahead_of_the_next_bump_or_loses_its_conditi
     assert!(matches!(world.land(), Outcome::Committed(_)), "{name}");
     let second = world.start(Start::default());
     restarted(&world, &second, name);
-    assert_eq!(world.commits(), created + 3, "{name}");
+    assert_eq!(world.commits(), created + 4, "{name}");
 
     let name = "late, between the restart's read and its bump";
     let (mut world, created) = late(name);
@@ -1485,18 +1486,18 @@ fn a_confirm_that_lands_late_commits_ahead_of_the_next_bump_or_loses_its_conditi
     assert_eq!((world.attempts(), world.marked()), (1, false), "{name}");
     let third = world.start(Start::default());
     restarted(&world, &third, name);
-    assert_eq!(world.commits(), created + 3, "{name}");
+    assert_eq!(world.commits(), created + 4, "{name}");
 
     let name = "late, behind the restart";
     let (mut world, created) = late(name);
     let second = world.start(Start::default());
     restarted(&world, &second, name);
-    let bumped = shard_now(&world.store);
+    let closed = shard_now(&world.store);
     assert_eq!(world.land(), lost, "{name}");
     assert_eq!(
         (shard_now(&world.store), world.commits()),
-        (bumped, created + 2),
-        "{name}: the record stays as the restart's bump wrote it"
+        (closed, created + 3),
+        "{name}: the record stays as the restart's close wrote it"
     );
 
     let _unfenced = takeover::tests::Unfenced::set();
