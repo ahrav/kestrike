@@ -117,7 +117,7 @@ impl Medium {
             entries: 0,
         };
         patch(
-            crate::storage::device::BlockWrite::Atomic,
+            (crate::storage::device::BlockWrite::Atomic, 1),
             (Crc32c::detect(), shard(), SESSION),
             (&layout, &limits()),
             cut,
@@ -3594,4 +3594,277 @@ fn a_remove_and_a_replace_past_the_blocks_whose_records_a_suffix_is_charged_for_
     // The same records with the suffix recorded to its 1,027th block: the two inserts stand.
     let short = medium.replay(&[], 0, &[suffix(0, 1_027, 1_027)]);
     assert_eq!(short.entries, vec![removed, old]);
+}
+
+const RUN: u64 = 64;
+
+impl Medium {
+    fn replay_runs(
+        &self,
+        run: u64,
+        base: &[CaptureEntry],
+        ancestry: &[Suffix],
+        mut readable: impl FnMut(u64) -> bool,
+    ) -> SuffixLoad {
+        let layout = Layout {
+            units: crate::failover::records::FIRST_SLOT_UNIT + (1 << 20),
+            slots: 0,
+            slot_units: 0,
+            entries: 0,
+        };
+        let reader = (Crc32c::detect(), shard(), SESSION);
+        let read = |lsn: u64, unit: &mut [u8; UNIT_LEN]| {
+            *unit = self.units.get(&lsn).map_or([0; UNIT_LEN], |unit| **unit);
+            readable(lsn)
+        };
+        let bounds = (&layout, &limits());
+        replay_runs(run, reader, bounds, base.to_vec(), 0, ancestry, read).unwrap()
+    }
+}
+
+fn lsns(holes: &[Hole]) -> Vec<u64> {
+    holes.iter().map(|hole| hole.lsn).collect()
+}
+
+fn one_a_block(session: u64, records: &[(u64, Record)]) -> Medium {
+    let mut medium = Medium::default();
+    for (seq, (lsn, record)) in (0..).zip(records) {
+        let first = Block {
+            session,
+            ..block(*lsn)
+        };
+        medium.write(*lsn, packed_at(first, [(seq, record)]));
+    }
+    medium
+}
+
+#[test]
+fn the_kinds_other_than_hdd_carry_one_suffix_block_a_command_and_hdd_64() {
+    use crate::bind::DeviceKind::{Ebs, Hdd, Nvme};
+    use crate::storage::device::AttachShape;
+    assert_eq!([Ebs, Nvme, Hdd].map(AttachShape::suffix_run), [1, 1, RUN]);
+}
+
+#[test]
+fn a_first_hole_is_the_tail_while_no_block_that_passed_its_checks_stands_64_or_more_behind_it() {
+    let x = owner(9, &[(72, 1)]);
+    let v = owner(8, &[(64, 1)]);
+    let [a, b, c, d] = [0, 1, 2, 3].map(|slot| owner(slot, &[(8 * slot as u64, 1)]));
+    let base = [x.clone(), v.clone()];
+    let torn = |whole: &[u64]| {
+        let records = [
+            (0, Record::Insert(a.clone())),
+            (1, Record::Insert(b.clone())),
+            (2, Record::Insert(c.clone())),
+            (5, remove(&x, Cause::Evict)),
+            (63, remove(&v, Cause::Invalidate)),
+            (64, Record::Insert(d.clone())),
+            (65, Record::Insert(d.clone())),
+        ];
+        let kept = records.into_iter().filter(|(lsn, _)| whole.contains(lsn));
+        one_a_block(SESSION, &kept.collect::<Vec<_>>())
+    };
+    let own = [suffix(0, 0, 70)];
+    let whole = |load: &SuffixLoad| {
+        (
+            load.entries.clone(),
+            ids(&[]) == load.report.excluded,
+            load.report.dropped.len(),
+        )
+    };
+
+    let prefix = torn(&[0, 1]).replay_runs(RUN, &base, &own, |_| true);
+    assert_eq!(
+        whole(&prefix),
+        (vec![x.clone(), v.clone(), a.clone(), b.clone()], true, 0)
+    );
+    assert_eq!(lsns(&prefix.report.tails), [2]);
+    assert!(prefix.report.behind.is_empty() && prefix.installable());
+
+    let scattered = torn(&[0, 2, 5, 63]).replay_runs(RUN, &base, &own, |_| true);
+    assert_eq!(
+        whole(&scattered),
+        (vec![x.clone(), v.clone(), a.clone()], true, 0),
+        "the eviction of X and the invalidation of V behind the hole name no removal, and C is no dropped insert"
+    );
+    assert_eq!(lsns(&scattered.report.tails), [1]);
+    assert_eq!(scattered.report.behind, [(1, 3)]);
+    assert!(scattered.report.damage.is_empty() && scattered.installable());
+
+    let at_63 = torn(&[63]).replay_runs(RUN, &base, &own, |_| true);
+    assert_eq!(lsns(&at_63.report.tails), [0]);
+    assert_eq!(at_63.report.behind, [(0, 1)]);
+    assert!(at_63.installable() && at_63.report.excluded.is_empty());
+    let at_64 = torn(&[64]).replay_runs(RUN, &base, &own, |_| true);
+    assert_eq!(lsns(&at_64.report.damage), [0]);
+    assert!(at_64.report.tails.is_empty() && at_64.report.behind.is_empty());
+    assert!(!at_64.installable());
+    let later = torn(&[0, 2, 5, 65]).replay_runs(RUN, &base, &own, |_| true);
+    assert_eq!(lsns(&later.report.damage), [1]);
+    assert_eq!(later.report.excluded, ids(std::slice::from_ref(&x)));
+    assert_eq!(later.report.dropped, ids(&[c.clone(), d.clone()]));
+    assert!(!later.installable());
+
+    let at_the_end = [suffix(0, 1, 70)];
+    let above = torn(&[0, 2, 5]).replay_runs(RUN, &base, &at_the_end, |_| true);
+    assert_eq!(
+        lsns(&above.report.tails),
+        [1],
+        "the certified end excludes LSN 1"
+    );
+    assert!(above.installable());
+    let past_the_end = [suffix(0, 2, 70)];
+    let below = torn(&[0, 2, 5]).replay_runs(RUN, &base, &past_the_end, |_| true);
+    assert_eq!(lsns(&below.report.damage), [1]);
+    assert!(below.report.tails.is_empty() && !below.installable());
+
+    let unread = torn(&[0, 1, 2, 5]).replay_runs(RUN, &base, &own, |lsn| lsn != 1);
+    assert_eq!(
+        unread.report.tails,
+        [Hole {
+            lsn: 1,
+            cause: BlockHole::Unread
+        }]
+    );
+    assert_eq!(unread.report.unread, [1]);
+    assert!(!unread.installable(), "an unread block holds the load");
+    let unread = torn(&[0, 1, 2, 65]).replay_runs(RUN, &base, &own, |lsn| lsn != 1);
+    assert_eq!(lsns(&unread.report.damage), [1]);
+    assert_eq!(unread.report.unread, [1]);
+
+    for run in [1, 2] {
+        let one = torn(&[0, 2, 5]).replay_runs(run, &base, &own, |_| true);
+        assert_eq!(lsns(&one.report.damage), [1], "a command of {run}");
+        assert_eq!(one.report.excluded, ids(std::slice::from_ref(&x)));
+        assert!(one.report.tails.is_empty() && !one.installable());
+    }
+    let two = torn(&[0, 2]).replay_runs(2, &base, &own, |_| true);
+    assert_eq!(
+        lsns(&two.report.tails),
+        [1],
+        "one block behind, under a command of two"
+    );
+}
+
+#[test]
+fn a_hole_whose_own_block_passed_its_identity_and_crc_is_damage_under_a_command_of_64_blocks() {
+    let (a, b) = (wide(0, 0, 1), wide(1, 8, 1));
+    let mut medium = Medium::default();
+    medium.write(0, packed(0, &[Record::Insert(a.clone())]));
+    let mut packer = Packer::default();
+    let (kind, body) = Record::Insert(b).body().unwrap();
+    push(&mut packer, 5, (kind, &body));
+    packer.seal();
+    let payload = packer.sealed.pop_front().unwrap();
+    medium
+        .units
+        .insert(1, seal(Crc32c::detect(), block(1), &payload));
+    let load = medium.replay_runs(RUN, &[], &[suffix(0, 0, 2)], |_| true);
+    assert_eq!(load.entries, vec![a]);
+    assert_eq!(
+        load.report.damage,
+        [Hole {
+            lsn: 1,
+            cause: BlockHole::Content
+        }]
+    );
+    assert!(load.report.tails.is_empty() && !load.installable());
+}
+
+#[test]
+fn an_entry_that_a_block_behind_a_tail_hole_removed_is_named_by_the_next_tenure_s_records_and_stays_out()
+ {
+    let (first, second) = (SESSION - 2, SESSION);
+    let of = |session: u64, mut entry: CaptureEntry| {
+        entry.session = session;
+        entry
+    };
+    let x = of(first, owner(0, &[(2, 1)]));
+    let w = of(first, owner(1, &[(4, 1)]));
+    let base = std::slice::from_ref(&x);
+    let torn = [
+        (0, Record::Insert(w.clone())),
+        (2, remove(&x, Cause::Evict)),
+    ];
+    let a = Suffix {
+        session: first,
+        ..suffix(0, 0, 8)
+    };
+
+    let mut medium = one_a_block(first, &torn);
+    let at_b = medium.replay_runs(RUN, base, &[a], |_| true);
+    assert_eq!(
+        at_b.entries,
+        vec![x.clone(), w.clone()],
+        "the second start keeps X, whose removal stood behind the hole"
+    );
+    assert!(at_b.report.excluded.is_empty() && at_b.installable());
+    assert_eq!(
+        (lsns(&at_b.report.tails), &at_b.report.behind),
+        (vec![1], &vec![(1, 1)])
+    );
+    let read = Suffix { certified: 1, ..a };
+
+    let mut x2 = of(second, owner(2, &[(6, 1)]));
+    (x2.key, x2.version) = (x.key, x.version + 1);
+    let replaced = Record::Replace {
+        old: identity_of(&x),
+        cause: Cause::Evict,
+        new: x2.clone(),
+    };
+    let at = |lsn: u64| Block {
+        session: second,
+        ..block(lsn)
+    };
+    medium.write(8, packed_at(at(8), [(0, &replaced)]));
+    medium.write(9, packed_at(at(9), [(1, &remove(&x2, Cause::Evict))]));
+    let b = Suffix {
+        session: second,
+        ..suffix(8, 10, 10)
+    };
+    let at_c = medium.replay_runs(RUN, base, &[read, b], |_| true);
+    assert_eq!(
+        at_c.entries,
+        vec![w.clone()],
+        "the third start reads A's suffix to its certified end and B's records, which name X"
+    );
+    assert!(at_c.installable());
+
+    let mut medium = one_a_block(first, &torn);
+    medium.write(8, packed_at(at(8), [(0, &remove(&x, Cause::Evict))]));
+    let b = Suffix {
+        session: second,
+        ..suffix(8, 9, 10)
+    };
+    let at_c = medium.replay_runs(RUN, base, &[read, b], |_| true);
+    assert_eq!(
+        at_c.entries,
+        vec![w],
+        "B evicted X for a fill whose INSERT at LSN 9 was lost: no entry holds X's units"
+    );
+    assert_eq!(lsns(&at_c.report.tails), [1, 9]);
+    assert!(at_c.installable());
+}
+
+#[test]
+fn a_later_suffix_of_the_same_session_replays_behind_a_tail_whose_blocks_behind_it_named_no_removal()
+ {
+    let x = owner(9, &[(72, 1)]);
+    let [a, b] = [0, 1].map(|slot| owner(slot, &[(8 * slot as u64, 1)]));
+    let base = std::slice::from_ref(&x);
+    let mut medium = one_a_block(
+        SESSION,
+        &[
+            (0, Record::Insert(a.clone())),
+            (2, remove(&x, Cause::Evict)),
+        ],
+    );
+    medium.write(8, packed(8, &[Record::Insert(b.clone())]));
+    let ancestry = [suffix(0, 0, 8), suffix(8, 8, 12)];
+    let load = medium.replay_runs(RUN, base, &ancestry, |_| true);
+    assert_eq!(load.entries, vec![x, a, b]);
+    assert!(load.report.excluded.is_empty());
+    assert_eq!(lsns(&load.report.tails), [1, 9]);
+    assert_eq!(load.report.behind, [(1, 1)]);
+    assert!(load.installable());
 }

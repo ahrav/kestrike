@@ -2014,6 +2014,7 @@ pub struct DestJob {
 #[derive(Debug)]
 pub struct ReplayJob {
     context: Arc<Context>,
+    run: u64,
     prefix: Layout,
     cut: u64,
     ancestry: Vec<Suffix>,
@@ -2140,7 +2141,7 @@ impl ReplayJob {
         REPLAYS.with(|replays| replays.set(replays.get() + 1));
         let context = Arc::clone(&self.context);
         let replayed = patch(
-            context.write,
+            (context.write, self.run),
             (context.crc, context.checkpoint.shard, context.reader),
             (&self.prefix, &context.limits),
             self.cut,
@@ -2528,6 +2529,12 @@ struct Rest {
 }
 
 impl SlotDecode {
+    pub fn runs(&mut self, run: u64) {
+        if let Some(replay) = &mut self.replay {
+            replay.run = run;
+        }
+    }
+
     /// A decode of the `units` units of `checkpoint` and of the suffixes `ancestry` from `cut` over the delta region of
     /// `prefix`, for a reader of session `reader`, guarded by `limits`, over `destinations` destinations whose keys
     /// route by `hasher`, one per enabled shard in enabled-shard order; `None` for zero `units`, `units` above
@@ -2587,6 +2594,7 @@ impl SlotDecode {
             confirmed: zeros(destinations)?,
             replay: Some(Box::new(ReplayJob {
                 context: Arc::clone(&context),
+                run: 1,
                 prefix,
                 cut,
                 ancestry: ancestry.to_vec(),

@@ -240,6 +240,14 @@ impl AttachShape {
         }
     }
 
+    /// The most blocks of a tenure's suffix log that one write command carries on a device of `kind`.
+    pub(crate) const fn suffix_run(kind: DeviceKind) -> u64 {
+        match kind {
+            DeviceKind::Hdd => 64,
+            DeviceKind::Nvme | DeviceKind::Ebs => 1,
+        }
+    }
+
     pub(crate) const fn expected(kind: DeviceKind, chunk: u32) -> Self {
         match Self::select(Self::expected_grant(kind), chunk) {
             Ok(shape) => shape,
