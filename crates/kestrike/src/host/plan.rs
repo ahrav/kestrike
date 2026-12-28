@@ -256,7 +256,7 @@ const CHUNK: u32 = 8192;
 const RESERVE_UNITS: u64 = 1;
 const WARM_AN_ENTRY: usize = 136;
 const CUT_AN_ENTRY: usize = 88;
-const TERMS_MARGIN: usize = 16;
+const TERMS_MARGIN: usize = 32;
 /// Request slots of the owner's table: a session's four for each of two peers. Two limits of the storage's
 /// configuration follow the count: its lease credits, twice the slots and 16 more, 32, and the rights one
 /// object's holders take, one more than the slots, 9.
@@ -488,7 +488,7 @@ fn warm_terms(
     payload: usize,
     guard: usize,
     buffer_bytes: u32,
-    side: usize,
+    (side, backing): (usize, usize),
 ) -> Option<usize> {
     let entries = layout.entries as usize;
     let limits = LoadLimits {
@@ -526,7 +526,8 @@ fn warm_terms(
     let terms = (entries.checked_mul(WARM_AN_ENTRY))
         .and_then(|install| install.checked_add(read))
         .and_then(|sum| sum.checked_add(guard.checked_mul(2)?))
-        .and_then(|sum| sum.checked_add(side))?;
+        .and_then(|sum| sum.checked_add(side))
+        .and_then(|sum| sum.checked_add(backing))?;
     terms.checked_add(terms / TERMS_MARGIN)
 }
 
@@ -535,6 +536,14 @@ fn pass_bytes(layout: &Layout) -> Option<usize> {
     let stage = (layout.slot_units as usize).checked_mul(PER_UNIT)?;
     let sum = copy.checked_add(stage)?;
     sum.checked_add(sum / TERMS_MARGIN)
+}
+
+fn arena_of<'p>(storage: &ValidatedConfig, pools: &'p [PoolSpec]) -> BufferConfig<'p> {
+    BufferConfig {
+        hugepage: HugepageSize::TwoMiB,
+        nodes: storage.volume().nodes,
+        pools,
+    }
 }
 
 /// The owner endpoint's caps for `endpoint`: a table of [`REQUESTS`] request slots, of which a peer holds
@@ -834,30 +843,10 @@ impl Plan {
             (charges.total()).ok_or_else(|| sizing("storage: the engine charge".to_owned()))?;
         let charged = storage.engine_budget().charge(total);
         charged.map_err(|error| refused(&ENGINE)(format!("storage: {error:?}; {ENGINE_WORDS}")))?;
-        // The duties charge the policy's side list to the start's budget when they are built. The policy's own
-        // constructor judges the configuration and that charge here, over a budget of the start's size.
         let capture = capture(slots);
         let mut side = EngineBudget::new(usize::MAX);
         let sized = CapturePolicy::new(capture, 0, &mut side);
         sized.map_err(|error| sizing(format!("capture policy: {error:?}")))?;
-        let guard = storage.volume().recovery.input_bytes;
-        let terms = warm_terms(&layout, payload, guard, shape.buffer_bytes, side.used());
-        let passes = pass_bytes(&layout);
-        let (Some(allowance), Some(headroom)) = (
-            terms.map(|terms| terms.max(BUDGET)),
-            passes.map(|pass| pass.max(BUDGET)),
-        ) else {
-            return Err(sizing(format!(
-                "a warm start's charges or a capture pass's for {slots} entries pass their type"
-            )));
-        };
-        let judged = CapturePolicy::new(capture, 0, &mut EngineBudget::new(allowance));
-        judged.map_err(|error| sizing(format!("capture policy: {error:?}")))?;
-        let budgets = (u64::try_from(allowance).ok())
-            .zip(u64::try_from(headroom).ok())
-            .and_then(|(allowance, headroom)| allowance.checked_add(headroom))
-            .and_then(|sum| sum.checked_add(config.engine_bytes))
-            .ok_or_else(|| typed(&BUDGETED, "the owner's budgets pass their type"))?;
         let reservations = refused(&RESERVATIONS);
         let (commands, report) = (config.limits.commands(), config.limits.report_bytes());
         let (reads, metadata) = (shape.read_commands, shape.metadata_commands);
@@ -882,13 +871,39 @@ impl Plan {
                  {MAX_COMMAND} bytes"
             )));
         }
+        let pools = pools(commands, report, shape.buffer_bytes);
+        let backing = arena_of(&storage, &pools).validate();
+        let backing = backing
+            .map(|arena| arena.charge())
+            .map_err(|error| reservations(format!("arena config: {error:?}")))?;
+        let guard = storage.volume().recovery.input_bytes;
+        // `warm_terms` includes the charge measured by the first `CapturePolicy::new` call when sizing the
+        // warm-start allowance.
+        let fixed = (side.used(), backing);
+        let terms = warm_terms(&layout, payload, guard, shape.buffer_bytes, fixed);
+        let passes = pass_bytes(&layout);
+        let (Some(allowance), Some(headroom)) = (
+            terms.map(|terms| terms.max(BUDGET)),
+            passes.map(|pass| pass.max(BUDGET)),
+        ) else {
+            return Err(sizing(format!(
+                "a warm start's charges or a capture pass's for {slots} entries pass their type"
+            )));
+        };
+        let judged = CapturePolicy::new(capture, 0, &mut EngineBudget::new(allowance));
+        judged.map_err(|error| sizing(format!("capture policy: {error:?}")))?;
+        let budgets = (u64::try_from(allowance).ok())
+            .zip(u64::try_from(headroom).ok())
+            .and_then(|(allowance, headroom)| allowance.checked_add(headroom))
+            .and_then(|sum| sum.checked_add(config.engine_bytes))
+            .ok_or_else(|| typed(&BUDGETED, "the owner's budgets pass their type"))?;
         let planned = Self {
             shape,
             reach,
             layout,
             storage,
             index,
-            pools: pools(commands, report, shape.buffer_bytes),
+            pools,
             port: config.port,
             peers: (config.clients.iter())
                 .map(|client| (*client.address.ip(), client.address.port()))
@@ -951,11 +966,7 @@ impl Plan {
 
     /// The arena's configuration: the plan's pools on 2 MiB pages of the node the storage's volume is placed on.
     fn arena(&self) -> BufferConfig<'_> {
-        BufferConfig {
-            hugepage: HugepageSize::TwoMiB,
-            nodes: self.storage.volume().nodes,
-            pools: &self.pools,
-        }
+        arena_of(&self.storage, &self.pools)
     }
 
     /// Builds the wire's addressing for the plan's port and its clients' addresses, as the bring-up's wire stage

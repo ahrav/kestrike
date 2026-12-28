@@ -126,17 +126,17 @@ from the layout's entries, `keys_max` and 64 more:
   start's charges: the storage's estimate of the checkpoint slot's decode
   and of the replay of a full delta region in four suffixes, 136 bytes an
   entry for the warm attach, the recovery's input bytes twice, the capture
-  policy's side list, and a sixteenth of that sum.
+  policy's side list, the arena's backing, and a thirty-second of that sum.
 - **The capture's headroom** is the larger of 1,073,741,824 bytes and a
   pass's charges: 88 bytes an entry for its copy of the cut, 4,105 bytes for
-  each unit of the checkpoint slot, and a sixteenth of that sum.
+  each unit of the checkpoint slot, and a thirty-second of that sum.
 
 The line `budgets` of the command prints both with their sum, and an owner's
 start ends with status 1 on a host whose available memory is below that sum.
 At 20,000,000 keys of 1,024 bytes on 128 GiB the engine charge is
 3,109,428,496 bytes. Under an `engine_bytes` of 4,294,967,296 the start's
-allowance is 7,884,023,544 bytes, the capture's headroom 3,997,611,064 bytes
-and the sum 16,176,601,904 bytes.
+allowance is 7,693,265,528 bytes, the capture's headroom 3,880,034,268 bytes
+and the sum 15,868,267,092 bytes.
 
 The layout follows `keys_max` and no budget, so a start under a changed
 `engine_bytes` opens warm over a volume that the same `keys_max` laid out.
@@ -145,7 +145,19 @@ cold, loaded a checkpoint of every key, wrote a checkpoint of their own and
 started warm from it. No device has run an owner above the first table's
 keys. The plan's times stand as they were: the delta region's blocks, the
 pace of a capture pass's unit writes, the roll cap and the capture ceiling
-are constants, so a pass over more entries takes longer in proportion.
+are constants, so a pass over more entries takes longer in proportion. A
+pass writes one unit of 41 entries each 100 microseconds. Above 4,100,000
+entries its paced writes alone pass the roll cap of 10 seconds: above this
+a requested exit does not end inside its cap, so its fills stop for the cap
+and the tenure resumes. Above 24,600,000 entries the paced writes alone pass
+the capture ceiling of 60 seconds, and passes run back to back.
+
+Every host that owns or stands by for a volume states the same
+`engine_bytes`: a standby whose file omits the key refuses a sizing past
+the default at its plan, ahead of the volume. A build from before the key
+refuses a file that states it, so the line is added behind the build and
+taken out ahead of an earlier one, and a volume of more keys than
+268,435,456 bytes admit has no plan under an earlier build.
 
 ## What each owner and each standby takes
 

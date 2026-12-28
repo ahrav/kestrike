@@ -348,6 +348,27 @@ fn the_sizing_page_states_the_plan_s_figures() {
         raised + (large.allowance + large.headroom) as u64
     );
     page.states("owners of 8,000,000 and of 20,000,000 keys started cold");
+    let unit_us = super::super::CAPTURE_UNIT_NS / 1_000;
+    let unit_entries = crate::failover::records::UNIT_ENTRIES;
+    page.states(&format!(
+        "A pass writes one unit of {unit_entries} entries each {unit_us} microseconds."
+    ));
+    page.states(&format!(
+        "Above {} entries its paced writes alone pass the roll cap of {} seconds: above this a requested \
+         exit does not end inside its cap",
+        grouped(super::super::ROLL_PASS_ENTRIES),
+        super::super::ROLL_US / 1_000_000
+    ));
+    let ceiling_ns = super::super::CAPTURE_CEILING_NS;
+    page.states(&format!(
+        "Above {} entries the paced writes alone pass the capture ceiling of {} seconds",
+        grouped(ceiling_ns / super::super::CAPTURE_UNIT_NS * unit_entries),
+        ceiling_ns / 1_000_000_000
+    ));
+    page.states(&format!(
+        "a volume of more keys than {} bytes admit has no plan under an earlier build",
+        grouped(ENGINE_BYTES)
+    ));
 
     assert_eq!(
         GUARD_LIMIT as u64 * 8 * unit,

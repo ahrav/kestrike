@@ -5668,10 +5668,16 @@ fn the_start_s_allowance_and_the_capture_s_headroom_stand_at_one_gib_under_the_a
 }
 
 #[test]
-fn a_warm_attach_of_two_and_of_eight_million_keys_fits_the_plan_s_allowance_beside_the_start_s_other_charges()
+fn a_warm_attach_past_the_default_s_keys_fits_the_plan_s_allowance_beside_the_start_s_other_charges()
  {
     let bytes = 64_u64 << 30;
-    for (keys, engine) in [(2_050_000_u64, 1_u64 << 30), (8_000_000, 2 << 30)] {
+    let rows = [
+        (None, 1_880_000_u64, 1_u64 << 30, false),
+        (None, 2_050_000, 1 << 30, true),
+        (Some(DeviceKind::Nvme), 2_050_000, 1 << 30, true),
+        (None, 8_000_000, 2 << 30, true),
+    ];
+    for (kind, keys, engine, past) in rows {
         let config = Config {
             volume_bytes: bytes,
             keys_max: keys,
@@ -5679,23 +5685,26 @@ fn a_warm_attach_of_two_and_of_eight_million_keys_fits_the_plan_s_allowance_besi
             engine_bytes: engine,
             ..configured()
         };
-        let plan = planned(&config).expect("the sizing plans");
+        let entry = kind.map(mapped);
+        let plan = Plan::of(&config, cpus(), entry.as_ref()).expect("the sizing plans");
         let layout = plan.layout();
         let journal = four_suffixes(delta_blocks(&layout));
-        let storage = plan.storage(TestPlatform::heap(4096));
-        let storage = storage.expect("the storage initializes");
         let arena = arena_of(&plan);
         let device = || {
+            let (queue_depth, max_transfer, facts) = match kind {
+                None => (16, 262_144, facts_for(bytes, 262_144)),
+                Some(_) => (24, 131_072, nvme_facts(bytes)),
+            };
             let sim = SimConfig {
                 seed: 7,
                 capacity: bytes,
-                queue_depth: 16,
-                max_transfer: 262_144,
+                queue_depth,
+                max_transfer,
                 form: StatusForm::Kernel,
                 mode: Mode::Direct,
                 script: SCRIPT,
             };
-            sim_attached(sim, media(bytes), facts_for(bytes, 262_144)).0
+            sim_attached(sim, media(bytes), facts).0
         };
         let warm = || {
             let authority = ServingAuthority::fixture();
@@ -5713,36 +5722,54 @@ fn a_warm_attach_of_two_and_of_eight_million_keys_fits_the_plan_s_allowance_besi
             let source = WarmSource::new(&record, layout, session, &fenced(&[])).unwrap();
             carrying(authority, source)
         };
-        let (disk, clock) = (device(), ScriptedClock::trusted());
-        let charge = |authority: &ServingAuthority| {
-            let depth = plan.depth();
-            Attached::attach_charge(&storage, &arena, &disk, &*clock, authority, depth, TICK)
-                .unwrap()
+        let (full, cold, beside) = {
+            let storage = plan.storage(TestPlatform::heap(4096));
+            let storage = storage.expect("the storage initializes");
+            let (disk, clock) = (device(), ScriptedClock::trusted());
+            let charge = |authority: &ServingAuthority| {
+                let depth = plan.depth();
+                Attached::attach_charge(&storage, &arena, &disk, &*clock, authority, depth, TICK)
+                    .unwrap()
+            };
+            let (full, cold) = (charge(&warm()), charge(&ServingAuthority::fixture()));
+            let mut side = EngineBudget::new(usize::MAX);
+            CapturePolicy::new(plan.capture, 0, &mut side).expect("the side list alone");
+            let attached = Attached::attach(
+                &storage,
+                &arena,
+                device(),
+                ScriptedClock::trusted(),
+                ServingAuthority::fixture(),
+                plan.depth(),
+                TICK,
+                &mut EngineBudget::new(plan.allowance()),
+            );
+            let attached = attached.map_err(|(error, _)| error).expect("a cold attach");
+            let dataplane = plan.dataplane();
+            let peers = dataplane.peers.len();
+            let caps = plan.owner(&storage).expect("the plan's caps");
+            let clients = u16::try_from(peers).unwrap();
+            let endpoint = Owner::<'_, '_, '_, _, _, Mux<'_>>::charges(&caps, &attached, clients);
+            let endpoint = endpoint.and_then(|charges| charges.total()).unwrap();
+            let responses = arena.config().pool(PoolKind::ReadResponse).count as usize;
+            let native = 2 * PacketMempool::ARENA_CHARGE
+                + PacketMempool::payload_charge(dataplane.descriptors).unwrap()
+                + Addressing::charge(peers).unwrap()
+                + peers * size_of::<Station>()
+                + Burst::<EnaPort<'_>>::charge(responses, peers, dataplane.batch).unwrap();
+            let beside = arena.config().charge() + native + endpoint + side.used();
+            (full, cold, beside)
         };
-        let (full, cold) = (charge(&warm()), charge(&ServingAuthority::fixture()));
-        let mut side = EngineBudget::new(usize::MAX);
-        CapturePolicy::new(plan.capture, 0, &mut side).expect("the side list alone");
-        let attached = Attached::attach(
-            &storage,
-            &arena,
-            device(),
-            ScriptedClock::trusted(),
-            ServingAuthority::fixture(),
-            plan.depth(),
-            TICK,
-            &mut EngineBudget::new(plan.allowance()),
-        );
-        let attached = attached.map_err(|(error, _)| error).expect("a cold attach");
-        let caps = plan.owner(&storage).expect("the plan's caps");
-        let endpoint = Owner::<'_, '_, '_, _, _, Mux<'_>>::charges(&caps, &attached, 2);
-        let endpoint = endpoint.and_then(|charges| charges.total()).unwrap();
-        let beside = arena.config().charge() + endpoint + side.used();
+        let allowance = plan.allowance();
         assert!(
-            full + beside <= plan.allowance(),
-            "{keys}: {full} + {beside} of {}",
-            plan.allowance()
+            full + beside <= allowance,
+            "{kind:?} {keys}: {full} + {beside} of {allowance}"
         );
-        assert!(BUDGET < full + beside, "{keys}: {full} + {beside}");
+        assert_eq!(
+            BUDGET < full + beside,
+            past,
+            "{kind:?} {keys}: {full} + {beside}"
+        );
         let started = |budget: usize| {
             let storage = plan.storage(TestPlatform::heap(4096));
             let storage = storage.expect("the storage of a start");
@@ -5763,8 +5790,14 @@ fn a_warm_attach_of_two_and_of_eight_million_keys_fits_the_plan_s_allowance_besi
                 .expect("the start attaches");
             left.used()
         };
-        assert_eq!(started(plan.allowance()), full, "{keys}: the warm plan");
-        assert_eq!(started(BUDGET), cold, "{keys}: the cold plan under 1 GiB");
+        assert_eq!(started(allowance), full, "{kind:?} {keys}: the warm plan");
+        if past {
+            assert_eq!(
+                started(BUDGET),
+                cold,
+                "{kind:?} {keys}: the cold plan under 1 GiB"
+            );
+        }
     }
 }
 
