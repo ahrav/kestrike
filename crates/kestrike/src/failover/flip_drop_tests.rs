@@ -2249,7 +2249,9 @@ enum OddName {
     AlreadyStanding,
 }
 
-fn a_valid_clear_read_by_a_client_that_last_observed_an_odd_epoch_name(how: OddName) -> Observed {
+fn a_valid_clear_read_by_a_client_that_last_observed_an_odd_epoch_name(
+    how: OddName,
+) -> (Observed, Observed) {
     let odd = NamedCheckpoint {
         session: (3 << 32) | 3,
         ..NAMED
@@ -2276,7 +2278,8 @@ fn a_valid_clear_read_by_a_client_that_last_observed_an_odd_epoch_name(how: OddN
             },
         ),
     }
-    let mut reader = client(&store);
+    let log = MemLog::default();
+    let mut reader = Client::open(store.clone(), log.clone()).unwrap();
     let observed = reader.read::<ShardRecord>(key()).unwrap();
     assert_eq!(observed.value().checkpoint, Some(odd), "{how:?}");
 
@@ -2309,7 +2312,8 @@ fn a_valid_clear_read_by_a_client_that_last_observed_an_odd_epoch_name(how: OddN
         "{how:?}: the committed record is the clear of the checkpoint it named"
     );
     let read = reader.read::<ShardRecord>(key()).map(drop);
-    (read, reader.alarm())
+    let mut reopened = Client::open(store.clone(), log).unwrap();
+    ((read, reader.alarm()), read_by(&mut reopened))
 }
 
 #[test]
@@ -2317,12 +2321,161 @@ fn a_valid_clear_withdraws_a_client_that_last_observed_an_odd_epoch_name_taken_a
  {
     for how in [OddName::FirstAtAttemptsZero, OddName::AlreadyStanding] {
         assert_eq!(
-            a_valid_clear_read_by_a_client_that_last_observed_an_odd_epoch_name(how),
+            a_valid_clear_read_by_a_client_that_last_observed_an_odd_epoch_name(how).0,
             (
                 Err(StoreError::Regression(Regression::Checkpoint(shard()))),
                 Alarm::Checkpoint
             ),
             "{how:?}"
         );
+    }
+}
+
+#[test]
+fn a_client_opened_over_the_log_of_one_that_a_valid_clear_withdrew_behind_an_odd_epoch_name_admits_the_clear()
+ {
+    for how in [OddName::FirstAtAttemptsZero, OddName::AlreadyStanding] {
+        assert_eq!(
+            a_valid_clear_read_by_a_client_that_last_observed_an_odd_epoch_name(how).1,
+            ADMITTED,
+            "{how:?}: the log keeps the marks and no observed name"
+        );
+    }
+}
+
+fn read_by(client: &mut Client<Shared, MemLog>) -> Observed {
+    let read = client.read::<ShardRecord>(key()).map(drop);
+    (read, client.alarm())
+}
+
+fn a_stale_designation_that_two_winners_apply_above_a_clear() -> [Observed; 3] {
+    use crate::storage::store::sim::Arm;
+    let store = named_store();
+    let (mut dropper, committed, session) = restarted(&store);
+    let mut stale = client(&store);
+    let held = stale.read::<ShardRecord>(key()).unwrap();
+    assert_eq!(held, committed, "both writers hold the read of one version");
+    let cleared = dropper
+        .drop_checkpoint(&committed, &session, NAMED)
+        .unwrap();
+    let mut observer = client(&store);
+    let seen = observer.read::<ShardRecord>(key()).unwrap();
+    assert_eq!(seen, cleared, "the observer reads the clear");
+    let standby = Host::new(78).unwrap();
+    store.schedule(Arm::DoubleWin);
+    let designated = stale.designate(&held, Target::of(held.value()), standby);
+    let named_again = ShardRecord {
+        standby: Some(standby),
+        ..*held.value()
+    };
+    assert_eq!(
+        crate::storage::store_tests::stored(&store),
+        (cleared.version().next().unwrap(), named_again),
+        "the store applied the designation one version above the clear"
+    );
+    [
+        (designated.map(drop), stale.alarm()),
+        read_by(&mut dropper),
+        read_by(&mut observer),
+    ]
+}
+
+#[test]
+fn a_stale_write_that_two_winners_apply_above_a_clear_withdraws_the_client_that_adopted_the_cleared_checkpoint_and_one_that_observed_the_clear()
+ {
+    let version = Err(StoreError::Regression(Regression::Value(key())));
+    assert_eq!(
+        a_stale_designation_that_two_winners_apply_above_a_clear(),
+        [(version, Alarm::Regression), withdrawn(), withdrawn()],
+        "the stale write's client, the clear's writer, a reader of the clear that adopted no checkpoint"
+    );
+}
+
+const LATER: NamedCheckpoint = NamedCheckpoint {
+    session: (3 << 32) | 4,
+    ..NAMED
+};
+
+struct ThreeWrites {
+    store: Shared,
+    across: Client<Shared, MemLog>,
+    owner: Client<Shared, MemLog>,
+    dropped: Result<(), StoreError>,
+    two_winners: Option<(Client<Shared, MemLog>, Client<Shared, MemLog>)>,
+}
+
+impl ThreeWrites {
+    fn above_an_observed_name(two_winners: bool) -> Self {
+        use crate::storage::store::sim::Arm;
+        let store = named_store();
+        let mut across = client(&store);
+        let observed = across.read::<ShardRecord>(key()).unwrap();
+        assert_eq!(
+            (observed.value().attempts, observed.value().checkpoint),
+            (1, Some(NAMED))
+        );
+        let (mut owner, committed, session) = restarted(&store);
+        if !two_winners {
+            let confirmed = owner.confirm_shard(&committed).unwrap();
+            assert_eq!(confirmed.read().value(), committed.value());
+            let dropped = owner.drop_checkpoint(confirmed.read(), &session, NAMED);
+            return Self {
+                store,
+                across,
+                owner,
+                dropped: dropped.map(drop),
+                two_winners: None,
+            };
+        }
+        let mut dropper = client(&store);
+        let held = dropper.read::<ShardRecord>(key()).unwrap();
+        assert_eq!(held, committed, "both writers hold the read of one version");
+        let published = ShardRecord {
+            checkpoint: Some(LATER),
+            ..*committed.value()
+        };
+        owner.replace(&committed, published).unwrap();
+        let mut observer = client(&store);
+        let seen = observer.read::<ShardRecord>(key()).unwrap();
+        assert_eq!(seen.value().checkpoint, Some(LATER));
+        store.schedule(Arm::DoubleWin);
+        let dropped = dropper.drop_checkpoint(&held, &session, NAMED);
+        Self {
+            store,
+            across,
+            owner,
+            dropped: dropped.map(drop),
+            two_winners: Some((dropper, observer)),
+        }
+    }
+}
+
+#[test]
+fn limit_a_reader_across_three_versions_admits_a_stale_drop_that_erased_a_later_checkpoint_as_the_valid_clear_it_equals_at_both_ends()
+ {
+    use crate::storage::store_tests::stored as end;
+    let honest = ThreeWrites::above_an_observed_name(false);
+    let mut stale = ThreeWrites::above_an_observed_name(true);
+    assert_eq!(honest.dropped, Ok(()), "the tenure's own drop commits");
+    assert_eq!(
+        end(&honest.store),
+        end(&stale.store),
+        "both histories end at one version and one record"
+    );
+    let unnamed = end(&stale.store).1;
+    assert!(cleared(&NAMED, &unnamed) && !cleared(&LATER, &unnamed));
+    let (dropper, mut observer) = stale.two_winners.take().unwrap();
+    let version = Err(StoreError::Regression(Regression::Value(key())));
+    assert_eq!(
+        [
+            (stale.dropped, dropper.alarm()),
+            read_by(&mut stale.owner),
+            read_by(&mut observer),
+        ],
+        [(version, Alarm::Regression), withdrawn(), withdrawn()],
+        "control: the stale drop's client, the later checkpoint's publisher and a reader of it"
+    );
+    for (history, mut reader) in [("honest", honest.across), ("stale", stale.across)] {
+        assert_eq!(read_by(&mut reader), ADMITTED, "{history}");
     }
 }

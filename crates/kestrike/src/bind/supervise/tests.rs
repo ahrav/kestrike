@@ -1837,9 +1837,10 @@ fn a_withdrawn_tenure_s_later_label_is_recorded_once_and_the_reader_returns_it()
         || {
             let stage = Stage::new("supervise-relabelled");
             let cell = StatusCell::default();
-            let withdrawn = |incarnation: Incarnation, label: Withdrawal| {
+            let withdrawn = |incarnation: Incarnation, label: Withdrawal, flip: bool| {
                 let entry = VolumeEntry {
                     serving: Some(serving::State::Withdrawn),
+                    flip,
                     withdrawal: Some(label),
                     ..bare("vol-0a", RecordedRole::Owner)
                 };
@@ -1850,8 +1851,8 @@ fn a_withdrawn_tenure_s_later_label_is_recorded_once_and_the_reader_returns_it()
             };
             let laid = |incarnation: Incarnation, ended: Option<Ended>| {
                 let mut frames = tenure(incarnation, ended);
-                frames.push(("one", withdrawn(incarnation, Withdrawal::Unverified)));
-                frames.push(("two", withdrawn(incarnation, Withdrawal::Report)));
+                frames.push(("one", withdrawn(incarnation, Withdrawal::Unverified, false)));
+                frames.push(("two", withdrawn(incarnation, Withdrawal::Report, true)));
                 frames.push(("bare", status(incarnation, Phase::Withdrawn, None)));
                 frames
             };
