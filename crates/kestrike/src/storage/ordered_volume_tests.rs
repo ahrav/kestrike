@@ -23,13 +23,14 @@ use std::collections::BTreeMap;
 use std::sync::atomic::Ordering;
 
 use super::allocation::ExtentReservation;
-use super::attempt_tests::{begin, service};
+use super::attempt_tests::{begin, invalidate, service};
 use super::budget::WorkBudget;
 use super::config::StorageConfig;
 use super::evict::{Commit, EvictReport, SELECT_CONTROLS, SELECT_PER_VISIT};
 use super::evict_tests::{drain, generous};
 use super::layout::{IO_UNIT, record_len};
-use super::lookup_tests::lookup;
+use super::lookup_tests::{key as small_key, lookup};
+use super::maintain_tests::behind_wide;
 use super::owner::Storage;
 use super::owner_fixture::held_units;
 use super::portable::PortableExpiry;
@@ -551,4 +552,39 @@ fn a_refused_commit_leaves_its_member_to_the_step_behind_the_next_eviction() {
     attempt.abort();
     service(&storage);
     assert_eq!(step().1, Some(oldest[0]));
+}
+
+/// The volume holds a two-unit member at the tail and one-unit members behind it. The newest member is
+/// invalidated under a lease, so one unit stands retired and the allowance of three units leaves room for one:
+/// the step passes the two-unit member and prices the members behind it. The first of them was read. On an
+/// address-ordered volume it is the victim, where the SIEVE pass clears its mark and takes the unread member
+/// behind it.
+#[test]
+fn the_pass_behind_a_refused_member_takes_a_read_member_in_queue_order() {
+    let (storage, keys) = behind_wide(4, 3);
+    {
+        let live = storage.live_pool().expect("a live storage");
+        let mut access = live.lock().expect("the pool gate");
+        access.tables().extents().place_in_order(1);
+        access.release();
+    }
+    let mut reader = storage.register().expect("premise: a reader");
+    let newest = small_key(*keys.last().expect("premise: members"));
+    let lease = lookup(&mut reader, &newest, RETRIES).expect("premise: a hit");
+    invalidate(&storage, &newest).expect("premise: the invalidation");
+    drop(lookup(&mut reader, &small_key(keys[0]), RETRIES).expect("premise: a hit"));
+    let report = storage
+        .evict_step(&mut generous(), |_, _| true)
+        .expect("premise: an eviction step");
+    assert_eq!(
+        report.passed_over, 1,
+        "premise: the two-unit member is refused"
+    );
+    let read = storage.route(&small_key(keys[0])).expect("an index");
+    let evicted = match report.commit {
+        Some(Commit::Evicted { fingerprint, .. }) => Some(fingerprint),
+        _ => None,
+    };
+    assert_eq!(evicted, Some(read.fingerprint()));
+    drop(lease);
 }
