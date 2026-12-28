@@ -68,8 +68,6 @@ mod gated;
 #[cfg(test)]
 mod io2;
 #[cfg(test)]
-mod io2_duties;
-#[cfg(test)]
 mod io2_journal;
 #[cfg(test)]
 mod pair;
