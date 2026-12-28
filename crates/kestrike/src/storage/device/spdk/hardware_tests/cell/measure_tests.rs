@@ -4666,6 +4666,7 @@ fn the_record_states_the_clock_the_compare_the_phases_and_the_journal() {
     let edges = Attached {
         compare: "edges",
         end: super::phases::End::Saturation,
+        serving: None,
     };
     let short = super::phases_tests::short();
     let ended = cell_ended(run, Ok(&short), released(), judge, provenance(), edges);

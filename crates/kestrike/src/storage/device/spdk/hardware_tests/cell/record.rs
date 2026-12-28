@@ -124,6 +124,8 @@ pub(crate) type Released = Result<String, String>;
 pub(crate) struct Attached {
     pub(crate) compare: &'static str,
     pub(crate) end: End,
+    /// The record's member `serving`, which a run whose owner served a Report window on a running clock states: the clock, the Report period and deadline, and the times of the Reports its turns observed.
+    pub(crate) serving: Option<Value>,
 }
 
 pub(crate) const CLOCK: &str = "scripted";
@@ -135,6 +137,7 @@ impl Attached {
         Self {
             compare: super::ops::Compare::Whole.word(),
             end: End::Refill,
+            serving: None,
         }
     }
 
@@ -346,6 +349,9 @@ fn ended_with(
     record["clock"] = json!(CLOCK);
     record["compare"] = json!(attached.compare);
     record["journal"] = json!(JOURNAL);
+    if let Some(serving) = attached.serving {
+        record["serving"] = serving;
+    }
     let closed: Vec<&str> = ran.map_or(Vec::new(), |ran| {
         ran.busy.iter().map(|(phase, _)| *phase).collect()
     });

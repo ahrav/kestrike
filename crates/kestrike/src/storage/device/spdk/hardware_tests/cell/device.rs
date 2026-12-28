@@ -451,6 +451,15 @@ fn latest(lock: &OwnerLock) -> Option<u64> {
 }
 
 pub(crate) fn authorities(lock: &mut OwnerLock, count: usize) -> VecDeque<Result<Queued, Refused>> {
+    authorities_by(lock, count, super::binding::draw)
+}
+
+/// The sessions of `count` draws under `lock`, each made by `draw`: the binding file's `draw`, or its `bounded::draw` for a measured owner.
+fn authorities_by(
+    lock: &mut OwnerLock,
+    count: usize,
+    draw: fn(&mut crate::bind::OwnerLock, Pair) -> super::binding::Draw,
+) -> VecDeque<Result<Queued, Refused>> {
     if count == 0 {
         return VecDeque::new();
     }
@@ -459,7 +468,7 @@ pub(crate) fn authorities(lock: &mut OwnerLock, count: usize) -> VecDeque<Result
         .map(|_| {
             let of = admitted.clone()?;
             let pair = crate::storage::gate_fixture::own();
-            catch_unwind(AssertUnwindSafe(|| super::binding::draw(&mut lock.0, pair)))
+            catch_unwind(AssertUnwindSafe(|| draw(&mut lock.0, pair)))
                 .map(|drawn| Queued { drawn, of })
                 .map_err(|panic| refused_draw(panic.as_ref()))
         })
@@ -528,6 +537,8 @@ impl<'b> Lent<'b> {
 pub(crate) struct Sessions<'b> {
     lock: &'b mut OwnerLock,
     pub(crate) drawn: VecDeque<Result<Queued, Refused>>,
+    /// Set by [`Bound::bounded`]: each draw then makes sessions of the bounded tenancy, and [`Self::limits`] states the limits their drivers start under.
+    bounded: bool,
 }
 
 impl<'b> Sessions<'b> {
@@ -535,7 +546,13 @@ impl<'b> Sessions<'b> {
         Self {
             lock,
             drawn: VecDeque::new(),
+            bounded: false,
         }
+    }
+
+    /// The reservation limits a rig over these sessions starts its drivers under, `None` for the rig's own.
+    pub(crate) fn limits(&self) -> Option<ReservationLimits> {
+        (self.bounded).then(super::binding::bounded::limits)
     }
 
     pub(crate) fn lent(&mut self) -> (&OwnerLock, VecDeque<Result<Queued, Refused>>) {
@@ -562,7 +579,11 @@ impl<'b> Sessions<'b> {
         super::binding::state_held(Some(lock), lock.0.state_dir()).map_err(Cut::new)?;
         let held = super::binding::held_state(lock);
         let named = held == lock.0.state_dir();
-        let draw = || authorities(lock, count);
+        let by = match self.bounded {
+            true => super::binding::bounded::draw,
+            false => super::binding::draw,
+        };
+        let draw = || authorities_by(lock, count, by);
         self.drawn = match named {
             true => drawn_behind_zero(&held, draw)?,
             false => drawn_behind_held_zero(&held, draw)?,
@@ -609,6 +630,12 @@ impl Bound<'_, '_> {
         self.budget = budget;
         self
     }
+
+    /// The word of a measured owner: each later draw makes sessions of the bounded tenancy, whose authority reads the boot clock and sends a Report each period on shared reach.
+    pub(crate) fn bounded(&mut self) -> &mut Self {
+        self.sessions.bounded = true;
+        self
+    }
 }
 
 impl<'a> Bench<'a> for Bound<'a, '_> {
@@ -618,6 +645,7 @@ impl<'a> Bench<'a> for Bound<'a, '_> {
         stretch: Stretch,
     ) -> Result<(), Cut> {
         self.stopped()?;
+        let limits = self.sessions.limits();
         let (lock, authorities) = self.sessions.lent();
         let mut rig = Spdk {
             lock,
@@ -639,7 +667,7 @@ impl<'a> Bench<'a> for Bound<'a, '_> {
             unstopped: false,
             io: None,
             started: std::mem::take(&mut self.started),
-            limits: None,
+            limits,
         };
         let ended = run.stretch(&mut rig, stretch);
         self.unstopped = !rig.idle();
@@ -927,6 +955,12 @@ impl<'a, 'l> Rig<'a> for Spdk<'a, 'l> {
             let _ = volume.close();
         }
         let _ = volume.poll_storage(0, out);
+        if self.failed.is_none()
+            && let Some(ended) = super::binding::bounded::looked(volume)
+        {
+            noted("serving", &ended);
+            self.failed = Some(ended.to_owned());
+        }
     }
 
     fn read_failure(&self) -> Option<String> {

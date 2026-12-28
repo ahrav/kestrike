@@ -2153,6 +2153,8 @@ pub(crate) fn serving() -> (crate::net::serving::Serving, Option<String>) {
 mod held_log;
 pub(crate) use held_log::HeldLog;
 
+pub(crate) mod bounded;
+
 pub(crate) fn planned_record() -> crate::failover::records::ShardRecord {
     use std::num::{NonZeroU16, NonZeroU32};
 

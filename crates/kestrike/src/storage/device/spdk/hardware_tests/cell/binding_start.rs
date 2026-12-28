@@ -2259,6 +2259,26 @@ impl HeldLog {
     pub(crate) fn aside() {}
 }
 
+/// The start form's draw returns the fixture authority, whose clock stays at 0 inside a window of `u64::MAX` microseconds. `looked` and `member` return `None`.
+pub(crate) mod bounded {
+    pub(crate) use super::draw;
+
+    pub(crate) fn limits() -> crate::storage::ReservationLimits {
+        crate::storage::ReservationLimits::new(2, 2, 10, 10)
+            .expect("two registrants, two commands and deadlines above zero")
+    }
+
+    pub(crate) fn looked<P: crate::storage::Platform, D: crate::storage::Disk>(
+        _volume: &mut crate::storage::Volume<'_, '_, P, D>,
+    ) -> Option<&'static str> {
+        None
+    }
+
+    pub(crate) fn member() -> Option<serde_json::Value> {
+        None
+    }
+}
+
 pub(crate) fn planned_record() -> crate::failover::records::ShardRecord {
     crate::storage::store_tests::record()
 }

@@ -3523,7 +3523,7 @@ unsafe fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<
                 let run = |bench: &mut Bound<'_, '_>| {
                     drop(cycle.take());
                     let ran = gated_pooled(
-                        bench.under(budget),
+                        bench.under(budget).bounded(),
                         &inputs.state,
                         &plan,
                         tape,
@@ -3585,6 +3585,7 @@ unsafe fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<
         Attached {
             compare: compare.word(),
             end,
+            serving: binding::bounded::member(),
         },
     );
     let locked = sealing.is_some();
