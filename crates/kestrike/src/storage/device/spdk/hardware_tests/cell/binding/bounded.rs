@@ -1,17 +1,17 @@
 //! Each turn, a rig checks the measured owner's serving window and tallies observed Report renewals.
 //!
-//! On shared reach, the measured owner's attach-gate Report opens a boot-clock window with bounds from [`limits`]. A Report each period renews the window. The fixture's pair holds the registration.
+//! On shared reach, the measured owner's attach-gate Report opens a boot-clock window with bounds from [`bounded_limits`]. A Report each period renews the window. The fixture's pair holds the registration.
 //!
-//! - ONE-LOOK: [`looked`] returns a stop reason only for `Basis::Report`. A `Withdrawn` machine yields [`SERVING_WITHDRAWN`]. A `Recovering` or `Serving` machine yields [`WINDOW_CLOSED`] when `now >= end` and `end` exists. A missed Report deadline alone leaves the run active, and a closed volume yields `None`.
-//! - TALLY: the thread's tally holds what the looks observed since the last [`member`].
+//! - ONE-LOOK: [`window_ended`] returns a stop reason only for `Basis::Report`. A `Withdrawn` machine yields [`SERVING_WITHDRAWN`]. A `Recovering` or `Serving` machine yields [`WINDOW_CLOSED`] when `now >= end` and `end` exists. A missed Report deadline alone leaves the run active, and a closed volume yields `None`.
+//! - TALLY: the thread's tally holds what the looks observed since the last [`serving_member`].
 
 use std::cell::RefCell;
 
 use serde_json::{Value, json};
 
 use crate::failover::serving::{State, Token};
-pub(crate) use crate::soak::{bounded_limits as limits, draw_bounded as draw};
-use crate::storage::{Basis, Disk, Platform, Volume};
+pub(crate) use crate::soak::{bounded_limits, draw_bounded};
+use crate::storage::{Basis, Disk, Platform, ReportCounts, Volume};
 
 pub(crate) const WINDOW_CLOSED: &str = "window-closed";
 pub(crate) const SERVING_WITHDRAWN: &str = "serving-withdrawn";
@@ -23,41 +23,61 @@ thread_local! {
 struct Tally {
     /// The Report period of the last volume a look judged, `None` before one.
     period_us: Option<u64>,
-    /// The token and window start of the last look. A start under another token belongs to another tenure.
-    last: Option<(Token, u64)>,
+    /// The token of the last look's tenure, with that tenure's Report counts and window start at that look.
+    tenure: Option<(Token, ReportCounts, Option<u64>)>,
+    /// The summed Report counts of the tenures that ended before `tenure`.
+    earlier: ReportCounts,
     /// The microseconds from each window start to the look that first read it.
     answers_us: Vec<u64>,
     /// `gap_us` tracks the largest gap between consecutive observed window starts within a tenure.
     gap_us: u64,
 }
 
+fn summed(one: ReportCounts, other: ReportCounts) -> ReportCounts {
+    ReportCounts {
+        submitted: one.submitted.saturating_add(other.submitted),
+        certified: one.certified.saturating_add(other.certified),
+        given_up: one.given_up.saturating_add(other.given_up),
+    }
+}
+
 impl Tally {
     const fn new() -> Self {
+        let earlier = ReportCounts {
+            submitted: 0,
+            certified: 0,
+            given_up: 0,
+        };
         Self {
             period_us: None,
-            last: None,
+            tenure: None,
+            earlier,
             answers_us: Vec::new(),
             gap_us: 0,
         }
     }
 
-    /// A window start moves only to the submit of a certified Report, so `now - start` at the first look that reads a new start is that Report's time from submit to answer, to within a turn.
-    fn seen(&mut self, token: Token, start: u64, now: u64) {
-        let moved = match self.last.replace((token, start)) {
-            Some((held, at)) if held == token => {
-                self.gap_us = self.gap_us.max(start.saturating_sub(at));
-                at != start
+    /// A window start moves only to the submit of a certified Report, so `now - start` at the first look that reads a new start is that Report's time from submit to answer, to within a turn. A look under another token begins a tenure and adds the last tenure's counts to `earlier`.
+    fn seen(&mut self, token: Token, counts: ReportCounts, start: Option<u64>, now: u64) {
+        let held = match self.tenure.take() {
+            Some((held, _, at)) if held == token => at,
+            Some((_, ended, _)) => {
+                self.earlier = summed(self.earlier, ended);
+                None
             }
-            _ => true,
+            None => None,
         };
-        if moved {
+        if let Some(start) = start.filter(|start| held != Some(*start)) {
             self.answers_us.push(now.saturating_sub(start));
+            let gap = held.map_or(0, |at| start.saturating_sub(at));
+            self.gap_us = self.gap_us.max(gap);
         }
+        self.tenure = Some((token, counts, start.or(held)));
     }
 }
 
-/// On `Basis::Report`, `looked` uses one serving-clock sample for both the tally and the expiry check. `Some` carries the run's stop reason.
-pub(crate) fn looked<P: Platform, D: Disk>(
+/// On `Basis::Report`, `window_ended` uses one serving-clock sample for both the tally and the expiry check. `Some` carries the run's stop reason.
+pub(crate) fn window_ended<P: Platform, D: Disk>(
     volume: &mut Volume<'_, '_, P, D>,
 ) -> Option<&'static str> {
     if volume.window_basis() != Some(Basis::Report) {
@@ -67,8 +87,8 @@ pub(crate) fn looked<P: Platform, D: Disk>(
     let (start, end, _) = volume.serving_window();
     TALLY.with_borrow_mut(|tally| {
         tally.period_us = Some(volume.report_period());
-        if let (Some(token), Some(start)) = (volume.serving_token(), start) {
-            tally.seen(token, start, now);
+        if let Some(token) = volume.serving_token() {
+            tally.seen(token, volume.authority_report_counts(), start, now);
         }
     });
     match volume.authority_state() {
@@ -86,19 +106,26 @@ fn p99(sorted: &[u64]) -> Option<u64> {
     sorted.get(rank.checked_sub(1)?).copied()
 }
 
-/// `member` empties the thread's tally and returns the record's member `serving`, or `None` if no look ran on `Basis::Report` since the last call.
-pub(crate) fn member() -> Option<Value> {
+/// `serving_member` empties the thread's tally and returns the record's member `serving`, or `None` if no look ran on `Basis::Report` since the last call.
+pub(crate) fn serving_member() -> Option<Value> {
     let Tally {
         period_us,
+        tenure,
+        earlier,
         mut answers_us,
         gap_us,
-        ..
     } = TALLY.replace(Tally::new());
+    let reports = tenure.map_or(earlier, |(_, last, _)| summed(earlier, last));
     answers_us.sort_unstable();
     Some(json!({
         "clock": "boottime",
         "period_us": period_us?,
-        "deadline_us": limits().report_timeout(),
+        "deadline_us": bounded_limits().report_timeout(),
+        "reports": {
+            "sent": reports.submitted,
+            "certified": reports.certified,
+            "given_up": reports.given_up,
+        },
         "answer_us": {"p99": p99(&answers_us), "max": answers_us.last()},
         "start_gap_us_max": gap_us,
     }))

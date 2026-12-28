@@ -570,6 +570,11 @@ fn marked<'de, D: serde::Deserializer<'de>>(source: D) -> Result<Option<String>,
     String::deserialize(source).map(Some)
 }
 
+/// With `default` and `deserialize_with = "served"`, the derive decodes a missing key to `None`; `served` rejects an explicit `null`.
+fn served<'de, D: serde::Deserializer<'de>>(source: D) -> Result<Option<Keyed<Served>>, D::Error> {
+    Keyed::deserialize(source).map(Some)
+}
+
 /// With `default` and `deserialize_with = "joined"`, the derive decodes a missing key to `None`; `joined` rejects an explicit `null`.
 fn joined<'de, D: serde::Deserializer<'de>>(source: D) -> Result<Option<u32>, D::Error> {
     u32::deserialize(source).map(Some)
@@ -712,6 +717,47 @@ struct Pages {
     free: u64,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+#[expect(
+    dead_code,
+    reason = "a member the merge reads no value of is decoded for its JSON type alone"
+)]
+struct Reported {
+    sent: u64,
+    certified: u64,
+    given_up: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+#[expect(
+    dead_code,
+    reason = "a member the merge reads no value of is decoded for its JSON type alone"
+)]
+struct Answered {
+    #[serde(deserialize_with = "stated")]
+    p99: Option<u64>,
+    #[serde(deserialize_with = "stated")]
+    max: Option<u64>,
+}
+
+/// The member `serving` of a record whose owner served a Report window on a running clock.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+#[expect(
+    dead_code,
+    reason = "a member the merge reads no value of is decoded for its JSON type alone"
+)]
+struct Served {
+    clock: String,
+    period_us: u64,
+    deadline_us: u64,
+    reports: Keyed<Reported>,
+    answer_us: Keyed<Answered>,
+    start_gap_us_max: u64,
+}
+
 fn hex(text: &str, digits: usize) -> bool {
     let hex = |byte: u8| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte);
     text.len() == digits && text.bytes().all(hex)
@@ -793,6 +839,8 @@ struct Record {
     exit: u64,
     #[serde(default, deserialize_with = "marked")]
     unsynced: Option<String>,
+    #[serde(default, deserialize_with = "served")]
+    serving: Option<Keyed<Served>>,
 }
 
 #[derive(Deserialize)]

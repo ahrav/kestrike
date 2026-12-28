@@ -6944,7 +6944,7 @@ fn the_command_hands_the_sized_plan_to_the_tenures_and_checks_the_tools_behind_e
         "admitted: claim.dir(),",
         "shape: &plan.shape,",
         "limit_us: plan.limit_us,",
-        "let ran = gated_pooled(\n                        bench.under(budget),\n                        &inputs.state,\n                        &plan,\n",
+        "let ran = gated_pooled(\n                        bench.under(budget).bounded(),\n                        &inputs.state,\n                        &plan,\n",
         "let clock: Clock<'_> = (&mut clock_us, plan.limit_us);",
         "None => generator(&ran.samples, buffer, seed, clock),",
         "tenures(&of, &mut provenance.io, &mut custody, run, last)",
@@ -8068,7 +8068,7 @@ fn the_binder_is_read_ahead_of_the_first_stretch_and_by_no_line_of_the_timed_loo
     assert_eq!(named_binder, 3, "{flat}");
     let named = [
         "binder:&*binder,",
-        "gated_pooled(bench.under(budget),&inputs.state,&plan,tape,clock_us,step.as_mut(),(pool.as_ref(),end),)",
+        "gated_pooled(bench.under(budget).bounded(),&inputs.state,&plan,tape,clock_us,step.as_mut(),(pool.as_ref(),end),)",
         "release(&device.serial,Some(&binding),&*binder,||limit_us)",
     ];
     for text in named {

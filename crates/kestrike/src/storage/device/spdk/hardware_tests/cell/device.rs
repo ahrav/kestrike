@@ -454,7 +454,7 @@ pub(crate) fn authorities(lock: &mut OwnerLock, count: usize) -> VecDeque<Result
     authorities_by(lock, count, super::binding::draw)
 }
 
-/// The sessions of `count` draws under `lock`, each made by `draw`: the binding file's `draw`, or its `bounded::draw` for a measured owner.
+/// The sessions of `count` draws under `lock`, each made by `draw`: the binding file's `draw`, or its `draw_bounded` for a measured owner.
 fn authorities_by(
     lock: &mut OwnerLock,
     count: usize,
@@ -552,7 +552,7 @@ impl<'b> Sessions<'b> {
 
     /// The reservation limits a rig over these sessions starts its drivers under, `None` for the rig's own.
     pub(crate) fn limits(&self) -> Option<ReservationLimits> {
-        (self.bounded).then(super::binding::bounded::limits)
+        (self.bounded).then(super::binding::bounded_limits)
     }
 
     pub(crate) fn lent(&mut self) -> (&OwnerLock, VecDeque<Result<Queued, Refused>>) {
@@ -580,7 +580,7 @@ impl<'b> Sessions<'b> {
         let held = super::binding::held_state(lock);
         let named = held == lock.0.state_dir();
         let by = match self.bounded {
-            true => super::binding::bounded::draw,
+            true => super::binding::draw_bounded,
             false => super::binding::draw,
         };
         let draw = || authorities_by(lock, count, by);
@@ -956,7 +956,7 @@ impl<'a, 'l> Rig<'a> for Spdk<'a, 'l> {
         }
         let _ = volume.poll_storage(0, out);
         if self.failed.is_none()
-            && let Some(ended) = super::binding::bounded::looked(volume)
+            && let Some(ended) = super::binding::window_ended(volume)
         {
             noted("serving", &ended);
             self.failed = Some(ended.to_owned());

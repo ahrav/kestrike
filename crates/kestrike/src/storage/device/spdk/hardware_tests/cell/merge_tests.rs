@@ -1235,6 +1235,39 @@ fn a_record_or_an_identity_that_lacks_a_key_of_the_measure_command_is_refused() 
     );
 }
 
+/// The merge decodes the member `serving` of a unit's record. Two units that hold it merge with exit 0, and a member that holds a key the measure command leaves out is refused as another form.
+#[test]
+fn two_units_whose_records_hold_serving_merge_and_a_member_of_another_form_is_refused() {
+    let serving = json!({
+        "clock": "boottime",
+        "period_us": 100_000,
+        "deadline_us": 1_000_000,
+        "reports": {"sent": 12, "certified": 11, "given_up": 1},
+        "answer_us": {"p99": 930, "max": null},
+        "start_gap_us_max": 100_400,
+    });
+    {
+        let mut pair = Pair::golden();
+        for at in 0..2 {
+            set(&mut pair, at, "serving", serving.clone());
+        }
+        let (exit, record) = pair.merged(None);
+        assert_eq!((exit, &record["refusal"]), (0, &Value::Null), "{record}");
+    }
+    let mut other = serving.clone();
+    other["reports"]["late"] = 1.into();
+    for malformed in [json!(null), json!({"clock": "boottime"}), other] {
+        let mut pair = Pair::golden();
+        set(&mut pair, 1, "serving", malformed.clone());
+        let refusal = refused(&pair, None);
+        let named = "cell-record is not of the form the measure command writes";
+        assert!(
+            refusal.starts_with("unit 2 ") && refusal.contains(named),
+            "{malformed}: {refusal}"
+        );
+    }
+}
+
 fn shape(digest: &str, read_ahead: u64) -> Value {
     json!({
         "read_ops": 2,

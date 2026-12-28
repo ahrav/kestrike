@@ -3585,7 +3585,7 @@ unsafe fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<
         Attached {
             compare: compare.word(),
             end,
-            serving: binding::bounded::member(),
+            serving: binding::serving_member(),
         },
     );
     let locked = sealing.is_some();

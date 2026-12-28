@@ -350,6 +350,32 @@ attaches the cases' clock, which reports each reading trusted, and under journal
 measured owner acknowledges a fill with no suffix log open.
 The two words are the measure command's own: the composed measure and the measure of io2 read neither, compare
 whole, draw each body ahead of its fill and run five phases.
+RECORD states under serving what the owner's serving authority did on a volume of shared reach, the kind ebs.
+The measure command's owner serves there under the soak's bounded tenancy: 2 registrants, 2 reservation commands,
+a deadline of 1000000 us for a Report and for a Register or an Acquire, a window of 10000000 us, a Report period
+of 100000 us, one retry and a clock error of 0. Its clock is CLOCK_BOOTTIME in microseconds, which the member
+states as clock boottime beside period_us and deadline_us. Behind its attach gate the owner sends a Report each
+period, counted from the last Report's submit, and each Report waits in the volume's queue with the run's reads
+and writes. reports holds the volume's own counts, summed over the run's opens, of the Reports sent, certified
+and given up; a Report is given up where its deadline passes with no answer. answer_us holds the 99th percentile
+and the longest of the times from a certified Report's submit to the turn that first read the window it opened,
+each long by one turn at most, so a stall of the volume that a Report met shows in max; both are null where no
+Report was certified. start_gap_us_max is the longest time between two such submits of one open, in which a
+Report that waited ahead of its submit shows.
+Each turn of the rig looks once at the serving window. A window that is closed or whose end the turn's reading
+has reached cuts the run with read-step window-closed in a timed phase and refuses an open with window-closed; a
+withdrawn owner reads read-step serving-withdrawn and serving-withdrawn in the same two places. Such a run
+prints no MEASURE line, since refusals behind a closed window are no limit of the device. A Report past its
+deadline ends nothing while the window stands: the owner asks again each period and serves to the end of the
+window its last certified Report opened, counted from that Report's submit. A Report with an error status or
+with bytes that do not parse closes the window at once, a reading of the clock below an earlier one closes it,
+and a suspension the clock finds, another holder, no holder or a conflict status withdraws the owner. A fill
+of the load that the ended window refuses ahead of that turn's look cuts the run by the fill's own line.
+Two things stay unlike the shipped owner: the pair that holds the registration is the fixture's, and no Report
+is compared with the volume's record in a store. A record of the kind ebs that holds no serving is one of an
+owner whose serving clock stands at 0 under a window with no end, which sends the three commands of its attach
+gate and no Report behind them: a run of the start form, the composed measure and the measure of io2. The kinds
+nvme and hdd send no Report, renew their window by reads of their shard record, and hold no serving.
 Behind its last phase, while its environment stands, the owner's thread compares 67108864 pattern bytes that it
 made first, in pieces of the shape's buffer_bytes, between two readings of the clock; the compare's pattern is
 set up ahead of the first of them. It makes those bytes only
