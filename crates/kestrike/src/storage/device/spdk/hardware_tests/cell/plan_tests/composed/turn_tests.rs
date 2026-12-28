@@ -353,6 +353,13 @@ fn the_word_reads_cell_where_it_is_unset_takes_plan_for_a_characterization_of_a_
         );
         let refused = named(&var(Some("plan")), ("made-full", read.1)).unwrap_err();
         assert!(refused.contains("the host plans no owner"), "{refused}");
+        for kind in ["ebs", "nvme", "hdd"] {
+            let turn = owner_turn(kind).expect("the plan's turn");
+            assert_eq!(
+                turn.run_waiters, turn.puts,
+                "{kind}: the loop bounds its fills in flight and admits each of them to wait"
+            );
+        }
     }
 }
 
