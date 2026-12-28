@@ -49,6 +49,7 @@ pub struct Service {
     pub(crate) bounds: ZoneBounds,
     /// The count of shards the fleet directory listed when the service loaded it.
     pub(crate) shards: u64,
+    pub(crate) capped: bool,
     pub(crate) inputs: [Input; 3],
 }
 
@@ -617,6 +618,7 @@ fn loaded(path: &Path, read: Reader) -> Result<Service, ConfigError> {
         status_key,
         bounds,
         shards,
+        capped: parsed.population_cap.is_some(),
         inputs,
     };
     crate::aws::listings(&service).ok_or(ConfigError::Value("name"))?;

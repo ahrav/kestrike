@@ -2250,6 +2250,7 @@ fn the_shard_write_takes_only_a_fresh_volume_with_one_attach_that_binds_an_insta
         host: disk.host,
         pair: crate::failover::fresh::tests::own(),
         attach: 0,
+        limits: None,
     }];
     let gate = StandbyGate::qualified();
     for (case, held) in [

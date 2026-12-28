@@ -40,11 +40,16 @@
 //!   its slot and takes a new attach entry. An entry at the record's target whose host holds no attach entry takes
 //!   an attach record only while `Zone::opens` admits the host, as `Zone::choose` requires of a new attach; with a
 //!   readable listing, the shard reads `NoEligibleHost` when `Zone::vacant` refuses the host.
-//! - ONE-CANDIDATE-PER-SLOT: a census slot keeps its host until that host reads `Lost`, the shard record names it
-//!   owner, or ATTACH-EVIDENCE or DRAIN-YIELDS moves the slot (see ONE-HOST-PER-SLOT in `failover::standbys`).
+//! - ONE-CANDIDATE-PER-SLOT: a census slot keeps its host until the shard record names that host owner or
+//!   `Zone::slot_failed` returns `true` for it (see ONE-HOST-PER-SLOT in `failover::standbys`): the host reads
+//!   `Lost`; ATTACH-EVIDENCE, DRAIN-YIELDS or SILENT-STANDBY moves the slot; the slot's clock passed
+//!   `attach_stuck_us` at the host (`zone_loop::slot`), though the host is alive, where an enrolled named standby
+//!   fails by that clock under LISTED-STANDBY alone; the host's report leaves no room for the attach that the shard
+//!   record gives it (`outgrown`); the host stands at the unhealthy count while the record names another standby or
+//!   none; or its report states a refused check of its local record of the shard.
 //!   `plan` emits `Release` for a slot at a stale target when the record names no standby and the slot's host is
 //!   the record's owner, reads `Lost`, or meets `standbys::own_entry_closed` on the active volume. A live non-owner
-//!   host with no retained `Ended`, `Detach` or `Force` entry keeps the slot. One host keeps it though it reads
+//!   host with no retained `Ended`, `Detach` or `Force` entry keeps such a slot. One host keeps it though it reads
 //!   `Lost` or its entry reads ended: the host for which `reconcile::exit_awaits` returns `true`
 //!   (HOLD-UNDER-NAMED-SHARD), and behind the gone mark while `Zone::relists` returns `true` for it.
 //! - DRAIN-YIELDS: the plan gives a draining host no new standby role. `Zone::choose` passes an active host, or the
@@ -59,8 +64,9 @@
 //!   with the instance the directory lists for its host bound to it, where the end has that instance to bind
 //!   (`Zone::ends`).
 //! - DEVICE-HOLD: `Zone::choose` excludes a host whose report shows a device-failure hold on the shard's active
-//!   volume. A census slot at the record's target that names such a host keeps its in-flight unit, and
-//!   `Zone::enroll` withholds the step for that census slot. Under SLOT-HOST, such a host with no live attach that
+//!   volume. A census slot at the record's target that names such a host keeps its in-flight unit until the slot's
+//!   clock passes `attach_stuck_us` and the slot leaves the host (ONE-CANDIDATE-PER-SLOT), and `Zone::enroll`
+//!   withholds the step for that census slot meanwhile. Under SLOT-HOST, such a host with no live attach that
 //!   displaces a live named standby holds no in-flight unit while the hold stands.
 //!   `Zone::crowded` defers the capacity end while the current entry host reports a device-failure hold on the
 //!   shard's active volume.

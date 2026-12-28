@@ -2016,7 +2016,7 @@ fn write_when_asked(hand: &Hand, kept: &KeptLog, mut err: Stream, maker: &Thread
         std::thread::park();
     };
     if blocked && let Some(log) = kept.take() {
-        // Each line is a part of the kept log with its line feed, which the slot's fill gave the last line: no line is copied here.
+        // Each line is a part of the kept log with its line feed: the slot's fill gives the environment's last line its feed, and a noted line brings its own, so no line is copied here.
         for line in log.split_inclusive('\n') {
             if Instant::now() > until {
                 break;
@@ -2540,10 +2540,16 @@ fn unmapped(words: &Start, refused: &bringup::StartError<Infallible>) -> Option<
 /// supervisor asked to contain, by the port or by the
 /// teardown watchdog at its deadline, may hold the polling thread for
 /// good; the runtime tells the containment first, so the start or the
-/// stop returns contained, with no release. Such a start reaches neither
+/// stop returns contained, with no release. A turn of the serving loop
+/// that unwinds contains the runtime as well, with no supervisor asked,
+/// and the stop returns contained the same way. Such a start reaches neither
 /// this rule nor its end record: the answer is `None`, which tells its
 /// caller to park in place of ending, and an unwind of this thread
-/// behind the containment parks it here. Where a
+/// behind the containment parks it here. Its return parks it here as
+/// well, with no unwind and no attempt at the end record, where the
+/// polling thread had armed this thread's hold by then: behind a turn's
+/// unwind that thread goes on to its release, and it arms the hold where
+/// the function then reads in reach. Where a
 /// start that returns held its release it
 /// ends with the hold: the record names the held stage and reads no
 /// release that ran to its end.

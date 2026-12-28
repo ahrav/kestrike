@@ -292,7 +292,7 @@ const RETRIES: &str = "the failure branch retries and returns no outcome";
 /// `IncrementError::Contended` when its budget ends after a failed exchange,
 /// the outcome of the `exchange-lost` point.
 #[cfg(test)]
-pub(crate) const DECLINED: [Candidate; 55] = [
+pub(crate) const DECLINED: [Candidate; 56] = [
     Candidate {
         function: "TableImage::try_lock",
         file: "storage/tables.rs",
@@ -798,6 +798,20 @@ pub(crate) const DECLINED: [Candidate; 55] = [
              its terminals from the inline queue, and the receive finds the channel \
              disconnected; no run of roots 1 to 300 of the four swept profiles entered \
              the function",
+        ),
+    },
+    Candidate {
+        function: "Asking::filed",
+        file: "host/plan.rs",
+        kind: Attempt::TryRecv,
+        outcome: "`Filed::Awaited` under an ask, or the judgment taken last, while the channel \
+                  is empty; `Filed::Refused` with the words that the reader ended once its \
+                  sender is gone",
+        disposition: Disposition::Declined(
+            "no profile enters the function: by the callers in the source, only `Next::filed` \
+             calls it, for a composition that `Hosted::rereading` made; `run` of a lab build \
+             of the owner binary and the crate's tests alone call `rereading`, and no \
+             profile's plan runs that binary",
         ),
     },
 ];

@@ -105,6 +105,10 @@ fn an_unset_clock_word_names_the_shipped_provider_and_a_word_outside_the_two_is_
     }
     assert!(Clocks::under(Provider::Segment, Box::new(|| false)).shipped());
     assert!(!Clocks::under(Provider::Scripted, Box::new(|| false)).shipped());
+    let late = Clocks::under(Provider::Segment, Box::new(|| true));
+    let cut = late.draw(1).expect_err("the command's limit ends the draw");
+    assert_eq!(cut.what, "limit", "under hands the limit to the draw");
+    assert!(Clocks::under(Provider::Scripted, Box::new(|| true)).draw(1).is_ok());
 }
 
 #[test]
@@ -254,7 +258,7 @@ fn with_no_shape_record_a_measure_attaches_the_product_s_shape_for_its_kind() {
     };
     let product = Record::selected("ebs").unwrap();
     assert_eq!(selected(product.clone()), Some(true));
-    let members = serde_json::json!(product.unwrap().values());
+    let members = binding::selected("ebs").unwrap();
     for (member, other) in [("read_commands", 9), ("read_ahead", 1), ("table_depth", 17)] {
         let mut changed = members.clone();
         changed[member] = other.into();
@@ -262,6 +266,121 @@ fn with_no_shape_record_a_measure_attaches_the_product_s_shape_for_its_kind() {
         assert_eq!(selected(Some(record)), Some(false), "{member}");
     }
     assert_eq!(selected(None), Some(false), "the rig's own bounds");
+}
+
+#[test]
+fn a_measure_with_no_shape_record_holds_the_shape_of_the_plan_for_each_kind() {
+    for word in ["ebs", "nvme", "hdd"] {
+        let (kind, planned) = crate::host::plan::planned_shape(word);
+        assert_eq!(binding::shape_of(kind), planned, "{word}");
+        let members = binding::selected(word).expect("a kind of the product");
+        assert_eq!(members, binding::members_of(&planned), "{word}");
+    }
+    let (_, nvme) = crate::host::plan::planned_shape("nvme");
+    let counts = (nvme.table_depth, nvme.read_ops, nvme.read_commands);
+    assert_eq!(counts, (96, 72, 72));
+}
+
+#[test]
+fn a_run_on_the_product_s_shape_records_the_bounds_it_ran_under_and_the_plan_s_own_as_equal_objects() {
+    use super::clocked::Clocked;
+    use super::owner::CellRig;
+    use super::shape::Record;
+    use crate::storage::volume_fixture::{TICK, facts_for};
+    use crate::storage::{AttachFacts, QueueGrant};
+    fn facts_of(word: &str, capacity: u64) -> Option<AttachFacts> {
+        let (kind, shape) = crate::host::plan::planned_shape(word);
+        let mut facts = facts_for(capacity, shape.buffer_bytes);
+        facts.kind = kind;
+        facts.identify.grant(QueueGrant {
+            entries: 128,
+            commands: 96,
+            pairs: crate::storage::AttachShape::queue_pairs(kind),
+        });
+        Some(facts)
+    }
+    let compared = |word: &str, change: &dyn Fn(&mut Sim<'_>)| {
+        let mut shape = plan().shape;
+        shape.record = Record::selected(word).unwrap();
+        let arena = shape.cell_arena(TestPlatform::heap(4096));
+        let storage = shape.storage(false).unwrap();
+        let mut rig = Sim::shaped(&arena, &shape);
+        rig.facts = Some(match word {
+            "nvme" => |capacity| facts_of("nvme", capacity),
+            "hdd" => |capacity| facts_of("hdd", capacity),
+            _ => |capacity| facts_of("ebs", capacity),
+        });
+        change(&mut rig);
+        let clocks = Clocks::scripted();
+        let mut clocked = Clocked::over(&mut rig, &clocks);
+        let authority = clocked.authority().unwrap();
+        let volume = clocked.try_attach(&storage, authority).unwrap();
+        super::owner::shut(&mut clocked, volume).unwrap();
+        clocks.compared().expect("both objects")
+    };
+    for word in ["ebs", "nvme", "hdd"] {
+        let (ran, product) = compared(word, &|_| ());
+        assert_eq!(ran, product, "{word}");
+        let (ran, product) = compared(word, &|rig| rig.bounded = false);
+        assert_ne!(ran["open_writes"], product["open_writes"], "{word}");
+        let (ran, product) = compared(word, &|rig| rig.tick.submit_burst = 1);
+        assert_ne!(ran["submit_burst"], product["submit_burst"], "{word}");
+    }
+    let (ran, product) = compared("nvme", &|rig| rig.tick = TICK);
+    assert_ne!(ran, product, "the poll of the harness");
+    let stated = serde_json::json!({
+        "queue_pairs": 2, "table_depth": 96, "read_ops": 72, "read_commands": 72, "read_ahead": 1,
+        "metadata_commands": 1, "write_commands": 23, "open_writes": 24, "write_join": 0,
+        "buffer_bytes": 131_072, "read_buffers": 256, "write_buffers": 64, "maintenance_buffers": 16,
+        "submit_burst": 96, "terminal_burst": 96, "validate_bytes": 1_048_576, "events": 146,
+    });
+    assert_eq!(product, stated);
+}
+
+#[test]
+fn an_attach_holds_the_product_s_shape_only_at_its_whole_table_and_the_pairs_its_kind_s_row_asks() {
+    use super::shape::Record;
+    use crate::storage::QueueGrant;
+    use crate::storage::device::sim::{
+        Mode, SCRIPT, SimConfig, StatusForm, media, sim_attached,
+    };
+    use crate::storage::volume_fixture::{MEDIA, facts_for};
+    let admitted = |word: &str, queue_depth: u32, pairs: Option<u32>| {
+        let mut shape = plan().shape;
+        shape.record = Record::selected(word).unwrap();
+        let values = shape.values();
+        let config = SimConfig {
+            seed: 7,
+            capacity: MEDIA,
+            queue_depth,
+            max_transfer: values.buffer_bytes,
+            form: StatusForm::Kernel,
+            mode: Mode::Direct,
+            script: SCRIPT,
+        };
+        let mut facts = facts_for(MEDIA, values.buffer_bytes);
+        (facts.kind, _) = crate::host::plan::planned_shape(word);
+        if let Some(pairs) = pairs {
+            facts.identify.grant(QueueGrant { entries: 128, commands: 96, pairs });
+        }
+        let (disk, _control) = sim_attached(config, media(MEDIA), facts);
+        let storage = shape.storage(false).unwrap();
+        let arena = shape.arena(TestPlatform::heap(4096));
+        binding::shape_admitted(&storage, &arena, &disk, values.table_depth)
+    };
+    for (word, queue_depth, pairs, held) in [
+        ("nvme", 192, Some(2), true),
+        ("nvme", 96, Some(2), true),
+        ("nvme", 96, Some(1), false),
+        ("nvme", 96, None, false),
+        ("nvme", 48, Some(2), false),
+        ("ebs", 24, Some(1), true),
+        ("ebs", 24, None, true),
+        ("hdd", 24, None, true),
+    ] {
+        let read = admitted(word, queue_depth, pairs);
+        assert_eq!(read, Some(held), "{word}: {queue_depth} commands, {pairs:?} pairs");
+    }
 }
 
 #[test]
@@ -331,6 +450,40 @@ fn a_warm_load_refused_for_its_clock_reads_segment_untrusted_behind_a_trusted_fa
 }
 
 #[test]
+fn a_warm_load_refused_for_its_saved_state_under_an_untrusted_reading_marks_no_clock_failure() {
+    use super::clocked::Clocked;
+    use super::owner::{Storages, clean_stop, open, stop};
+    let shape = planned(200_000).shape;
+    let scratch = Scratch::new();
+    let arena = shape.cell_arena(TestPlatform::heap(4096));
+    let mut sim = Sim::shaped(&arena, &shape);
+    let scripts = Rc::new(RefCell::new(Vec::new()));
+    let clocks = Clocks::over(scripted_openers(&scripts), stepping_ticks());
+    clocks.draw(1).unwrap();
+    let file = {
+        let mut rig = Clocked::over(&mut sim, &clocks);
+        let storages = Storages::default();
+        let (record, tenure) = open(&mut rig, scratch.path(), &shape, &storages, &mut || Ok(()));
+        let tenure = tenure.unwrap_or_else(|| panic!("{record:?}"));
+        clean_stop(&mut rig, tenure, &mut || Ok(())).unwrap()
+    };
+    let layout = shape.layout().unwrap();
+    let unit = layout.prefix_unit(file.captured.named.slot, 0).unwrap() as usize;
+    sim.media.borrow_mut()[unit * crate::storage::IO_UNIT + 64] ^= 0xFF;
+    clocks.draw(1).unwrap();
+    let warm = scripts.borrow().len() - 2;
+    scripts.borrow()[warm].queue(&[Reading::untrusted(Untrusted::Disrupted)]);
+    let mut rig = Clocked::over(&mut sim, &clocks);
+    let storages = Storages::default();
+    let (record, tenure) = open(&mut rig, scratch.path(), &shape, &storages, &mut || Ok(()));
+    let stated = (record.open, record.fallback, record.reason_code.as_str());
+    assert_eq!(stated, (Opened::Cold, true, "Damage"), "{record:?}");
+    let cause = clocks.cause();
+    assert_eq!(cause.as_deref(), Some("unread"), "the load was refused for its saved state");
+    stop(&mut rig, tenure.unwrap()).unwrap();
+}
+
+#[test]
 fn a_draw_opens_no_reader_behind_the_command_s_limit_and_hands_each_opener_the_limit() {
     let opened = Rc::new(Cell::new(0_u32));
     let asked = Rc::new(Cell::new(0_u32));
@@ -357,7 +510,7 @@ fn a_draw_opens_no_reader_behind_the_command_s_limit_and_hands_each_opener_the_l
 }
 
 #[test]
-fn the_input_check_takes_the_product_s_shape_and_its_read_operations_where_no_record_is_named() {
+fn the_input_check_takes_the_product_s_shape_and_the_workload_s_count_where_no_record_is_named() {
     use super::inputs_tests::{admitted, given};
     use super::measure::cell_checked;
     use super::measure_tests::on_low_cpus;
@@ -378,13 +531,134 @@ fn the_input_check_takes_the_product_s_shape_and_its_read_operations_where_no_re
 
     let kinded = made.replace("\"kind\":\"made\"", "\"kind\":\"ebs\"");
     assert_ne!(kinded, made);
-    std::fs::write(&path, kinded).unwrap();
+    std::fs::write(&path, &kinded).unwrap();
     let read = checked(&[]).unwrap();
     let selected = Record::selected("ebs").unwrap().expect("the product's shape");
     assert_eq!(read.plan.shape.record.as_ref(), Some(&selected));
-    assert_eq!(read.plan.shape.concurrency, selected.values().read_ops);
-    assert_ne!(asked, selected.values().read_ops, "the fixture asks another count");
+    assert_eq!(read.plan.shape.concurrency, asked, "the workload's own count");
+    assert!(asked < selected.values().read_ops);
     assert_eq!(read.shape, None, "no file was read");
+    let asking = format!("\"concurrency\":{asked}");
+    let above = selected.values().read_ops + 1;
+    let more = kinded.replace(&asking, &format!("\"concurrency\":{above}"));
+    assert_ne!(more, kinded);
+    std::fs::write(&path, more).unwrap();
+    let refused = checked(&[]).err().expect("more in flight than the shape reads");
+    let named = format!("read_ops {} is below rates.concurrency {above}", above - 1);
+    assert!(refused.ends_with(&named), "{refused}");
+}
+
+#[test]
+fn the_fills_word_is_a_count_in_the_concurrency_s_range_that_the_plan_carries_beside_a_shape() {
+    use super::inputs_tests::{admitted, given};
+    use super::measure::{FILLS_RULE, FILLS_SHAPED, SEALED_FILLS, cell_checked, fills_named};
+    use super::measure_tests::on_low_cpus;
+    use super::shape::Record;
+    let worded = |word: Option<&'static str>| {
+        move |asked: &str| (asked == "KESTRIKE_CELL_FILLS_IN_FLIGHT").then_some(word?.into())
+    };
+    assert_eq!(fills_named(&worded(None)), Ok(None));
+    for (word, count) in [("1", 1), ("32", 32), ("1024", 1024), ("0032", 32)] {
+        assert_eq!(fills_named(&worded(Some(word))), Ok(Some(count)), "{word}");
+    }
+    for word in ["", "0", "1025", "+4", "4 ", "four", "-1", "4294967297"] {
+        let refused = format!("KESTRIKE_CELL_FILLS_IN_FLIGHT: {word}: {FILLS_RULE}");
+        assert_eq!(fills_named(&worded(Some(word))), Err(refused), "{word:?}");
+    }
+    let range = format!("1 to {}", super::inputs::CONCURRENCY_MAX);
+    assert!(FILLS_RULE.ends_with(&range), "{FILLS_RULE}");
+
+    let scratch = Scratch::new();
+    let whole = admitted(&scratch);
+    let path = whole.get("KESTRIKE_CELL_WORKLOAD").unwrap().clone();
+    let made = std::fs::read_to_string(&path).unwrap();
+    let checked = |changes: &[(&str, &str)]| {
+        let changed = given(&whole, changes);
+        on_low_cpus(|| cell_checked(&|name| changed.get(name).cloned().map(Into::into)))
+    };
+    let refusal = |changes: &[(&str, &str)]| checked(changes).err().expect("a refusal");
+    let tuning = ("CLASS", "characterization");
+    let named = |count: &str, rule: &str| format!("KESTRIKE_CELL_FILLS_IN_FLIGHT: {count}: {rule}");
+    let targets = scratch.path().join("targets.json");
+    std::fs::write(&targets, "{}").unwrap();
+    let targets = ("TARGETS", targets.to_str().unwrap());
+    let sealed = refusal(&[("CLASS", "candidate"), targets, ("FILLS_IN_FLIGHT", "6")]);
+    assert_eq!(sealed, named("6", SEALED_FILLS), "candidate");
+    for class in ["baseline", "noise"] {
+        let sealed = refusal(&[("CLASS", class), ("FILLS_IN_FLIGHT", "6")]);
+        assert_eq!(sealed, named("6", SEALED_FILLS), "{class}");
+    }
+    assert_eq!(
+        refusal(&[tuning, ("FILLS_IN_FLIGHT", "6")]),
+        named("6", FILLS_SHAPED),
+        "a kind the product selects no shape for, and no record"
+    );
+    assert_eq!(checked(&[tuning]).unwrap().plan.fills, None);
+
+    let kinded = made.replace("\"kind\":\"made\"", "\"kind\":\"ebs\"");
+    assert_ne!(kinded, made);
+    std::fs::write(&path, &kinded).unwrap();
+    let puts = binding::puts("ebs").expect("the host's plan of ebs");
+    let reads = Record::selected("ebs").unwrap().unwrap().values().read_ops;
+    assert!(puts >= 2 && puts < reads, "{puts} PUTs beside {reads} read operations");
+    let unset = checked(&[tuning]).unwrap();
+    let slots = unset.plan.shape.concurrency;
+    assert!(slots <= puts, "premise: the fixture asks {slots} in flight");
+    assert_eq!((unset.plan.fills, unset.plan.storing()), (None, unset.plan.shape.clone()));
+    for count in [1, puts] {
+        let word = count.to_string();
+        let read = checked(&[tuning, ("FILLS_IN_FLIGHT", &word)]).unwrap();
+        assert_eq!(read.plan.fills, Some(count));
+        assert_eq!(read.plan.shape.concurrency, slots, "the workload's own count stands");
+        assert_eq!(read.plan.shape.record, unset.plan.shape.record);
+        assert_eq!(read.plan.storing().values().fills, Some(count), "{count}");
+    }
+    let above = (puts + 1).to_string();
+    let rule = format!(
+        "a count at or below the {puts} PUTs that the host's plan admits for the workload's kind"
+    );
+    assert_eq!(refusal(&[tuning, ("FILLS_IN_FLIGHT", &above)]), named(&above, &rule));
+
+    let asking = format!("\"concurrency\":{slots}");
+    let wide = kinded.replace(&asking, &format!("\"concurrency\":{reads}"));
+    assert_ne!(wide, kinded);
+    std::fs::write(&path, &wide).unwrap();
+    let lesser = checked(&[tuning]).unwrap().plan;
+    assert_eq!((lesser.shape.concurrency, lesser.fills), (reads, Some(puts)));
+    let sealed = refusal(&[("CLASS", "baseline")]);
+    assert!(
+        sealed.ends_with("ReceiveBuffersBelowFills"),
+        "a sealed class keeps the file's count, which the plan's write buffers do not hold: {sealed}"
+    );
+
+    use super::measure::fills_of;
+    assert_eq!(fills_of(None, "characterization", 72, Some(23)), Ok(Some(23)));
+    assert_eq!(fills_of(None, "characterization", 23, Some(23)), Ok(None));
+    assert_eq!(fills_of(None, "characterization", 72, None), Ok(None), "a named record");
+    assert_eq!(fills_of(None, "characterization", 72, Some(0)), Ok(None));
+    for class in ["candidate", "baseline", "noise"] {
+        assert_eq!(fills_of(None, class, 72, Some(23)), Ok(None), "{class}");
+    }
+    assert_eq!(fills_of(Some(23), "characterization", 8, Some(23)), Ok(Some(23)));
+    assert_eq!(fills_of(Some(32), "characterization", 8, None), Ok(Some(32)));
+    assert!(fills_of(Some(24), "characterization", 8, Some(23)).is_err());
+
+    let shaped = scratch.path().join("shape.json");
+    let members = binding::selected("ebs").unwrap().to_string();
+    std::fs::write(&shaped, &members).unwrap();
+    let shape = ("SHAPE", shaped.to_str().unwrap());
+    let recorded = checked(&[tuning, shape]).unwrap().plan;
+    assert_eq!(recorded.fills, None, "a named record keeps the file's count");
+    let sealed = checked(&[("CLASS", "baseline"), shape]).unwrap().plan;
+    assert_eq!((sealed.shape.concurrency, sealed.fills), (reads, None));
+    let largest = recorded.shape.largest().unwrap();
+    let staged = super::ops::STAGED_LIMIT;
+    assert!(1023 * largest <= staged && 1024 * largest > staged, "{largest}");
+    let over = refusal(&[tuning, shape, ("FILLS_IN_FLIGHT", "1024")]);
+    let rule = format!(
+        "a count whose fills of {largest} bytes stage at most the owner's bound of {staged} bytes together"
+    );
+    assert_eq!(over, named("1024", &rule));
 }
 
 #[test]
@@ -406,5 +680,77 @@ fn a_sealed_class_under_an_untrusted_provider_is_refused_ahead_of_its_judge() {
     let judged = "        let judge = || {\n            clock_held(&inputs.class, clocks.word(), \
                   clocks.cause().as_deref())?;\n            if end == End::Saturation {";
     assert_eq!(source.matches(judged).count(), 1, "the judge's first line");
+}
+
+#[test]
+fn a_provider_that_fails_to_open_cuts_the_draw_and_an_undrawn_attach_is_refused() {
+    use super::clocked::{Clocked, UNDRAWN};
+    use super::owner::CellRig;
+    let failing: Opener = Box::new(|_| Err("the segment's descriptor".to_owned()));
+    let clocks = Clocks::over(failing, stepping_ticks());
+    let cut = clocks.draw(1).expect_err("the opener failed");
+    assert_eq!(cut.what, "clock-provider: the segment's descriptor");
+
+    let plan = plan();
+    let arena = plan.shape.cell_arena(TestPlatform::heap(4096));
+    let mut sim = Sim::shaped(&arena, &plan.shape);
+    let undrawn = Clocks::over(scripted_openers(&Rc::default()), stepping_ticks());
+    let mut rig = Clocked::over(&mut sim, &undrawn);
+    let storage = plan.shape.storage(false).unwrap();
+    let authority = rig.authority().unwrap();
+    let refused = rig.try_attach(&storage, authority).err().expect("no reader was drawn");
+    assert_eq!(refused.code, "clock-provider");
+    assert_eq!(refused.reason.as_deref(), Some(UNDRAWN));
+    assert_eq!(undrawn.selected(), None, "no attach was judged");
+}
+
+#[test]
+fn a_run_cut_inside_its_first_phase_reads_segment_untrusted_and_a_refused_open_states_no_wait() {
+    let mut plan = planned(200_000);
+    plan.limit_us = FIRST_US + 40 * STEP_US;
+    let now = Rc::new(Cell::new(FIRST_US));
+    let scripts = Rc::new(RefCell::new(Vec::new()));
+    let clocks = Clocks::over(scripted_openers(&scripts), stepping_ticks());
+    let ran = run_taped(&plan, WARM_TAPE, Some(&clocks), &now, &|_| ()).ran;
+    assert_eq!(cut_of(&ran), Some("limit"));
+    assert!(ran.busy.is_empty(), "no phase closed: {:?}", ran.busy);
+    assert_eq!(clocks.word(), "segment-untrusted");
+    assert_eq!(clocks.cause().as_deref(), Some("unread"));
+
+    let waited = Clocks::over(scripted_openers(&Rc::default()), stepping_ticks());
+    waited.draw(1).unwrap();
+    let plan = planned(200_000);
+    let arena = plan.shape.cell_arena(TestPlatform::heap(4096));
+    let mut sim = Sim::shaped(&arena, &plan.shape);
+    let mut rig = super::clocked::Clocked::over(&mut sim, &waited);
+    let storage = super::owner::CellRig::contracted(&rig, plan.shape.storage(false).unwrap());
+    let authority = super::owner::CellRig::authority(&mut rig).unwrap();
+    let volume = super::owner::CellRig::try_attach(&mut rig, &storage, authority);
+    let Ok(volume) = volume else {
+        panic!("the drawn reader attaches");
+    };
+    waited.noted(None);
+    let notes = waited.notes();
+    assert_eq!((notes.len(), notes[0].wait_us, notes[0].label), (1, None, None));
+    crate::storage::warm_cycle::Rig::close(&mut rig, volume);
+}
+
+#[test]
+fn a_draw_whose_last_opener_returned_behind_the_limit_is_cut() {
+    let passed = Rc::new(Cell::new(false));
+    let open: Opener = {
+        let passed = passed.clone();
+        Box::new(move |_| {
+            passed.set(true);
+            Ok(ScriptedClock::trusted())
+        })
+    };
+    let late: Box<dyn Fn() -> bool> = {
+        let passed = passed.clone();
+        Box::new(move || passed.get())
+    };
+    let clocks = Clocks::over(open, stepping_ticks()).until(late);
+    let cut = clocks.draw(1).expect_err("the limit passed inside the first opening");
+    assert_eq!(cut.what, "limit");
 }
 }
