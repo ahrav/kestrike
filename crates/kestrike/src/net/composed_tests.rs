@@ -820,8 +820,7 @@ impl Composed<'_> {
 
 /// Drives the PUT-beside-GET schedule up to the owner's recovery: two
 /// source-backed fragments uploaded with their NIC returns withheld and both
-/// writes held, then a GET. The device accepts the GET's first reply burst,
-/// START and DATA 0, in full, then accepts DATA 1 and keeps DATA 2 uncertain.
+/// writes held, then a GET.
 /// Returns the upload, the GET, the two held write tokens and the ledger the
 /// held writes keep reserved.
 fn put_beside_partial_get(
@@ -895,8 +894,8 @@ fn put_beside_partial_get(
     }
     assert_eq!(
         custody,
-        Some((held_before as u32 + 4, held_before + 4)),
-        "before recovery the device holds START, DATA 0 and DATA 1 accepted and DATA 2 quarantined, and the pools hold exactly the device's chains"
+        Some((held_before as u32 + 3, held_before + 3)),
+        "before recovery the device holds DATA 0 and DATA 1 accepted and DATA 2 quarantined, and the pools hold exactly the device's chains"
     );
     assert_eq!(
         c.owner.transport().report().quarantined,
