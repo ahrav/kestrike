@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use crate::net::auth::{AuthError, BodyKeys, KeyEntry, KeyRing};
 use crate::net::auth_tests::{CLIENT, CLIENT_NONCE, ENDPOINT, KEY, OTHER_KEY, OWNER_NONCE};
 use crate::net::data_hash::DataHash;
-use crate::net::datagram::{HEADER_LEN, PeerId};
+use crate::net::datagram::{HEADER_LEN, HEADER_TAG_LEN, PeerId};
 use crate::net::frame::{Direction, Header, Kind, encode, parse, seal};
 use crate::net::packet::{PacketLease, PacketPool, PacketUse, test_pool};
 use crate::storage::{CpuSet, Crc32c, EngineBudget, NicHold};
@@ -72,7 +72,7 @@ pub(super) fn sealed(sender: &KeyRing, key_epoch: u32, body: &[u8]) -> Vec<u8> {
     let input = sender.mac_input(PEER, &unsealed, [body, &[]], travels, &mut digest);
     let tag = sender.tag(PEER, &input.expect("a PUT DATA input"));
     seal(&mut encoded, tag.expect("peer 0 holds a key"));
-    [encoded.as_slice(), body].concat()
+    [encoded.as_slice(), &[0; HEADER_TAG_LEN], body].concat()
 }
 
 pub(super) fn packet<'p>(
@@ -88,7 +88,7 @@ pub(super) fn packet<'p>(
 
 pub(super) fn job(place: u32, key_epoch: u32, hold: &NicHold<'_>) -> Job<u32> {
     let len = hold.bytes().len();
-    let (header, body) = (0..HEADER_LEN, HEADER_LEN..len);
+    let (header, body) = (0..HEADER_LEN, HEADER_LEN + HEADER_TAG_LEN..len);
     Job::new(place, PEER, key_epoch, ENDPOINT, hold, header, body).expect("a frame in its hold")
 }
 
@@ -159,7 +159,7 @@ fn a_changed_body_a_changed_tag_and_another_key_fail_and_authenticate_nothing() 
     let pool = test_pool(4, 1).unwrap();
     let body = body(8192);
     let mut flipped = sealed(&ring, 1, &body);
-    flipped[HEADER_LEN + 4000] ^= 0x10;
+    flipped[HEADER_LEN + HEADER_TAG_LEN + 4000] ^= 0x10;
     let mut retagged = sealed(&ring, 1, &body);
     retagged[HEADER_LEN - 1] ^= 1;
     let foreign = sealed(&keyed(&OTHER_KEY, 1), 1, &body);
@@ -171,7 +171,7 @@ fn a_changed_body_a_changed_tag_and_another_key_fail_and_authenticate_nothing() 
             assert!(checker.push(hold, pushed).is_ok());
             let verdict = taken(&mut checker);
             assert!(!verdict.passed, "form {cpu:?}");
-            let lies = Crc32c::detect().checksum(&datagram[HEADER_LEN..]);
+            let lies = Crc32c::detect().checksum(&datagram[HEADER_LEN + HEADER_TAG_LEN..]);
             assert_eq!(verdict.checksum, lies);
             assert_eq!(lies == Crc32c::detect().checksum(&body), intact);
             let frame = parse(Crc32c::detect(), lease.bytes(), false).expect("the datagram parses");
