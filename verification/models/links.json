@@ -170,7 +170,7 @@
     {
       "model": "tla/Lifecycle.tla", "kind": "action", "name": "OSubmit",
       "anchors": [
-        {"path": "crates/kestrike/src/net/put.rs", "quote": "fn consume<'s, 'a, C, P: Platform, D: Disk>(", "digest": "33bd12a245af5ec6425ae748c48fe7a3e936ae5585dd63c530eaaec20eadfb86"},
+        {"path": "crates/kestrike/src/net/put.rs", "quote": "fn consume<'s, 'a, C, P: Platform, D: Disk>(", "digest": "0e7f841b6dfdc6582f2ed3d6e1380f2d673b7c358b63e787a1611fd2e9b267a8"},
         {"path": "crates/kestrike/src/storage/writable.rs", "quote": "fn receive_piece<D: Disk>(", "digest": "64cc43d7652eaca70a178044f8e33101dc9feeca8b6b7adff8439fdaf3a2742d"},
         {"path": "crates/kestrike/src/storage/writable.rs", "quote": "fn flush<'s, 'a, P: Platform, D: Disk>(", "digest": "93b685b2df642b03a8ce718d21052f56acd9ee314cfc5cc016e69a683c5e5c77"},
         {"path": "crates/kestrike/src/storage/writable.rs", "quote": "fn submit_segment<'s, 'a, P: Platform, D: Disk>(", "digest": "7db7eec66ce8fd526abc8a3621ae298bf394d1e55d6a233f1fb6c8066865417c"},
