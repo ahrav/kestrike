@@ -76,20 +76,28 @@
 //!   report seals its diagnostic entry while the latch stands; the entry seals from the latch alone and credits no
 //!   owned role in the producer-missing gauge, since its process has ended. The final status of a bring-up held on
 //!   a refused warm load ([`held_load_status`](super::recover::held_load_status)) latches by the same rule, and its
-//!   entry, at the tenure its incarnation activated, seals and counts the same way. The latch clears on a later status of
-//!   the volume that passes INCARNATION-ORDER and the replay checks
-//!   (STARTING-ORDER in [`super`]); on a sync that lists no record of the shard, or lists one at or past the
+//!   entry, at the tenure its incarnation activated, seals and counts the same way. The latch clears on a later status of the
+//!   volume that passes INCARNATION-ORDER and the replay checks, with one exception: a `Starting` status with no
+//!   entry that carries the exit label `held` and a later incarnation than the latch's keeps the latch
+//!   (STARTING-ORDER in [`super`]). [`Agent::expire`] clears a latch kept this way once the first such status the
+//!   agent took since the latch was set is more than the restart grace old. The count starts once: a later
+//!   `Starting` status labelled `held` leaves it running, and a final held status that replaces the latch ends it.
+//!   The latch also clears on a sync that lists no record of the shard, or lists one at or past the
 //!   status's target unless it names this host owner of the volume at the target or one attempt above it; and with
-//!   the agent, which keeps it in memory only. The agent judges a final status against its last sync alone, and a
+//!   the agent, which keeps it in memory only. A `Starting` status with no entry is its incarnation's first, so one
+//!   that arrives behind a final held status of the same incarnation is that first status delivered again: the
+//!   agent drops it, whether a latch of the final status stands or a sync cleared it. The agent judges a final status against its last sync alone, and a
 //!   turn applies its sync ahead of its statuses (SYNC-BEFORE-STATUS), so the last sync of a status that arrives in
 //!   a turn with an accepted sync is that turn's: a final status handed over with the first sync that lists its
 //!   record latches in that turn. A final status that arrives while the last sync is such a sync sets no latch, so
 //!   that sync and the final status leave no latch in either order. A final status that arrives after a lagging sync of a record older than its target latches, also where
-//!   an earlier sync listed the record past the target, and that latch clears on the events above. The agent keeps
-//!   a latched volume's status for as long as the latch stands.
+//!   an earlier sync listed the record past the target, and that latch clears on the events above. A sync keeps
+//!   the row that holds a latched status for as long as the latch stands, and every other row of a latched volume
+//!   stays while a record lists its role or its receipt is at most the restart grace old.
 //!   A final status of the volume's newest incarnation latches, or of a later one whose `Starting` status the cell
 //!   lost before a take. The status carries no tenure, so it gives no heartbeat entry and no progress credit, and
-//!   HOST-HEALTH reads its process held.
+//!   HOST-HEALTH reads its process held where the final status takes the volume's row; behind the final status of
+//!   a refusal that the second slot holds, HOST-HEALTH reads the `Starting` row.
 //!   One final status takes no status row: that of a bring-up held on a warm load that ended `collided` or
 //!   `metadata-failed` ([`VolumeEntry::held_unrefused_load`]). It counts in INCARNATION-ORDER and latches by the
 //!   rule above, which replaces or clears its volume's latch. It replaces no status row and ends no unreported
@@ -315,6 +323,8 @@ struct Newest {
     incarnation: Incarnation,
     shard: Shard,
     accounted: bool,
+    /// `ended` stays true for `incarnation` once the agent takes a status of it that [`Agent::final_held`] accepts.
+    ended: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -483,6 +493,9 @@ pub struct Agent {
     /// volume. The latch of a hold on a `collided` or `metadata-failed` load stands with no row of its own in
     /// `statuses`.
     latched: Vec<Status>,
+    /// The time the agent took the first `Starting` status labelled `held` that kept a volume's latch since that
+    /// latch was set, one entry a volume, each for a volume in `latched`. [`Agent::expire`] ends the latch once
+    /// that time is more than the restart grace old.
     carried: Vec<(VolumeId, u64)>,
     /// For each volume, the greatest incarnation of a status the agent took, kept while the agent runs
     /// (INCARNATION-ORDER).
@@ -1069,9 +1082,10 @@ impl Agent {
         own.then_some(entry)
     }
 
-    /// Whether `status` is a final status that [`hand_over`](super::recover::hand_over) gives the agent for a
-    /// restart held after a bump whose reply is unknown or for a bring-up held on a refused warm load: phase `Held`
-    /// with no tenure, the exit label `held` and an entry with a tenure that [`Agent::own_entry`] accepts.
+    /// Whether `status` is the final status of an incarnation that ended held, as
+    /// [`hand_over`](super::recover::hand_over) gives it to the agent: phase `Held` with no tenure, the exit label
+    /// `held` and an entry with a tenure that [`Agent::own_entry`] accepts, which is an entry of a held shape
+    /// ([`VolumeEntry::held_shape`]).
     fn final_held(status: &Status) -> bool {
         status.phase == Phase::Held
             && status.tenure.is_none()
@@ -1179,7 +1193,10 @@ impl Agent {
             let latched = (self.latched.iter()).find(|held| held.volume == status.volume);
             let replayed = status.phase == Phase::Starting
                 && status.entry.is_none()
-                && latched.is_some_and(|held| held.incarnation == status.incarnation);
+                && newest.is_some_and(|at| {
+                    let kept = &self.newest[at];
+                    kept.ended && kept.incarnation == status.incarnation
+                });
             if older || replayed {
                 continue;
             }
@@ -1202,10 +1219,12 @@ impl Agent {
                 continue;
             }
             let first = newest.is_none_or(|at| status.incarnation > self.newest[at].incarnation);
+            let ended = Self::final_held(status);
             let run = match newest {
                 Some(at) => {
                     let kept = &mut self.newest[at];
                     kept.accounted &= !first;
+                    kept.ended = ended || (kept.ended && !first);
                     (kept.incarnation, kept.shard) = (status.incarnation, status.shard);
                     at
                 }
@@ -1215,6 +1234,7 @@ impl Agent {
                         incarnation: status.incarnation,
                         shard: status.shard,
                         accounted: false,
+                        ended,
                     });
                     self.newest.len() - 1
                 }
@@ -1754,10 +1774,11 @@ impl Agent {
         held && !suspended
     }
 
-    /// Sets the restart grace. Three reads compare it with timestamps the agent already holds. `sync` keeps a status
+    /// Sets the restart grace. `sync` keeps a status
     /// whose role the records no longer list, and whose volume holds no latch that keeps it, while its receipt is at
     /// most the grace
-    /// old. [`Agent::healthy`] classifies a process as silent when its row's silence, counted from
+    /// old. [`Agent::expire`] ends a latch once the first `Starting` status labelled `held` that kept it is more than
+    /// the grace old. [`Agent::healthy`] classifies a process as silent when its row's silence, counted from
     /// [`Received::since`], exceeds the grace, with a `Parked` or `Closing` row exempt while its own receipt is
     /// fresh, and counts a standby-named role with no status once the first sync in the
     /// role's current run of consecutive mentions is that old. A smaller grace therefore counts a status or a run
