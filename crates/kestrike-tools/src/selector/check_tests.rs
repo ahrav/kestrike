@@ -9228,11 +9228,12 @@ fn lane_lines(rows: impl IntoIterator<Item = (String, bool)>) -> (Read, Read) {
 
 /// The lane script's reader ends a line at a line feed. In a script whose every line feed has a
 /// carriage return directly ahead of it, as a checkout that converts line endings writes it,
-/// that carriage return is part of the line's end. Every other carriage return is a character of
-/// its line, and so is each one of a script in which a line feed has none ahead of it. One inside
-/// a quoted word closes no quote: the `#` behind it in that word starts no comment, and the
-/// selector behind the word is read. A comment behind the closed word still ends the line, and a
-/// carriage return ahead of the line feed changes no name.
+/// that carriage return is part of the line's end; there the reader parts from Bash, which keeps
+/// it in the line. Every other carriage return is a character of its line, and so is each one of
+/// a script in which a line feed has none ahead of it. One inside a quoted word closes no quote:
+/// the `#` behind it in that word starts no comment, and the selector behind the word is read. A
+/// comment behind the closed word still ends the line, and a carriage return ahead of the line
+/// feed changes no name.
 ///
 /// The second table holds the line ends of both kinds of script. A row marked `true` stands
 /// behind a copy of the lane script with a carriage return ahead of every line feed, and a row
@@ -9242,8 +9243,8 @@ fn lane_lines(rows: impl IntoIterator<Item = (String, bool)>) -> (Read, Read) {
 /// a command, or taken by a backslash ahead of it. With the registry's rows of the keeper of
 /// [`CHURN_CASE`] gone, a line that places the name leaves no problem, and a line that places it
 /// nowhere leaves the keeper's problem and the refusal of the name.
-/// - A list on one line that ends in CR LF is a declaration, as on a line that ends in a line
-///   feed.
+/// - A list on one line that ends in CR LF is a declaration to the reader, as on a line that
+///   ends in a line feed, where Bash, which keeps the carriage return, reads one plain word.
 /// - A list left open over two lines that end in CR LF, whose closing `)` is a word of its own
 ///   on the second, is one declaration, as the same two lines are with line feeds.
 /// - With two carriage returns ahead of the line feed, one belongs to the line's end and one
