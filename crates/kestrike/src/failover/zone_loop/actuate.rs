@@ -940,14 +940,14 @@ impl Budget<'_> {
     }
 
     pub(super) fn reading(&mut self) -> Option<u64> {
+        if self.missed {
+            return None;
+        }
         let read =
             (self.clock.elapsed_us()).filter(|read| *read >= self.read_us && *read < self.ends_us);
-        self.missed |= read.is_none();
-        self.known().and(read)
-    }
-
-    pub(super) fn known(&self) -> Option<u64> {
-        (!self.missed).then_some(self.read_us)
+        self.missed = read.is_none();
+        self.read_us = read.unwrap_or(self.read_us);
+        read
     }
 
     /// CALL-IN-TICK: returns `Overrun` when the clock reads `ends_us` or later, or returns no reading.
@@ -969,6 +969,8 @@ impl Budget<'_> {
     /// that admitted the request's spend, and `ends_us` otherwise.
     pub(super) fn behind(&mut self, ahead_us: u64) -> Sent {
         let read = self.clock.elapsed_us();
+        let floor_us = ahead_us.max(self.read_us);
+        self.missed |= read.is_none_or(|now_us| now_us < floor_us || now_us >= self.ends_us);
         let behind = read.filter(|now_us| *now_us >= ahead_us);
         self.read_us = behind.unwrap_or(self.read_us);
         Sent {
@@ -1251,7 +1253,6 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let mut turns = self.yielding(survey, view, order);
         let early = self.early.take(view, steps, &mut turns);
         for turn in turns {
-            self.decided_us = budget.known();
             let at = match turn {
                 Turn::Step(at) => at,
                 Turn::Retire(shard, volume) => {
@@ -1402,11 +1403,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 replaced,
             });
         }
-        self.decided_us = match self.last_bars.is_empty() {
-            true => budget.known(),
-            false => budget.reading(),
-        };
-        self.unplanned_barriers(gate, &tick);
+        self.unplanned_barriers(gate, &tick, &mut budget);
         let unheld = self.held_barriers(gate, &tick);
         // `ZoneLoop::leftovers` can spend calls reserved for `Replace` to detach a retired displaced volume's
         // attachments.

@@ -4382,6 +4382,9 @@ enum Span {
     Gap,
     /// The second loop's step at four ticks ahead of the settle time reads this on its clock behind its entry.
     Late(Option<u64>),
+    /// The second loop holds a settle time five seconds above the zone's, surveys on each tick, and reads its
+    /// clock six seconds behind its entry at each turn, the turn of the first barrier among them.
+    Dated,
 }
 
 /// The times, behind the first barrier, of each later barrier that the second loop wrote, and whether the peer's
@@ -4391,7 +4394,15 @@ fn standing_barrier(span: Span) -> (Vec<u64>, bool) {
     let (mut cell, lost) = lost_zone();
     let quiet = Faults::default();
     let (hook, after) = (Hook::default(), After::default());
-    let mut second = Cell::open(&cell.fixture, &quiet, &hook, &after, &cell.bounds);
+    let bounds = match span {
+        Span::Dated => {
+            let mut config = cell.bounds.config().clone();
+            config.detach_settle_us += 5 * S;
+            config.validate().unwrap()
+        }
+        _ => cell.bounds.clone(),
+    };
+    let mut second = Cell::open(&cell.fixture, &quiet, &hook, &after, &bounds);
     let gate = StandbyGate::qualified();
     let mut second_turn = |cell: &mut Cell, later: Option<Option<u64>>| {
         let spare = cell.shard(1).spare.map(|(spare, _)| spare);
@@ -4425,7 +4436,9 @@ fn standing_barrier(span: Span) -> (Vec<u64>, bool) {
     let owner = instance(lost.owner.get());
     cell.fixture.world.attach(lost.active, owner);
     let (barred_at, before) = (cell.now_us, shard_commits(&cell));
-    second_turn(&mut cell, None);
+    let dated = |cell: &Cell| (span == Span::Dated).then(|| Some(cell.now_us + 6 * S));
+    let first = dated(&cell);
+    second_turn(&mut cell, first);
     assert_eq!(
         shard_commits(&cell),
         before + 1,
@@ -4442,7 +4455,7 @@ fn standing_barrier(span: Span) -> (Vec<u64>, bool) {
     cell.fixture.world.attach(lost.active, owner);
     cell.now_us += TICK_US;
     let last = match span {
-        Span::Ticks => listed + SETTLE_US,
+        Span::Ticks | Span::Dated => listed + SETTLE_US,
         Span::Gap | Span::Late(_) => listed + SETTLE_US - 3 * TICK_US,
     };
     let mut written = Vec::new();
@@ -4450,6 +4463,7 @@ fn standing_barrier(span: Span) -> (Vec<u64>, bool) {
         let commits = shard_commits(&cell);
         let at = cell.now_us - barred_at;
         let later = match span {
+            Span::Dated => dated(&cell),
             Span::Late(later) if at == SETTLE_US - 4 * TICK_US => {
                 Some(later.map(|us| barred_at + us))
             }
@@ -4612,3 +4626,15 @@ fn a_second_loop_behind_its_own_detach_reads_a_mark_of_another_clock_as_kept_evi
 
 #[path = "replace_order.rs"]
 mod order;
+
+/// The span counts from the reading that the loop took ahead of the barrier's write. A loop that decides six
+/// seconds into each tick under a span of 275 s writes its second barrier at 280 s, 274 s behind the first
+/// write's reading. Dated by its survey, the first barrier reads 276 s old at the decision of 270 s and is
+/// written again one tick early.
+#[test]
+fn a_barrier_is_dated_by_the_reading_ahead_of_its_write() {
+    assert_eq!(
+        standing_barrier(Span::Dated),
+        (vec![SETTLE_US - 2 * TICK_US], false)
+    );
+}
