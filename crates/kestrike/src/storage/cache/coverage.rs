@@ -7,16 +7,30 @@
 //! blocked set at least as large as the value it replaces. The module upholds:
 //!
 //! - FENCE-BEFORE-USE: a tenure adopts a page's blocked set only from the acknowledged success of its own write that
-//!   set or confirmed its fence on that page. A read showing the tenure's own fence can only come from its own
-//!   write whose reply was lost, so the fence step writes the page again before adopting it. [`Fencing::coverage`]
-//!   answers only once every page is fenced.
+//!   set or confirmed its fence on that page, or from the read ADOPT-ON-READ admits. A read showing the tenure's
+//!   own fence can only come from its own write whose reply was lost, so the fence step writes the page again
+//!   before adopting it. [`Fencing::coverage`] answers only once every page is fenced.
+//! - ADOPT-ON-READ: [`Fencing::restarted`] holds the session of the tenure that its restart's bump replaced, and
+//!   its fence step adopts a page whose read shows that session as its fence from the read alone, with no write.
+//!   The caller's premise is that the replaced tenure ran in a process of this host that has ended. That tenure's
+//!   fence on the page is its own committed write, and no write an earlier tenure submitted commits behind it
+//!   (CARRY-FORWARD), so a write that commits behind the read is the ended tenure's own. Its process
+//!   acknowledged an INVALIDATE only on a commit it saw, which stands ahead of the read, so the read carries every
+//!   entry that tenure acknowledged. A write of its that commits behind the read moves the page's version: the
+//!   tenure's next write of the page fails its condition, and the re-read adopts that value under the replaced
+//!   tenure's fence. A page under any other fence is fenced by a write. Every coverage write states the tenure's
+//!   session as the page's fence, so a page that was adopted on a read carries the tenure's fence from its first
+//!   coverage write on.
 //! - CARRY-FORWARD: a coverage write an earlier tenure submitted either commits before a successor's fence
 //!   commits, and the fence's read carries its entry, or fails its version condition. So every INVALIDATE an
-//!   earlier tenure acknowledged is in a successor's coverage once the successor fenced every page.
+//!   earlier tenure acknowledged is in a successor's coverage once the successor fenced every page. Behind a page
+//!   that ADOPT-ON-READ took, the same holds for every tenure but the replaced one, by that tenure's fence, and
+//!   for the replaced one by its end.
 //! - COVER-BEFORE-SUBMIT: everything a coverage write will block, its interval, a hull or a saturation, enters the
 //!   tenure's coverage before the write is submitted.
 //! - ACK-ON-COMMIT: [`Fencing::cover_page`] returns [`Progress::Done`], the INVALIDATE's acknowledgment point, only on
-//!   the acknowledged success of its own compare-and-swap with the page's fence equal to the tenure's session.
+//!   the acknowledged success of its own compare-and-swap with the page's fence equal to the tenure's session:
+//!   [`PageRequest::run_all`] writes that session as the fence of every coverage write.
 //!   [`Fencing::cover_begin`] and [`Fencing::cover_end`] split that step at its store request, and `cover_end`
 //!   returns [`Cover::Done`] under the same rule; `cover_page` runs the two halves.
 //! - COMMITTED-REPEAT: [`Fencing::acknowledged_blocks`] answers `true` for an entry only when the page's known value
@@ -1849,6 +1863,8 @@ pub struct PageRequest {
     shard: Shard,
     page: u16,
     op: Op,
+    /// The tenure's session, which a write states as its value's fence.
+    fence: u64,
     /// The tenure's page bound `C_page`, above which [`PageRequest::run`] builds no index of a re-read value.
     page_bytes: usize,
     /// The page's [`KeyIndex`], which [`PageRequest::run`] rebuilds for the value the store returns, a re-read
@@ -1876,9 +1892,11 @@ impl PageRequest {
     }
 
     /// Issues the request's one store call on `client`, the client of the store the fencing fenced. A write first
-    /// builds its value from its basis and the edits the fencing drafted. The [`KeyIndex`] the request carries is
-    /// rebuilt for the value the store returned (KEY-INDEX), and kept as it was when the call returned none. It is
-    /// kept as well when a re-read returned a value above the page bound: the length compare stands ahead of the
+    /// builds its value from its basis and the edits the fencing drafted, with the tenure's session as its fence:
+    /// a basis that the tenure adopted on a read holds an earlier fence (ADOPT-ON-READ). The [`KeyIndex`] the
+    /// request carries is rebuilt for the value the store returned (KEY-INDEX), and kept as it was when the call
+    /// returned none. It is kept as well when a re-read returned a value above the page bound: the length compare
+    /// stands ahead of the
     /// build, and the re-read refuses that page when the reply is applied (PAGE-CAP). A written value takes no
     /// compare: it is the tenure's own, a merge over a known value or the saturated page behind a size rejection,
     /// and PAGE-CAP holds both within the bound.
@@ -1902,6 +1920,7 @@ impl PageRequest {
                     shard,
                     page,
                     op,
+                    fence,
                     page_bytes,
                     index,
                 } = request;
@@ -1911,7 +1930,11 @@ impl PageRequest {
                         next,
                         saturating,
                     } => {
-                        nexts.push(next.over(basis.value()));
+                        let next = next.over(basis.value());
+                        nexts.push(CoveragePage {
+                            fence: next.fence.max(fence),
+                            ..next
+                        });
                         bases.push(basis);
                         Err(saturating)
                     }
@@ -1966,6 +1989,7 @@ impl PageRequest {
             shard,
             page,
             op: Op::Reread { saturate: false },
+            fence: 0,
             page_bytes: usize::MAX,
             index: Box::new(KeyIndex::new([1; 5])),
         }
@@ -2046,7 +2070,8 @@ pub struct PageCensus {
 
 /// One tenure's fencing of its shard's coverage pages, with the coverage it holds. Page `p` is fenced exactly when
 /// `known[p]` holds a value, which is the value the tenure's own acknowledged write committed or a later read of
-/// the page; its fence is the tenure's session. `fenced` counts the fenced pages. `marks[p]` holds the mark of
+/// the page; its fence is the tenure's session, or `prior` on a page that ADOPT-ON-READ took and the tenure has
+/// not written since. `fenced` counts the fenced pages. `marks[p]` holds the mark of
 /// every key of `known[p]`, under the coverage's hash keys, and may hold the marks of keys that coverage writes of
 /// the page carried since a read of the page last became its known value. `index[p]` holds page p's [`KeyIndex`]
 /// while no request of the page carries it: the index the page's last applied reply brought, or `None` before the
@@ -2064,6 +2089,9 @@ pub struct PageCensus {
 pub struct Fencing {
     shard: Shard,
     own: u64,
+    /// The session of the tenure that this tenure's restart replaced, where its caller holds ADOPT-ON-READ's
+    /// premise of it: the fence step adopts a page under this fence from its read.
+    prior: Option<u64>,
     known: Vec<Option<Arc<Read<CoveragePage>>>>,
     /// `acknowledged[p]` is true when `known[p]` comes from the tenure's acknowledged fence write or coverage write,
     /// and false when it comes from a read.
@@ -2098,6 +2126,12 @@ impl fmt::Debug for Fencing {
             .field("awaiting", &self.awaiting)
             .finish_non_exhaustive()
     }
+}
+
+/// Whether `prior` can be the session of a tenure that the tenure of session `own` replaced by a bump: an activated
+/// session of `own`'s generation, below `own`.
+fn replaces(own: u64, prior: u64) -> bool {
+    Session::is_activated(prior) && prior < own && prior >> 32 == own >> 32
 }
 
 /// A page that a read returned, as [`Fencing::checked`] takes it: the read itself, which a re-read's reply holds,
@@ -2152,6 +2186,7 @@ impl Fencing {
         Ok(Self {
             shard: record.shard,
             own: session.get(),
+            prior: None,
             known: vec![None; usize::from(record.pages.get())],
             acknowledged: vec![false; usize::from(record.pages.get())],
             marks: vec![Marks::default(); usize::from(record.pages.get())],
@@ -2179,7 +2214,39 @@ impl Fencing {
         intervals: usize,
         rounds: usize,
     ) -> Result<Self, FenceRefused> {
+        let fencing = Self::new(record, session, intervals).map_err(FenceRefused::Fencing)?;
+        fencing.passed(client, record, rounds)
+    }
+
+    /// [`Fencing::fenced`] for a restart whose bump replaced the tenure of session `prior`, under ADOPT-ON-READ's
+    /// premise, which the caller holds: that tenure ran in a process of the caller's host, and the process has
+    /// ended. A page whose read shows `prior` as its fence is adopted from that read, and every other page is
+    /// fenced by its write. A `prior` that is no activated session below `session` names no tenure this one
+    /// replaced, and the fencing then writes every page.
+    ///
+    /// # Errors
+    ///
+    /// As [`Fencing::fenced`].
+    pub fn restarted<S: Store, L: WatermarkLog>(
+        client: &mut Client<S, L>,
+        record: &ShardRecord,
+        (session, prior): (&Session, u64),
+        intervals: usize,
+        rounds: usize,
+    ) -> Result<Self, FenceRefused> {
         let mut fencing = Self::new(record, session, intervals).map_err(FenceRefused::Fencing)?;
+        fencing.prior = Some(prior).filter(|&prior| replaces(fencing.own, prior));
+        fencing.passed(client, record, rounds)
+    }
+
+    /// The passes of [`Fencing::fenced`] over `record`'s pages.
+    fn passed<S: Store, L: WatermarkLog>(
+        self,
+        client: &mut Client<S, L>,
+        record: &ShardRecord,
+        rounds: usize,
+    ) -> Result<Self, FenceRefused> {
+        let mut fencing = self;
         let mut calls = (rounds as u64).saturating_mul(fence_calls(record.pages));
         let started = client.pause(0);
         let mut most = fencing.known.len();
@@ -2417,7 +2484,9 @@ impl Fencing {
 
     /// Fences page `page`: reads it and writes it back with the tenure's session as its fence by an exact-version
     /// compare-and-swap on the read version, which confirms the fence when the read already shows it. The page's
-    /// blocked set enters the coverage only on that write's acknowledged success. A fenced page returns
+    /// blocked set enters the coverage only on that write's acknowledged success. A page whose read shows the
+    /// fence of the tenure this one's restart replaced is adopted from the read and takes no write
+    /// (ADOPT-ON-READ). A fenced page returns
     /// [`Progress::Done`] with no request. The step fences a read page whose fence holds epoch zero or is an
     /// activated session at or below the tenure's ([`Session::is_activated`]): a predecessor's or the tenure's own.
     /// Epoch zero is the fence of an empty page, which is zero, and of a seal: a generation at epoch zero, the value
@@ -2482,7 +2551,8 @@ impl Fencing {
     /// zero, as an empty page's fence and a seal do, or be an activated session ([`Session::is_activated`]); any
     /// other fence refuses the page as [`Withdraw::Malformed`].
     /// The first page that withdraws ends the reads: [`Client::read_until`] reads a group of pages at a time, and no
-    /// group is read behind the one that held that page. The step then writes each read page back with
+    /// group is read behind the one that held that page. The step then adopts each read page whose fence is the
+    /// replaced tenure's session from its read (ADOPT-ON-READ), and writes each other read page back with
     /// the tenure's session as its fence by an exact-version compare-and-swap on its read version. The returned
     /// [`Passed`] counts page writes and remaining unfenced input pages for this call.
     ///
@@ -2540,6 +2610,15 @@ impl Fencing {
         }
         if let Some(withdraw) = refusal {
             return self.latched(Err(withdraw));
+        }
+        // ADOPT-ON-READ: a page under the replaced tenure's fence is adopted from its read, and takes no write.
+        let prior = self.prior;
+        let (adopted, basis): (Vec<_>, Vec<_>) = basis
+            .into_iter()
+            .partition(|(_, read)| Some(read.value().fence) == prior);
+        Arc::make_mut(&mut self.coverage).reserve_for(adopted.iter().map(|(_, read)| read.value()));
+        for (page, read) in adopted {
+            self.adopt(page, read, false);
         }
         let own = self.own;
         let written = client.replace_within(
@@ -2685,7 +2764,7 @@ impl Fencing {
     ///
     /// [`Withdraw::Unpaired`], with nothing applied, when `reply` answers no request the fencing awaits. Otherwise
     /// the latched withdrawal; on a re-read, [`Withdraw::Store`] with [`StoreError::Regression`] for a read page
-    /// whose fence is below the tenure's session, whatever the page's form, then [`Fencing::checked`]'s errors, and
+    /// whose fence [`Fencing::below_fence`] names, whatever the page's form, then [`Fencing::checked`]'s errors, and
     /// then the same regression for a read page that breaks the successor rule over the known page, that is below the
     /// known version, or that is at it and differs from the known page;
     /// [`Withdraw::Store`] for a rejected follow-up saturated write and any other write error but
@@ -2743,8 +2822,8 @@ impl Fencing {
 
     /// `shown` reports `StoreError::Regression` from any write or re-read reply, regardless of the awaited step.
     /// For the awaited re-read of its page it reports a fence above the tenure's session as
-    /// [`Withdraw::NewerFence`], and as `StoreError::Regression` a fence below the tenure's session and a page that
-    /// [`Fencing::regressed`] names.
+    /// [`Withdraw::NewerFence`], and as `StoreError::Regression` a fence that [`Fencing::below_fence`] names and a
+    /// page that [`Fencing::regressed`] names.
     pub fn shown(&self, reply: &PageReply) -> Option<Withdraw> {
         let read = match &reply.answer {
             Answer::Written {
@@ -2765,14 +2844,24 @@ impl Fencing {
             _ => return None,
         };
         let (page, fence) = (reply.page, read.value().fence);
+        let regression = Regression::Value(Key::Page(self.shard, page));
+        let regression = Some(Withdraw::Store(StoreError::Regression(regression)));
         match fence.cmp(&self.own) {
             std::cmp::Ordering::Greater => Some(Withdraw::NewerFence { page, fence }),
-            std::cmp::Ordering::Equal if !self.regressed(page, read.value()) => None,
-            std::cmp::Ordering::Less | std::cmp::Ordering::Equal => {
-                let regression = Regression::Value(Key::Page(self.shard, page));
-                Some(Withdraw::Store(StoreError::Regression(regression)))
-            }
+            std::cmp::Ordering::Less if self.below_fence(page, fence) => regression,
+            _ if !self.regressed(page, read.value()) => None,
+            _ => regression,
         }
+    }
+
+    /// Whether `fence`, which a re-read of page `page` shows, lies below the tenure's session and is not the fence
+    /// of the page's known value. A page the tenure wrote holds the tenure's session, so every lower fence is
+    /// named. A page that the tenure adopted on a read and has not written since (ADOPT-ON-READ) holds the
+    /// replaced tenure's fence: a write of the replaced tenure that committed behind the adopting read shows that
+    /// fence again, and the tenure's own write shows its session, so every other lower fence is named.
+    fn below_fence(&self, page: u16, fence: u64) -> bool {
+        let adopted = (self.known(page)).is_some_and(|known| known.value().fence == fence);
+        fence < self.own && !adopted
     }
 
     /// Whether [`Fencing::reread`] answers `value`, a page under the tenure's own fence, with a regression, the
@@ -2796,6 +2885,7 @@ impl Fencing {
             shard: self.shard,
             page,
             op,
+            fence: self.own,
             page_bytes: self.coverage.limits.page_bytes,
             index: self.take_index(page),
         }
@@ -2929,9 +3019,11 @@ impl Fencing {
 
     /// Applies a re-read of page `page`, which the tenure fenced; an unavailable read keeps the known value. Fences
     /// never decrease and a newer one withdraws; a read that shows a fence below the tenure's session on a page the
-    /// tenure fenced fails to show the tenure's fence write, a regression. The fence is tested ahead of the page's
-    /// form: a read page below the tenure's session answers the regression whatever else it holds, and every other
-    /// read takes the form check ([`Fencing::checked`]). So an accepted read shows the tenure's own fence. A read
+    /// tenure wrote fails to show the tenure's write, a regression, and so does a read below the tenure's session
+    /// that shows another fence than the one a page adopted on a read holds ([`Fencing::below_fence`]). The fence
+    /// is tested ahead of the page's form: such a read answers the regression whatever else it holds, and every
+    /// other read takes the form check ([`Fencing::checked`]). So an accepted read shows the tenure's own fence,
+    /// or the replaced tenure's on a page the tenure adopted on a read and has not written. A read
     /// that breaks the successor rule over the page's known value, one that admits a version the known value blocks
     /// among them, is a regression as well: the tenure keeps the known value and withdraws. After a
     /// failed condition the read becomes the known value and its blocked set enters the coverage. After a size
@@ -2956,10 +3048,7 @@ impl Fencing {
     ) -> Result<Cover, Withdraw> {
         let regression = Regression::Value(Key::Page(self.shard, page));
         let regressed = Err(Withdraw::Store(StoreError::Regression(regression)));
-        if read
-            .as_ref()
-            .is_ok_and(|read| read.value().fence < self.own)
-        {
+        if (read.as_ref()).is_ok_and(|read| self.below_fence(page, read.value().fence)) {
             return regressed;
         }
         let read = self.checked(page, read)?;

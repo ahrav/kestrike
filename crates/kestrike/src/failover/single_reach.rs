@@ -386,7 +386,7 @@ impl Restart<'_> {
             client,
             (committed.read(), &volume),
             (session, fenced, volume.recorded_pairs(), attach),
-            self.intervals,
+            (self.intervals, None),
         )
         .map_err(|refused| bumped(SingleReachCheck::Coverage(refused)))?;
         Ok((Acquired::new(restarted), committed))

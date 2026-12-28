@@ -541,7 +541,7 @@ impl<'a> Takeover<'a> {
             client,
             (&current, volume.value()),
             (session, fenced, recorded, pin.1),
-            self.restart.intervals,
+            (self.restart.intervals, None),
         )
         .map_err(|refused| refuse(Check::Coverage(refused)))
     }

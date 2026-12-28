@@ -1,5 +1,5 @@
-//! A page's blocked set enters a tenure's coverage only from the tenure's own acknowledged write, and every
-//! acknowledged entry reaches each later tenure that fenced every page.
+//! A page's blocked set enters a tenure's coverage only from the tenure's own acknowledged write or from the read
+//! that ADOPT-ON-READ admits, and every acknowledged entry reaches each later tenure that fenced every page.
 
 use std::num::{NonZeroU16, NonZeroU32};
 
@@ -2529,4 +2529,164 @@ fn a_new_key_on_a_full_page_of_separate_touching_intervals_saturates_ahead_of_it
     ));
     let stored = page(&store, 0);
     assert!(stored.saturated && stored.entries.is_empty());
+}
+
+/// The fencing of a restart under `session` whose bump replaced the tenure of `prior`.
+fn restarted(client: &mut Client<Shared, MemLog>, session: &Session, prior: &Session) -> Fencing {
+    Fencing::restarted(client, &record(), (session, prior.get()), INTERVALS, 4).unwrap()
+}
+
+fn page_commits(store: &Shared) -> [usize; 2] {
+    [commits(store, 0), commits(store, 1)]
+}
+
+/// ADOPT-ON-READ: behind a tenure whose fence both pages show, a restart commits no page write, leaves both fences
+/// as that tenure wrote them and holds the entry that tenure acknowledged. Its known values come from reads, so
+/// COMMITTED-REPEAT answers for none of them. A fencing that wrote each page, as [`Fencing::fenced`] does, would
+/// commit one write a page.
+#[test]
+fn a_restart_behind_the_tenure_that_fenced_each_page_adopts_them_on_reads_and_writes_none() {
+    let store = seeded();
+    let acknowledged = invalidated(&store, &earlier(), 0);
+    let before = page_commits(&store);
+    let mut client = process(&store, &MemLog::default());
+    let adopted = restarted(&mut client, &later(), &earlier());
+    assert!(adopted.complete());
+    assert!(covers(&adopted, acknowledged));
+    assert_eq!(page_commits(&store), before, "no page write");
+    for at in 0..2 {
+        assert_eq!(page(&store, at).fence, earlier().get(), "page {at}");
+    }
+    assert!(
+        !adopted.acknowledged_blocks(acknowledged),
+        "a value that a read gave stands for no acknowledged write of the tenure"
+    );
+}
+
+/// A page whose fence is not the replaced tenure's is fenced by a write, as every page of [`Fencing::fenced`]: the
+/// tenure of `later` ended with page 0 fenced and page 1 still under the fence of `earlier`, so the restart that
+/// replaces it adopts page 0 on its read and writes page 1. A fencing that adopted every page below its session
+/// would leave page 1 with no write.
+#[test]
+fn a_restart_writes_each_page_whose_fence_is_not_the_replaced_tenure_s() {
+    let store = seeded();
+    let acknowledged = invalidated(&store, &earlier(), 1);
+    let log = MemLog::default();
+    let mut client = process(&store, &log);
+    let mut ended = unfenced(&later());
+    assert_eq!(ended.fence(&mut client, 0), Ok(Progress::Done));
+    drop((ended, client));
+    let before = page_commits(&store);
+    let mut client = process(&store, &log);
+    let resumed = restarted(&mut client, &next(), &later());
+    assert!(resumed.complete());
+    assert!(covers(&resumed, acknowledged));
+    assert_eq!(page_commits(&store), [before[0], before[1] + 1]);
+    assert_eq!(page(&store, 0).fence, later().get());
+    assert_eq!(page(&store, 1).fence, next().get());
+}
+
+/// A session that no bump of the tenure's generation can have replaced adopts nothing: the tenure's own session, a
+/// later one, a session of another generation and a value that is no activated session each leave the fencing to
+/// write both pages.
+#[test]
+fn a_restart_given_no_session_its_bump_can_have_replaced_writes_every_page() {
+    let other = session_of(4, 2);
+    for prior in [later().get(), next().get(), other, 0, earlier().get() + 1] {
+        let store = seeded();
+        let mut client = process(&store, &MemLog::default());
+        drop(fenced(&mut client, &earlier()));
+        let before = page_commits(&store);
+        let held = (&later(), prior);
+        let fencing = Fencing::restarted(&mut client, &record(), held, INTERVALS, 4).unwrap();
+        assert!(fencing.complete(), "prior {prior}");
+        assert_eq!(
+            page_commits(&store),
+            [before[0] + 1, before[1] + 1],
+            "prior {prior}"
+        );
+    }
+}
+
+/// Every coverage write states the tenure's session as its fence, so a page adopted on a read carries the tenure's
+/// fence from its first coverage write, whose acknowledged success is the INVALIDATE's acknowledgment point
+/// (ACK-ON-COMMIT). The page the tenure did not write keeps the replaced tenure's fence. A write that kept its
+/// basis's fence would commit page 1 under the fence of `earlier`.
+#[test]
+fn a_page_adopted_on_a_read_takes_the_tenure_s_fence_with_its_first_coverage_write() {
+    let store = seeded();
+    let mut client = process(&store, &MemLog::default());
+    drop(fenced(&mut client, &earlier()));
+    let mut adopted = restarted(&mut client, &later(), &earlier());
+    let held = entry(1, 20, 29);
+    assert_eq!(adopted.cover_page(&mut client, &[held]), Ok(Progress::Done));
+    assert_eq!(page(&store, 1).fence, later().get());
+    assert_eq!(page(&store, 0).fence, earlier().get());
+    assert_eq!(decode_entries(&page(&store, 1).entries).unwrap(), [held]);
+    assert!(adopted.acknowledged_blocks(held));
+}
+
+/// A coverage write that the ended tenure submitted commits behind the restart's adopting read: nobody
+/// acknowledged its INVALIDATE, and the restart's coverage does not hold its entry. The restart's next write of
+/// that page fails its condition, its re-read shows the replaced tenure's fence over the moved version and is
+/// adopted with the late entry, and the write behind it commits both entries under the restart's fence. A re-read
+/// that answered every fence below the tenure's session as a regression would withdraw the restart here.
+#[test]
+fn a_write_of_the_ended_tenure_that_commits_behind_the_adopting_read_is_carried_at_the_next_write()
+{
+    let store = seeded();
+    let mut old = process(&store, &MemLog::default());
+    let mut ended = fenced(&mut old, &earlier());
+    let late = entry(1, 5, 9);
+    let in_flight = ended.cover_begin(&[late]).unwrap().unwrap();
+    let mut client = process(&store, &MemLog::default());
+    let mut adopted = restarted(&mut client, &later(), &earlier());
+    assert!(!covers(&adopted, late));
+    let before = commits(&store, 1);
+    drop(in_flight.run(&mut old));
+    assert_eq!(commits(&store, 1), before + 1, "the late write committed");
+    assert_eq!(page(&store, 1).fence, earlier().get());
+    let mut held = entry(1, 20, 29);
+    held.0[31] ^= 1;
+    let request = adopted.cover_begin(&[held]).unwrap().unwrap();
+    let Ok(Cover::Next(reread)) = adopted.cover_end(request.run(&mut client)) else {
+        panic!("the write on the adopted version fails its condition");
+    };
+    let rebased = adopted.cover_end(reread.run(&mut client));
+    assert!(matches!(rebased, Ok(Cover::Rebased)), "{rebased:?}");
+    assert!(covers(&adopted, late), "the re-read carries the late entry");
+    assert_eq!(adopted.cover_page(&mut client, &[held]), Ok(Progress::Done));
+    let stored = page(&store, 1);
+    assert_eq!(stored.fence, later().get());
+    assert_eq!(decode_entries(&stored.entries).unwrap(), [late, held]);
+}
+
+/// On a page adopted on a read, a re-read that shows a fence below the tenure's session other than the adopted
+/// one is a regression: the store holds page 1 again under the zero fence of an empty page, at a later version.
+/// A re-read that accepted every fence below the tenure's session on such a page would adopt that value.
+#[test]
+fn a_reread_of_an_adopted_page_under_another_fence_below_the_session_is_a_regression() {
+    let store = seeded();
+    let mut client = process(&store, &MemLog::default());
+    drop(fenced(&mut client, &earlier()));
+    let mut adopted = restarted(&mut client, &later(), &earlier());
+    let known = adopted.known(1).unwrap().version();
+    let unfenced = Write::Exact {
+        expect: known,
+        value: CoveragePage::default().encode(),
+    };
+    let key = Key::Page(shard(), 1);
+    assert!(matches!(
+        store.clone().write(&key, &unfenced),
+        Outcome::Committed(_)
+    ));
+    let request = adopted.cover_begin(&[entry(1, 20, 29)]).unwrap().unwrap();
+    let Ok(Cover::Next(reread)) = adopted.cover_end(request.run(&mut client)) else {
+        panic!("the write on the adopted version fails its condition");
+    };
+    let regression = StoreError::Regression(Regression::Value(key));
+    assert_eq!(
+        adopted.cover_end(reread.run(&mut client)).err(),
+        Some(Withdraw::Store(regression))
+    );
 }

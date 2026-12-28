@@ -1369,7 +1369,7 @@ impl ShardRecord {
         })
     }
 
-    fn current_session(&self) -> u64 {
+    pub(crate) fn current_session(&self) -> u64 {
         session_of(
             self.generation.get() as u32,
             self.attempts.saturating_mul(2),

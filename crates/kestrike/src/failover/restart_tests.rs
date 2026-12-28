@@ -3511,6 +3511,65 @@ fn a_restart_fences_the_coverage_pages_and_carries_the_records_warm_source() {
     assert_eq!(shard_now(&held), suffix_only, "the record is unchanged");
 }
 
+/// OWN-ARM-ADOPTS: under `run_adopting`, a restart behind the tenure of its own host whose fence each page shows
+/// commits no page write and leaves the fences as that tenure wrote them, and its fencing holds its coverage under
+/// its own session. The adopting restart behind that one finds the pages under a fence two tenures back, which is
+/// not the fence of the tenure its bump replaced, and writes each page. `run` behind that one writes each page
+/// again, though each shows the fence of the tenure it replaced. An adopting restart that wrote every page would
+/// commit a write a page at the second run, and one that adopted every page below its session would commit none
+/// at the third.
+#[test]
+fn a_restart_behind_its_host_s_own_tenure_adopts_on_reads_the_pages_that_tenure_fenced() {
+    let store = store(shard_record(2), volume_record());
+    let pages = shard_now(&store).pages.get();
+    let commits = |store: &Shared| -> Vec<usize> {
+        let committed = |at| store.0.borrow().commit_count(&Key::Page(shard(), at));
+        (0..pages).map(committed).collect()
+    };
+    let adopting = |store: &Shared| {
+        let mut card = Card::new();
+        let run = restart().run_adopting(&mut client(store), &sample(), &mut card);
+        assert_eq!(card.log, FULL);
+        run.unwrap()
+    };
+    let once_more = |counts: &[usize]| -> Vec<usize> { counts.iter().map(|n| n + 1).collect() };
+    let first = reach_fb(&store, &mut Card::new(), &sample());
+    let fenced = vec![first.session().get(); usize::from(pages)];
+    assert_eq!(fences(&store), fenced);
+    let written = commits(&store);
+    let second = adopting(&store);
+    assert!(!second.lineage());
+    assert!(second.session().get() > first.session().get());
+    assert!(second.fencing().coverage().is_some());
+    assert_eq!(second.fencing().session(), second.session().get());
+    assert_eq!(
+        commits(&store),
+        written,
+        "the second restart writes no page"
+    );
+    assert_eq!(fences(&store), fenced);
+    let third = adopting(&store);
+    assert!(third.fencing().coverage().is_some());
+    let rewritten = once_more(&written);
+    assert_eq!(
+        commits(&store),
+        rewritten,
+        "the third writes each page once"
+    );
+    let fenced = vec![third.session().get(); usize::from(pages)];
+    assert_eq!(fences(&store), fenced);
+    let fourth = reach_fb(&store, &mut Card::new(), &sample());
+    assert_eq!(
+        commits(&store),
+        once_more(&rewritten),
+        "`run` writes each page"
+    );
+    assert_eq!(
+        fences(&store),
+        vec![fourth.session().get(); usize::from(pages)]
+    );
+}
+
 /// The restart over a record whose page cap lies one byte below the encoded empty page refuses `Coverage` behind
 /// its read of the local record, by the judgment its fencing makes of the cap: no flip, the step-1 tenure as the
 /// recovery hint, no device command, no bump and no page write.

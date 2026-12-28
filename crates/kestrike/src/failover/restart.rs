@@ -53,7 +53,7 @@
 //!    reads the shard record again, and that read must still name the bumped tenure and this active volume: its
 //!    preempt named another host's key, and a takeover can commit over the bumped tenure while that preempt runs.
 //!    Step 2's two last checks judge that read's record again (LAST-READ-JUDGED).
-//! 9. `Fencing::fenced` fences every coverage page under the new session, so the acknowledged invalidations precede the tenure's service. In the lineage arm, [`WarmSource`] takes the checkpoint, cut and ancestry from the shard record reread after Report #2. Otherwise, it takes them from the record committed by step 6, whose bump changes only `E` from step 1.
+//! 9. `Fencing::fenced` fences every coverage page under the new session, so the acknowledged invalidations precede the tenure's service. Under [`Restart::run_adopting`], outside the lineage arm, the fencing is `Fencing::restarted` under the session of the record that step 1 read: it adopts from its read each page whose fence is that session and writes each other page (OWN-ARM-ADOPTS). In the lineage arm, [`WarmSource`] takes the checkpoint, cut and ancestry from the shard record reread after Report #2. Otherwise, it takes them from the record committed by step 6, whose bump changes only `E` from step 1.
 //!
 //! Invariants:
 //!
@@ -104,6 +104,18 @@
 //!   stays active through host-local faults.
 //! - ACTIVATION-INERT: the sequence reads and writes no activation unit; its authority is its own acknowledged bump,
 //!   so an activation record, of any tenure, changes nothing it decides.
+//! - OWN-ARM-ADOPTS: under [`Restart::run_adopting`], outside the lineage arm, step 9 gives its fencing the session
+//!   of the record that step 1 read, and the fencing adopts from its read a page whose fence is that session
+//!   (ADOPT-ON-READ of
+//!   `storage::cache::coverage`). The fence on such a page is the write of a tenure that reached its own step 9
+//!   under that session, so that tenure passed its fencing boundary as the reservation's holder behind its own
+//!   acknowledged shard-record write; step 1 read the record at that session under this host, and Report #1 showed
+//!   this host's pair as the one holder, so that tenure was this host's. That its process has ended is the
+//!   premise the caller holds: step 3 refuses a device that a live earlier incarnation holds, and a supervisor
+//!   starts an incarnation only behind the end of the one before it (ONE-AT-A-TIME of `host::supervise`). An
+//!   ended process acknowledges no INVALIDATE, so a coverage write of its that commits behind the fencing's read
+//!   carries no acknowledged entry. The lineage arm and a takeover, whose predecessor another host ran, write
+//!   every page, and so does [`Restart::run`], which every start of this tree calls.
 //! - LAST-READ-JUDGED: in the lineage arm step 9 fences the pages and reads the warm source of the record the shard
 //!   read behind Report #2 returned, so step 2's two last checks (`completable`) judge that record ahead of step 9.
 //!   A record replaced at the bumped tenure behind the bump that names a checkpoint the volume record's layout
@@ -595,15 +607,23 @@ impl Restarted {
     /// `record` names under `volume`'s layout, and carries that layout for an attach with no warm source. It judges
     /// the page cap through its fencing and the checkpoint against the layout nowhere: its caller judges the
     /// checkpoint `record` names against a layout ahead of the call (`layout_holds`), the takeover and the lineage
-    /// arm against `volume`'s own on the read that returned `record` (LAST-READ-JUDGED).
+    /// arm against `volume`'s own on the read that returned `record` (LAST-READ-JUDGED). With `prior`, the session
+    /// of the tenure the caller's bump replaced, the fencing adopts a page under that fence from its read
+    /// (OWN-ARM-ADOPTS); with `None` it writes every page.
     pub(super) fn complete<S: Store, L: WatermarkLog>(
         client: &mut Client<S, L>,
         (read, volume): (&Read<ShardRecord>, &VolumeRecord),
         (session, fenced, recorded, attach): (Session, Fenced, Vec<Pair>, Option<u32>),
-        intervals: usize,
+        (intervals, prior): (usize, Option<u64>),
     ) -> Result<Self, FenceRefused> {
         let record = read.value();
-        let fencing = Fencing::fenced(client, record, &session, intervals, FENCE_ROUNDS)?;
+        let fencing = match prior {
+            Some(prior) => {
+                let held = (&session, prior);
+                Fencing::restarted(client, record, held, intervals, FENCE_ROUNDS)?
+            }
+            None => Fencing::fenced(client, record, &session, intervals, FENCE_ROUNDS)?,
+        };
         let coverage = fencing
             .shared()
             .expect("a complete fencing of a tenure not withdrawn holds its coverage");
@@ -658,6 +678,32 @@ impl Restart<'_> {
         client: &mut Client<S, L>,
         local: &impl LocalSource,
         device: &mut D,
+    ) -> Result<Restarted, Refused> {
+        self.run_by(client, local, device, false)
+    }
+
+    /// [`Restart::run`] with step 9 under OWN-ARM-ADOPTS: outside the lineage arm the fencing adopts from its read
+    /// each page whose fence is the session of the record that step 1 read, and writes each other page. The caller
+    /// holds the premise OWN-ARM-ADOPTS names: the process that ran this host's tenure of that session has ended.
+    ///
+    /// # Errors
+    ///
+    /// As [`Restart::run`].
+    pub fn run_adopting<S: Store, L: WatermarkLog, D: Device>(
+        &self,
+        client: &mut Client<S, L>,
+        local: &impl LocalSource,
+        device: &mut D,
+    ) -> Result<Restarted, Refused> {
+        self.run_by(client, local, device, true)
+    }
+
+    fn run_by<S: Store, L: WatermarkLog, D: Device>(
+        &self,
+        client: &mut Client<S, L>,
+        local: &impl LocalSource,
+        device: &mut D,
+        adopts: bool,
     ) -> Result<Restarted, Refused> {
         #[cfg(test)]
         if tests::planted(tests::Plant::StartBeforeRecords) {
@@ -848,11 +894,13 @@ impl Restart<'_> {
         } else {
             committed
         };
+        // OWN-ARM-ADOPTS: the record step 1 read names this host at the session its bump replaced.
+        let prior = (adopts && !arm).then(|| shard.value().current_session());
         let restarted = Restarted::complete(
             client,
             (&read, &volume),
             (session, fenced, recorded, pin.1),
-            self.intervals,
+            (self.intervals, prior),
         )
         .map_err(|refused| refuse(Check::Coverage(refused)))?;
         Ok(Restarted {

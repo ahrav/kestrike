@@ -129,6 +129,42 @@ fn a_handoff_target_bumps_registers_rereads_and_preempts_the_recorded_predecesso
     assert_eq!(holders, [own()]);
 }
 
+/// OWN-ARM-ADOPTS ends at the lineage arm. Every page shows the fence of the tenure that the handoff target's bump
+/// replaces, which the predecessor's host ran, and the target under `run_adopting` writes each page once, under
+/// its own session. A restart that adopted in the arm would leave each page under the predecessor's fence, with
+/// no write.
+#[test]
+fn a_handoff_target_under_run_adopting_writes_every_page_in_the_lineage_arm() {
+    use crate::failover::records::CoveragePage;
+    let store = seeded(shard_record(5), handed());
+    let record = shard_now(&store);
+    let pages = usize::from(record.pages.get());
+    let replaced = record.current_session();
+    for at in 0..record.pages.get() {
+        let mut writer = client(&store);
+        let read = (writer.read::<CoveragePage>(Key::Page(shard(), at))).unwrap();
+        let fenced = CoveragePage {
+            fence: replaced,
+            ..read.value().clone()
+        };
+        writer.replace(&read, fenced).unwrap();
+    }
+    assert_eq!(fences(&store), vec![replaced; pages]);
+    let commits = |store: &Shared| -> Vec<usize> {
+        let committed = |at| store.0.borrow().commit_count(&Key::Page(shard(), at));
+        (0..record.pages.get()).map(committed).collect()
+    };
+    let before = commits(&store);
+    let mut card = predecessor_holds();
+    let run = restart().run_adopting(&mut client(&store), &sample(), &mut card);
+    let restarted = run.unwrap();
+    assert!(restarted.lineage());
+    assert_eq!(card.log, UNLISTED);
+    let once_more: Vec<usize> = before.iter().map(|n| n + 1).collect();
+    assert_eq!(commits(&store), once_more);
+    assert_eq!(fences(&store), vec![restarted.session().get(); pages]);
+}
+
 /// A bump refused on its condition and a bump of unknown outcome issue no Register and no preempt and hold with no
 /// flip: the refusal names the step-1 target, and the unknown one the same target, since its commit is unproven. A
 /// rerun over the record either outcome left takes the arm at the next `E` and reaches FB.
