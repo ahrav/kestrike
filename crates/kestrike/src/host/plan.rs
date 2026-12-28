@@ -990,6 +990,8 @@ impl Plan {
     ///
     /// In this order, each with the keys it names (KEYS-NAMED):
     ///
+    /// - `of` returns a refusal keyed by `owners` when the count exceeds [`AttachShape::owners_most`] for the
+    ///   device kind.
     /// - The two keys of the volume's rate and the Report deadline's key for a stated rate the attach shape's
     ///   rule refuses, in the plan's words with both numbers: a rate that ends fewer commands in half the
     ///   Report deadline than the kind's table holds, and grants that leave a member under the kind's shape.
