@@ -256,7 +256,7 @@ there where it is absent. `quint-check cases` starts neither program and
 makes none of these checks.
 
 The tool `quint-check` runs on Linux. `scripts/tool.sh` builds it with the
-pinned Rust toolchain. `quint-check cases` lists the 3,059 cases from all 47
+pinned Rust toolchain. `quint-check cases` lists the 3,075 cases from all 47
 families in declaration order, each with its input texts; `cases --fields`
 lists them without the texts, and `cases --case NAME` lists the named cases
 alone. The `--fields` form alone adds the member `stepped` to each case: for
@@ -4713,7 +4713,7 @@ apply the same records only where a tenure's blocks land in LSN order, no
 block lands behind a recovery, the load that raised the end installed over
 no damage, and no block that load took for a hole reads whole later.
 
-### Replay against the suffix log
+### Replay against the suffix log and its store steps
 
 `crates/kestrike/src/storage/suffix_replay_fixtures` holds thirty directed
 traces of the unchanged model, 369 steps together: the recipe of each
@@ -4728,20 +4728,51 @@ pick one of two pending blocks at a `complete`; at seven more seeds, each
 `0x10000` above the one before, those five recipes gave the same states.
 
 `crates/kestrike/src/storage/suffix_replay_tests.rs` replays the opening steps
-of each: it drives a `SuffixLog` through each trace up to its first step other
-than a `fill`, `evict`, `replace`, `seal`, `land` or `complete`, and compares
-130 of the 369 steps, in twenty-nine traces. Of `handoffResumeAdmitsFill`,
-which opens with `stopFills`, the initial state alone is compared. No trace
-is driven to its last state, and 104 later steps of those six actions
-stand behind a stop. An append is `frame` and `record` with an INSERT,
-a REMOVE or a REPLACE, `seal` is `seal_cut`, `land` is `take_within` with
-the block copied to the unit the log maps it to, and `complete` is that and
-`written`. The log opens at the model's start, session 2 from LSN 0 to the
-reserved end 3, which it excludes, over a layout of four delta blocks. The
-model lacks a queue bound, a flush interval, a stall bound and a recovery I/O
-share, so the log's stand out of reach: each take gets a new share at tick 0
-that holds the block. The region is a byte image, a double of the device, and
-each block is packed and read under `BlockWrite::Atomic` alone, so nothing
+of each: it drives a `SuffixLog` and the store's record through each trace up
+to its first step that it has no call for, and compares 221 of the 369 steps,
+in twenty-nine traces. Of `handoffResumeAdmitsFill`, which opens with
+`stopFills`, the initial state alone is compared. `logFull` and
+`uncertifiedCap` are driven to their last state. The other runs stop ahead of a
+`corrupt`, a `lose` or a `stopFills`, and `frontierBehindHole` ahead of its
+ninth step, a `land` of block 2 while block 1 is pending: the log hands its
+writer the front block alone. 52 later steps of the driven actions stand behind
+a stop.
+
+An append is `frame` and `record` with an INSERT, a REMOVE or a REPLACE. Behind
+one the log takes, the capture is told, as recorded, of the member removed,
+its entry first (`Capture::removed`, `left`), and of the one that joined
+(`joined`). `seal` is `seal_cut`, `land` is `take_within` with the block copied
+to the unit the log maps it to, and `complete` is that and `written`. `certify`
+is `checkpoint::certify` at the log's durable prefix and then
+`SuffixLog::certified`. `extend` is `checkpoint::reserve_unbound` for one more
+block and then `SuffixLog::extend`. `startPass` is `Capture::start`, which seals
+the cut. `publishPass` takes the pass's step and slots, its side list and its
+proof (`Capture::batch`, `advance`, `take_saved`, `intact`), stages the entries
+in a free slot under the counter the start returned, lands and reads back each
+unit, calls `checkpoint::publish` and hands `SuffixLog::covered` the floor that
+the record settles. `publish` is `startPass` and `publishPass` in one step.
+
+The owner's `suffix_step` is not the call at an `extend`: where a certification
+and an extension are both due, one call of it tries one record write that raises
+both ends and, where that write is refused with no store error, goes on to
+certify and, on success, to reserve by separate calls.
+It and `open_suffix` would also refuse every bounds over the model's four
+blocks, since `SuffixBounds::least_region` is six. `reserve_unbound` is the test
+build's way to the store's reservation with the reservation's own checks, and
+no storage stands ahead of it, so `Storage::admits_layout` is not asked. No
+storage stands behind the pass either: the driver holds the members and picks
+those of the cut by the pass's step, so the owner's walk, its filter, its budget
+and its schedule are not shown.
+
+The log opens at the model's start, session 2 from LSN 0 to the reserved end 3,
+which it excludes, over a layout of four delta blocks. The store double's
+record holds that suffix and names an empty checkpoint at cut 0. The model
+lacks a queue bound, a flush interval, a stall bound and a recovery I/O share,
+so the log's stand out of reach: each take gets a new share at tick 0 that
+holds the block. It lacks the limits of a pass and of a reader too, and no
+driven step reaches one; the record `suffix-trace-correspondence` gives them.
+The image is a double of the device, and each block and checkpoint unit is
+packed and read under `BlockWrite::Atomic` alone, so nothing
 here speaks of the sealed encoding. The driver calls the log directly, below
 the owner's admission: a split record's entry names 600 extents, which the
 owner's publication path would refuse over this layout's entry cap of 41 rows
@@ -4756,7 +4787,17 @@ model's empty block and the bytes the image was made with. It compares the
 payload units held for a removal as `reusable` answers for the removal's
 position, with no right outstanding and admission open. The driver pairs each
 such unit with the position its append returned; no slot is retired, so no
-slot's stored position is read. Two values of the model are held to the driver
+slot's stored position is read. Of the store's record it compares the cut,
+whether it names a checkpoint, the tenure's own suffix and the chain ahead of
+it. From a publish on it compares the floor that the publish handed
+`SuffixLog::covered`, as `settled_floor` reads it from the record the publish
+committed, with the model's cut. The slot that record names is held to the
+tenure's possibly named set,
+which holds it alone: two values of the code, and no value of the trace, since
+the model has no slots. The entries that the slot reader loads from that slot,
+with none withheld, are compared with the model's `base`, and the model's phase,
+`serving` at every driven state, with the log's open admission. Two values of
+the model are held to the driver
 and to no answer of the log: `ev`, the name of the step's action or
 `refusedRange` behind an append, and `nextId`, one past the entries that the
 taken appends brought.
@@ -4784,44 +4825,76 @@ uncertified limit.
 A record split across two blocks moves the model's head at `seal`, where
 `record` seals and queues its first block and raises `head()` at the append:
 behind such an append (`splitCut` state 1, `splitTombFirstDamaged` and
-`splitTombLastDamaged` state 4) the log's head is the model's and that one
+`splitTombLastDamaged` state 4, `replaceOther` and `replaceWhole` state 5) the
+log's head is the model's and that one
 block. The count that `SuffixLog::queued` returns is the model's pending
 blocks, that early block, the open block where it holds a record, and the
 landed block behind a `land`, which the log holds as its outstanding write.
-One trace reaches a `land` (`splitCut` state 3). There the log hands out no
-block, and the front one is read once that state, the last the replay drives,
-is compared and the landed write acknowledged, which is no step of the model.
+Two driven prefixes reach a `land` (`splitCut` state 3, `replaceOther` state 7),
+each as its last step. There the log hands out no block.
+
+Behind the last driven state of a run, once it is compared, the replay reads
+what that state leaves unread in the log: it acknowledges the landed write,
+reads each block still pending as the front one and acknowledges it, and seals
+and reads a record that is still open. So the bytes of block 2 of
+`frontierBehindHole` and of the last record of six runs are compared there. None
+of these calls is a step of the model. No run leaves a split record open at its
+last driven state, so the seal of such a record behind that state and the read
+of its second block are shown by one control alone, at state 1 of `splitCut`. No
+run leaves a pending block and an open record there together, so no run and no
+control shows that the pending blocks are read ahead of that seal.
 
 A trace is held to its own recipe by the names of the recorded actions. A
 driven step takes its picks as Quint recorded them: the lane's runner holds
 each file to the recipe and the limit registered for its name, and the bytes
 made again hold the picks. Every other variable of the model is compared
 nowhere; the record `suffix-trace-correspondence` lists them. No step of
-the 130 disagrees.
+the 221 disagrees.
 
-The steps take `fill` 39 times, `evict` 4, `replace` 2, `seal` 43, `land`
-once and `complete` 41 times. Two appends are refused: the last `fill`
-of `logFull` at the reserved end and the `evict` of `uncertifiedCap`
-at the uncertified limit. No driven step moves the session, the start,
-the certified end, the reserved end or the capacity, so each is compared
-at its opening value, and no block takes an LSN above 2, so none wraps the
-region. Not reached are an append while a block is pending, a `complete`
-behind a `land`, a write of a split record's first block ahead of the `seal`,
-though the log hands it out from the append on, a REPLACE that fits one block,
-a refused `replace`, a refusal of a span that never fits, at the capacity or
-past both bounds, a refused I/O share and a charge kept past a failed write,
-since each take's share is new, and every action the driver has no step for:
-those of the store and of the pass, which this world does not hold; `corrupt`,
-for which the driver plants no fault; `lose`, which ends the tenure and with
+The steps take `fill` 51 times, `evict` 15, `replace` 4, `seal` 62, `land`
+twice, `complete` 57 times, `certify` 13, `extend` 4, `publish` 11, and
+`startPass` and `publishPass` once each. Two driven appends are refused: the
+third `fill` of `logFull` at the reserved end and the first `evict` of
+`uncertifiedCap` at the uncertified limit. The log takes the append of each
+behind the extension and the certification. The driven steps raise the
+certified end from 0 to 2 or 3, the reserved end from 3 to 4 and the cut from 0
+to 1 or 2. None moves the session, the start or the capacity, so each is
+compared at its opening value. At every compared state the model's chain is
+empty and its record names a checkpoint, and no checkpoint holds the entry of a
+split record. No driven block takes an LSN above 3, so none wraps the region.
+
+Not reached by a driven step are a `complete` behind a `land`, a write of a
+split record's first
+block ahead of the `seal`, though the log hands it out from the append on, a
+REPLACE that fits one block, a refused `replace`, a refusal of a span that
+never fits, at the capacity or past both bounds, a refused I/O share and a
+charge kept past a failed write, since each take's share is new. Of the driven
+store steps, none is taken while the open block holds a record, and no `certify`
+or `extend` while a block is pending, so nothing here tells the durable prefix
+from the head at a certification. No store write is refused or of unknown
+outcome. Each driven prefix publishes at most once, as its first store write, so
+no publish carries a raised end or settles the set over an earlier write, and
+none reaches the tenure's reserved end or raises the capacity: the tenure
+starts at 0, so `covered` leaves the capacity at every driven publish, and of
+its rule nothing more is shown. No member that joined behind a pass's start
+leaves while the pass is in flight, so the pass is shown to save a snapshot
+member's entry and never shown to save no other. The driver has no
+step for
+`corrupt`, for which it plants no fault; `lose`, which ends the tenure and with
 it the live log; `recover`, which opens a successor; `fallBack`, which drops
-the record behind a loss or a transfer; and those of the planned exit's
+the record behind a loss or a transfer; and the actions of the planned exit's
 machine.
 
 A driver that never tells the log of a completed block fails `tombLost`
 at state 3 on the durable prefix, and one that hands the log another version
 of an entry, or an entry on another unit, on two units, with a second extent
 on a model unit, under another key or under another id, fails it at state 2
-on the front block. One that removes
+on the front block. A record handed to the log under another version at the last
+append of `splitTombFirstDamaged` and of `frontierBehindHole` fails at the read
+behind their last driven states. A split record handed to the log with the last
+extent of its entry on another unit fails `splitCut`, which a control of its own
+drives to state 1 and no further, on block 1 at the read behind that state,
+where the record stands open. One that removes
 another version of an entry fails `sameLevelDamage` at state 5, one that hands
 the log a REPLACE as an INSERT, or lands a split record's second block under
 another sequence number, fails `splitTombFirstDamaged` at states 5 and 7, a
@@ -4833,16 +4906,30 @@ closed behind the first `fill` of `tombLost` holds no open record and fails
 at state 1 on the open record. A log
 closed ahead of the refused `fill` of `logFull` fails at state 10 on the
 cause, and a log under an uncertified limit of 4 takes the REMOVE that
-`uncertifiedCap` refuses at step 7. Each edit of the case's table to a
+`uncertifiedCap` refuses at step 7. One under a limit of 3 refuses the `fill`
+that `logFull` takes at step 12. A driver that makes no call at an `extend`
+fails `logFull` at state 11 on the reserved end, one that never tells the log
+of a certified end fails `uncertifiedCap` at state 8 on it, and one whose
+`certify` and `extend` reach the log and no record fails at both states on the
+stored suffix. A `publishPass` whose pass starts at its own head fails
+`publishAfterRecordedRemoval` at state 11 on the stored cut, and a pass that is
+not handed the entry a removal takes fails there on the checkpoint's entries. A
+log closed behind the `publish` of `tombLost` fails at state 4 on the phase, and
+a set with a slot more or over another slot there on the possibly named slots. A
+stage under another capture than its pass, a set that forgets the named slot
+ahead of the stage and a stage with an entry the slot reader withholds fail
+there too, the first two at the publish. A publish that hands the log a floor
+one block past the one its record settles fails there on the settled floor.
+Each edit of the case's table to a
 recorded state, one or more for each compared variable and one of them at the
-initial state, fails its trace at
-that state. A trace of another model text, step count or stop, one with a
+initial state, fails its trace at that state. A trace of another model text, step count or stop, one with a
 malformed value, and one that records another action than its recipe's, is
 refused by name.
 
 The `suffix-replay` case makes the traces again with `suffix_fixtures`,
 requires each to equal its committed fixture byte for byte and replays them;
-the runner holds its report to the 130 steps the family declares as driven.
+the runner holds its report to the 221 steps the family declares as driven.
+The 148 steps behind a stop are held to the model's bytes alone.
 Its result and its receipt state under `trace_bounds`, by the name of each
 trace, the `BOUND` and the `UNCERTIFIED` it ran under and, apart from them,
 the steps driven of it. They stand there in the place of the `constants` of
@@ -7171,44 +7258,69 @@ exactly the schedules these traces record.
 
 [window.qnt](window.qnt) models the client's receive core for one GET, as
 `FetchCore` in `crates/kestrike/src/net/fetch.rs` keeps it under the exchange
-in which a hit is its DATA frames alone: the manifest the first fragment that
-fits binds, the fragments held in the window, handed to the application and
-released, the grant, the request's one outcome and the final ACK behind
-`Complete`. Its family in
-[the case dispatch](../crates/kestrike-tools/src/quint_check/dispatch.rs) is `window`. It restates six rules of that
-core, each of which the code checks with a refusal, and claims nothing
-stronger: a fragment is accepted only at or above the receipt base and below
-the grant; the first fragment that fits binds the manifest its header names,
-nothing is held before it, and a later fragment naming another manifest is
-dropped; only fragments below the base are handed out, in order; success is
-every fragment of one manifest; a request that ends otherwise after a
-fragment was handed out ends `Incomplete`; and a decided request retires once
-its CANCEL or its final ACK went out.
+in which a hit is its DATA frames alone, and the wire slot behind the
+request's `Complete`: the manifest the first fragment that fits binds, the
+fragments held in the window, handed to the application and released, the
+grant, the request's one outcome, the final ACK in the record the client
+keeps of the ended request, the GET of the slot's next request and the
+owner's record of the request with its retries. Its family in
+[the case dispatch](../crates/kestrike-tools/src/quint_check/dispatch.rs) is `window`. It restates five rules of that
+core, each of which the code checks with a refusal, and five rules of the
+slot behind the outcome, and claims nothing stronger. Of the core: a
+fragment is accepted only at or above the receipt base and below the grant;
+the first fragment that fits binds the manifest its header names, nothing is
+held before it, and a later fragment naming another manifest is dropped;
+only fragments below the base are handed out, in order; success is every
+fragment of one manifest; and a request that ends otherwise after a fragment
+was handed out ends `Incomplete`. Of the slot: `close` retires a decided
+request once its CANCEL went out and waits for no ACK; a retired request
+owes the final ACK of its kept record alone, and only until the slot's next
+request begins; with no frame refused, lost or late the owner's record of the
+ended request is gone within two polls behind the outcome; the owner's
+ladder climbs one rung at most for each such frame, and its last rung ends
+the record; and no ACK of the ended request is taken for the request that
+uses the slot next.
 
 The finite instance is one request of three fragments through a window of
 two, under two manifests, `A` and `B`, of three fragments each, and a third,
-`Big`, above the GET's caps. Each step is one call on the core or one owner
-frame, and its event records what the call shows:
+`Big`, above the GET's caps, on one wire slot whose next request is its GET
+alone. Each step is one call on the core, one owner frame or one of the
+owner's timers, and its event records what the call shows:
 
-- `poll` folds the released grant in and sends the one due frame: a CANCEL,
-  a GET until a fragment binds the manifest, or an ACK with the receipt base
-  and the grant, which behind `Complete` is the final one. The transport
-  takes the frame or refuses it, which leaves it due.
+- `poll` folds the released grant in and sends the one due frame: a live
+  request's CANCEL, its GET until a fragment binds the manifest or its ACK
+  with the receipt base and the grant; behind those the final ACK of the kept
+  record once it is due; and behind that the GET of the slot's next request.
+  The transport takes the frame or refuses it, which leaves it due.
+  `pollHeld` is a poll whose frame the transport takes and the link holds
+  back: a final ACK held back may still reach the owner, and a GET held back
+  is due again.
 - `data` and `error` deliver one owner frame. A DATA frame binds the manifest
   it names where none is bound and it fits the window, ends the request where
   that manifest is `Big`, is held under the bound manifest, or is dropped. The
   fragment that brings the receipt base to the fragment count decides
-  `Complete` in its own step and leaves the final ACK due. A fragment that
-  binds above the base leaves the ACK to the base, the credit rule and the
-  retry timer, and a resent fragment below the base makes the ACK due
-  again, behind `Complete` as well. An ERROR is a miss,
-  a pressure refusal or a failure.
+  `Complete` in its own step: the final ACK enters the kept record, where it
+  waits out one gap wait, and the owner awaits it. A fragment that binds
+  above the base leaves the ACK to the base, the credit rule and the retry
+  timer, and a resent fragment below the base makes the ACK due again.
+  Behind `Complete` every DATA frame names the kept record while the client
+  keeps it, and the final ACK is due at once. An ERROR is a miss, a pressure
+  refusal or a failure.
 - `take` hands the application the next fragment in order, `release` drops
-  the application's lease of a fragment, `cancel` ends the request and
-  `close` retires it once it is decided and its CANCEL or its final ACK went
-  out.
-- `retry` is the retry timer, which runs while the request is undecided,
-  `deadline` the request's deadline and `endSession` the end of its session.
+  the application's lease of a fragment and `cancel` ends the request.
+  `close` retires a decided request once its CANCEL went out; behind
+  `Complete` it retires at once, whatever the kept record owes. `open`
+  begins the slot's next request once the request retired: the client drops
+  the kept record, whatever it owes, and the next request's GET is due.
+- `arrive` delivers a final ACK that the link held back. The owner's record
+  takes it while it awaits it, and a slot that binds the next request drops
+  it as an older generation's.
+- `resend` is the owner's retry timer behind a receipt it awaits. It resends
+  one frame, which names the kept record unless the link loses it, and past
+  its last retry it ends the record.
+- `retry` is the client's retry timer, which runs while the request is
+  undecided, `deadline` the request's deadline and `endSession` the end of
+  its session, which forgets the kept record.
 
 The model keeps the credit rule that decides when a grant raised by releases
 goes out by itself: the highest fragment received, the base and the grant
@@ -7219,22 +7331,48 @@ The code also sends that grant once where it reaches the manifest's last
 fragment and the advertised grant does not; at this instance low credit covers
 each such state.
 
+Behind the outcome the model counts the client's polls while the owner
+awaits the final ACK (`age`) and, among them, the frames the transport
+refused and the link lost or held back (`lost`). The gap wait is one poll:
+the first poll behind the outcome ends it, and the next
+sends the ACK. The owner's retry is due `RETRY = 2` polls behind the outcome
+and behind each earlier retry, and its ladder holds `RUNGS = 2` retries.
+
 Abstractions:
 
-- The owner is the environment: any frame may arrive in any state, under
-  any of the three manifests. Frames whose index, offset or length disagree
-  with the manifest they name are not modeled, because the frame parser
-  refuses them before the core.
+- Ahead of the outcome the owner is the environment: any frame may arrive in
+  any state, under any of the three manifests. Frames whose index, offset or
+  length disagree with the manifest they name are not modeled, because the
+  frame parser refuses them before the core.
 - A fragment binds the manifest whether or not a GET of the request stands
   with the transport. The code drops a fragment that arrives while the
   request's first GET is still due and leaves the request as it stands.
-- The model ends at the request's retirement. The record a client keeps of
-  a retired request, and the frames it sends again from that record, are
-  outside it.
-- Time is the three timer actions. The resend budget and its doubling wait,
-  the gap ACK's wait and receipt mask, receive-pool pressure, fragment bytes
-  and lengths, the wire identity and a second request are omitted.
-- `foreign` is history the invariants read; production keeps no such flag.
+- Behind the outcome the owner is its record of the request and its retry
+  ladder. Its retry is one frame that names the request: which fragment it
+  carries, the last sent one on the first retry since progress and the
+  fragments from the base on the second, is the serve core's rule, and the
+  kept record answers either in the same way. The owner's record of a request
+  that ends otherwise is not modeled, and `record` reads `serving` for it.
+- A poll stands for one gap wait of the client's time. The code's gap wait
+  is a time, within which a client may turn many times, and the doubling of
+  the owner's retry wait is omitted.
+- The final ACK and the slot's next GET reach the owner in the poll that
+  sends them unless the link holds the frame back. One held final ACK is
+  kept at most, and a GET held back never arrives: the next poll sends it
+  again, where the code waits for the next request's retry timer.
+- The slot's next request is its GET alone, where the code drops the kept
+  record at the admission of any request on the wire slot. Its fragments,
+  its ACKs, its outcome and a second kept record are omitted, so every ACK
+  of the model is the ended request's.
+- The kept record of a request that ended with a CANCEL, from which the
+  client sends the CANCEL again, is omitted.
+- The owner's record of a request whose session ended is outside the model.
+- Time ahead of the outcome is the three timer actions. The resend budget
+  and its doubling wait, the gap ACK's wait and receipt mask, receive-pool
+  pressure, fragment bytes and lengths and the wire identity's fields are
+  omitted.
+- `foreign` and `crossed` are history the invariants read; production keeps
+  no such flag.
 
 | Property | Guarantee |
 |---|---|
@@ -7243,30 +7381,47 @@ Abstractions:
 | `InOrder` | The fragments handed out are those below the receipt base, in order. |
 | `CompleteNeedsAll` | `Complete` follows a bound manifest and a base at the fragment count. |
 | `ExposedIsIncomplete` | A miss, a pressure refusal or a failure is the outcome only when no fragment was handed out, and `Incomplete` only when one was. |
-| `ClosedOwesNothing` | A retired request has no CANCEL and no ACK due. |
+| `SlotFreeAtOutcome` | `close` leaves a request live only while it is undecided or its CANCEL is due: no final ACK holds the slot. |
+| `ClosedOwesOneAck` | A retired request owes no CANCEL, no GET and no ACK of its own. The kept record stands behind `Complete` alone, and only until the slot's next request begins. |
+| `RecordEndsInBound` | While no frame was refused, lost or held back, the owner awaits the final ACK for fewer than `QUIET = 2` polls behind the outcome. |
+| `RecordEndsInLadder` | The owner's retries number at most the frames refused, lost or held back and at most `RUNGS`, and a record that the ladder ended lost more than `RUNGS` frames. |
+| `AckNamesItsGet` | No ACK of the ended request is taken for the request that uses the slot next. |
 
 [The window family](../crates/kestrike-tools/src/quint_check/window.rs) checks `safety`, the conjunction of the
-six, with the free scheduler at `BOUND = 14` steps. Forty-one reachability
+ten, with the free scheduler at `BOUND = 16` steps. Sixty reachability
 witnesses, each checked as the inverted invariant `not(witness)` at
-`BOUND = 14`, reach every action and every result an action records, among
+`BOUND = 16`, reach every action and every result an action records, among
 them a first fragment that binds the manifest above the base, a fragment
 that names a manifest above the caps, a fragment at the grant, a resent
-fragment below the base, an ACK that carries a raised grant, the final ACK
-sent, refused and due again behind a resent fragment, a `close` that waits
-for it, a fragment handed out after
-`Complete`, and a lease released after close. Seven directed runs are
+fragment below the base, an ACK that carries a raised grant, a fragment
+handed out after `Complete`, a lease released after close, a request that
+retires while its kept record owes the final ACK, the final ACK sent,
+refused and held back, due at once behind a fragment that names the record
+and due again behind one that follows its sending, a next request that
+begins inside the gap wait and drops the final ACK, a held final ACK that
+the next request's slot drops,
+the owner's second retry and the end of its ladder. Eleven directed runs are
 checked with `BOUND` set to the recipe's length, each with its reachability
 case: `window-run-complete`, `window-run-boundAboveBase`,
 `window-run-incomplete`, `window-run-cancel`, `window-run-otherManifest`,
-`window-run-deadline` and `window-run-finalAckRefused`, in which the
-transport refuses the final ACK and `close` leaves the request live. Six
+`window-run-deadline`, `window-run-finalAckRefused`, in which the transport
+refuses the final ACK and the request retires all the same,
+`window-run-nextGet`, `window-run-ackLost`, in which one lost final ACK
+costs the owner one retry, `window-run-ladder`, in which three lost frames
+run the ladder out, and `window-run-olderAck`. Ten
 mutations each break the property that names the
 case: a fragment accepted at the grant (`InWindow`), a fragment of another
 manifest held under the bound one (`BoundManifest`), a `take` whose lease
 names the fragment at the base (`InOrder`), `Complete` decided when the last
 fragment arrives with one below it missing (`CompleteNeedsAll`), an ERROR
-after a handoff that keeps its status's outcome (`ExposedIsIncomplete`) and a
-`close` that retires a request whose final ACK is due (`ClosedOwesNothing`).
+after a handoff that keeps its status's outcome (`ExposedIsIncomplete`), a
+`close` that waits while the kept record owes the final ACK
+(`SlotFreeAtOutcome`), a next request that begins and leaves the kept record
+standing
+(`ClosedOwesOneAck`), a final ACK that no gap wait makes due
+(`RecordEndsInBound`), a frame that names the kept record and draws no ACK
+(`RecordEndsInLadder`) and a final ACK that the next request's record takes
+(`AckNamesItsGet`).
 These are finite checks at the stated bounds; no refinement mapping to the
 implementation is claimed.
 
@@ -11952,8 +12107,8 @@ read sent at tick 0, its next read due at tick 1.
 
 ### Cases
 
-[The overlap family](../crates/kestrike-tools/src/quint_check/overlap.rs) declares 80 cases, 19 of them in `W`, and the family's
-obligation record names each of them. Its controls are the thirteen mutant
+[The overlap family](../crates/kestrike-tools/src/quint_check/overlap.rs) declares 81 cases, 20 of them in `W`, and the family's
+obligation record names each of them. Its controls are the fourteen mutant
 cases that must violate an invariant, `overlap-U-lock`, `overlap-W-lock`, and
 the reaches `overlap-D-H3`, `overlap-D-H4`, `overlap-U-H3` and `overlap-U-H4`,
 which break `noH3` and `noH4` where no hold stands. Every other case is a test,
@@ -11998,7 +12153,9 @@ record, `answerTime` from the tick at which F adopts the reply, which for a
 running F is the store's answer tick, and `lateEnd` ends a renewed
 window one tick late. `answerTime` reaches H1 in `L`,
 `D` and `U` and breaks `endBounded` in `L`; `anyRecord` reaches H2 in `D`
-and `U` and breaks `endBounded` in `D`. In `L`
+and `U` and breaks `endBounded` in `D`, and it reaches H3 in `W`, where a
+reply that names N's tenure, which the successor write started at `E = 0`,
+leaves F able to admit at N's first acknowledgment. In `L`
 `answerTime` renews an attached, serving F before its detach, so it reaches
 H1 there. `lateEnd` reaches H1
 in `L` and H2 in `D` only by a hit at the deadline tick itself, so those two
@@ -12011,6 +12168,15 @@ left and refuses F's naming replies, while N's reads stand: H3 stays unreached i
 states) and `U` (175,153), and those two cases also fail an oracle that reads
 F's remaining reads in place of its window, which the `lapsed` cases pass. A
 reach that a reach case or a mutant case expects is no defect.
+
+The `anyRecord` cases on H2 and H3 are analogues that show how F takes a read's
+answer. The order of an outside write ahead of the store's decision on N's bump
+is not modeled: `nConnect` folds the bump into one step, in `W` with the
+successor write ahead of it, and the model's record holds no version by which
+the store could refuse the bump. The controls of that order are
+`mint-mutant-fresh-bumps-commit-behind-the-write` and
+`mint-mutant-restart-bumps-commit-behind-the-write` of
+[the tenure model](#single-reach-tenure-model).
 
 Three mutants weaken the hold of `W`, and each reaches H3 there. `noHold`
 crosses with no close, and it reaches H4 as well. `shortHold` holds for
@@ -12224,7 +12390,7 @@ label is "exhaustive within the instance".
 
 ### The cases
 
-[The mint family](../crates/kestrike-tools/src/quint_check/mint.rs) declares forty-two cases. `mint-typecheck`
+[The mint family](../crates/kestrike-tools/src/quint_check/mint.rs) declares fifty-four cases. `mint-typecheck`
 runs `quint typecheck`; every other case runs `quint verify --backend tlc`.
 
 - `mint-safety` checks `safety`, the conjunction of the two properties
@@ -12265,14 +12431,16 @@ Nine witnesses are each checked as the inverted invariant `not(witness)`:
 | `witnessStaleRefused` | the losing race: a stale-version bump refused with no mint |
 | `witnessLostCommit` | a lost bump, its reply undelivered, that commits behind a restart's read and mints nothing; the place of the sender's stop is left open, and the two three-run cases fix it |
 
-Nineteen mutations each change one line of the model's copy, and each
+Thirty-one mutations each change one line of the model's copy, and each
 case must end in the violation of its one invariant. The last column
 names the other invariants the mutant violates, each run once on the
 case's scheduler and recipe; every other invariant held on a completed
 search of that run. A directed row's run steps its recipe. Of the
-fourteen free-scheduler rows, the runs of the two late-reply rows,
+seventeen free-scheduler rows, the runs of the two late-reply rows,
 `stopped-slot-mints` and `crossing-under-the-record` were made at
-`BOUND` 22 and at 28, and those of the other ten at `BOUND` 22 alone.
+`BOUND` 22 and at 28, those of `sender-adopts-the-committed-value`,
+`acknowledgment-names-the-next-value` and `write-keeps-the-version` at
+28, and those of the other ten at `BOUND` 22 alone.
 For those ten, a violation within 22 steps is a history at 28 too, and
 a "none" or an unnamed invariant is a completed search at 22, which
 states nothing for 28.
@@ -12298,6 +12466,31 @@ states nothing for 28.
 | `mint-mutant-epoch-off-the-rule` | mints under `2n + 3` | `InDomain` | `MintAfterBump` |
 | `mint-mutant-crossing-ahead-of-the-mint` | the crossing from the acknowledged phase | `CrossBehindMint` | none |
 | `mint-mutant-crossing-under-the-record` | a minted slot crosses under the session of the record's last commit | `CrossBehindMint`: the slot minted another session | `NoEpochReuse` |
+| `mint-mutant-sender-adopts-the-committed-value` | a commit raises its sender's pre-bump value to the committed one, so the acknowledgment and the mint name `n + 1` | `MintAfterBump`: the slot's commit is of another value than its mint, and its acknowledgment is of the mint's | `InDomain` |
+| `mint-mutant-acknowledgment-names-the-next-value` | `acks` records the acknowledgment a slot accepts under `n + 1` | `MintAfterBump`: the slot's acknowledgment is of another value than its mint, and its commit is of the mint's | none |
+| `mint-mutant-write-replaces-the-initial-value` | the outside write sets the record's `E` and the run's initial `E` to 2, in a directed run of that one action from `E = 1` | `InDomain`: the initial `E` is 0 or 1 | none |
+| `mint-mutant-issue-skips-a-value` | a bump leaves its sender with the pre-bump value raised by one, in a directed run of 3 actions from `E = 0` that ends at its commit | `InDomain`: `E` above the initial value plus the commits | none |
+| `mint-mutant-write-keeps-the-version` | the outside write keeps the version | `InDomain`: the version below the number of commits and outside writes | none |
+| `mint-mutant-write-clears-the-binding` | the outside write sets the binding to `NOBODY`, in a directed run of that one action from `E = 1` | `InDomain`: the binding at the initial `E`, an earlier holder, which is another value than `NOBODY` | none |
+| `mint-mutant-write-binds-the-slot-nobody-numbers` | the outside write sets the binding to `NOBODY` where that value is a slot's number and binds slot 1 otherwise, in a directed run of that one action from `E = 0` | `InDomain`: the binding at the initial `E`, `NOBODY`, which is no slot's number | none |
+| `mint-mutant-mint-under-the-earlier-session` | mints under `2n`, in a directed run of 6 actions from `E = 1` that ends at the mint | `InDomain`: a mint under epoch 2, a session of the record at `E = 0` alone, with no crossing | `MintAfterBump` |
+| `mint-mutant-crossing-under-the-earlier-session` | a slot that minted under `2n + 2` crosses under `2n`, in a directed run of 7 actions from `E = 1` | `InDomain`: a crossing under epoch 2 behind a mint under epoch 4 | `CrossBehindMint` |
+| `mint-mutant-crossing-under-another-slots-session` | a slot crosses under `2n + 4`, in a directed run of 13 actions from `E = 1`: slot 1 mints, slot 2 reads the raised record and mints, and slot 1 crosses under slot 2's session | `CrossBehindMint`: another slot minted the session | none |
+| `mint-mutant-fresh-bumps-commit-behind-the-write` | the store commits every bump it decides behind the outside write, in a directed run of 15 actions from `E = 0`: two fresh runs read one record and issue, the write moves the version, the store commits both bumps, and both slots cross under one session | `NoEpochReuse` | `InDomain` |
+| `mint-mutant-restart-bumps-commit-behind-the-write` | the same change and history from `E = 1`, with two restarts | `NoEpochReuse` | `InDomain` |
+
+In the last two rows the outside write lands ahead of the store's
+decisions, and the exact-version comparison alone refuses the bumps read
+ahead of it. Of the five invariants `InDomain` fails first in each run, at the
+second decision; `NoEpochReuse`, which each case checks alone, fails at the
+second crossing. With the write moved behind both decisions, the changed store
+refuses the second bump as the model does, and the recipe stops ahead of
+`ready(2)` from `E = 0` and ahead of `mint(2)` from `E = 1`. The prefix it
+reaches, of 10 and of 12 actions, holds `safety`. A run with one commit in
+total, behind the write, breaks none of the five either, since the write keeps
+`E`: a directed run of 8 actions from each record, whose one slot crosses,
+holds `safety`. One commit ahead of the write and one stale commit behind it
+reuse the epoch, and `NoEpochReuse` fails from each record.
 
 ### Trusted base
 

@@ -304,12 +304,11 @@ fn the_fields_outside_the_hash_are_the_header_crc_and_a_data_frames_fixed_fields
     );
     assert_eq!(
         of(0),
-        [
-            5, 6, 8, 9, 10, 11, 12, 13, 14, 15, 17, 18, 19, 20, 27, 28, 29
-        ],
+        [5, 8, 10, 11, 12, 13, 14, 15, 17, 18, 19, 20, 27, 28, 29],
         "the kinds whose input ends in the third block"
     );
-    for (kind, layouts) in kinds.iter().enumerate().skip(1) {
+    let listed = (1..30).filter(|kind| !matches!(kind, 6 | 9));
+    for (kind, layouts) in listed.map(|kind| (kind, kinds[kind])) {
         let layouts = layouts.iter().filter(|&&count| count > 0).count();
         assert_eq!(layouts, 1, "kind {kind} has one layout");
     }
@@ -409,7 +408,8 @@ fn a_data_frames_length_is_held_by_the_fragment_rule_apart_from_the_received_len
                 &format!("{name} declaring and holding {declared}"),
             );
         }
-        for received in [0, held - 1, held + 1, held + fragment] {
+        let others = [0, held.saturating_sub(1), held + 1, held + fragment];
+        for received in others.into_iter().filter(|&received| received != held) {
             let mut changed = bytes[..HEADER_LEN].to_vec();
             changed.resize(HEADER_LEN + received, 0xB7);
             let want = FrameError::DatagramLen {
@@ -466,7 +466,7 @@ fn the_data_keys_input_differs_from_every_version_4_frames_in_the_version_field(
         let input = tag_reference::mac_input(ENDPOINT, direction as u8, header, &covered(&bytes));
         assert_eq!(
             &input[24..26],
-            [0, 4],
+            [0, 5],
             "{name}: the version field in the first block"
         );
         assert_eq!(
@@ -600,15 +600,15 @@ fn the_committed_tags_hold_on_the_lone_paired_grouped_portable_and_wide_paths() 
             }
         }
     }
-    assert_eq!(kinds.len(), 29, "a vector of every kind");
+    assert_eq!(kinds.len(), 27, "a vector of every kind");
 }
 
 #[test]
 fn a_data_body_cut_at_a_trailing_zero_keeps_its_tag_and_is_refused_by_the_fragment_rule() {
     let ring = ring();
     for (vector, kind, direction) in [
-        ("v4-data-final", Kind::Data, Direction::OwnerToClient),
-        ("v4-put-data", Kind::PutData, Direction::ClientToOwner),
+        ("v5-data-final", Kind::Data, Direction::OwnerToClient),
+        ("v5-put-data", Kind::PutData, Direction::ClientToOwner),
     ] {
         let sealed = |bytes: &mut Vec<u8>| {
             reseal(bytes);

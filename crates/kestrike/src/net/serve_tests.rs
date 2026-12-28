@@ -84,7 +84,8 @@ impl<C: Retaining> Core<C> {
         let wire = RequestId::from_wire(header.request);
         self.serve
             .supersede(&mut self.requests, session.peer, wire, now_us);
-        self.serve.release_drained(&mut self.requests, |_| true);
+        self.serve
+            .release_drained(&mut self.requests, now_us, |_| true);
         self.serve.get(&mut self.requests, session, header, now_us)
     }
 
@@ -179,7 +180,20 @@ impl<C: Retaining> Core<C> {
     }
 
     pub(super) fn release_drained(&mut self, drained: impl FnMut(RequestId) -> bool) -> u32 {
-        self.serve.release_drained(&mut self.requests, drained)
+        self.release_at(0, drained)
+    }
+
+    pub(super) fn release_at(
+        &mut self,
+        now_us: u64,
+        drained: impl FnMut(RequestId) -> bool,
+    ) -> u32 {
+        self.serve
+            .release_drained(&mut self.requests, now_us, drained)
+    }
+
+    pub(super) fn take_woken(&mut self) -> Option<(RequestId, PeerId, [u8; 32], u64)> {
+        self.serve.take_woken(&self.requests)
     }
 
     pub(super) fn retire_peer(&mut self, peer: PeerId, now_us: u64) {
@@ -1360,8 +1374,8 @@ fn cancel_and_oversize_end_with_custody_held() {
         (Kind::Error, Status::TooLarge as u16)
     );
     assert!(
-        !sent.iter().any(|frame| frame.header.kind == Kind::Start),
-        "no manifest for a refused object"
+        !sent.iter().any(|frame| frame.header.kind == Kind::Data),
+        "no DATA frame for a refused object"
     );
 }
 
@@ -1781,6 +1795,7 @@ fn seeded_histories_conserve_requests_and_retention() {
         let mut core = core();
         let mut live: Vec<Live> = Vec::new();
         let mut drained_ok: Vec<RequestId> = Vec::new();
+        let mut waiting: Vec<Header> = Vec::new();
         let mut generation = 0u64;
         let mut now = 0u64;
         for _ in 0..500 {
@@ -1790,7 +1805,13 @@ fn seeded_histories_conserve_requests_and_retention() {
                     let slot = rng.below(8) as u16;
                     generation += 1;
                     let request = get(slot, generation, 1 + rng.below(4) as u32);
-                    if let GetOutcome::Read { id, .. } = core.get(session(4), &request, now) {
+                    let outcome = core.get(session(4), &request, now);
+                    waiting
+                        .retain(|kept: &Header| RequestId::from_wire(kept.request).slot() != slot);
+                    if outcome == GetOutcome::Waiting {
+                        waiting.push(request);
+                    }
+                    if let GetOutcome::Read { id, .. } = outcome {
                         core.read_started(id);
                         let body = rng.below(4 * 8192) as u32;
                         let manifest = Manifest {
@@ -1885,13 +1906,34 @@ fn seeded_histories_conserve_requests_and_retention() {
                         .map(|entry| entry.id)
                         .filter(|_| rng.below(2) == 0)
                         .collect();
-                    core.release_drained(|id| {
+                    core.release_at(now, |id| {
                         let ok = proven.contains(&id);
                         if ok {
                             drained_ok.push(id);
                         }
                         ok
                     });
+                    while let Some((id, ..)) = core.take_woken() {
+                        let bound = |kept: &Header| {
+                            let slot = RequestId::from_wire(kept.request).slot();
+                            core.requests.slot(PeerId(0), slot).unwrap().active == Some(id)
+                        };
+                        let at = waiting.iter().position(bound).expect("a waiting GET");
+                        let request = waiting.swap_remove(at);
+                        core.read_started(id);
+                        live.push(Live {
+                            id,
+                            request,
+                            manifest: Manifest {
+                                allocation: RequestId::from_wire(request.request).generation(),
+                                metadata_len: 0,
+                                body_len: rng.below(4 * 8192) as u32,
+                            },
+                            offered: 0,
+                            commanded: true,
+                            base: 0,
+                        });
+                    }
                 }
                 _ => {
                     core.poll(now, 16, |frames| {
@@ -2915,28 +2957,14 @@ fn retiring_a_session_ends_work_and_forgets_cached_terminals() {
             },
             20
         ),
-        GetOutcome::Refused(Status::RequestPressure)
+        GetOutcome::Waiting,
+        "the peer's share is full, and the retired session's record drains"
     );
-    let refused = core.report().refused_pressure;
-    assert_eq!(
-        (refused.busy, refused.peer),
-        (0, 1),
-        "the freed slot refuses for the peer's share, which the draining record fills"
-    );
-    core.release_drained(|id| id == live);
-    // The refusal settled the new session's generation 0 on the slot, so the
-    // session's next GET on it takes generation 1.
-    assert!(matches!(
-        core.get(
-            next,
-            &Header {
-                epoch: 5,
-                ..get(2, 1, 2)
-            },
-            30
-        ),
-        GetOutcome::Read { .. }
-    ));
+    assert_eq!(core.report().refused_pressure.peer, 0);
+    core.release_at(30, |id| id == live);
+    let woken = core.take_woken().map(|(id, ..)| id);
+    assert!(woken.is_some(), "the release admits the waiting GET");
+    assert_eq!(core.requests.slot(PeerId(0), 2).unwrap().active, woken);
 }
 
 /// A GET refused `InvalidRequest` for a grant above its session's window settles its wire identity, so the owner admits no later GET under the request ID it answered: the same ID with an admissible grant is refused as conflicting within the horizon and dropped after it, no request is admitted, every frame sent is a refusal's ERROR, and the next generation admits.
@@ -4238,13 +4266,13 @@ fn retries_fire_at_their_due_time_across_idle_ticks() {
         "the grant admits nothing new"
     );
     assert_eq!(core.report().retries, 1);
-    // The grant raised at 5,100 lets fragment 1 go out at 5,200; its retry counts from the 5,100 progress.
+    // The grant raised at 5,100 lets fragment 1 go out at 5,200; its retry counts from that send.
     core.ack(session(1), &ack(&request, &manifest, 1, 2), 5_100);
     assert_eq!(kinds(&poll(&mut core, 5_200)), [(Kind::Data, 1)]);
-    core.tick(6_099);
-    assert!(poll(&mut core, 6_099).is_empty());
-    core.tick(6_100);
-    assert_eq!(kinds(&poll(&mut core, 6_100)), [(Kind::Data, 1)]);
+    core.tick(6_199);
+    assert!(poll(&mut core, 6_199).is_empty());
+    core.tick(6_200);
+    assert_eq!(kinds(&poll(&mut core, 6_200)), [(Kind::Data, 1)]);
     assert_eq!(core.report().retries, 2);
 }
 
@@ -4367,7 +4395,7 @@ fn a_ready_check_and_a_spend_match_a_take() {
 }
 
 #[test]
-fn a_wait_started_after_an_idle_interval_retries_from_its_last_progress() {
+fn a_wait_started_after_an_idle_interval_retries_from_the_send_that_started_it() {
     for idle_tick in [false, true] {
         let mut core = core();
         let request = get(2, 0, 8);
@@ -4401,21 +4429,30 @@ fn a_wait_started_after_an_idle_interval_retries_from_its_last_progress() {
             [(Kind::Data, 1), (Kind::Data, 2)]
         );
         core.check_indexes();
-        core.tick(3_000);
+        for early in [3_000, 3_999] {
+            core.tick(early);
+            core.check_indexes();
+            assert_eq!(
+                (core.report().retries, poll(&mut core, early).len()),
+                (0, 0),
+                "idle tick {idle_tick}: the wait counts from the send at 3,000, not from the ACK at 100"
+            );
+        }
+        core.tick(4_000);
         core.check_indexes();
         assert_eq!(core.report().retries, 1, "idle tick {idle_tick}");
         assert_eq!(
-            kinds(&poll(&mut core, 3_000)),
+            kinds(&poll(&mut core, 4_000)),
             [(Kind::Data, 2)],
             "the first retry resends the last sent fragment alone"
         );
-        core.tick(4_999);
+        core.tick(5_999);
         assert_eq!(
             core.report().retries,
             1,
             "the next retry without progress waits twice the interval"
         );
-        core.tick(5_000);
+        core.tick(6_000);
         assert_eq!(core.report().retries, 2);
         core.check_indexes();
     }
@@ -5101,4 +5138,367 @@ fn a_superseded_get_counts_as_whole_only_with_every_fragment_sent() {
         (2, 1, 0),
         "slot 1's GET had a fragment unsent"
     );
+}
+
+fn share_with_a_draining_record(core: &mut Core<Chunk>) -> RequestId {
+    let first = get(0, 0, 1);
+    let draining = started(core, &first, 1);
+    started(core, &get(1, 0, 1), 1);
+    let cancel = Header {
+        kind: Kind::Cancel,
+        status: Status::Cancelled as u16,
+        ..first
+    };
+    core.cancel(session(1), &cancel, 1);
+    let share = core.requests().peer_census(PeerId(0));
+    assert_eq!((share.active, share.draining), (1, 1), "premise");
+    draining
+}
+
+/// At a full share, the GET waits in its wire slot's cell while its peer's record drains. The table stays at two records, and the staged-frame count for the GET stays at zero. Releasing the draining record admits the GET and delivers its handle, peer, key and deadline to the caller exactly once. The GET's 100 ms deadline interval starts at arrival (7 µs).
+#[test]
+fn a_get_at_a_full_share_waits_behind_a_draining_record_and_enters_at_its_release() {
+    let mut core = core();
+    let draining = share_with_a_draining_record(&mut core);
+    let third = get(2, 0, 1);
+    assert_eq!(core.get(session(1), &third, 7), GetOutcome::Waiting);
+    assert!(poll(&mut core, 8).is_empty());
+    assert_eq!(core.requests().census().live(), 2);
+    assert_eq!(core.take_woken(), None);
+    assert_eq!(core.release_at(9, |id| id == draining), 1);
+    let (id, peer, key, deadline_us) = core.take_woken().expect("the release admitted the GET");
+    assert_eq!((peer, key, deadline_us), (PeerId(0), third.key, 100_007));
+    assert!(core.requests().get(id).is_some() && !core.is_ended(id));
+    let share = core.requests().peer_census(PeerId(0));
+    assert_eq!((share.active, share.draining), (2, 0));
+    assert_eq!(core.take_woken(), None, "one hand-over");
+    let report = core.report();
+    assert_eq!(
+        (report.waited, report.woken, report.refused_pressure.peer),
+        (1, 1, 0)
+    );
+    core.check_indexes();
+}
+
+/// CANCEL, deadline expiry and session retirement each end the wait. A next-generation GET on the same wire slot replaces the waiting GET; release admits the replacement with a deadline measured from its arrival at 8 µs. A repeat clears the waiting GET's cell, and the owner refuses the repeat with `RequestPressure`.
+#[test]
+fn a_cancel_the_deadline_a_later_generation_a_repeat_and_the_session_s_end_each_end_a_wait() {
+    for end in 0..5 {
+        let mut core = core();
+        let draining = share_with_a_draining_record(&mut core);
+        let third = get(2, 0, 1);
+        assert_eq!(core.get(session(1), &third, 7), GetOutcome::Waiting);
+        let (mut release_us, mut woken) = (9, None);
+        match end {
+            0 => {
+                let cancel = Header {
+                    kind: Kind::Cancel,
+                    status: Status::Cancelled as u16,
+                    ..third
+                };
+                core.cancel(session(1), &cancel, 8);
+            }
+            1 => release_us = 100_007,
+            2 => {
+                let later = core.get(session(1), &get(2, 1, 1), 8);
+                assert_eq!(later, GetOutcome::Waiting);
+                woken = Some(100_008);
+            }
+            3 => {
+                let repeat = core.get(session(1), &third, 8);
+                assert_eq!(repeat, GetOutcome::Refused(Status::RequestPressure));
+                assert_eq!(
+                    kinds_and_statuses(&poll(&mut core, 8)),
+                    [(Kind::Error, Status::RequestPressure as u16)]
+                );
+            }
+            _ => core.retire_peer(PeerId(0), 8),
+        }
+        let waits = u32::from(end == 1 || end == 2);
+        assert_eq!(core.serve.waiting(), waits, "end {end}");
+        assert!(core.release_at(release_us, |id| id == draining) == 1);
+        let handed = core.take_woken().map(|(_, _, _, deadline_us)| deadline_us);
+        assert_eq!(handed, woken, "end {end}");
+        assert_eq!(core.serve.waiting(), 0, "end {end}");
+        assert_eq!(core.report().woken, u64::from(end == 2), "end {end}");
+        core.check_indexes();
+    }
+}
+
+#[test]
+fn an_older_get_behind_a_waiting_later_generation_is_refused_and_the_later_one_keeps_its_cell() {
+    let mut core = core();
+    let draining = share_with_a_draining_record(&mut core);
+    assert_eq!(core.get(session(1), &get(2, 3, 1), 7), GetOutcome::Waiting);
+    let older = core.get(session(1), &get(2, 2, 1), 8);
+    assert_eq!(older, GetOutcome::Refused(Status::RequestPressure));
+    assert_eq!(core.serve.waiting(), 1);
+    assert_eq!(core.release_at(9, |id| id == draining), 1);
+    let handed = core.take_woken().map(|(_, _, _, deadline_us)| deadline_us);
+    assert_eq!(handed, Some(100_007), "the later generation's deadline");
+    core.check_indexes();
+}
+
+/// At a full share, a fresh GET can wait when its peer has more draining records than waiting GETs.
+#[test]
+fn a_peer_waits_behind_its_own_draining_records_with_one_get_for_each() {
+    let mut core = core();
+    let draining = share_with_a_draining_record(&mut core);
+    let other = Admitted {
+        peer: PeerId(1),
+        ..session(1)
+    };
+    for slot in 0..2 {
+        let outcome = core.get(other, &get(slot, 0, 1), 2);
+        assert!(matches!(outcome, GetOutcome::Read { .. }), "premise");
+    }
+    assert_eq!(core.requests().census().live(), 4, "premise: a full table");
+    let refused = GetOutcome::Refused(Status::RequestPressure);
+    assert_eq!(core.get(session(1), &get(2, 0, 1), 7), GetOutcome::Waiting);
+    assert_eq!(core.get(session(1), &get(3, 0, 1), 7), refused);
+    assert_eq!(core.get(other, &get(2, 0, 1), 7), refused);
+    assert_eq!(core.serve.waiting(), 1);
+    assert_eq!(core.release_at(9, |id| id == draining), 1);
+    let woken = core.take_woken().map(|(_, peer, _, _)| peer);
+    assert_eq!(woken, Some(PeerId(0)));
+    assert_eq!(core.requests().census().live(), 4);
+    core.check_indexes();
+}
+
+#[test]
+fn releases_admit_a_peer_s_waiting_gets_by_deadline_and_by_wire_slot_at_a_tie() {
+    for (second_us, order) in [(8, [5, 3]), (7, [3, 5])] {
+        let mut core = core();
+        let requests = [get(0, 0, 1), get(1, 0, 1)];
+        let ids = requests.map(|request| started(&mut core, &request, 1));
+        for request in requests {
+            let cancel = Header {
+                kind: Kind::Cancel,
+                status: Status::Cancelled as u16,
+                ..request
+            };
+            core.cancel(session(1), &cancel, 1);
+        }
+        assert_eq!(core.get(session(1), &get(5, 0, 1), 7), GetOutcome::Waiting);
+        let second = core.get(session(1), &get(3, 0, 1), second_us);
+        assert_eq!(second, GetOutcome::Waiting);
+        for (id, slot) in ids.into_iter().zip(order) {
+            assert_eq!(core.release_at(9, |ended| ended == id), 1);
+            let handed = core.take_woken().map(|(id, ..)| id);
+            assert!(handed.is_some(), "each release admits one GET");
+            let bound = core.requests.slot(PeerId(0), slot).unwrap().active;
+            assert_eq!(bound, handed, "second GET at {second_us}: slot {slot}");
+            assert_eq!(core.take_woken(), None);
+        }
+        core.check_indexes();
+    }
+}
+
+#[test]
+fn a_superseding_get_empties_the_queued_error_of_the_get_it_ends() {
+    let mut core = core();
+    let first = get(1, 0, 2);
+    started(&mut core, &first, 2);
+    let other_cap = Header {
+        body_len: first.body_len - 1,
+        ..first
+    };
+    assert_eq!(
+        core.get(session(2), &other_cap, 0),
+        GetOutcome::Refused(Status::ConflictingRequest),
+        "premise: the ring queues an ERROR under the live GET's request and key"
+    );
+    let refused = get(3, 0, 9);
+    assert_eq!(
+        core.get(session(2), &refused, 0),
+        GetOutcome::Refused(Status::InvalidRequest),
+        "premise: the ring queues the ERROR of another slot's refusal"
+    );
+    let next = get(1, 1, 2);
+    let GetOutcome::Read { id, .. } = core.take_get(session(2), &next, 0) else {
+        panic!("the later generation is admitted");
+    };
+    core.read_started(id);
+    let manifest = Manifest {
+        allocation: 7,
+        metadata_len: 0,
+        body_len: 100,
+    };
+    assert!(core.chunk(id, manifest, 0..100, payload(100).into(), &[], 0));
+    core.read_done(id, ReadEnd::Complete(manifest), 0);
+    let sent = poll(&mut core, 0);
+    let errors: Vec<_> = (sent.iter())
+        .filter(|frame| frame.header.kind == Kind::Error)
+        .map(|frame| (frame.header.status, frame.header.request))
+        .collect();
+    let fragments: Vec<_> = (sent.iter())
+        .filter(|frame| frame.header.kind == Kind::Data)
+        .map(|frame| frame.header.request)
+        .collect();
+    assert_eq!(
+        (errors, fragments, sent.len()),
+        (
+            vec![(Status::InvalidRequest as u16, refused.request)],
+            vec![next.request],
+            2
+        ),
+        "the ERROR queued under the superseded GET's request stays unsent, and the other slot's ERROR leaves"
+    );
+    assert_eq!(core.report().superseded, 1);
+}
+
+#[test]
+fn a_get_that_waited_is_ended_by_its_wire_slot_s_next_get_with_its_queued_error() {
+    let mut core = core();
+    let draining = share_with_a_draining_record(&mut core);
+    let waited = get(2, 0, 1);
+    assert_eq!(core.get(session(1), &waited, 7), GetOutcome::Waiting);
+    core.check_indexes();
+    assert_eq!(core.release_at(9, |id| id == draining), 1);
+    let (woken, ..) = core.take_woken().expect("the release admitted the GET");
+    core.read_started(woken);
+    let other_cap = Header {
+        body_len: waited.body_len - 1,
+        ..waited
+    };
+    assert_eq!(
+        core.get(session(1), &other_cap, 10),
+        GetOutcome::Refused(Status::ConflictingRequest),
+        "premise: the ring queues an ERROR under the request and key of the GET that waited"
+    );
+    let refused = get(3, 0, 9);
+    assert_eq!(
+        core.get(session(1), &refused, 10),
+        GetOutcome::Refused(Status::InvalidRequest),
+        "premise: the ring queues the ERROR of another slot's refusal"
+    );
+    core.check_indexes();
+    let next = get(2, 1, 1);
+    let GetOutcome::Read { id, .. } = core.take_get(session(1), &next, 11) else {
+        panic!("the later generation is admitted");
+    };
+    core.read_started(id);
+    core.check_indexes();
+    let sent = poll(&mut core, 11);
+    let errors: Vec<_> = (sent.iter())
+        .filter(|frame| frame.header.kind == Kind::Error)
+        .map(|frame| (frame.header.status, frame.header.request))
+        .collect();
+    assert_eq!(
+        errors,
+        [(Status::InvalidRequest as u16, refused.request)],
+        "the ERROR queued under the superseded GET's request stays unsent, and the other slot's ERROR leaves"
+    );
+    core.check_indexes();
+    let GetOutcome::Read { .. } = core.take_get(session(1), &get(2, 2, 1), 12) else {
+        panic!("the third generation is admitted");
+    };
+    core.check_indexes();
+    assert!(poll(&mut core, 12).is_empty());
+    let report = core.report();
+    assert_eq!((report.waited, report.woken, report.superseded), (1, 1, 2));
+}
+
+fn sends_of_a_hit_whose_read_ends_at(idle_tick: bool, body_len: u32) -> (Vec<usize>, Vec<u64>) {
+    let mut core = core();
+    let request = get(0, 1, 1);
+    let id = started(&mut core, &request, 1);
+    if idle_tick {
+        core.tick(1_000);
+        core.check_indexes();
+    }
+    let manifest = Manifest {
+        allocation: 7,
+        metadata_len: 0,
+        body_len,
+    };
+    if body_len == 0 {
+        core.read_done(id, ReadEnd::Complete(manifest), 1_600);
+    } else {
+        let bytes = body_len as usize;
+        assert!(core.chunk(
+            id,
+            manifest,
+            0..u64::from(body_len),
+            payload(bytes).into(),
+            &[],
+            1_600
+        ));
+    }
+    let mut sent = Vec::new();
+    let mut retries = Vec::new();
+    for now_us in [1_600, 1_700, 2_599, 2_600, 2_700, 4_599, 4_600] {
+        core.tick(now_us);
+        core.check_indexes();
+        let frames = poll(&mut core, now_us);
+        assert!(frames.iter().all(|frame| frame.header.kind == Kind::Data));
+        sent.push(frames.len());
+        retries.push(core.report().retries);
+    }
+    (sent, retries)
+}
+
+#[test]
+fn a_hit_whose_read_ends_behind_the_retry_time_leaves_once_until_one_interval_behind_its_send() {
+    for idle_tick in [false, true] {
+        for body_len in [100, 0] {
+            let (sent, retries) = sends_of_a_hit_whose_read_ends_at(idle_tick, body_len);
+            assert_eq!(
+                (sent[..3].to_vec(), retries[2]),
+                (vec![1, 0, 0], 0),
+                "idle tick {idle_tick}, {body_len} bytes: the read ends 1,600 us behind the GET, past the retry time of 1,000 us, and the frame leaves once: one frame at 1,600, none at 1,700 and none at 2,599"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_lost_frame_behind_a_late_read_is_sent_again_one_interval_behind_its_send_once() {
+    for idle_tick in [false, true] {
+        for body_len in [100, 0] {
+            let (sent, retries) = sends_of_a_hit_whose_read_ends_at(idle_tick, body_len);
+            assert_eq!(
+                (sent[3..].to_vec(), retries[3..].to_vec()),
+                (vec![1, 0, 0, 1], vec![1, 1, 1, 2]),
+                "idle tick {idle_tick}, {body_len} bytes: no ACK arrives, so the frame sent at 1,600 goes again at 2,600 and once, and next at 4,600, twice the interval behind that"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_client_that_never_acknowledges_a_prompt_hit_ends_at_the_ladder_s_last_tick() {
+    let mut core = core();
+    let request = get(0, 1, 1);
+    let id = started(&mut core, &request, 1);
+    let manifest = Manifest {
+        allocation: 7,
+        metadata_len: 0,
+        body_len: 100,
+    };
+    assert!(core.chunk(id, manifest, 0..100, payload(100).into(), &[], 0));
+    let mut seen = Vec::new();
+    for now_us in [0, 999, 1_000, 2_999, 3_000, 6_999, 7_000, 14_999, 15_000] {
+        core.tick(now_us);
+        let kinds = kinds_and_statuses(&poll(&mut core, now_us));
+        seen.push((now_us, kinds, core.is_ended(id)));
+    }
+    let data = vec![(Kind::Data, 0)];
+    let timed_out = vec![(Kind::Error, Status::TimedOut as u16)];
+    assert_eq!(
+        seen,
+        [
+            (0, data.clone(), false),
+            (999, vec![], false),
+            (1_000, data.clone(), false),
+            (2_999, vec![], false),
+            (3_000, data.clone(), false),
+            (6_999, vec![], false),
+            (7_000, data, false),
+            (14_999, vec![], false),
+            (15_000, timed_out, true),
+        ],
+        "a retry time of 1,000 us and three attempts: the frame at 0, again at 1,000, 3,000 and 7,000, and the end at 15,000"
+    );
+    assert_eq!(core.report().retries, 3);
 }

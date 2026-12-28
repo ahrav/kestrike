@@ -1737,10 +1737,10 @@ fn frames_that_straddle_the_replay_window_are_cut_at_its_edge_in_every_partition
 /// `get_frames` by 64 in the receiving poll. Each datagram names its peer's four wire slots twice, under two
 /// successive generations, so a peer's four datagrams name each slot eight times. All 64 frames reach the serve
 /// core, which fills each peer's four-GET share. The next generation on each slot supersedes
-/// the hit there, and the core refuses the other 28 frames of each peer `RequestPressure`: a superseded record
-/// counts against its peer's share during the receiving poll. Each peer's reply ring takes
-/// as many refusals as it has entries and drops and counts the rest. The volume submits five reads in the
-/// receiving poll. Newer generations supersede the other three hits while they wait for submission.
+/// the hit there. Each peer's remaining 28 frames wait in their wire slots' cells behind a
+/// superseded record. Each newer GET replaces the previous waiter in its cell. The volume submits five
+/// reads in the receiving poll. The other three hits waited for submission, so the poll's release drops
+/// their records and admits one waiting GET per released record.
 #[test]
 fn one_poll_handles_batch_packed_datagrams_of_eight_frames() {
     windowed(8, 8, |mut scene| {
@@ -1778,8 +1778,9 @@ fn one_poll_handles_batch_packed_datagrams_of_eight_frames() {
         );
         let shares = 2 * u64::from(config(8).peer_requests);
         let commands = super::window_tests::READ_COMMANDS as u64;
-        assert_eq!(scene.owner.lookups() - lookups, shares);
-        assert_eq!(u64::from(scene.owner.census().live()), commands);
+        let woken = shares - commands;
+        assert_eq!(scene.owner.lookups() - lookups, shares + woken);
+        assert_eq!(u64::from(scene.owner.census().live()), shares);
         assert_eq!(scene.owner.held_receive_leases(), 0);
         assert!(scene.owner.preparation_is_empty());
         let served = scene.owner.serve_report();
@@ -1788,26 +1789,25 @@ fn one_poll_handles_batch_packed_datagrams_of_eight_frames() {
                 served.requests - serve.requests,
                 served.superseded - serve.superseded
             ),
-            (shares, shares)
+            (shares + woken, shares)
+        );
+        assert_eq!(
+            (served.waited - serve.waited, served.woken - serve.woken),
+            (all - shares, woken)
         );
         let pressure = &served.refused_pressure;
         let refused = pressure.peer + pressure.table + pressure.busy
             - serve.refused_pressure.peer
             - serve.refused_pressure.table
             - serve.refused_pressure.busy;
-        assert_eq!(refused, all - shares);
-        let rings = 2 * u64::from(config(8).serve.replies);
-        assert!(refused > rings, "premise: the refusals exceed the rings");
-        assert_eq!(
-            served.dropped_replies - serve.dropped_replies,
-            refused - rings
-        );
-        assert_eq!(served.reply_high_water, config(8).serve.replies);
+        assert_eq!(refused, 0);
+        assert_eq!(served.dropped_replies - serve.dropped_replies, 0);
+        assert_eq!(served.reply_high_water, 0);
         assert_eq!(after.retained.packets, before.retained.packets);
         assert_eq!(
             scene.owner.volume_report().reads_waited - waited,
-            shares - super::window_tests::READ_COMMANDS as u64,
-            "the hits past the volume's read commands wait in the receiving poll"
+            2 * woken,
+            "the hits past the volume's read commands wait in the receiving poll, and so do the reads of the GETs admitted in their place"
         );
         assert_eq!(
             submitted(&scene.control) - reads,
@@ -1816,9 +1816,9 @@ fn one_poll_handles_batch_packed_datagrams_of_eight_frames() {
         );
         scene.turns(40);
         assert_eq!(
-            submitted(&scene.control) - reads,
-            super::window_tests::READ_COMMANDS,
-            "the superseded hits that waited for a read command submit none"
+            (submitted(&scene.control) - reads) as u64,
+            commands + shares,
+            "each peer's four waiting GETs read once a record of their peer drains"
         );
     });
 }

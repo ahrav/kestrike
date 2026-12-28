@@ -1485,6 +1485,23 @@ fn restarted_in_sweep(config: &Config) -> Swept {
     }
 }
 
+/// Returns whether zone 1's second color started with the restart complete: the gate then read no partner of a
+/// candidate in flight, and the run's verdict lacks that one witness. A run whose gate read one passes.
+fn started_behind_the_restart(report: &Report, more: u8) -> bool {
+    let behind = report.waves.partnered.is_empty();
+    let verdict = match behind {
+        true => Verdict::Unrun(hosts::PARTNER_IN_FLIGHT),
+        false => Verdict::Pass,
+    };
+    assert_eq!(
+        report.credit(),
+        verdict,
+        "{more} objects more: {}",
+        report.summary()
+    );
+    behind
+}
+
 #[test]
 fn a_restart_sent_inside_a_recovery_sweep_ends_each_get_of_the_sweep_and_tears_its_tenure_down() {
     let fetch = crate::net::owner_tests::client_config(0).fetch;
@@ -1495,20 +1512,26 @@ fn a_restart_sent_inside_a_recovery_sweep_ends_each_get_of_the_sweep_and_tears_i
     );
     let apart = |root: u64| {
         let mut config = Config::wave_case(root, WaveCase::Apart);
-        config.shape.objects += 1;
+        config.shape.objects += 3;
         config
     };
-    let legal = restarted_in_sweep(&apart(1));
-    assert_eq!(
-        legal.report.credit(),
-        Verdict::Pass,
-        "{}",
-        legal.report.summary()
-    );
-    assert_eq!(
-        (legal.waited, legal.cut),
-        (0, true),
-        "under the unplanted gate the restart takes the publication that stands, so the tenure withdraws inside its sweep and no GET waits"
+    // Varying the object count exercises both report timings: a report shows the restart in flight, or the restart
+    // completes between two reports.
+    let behind = (1..=8u8).filter(|&more| {
+        let mut config = Config::wave_case(1, WaveCase::Apart);
+        config.shape.objects += more;
+        let run = restarted_in_sweep(&config);
+        assert_eq!(
+            (run.waited, run.cut),
+            (0, more >= 3),
+            "{more} objects more: under the unplanted gate the restart takes the publication that stands and no GET waits; the sweep of one or two objects more ends ahead of the exit, and from three on the tenure withdraws inside its sweep"
+        );
+        started_behind_the_restart(&run.report, more)
+    });
+    let behind = behind.count();
+    assert!(
+        (1..8).contains(&behind),
+        "premise: among one to eight objects more, one count's exit ends between two reports of its host and another count's exit shows in a report: {behind} of 8"
     );
     let planted = [1, 2].map(|root| {
         let config = apart(root).hostile(Plant::HealthyAtBump, 0);
@@ -1519,6 +1542,29 @@ fn a_restart_sent_inside_a_recovery_sweep_ends_each_get_of_the_sweep_and_tears_i
     assert!(
         planted.iter().any(|&(.., cut)| cut),
         "premise: under `HealthyAtBump` a tenure names its exit inside its sweep on root 1 or on root 2, and the sweep ends at that exit: {planted:?}"
+    );
+}
+
+/// The apart wave settles at each object count from its own to eight more: s2 restarts twice, and the run passes or
+/// lacks only the witness of a partner in flight.
+#[test]
+fn the_apart_wave_settles_at_each_object_count_with_its_restart_shown_in_a_report_or_complete() {
+    let behind = (0..=8u8).filter(|&more| {
+        let mut config = Config::wave_case(1, WaveCase::Apart);
+        config.shape.objects += more;
+        let report =
+            run(&config).unwrap_or_else(|stopped| panic!("{more} objects more: {stopped:?}"));
+        let restarts = report.shards[super::waves::APART].recoveries.len();
+        assert_eq!(
+            restarts, 3,
+            "{more} objects more: the boot and two restarts"
+        );
+        started_behind_the_restart(&report, more)
+    });
+    let behind = behind.count();
+    assert!(
+        (1..9).contains(&behind),
+        "premise: among zero to eight objects more, one count's exit ends between two reports of its host and another count's exit shows in a report: {behind} of 9"
     );
 }
 

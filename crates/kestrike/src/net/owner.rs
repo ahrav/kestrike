@@ -24,6 +24,7 @@
 //! - Local fills, publishes and invalidations reach the volume and storage only through the owner's forwarding methods, and [`shutdown`](Owner::shutdown) releases the volume only after the owner closed, every request was released and the volume quiesced.
 //! - `NoAckBeforeAuthoritative`: [`Owner::cover_end`], which [`Owner::cover_pending`] runs, queues an INVALIDATE's INVALIDATED only once it applies the acknowledged success of a page write that carried the INVALIDATE's entry or committed the entry's page saturated. An INVALIDATED the owner keeps for a full reply ring is one that call offered, or one [`Owner::hold_invalidation`] offered for a repeat.
 //! - COMMITTED-REPEAT: [`Owner::hold_invalidation`] treats an unmatched wire INVALIDATE as a repeat when [`Fencing::acknowledged_blocks`] confirms that the tenure's acknowledged page value blocks the entry.
+//! - HELD-COVERED: The scan guard in [`Owner::hold_invalidation`] requires available coverage to cover every held entry at its low version.
 
 // The tests of this module and of the modules below it build in the
 // library's test target, where `net`'s own `unit_test!` would give them to
@@ -816,11 +817,13 @@ mod authority_tests {
                 host: holder.host,
                 pair: own,
                 attach: 0,
+                limits: None,
             },
             RecordedPair {
                 host: replaced,
                 pair: ended,
                 attach: 1,
+                limits: None,
             },
         ];
         let entries = [Registrant {
@@ -914,7 +917,7 @@ mod authority_tests {
                 let held = accepted.len();
                 // Changes 0 and 4 expire the serving window, at the volume and through the owner.
                 let expired = change == 0 || change == 4;
-                let get = scene.get(0, request(2, 1), 1);
+                let get = scene.get(0, request(1, 1), 1);
                 scene.inject(0, &get);
                 scene.polls(2);
                 assert!(scene.owner.census().live() >= 2);
@@ -2246,13 +2249,14 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.requests.census()
     }
 
-    /// The lifetime count includes each admitted GET once when a send round retires its COMPLETE or ERROR frame,
+    /// The lifetime count includes completed GETs, errors, GETs superseded after all their fragments were sent,
     /// and each admitted PUT that reached its published or failed terminal, which queues the PUT's result or error for
     /// its peer. A request counts once, at that point, so the count holds still while requests wait on the device
     /// or on a fill, and a datagram that ends no request adds nothing.
     pub fn answered(&self) -> u64 {
         let (serve, put) = (self.serve.report(), self.put.report());
         serve.completed
+            + serve.superseded_whole
             + serve.errors
             + put.published
             + put.failed_timed_out
@@ -2428,6 +2432,10 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             }
             self.serve.reap(&mut self.requests);
             self.regrant = true;
+            // Releasing after the reap lets a waiting GET start its read before this turn's grant pass.
+            if self.serve.waiting() > 0 {
+                self.release(now_us);
+            }
         }
         self.grant();
         #[cfg(test)]
@@ -2486,7 +2494,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             self.send_batch(now_us);
             self.offer_kept();
         }
-        self.release();
+        self.release(now_us);
         if now_us >= self.serve.control_due_us() {
             let exceeded = self.transport.egress_exceeded();
             self.serve.control(now_us, exceeded);
@@ -3750,7 +3758,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                             .supersede(&mut self.requests, session.peer, wire, now_us);
                         // Release ended requests whose reads the volume confirms have drained so their slots are available for GET admission.
                         if self.requests.census().draining > 0 {
-                            self.release();
+                            self.release(now_us);
                         }
                         let outcome = self
                             .serve
@@ -3823,7 +3831,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                         self.serve
                             .supersede(&mut self.requests, session.peer, wire, now_us);
                     if ended {
-                        self.release();
+                        self.release(now_us);
                     }
                 }
                 self.put.take(
@@ -3852,9 +3860,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             Kind::PutData
             | Kind::Challenge
             | Kind::Ready
-            | Kind::Start
             | Kind::Data
-            | Kind::Complete
             | Kind::Error
             | Kind::PutAuthority
             | Kind::PutReady
@@ -3902,7 +3908,10 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                     _ => None,
                 }
             }
-            GetOutcome::Replayed | GetOutcome::Dropped | GetOutcome::Refused(_) => None,
+            GetOutcome::Replayed
+            | GetOutcome::Dropped
+            | GetOutcome::Refused(_)
+            | GetOutcome::Waiting => None,
         };
         id.is_some_and(|id| {
             self.parked.holds(id)
@@ -4285,7 +4294,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     }
 
     /// Releases every ended request whose read the volume proves drained, unbinding the read.
-    fn release(&mut self) {
+    /// Starts each newly admitted GET's read at `now_us`.
+    fn release(&mut self, now_us: u64) {
         let Self {
             requests,
             serve,
@@ -4295,7 +4305,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             parked,
             ..
         } = self;
-        serve.release_drained(requests, |id| {
+        serve.release_drained(requests, now_us, |id| {
             // A parked request's slot is released once the wake pass detached its follower.
             let held = parked.holds(id);
             #[cfg(test)]
@@ -4325,6 +4335,9 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 _ => true,
             }
         });
+        while let Some((id, peer, key, deadline_us)) = self.serve.take_woken(&self.requests) {
+            self.start_read(id, peer, &key, None, deadline_us, now_us);
+        }
     }
 
     /// Cancels the read of every request that ended while its read runs.
@@ -5142,8 +5155,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.volume.unit_share_holds(units)
     }
 
-    pub(crate) fn unit_share_span(&self, units: u64) -> u64 {
-        self.volume.unit_share_span(units)
+    pub(crate) fn unit_share_span(&self, units: u64, journal: (u64, u64)) -> u64 {
+        self.volume.unit_share_span(units, journal)
     }
 
     pub(crate) fn release_unit_turn(&mut self) {
@@ -5306,8 +5319,17 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         };
         // A wire asker joins the row of its own session ahead of a row under no asker, so no session holds two rows of one entry.
         let own = |held: &Held| asker.is_some() && joins(held) && held.1.is_some();
-        let at = (self.invalidations.iter().position(own))
-            .or_else(|| self.invalidations.iter().position(joins));
+        // HELD-COVERED: When coverage is available, it must cover `entry.1.low()` for `entry.0` whenever `held.0 == entry`.
+        let covered = (self.coverage.as_ref().and_then(Fencing::coverage))
+            .is_none_or(|coverage| coverage.covers(&entry.0, entry.1.low()));
+        let at = if covered {
+            #[cfg(test)]
+            super::owner_repeat_tests::HELD_SCANS.with(|scans| scans.set(scans.get() + 1));
+            (self.invalidations.iter().position(own))
+                .or_else(|| self.invalidations.iter().position(joins))
+        } else {
+            None
+        };
         if let Some(held) = at.map(|at| &mut self.invalidations[at]) {
             // Datagrams reorder, so the owner answers the same-session INVALIDATE for an entry with the highest session sequence; a wire asker also takes a local row's slot.
             if asker.map(|asker| asker.sequence) > held.1.map(|held| held.sequence) {
@@ -5316,7 +5338,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             return Ok(None);
         }
         // COMMITTED-REPEAT: An acknowledged page write in this tenure satisfies an unmatched wire INVALIDATE when `acknowledged_blocks(entry)` returns true.
-        let pending = self.invalidations.iter().any(|held| held.0 == entry);
+        let pending = covered && self.invalidations.iter().any(|held| held.0 == entry);
         let repeat = asker.filter(|_| !pending).filter(|_| {
             let blocked =
                 (self.coverage.as_ref()).is_some_and(|fencing| fencing.acknowledged_blocks(entry));
@@ -5677,7 +5699,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     /// # Errors
     ///
     /// As for [`Volume::begin_replay`](crate::storage::Volume::begin_replay).
-    pub fn begin_replay(
+    pub(crate) fn begin_replay(
         &mut self,
         feed: crate::storage::FeedContract,
         from: u64,
@@ -5717,7 +5739,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     /// # Errors
     ///
     /// As for [`Volume::format`](crate::storage::Volume::format).
-    pub fn format(&mut self) -> Result<(), crate::storage::MetadataOutcome> {
+    pub(crate) fn format(&mut self) -> Result<(), crate::storage::MetadataOutcome> {
         self.volume.format()
     }
 

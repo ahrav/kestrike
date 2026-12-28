@@ -264,14 +264,6 @@ fn a_release_before_the_deadline_lets_the_held_back_get_complete() {
         .iter()
         .map(|ack| (ack.kind, ack.index))
         .collect();
-    client.complete(
-        SESSION,
-        &Header {
-            kind: Kind::Complete,
-            index: FRAGMENTS,
-            ..hit
-        },
-    );
     let outcome = client.outcome(id);
     let decided_by = client
         .core

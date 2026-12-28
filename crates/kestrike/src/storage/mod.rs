@@ -564,6 +564,8 @@ mod ledger;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod lookup_deadline_oracle_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+mod place;
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod place_claim;
 #[cfg(all(test, loom))]
 mod publication_model;
@@ -1157,6 +1159,8 @@ pub use device::CanaryError;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use device::Native;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub(crate) use device::WALK_SLOTS_MOST;
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use device::{AboveBound, held_by_recorded, parse_above_bound, unheld_among_recorded};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use device::{
@@ -1187,7 +1191,9 @@ pub use device::{
     TornWriteFields, TransferLimits, UnitSource, VolatileWriteCache, completion_is_durable,
 };
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
-pub use device::{AttachShape, ShapeMember, ShapeRefusal};
+pub use device::{
+    AttachShape, DriverGrant, HostGrant, PUTS_MAX, ReportShare, ShapeMember, ShapeRefusal, Shaped,
+};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use device::{
     EbsStatistics, EndedPreempt, EndedRefusal, HolderRefusal, HostIdFailure, IdentityPart,
@@ -1239,7 +1245,7 @@ pub(crate) use os::serialize_after_sample;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use os::serialize_before_sample;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
-pub use os::{HugepageSize, LinuxPlatform, OsCode, Platform};
+pub use os::{HugepageSize, LinuxPlatform, LockStep, OsCode, Platform, ProgramUnlocked};
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use owner::READER_CAPTURE;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
@@ -1315,6 +1321,8 @@ pub(crate) use recovery::io_share::BYPASSED as BYPASSED_SHARE;
 pub(crate) use recovery::io_share::IGNORE as IGNORE_SHARE;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use recovery::io_share::NO_RESERVE as NO_RESERVE_SHARE;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+pub(crate) use recovery::label_tests::Reset as RootPlant;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use recovery::look::first as first_look;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
@@ -1363,6 +1371,8 @@ pub use tables::{SlotIndex, SlotState, TableInventory};
 pub(crate) use volume::Coded;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use volume::Counted;
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub(crate) use volume::Counts;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use volume::ENCODE_PANIC;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
@@ -1410,6 +1420,8 @@ pub(crate) use volume::gated;
 pub(crate) use volume::lapse_plant;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use volume::next_start_tests as next_start_fixture;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+pub(crate) use volume::older_root;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use volume::place_lower_root;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]

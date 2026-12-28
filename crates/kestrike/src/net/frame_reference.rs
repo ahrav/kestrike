@@ -1,4 +1,4 @@
-//! The reference decoder implements the fixed-field contract from `net/frame.rs` with independent offsets, constants, and bitwise crc32c.
+//! The reference decoder implements the fixed-field contract from `net/frame.rs` with independent offsets, constants, and bitwise crc32c, and the two frames of a GET's hit as wire version 5 states them.
 //!
 //! [`decode`] follows the first invariant's check order and returns the [`Refusal`] for the first failure:
 //!
@@ -6,23 +6,32 @@
 //! 2. At least 192 bytes arrived (first invariant).
 //! 3. The magic at bytes `[0, 8)` is `IMGNET01` (layout paragraph).
 //! 4. The header length, the `u16` at 12, is 192 (layout paragraph).
-//! 5. The version, the `u16` at 8, is 4 (layout paragraph).
-//! 6. The kind, the byte at 10, is 1 to 29 (sixth invariant's kind ranges).
+//! 5. The version, the `u16` at 8, is [`VERSION`] (layout paragraph).
+//! 6. The kind, the byte at 10, is 1 to 5, 7, 8 or 10 to 29: version 5 lists no kind 6 and no kind 9 (sixth invariant's kind ranges).
 //! 7. The flags, the byte at 11, are 0 (layout paragraph).
 //! 8. The reserved `u16` fields at 14 and 122 are 0 (layout paragraph).
 //! 9. The datagram body length, the `u32` at 112, equals the byte count from offset 192 on (first invariant and layout paragraph).
-//! 10. The header crc, the `u32` at 160, equals the crc32c of `[0, 176)` with `[160, 164)` read as zero (first invariant).
+//! 10. A DATA frame, kind 7, and an ACK, kind 8, have a shape [`hit`] reads.
+//! 11. The header crc, the `u32` at 160, equals the crc32c of `[0, 176)` with `[160, 164)` read as zero (first invariant).
 //!
-//! A successful [`decode`] establishes fixed-field validity. The frame contract has the production decoder check every field constraint of the kind, the client boot nonce's nonzero rule among them, after the datagram length and before the header crc; [`decode`]'s checks end at the ten above.
+//! A successful [`decode`] establishes fixed-field validity and, for DATA and ACK, the shape of a hit's frame. The frame contract has the production decoder check every field constraint of the kind, the client boot nonce's nonzero rule among them, after the datagram length and before the header crc; [`decode`]'s checks end at the eleven above.
+//!
+//! A hit in version 5 is the DATA frames of one object and the ACKs that answer them. Each DATA header carries the object's manifest at bytes `[72, 104)`: the allocation, the total, the metadata length, the body length and, behind the fragment's index, the fragment count. The total is the sum of the two lengths, and the count is the number of 8,192-byte fragments the total fills, the last one shorter where the total is no multiple. Fragment `i` holds the object's bytes from `i * 8192` to the lesser of `(i + 1) * 8192` and the total, so each DATA frame names the whole manifest and its own place in it, whatever its index. An object of no bytes has a count of 0, and its one DATA frame carries index 0 and no body. An ACK carries the manifest, the receipt base in the index field and the receipt mask in the offset field: its sender holds every fragment below the base, and bit `i` of the mask names fragment `base + 1 + i`, below the count. The ACK whose base equals the count is the receipt that ends the hit; for an object of no bytes it is base 0 of count 0.
 //!
 //! The crc is crc32c, the Castagnoli crc: reflected polynomial `0x82F63B78`, with the initial value and the final xor all ones.
 //!
 //! A source-text test rejects both the parent-module path keyword and the library-root path keyword, even in comments. In code, the test also rejects macro definitions, inclusion macros, `path` attributes, and out-of-line module declarations.
 
+/// The wire version a frame carries in the `u16` at 8. Every version byte this decoder reads is held to this constant.
+pub const VERSION: u16 = 5;
+
 /// The offset of the body: a datagram's bytes from here on are its body, and the datagram body length counts them.
 pub const BODY_START: usize = 192;
 
-/// The fields [`decode`] returns for a datagram that passes the fixed-field checks: the kind byte, the variable header fields and the stored body crc. The body stays in the caller's slice. Multibyte integers are read big-endian, and `body_crc` is the stored value at offset 164, returned unchecked.
+/// The length of each fragment ahead of an object's last, which holds the remainder.
+const FRAGMENT: u64 = 8192;
+
+/// The fields [`decode`] returns for a datagram that passes its checks: the kind byte, the variable header fields and the stored body crc. The body stays in the caller's slice. Multibyte integers are read big-endian, and `body_crc` is the stored value at offset 164, returned unchecked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Fields {
     pub kind: u8,
@@ -49,7 +58,7 @@ pub struct Fields {
     pub body_crc: u32,
 }
 
-/// The fixed-field check a datagram failed first. The variants follow the order in which [`decode`] applies the checks.
+/// The check a datagram failed first. The variants follow the order in which [`decode`] applies the checks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Refusal {
     Truncated,
@@ -61,7 +70,30 @@ pub enum Refusal {
     Flags,
     Reserved,
     DatagramLen,
+    /// A DATA frame or an ACK whose fields have no shape [`hit`] reads.
+    Hit,
     HeaderCrc,
+}
+
+/// The object a frame of a hit names: its allocation, its total, its two lengths and its fragment count. A client binds the manifest of the first DATA frame it takes, and every later frame of the request names the same five values.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Manifest {
+    pub allocation: u64,
+    pub total: u64,
+    pub metadata_len: u32,
+    pub body_len: u32,
+    pub count: u32,
+}
+
+/// What a DATA frame or an ACK says in a GET's hit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Hit {
+    /// A DATA frame that holds fragment `index` of an object of one byte or more.
+    Fragment { manifest: Manifest, index: u32 },
+    /// The one DATA frame of an object of no bytes: index 0 of count 0, with no body.
+    Empty { manifest: Manifest },
+    /// An ACK whose sender holds every fragment below `base`. A `base` equal to the manifest's count is the receipt that ends the hit.
+    Receipt { manifest: Manifest, base: u32 },
 }
 
 /// [`decode`] handles inputs of any length and reads at most the first 192 bytes. The caller supplies the transport's truncation flag as `truncated`.
@@ -82,10 +114,10 @@ pub fn decode(bytes: &[u8], truncated: bool) -> Result<Fields, Refusal> {
     if be(bytes, 12, 2) != 192 {
         return Err(Refusal::HeaderLen);
     }
-    if be(bytes, 8, 2) != 4 {
+    if be(bytes, 8, 2) != VERSION as u64 {
         return Err(Refusal::Version);
     }
-    if bytes[10] < 1 || bytes[10] > 29 {
+    if bytes[10] < 1 || bytes[10] > 29 || bytes[10] == 6 || bytes[10] == 9 {
         return Err(Refusal::Kind);
     }
     if bytes[11] != 0 {
@@ -97,10 +129,7 @@ pub fn decode(bytes: &[u8], truncated: bool) -> Result<Fields, Refusal> {
     if be(bytes, 112, 4) != (bytes.len() - BODY_START) as u64 {
         return Err(Refusal::DatagramLen);
     }
-    if be(bytes, 160, 4) != header_crc(bytes) as u64 {
-        return Err(Refusal::HeaderCrc);
-    }
-    Ok(Fields {
+    let fields = Fields {
         kind: bytes[10],
         principal: be(bytes, 16, 4) as u32,
         key_epoch: be(bytes, 20, 4) as u32,
@@ -123,7 +152,54 @@ pub fn decode(bytes: &[u8], truncated: bool) -> Result<Fields, Refusal> {
         epoch: be(bytes, 168, 8),
         tag: array(bytes, 176),
         body_crc: be(bytes, 164, 4) as u32,
-    })
+    };
+    if (fields.kind == 7 || fields.kind == 8) && hit(&fields).is_none() {
+        return Err(Refusal::Hit);
+    }
+    if be(bytes, 160, 4) != header_crc(bytes) as u64 {
+        return Err(Refusal::HeaderCrc);
+    }
+    Ok(fields)
+}
+
+/// Reads the fields of a DATA frame or an ACK as a frame of a hit. The result is `None` for any other kind, for a manifest whose total is no sum of its lengths or whose count is no fragment count of its total, and for an index, offset, body length or mask with no place in that manifest.
+pub fn hit(fields: &Fields) -> Option<Hit> {
+    let total = fields.metadata_len as u64 + fields.body_len as u64;
+    if fields.total != total || fields.count as u64 != total.div_ceil(FRAGMENT) {
+        return None;
+    }
+    let manifest = Manifest {
+        allocation: fields.allocation,
+        total,
+        metadata_len: fields.metadata_len,
+        body_len: fields.body_len,
+        count: fields.count,
+    };
+    let (index, count) = (fields.index, fields.count);
+    match fields.kind {
+        7 if count == 0 => {
+            let lone = index == 0 && fields.offset == 0 && fields.datagram_len == 0;
+            lone.then_some(Hit::Empty { manifest })
+        }
+        7 => {
+            let start = index as u64 * FRAGMENT;
+            let len = total.checked_sub(start)?.min(FRAGMENT);
+            let placed =
+                index < count && fields.offset == start && fields.datagram_len as u64 == len;
+            placed.then_some(Hit::Fragment { manifest, index })
+        }
+        8 => {
+            // Bit `i` of the mask names fragment `index + 1 + i`, so the bits from `count - index - 1` up name none.
+            let named = (count as u64).saturating_sub(index as u64 + 1);
+            let within = named >= 64 || fields.offset >> named == 0;
+            let receipt = index <= count && fields.datagram_len == 0 && within;
+            receipt.then_some(Hit::Receipt {
+                manifest,
+                base: index,
+            })
+        }
+        _ => None,
+    }
 }
 
 fn be(bytes: &[u8], at: usize, width: usize) -> u64 {

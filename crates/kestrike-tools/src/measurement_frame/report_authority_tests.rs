@@ -5,7 +5,9 @@
 use std::cell::Cell;
 use std::collections::{BTreeSet, HashMap};
 
-use crate::hit_gate::{Counts, schedule};
+use crate::heap::limited;
+use crate::hit_gate::test_support::UNFIT_LIMIT;
+use crate::hit_gate::{Counts, Refusal, schedule};
 use crate::json::{self, Integer, Object, Value};
 use crate::measurement_frame::binding::tests::COMMIT;
 use crate::measurement_frame::campaign::campaign_id;
@@ -23,7 +25,7 @@ use crate::measurement_frame::report_support::{
     Seams, at, at_mut, held, manifest, supported, word,
 };
 use crate::measurement_frame::samples_support::samples_file;
-use crate::measurement_frame::test_support::{items, members};
+use crate::measurement_frame::test_support::{items, members, padded_key};
 use crate::measurement_frame::vocabulary::{
     CLASSES, COLD, ENVELOPE, EVIDENCE, HEADER, LAST_TARGETLESS, RECORDS_PATH, REGRESSION, RETAINED,
     UNDECIDED, WARM_ONLY,
@@ -958,7 +960,10 @@ fn the_four_columns_label_hardware_and_store_and_list_every_required_row() {
     assert_eq!(
         (
             at(sizing, "owner").clone(),
-            identity_values(text(sized)).get("field").cloned()
+            identity_values(text(sized))
+                .expect("the key's decode finds room")
+                .get("field")
+                .cloned()
         ),
         (word("shared-volume-sizing"), Some(word("store_requests")))
     );
@@ -1009,7 +1014,7 @@ fn cells_differing_only_in_their_n_max_column_keep_distinct_identities() {
     let receipt = report(&mut campaign, records, log);
     let mut found: Vec<Value> = members(at(&receipt, "cells"))
         .iter()
-        .map(|(key, _)| identity_values(key))
+        .map(|(key, _)| identity_values(key).expect("the key's decode finds room"))
         .filter(|values| values.get("evidence") == Some(&word("hardware")))
         .map(|values| {
             values
@@ -1584,6 +1589,7 @@ fn a_target_resolves_on_an_entry_of_a_listed_verdict_and_evidence_kind_alone() {
     let part = |key: &Text, name: &str| {
         string(
             identity_values(key)
+                .expect("the key's decode finds room")
                 .get(name)
                 .expect("a cell key holds every identity value"),
         )
@@ -1978,6 +1984,14 @@ fn a_campaign_under_the_first_versions_is_retained_and_not_rejudged() {
 /// receipt is absent. With the target's field changed and the scheduled id kept, it reads
 /// `inconclusive` with the one reason that names the id the changed field derives.
 /// That rejects a derivation that takes the target only while the campaign's policy is the records'.
+///
+/// The decode of the target's key stands ahead of the `retained` return. Under the limit the plain
+/// campaign reads `retained`, so the limit alone refuses nothing of this report, and the campaign
+/// whose key is padded past the limit returns the marked refusal. With room the padded key names
+/// the same term: under the one campaign digest that the support supplies to every call, its
+/// receipt equals the plain one. That rejects a refusal raised only behind the return for another
+/// policy, and a failed reservation read as a key with no term, which reads `inconclusive` with a
+/// reason on the id.
 #[test]
 fn a_retained_campaign_keeps_the_target_in_the_id_of_its_own_policy_version() {
     let twice = |policy: &mut Value| {
@@ -2027,6 +2041,36 @@ fn a_retained_campaign_keeps_the_target_in_the_id_of_its_own_policy_version() {
         [format!(
             "{ID_MISMATCH}{changed}, the one its records and revision derive"
         )]
+    );
+    let mut padded = value.clone();
+    object(at_mut(&mut padded, "target")).insert("cell", word(&padded_key(&TARGET)));
+    let seams = || {
+        Seams::default()
+            .holding(&own)
+            .binding(|_, _, _| panic!("a campaign under an earlier policy reaches no hit gate"))
+    };
+    let (fitting, unfit, roomy) = (seams(), seams(), seams());
+    let plain = limited(UNFIT_LIMIT, || {
+        campaign.report_value(&later, &log, &value, manifest(), fitting)
+    });
+    let Ok(plain) = plain else {
+        panic!("the plain campaign is reported under the limit");
+    };
+    assert_eq!(at(&plain, "verdict"), &word("retained"));
+    let unfit = limited(UNFIT_LIMIT, || {
+        campaign.report_value(&later, &log, &padded, manifest(), unfit)
+    });
+    match unfit {
+        Err(refusal) => assert!(
+            refusal == Refusal::unfit(),
+            "the refusal is the marked fault with no sentence"
+        ),
+        Ok(_) => panic!("a receipt where the decode of the target's key finds no room"),
+    }
+    let roomy = campaign.report_value(&later, &log, &padded, manifest(), roomy);
+    assert!(
+        roomy.as_ref() == Ok(&plain),
+        "with room the padded key gives the plain campaign's retained receipt"
     );
 }
 

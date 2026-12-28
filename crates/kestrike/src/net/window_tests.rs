@@ -17,7 +17,7 @@ use crate::storage::{INTERPOSE, Pause};
 
 use super::frame::{Header, Kind, Status};
 use super::owner::OwnerConfig;
-use super::owner_tests::OWNER;
+use super::owner_tests::{FOUR_SLOTS, OWNER};
 use super::put_tests::{Scene, request, scene_over};
 
 /// The window counts of `prepared` windows holding `gets` GETs.
@@ -52,13 +52,7 @@ pub(super) fn submitted(control: &SimControl) -> usize {
 pub(super) fn config(batch: u32) -> OwnerConfig {
     OwnerConfig {
         batch,
-        request_slots: 8,
-        peer_requests: 4,
-        serve: super::serve::ServeConfig {
-            slots: 4,
-            ..OWNER.serve
-        },
-        ..OWNER
+        ..FOUR_SLOTS
     }
 }
 
@@ -406,7 +400,7 @@ fn every_barrier_kind_leaves_the_gets_around_it_to_the_receiving_poll() {
                     .find(|frame| frame.kind == Kind::Data)
                     .expect("the earlier read's first fragment")
             } else {
-                super::serve::header(Kind::Start, 0, [0; 32])
+                super::serve::header(Kind::Data, 0, [0; 32])
             };
             let before = submitted(&scene.control);
             let lookups = scene.owner.lookups();
@@ -467,7 +461,7 @@ fn every_barrier_kind_leaves_the_gets_around_it_to_the_receiving_poll() {
             let replies: Vec<Kind> = sent
                 .iter()
                 .map(|frame| frame.kind)
-                .filter(|kind| *kind != Kind::Start && *kind != Kind::Data)
+                .filter(|kind| *kind != Kind::Data)
                 .collect();
             assert_eq!(
                 replies,

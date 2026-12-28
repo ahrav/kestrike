@@ -8,7 +8,7 @@
 //! - A parsed [`Frame`] leaves the body crc to [`Frame::check_body`], and callers check it only after the frame's tag verifies under [`KeyRing::authenticate`](super::KeyRing::authenticate), so they trust no unauthenticated body byte.
 //! - [`encode`] writes the header for at most two borrowed payload slices, folding the body crc over the slices and the header crc over the header, without concatenating payload; it refuses a header that [`parse`] would refuse, so every encoded frame is canonical.
 //! - For DATA's or PUT DATA's kind byte with a covered body of one 16-byte slice, the 180-byte MAC input consists of the domain block, header bytes `[0, 112)`, the key `[128, 160)`, the covered body and the body crc `[164, 168)`. The covered body is the 16-byte digest of the frame's body (see [`KeyRing::mac_input`](super::KeyRing::mac_input)). The domain block holds the owner endpoint identifier, the direction, the peer session epoch from header bytes `[168, 176)` and three zero bytes.
-//! - For any other kind byte with an empty covered body, the 180-byte MAC input consists of the domain block, header bytes `[0, 160)` and the body crc `[164, 168)`. Tag computation uses this layout for listed and unlisted kind bytes, including header bytes that [`parse`] has not checked. [`parse`] requires empty bodies for GET, START, ACK, COMPLETE, ERROR, CANCEL, PUT BEGIN, PUT AUTHORITY, PUT PREPARE, PUT READY, PUT ACK, PUT RESULT, PUT ERROR, PUT CANCEL, INVALIDATE, INVALIDATED and PARKED.
+//! - For any other kind byte with an empty covered body, the 180-byte MAC input consists of the domain block, header bytes `[0, 160)` and the body crc `[164, 168)`. Tag computation uses this layout for listed and unlisted kind bytes, including header bytes that [`parse`] has not checked. [`parse`] requires empty bodies for GET, ACK, ERROR, CANCEL, PUT BEGIN, PUT AUTHORITY, PUT PREPARE, PUT READY, PUT ACK, PUT RESULT, PUT ERROR, PUT CANCEL, INVALIDATE, INVALIDATED and PARKED.
 //! - For every other input, the MAC input consists of the domain block, header bytes `[0, 176)` and the covered body, and is at least 192 bytes long. HELLO, CHALLENGE, CONFIRM, READY and the six ownership kinds use this layout. Their covered body is the whole declared body, which [`parse`] requires to be nonempty.
 //! - The kind byte is at MAC input offset 26. MAC inputs of different layouts differ in length or in the kind byte.
 //! - For a 180-byte MAC input, [`parse`] requires the header crc `[160, 164)` to equal the fold over `[0, 160)` and `[164, 176)`. For the 180-byte layout of DATA and PUT DATA, [`parse`] also fixes the values in `[112, 128)`: the datagram body length equals the lesser of the fragment length and the total minus the offset, and the remaining twelve bytes are zero. Two accepted frames that differ in a header byte before the tag therefore have different MAC inputs.
@@ -16,7 +16,7 @@
 //! - The version field holds [`VERSION`]: a frame with any other value, version 2 included, fails with `FrameError::Version` after the magic and header-length checks. [`Kind`] and [`Status`] are closed sets: an unlisted value rejects the frame. The eleven bootstrap and GET kinds are 1 to 11, the nine PUT kinds 12 to 20, the six ownership kinds 21 to 26, INVALIDATE and INVALIDATED 27 and 28, and PARKED 29. The 23 GET statuses are 1 to 23 and the five PUT statuses 24 to 28.
 //! - HELLO, CHALLENGE and CONFIRM carry the 8-byte control body, and READY the body [`ReadyBody`](super::ownership::ReadyBody) decodes. Each ownership kind's body is the envelope [`OwnershipBody`](super::ownership::OwnershipBody) decodes, and its header follows the bootstrap kinds' field rules with the request field free.
 //! - INVALIDATE and INVALIDATED carry the request, the key and the inclusive version interval, its low end in the allocation field and its high end in the offset field, with every other object, length, fragment, grant, status and duration field zero; an interval whose low end exceeds its high end refuses the frame. INVALIDATED echoes the INVALIDATE it acknowledges.
-//! - PARKED carries the request and the key of the GET it answers, as START does, with every other object, length, fragment, grant, status and duration field zero and no body, so it binds no manifest and ends no request. An end that lists no kind 29 drops the frame as it drops every unlisted kind, and the dropped frame still takes a place of that end's receive batch, so the order of rollout is required, readers first: every reader takes the kind before an owner that sends it serves that reader. A reader that has not taken the kind still reads every other frame of such an owner; what it can lose is the place of its receive batch that a dropped PARKED frame took.
+//! - An end drops a PARKED frame when kind 29 is unlisted, as it does for every unlisted kind, and the dropped frame still takes a place of that end's receive batch, so the order of rollout is required, readers first: every reader takes the kind before an owner that sends it serves that reader. A reader that has not taken the kind still reads every other frame of such an owner; what it can lose is the place of its receive batch that a dropped PARKED frame took.
 //! - A wire slot's operation is decidable from the kind alone: GET's ERROR and CANCEL carry only the 23 GET statuses, and PUT has its own error and cancel kinds.
 //! - PUT fields: PUT BEGIN carries the request, the key and the authority duration in `remaining_ms`, nonzero, with the allocation, manifest, fragment and grant fields zero, and the FILL's cache version, the per-key version of its source read, in the offset field; any value, 0 included, is canonical, and the owner's coverage check judges version 0 by its key. PUT AUTHORITY carries the request, the key and the nonzero fill serial in the allocation field, and every later PUT kind names its fill attempt by that serial; PUT ERROR and PUT CANCEL leave the allocation field free, zero before any serial exists and the serial afterward. PUT PREPARE carries the manifest (the two lengths, their sum as the total and its fragment count) and the time to live in `remaining_ms`, nonzero. PUT READY carries the manifest and the initial cumulative grant, at most the count and at most [`MAX_WINDOW`]. PUT DATA carries one canonical fragment exactly as DATA does. PUT ACK carries the manifest, the cumulative receipt base, a receipt mask naming only fragments below the grant, and the cumulative grant, from the base to the count and at most [`MAX_WINDOW`] above the base. A cumulative grant never decreases, so every fragment the owner holds stays below it. PUT RESULT carries the request, the key, the serial and the manifest of the published object, with `remaining_ms` zero.
 //! - The owner keeps a PUT's retained outcome only for its configured linger after the request's deadline or end, as it keeps a GET's cached terminal; no field carries that horizon, so a PUT RESULT's `remaining_ms` is zero. A deployment keeps the linger at least the longest gap between a client's retries, so a retry inside the client's deadline finds the outcome.
@@ -31,7 +31,7 @@ use super::geometry::{FRAGMENT_LEN, FragmentGeometry};
 pub const MAGIC: [u8; 8] = *b"IMGNET01";
 
 /// The wire version every frame carries.
-pub const VERSION: u16 = 4;
+pub const VERSION: u16 = 5;
 
 /// Header bytes the header crc and the MAC cover: everything before the tag.
 pub const AUTHENTICATED_LEN: usize = 176;
@@ -90,10 +90,8 @@ pub enum Kind {
     Confirm = 3,
     Ready = 4,
     Get = 5,
-    Start = 6,
     Data = 7,
     Ack = 8,
-    Complete = 9,
     Error = 10,
     Cancel = 11,
     /// Client to owner: asks for fill authority over the key before the client acquires any source byte.
@@ -136,16 +134,14 @@ pub enum Kind {
 impl Kind {
     /// Every kind, in wire order from 1.
     #[cfg(test)]
-    pub(super) const ALL: [Self; 29] = [
+    pub(super) const ALL: [Self; 27] = [
         Self::Hello,
         Self::Challenge,
         Self::Confirm,
         Self::Ready,
         Self::Get,
-        Self::Start,
         Self::Data,
         Self::Ack,
-        Self::Complete,
         Self::Error,
         Self::Cancel,
         Self::PutBegin,
@@ -175,10 +171,8 @@ impl Kind {
             3 => Self::Confirm,
             4 => Self::Ready,
             5 => Self::Get,
-            6 => Self::Start,
             7 => Self::Data,
             8 => Self::Ack,
-            9 => Self::Complete,
             10 => Self::Error,
             11 => Self::Cancel,
             12 => Self::PutBegin,
@@ -243,9 +237,7 @@ impl Kind {
             | Self::ProbeReply
             | Self::Challenge
             | Self::Ready
-            | Self::Start
             | Self::Data
-            | Self::Complete
             | Self::Error
             | Self::PutAuthority
             | Self::PutReady
@@ -690,12 +682,6 @@ pub(super) fn canonical(head: &[u8; HEADER_LEN], body: &[u8]) -> Option<Kind> {
                 && (1..=MAX_WINDOW).contains(&grant())
                 && remaining_set()
         }
-        Kind::Start | Kind::Complete => {
-            let index_at = if kind == Kind::Start { 0 } else { count() };
-            status_word() | word(DATAGRAM_AT) | word(OFFSET_AT) == 0
-                && index() == index_at
-                && manifest()
-        }
         Kind::Ack => {
             status_word() | datagram_only() == 0
                 && index() <= count()
@@ -909,17 +895,6 @@ fn check_kind(header: &Header, body: &[u8]) -> Result<(), Field> {
             require((1..=MAX_WINDOW).contains(&header.grant), Field::Grant)?;
             require(header.remaining_ms != 0, Field::Remaining)
         }
-        Kind::Start | Kind::Complete => {
-            manifest(header)?;
-            zeros(&[
-                (Field::Remaining, remaining),
-                (Field::Grant, grant),
-                (Field::DatagramLen, datagram),
-                (Field::Offset, header.offset),
-            ])?;
-            let index = if kind == Kind::Start { 0 } else { header.count };
-            require(header.index == index, Field::Index)
-        }
         Kind::Ack => {
             manifest(header)?;
             zeros(&[
@@ -1083,13 +1058,6 @@ fn encodable(header: &Header, body: &[u8]) -> bool {
                     && h.index | h.count | h.datagram_len == 0
                     && (1..=MAX_WINDOW).contains(&h.grant)
                     && h.remaining_ms != 0
-            }
-            Kind::Start | Kind::Complete => {
-                let index = if h.kind == Kind::Start { 0 } else { h.count };
-                h.remaining_ms | h.grant | h.datagram_len == 0
-                    && h.offset == 0
-                    && h.index == index
-                    && manifest()
             }
             // PUT BEGIN carries the FILL's version in the offset field.
             Kind::PutBegin => {

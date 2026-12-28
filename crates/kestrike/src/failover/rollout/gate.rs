@@ -3845,6 +3845,7 @@ impl Gate {
         self.owners.remove(&shard);
         self.kept.remove(&shard);
         self.debts.remove(&shard);
+        self.last_read.remove(&shard);
         if let Some(started) = self.wave.as_mut() {
             started.members.remove(&shard);
         }
@@ -5666,6 +5667,7 @@ pub(super) const fn own(family: Family, rollback: bool) -> (bool, bool) {
         | Family::Link
         | Family::Heartbeat
         | Family::Probe
+        | Family::SuffixRun
         | Family::GenerationWait => (false, false),
     }
 }

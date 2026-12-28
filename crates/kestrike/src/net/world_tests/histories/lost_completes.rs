@@ -50,9 +50,9 @@ fn observe(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     mark(world, OBSERVED)
 }
 
-/// GET termination lets the history report a failed `LOST` premise instead of waiting for a drop.
-fn lost_or_decided(world: &Mixed<'_, '_, '_>, now: u64) -> bool {
-    final_acks(world, true) > 0 || fresh_decided(world, now)
+/// If the link has captured zero final ACKs when `now > world.history.since + BOUND_US`, the history reports the active `LOST` or `CARRIED` premise as failed.
+fn on_link_or_late(world: &Mixed<'_, '_, '_>, now: u64) -> bool {
+    final_acks(world, true) + final_acks(world, false) > 0 || now > world.history.since + BOUND_US
 }
 
 /// The link's capture establishes `LOST` independently of subsequent owner behavior.
@@ -72,7 +72,7 @@ const LOSSY: [Step; 8] = [
     step("release-lease", always, release_reads),
     step("arm-link", always, drop_final_ack),
     step("get", active_put, fresh_get),
-    step("complete-on-link", lost_or_decided, final_ack_lost),
+    step("complete-on-link", on_link_or_late, final_ack_lost),
     step("read", fresh_decided, long_exact),
     JUDGE,
 ];
@@ -80,7 +80,7 @@ const LOSSY: [Step; 8] = [
 const CLEAR: [Step; 8] = replaced(
     replaced(LOSSY, "arm-link", step("arm-link", always, observe)),
     "complete-on-link",
-    step("complete-on-link", fresh_decided, final_ack_carried),
+    step("complete-on-link", on_link_or_late, final_ack_carried),
 );
 
 const LOSSY_WITNESSES: &[&str] = &[ARMED, LOST, EXACT];

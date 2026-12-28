@@ -542,12 +542,16 @@ const MODELS: [(&str, &[&str]); 50] = [
     (
         "window.qnt",
         &[
+            "AckNamesItsGet",
             "BoundManifest",
-            "ClosedOwesNothing",
+            "ClosedOwesOneAck",
             "CompleteNeedsAll",
             "ExposedIsIncomplete",
             "InOrder",
             "InWindow",
+            "RecordEndsInBound",
+            "RecordEndsInLadder",
+            "SlotFreeAtOutcome",
             "safety",
         ],
     ),

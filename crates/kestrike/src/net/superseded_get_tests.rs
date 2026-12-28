@@ -207,8 +207,8 @@ fn a_cancelled_get_behind_its_cancel_ends_the_hit_its_client_left_and_is_dropped
 #[test]
 fn a_get_on_the_slot_of_a_miss_whose_error_is_pending_frees_the_slot_and_counts_no_supersession() {
     scene(&PRINCIPALS, |mut scene| {
-        let miss = scene.get(0, request(2, 1), 9);
-        let next = scene.get(0, request(2, 2), 1);
+        let miss = scene.get(0, request(1, 1), 9);
+        let next = scene.get(0, request(1, 2), 1);
         scene.inject(0, &miss);
         scene.inject(0, &next);
         scene.turns(8);

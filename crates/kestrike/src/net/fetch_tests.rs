@@ -108,10 +108,6 @@ impl<'p> Fetcher<'p> {
         )
     }
 
-    pub(super) fn start(&mut self, session: Admitted, header: &Header, now_us: u64) {
-        self.core.start(&mut self.requests, session, header, now_us);
-    }
-
     pub(super) fn wants(&self, session: Admitted, header: &Header) -> bool {
         self.core.wants(&self.requests, session, header).is_some()
     }
@@ -127,10 +123,6 @@ impl<'p> Fetcher<'p> {
         let wanted = self.core.wants(&self.requests, session, header);
         self.core
             .data(&mut self.requests, session, header, wanted, lease, now_us);
-    }
-
-    pub(super) fn complete(&mut self, session: Admitted, header: &Header) {
-        self.core.complete(&mut self.requests, session, header);
     }
 
     pub(super) fn error(&mut self, session: Admitted, header: &Header) {
@@ -221,19 +213,15 @@ const CLEAN: Faults = Faults {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Lose {
     Get,
-    Start,
     /// The ACK whose base covers every fragment.
     FinalAck,
-    Complete,
 }
 
 impl Lose {
     fn of(header: &Header) -> Option<Self> {
         match header.kind {
             Kind::Get => Some(Self::Get),
-            Kind::Start => Some(Self::Start),
             Kind::Ack if header.index == header.count => Some(Self::FinalAck),
-            Kind::Complete => Some(Self::Complete),
             _ => None,
         }
     }
@@ -409,15 +397,12 @@ impl Oracle {
     /// The owner sent `header` for object `at`.
     fn owner_sent(&mut self, at: usize, header: &Header) -> Result<(), Violation> {
         let track = &mut self.tracks[at];
-        match header.kind {
-            Kind::Start | Kind::Data => {
-                track.count = header.count;
-                track.delivered.resize(header.count as usize, false);
-                if header.kind == Kind::Data && header.index >= track.client_grant {
-                    return Err(Violation::Overcredit);
-                }
+        if header.kind == Kind::Data {
+            track.count = header.count;
+            track.delivered.resize(header.count as usize, false);
+            if header.index >= track.client_grant {
+                return Err(Violation::Overcredit);
             }
-            _ => {}
         }
         Ok(())
     }
@@ -434,7 +419,6 @@ impl Oracle {
                 track.delivered.resize(header.count as usize, false);
                 track.delivered[header.index as usize] = true;
             }
-            Kind::Complete => track.complete_delivered = true,
             _ => {}
         }
     }
@@ -787,7 +771,6 @@ fn run(scenario: Scenario<'_>) -> Run {
                         let frame = parse(crc, &bytes, false).expect("canonical");
                         let header = frame.header();
                         match header.kind {
-                            Kind::Start => client.start(session, &header, now),
                             Kind::Data => {
                                 assert!(frame.check_body(crc).is_ok());
                                 let Ok(mut lease) = pool.acquire(PacketUse::Control) else {
@@ -800,13 +783,6 @@ fn run(scenario: Scenario<'_>) -> Run {
                                 lease.buffer_mut()[..bytes.len()].copy_from_slice(&bytes);
                                 lease.set_len(bytes.len());
                                 client.data(session, &header, lease, now);
-                            }
-                            Kind::Complete => {
-                                oracle.client_received(
-                                    at_of(header.key).expect("a fetched key"),
-                                    &header,
-                                );
-                                client.complete(session, &header);
                             }
                             Kind::Error => client.error(session, &header),
                             other => panic!("the client never receives {other:?}"),
@@ -1236,9 +1212,7 @@ fn the_oracle_credits_completion_only_on_client_delivery() {
         oracle
             .client_sent(0, &header(Kind::Get, 0, count), get.epoch)
             .unwrap();
-        oracle
-            .owner_sent(0, &header(Kind::Start, 0, count))
-            .unwrap();
+        oracle.owner_sent(0, &header(Kind::Data, 0, count)).unwrap();
         oracle
     };
     let delivered = |oracle: &mut Oracle| {
@@ -1258,14 +1232,14 @@ fn the_oracle_credits_completion_only_on_client_delivery() {
         (
             Header {
                 request: get.request + 1,
-                ..header(Kind::Complete, 0, 0)
+                ..header(Kind::Data, 0, 0)
             },
             "another request",
         ),
         (
             Header {
                 epoch: get.epoch + 1,
-                ..header(Kind::Complete, 0, 0)
+                ..header(Kind::Data, 0, 0)
             },
             "another session",
         ),
@@ -1275,7 +1249,7 @@ fn the_oracle_credits_completion_only_on_client_delivery() {
         assert_eq!(
             oracle.outcome(0, Outcome::Complete),
             Err(Violation::FalseCompletion),
-            "an empty object's COMPLETE of {what}"
+            "an empty object's DATA frame of {what}"
         );
     }
     let mut foreign = started(2);
@@ -1299,9 +1273,9 @@ fn the_oracle_credits_completion_only_on_client_delivery() {
     assert_eq!(
         empty.outcome(0, Outcome::Complete),
         Err(Violation::FalseCompletion),
-        "an empty object before its COMPLETE"
+        "an empty object before its DATA frame"
     );
-    empty.client_received(0, &header(Kind::Complete, 0, 0));
+    empty.client_received(0, &header(Kind::Data, 0, 0));
     empty.outcome(0, Outcome::Complete).unwrap();
 }
 
@@ -1987,7 +1961,7 @@ pub(super) fn deliver<'p>(
 }
 
 /// [`deliver`] at `now_us`.
-fn deliver_at<'p>(
+pub(super) fn deliver_at<'p>(
     client: &mut impl StaleFrames<'p>,
     pool: &'p PacketPool,
     crc: Crc32c,
@@ -2196,7 +2170,6 @@ pub(super) trait StaleFrames<'p> {
         wait_us: u64,
     ) -> Result<RequestId, FetchPressure>;
     fn data(&mut self, session: Admitted, header: &Header, lease: PacketLease<'p>, now_us: u64);
-    fn complete(&mut self, session: Admitted, header: &Header);
     fn error(&mut self, session: Admitted, header: &Header);
     fn take(&mut self, id: RequestId) -> Option<FragmentLease<'p>>;
     fn outcome(&self, id: RequestId) -> Option<Outcome>;
@@ -2224,9 +2197,6 @@ impl<'p> StaleFrames<'p> for Fetcher<'p> {
     }
     fn data(&mut self, session: Admitted, header: &Header, lease: PacketLease<'p>, now_us: u64) {
         Fetcher::data(self, session, header, lease, now_us);
-    }
-    fn complete(&mut self, session: Admitted, header: &Header) {
-        Fetcher::complete(self, session, header);
     }
     fn error(&mut self, session: Admitted, header: &Header) {
         Fetcher::error(self, session, header);
@@ -2312,10 +2282,6 @@ impl<'p> StaleFrames<'p> for SessionBlind<'p> {
     fn data(&mut self, session: Admitted, header: &Header, lease: PacketLease<'p>, now_us: u64) {
         let session = self.judged_as(session);
         self.fetcher.data(session, header, lease, now_us);
-    }
-    fn complete(&mut self, session: Admitted, header: &Header) {
-        let session = self.judged_as(session);
-        self.fetcher.complete(session, header);
     }
     fn error(&mut self, session: Admitted, header: &Header) {
         let session = self.judged_as(session);
@@ -2509,7 +2475,7 @@ fn the_count_of_admitted_frames_takes_each_data_of_an_undecided_get_and_no_other
     type Arm = (&'static str, &'static [Sent], u32);
     const DATA: Sent = (Kind::Data, 0, Get);
     const ERROR: Sent = (Kind::Error, 0, Get);
-    let arms: [Arm; 11] = [
+    let arms: [Arm; 10] = [
         ("a DATA that binds the manifest", &[DATA], 1),
         ("a DATA sent again", &[DATA, DATA], 2),
         ("a DATA past the window", &[DATA, (Kind::Data, 9, Get)], 2),
@@ -2519,11 +2485,6 @@ fn the_count_of_admitted_frames_takes_each_data_of_an_undecided_get_and_no_other
             2,
         ),
         ("a PARKED", &[(Kind::Parked, 0, Get)], 0),
-        (
-            "a COMPLETE ahead of the last DATA",
-            &[DATA, (Kind::Complete, 0, Get)],
-            1,
-        ),
         ("an ERROR", &[ERROR], 0),
         ("a DATA behind the GET's end", &[DATA, ERROR, DATA], 1),
         ("a DATA of another session", &[(Kind::Data, 0, Session)], 0),
@@ -2575,7 +2536,6 @@ fn the_count_of_admitted_frames_takes_each_data_of_an_undecided_get_and_no_other
             let status = Status::Missing as u16;
             match kind {
                 Kind::Data => deliver(&mut client, &pool, crc, session, &named, index),
-                Kind::Complete => client.complete(session, &Header { kind, ..named }),
                 Kind::Error => client.error(
                     session,
                     &Header {
@@ -2603,14 +2563,6 @@ fn the_count_of_admitted_frames_takes_each_data_of_an_undecided_get_and_no_other
         (Some(Outcome::Complete), Some(1)),
         "the DATA that ends its GET"
     );
-    let complete = Header {
-        kind: Kind::Complete,
-        index: own.count,
-        ..own
-    };
-    client.complete(SESSION, &complete);
-    let admitted = client.requests.fetch(id).map(|fetch| fetch.admitted());
-    assert_eq!(admitted, Some(1), "a COMPLETE behind the GET's end");
 }
 
 /// Wire statuses 1 through 24, plus 0 and `u16::MAX`, which lie outside the named range 1 through 28, end a request as the table says: `Incomplete` whenever a fragment was handed out; before that a miss for `Missing` and `Expired`, pressure for the pressure statuses, and failure for the rest. The client reads 0 and `u16::MAX` as `InvalidRequest`; the test spells that status literally, so a decoding that maps either value to a status other than `InvalidRequest` fails the comparison.
@@ -3741,7 +3693,7 @@ fn cross_every_call<'p>(
     });
     let ask = ask.expect("the GET");
     let hit = hit_for(&ask.header, 4 * 8192);
-    let calls: [(&str, CrossedCall<'p, '_>); 17] = [
+    let calls: [(&str, CrossedCall<'p, '_>); 15] = [
         (
             "fetch",
             Box::new(|core, requests| {
@@ -3755,10 +3707,6 @@ fn cross_every_call<'p>(
             }),
         ),
         (
-            "start",
-            Box::new(|core, requests| core.start(requests, SESSION, &hit, 0)),
-        ),
-        (
             "wants",
             Box::new(|core, requests| {
                 core.wants(requests, SESSION, &hit);
@@ -3769,10 +3717,6 @@ fn cross_every_call<'p>(
             Box::new(|core, requests| {
                 core.data(requests, SESSION, &hit, None, lease_of(pool, &[0; 64]), 0)
             }),
-        ),
-        (
-            "complete",
-            Box::new(|core, requests| core.complete(requests, SESSION, &hit)),
         ),
         (
             "error",

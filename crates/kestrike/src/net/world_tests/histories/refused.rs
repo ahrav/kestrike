@@ -12,35 +12,9 @@
 //! `row` raises "a refused GET's wire identity stayed unsettled" when the
 //! slot's watermark is unset or below the refused generation.
 //!
-//! Both histories run the single-owner world, in which a peer's share is
-//! two requests. Client 1 is the peer that reads. Key 1 holds the resident
-//! object.
-//!
-//! - `rf1-get-refused-then-retransmitted`: the device holds reads, and the
-//!   client issues two GETs of key 1 that fill its share. It then issues a
-//!   third GET on a free wire slot, and the link delays an ERROR of the
-//!   third GET's identity toward the client by 300 link turns and a DATA frame of
-//!   it by 600, so the client retransmits the GET before it learns of the
-//!   refusal. The held reads are then released. The step `room` runs when
-//!   the owner first charges the client less than its share and keeps the
-//!   link's count of the third GET's ERRORs at that moment. Once the client
-//!   decided the third GET, the premise `REFUSED` forms when the outcome is
-//!   `Pressure(RequestPressure)` and the premise `RESENT` when the client
-//!   had sent a GET again since the issue, and the client retires the
-//!   request. After `QUIET_US` more, past the delayed DATA frame's arrival and
-//!   the client's last retransmission, the step `row` reads the owner's wire
-//!   slot of the refused identity. It fails with the rule when the slot's
-//!   watermark is the refused generation and the slot binds a request.
-//!   Otherwise the premise `REPLAYED` forms when the owner replayed an
-//!   outcome after the share had room, which is its answer to a
-//!   retransmission that arrived after the pressure cleared, and the premise
-//!   `UNBOUND` when the slot binds no request.
-//! - `rf1-get-refused-promptly`: the same steps, but the link delays
-//!   nothing, so the refusal reaches the client before its first
-//!   retransmission. In the place of `RESENT` the premise `ONCE` forms when
-//!   the client had sent no GET again between the issue and the decision,
-//!   and in the place of `REPLAYED` nothing: the step `row` requires
-//!   `UNBOUND` alone.
+//! Both histories run the single-owner world under `FOUR_SLOTS`, in which a
+//! peer's share is four requests. Client 1 is the peer that reads. Key 1
+//! holds the resident object.
 //!
 //! During either history the script alone issues GETs: a scripted history
 //! declares no action kind, so the world proposes none, and the plan
@@ -67,7 +41,8 @@ use super::super::super::frame::Kind;
 use super::super::super::namespace::WireSlot;
 use super::super::super::rules::{Chain, Effect, MANIFEST, Rule, Selector};
 use super::super::super::served;
-use super::super::{OWNER, WAIT_US};
+use super::super::WAIT_US;
+use super::incidents::share_refused;
 use super::*;
 
 /// The rule both histories judge.
@@ -85,7 +60,8 @@ const REFUSED: &str = "the GET past the share was refused typed";
 const RETIRED: &str = "the client retired the settled request";
 const REPLAYED: &str = "the owner replayed the refusal after the share had room";
 const RESENT: &str = "the client retransmitted before the refusal reached it";
-const ONCE: &str = "the refusal reached the client before any retransmission";
+const ONCE: &str =
+    "the refusal reached the client behind its first retransmission and ahead of its second";
 pub(super) const UNBOUND: &str = "the settled GET's slot binds no request";
 
 /// The client that reads, and its link.
@@ -124,10 +100,9 @@ fn hold_reads(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     mark(world, HELD)
 }
 
-/// The owner charges the client its whole share, and the device holds both reads.
-fn share_held(world: &Mixed<'_, '_, '_>, _: u64) -> bool {
-    world.scene.owner.peer_census(PEER).active >= OWNER.peer_requests
-        && world.history.held.len() >= OWNER.peer_requests as usize
+/// The owner charges the client its whole share, and the device holds a read for each charged record.
+fn share_held(world: &Mixed<'_, '_, '_>, now: u64) -> bool {
+    charged(world) >= world.plan.peer_share() && reads_held(world, now)
 }
 
 /// The client's GET past its full share. `rules` act on the client's link from here on.
@@ -186,7 +161,7 @@ fn third_get_prompt(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
 
 /// The owner charges the client less than its share.
 fn share_room(world: &Mixed<'_, '_, '_>, _: u64) -> bool {
-    charged(world) < OWNER.peer_requests
+    charged(world) < world.plan.peer_share()
 }
 
 /// A delayed ERROR contributes to the count at capture time, before delivery.
@@ -211,15 +186,19 @@ fn third_decided(world: &Mixed<'_, '_, '_>, _: u64) -> bool {
         .is_some_and(|id| world.scene.clients[READER].outcome(id).is_some())
 }
 
-/// The premise REFUSED: the client's third GET ended `Pressure(RequestPressure)`. With `resent` the
-/// client must have sent a GET again since it issued the third one, and without it must not have. The
-/// client retires the request, and the history waits `QUIET_US`.
 fn third_refused(world: &mut Mixed<'_, '_, '_>, now: u64, resent: bool) -> u64 {
     let Some(id) = world.history.peer else {
         return premised(world, false, REFUSED);
     };
+    let decided = world.scene.clients[READER].terminal(id);
+    let waited = decided.map_or(0, |ended| {
+        ended.decided_us.saturating_sub(world.history.since)
+    });
     let outcome = world.collect_get(READER, id);
     let again = retransmitted(world) > world.history.sent;
+    let second_us = 3 * crate::net::owner_tests::client_config(READER)
+        .fetch
+        .retry_us;
     let _ = world.scene.clients[READER].retire(id);
     world.history.deadline = now + QUIET_US;
     world.history.wake = Some(world.history.deadline + 1);
@@ -228,9 +207,9 @@ fn third_refused(world: &mut Mixed<'_, '_, '_>, now: u64, resent: bool) -> u64 {
         return 0;
     }
     if resent {
-        premised(world, again, RESENT)
+        premised(world, again && waited >= second_us, RESENT)
     } else {
-        premised(world, !again, ONCE)
+        premised(world, again && waited < second_us, ONCE)
     }
 }
 
@@ -341,7 +320,7 @@ const READMITTED: [Step; 8] = [
     step("hold-reads", always, hold_reads),
     step("saturate", active_get, saturate),
     step("third-get", share_held, third_get_delayed),
-    step("release-reads", always, release_reads),
+    step("release-reads", share_refused, release_reads),
     step("room", share_room, note_room),
     step("third-refused", third_decided, third_refused_late),
     step("row", quiet, row_after_retransmission),
@@ -400,47 +379,47 @@ pub(super) const CHECKS: [(&str, Obligation); 1] = [(UNBOUND, Obligation::Resour
 
 pub(super) const REFUSED_GETS: [History; 4] = [
     getting(
-        history(
+        four_slots(history(
             "rf1-get-refused-then-retransmitted",
             &READMITTED,
             READMITTED_WITNESSES,
             JUDGED,
             Expect::Pass,
-        ),
+        )),
         [0, 0],
     ),
     getting(
-        history(
+        four_slots(history(
             "rf1-get-refused-promptly",
             &PROMPTLY,
             PROMPTLY_WITNESSES,
             JUDGED,
             Expect::Pass,
-        ),
+        )),
         [0, 0],
     ),
     control(
         getting(
-            history(
+            four_slots(history(
                 "rf1-get-refused-judged-as-readmitted",
                 &JUDGED_AS_READMITTED,
                 READMITTED_WITNESSES,
                 JUDGED,
                 Expect::Violation(Obligation::Resources, ADMITTED),
-            ),
+            )),
             [0, 0],
         ),
         &[REFUSED, RESENT],
     ),
     control(
         getting(
-            history(
+            four_slots(history(
                 "rf1-get-refused-judged-unsettled",
                 &JUDGED_UNSETTLED,
                 PROMPTLY_WITNESSES,
                 JUDGED,
                 Expect::Violation(Obligation::Resources, UNSETTLED),
-            ),
+            )),
             [0, 0],
         ),
         &[REFUSED, ONCE],

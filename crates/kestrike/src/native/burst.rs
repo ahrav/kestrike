@@ -1530,7 +1530,7 @@ mod tests {
             0,
             "a host with one source port has one flow"
         );
-        for kind in [Kind::Start, Kind::Ack, Kind::Complete, Kind::PutData] {
+        for kind in [Kind::Ack, Kind::Error, Kind::PutData] {
             assert_eq!(
                 source_offset(&header(HEADER_LEN, kind, SLOT, 3 * stripe), 8),
                 own,

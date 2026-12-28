@@ -666,10 +666,10 @@ fn the_shallow_search_exhausts_its_bound() {
 /// the search is deterministic, so these totals pin the reachable state
 /// space, and a change to the alphabet, the driver or the pruning that
 /// alters that space fails this test.
-const SHALLOW_TOTALS: (usize, u64, usize) = (9_794, 20_563, 45);
+const SHALLOW_TOTALS: (usize, u64, usize) = (9_822, 20_575, 45);
 
 /// The nightly search's distinct states, transitions and stack high water.
-const NIGHTLY_TOTALS: (usize, u64, usize) = (77_789, 176_915, 58);
+const NIGHTLY_TOTALS: (usize, u64, usize) = (83_749, 184_319, 58);
 
 /// Collision control at search scale: bucketing states by the length of
 /// their canonical form, which sends distinct states to one bucket, reaches
@@ -1217,11 +1217,11 @@ fn a_duplicate_before_the_drain_reaches_the_post_release_replay_state() {
 
 /// The pre-final-ACK search's distinct states, transitions and stack high
 /// water.
-const PREFINAL_ACK_TOTALS: (usize, u64, usize) = (47_250, 120_338, 82);
+const PREFINAL_ACK_TOTALS: (usize, u64, usize) = (51_203, 126_238, 82);
 
 /// The completed-held search's distinct states, transitions and stack high
 /// water.
-const COMPLETED_HELD_TOTALS: (usize, u64, usize) = (16_744, 45_689, 67);
+const COMPLETED_HELD_TOTALS: (usize, u64, usize) = (17_364, 46_383, 67);
 
 /// Runs seeded bound `bounds` unplanted and checks it exhausts at its depth
 /// with `pinned` totals, observes every witness it names and earns credit.

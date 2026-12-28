@@ -218,9 +218,7 @@ fn exchange_hooked<'a, O: Datagrams<'a>, C: Datagrams<'a>>(
                 let header = frame.header();
                 let body = frame.check_body(crc).is_ok();
                 match header.kind {
-                    Kind::Start => client.start(SESSION, &header, now),
                     Kind::Data if body => client.data(SESSION, &header, lease, now),
-                    Kind::Complete => client.complete(SESSION, &header),
                     Kind::Error => client.error(SESSION, &header),
                     _ => {}
                 }
