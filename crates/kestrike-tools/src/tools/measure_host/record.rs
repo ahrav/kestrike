@@ -40,6 +40,7 @@ fn owner((unit, verdict): &(Unit, Verdict)) -> String {
         "cpu": unit.cpu, "samples_sha256": unit.stated("samples_sha256"),
         "share_ppm": unit.generator_ppm, "measures": listed(lines), "notes": listed(notes),
         "clock": unit.stated("clock"), "shape_selected": unit.stated("shape_selected"),
+        "queue": unit.stated("queue"),
     })
 }
 

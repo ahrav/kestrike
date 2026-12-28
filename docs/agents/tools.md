@@ -4833,6 +4833,9 @@ who owns the state directories. It starts no owner, and no program of the reposi
 - An owner's `clock` and `shape_selected` in the record are those of its `cell-record`, null where that has no
   such member. No `cell-record` of this build states `shape_selected`, and units that differ in it are not
   refused.
+- An owner's `queue` in the record is that of its `cell-record`, null where that has none. The command refuses, as
+  `unlike`, an owner whose `queue.pairs` is not its `queue.pairs_requested`: such an owner ran another shape than
+  the record's `shape` says.
 - An owner's `measures` and `notes` in the record are what this command's own judge gives for its samples file,
   over each whole phase, `restart` and `refill` among them. They are not the lines that the unit printed: no
   targets file selects them and none holds `warm_install_run`. `tools_sha256` names the units' tools.
