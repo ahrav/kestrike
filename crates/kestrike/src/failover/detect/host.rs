@@ -301,9 +301,10 @@ struct Watched {
     returned: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Opening {
     Kept,
+    Retargeted,
     Anew,
 }
 
@@ -695,8 +696,12 @@ impl Watch {
                     (t.target.generation, t.target.owner) == (target.generation, target.owner)
                         && t.target.attempts < target.attempts
                 });
-                let anew = !rose || p.opening == Some(Opening::Anew);
-                p.opening = Some(if anew { Opening::Anew } else { Opening::Kept });
+                let opening = if rose {
+                    Opening::Kept
+                } else {
+                    Opening::Retargeted
+                };
+                p.opening = p.opening.max(Some(opening));
             }
         }
         std::mem::swap(&mut self.targets, &mut self.scratch);
@@ -751,6 +756,10 @@ impl Watch {
                 Opening::Anew => {
                     p.nominated_at = None;
                     self.detector.retrack(p.slot, generation, now)
+                }
+                Opening::Retargeted => {
+                    p.nominated_at = None;
+                    self.detector.retarget(p.slot, generation, now)
                 }
                 Opening::Kept => self.detector.reattempt(p.slot, generation, now),
             };

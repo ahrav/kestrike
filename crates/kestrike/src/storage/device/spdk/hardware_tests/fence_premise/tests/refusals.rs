@@ -27,6 +27,28 @@ use crate::storage::{
     Admission, QuiesceProgress, RefusalReason, ReportError, ReservationCommand, Terminal,
 };
 
+/// The stamped writes a writer keeps in flight are the count `KESTRIKE_FENCE_DEPTH` names, and 64 where the
+/// variable is unset. A count from 1 to 1,024 is taken as written, 188 among them, the open writes of a table
+/// of 192 commands. A zero, a count past 1,024, an empty value, a count with a space, a sign below zero, a
+/// fraction and bytes that are no text are each refused in words that name the variable: a reader that fell
+/// back to 64 on a value it could not read would run the case at another count than its operator set.
+#[test]
+fn the_writers_depth_is_the_variable_s_count_and_64_where_the_variable_is_unset() {
+    use super::super::cases::depth_of;
+    assert_eq!(depth_of(None), Ok(64));
+    for (text, count) in [("1", 1), ("64", 64), ("188", 188), ("1024", 1024)] {
+        assert_eq!(depth_of(Some(OsString::from(text))), Ok(count), "{text}");
+    }
+    let refused = Err("KESTRIKE_FENCE_DEPTH is a whole number from 1 to 1024".to_owned());
+    for text in ["0", "1025", "", "64 ", "-1", "6.4", "4294967296"] {
+        assert_eq!(depth_of(Some(OsString::from(text))), refused, "{text:?}");
+    }
+    assert_eq!(
+        depth_of(Some(OsString::from_vec(vec![0x36, 0xFF]))),
+        refused
+    );
+}
+
 /// The inputs a lookup holds: the three with no default, then `extra`, whose entries stand ahead of them.
 fn inputs(extra: &[(&str, OsString)]) -> Result<Inputs, String> {
     let named =

@@ -11,6 +11,17 @@ fn declaring(w: &mut Watch, from: u64, sequence: u64) -> Vec<Nominated> {
     w.published().to_vec()
 }
 
+fn rebooted(sequence: u64) -> Vec<u8> {
+    let header = Header {
+        healthy: false,
+        io: 0,
+        completions: 0,
+        pending: 0,
+        ..header(11, 8, sequence)
+    };
+    sealed(&header, &[], OWN)
+}
+
 fn read(w: &Watch) -> Option<Failure> {
     match w.liveness(host(11)) {
         Some(Liveness::Dead(suspicion)) => Some(suspicion.failure),
@@ -265,16 +276,6 @@ fn a_new_designation_starts_the_holder_grace_again() {
 fn an_admitted_reboot_behind_a_rise_opens_the_observation_anew() {
     let mut w = declared(&[at(2)], bounds());
     w.sync(&[at(3)], &placement(), 32).unwrap();
-    let rebooted = |sequence: u64| {
-        let header = Header {
-            healthy: false,
-            io: 0,
-            completions: 0,
-            pending: 0,
-            ..header(11, 8, sequence)
-        };
-        sealed(&header, &[], OWN)
-    };
     let mut readings = Vec::new();
     for (n, at) in [(1, 33), (2, 48), (3, 58)] {
         w.heartbeat(&rebooted(n), key, at).unwrap();
@@ -289,6 +290,9 @@ struct Braked {
     rounds: u32,
     declared_through: u64,
     rises: &'static [u64],
+    named: &'static [u64],
+    rekeyed: bool,
+    rebooted: bool,
     beats: &'static [(u64, bool)],
     answers_from: u64,
     until: u64,
@@ -313,6 +317,12 @@ fn braked(run: Braked) -> Vec<(u64, Vec<u32>)> {
             records[0] = record(1, 11, attempts);
             w.sync(&records, &placement(), t).unwrap();
         }
+        if run.named.contains(&t) {
+            records.push(record(records.len() as u32 + 1, 11, 2));
+            let beats = [host(11)];
+            let rekeyed = (&beats[..usize::from(run.rekeyed)], &[][..]);
+            w.sync_rekeyed(&records, &placement(), rekeyed, t).unwrap();
+        }
         if t % H == 5 {
             for owner in [12, 23] {
                 w.heartbeat(&held(owner, t / H + 1), key, t).unwrap();
@@ -322,6 +332,7 @@ fn braked(run: Braked) -> Vec<(u64, Vec<u32>)> {
             sequence += 1;
             let bytes = match healthy {
                 true => beat(11, 7, sequence, &[]),
+                false if run.rebooted => rebooted(sequence),
                 false => held(11, sequence),
             };
             w.heartbeat(&bytes, key, t).unwrap();
@@ -346,6 +357,9 @@ fn a_rise_of_the_attempt_count_keeps_the_brake_on_the_other_declared_owners() {
         rounds: 3,
         declared_through: 50,
         rises: &[52],
+        named: &[],
+        rekeyed: false,
+        rebooted: false,
         beats: &[(57, false), (67, false), (77, true)],
         answers_from: 0,
         until: 90,
@@ -390,6 +404,9 @@ fn a_silent_owner_s_kept_declaration_ends_at_its_third_empty_window_across_rises
         rounds: 8,
         declared_through: 50,
         rises: &[52],
+        named: &[],
+        rekeyed: false,
+        rebooted: false,
         beats: &[],
         answers_from: 0,
         until: 82,
@@ -426,6 +443,9 @@ fn a_rise_under_a_suspended_declaration_leaves_it_suspended_until_the_next_heart
         rounds: 8,
         declared_through: 30,
         rises: &[61],
+        named: &[],
+        rekeyed: false,
+        rebooted: false,
         beats: &[],
         answers_from: 61,
         until: 70,
@@ -452,6 +472,144 @@ fn a_rise_under_a_suspended_declaration_leaves_it_suspended_until_the_next_heart
         ..silent
     };
     assert_eq!(braked(recovers), quiet, "a healthy heartbeat at 65");
+}
+
+#[test]
+fn a_new_target_of_a_declared_owner_keeps_the_brake_on_the_other_declared_owners() {
+    let none = Vec::new;
+    let recovers = Braked {
+        rounds: 3,
+        declared_through: 50,
+        rises: &[],
+        named: &[52],
+        rekeyed: false,
+        rebooted: false,
+        beats: &[(57, false), (67, false), (77, true)],
+        answers_from: 0,
+        until: 90,
+    };
+    let expected = [
+        (60, none()),
+        (62, none()),
+        (70, none()),
+        (72, none()),
+        (80, none()),
+        (82, vec![2, 3]),
+        (90, none()),
+    ];
+    assert_eq!(
+        braked(recovers),
+        expected,
+        "the declaration stands across the new target at 52 and ends at the healthy heartbeat at 77"
+    );
+    let reboots = Braked {
+        rebooted: true,
+        beats: &[(57, false)],
+        until: 60,
+        ..recovers
+    };
+    assert_eq!(
+        braked(reboots),
+        [(60, vec![2, 3])],
+        "the boot admitted at 57 holds no declaration"
+    );
+    let rekeyed = Braked {
+        rekeyed: true,
+        beats: &[(57, false)],
+        until: 60,
+        ..recovers
+    };
+    assert_eq!(
+        braked(rekeyed),
+        [(60, vec![2, 3])],
+        "the host tracked under the heartbeat key of the sync at 52 holds no declaration"
+    );
+}
+
+#[test]
+fn a_silent_owner_s_kept_declaration_ends_at_its_third_empty_window_across_new_targets() {
+    let none = Vec::new;
+    let one_target = Braked {
+        rounds: 8,
+        declared_through: 50,
+        rises: &[],
+        named: &[52],
+        rekeyed: false,
+        rebooted: false,
+        beats: &[],
+        answers_from: 0,
+        until: 82,
+    };
+    let expected = [
+        (60, none()),
+        (62, none()),
+        (70, none()),
+        (72, none()),
+        (80, none()),
+        (82, vec![2, 3]),
+    ];
+    assert_eq!(
+        braked(one_target),
+        expected,
+        "empty closes at 62, 72 and 82"
+    );
+
+    let two_targets = Braked {
+        named: &[52, 67],
+        until: 87,
+        ..one_target
+    };
+    let expected = [
+        (60, none()),
+        (62, none()),
+        (70, none()),
+        (77, none()),
+        (80, none()),
+        (87, vec![2, 3]),
+    ];
+    assert_eq!(
+        braked(two_targets),
+        expected,
+        "empty closes at 62, 77 and 87: the target at 67 keeps the count of the close at 62"
+    );
+}
+
+#[test]
+fn a_new_target_leaves_a_declared_owner_no_vote_no_witness_and_no_count_toward_a_nomination() {
+    let mut w = declared(&[at(2)], bounds());
+    let first = declaring(&mut w, 30, 4);
+    assert_eq!(first.len(), 1, "the tick at 40 publishes");
+    w.heartbeat(&held(11, 5), key, 41).unwrap();
+    assert!(valid(&w, &first[0], 41), "behind the heartbeat at 41");
+    let ahead = request_for(&w, 11);
+    w.sync(&[at(2), record(3, 11, 2)], &placement(), 42)
+        .unwrap();
+    assert_eq!(w.liveness(host(11)), Some(Liveness::Alive));
+    assert_eq!(w.probes().count(), 0, "the probe cycle starts again");
+    assert_eq!(
+        w.probe(reply(ahead, 21, DECLARED), 43),
+        Err(WatchRefusal::Stale),
+        "a vote on the cycle ahead of the new target"
+    );
+    assert!(
+        !valid(&w, &first[0], 43),
+        "the nomination ahead of the new target"
+    );
+    let mut published = Vec::new();
+    for (from, sequence) in [(42, 6), (52, 7), (62, 8), (72, 9)] {
+        let mut shards: Vec<_> = declaring(&mut w, from, sequence)
+            .iter()
+            .map(|n| n.shard.get())
+            .collect();
+        shards.sort_unstable();
+        published.push((from + H, shards));
+    }
+    let none = Vec::new;
+    let expected = [(52, none()), (62, none()), (72, none()), (82, vec![1, 3])];
+    assert_eq!(
+        published, expected,
+        "the third declaring close behind the sync at 42 is the one at 72, and its votes count at 82"
+    );
 }
 
 fn nominated_under_restarts(period: u64, targets: usize) -> Vec<u32> {
@@ -615,16 +773,6 @@ fn a_reboot_ends_a_declared_nomination_s_wait() {
         1,
         "the tick at 40 publishes"
     );
-    let rebooted = |sequence: u64| {
-        let header = Header {
-            healthy: false,
-            io: 0,
-            completions: 0,
-            pending: 0,
-            ..header(11, 8, sequence)
-        };
-        sealed(&header, &[], OWN)
-    };
     let mut again = None;
     let beats = [(1, 45), (2, 60), (3, 70), (4, 80), (5, 90), (6, 100)];
     for (close, (sequence, received)) in (55..).step_by(10).zip(beats) {

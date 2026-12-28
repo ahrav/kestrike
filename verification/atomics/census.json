@@ -213,13 +213,14 @@
         {"fn": "fill_stage", "actor": "maintain_open, after its root-gate try_lock", "evidence": "fn fill_stage("},
         {"fn": "certify_stage", "actor": "maintain_open, after its root-gate try_lock", "evidence": "fn certify_stage("},
         {"fn": "headroom_stage", "actor": "maintain_open, after its root-gate try_lock", "evidence": "fn headroom_stage("},
-        {"fn": "window_step", "actor": "headroom_stage", "evidence": "fn window_step("}
+        {"fn": "window_step", "actor": "headroom_stage", "evidence": "fn window_step("},
+        {"fn": "removal_step", "path": "crates/kestrike/src/storage/evict.rs", "actor": "headroom_stage", "evidence": "pub(crate) fn removal_step("}
       ],
       "writers_at_once": "one",
       "exclusion": {"fn": "maintain_open", "text": "let guard = self.maintain.gate.try_lock()"},
       "disposition": "serialized",
       "checks": ["storage::maintain_tests::a_second_caller_is_contended_for_one_attempt"],
-      "argument": "The census scans every production file of the storage module, the widest scope the pub(super) fields reach, and finds each write in maintain_open after the root gate's try_lock, in the fill, certify and headroom stages, which only maintain_open calls under that guard, or in window_step, which only the headroom stage calls. The totals saturate and decide nothing, so they grant no reclaim authority.",
+      "argument": "The census scans every production file of the storage module, the widest scope the pub(super) fields reach, and finds each write in maintain_open after the root gate's try_lock, in the fill, certify and headroom stages, which only maintain_open calls under that guard, or in window_step, which only the headroom stage calls, or in removal_step of evict.rs, which only the headroom stage calls and which sets and clears the word that sends an address-ordered volume's next selection to the tail. The totals saturate and decide nothing, so they grant no reclaim authority.",
       "words": [{"struct": "MaintainCursor", "path": "crates/kestrike/src/storage/maintain.rs"}],
       "foreign": [
         {"path": "crates/kestrike/src/storage/closing.rs", "fn": "advance", "word": "stage", "receiver": "self.close", "reason": "CloseCursor's own stage word, which the closing cursor surface classifies"},

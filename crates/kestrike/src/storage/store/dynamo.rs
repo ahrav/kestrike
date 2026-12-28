@@ -80,6 +80,10 @@ pub trait Exchange {
         AT_ONCE
     }
 
+    fn call_bytes(&self) -> usize {
+        usize::MAX
+    }
+
     /// `limit` returns the maximum byte length of `val` for a `write` under `key`.
     fn limit(&self, _key: &str) -> usize {
         ITEM_LIMIT
@@ -148,6 +152,10 @@ impl<X: Exchange> Store for Dynamo<X> {
 
     fn at_once(&self) -> usize {
         self.0.at_once()
+    }
+
+    fn call_bytes(&self) -> usize {
+        self.0.call_bytes()
     }
 
     fn limit(&self, key: &Key) -> usize {
