@@ -173,7 +173,7 @@ use super::config::Config;
 use super::duties::{Composes, Filed, Periods};
 use super::incarnation::Serving;
 use super::lane::Plane;
-use crate::bind::{DeviceKind, NvmeBinding, identity_reach};
+use crate::bind::{NvmeBinding, identity_reach};
 use crate::failover::bounds::Bounds;
 use crate::failover::identity::Split;
 use crate::failover::planned::Deadline;
@@ -1103,7 +1103,7 @@ impl Plan {
             tick: tick_of(&shaped, AttachShape::expected(kind, CHUNK)),
             reach,
             queue_pairs,
-            local: kind == DeviceKind::Nvme,
+            local: AttachShape::splits(kind),
             range: None,
             layout,
             storage,
@@ -1155,7 +1155,7 @@ impl Plan {
         split: Split,
     ) -> Result<Self, Refused> {
         let named = Split::of(&mapped.volume).map(|(_, named)| named);
-        if mapped.kind != DeviceKind::Nvme || named != Some(split) {
+        if !AttachShape::splits(mapped.kind) || named != Some(split) {
             return Err(refused(&[])(format!(
                 "the mapped entry of kind {:?} under the name {} is not range {} of {} of an `nvme` drive: a \
                  range's name is `vol-`, 15 digits, the count and the index",
