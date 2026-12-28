@@ -455,15 +455,15 @@ fn the_port_s_two_read_absent_and_the_driver_s_two_stand_where_no_datagram_cross
 /// One row of the table of snapshots taken inside a recovery: how the port comes to recover, the turn whose service runs the recovery, whether a call ahead of the first turn asks a read of the port, and the four as a call reads them inside that recovery's restart.
 type Inside = (Recovery, u32, bool, Four);
 
-/// A snapshot taken while a recovery of the port runs holds the turn's report beside the port's two and the port's seven as the look before left them, and the recovery shows behind the look that follows it. Over the mock port a call reads the counters while the polling thread stands inside the restart stage of a recovery, behind its turn's publication and ahead of its look. The call is made on a thread of its own, as a service's is, and the restart waits for its snapshot within the cases' bound:
+/// A snapshot taken while a recovery of the port runs holds the turn's report beside the port's two, its link and the port's seven as the look before left them, and the recovery shows behind the look that follows it. Over the mock port a call reads the counters while the polling thread stands inside the restart stage of a recovery, behind its turn's publication and ahead of its look. The call is made on a thread of its own, as a service's is, and the restart waits for its snapshot within the cases' bound:
 ///
 /// - A reset that the port announces at its first service is recovered behind the first turn. Inside it the driver's two stand, which the first turn's report wrote where all four read absent ahead of that turn, and the port's two read absent: no look has written them yet, over a port as over a transport with none.
 /// - A reset announced behind the first turn is recovered behind the second. Inside it the port's two read zero and zero, as the first look wrote them.
 /// - A call ahead of the first turn leaves a note, and the first turn's look reads the port: the snapshot behind that look holds the six counts as the mock port gives them and the instant of their read. The port's prepare refuses each frame and leaves no error number, so the second turn's poll, which sends the client's opening frame, fails where the first turn's poll failed nothing, and a reset announced behind the first turn is recovered behind the second. Inside that recovery the driver's two are the second turn's, one failed poll whose last failure reads `Some(Some(0))`, a failure numbered zero; the port's two read zero and zero; and each of the seven reads as the snapshot behind the first look read it.
 ///
-/// In every row the seven read inside the recovery as the snapshot ahead of the recovery's turn read them. Behind the look of the recovery's turn the port's two read one and one and all seven read absent. The burst's report tells of each row that the port refused one prepare for each failed poll the row expects.
+/// In every row the seven read inside the recovery as the snapshot ahead of the recovery's turn read them, and the link reads up there, where the transport holds its own link lost from the recovery's first stage to its last: in the first row since no look has written, in the two others as the first look wrote it. Behind the look of the recovery's turn the port's two read one and one, the link reads up and all seven read absent. The burst's report tells of each row that the port refused one prepare for each failed poll the row expects.
 ///
-/// The case rejects an end of the seven written ahead of the port's service or inside the recovery, whose third row reads the seven absent inside the recovery; a report written behind the port's service, whose first and third rows read inside the recovery the driver's two of the turn before; a look made ahead of the port's service, whose first row reads zero and zero inside the recovery; a board that writes ahead of the first look, whose port's two stand ahead of the first turn; a snapshot that reads the transport's own counts, which reads one recovery begun and none that left the link up inside the restart; a shell that holds the lock of the turn's report across the port's service, under which the call does not return and the restart's wait fails the case at its bound; and a refused prepare whose number of zero is lost on its way to the snapshot, whose third row reads another last failure.
+/// The case rejects an end of the seven written ahead of the port's service or inside the recovery, whose third row reads the seven absent inside the recovery; a report written behind the port's service, whose first and third rows read inside the recovery the driver's two of the turn before; a look made ahead of the port's service, whose first row reads zero and zero inside the recovery; a board that writes ahead of the first look, whose port's two stand ahead of the first turn; a snapshot that reads the transport's own counts, which reads one recovery begun and none that left the link up inside the restart; a snapshot that reads the transport's own link at the call, which reads lost inside the restart; a shell that holds the lock of the turn's report across the port's service, under which the call does not return and the restart's wait fails the case at its bound; and a refused prepare whose number of zero is lost on its way to the snapshot, whose third row reads another last failure.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -539,10 +539,13 @@ fn a_snapshot_inside_a_recovery_holds_the_turn_s_report_beside_the_port_s_two_of
             assert_eq!(counted, Some(expected), "row {at}: inside");
             let read = inside.as_ref().map(seven);
             assert_eq!(read, Some(seven(&before)), "row {at}: the seven inside");
+            let link = inside.as_ref().map(|inside| inside.link);
+            assert_eq!(link, Some(Link::Up), "row {at}: the link inside");
             let behind = handle.counters();
             let (polls, last, ..) = expected;
             assert_eq!(four(&behind), (polls, last, Some(1), Some(1)), "row {at}");
             assert_eq!(seven(&behind), [None; 7], "row {at}: the seven behind");
+            assert_eq!(behind.link, Link::Up, "row {at}: the link behind");
             false
         };
         let (link, report) = over_watched_mock_port(SIX, port, mock::watch(), keep, step);
