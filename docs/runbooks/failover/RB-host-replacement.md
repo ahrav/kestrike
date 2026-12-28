@@ -451,7 +451,11 @@
   `event:` line reads the kind `attach`; and
   `aws ec2 describe-volumes --profile {ec2_read_profile} --region {region} --volume-ids <volume id>` lists the
   old host's instance under `Attachments` with
-  `State` `attached`. Where the three hold, start the instance so that the host's processes start again. The
+  `State` `attached`. The start waits while another shard
+  holds it: one that moved off the stopped host and whose new owner does not serve yet, or one of `Instance`
+  reach that the host owns, as [RB-handoff](RB-handoff.md#step-4-verify-the-target-serves) step 4's Deviation
+  states.
+  Where the three hold, start the instance so that the host's processes start again. The
   boot returns the volume's controller to the kernel's driver, so the owner's restart waits for the bind: the
   unit of [the bind at boot](RB-bind-volume.md#the-bind-at-boot) makes it for the one state directory that it
   serves, where it is enabled and its run exits 0; a person makes every other bind as that section states, with
