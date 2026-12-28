@@ -8630,6 +8630,15 @@ mod tests {
             [GO, AGAIN, STOP],
             "--earlier-boot: (a bind that completes, a held lock, a changed address)"
         );
+        let beside = Err(BindError::Lock(io::Error::new(
+            io::ErrorKind::WouldBlock,
+            kestrike::bind::DirectoryLockRefusal,
+        )));
+        assert_eq!(
+            [&by_hand, &at_boot, &release].map(|arguments| super::exit_status(&beside, arguments)),
+            [AGAIN, AGAIN, STOP],
+            "another holder of the directory's own lock: (a bind, a bind with --earlier-boot, a release)"
+        );
         let metadata = [
             io::ErrorKind::TimedOut,
             io::ErrorKind::ConnectionRefused,
