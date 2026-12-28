@@ -819,9 +819,6 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         let written = ops.written();
         let counted = ops.pool.map(|_| ops.compared());
         drop(ops);
-        if let Some(clocks) = self.clocks {
-            clocks.read(tenure.volume());
-        }
         self.drained.push((span.phase, drained));
         self.written.push((span.phase, written));
         let ended = match ran {
@@ -842,11 +839,19 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
                     };
                     self.busy.push((span.phase, busy));
                 }
+                if let Some(clocks) = self.clocks {
+                    clocks.read(tenure.volume(), closed.is_ok());
+                }
                 closed.and_then(|()| hits_reported_at_done(span.phase, drained))
             }
             // A cut tries to write the phase's staged rows and leaves the phase open either way, so the samples
             // text ends with that phase's opening line followed by any rows already written.
-            Err(cut) => Err(unwritten(cut, samples.rows())),
+            Err(cut) => {
+                if let Some(clocks) = self.clocks {
+                    clocks.read(tenure.volume(), false);
+                }
+                Err(unwritten(cut, samples.rows()))
+            }
         };
         live(rig, tenure, ended).map(|(tenure, ())| tenure)
     }
@@ -1058,7 +1063,10 @@ fn ordered<'a, B: Bench<'a>, C: FnMut() -> Option<u64>>(
     };
     bench.over(run, Stretch::Zero)?;
     bench.draw(SERVE_OPENS)?;
-    run.readers(SERVE_OPENS)?;
+    run.readers(match run.end {
+        End::Refill => SERVE_OPENS,
+        End::Saturation => 1,
+    })?;
     bench.over(run, Stretch::Serve)?;
     if run.end == End::Saturation {
         return Ok(());

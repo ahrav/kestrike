@@ -204,6 +204,7 @@ impl Pattern {
 
 pub(crate) const BLOCK: usize = 64;
 pub(crate) const BLOCKS: usize = 8192;
+pub(crate) const RUN_BYTES: usize = 1 << 31;
 pub(crate) const VERSIONS: u64 = 4;
 pub(crate) const WHOLE_IN: u64 = 64;
 const POOL_DRAW: u64 = 0x706f_6f6c_0000_0003;
@@ -214,6 +215,7 @@ pub(crate) struct Pool {
     heads: Vec<u8>,
     rests: Vec<u8>,
     longest: usize,
+    step: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -234,8 +236,12 @@ fn drawn(stream: &mut SplitMix64, len: usize) -> Option<Vec<u8>> {
 }
 
 impl Pool {
-    pub(crate) fn drawn(seed: u64, longest: usize) -> Option<Self> {
-        let rests = (BLOCKS * BLOCK).checked_add(longest.saturating_sub(BLOCK))?;
+    pub(crate) fn drawn(seed: u64, longest: usize, run: usize) -> Option<Self> {
+        let step = run / BLOCKS;
+        if step == 0 || !run.is_multiple_of(BLOCKS * BLOCK) {
+            return None;
+        }
+        let rests = run.checked_add(longest.saturating_sub(BLOCK))?;
         let mut stream = SplitMix64::new(SplitMix64::new(seed ^ POOL_DRAW).next_u64());
         let heads = drawn(&mut stream, BLOCKS * BLOCK)?;
         let rests = drawn(&mut stream, rests)?;
@@ -244,7 +250,12 @@ impl Pool {
             heads,
             rests,
             longest,
+            step,
         })
+    }
+
+    pub(crate) fn run_bytes(&self) -> u64 {
+        (BLOCKS * self.step) as u64
     }
 
     pub(crate) fn slice(&self, key: u64, version: u64, len: usize) -> Option<Slice> {
@@ -256,7 +267,7 @@ impl Pool {
         let (low, high) = (pair % blocks, pair / blocks % blocks);
         Some(Slice {
             head: low as usize * BLOCK,
-            rest: ((high + low) % blocks) as usize * BLOCK,
+            rest: ((high + low) % blocks) as usize * self.step,
             len,
         })
     }
@@ -304,6 +315,13 @@ impl Slice {
     #[cfg(test)]
     pub(crate) fn matches(&self, pool: &Pool, at: usize, bytes: &[u8], whole: bool) -> bool {
         self.compared(pool, at, bytes, whole).0
+    }
+
+    pub(crate) fn reads(&self, at: usize, len: usize, whole: bool) -> bool {
+        let head = self.len.min(BLOCK);
+        let tail = self.len.saturating_sub(BLOCK).max(head);
+        let end = at.saturating_add(len);
+        len > 0 && end <= self.len && (whole || at < head || end > tail)
     }
 
     pub(crate) fn compared(
@@ -509,12 +527,13 @@ pub(crate) struct Local<'t, 's, 'a, R: Rig<'a>> {
     /// With `keep_hits`, a read's `Done` sets `verified` to `Some` for a complete read under the requested key and to `None` for every other end. The caller takes `verified` after the `settle` that reports that get: in the `Done` turn, or in a later turn for a get that drains. `verified` is one slot and holds the bytes of one get in flight.
     pub(crate) verified: Option<Verified>,
     pub(crate) versions: Option<Vec<(u64, u64)>>,
+    /// With a pool set, a fill takes its body from the pool and a get's compare reads the pool's object: the first and last `BLOCK` bytes of every get, and every byte of a get that [`Pool::whole`] selects.
     pub(crate) pool: Option<&'t Pool>,
     pub(crate) timed: bool,
     compared: Compared,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Compared {
     pub(crate) bytes: u64,
     pub(crate) ns: Option<u64>,
@@ -827,8 +846,10 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
                         let (matched, read) = match (check, pool) {
                             (Check::Drawn(pattern), _) => (pattern.matches(bytes), bytes.len()),
                             (Check::Pooled(Some(slice)), Some(pool)) => {
-                                let began = timed.then(clock_ns);
-                                let read = slice.compared(pool, reading.seen, bytes, reading.whole);
+                                let (at, whole) = (reading.seen, reading.whole);
+                                let began =
+                                    (timed && slice.reads(at, bytes.len(), whole)).then(clock_ns);
+                                let read = slice.compared(pool, at, bytes, whole);
                                 if let Some(began) = began {
                                     let spent = began
                                         .zip(clock_ns())

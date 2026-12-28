@@ -3038,14 +3038,7 @@ pub(crate) fn checked_over(
     };
     if let (None, Some(selected)) = (&inputs.shape, &plan.shape.record) {
         let slots = selected.values().read_ops;
-        let sizes = plan.shape.classes.iter().map(super::ops::Class::staged);
-        if let Some(largest) = super::ops::overstaged(slots as usize, sizes) {
-            let rule = format!(
-                "a shape record: the selected shape's {slots} requests in flight stage fills of {largest} bytes above the owner's bound of {}",
-                super::ops::STAGED_LIMIT
-            );
-            return Err(Reader::refused("SHAPE", "", &rule));
-        }
+        staged_under(slots, &plan.shape.classes)?;
         plan.shape.concurrency = slots;
     }
     super::shape::dry_checked(&plan.shape, binding::attach_budget(&workload.kind), arena)?;
@@ -3344,6 +3337,28 @@ pub(crate) const POOL_REFUSED: &str = "pool: no memory for the bodies of the edg
 
 pub(crate) const POOL_SHORT: &str = "pool: the edges compare takes records of 128 bytes or more, a block of the pool and 64 bytes of its run";
 
+pub(crate) fn staged_under(slots: u32, classes: &[super::ops::Class]) -> Result<(), String> {
+    let sizes = classes.iter().map(super::ops::Class::staged);
+    let Some(largest) = super::ops::overstaged(slots as usize, sizes) else {
+        return Ok(());
+    };
+    let rule = format!(
+        "a shape record: the selected shape's {slots} requests in flight stage fills of {largest} bytes above the owner's bound of {}",
+        super::ops::STAGED_LIMIT
+    );
+    Err(Reader::refused("SHAPE", "", &rule))
+}
+
+pub(crate) fn clock_held(class: &str, clock: &str, cause: Option<&str>) -> Result<(), String> {
+    if class == "characterization" || clock != "segment-untrusted" {
+        return Ok(());
+    }
+    let cause = cause.unwrap_or("unread");
+    Err(format!(
+        "clock segment-untrusted ({cause}): a run of the class {class} gives a sealed row its values, and a MEASURE line states no clock"
+    ))
+}
+
 pub(crate) fn short_held(mismatched: u64) -> Result<Vec<String>, String> {
     match mismatched {
         0 => Ok(Vec::new()),
@@ -3351,7 +3366,12 @@ pub(crate) fn short_held(mismatched: u64) -> Result<Vec<String>, String> {
     }
 }
 
-pub(crate) fn pooled(compare: Compare, seed: u64, plan: &Plan) -> Result<Option<Pool>, String> {
+pub(crate) fn pooled(
+    compare: Compare,
+    seed: u64,
+    plan: &Plan,
+    run: usize,
+) -> Result<Option<Pool>, String> {
     match compare {
         Compare::Whole => Ok(None),
         Compare::Edges => {
@@ -3360,7 +3380,7 @@ pub(crate) fn pooled(compare: Compare, seed: u64, plan: &Plan) -> Result<Option<
             if shortest.is_some_and(|shortest| shortest < 2 * super::ops::BLOCK) {
                 return Err(POOL_SHORT.to_owned());
             }
-            let pool = Pool::drawn(seed, longest).ok_or(POOL_REFUSED)?;
+            let pool = Pool::drawn(seed, longest, run).ok_or(POOL_REFUSED)?;
             Ok(Some(pool))
         }
     }
@@ -3434,7 +3454,7 @@ unsafe fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<
         Ok(checked) => checked,
         Err(reason) => return usage(&reason),
     };
-    let clocks = Clocks::under(clock);
+    let clocks = Clocks::under(clock, Box::new(move || !inside(clock_us(), limit_us)));
     let host = Host::system();
     if let Some(handed) = inputs.step {
         // SAFETY: the caller transfers sole ownership of both descriptors, and `cell_checked` duplicated each while it was open.
@@ -3472,6 +3492,7 @@ unsafe fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<
         }
     };
     let mut cycle = Some(cycle);
+    let mut pool_bytes = None;
     // Subsequent state-directory operations use the directory held by the admission lock.
     let inputs = Inputs {
         state: lock.0.state_dir().to_owned(),
@@ -3534,8 +3555,9 @@ unsafe fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<
                 let budget = binding::attach_budget(&workload.kind);
                 super::shape::dry_checked(&plan.shape, budget, Arena::Cell)
                     .map_err(Untenured::refused)?;
-                let pool =
-                    pooled(compare, tape.header().seed, &plan).map_err(Untenured::refused)?;
+                let pool = pooled(compare, tape.header().seed, &plan, super::ops::RUN_BYTES)
+                    .map_err(Untenured::refused)?;
+                pool_bytes = pool.as_ref().map(Pool::run_bytes);
                 let of = Tenures {
                     state: &inputs.state,
                     admitted: claim.dir(),
@@ -3590,7 +3612,9 @@ unsafe fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<
     let mut after = clock_us;
     let judge = || {
         let judge = || {
+            clock_held(&inputs.class, clocks.word(), clocks.cause().as_deref())?;
             if end == End::Saturation {
+                binding::state_held(sealing.as_ref(), &inputs.state)?;
                 return short_held(mismatched);
             }
             let tools = tools.as_ref().map_err(Clone::clone)?;
@@ -3616,6 +3640,7 @@ unsafe fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<
             clock_cause: clocks.cause(),
             shape_selected: clocks.selected(),
             notes: clocks.notes(),
+            pool_bytes,
         },
     );
     let locked = sealing.is_some();

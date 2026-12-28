@@ -17,7 +17,7 @@ use super::cell::measure::{
     kind_gate, load_of, mark_written, parted, pooled, published_pinned, queued, regular, release,
     runnable, sealing_inputs, settled, shed, short_held, stopped_in, tenures, timely, unwound,
 };
-use super::cell::ops::Compare;
+use super::cell::ops::{Compare, Pool, RUN_BYTES};
 use super::cell::owner::{Cpus, Cut, RETIRING, cpus, startable};
 use super::cell::phases::{self, End, Plan, Stretch};
 use super::cell::record::{
@@ -40,11 +40,12 @@ pub(super) const USAGE: &str = "\
 composed measure: a workload file that ends with a composition member, against a bound device of the file's
 kind in five phases, or in three, each with or without a phase of fills.
 The command runs the phases, the bind, the release and the judge of the cell's measure command over a full
-volume. It reads the variables of the cell's measure command as that command's usage text states them, and it
-refuses a set KESTRIKE_CELL_STEP. The file's kind picks the binder: ebs binds an EBS volume as the cell's
-measure command does, and nvme and hdd bind a local NVMe disk, an st1 volume or a directly attached HDD
-through the entry binding::kinds, which reads KESTRIKE_CELL_VOLUME, KESTRIKE_CELL_SERIAL and
-KESTRIKE_CELL_KIND as that entry's note states them. The case selects that entry's label at open for the
+volume. It reads the variables of the cell's measure command as that command's usage text states them, less
+KESTRIKE_CELL_CLOCK, which it ignores: it attaches the cases' clock and keeps the harness's bounds where
+KESTRIKE_CELL_SHAPE is unset. It refuses a set KESTRIKE_CELL_STEP. The file's kind picks the binder: ebs binds
+an EBS volume as the cell's measure command does, and nvme and hdd bind a local NVMe disk, an st1 volume or a
+directly attached HDD through the entry binding::kinds, which reads KESTRIKE_CELL_VOLUME, KESTRIKE_CELL_SERIAL
+and KESTRIKE_CELL_KIND as that entry's note states them. The case selects that entry's label at open for the
 stated kind ahead of the command and holds it to the process's end. The start form of the cell holds the EBS
 binder alone, which refuses nvme and hdd by name. Run the ignored case as root in the host's PID namespace:
   <test executable> --ignored --exact storage::device::spdk::hardware_tests::cell::plan_tests::composed::measure::measure --nocapture
@@ -675,6 +676,7 @@ fn measured(var: Var<'_>) -> i32 {
     let mut custody: Option<OwnerLock> = None;
     let mut third: Option<String> = None;
     let mut stated = (None, Vec::new());
+    let mut pool_bytes = None;
     let unbound = |why: String, standing: Standing| Concluded {
         ran: Err(why),
         released: unwound(&device, standing, &*binder, limit_us),
@@ -707,8 +709,9 @@ fn measured(var: Var<'_>) -> i32 {
                     return Err(Untenured::refused(late));
                 }
                 let plan = tenured(&composed, &plan, &tape).map_err(Untenured::refused)?;
-                let pool =
-                    pooled(compare, tape.header().seed, &plan).map_err(Untenured::refused)?;
+                let pool = pooled(compare, tape.header().seed, &plan, RUN_BYTES)
+                    .map_err(Untenured::refused)?;
+                pool_bytes = pool.as_ref().map(Pool::run_bytes);
                 let of = Tenures {
                     state: &inputs.state,
                     admitted: claim.dir(),
@@ -794,6 +797,7 @@ fn measured(var: Var<'_>) -> i32 {
     let attached = Attached {
         compare: compare.word(),
         end,
+        pool_bytes,
         ..Attached::scripted()
     };
     let mut ended = cell_ended(

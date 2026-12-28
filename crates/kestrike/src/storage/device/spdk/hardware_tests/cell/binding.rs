@@ -2097,6 +2097,7 @@ pub(crate) fn clock_segment(word: Option<&str>) -> Option<bool> {
 pub(crate) fn segment_at(
     segment: &Path,
     marker: &Path,
+    stopped: &dyn Fn() -> bool,
 ) -> Result<crate::storage::SegmentV2, String> {
     let opened = crate::storage::SegmentV2::open_waiting(
         segment,
@@ -2105,16 +2106,18 @@ pub(crate) fn segment_at(
         CLOCK_READ_ATTEMPTS,
         CLOCK_BRACKET_NS,
         crate::storage::portable::START_WAIT,
-        || false,
+        stopped,
         CLOCK.max_uncertainty_ns,
     );
     opened.map_err(|error| format!("the shipped clock provider: {error:?}"))
 }
 
-pub(crate) fn segment() -> Result<Box<dyn crate::storage::PhysicalClock>, String> {
+pub(crate) fn segment(
+    stopped: &dyn Fn() -> bool,
+) -> Result<Box<dyn crate::storage::PhysicalClock>, String> {
     use crate::storage::portable::{DEFAULT_MARKER, DEFAULT_SEGMENT};
-    let clock = segment_at(Path::new(DEFAULT_SEGMENT), Path::new(DEFAULT_MARKER))?;
-    Ok(Box::new(clock))
+    let (segment, marker) = (Path::new(DEFAULT_SEGMENT), Path::new(DEFAULT_MARKER));
+    Ok(Box::new(segment_at(segment, marker, stopped)?))
 }
 
 pub(crate) fn clock_said(report: &crate::storage::ClockReport) -> Result<(), String> {
@@ -2136,6 +2139,16 @@ pub(crate) fn clock_said(report: &crate::storage::ClockReport) -> Result<(), Str
         (Some(crate::storage::Trust::Trusted), Some(cause)) => Err(format!("absent {cause:?}")),
         (Some(crate::storage::Trust::Trusted), None) => Ok(()),
     }
+}
+
+pub(crate) fn warm_clock<D: crate::storage::Disk>(
+    volume: &crate::storage::Volume<'_, '_, TestPlatform, D>,
+) -> Option<String> {
+    if let Some(crate::storage::Trust::Untrusted(cause)) = volume.report().clock.trust {
+        return Some(format!("{cause:?}"));
+    }
+    let reason = volume.recovery_report().warm.reason;
+    reason.map(|reason| format!("warm load {reason:?}"))
 }
 
 pub(crate) fn label(records: Option<&Records>) -> &'static str {

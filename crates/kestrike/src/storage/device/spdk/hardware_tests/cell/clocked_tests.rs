@@ -19,7 +19,7 @@ const STEP_US: u64 = 250;
 const FIRST_TICK_NS: u64 = 5_000_000_000;
 const TICK_NS: u64 = 1_000;
 
-type Opener = Box<dyn Fn() -> Result<Box<dyn PhysicalClock>, String>>;
+type Opener = Box<dyn Fn(&dyn Fn() -> bool) -> Result<Box<dyn PhysicalClock>, String>>;
 
 struct Run {
     ran: Ran,
@@ -79,7 +79,7 @@ fn span(ran: &Ran, phase: &str) -> (u64, u64) {
 
 fn scripted_openers(scripts: &Rc<RefCell<Vec<ClockScript>>>) -> Opener {
     let scripts = scripts.clone();
-    Box::new(move || {
+    Box::new(move |_| {
         let (clock, script) = ScriptedClock::with_script();
         script.trusted(TEST_EARLIEST, TEST_EARLIEST + 2_000_000);
         scripts.borrow_mut().push(script);
@@ -103,8 +103,8 @@ fn an_unset_clock_word_names_the_shipped_provider_and_a_word_outside_the_two_is_
         assert!(refused.starts_with("KESTRIKE_CELL_CLOCK: "), "{refused}");
         assert!(refused.ends_with(": segment or scripted"), "{refused}");
     }
-    assert!(Clocks::under(Provider::Segment).shipped());
-    assert!(!Clocks::under(Provider::Scripted).shipped());
+    assert!(Clocks::under(Provider::Segment, Box::new(|| false)).shipped());
+    assert!(!Clocks::under(Provider::Scripted, Box::new(|| false)).shipped());
 }
 
 #[test]
@@ -116,9 +116,9 @@ fn a_run_under_a_provider_with_no_clock_files_ends_whole_and_reads_segment_untru
     let opened = Rc::new(RefCell::new(Vec::new()));
     let open: Opener = {
         let (now, opened) = (now.clone(), opened.clone());
-        Box::new(move || {
+        Box::new(move |stopped| {
             opened.borrow_mut().push(now.get());
-            let clock = binding::segment_at(&segment, &marker)?;
+            let clock = binding::segment_at(&segment, &marker, stopped)?;
             Ok(Box::new(clock) as Box<dyn PhysicalClock>)
         })
     };
@@ -148,7 +148,7 @@ fn a_run_under_a_provider_with_no_clock_files_ends_whole_and_reads_segment_untru
     let stated = (restarted.open, restarted.reason_code.as_str());
     assert_eq!(stated, (Opened::Cold, "Installed"));
     assert!(restarted.fallback);
-    let scripted = Clocks::under(Provider::Scripted);
+    let scripted = Clocks::scripted();
     let warm = run_taped(&plan, WARM_TAPE, Some(&scripted), &now, &|_| ()).ran;
     let restarted = &warm.opens[1];
     let stated = (restarted.open, restarted.reason_code.as_str());
@@ -207,7 +207,7 @@ fn under_the_shipped_provider_the_storage_s_tick_and_the_poll_s_time_rise_and_un
         assert!(tick.unwrap() > FIRST_TICK_NS);
     }
 
-    let scripted = Clocks::under(Provider::Scripted);
+    let scripted = Clocks::scripted();
     let stood = run_over(&plan, Some(&scripted), &now, &|_| ());
     assert_eq!(cut_of(&stood.ran), None);
     assert_eq!((scripted.word(), scripted.cause()), ("scripted", None));
@@ -243,7 +243,7 @@ fn with_no_shape_record_a_measure_attaches_the_product_s_shape_for_its_kind() {
     let selected = |record: Option<Record>| {
         let mut plan = plan();
         plan.shape.record = record;
-        let clocks = Clocks::under(Provider::Scripted);
+        let clocks = Clocks::scripted();
         let ran = run_over(&plan, Some(&clocks), &now, &|_| ()).ran;
         assert_eq!(cut_of(&ran), None);
         clocks.selected()
@@ -279,5 +279,214 @@ fn the_bounds_the_usage_text_states_as_a_record_are_the_rig_s_earlier_default() 
         let parsed = Record::parse(record.to_string().as_bytes()).unwrap();
         assert_eq!(parsed.values(), Values::absent(concurrency));
     }
+}
+
+#[test]
+fn a_warm_load_refused_for_its_clock_reads_segment_untrusted_behind_a_trusted_fallback()
+ {
+    let plan = planned(200_000);
+    let now = Rc::new(Cell::new(FIRST_US));
+    let scripts = Rc::new(RefCell::new(Vec::new()));
+    let clocks = Clocks::over(scripted_openers(&scripts), stepping_ticks());
+    let turned = Cell::new(false);
+    let turn = |_: u64| {
+        let scripts = scripts.borrow();
+        if !turned.get() && scripts.len() >= 2 {
+            scripts[1].queue(&[Reading::untrusted(Untrusted::Disrupted)]);
+            turned.set(true);
+        }
+    };
+    let ran = run_taped(&plan, WARM_TAPE, Some(&clocks), &now, &turn).ran;
+    assert_eq!(cut_of(&ran), None);
+    let restarted = &ran.opens[1];
+    let stated = (restarted.open, restarted.fallback);
+    assert_eq!(stated, (Opened::Cold, true), "{restarted:?}");
+    assert_eq!(clocks.word(), "segment-untrusted");
+    assert_eq!(clocks.cause().as_deref(), Some("Disrupted"));
+    let notes = clocks.notes();
+    assert!(notes.iter().all(|note| note.wait_us.is_some()), "{notes:?}");
+
+    let scripts = Rc::new(RefCell::new(Vec::new()));
+    let wide = Clocks::over(scripted_openers(&scripts), stepping_ticks());
+    let widened = Cell::new(false);
+    let widen = |_: u64| {
+        let scripts = scripts.borrow();
+        if !widened.get() && scripts.len() >= 2 {
+            scripts[1].trusted(TEST_EARLIEST, TEST_EARLIEST + 20_000_000);
+            widened.set(true);
+        }
+    };
+    let ran = run_taped(&plan, WARM_TAPE, Some(&wide), &now, &widen).ran;
+    assert_eq!(cut_of(&ran), None);
+    let restarted = &ran.opens[1];
+    let stated = (restarted.open, restarted.fallback);
+    assert_eq!(stated, (Opened::Cold, true), "{restarted:?}");
+    assert_eq!(wide.word(), "segment-untrusted");
+    let cause = wide.cause().expect("the warm load's clock reason");
+    assert!(cause.starts_with("warm load "), "{cause}");
+}
+
+#[test]
+fn a_draw_opens_no_reader_behind_the_command_s_limit_and_hands_each_opener_the_limit() {
+    let opened = Rc::new(Cell::new(0_u32));
+    let asked = Rc::new(Cell::new(0_u32));
+    let open: Opener = {
+        let opened = opened.clone();
+        Box::new(move |stopped| {
+            opened.set(opened.get() + 1);
+            assert!(!stopped(), "the opener reads the command's limit");
+            Ok(ScriptedClock::trusted())
+        })
+    };
+    let late: Box<dyn Fn() -> bool> = {
+        let asked = asked.clone();
+        Box::new(move || {
+            asked.set(asked.get() + 1);
+            asked.get() > 4
+        })
+    };
+    let clocks = Clocks::over(open, stepping_ticks()).until(late);
+    let cut = clocks.draw(2).expect_err("the third reader stands behind the limit");
+    assert_eq!((cut.what.as_str(), opened.get()), ("limit", 2));
+    let whole = Clocks::over(scripted_openers(&Rc::default()), stepping_ticks());
+    assert!(whole.draw(2).is_ok());
+}
+
+#[test]
+fn the_input_check_takes_the_product_s_shape_and_its_read_operations_where_no_record_is_named() {
+    use super::inputs_tests::{admitted, given};
+    use super::measure::cell_checked;
+    use super::measure_tests::on_low_cpus;
+    use super::shape::Record;
+    let scratch = Scratch::new();
+    let whole = admitted(&scratch);
+    let path = whole.get("KESTRIKE_CELL_WORKLOAD").unwrap().clone();
+    let made = std::fs::read_to_string(&path).unwrap();
+    let checked = |changes: &[(&str, &str)]| {
+        let changed = given(&whole, changes);
+        on_low_cpus(|| cell_checked(&|name| changed.get(name).cloned().map(Into::into)))
+    };
+    let read = checked(&[]).unwrap();
+    assert_eq!(read.plan.shape.record, None, "a kind the product selects no shape for");
+    assert_eq!(read.clock, Provider::Segment);
+    assert_eq!(checked(&[("CLOCK", "scripted")]).unwrap().clock, Provider::Scripted);
+    let asked = read.plan.shape.concurrency;
+
+    let kinded = made.replace("\"kind\":\"made\"", "\"kind\":\"ebs\"");
+    assert_ne!(kinded, made);
+    std::fs::write(&path, kinded).unwrap();
+    let read = checked(&[]).unwrap();
+    let selected = Record::selected("ebs").unwrap().expect("the product's shape");
+    assert_eq!(read.plan.shape.record.as_ref(), Some(&selected));
+    assert_eq!(read.plan.shape.concurrency, selected.values().read_ops);
+    assert_ne!(asked, selected.values().read_ops, "the fixture asks another count");
+    assert_eq!(read.shape, None, "no file was read");
+}
+
+#[test]
+fn a_sealed_class_under_an_untrusted_provider_is_refused_ahead_of_its_judge() {
+    use super::measure::clock_held;
+    for class in ["candidate", "baseline", "noise"] {
+        let refused = clock_held(class, "segment-untrusted", Some("Missing")).unwrap_err();
+        let stated = format!("clock segment-untrusted (Missing): a run of the class {class} ");
+        assert!(refused.starts_with(&stated), "{refused}");
+        let unread = clock_held(class, "segment-untrusted", None).unwrap_err();
+        assert!(unread.starts_with("clock segment-untrusted (unread): "), "{unread}");
+        for clock in ["segment", "scripted"] {
+            assert_eq!(clock_held(class, clock, None), Ok(()), "{class} {clock}");
+        }
+    }
+    let tuning = clock_held("characterization", "segment-untrusted", Some("Missing"));
+    assert_eq!(tuning, Ok(()));
+    let source = include_str!("measure.rs");
+    let judged = "        let judge = || {\n            clock_held(&inputs.class, clocks.word(), \
+                  clocks.cause().as_deref())?;\n            if end == End::Saturation {";
+    assert_eq!(source.matches(judged).count(), 1, "the judge's first line");
+}
+
+#[test]
+fn a_provider_that_fails_to_open_cuts_the_draw_and_an_undrawn_attach_is_refused() {
+    use super::clocked::{Clocked, UNDRAWN};
+    use super::owner::CellRig;
+    let failing: Opener = Box::new(|_| Err("the segment's descriptor".to_owned()));
+    let clocks = Clocks::over(failing, stepping_ticks());
+    let cut = clocks.draw(1).expect_err("the opener failed");
+    assert_eq!(cut.what, "clock-provider: the segment's descriptor");
+
+    let plan = plan();
+    let arena = plan.shape.cell_arena(TestPlatform::heap(4096));
+    let mut sim = Sim::shaped(&arena, &plan.shape);
+    let undrawn = Clocks::over(scripted_openers(&Rc::default()), stepping_ticks());
+    let mut rig = Clocked::over(&mut sim, &undrawn);
+    let storage = plan.shape.storage(false).unwrap();
+    let authority = rig.authority().unwrap();
+    let refused = rig.try_attach(&storage, authority).err().expect("no reader was drawn");
+    assert_eq!(refused.code, "clock-provider");
+    assert_eq!(refused.reason.as_deref(), Some(UNDRAWN));
+    assert_eq!(undrawn.selected(), None, "no attach was judged");
+}
+
+#[test]
+fn a_run_cut_inside_its_first_phase_reads_segment_untrusted_and_a_refused_open_states_no_wait() {
+    let mut plan = planned(200_000);
+    plan.limit_us = FIRST_US + 40 * STEP_US;
+    let now = Rc::new(Cell::new(FIRST_US));
+    let scripts = Rc::new(RefCell::new(Vec::new()));
+    let clocks = Clocks::over(scripted_openers(&scripts), stepping_ticks());
+    let ran = run_taped(&plan, WARM_TAPE, Some(&clocks), &now, &|_| ()).ran;
+    assert_eq!(cut_of(&ran), Some("limit"));
+    assert!(ran.busy.is_empty(), "no phase closed: {:?}", ran.busy);
+    assert_eq!(clocks.word(), "segment-untrusted");
+    assert_eq!(clocks.cause().as_deref(), Some("unread"));
+
+    let waited = Clocks::over(scripted_openers(&Rc::default()), stepping_ticks());
+    waited.draw(1).unwrap();
+    let plan = planned(200_000);
+    let arena = plan.shape.cell_arena(TestPlatform::heap(4096));
+    let mut sim = Sim::shaped(&arena, &plan.shape);
+    let mut rig = super::clocked::Clocked::over(&mut sim, &waited);
+    let storage = super::owner::CellRig::contracted(&rig, plan.shape.storage(false).unwrap());
+    let authority = super::owner::CellRig::authority(&mut rig).unwrap();
+    let volume = super::owner::CellRig::try_attach(&mut rig, &storage, authority);
+    let Ok(volume) = volume else {
+        panic!("the drawn reader attaches");
+    };
+    waited.noted(None);
+    let notes = waited.notes();
+    assert_eq!((notes.len(), notes[0].wait_us, notes[0].label), (1, None, None));
+    crate::storage::warm_cycle::Rig::close(&mut rig, volume);
+}
+
+#[test]
+fn a_draw_whose_last_opener_returned_behind_the_limit_is_cut() {
+    let passed = Rc::new(Cell::new(false));
+    let open: Opener = {
+        let passed = passed.clone();
+        Box::new(move |_| {
+            passed.set(true);
+            Ok(ScriptedClock::trusted())
+        })
+    };
+    let late: Box<dyn Fn() -> bool> = {
+        let passed = passed.clone();
+        Box::new(move || passed.get())
+    };
+    let clocks = Clocks::over(open, stepping_ticks()).until(late);
+    let cut = clocks.draw(1).expect_err("the limit passed inside the first opening");
+    assert_eq!(cut.what, "limit");
+}
+
+#[test]
+fn the_selected_shape_s_requests_in_flight_are_held_to_the_owner_s_staged_bound() {
+    use super::measure::staged_under;
+    use super::ops::{Class, STAGED_LIMIT};
+    let class = |body| Class { metadata: 0, body };
+    assert_eq!(staged_under(8, &[class(STAGED_LIMIT / 8)]), Ok(()));
+    let over = staged_under(8, &[class(4_096), class(STAGED_LIMIT / 8 + 1)]).unwrap_err();
+    let stated = format!(
+        "KESTRIKE_CELL_SHAPE: : a shape record: the selected shape's 8 requests in flight stage fills of {} bytes above the owner's bound of {STAGED_LIMIT}",
+        STAGED_LIMIT / 8 + 1
+    );
+    assert_eq!(over, stated);
 }
 }

@@ -1157,9 +1157,9 @@ fn a_whole_run_whose_generator_is_null_ends_with_exit_1_and_the_cut_generator() 
     let usage = USAGE.replace('\n', " ");
     let sentences = [
         "The probe's form of generator is an object of exactly those six members, each an integer from 0 to 18446744073709551615.",
-        "A run whose five phases ran with no cut and whose generator is null or of any other form ends with exit 1 and the cut generator, with no judge and no MEASURE line, so a record of exit 0 holds a generator of the probe's form.",
-        "The generator's cut, behind the last phase and ahead of the judge: generator, where the five phases ran with no cut and generator is null or of another form.",
-        "a phase was cut, generator is null or of another form behind five uncut phases (the cut generator),",
+        "A run whose phases ran with no cut and whose generator is null or of any other form ends with exit 1 and the cut generator, with no judge and no MEASURE line, so a record of exit 0 holds a generator of the probe's form.",
+        "The generator's cut, behind the last phase and ahead of the judge: generator, where the phases ran with no cut and generator is null or of another form.",
+        "a phase was cut, generator is null or of another form behind uncut phases (the cut generator),",
         "a step of the teardown failed or left a driver or the environment standing,",
         "Exit 0: every phase ran, generator is of the probe's form, the samples file was published, and the judge exited 0 inside the limit with standard output the command takes, where none of the ends of exit 1 below stands. Where no end of exit 1 stands, a judge that exits 0 and prints no MEASURE line ends the command with exit 0, no MEASURE line and a RECORD whose measures is 0 and whose verdict is none.",
         "The command runs the judge without its flag --gets. In that run a tools build that meets the condition under KESTRIKE_CELL_TOOLS prints MEASURE lines alone, and the command takes no other line: a GETS line there ends the command with exit 1. A tools build that takes --gets prints, in a run of `measure-judge samples --gets` over the published samples file that exits 0, one GETS line for each phase behind its MEASURE lines: the phase's gets and those of them that ended refused and error. A run of it that exits 1 gives no count, and it exits 1 for a file with a phase left open or absent, for one in which a get ended mismatched and for one in which one measure counts more than 2^25 rows, the judge's limit of rows of one measure. A GETS line counts every get row of its phase, and its counts are held to no limit of rows.",
@@ -3974,7 +3974,7 @@ fn a_run_with_no_get_reported_from_the_draining_state_reads_zeros_in_every_phase
     );
     let opens = r#"[{"authority":"fixture","coverage":"harness","fallback":null,"format_version":32772,"generation":3,"open":"cold","owner_file":false,"reason_code":"Open","session":12884901894,"warm_reads_peak":null},{"authority":"fixture","coverage":"harness","fallback":"harness","format_version":32772,"generation":3,"open":"cold","owner_file":true,"reason_code":"Unloadable","session":12884901898,"warm_reads_peak":null},{"authority":"fixture","coverage":"harness","fallback":null,"format_version":32772,"generation":3,"open":"cold","owner_file":false,"reason_code":"Open","session":12884901900,"warm_reads_peak":null}]"#;
     let behind = format!(
-        r#""hugepages":null,"install_patches":{installed},"io":null,"journal":"closed","judge":null,"kernel_read":"ok","kind":"made","limit":null,"load_end":"0.40 0.50 0.60","load_source":"/proc/loadavg","load_start":"0.10 0.20 0.30","measures":0,"opens":{opens},{WHOLE_WRITTEN}"phases":["load","steady","saturation","restart","refill"],"release":null,"restart_wait_us":null,"run":"made-run-1","rustc":{rustc},"samples_sha256":"{a}","seed":6,"shape":null,"shape_selected":null,"targets_sha256":"{b}","teardown":null,"tools_sha256":"{f}","unstopped":null,"verdict":"none","warm":{{"install_run":1048576}},"wc_manifest_sha256":"{c}","workload_sha256":"{workload}"}}"#
+        r#""hugepages":null,"install_patches":{installed},"io":null,"journal":"closed","judge":null,"kernel_read":"ok","kind":"made","limit":null,"load_end":"0.40 0.50 0.60","load_source":"/proc/loadavg","load_start":"0.10 0.20 0.30","measures":0,"opens":{opens},{WHOLE_WRITTEN}"phases":["load","steady","saturation","restart","refill"],"pool_bytes":null,"release":null,"restart_wait_us":null,"run":"made-run-1","rustc":{rustc},"samples_sha256":"{a}","seed":6,"shape":null,"shape_selected":null,"targets_sha256":"{b}","teardown":null,"tools_sha256":"{f}","unstopped":null,"verdict":"none","warm":{{"install_run":1048576}},"wc_manifest_sha256":"{c}","workload_sha256":"{workload}"}}"#
     );
     assert_eq!(
         end.record.to_string(),
@@ -4239,7 +4239,7 @@ fn a_get_in_error_reported_from_the_draining_state_is_counted_in_the_record_of_a
 }
 
 #[test]
-fn the_record_line_stays_within_4586_bytes_with_every_count_and_both_patch_sets_at_their_largest() {
+fn the_record_line_stays_within_4849_bytes_with_every_count_and_both_patch_sets_at_their_largest() {
     let storage = plan().shape.storage(false).unwrap();
     let arena = plan().shape.arena(TestPlatform::heap(4096));
     let scratch = Scratch::new();
@@ -4283,9 +4283,10 @@ fn the_record_line_stays_within_4586_bytes_with_every_count_and_both_patch_sets_
     };
     let attached = Attached {
         clock: "segment-untrusted",
-        clock_cause: Some("absent MonotonicUnavailable".to_owned()),
+        clock_cause: Some(long.clone()),
         shape_selected: Some(false),
         notes: vec![note; 3],
+        pool_bytes: Some(u64::MAX),
         ..Attached::scripted()
     };
     let end = super::record::ended_attached(sets, run, &ran, refused, (noted, attached));
@@ -4317,7 +4318,6 @@ fn the_record_line_stays_within_4586_bytes_with_every_count_and_both_patch_sets_
     let line = format!("RECORD {}", amended.record);
     let members = [
         (r#""clock":"segment-untrusted""#, 1),
-        (r#""clock_cause":"absent MonotonicUnavailable""#, 1),
         (r#""shape_selected":false"#, 1),
         (r#""compare":"whole""#, 1),
         (r#""journal":"closed""#, 1),
@@ -4326,12 +4326,18 @@ fn the_record_line_stays_within_4586_bytes_with_every_count_and_both_patch_sets_
             1,
         ),
         (r#""clock_wait_us":18446744073709551615"#, 3),
+        (r#""pool_bytes":18446744073709551615"#, 1),
         (r#""label":"committed""#, 3),
     ];
+    let caused = format!("\"clock_cause\":{}", amended.record["clock_cause"]);
+    assert_eq!(amended.record["clock_cause"], amended.record["cut"]);
     let added: usize = (members.iter())
         .map(|(member, times)| times * (member.len() + 1))
-        .sum();
-    assert_eq!(added, 362);
+        .sum::<usize>()
+        + caused.len()
+        + 1;
+    assert!((623..=625).contains(&added), "{added}");
+    assert_eq!(line.matches(&caused).count(), 1, "{caused}");
     for (member, times) in members {
         assert_eq!(line.matches(member).count(), times, "{member}");
     }
@@ -4687,6 +4693,7 @@ fn the_record_states_the_clock_the_compare_the_phases_and_the_journal() {
         clock_cause: None,
         shape_selected: None,
         notes: Vec::new(),
+        pool_bytes: Some(1 << 31),
         compare: "edges",
         end: super::phases::End::Saturation,
     };
@@ -4753,11 +4760,19 @@ fn a_run_that_ends_behind_its_saturation_with_a_mismatched_get_is_refused_by_its
     let counted = "let mismatched = ran.as_ref().map_or(0, |ran| ran.samples.mismatched());";
     let (ahead, behind) = source.split_once(counted).expect("the command counts them");
     assert!(!ahead.contains("ran.map(shed)") && behind.contains("ran.map(shed)"));
-    let judged = "if end == End::Saturation {\n                return short_held(mismatched);";
+    let judged = "if end == End::Saturation {\n                binding::state_held(sealing.as_ref(), &inputs.state)?;\n                return short_held(mismatched);";
     assert!(
         behind.contains(judged),
         "the short run's judge reads the count"
     );
+    let wired = [
+        "let pool = pooled(compare, tape.header().seed, &plan, super::ops::RUN_BYTES)\n                    .map_err(Untenured::refused)?;\n                pool_bytes = pool.as_ref().map(Pool::run_bytes);",
+        "Some(_) => generator_timed(&ran.samples),",
+        "            compare: compare.word(),\n            end,\n",
+    ];
+    for line in wired {
+        assert_eq!(source.matches(line).count(), 1, "{line}");
+    }
 }
 
 #[test]
@@ -4766,12 +4781,16 @@ fn the_edges_compare_refuses_a_workload_with_a_record_below_two_blocks() {
     use super::ops::{BLOCK, Class, Compare};
     let mut plan = plan();
     let seed = Tape::parse(TAPE).unwrap().header().seed;
-    assert!(pooled(Compare::Edges, seed, &plan).unwrap().is_some());
+    let run = super::ops::BLOCKS * 1024;
+    let drawn = pooled(Compare::Edges, seed, &plan, run).unwrap();
+    assert_eq!(drawn.map(|pool| pool.run_bytes()), Some(run as u64));
+    assert!(pooled(Compare::Edges, seed, &plan, run + 1).is_err());
+    assert_eq!(super::ops::RUN_BYTES, 1 << 31);
     let class = |metadata, body| Class { metadata, body };
     plan.shape.classes.push(class(48, 2 * BLOCK - 48));
-    assert!(pooled(Compare::Edges, seed, &plan).unwrap().is_some());
+    assert!(pooled(Compare::Edges, seed, &plan, run).unwrap().is_some());
     plan.shape.classes.push(class(48, 2 * BLOCK - 49));
-    let refused = pooled(Compare::Edges, seed, &plan).err();
+    let refused = pooled(Compare::Edges, seed, &plan, run).err();
     assert_eq!(refused.as_deref(), Some(POOL_SHORT));
-    assert!(pooled(Compare::Whole, seed, &plan).unwrap().is_none());
+    assert!(pooled(Compare::Whole, seed, &plan, run).unwrap().is_none());
 }
