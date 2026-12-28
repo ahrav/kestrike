@@ -1044,12 +1044,14 @@ struct Loaded {
     /// Whether the units of the slot that the opening's checkpoint names read as they did ahead of the load.
     named_kept: bool,
     slots: (u32, u32),
+    /// The open of the restart, the counts behind the clean stop, and the hits among the acknowledged keys.
+    restarted: Option<(super::owner::Opened, super::journal::Counts, u64)>,
 }
 
 /// Loads `fills` new keys in one tenure whose journal runs its pass beside the load. `fault` is called ahead of each turn with the bytes of the checkpoint slots.
 fn loaded_beside(
     fills: u64,
-    held: bool,
+    (held, restart): (bool, bool),
     fault: &mut dyn FnMut(&SimControl, &std::ops::Range<usize>),
 ) -> Loaded {
     let shape = planned_shape(fills);
@@ -1060,7 +1062,7 @@ fn loaded_beside(
     let control = watched(&mut sim);
     let media = Rc::clone(&sim.media);
     let (_, clocks) = clocks_stepping(64);
-    clocks.draw(1).unwrap();
+    clocks.draw(2).unwrap();
     let mut rig = Clocked::over(&mut sim, &clocks);
     let storages = Storages::default();
     let (record, tenure) = open(&mut rig, scratch.path(), &shape, &storages, &mut || Ok(()));
@@ -1101,13 +1103,29 @@ fn loaded_beside(
     let named_kept = media.borrow()[slot(opening)] == named[..];
     let last = journal.record().checkpoint.unwrap().slot;
     let counts = journal.counts();
-    stop(&mut rig, tenure).unwrap();
+    let mut restarted = None;
+    if restart {
+        clean_stop_journaled(&mut rig, tenure, &mut journal, &mut || Ok(())).unwrap();
+        let stopped = journal.counts();
+        let storages = Storages::behind(Some(journal.stored()));
+        let (record, tenure) = open(&mut rig, scratch.path(), &shape, &storages, &mut || Ok(()));
+        let mut tenure = tenure.unwrap_or_else(|| panic!("{record:?}"));
+        let mut ops = Local::new(&mut rig, &mut tenure, SEED, &shape.classes).unwrap();
+        let hit = |key: &u64| sent(&mut ops, *key, get(*key), &mut || {}) == Some(Outcome::Hit);
+        let hits = (0..acked).filter(hit).count() as u64;
+        drop(ops);
+        stop(&mut rig, tenure).unwrap();
+        restarted = Some((record.open, stopped, hits));
+    } else {
+        stop(&mut rig, tenure).unwrap();
+    }
     Loaded {
         acked,
         ended,
         counts,
         named_kept,
         slots: (opening, last),
+        restarted,
     }
 }
 
@@ -1115,7 +1133,7 @@ fn loaded_beside(
 #[test]
 fn a_load_past_the_room_of_record_bytes_runs_whole_in_one_tenure_and_publishes_beside_it() {
     const FILLS: u64 = 60_000;
-    let whole = loaded_beside(FILLS, false, &mut |_, _| {});
+    let whole = loaded_beside(FILLS, (false, false), &mut |_, _| {});
     assert_eq!((whole.acked, whole.ended.as_deref()), (FILLS, None));
     let counts = whole.counts;
     assert_eq!(
@@ -1134,7 +1152,7 @@ fn a_load_past_the_room_of_record_bytes_runs_whole_in_one_tenure_and_publishes_b
     assert!(counts.pass_written_bytes < 1_000 * IO_UNIT as u64, "{counts:?}");
     assert!(counts.pass_ns > 0, "{counts:?}");
 
-    let held = loaded_beside(FILLS, true, &mut |_, _| {});
+    let held = loaded_beside(FILLS, (true, false), &mut |_, _| {});
     assert_eq!(held.ended.as_deref(), Some("journal-full: room"));
     assert!((40_000..46_000).contains(&held.acked), "{} fills at the room", held.acked);
     assert_eq!((held.counts.passes, held.counts.refusals.full), (1, 1));
@@ -1164,7 +1182,7 @@ fn a_pass_beside_the_load_that_fails_leaves_its_slot_quarantined_and_the_tenure_
         }
         control.clear_capture();
     };
-    let served = loaded_beside(FILLS, false, &mut fault);
+    let served = loaded_beside(FILLS, (false, false), &mut fault);
     assert!(failed.get(), "premise: one unit write of a pass failed");
     assert_eq!((served.acked, served.ended.as_deref()), (FILLS, None));
     let counts = served.counts;
@@ -1174,5 +1192,27 @@ fn a_pass_beside_the_load_that_fails_leaves_its_slot_quarantined_and_the_tenure_
         "the opening's pass, the failed one and the one that published"
     );
     assert!(served.named_kept);
+}
+
+/// Rejects a drain that leaves a pass in flight: the clean stop then starts no last pass, and the tenure ends with one publication.
+#[test]
+fn the_clean_stop_ends_a_pass_in_flight_publishes_its_last_and_the_restart_hits_every_key() {
+    // The pass beside this load begins near 37,000 fills and runs past 42,000.
+    const FILLS: u64 = 39_000;
+    let loaded = loaded_beside(FILLS, (false, true), &mut |_, _| {});
+    assert_eq!((loaded.acked, loaded.ended.as_deref()), (FILLS, None));
+    let counts = loaded.counts;
+    assert_eq!(
+        (counts.passes, counts.publications),
+        (2, 1),
+        "premise: a pass is in flight at the load's end"
+    );
+    let (open, stopped, hits) = loaded.restarted.expect("the load restarted");
+    assert_eq!(
+        (stopped.passes, stopped.publications, stopped.quarantined),
+        (3, 3, 0),
+        "the opening's pass, the one in flight and the stop's"
+    );
+    assert_eq!((open, hits), (super::owner::Opened::Warm, FILLS));
 }
 }
