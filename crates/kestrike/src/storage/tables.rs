@@ -860,6 +860,12 @@ impl Tables<'_> {
         self.extent_root.places()
     }
 
+    /// The unit where an address-ordered volume's next placement search starts, or `None` on a best-fit volume.
+    #[inline(always)]
+    pub(crate) fn cursor(&self) -> Option<u64> {
+        (self.extent_root.places() != 0).then(|| self.extent_root.cursor())
+    }
+
     /// The volume's policy domain, over the records and the `next` table.
     #[inline(always)]
     pub(crate) fn queue(&mut self) -> Queue<'_> {

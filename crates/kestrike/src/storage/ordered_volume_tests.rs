@@ -628,3 +628,122 @@ fn an_object_read_four_fills_behind_its_publication_is_there() {
     assert!(hits >= 1200, "premise: twelve laps read {hits} objects");
     assert_eq!(misses, 0, "of {} reads", hits + misses);
 }
+
+/// Every object is published at its placement, so the queue's order is the order of placement. The fills end
+/// half a lap behind the payload's end, so members stand on both sides of the cursor. In the order of the
+/// counts their leases read, the members' first units rise from the cursor to the payload's end and from unit 0
+/// again, and the hand takes the members in that order. A count taken from unit 0, against the ring's direction
+/// or with no wrap at the payload's end orders them otherwise.
+#[test]
+fn the_hand_takes_the_members_in_the_order_of_their_units_ahead() {
+    let storage = storage();
+    let mut reader = storage.register().expect("premise: a reader");
+    let mut fills = Fills::new(&storage, 1);
+    let mut units = 0;
+    while fills.evicted.is_empty() || units < 5 * UNITS / 2 {
+        let class = fills.rng.below(4) as usize;
+        units += fills.reserve(class, 0).1 as usize;
+        fills.publish_due();
+    }
+    let mut ahead: Vec<(u64, u64, u32)> = (fills.members.values())
+        .map(|&number| {
+            let lease = lookup(&mut reader, &key(number), RETRIES).expect("premise: a hit");
+            let count = lease
+                .units_ahead()
+                .expect("a count on a volume of one place");
+            (count, held_units(&storage, lease.id()).0, number)
+        })
+        .collect();
+    ahead.sort_unstable();
+    let falls = (ahead.windows(2))
+        .filter(|pair| pair[1].1 < pair[0].1)
+        .count();
+    assert_eq!(falls, 1, "the first units pass the payload's end once");
+    // The fills leave between `FREE - 59` and `FREE + 58` units free, of which a wrap can hold up to 58 at the
+    // payload's end, and the rest adjoin at the cursor.
+    assert!(
+        ahead[0].0 + 2 * 59 > FREE && ahead[0].0 < FREE + 59,
+        "the free run stands between the cursor and the next victim, which reads {}",
+        ahead[0].0
+    );
+    let order: Vec<u32> = ahead.iter().map(|&(_, _, number)| number).collect();
+    let taken: Vec<u32> = order.iter().map(|_| fills.evict()).collect();
+    assert_eq!(taken, order);
+}
+
+/// The lookahead of the case below: the free run the fills keep and two mebibytes of members behind it.
+const WINDOW: u64 = FREE + 512;
+
+impl Fills<'_> {
+    /// Fills `number`'s key again with an object of `class` by a replacement, which retires the incumbent.
+    fn fill_again(&mut self, number: u32, class: usize) {
+        self.reserve(class, u64::MAX);
+        let open = self.open.pop().expect("the reservation above");
+        let mut reservation = open.reservation;
+        reservation.mark_written();
+        let completed = reservation.complete(key(number), DEADLINE, &mut generous());
+        let Ok(completed) = completed else {
+            panic!("premise: the completion");
+        };
+        let Ok(replacement) = completed.replace(TRIES, &mut generous()) else {
+            panic!("premise: the replacement");
+        };
+        assert!(
+            replacement.replaced.is_some(),
+            "premise: the key's incumbent stood"
+        );
+        drain(self.storage);
+        self.members.retain(|_, member| *member != number);
+        self.members.insert(replacement.id.slot_index(), number);
+    }
+}
+
+/// The two newest members of a full volume are read ahead of every fill of two laps. The first is filled again
+/// whenever its lease reads fewer than `WINDOW` units ahead of the cursor, and the second never. The first is
+/// there at every read and is placed twice more, once a lap, and the second is gone within the first lap. Each
+/// replacement leaves the incumbent's units free ahead of the cursor until the hand reaches them, at most 59 of
+/// the free units the module's head counts, so the two laps keep its bound.
+#[test]
+fn a_member_filled_again_ahead_of_the_hand_outlives_its_lap() {
+    let storage = storage();
+    let mut reader = storage.register().expect("premise: a reader");
+    let mut fills = Fills::new(&storage, 1);
+    fills.fill_volume();
+    let oldest = fills.oldest();
+    let [spared, passed] = [1, 2].map(|back| fills.members[&oldest[oldest.len() - back]]);
+    let (mut again, mut spared_misses, mut passed_misses) = (0, 0, 0);
+    let placed = fills.laps(2, |fills| {
+        match lookup(&mut reader, &key(spared), RETRIES) {
+            Ok(lease) => {
+                let ahead = lease
+                    .units_ahead()
+                    .expect("a count on a volume of one place");
+                let units = held_units(&storage, lease.id()).1;
+                drop(lease);
+                if ahead < WINDOW {
+                    let class = [2, 3, 4, 59].iter().position(|&class| class == units);
+                    fills.fill_again(
+                        spared,
+                        class.expect("premise: a record of the four classes"),
+                    );
+                    again += 1;
+                }
+            }
+            Err(_) => spared_misses += 1,
+        }
+        if lookup(&mut reader, &key(passed), RETRIES).is_err() {
+            passed_misses += 1;
+        }
+    });
+    assert_eq!(
+        spared_misses, 0,
+        "the member filled again is there at every read"
+    );
+    assert_eq!(again, 2, "one more placement a lap");
+    assert!(
+        passed_misses > placed.len() / 3,
+        "{passed_misses} of {} reads",
+        placed.len()
+    );
+    assert_whole(&placed, 0, "two replacements ahead of the hand");
+}

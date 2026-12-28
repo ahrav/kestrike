@@ -595,6 +595,8 @@ mod admission;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod admit_claim_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+mod ahead;
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod allocation;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod anchor_certificate_tests;
