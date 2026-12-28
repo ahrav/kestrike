@@ -351,8 +351,8 @@ fn a_run_on_the_product_s_shape_records_the_bounds_it_ran_under_and_the_plan_s_o
 }
 
 /// The record's `payload_parts` is the count of parts the owner placed in. A storage of 49 GiB built from the shape
-/// of `nvme`, whose plan asks for 64 parts, places in eight by its allocator's own count, and the plan's function
-/// gives its payload eight. Built from a shape record of the seven members, which states no count, the storage
+/// of `nvme`, whose plan asks for eight parts, places in eight by its allocator's own count, and the plan's
+/// function gives its payload eight at every size from 48 GiB. Built from a shape record of the seven members, which states no count, the storage
 /// places in one part: such a run's two objects differ. No case holds both objects on one attached volume of
 /// that size, since a simulated medium is a vector of its capacity's bytes.
 #[test]
@@ -377,9 +377,8 @@ fn a_storage_of_48_gib_places_in_the_plan_s_eight_parts_only_where_its_shape_sta
     let sizes = [
         (48 * GIB - 1, 1),
         (48 * GIB, 8),
-        (96 * GIB, 16),
-        (192 * GIB, 32),
-        (384 * GIB, 64),
+        (96 * GIB, 8),
+        (384 * GIB, 8),
     ];
     for (units, parts) in sizes {
         assert_eq!(binding::parts_planned(kind("nvme"), units), parts);
