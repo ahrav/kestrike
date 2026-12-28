@@ -4771,7 +4771,8 @@ bash scripts/tool.sh measure-raw point --drive /dev/nvme1n1=SERIAL --condition f
 ```
 
 - `--drive PATH=SERIAL` is the mark of a drive that may be destroyed. `lsblk -d -o NAME,SERIAL`
-  prints the serial. The command needs read and write access to the drive's node and no other right.
+  prints the serial. On the kernel's road the command needs read and write access to the drive's node
+  and no other right.
 - Read a climb's `ceiling` alone. It is the rate that the drive holds: the last rung of a climb, run
   once more behind the two doublings that raised nothing. `best_rung` can stand above it, since a
   drive can serve a burst to the first load that asks for more than it holds.
@@ -4800,6 +4801,53 @@ bash scripts/tool.sh measure-raw point --drive /dev/nvme1n1=SERIAL --condition f
   its drive's `processor_queues`, which pairs each processor with its device queue. `exit` is 1 and
   `refusal` holds the cause where the command ended early. An empty file is the record of a command
   that was killed.
+
+### The road through SPDK
+
+`sweep` and `point` reach the drive through the kernel's block device by default. `--road spdk` runs
+the same fio on SPDK's NVMe driver, the one that the cache uses, and `sweep --road both` runs both
+and names the better road of each load and size. The kernel's road adds its own time to a p99, so
+read a ceiling from `--road both` where the drive can be bound.
+
+The repository's installed SPDK is configured without fio and stays as it is. Build the engine in a
+directory of its own, from the top of this checkout:
+
+```sh
+work=$(mktemp -d)
+pin=$(sed -n 's/^SPDK_COMMIT=//p' crates/spdk-sys/native/install.sh)
+git clone --branch fio-3.32 --depth 1 https://github.com/axboe/fio "$work/fio"
+(cd "$work/fio" && ./configure && make -j"$(nproc)")
+git clone https://github.com/spdk/spdk "$work/spdk"
+git -C "$work/spdk" checkout "$pin"
+git -C "$work/spdk" submodule update --init dpdk isa-l isa-l-crypto
+bash scripts/tool.sh native-install apply crates/spdk-sys/native "$work/patches" "$work/spdk"
+(cd "$work/spdk" && ./configure --with-fio="$work/fio" --disable-tests --disable-unit-tests \
+  --disable-apps --without-nvme-cuse --without-vhost --without-virtio \
+  && make -j"$(nproc)" && make -C app/fio/nvme)
+```
+
+`$work/fio/fio` is the program for `--fio` and `$work/spdk/build/fio/spdk_nvme` the object for
+`--plugin`. The engine loads into the fio that it was built against. The record holds its digest.
+
+```sh
+bash scripts/tool.sh measure-raw sweep --road both --kind nvme --drive /dev/nvme1n1=SERIAL \
+  --condition fresh --span 68719476736 --cpus 0-15 --limit-s 14400 --fio "$work/fio/fio" \
+  --plugin "$work/spdk/build/fio/spdk_nvme" --bind /usr/local/bin/kestrike-bind \
+  --wc-manifest /etc/kestrike/wc-manifest --allow-no-iommu --record sweep.json
+```
+
+- The command runs as root, as `kestrike-bind` does. The host meets that program's requirements, which
+  `kestrike-bind --help` states, and holds free 2 MiB pages: 512 MiB and the buffers of the largest
+  rung, which are its queues times its depth times its request size.
+- Read `ceilings`. Each entry holds a load and size, `road`, the `ceiling` of that road, and under
+  `roads` the plateau and the p99 of each. `ceiling` is null where the roads give none.
+- `drives[].spdk` holds the state directory of the bind. `stands` reads `bound` where the drive did
+  not come back to the kernel: release it with
+  `kestrike-bind --release --state-dir DIR`, with the directory that the record names.
+- Where `spdk.overstayed_fio` holds a process id, reboot the host ahead of the next bind and make no
+  release: that fio can still drive the disk.
+- A SIGKILL of the command leaves the drive bound and the record empty. The state directory then
+  stands under `/run` with a name that starts with `kestrike-measure-raw-`.
 
 ## The tool lane-supervise
 

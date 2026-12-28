@@ -320,8 +320,8 @@ O_EXCL refuses a mounted drive and one that another program opened with O_EXCL. 
 a program that opens the drive without it, such as an fio started by hand. So the command reads
 the kernel's I/O counters of the drive around each run of fio and refuses a run in which the
 drive moved more sectors than the command's own fio did. A drive whose queue/iostats is not 1 counts
-nothing and is refused. The lock keeps udev from reading the
-drive behind each run. Behind each run the command reads the drive's identity again.
+nothing and is refused. The lock keeps udev from reading the drive behind each run. Behind each run
+the command reads the drive's identity again.
 A drive bound to a user-space driver has no path and is refused as absent.
   --span BYTES   the part of the drive that the loads use, from its start, a multiple of 1 MiB;
                  the whole drive without it
@@ -401,9 +401,10 @@ depth times queues within 2 percent of the ceiling, or of the best rung where th
                     "  both    the kernel's climbs of a load, then those through SPDK. A condition is made again
           ahead of each road's climbs of a load that writes. ceilings names the better road of each
           load and size: the higher plateau, and within 2 percent of each other the one of the lower
-          p99 at its best rung, or the settled one. An unsettled climb that is higher by more, and a
-          road that ran no rung, leave the load without a ceiling. Where PROGRAM refuses the drive,
-          the road reads none, refused holds the reason, and the kernel's plateau stands.
+          p99 at the rung that gives its plateau, or the settled one. An unsettled climb that is higher
+          by more, and a road that ran no rung, leave the load without a ceiling, and the sweep exits 1.
+          Where PROGRAM refuses the drive, the road reads none, refused holds the reason, and the
+          kernel's plateau stands.
 "
                 ),
                 "A climb through SPDK ends its depth at the greatest doubling within three quarters of a queue's

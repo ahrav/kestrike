@@ -23,6 +23,7 @@ serial=${serial:-${volume/vol-/vol}}
 if [ -e "$state/mappings" ]; then
   minor=$(cat "$state/mappings")
   [ -n "$lost" ] && exit 0
+  mv "$dir/bound$minor" "$dir/sys/dev/block/259:$minor"
   ln -s "../dev/block/259:$minor" "$dir/sys/block/${back:-drive}$minor"
   ln "$dir/drive$minor" "$dir/dev/${back:-drive}$minor"
   rm "$state/mappings"
@@ -34,6 +35,7 @@ for block in "$dir"/sys/block/*; do
   minor=${block: -1}
   flock -xn "$dir/drive$minor" true || { echo "kestrike-bind: identity: in-use" >&2; exit 1; }
   rm "$block" "$dir/dev/${block##*/}"
+  mv "$dir/sys/dev/block/259:$minor" "$dir/bound$minor"
   echo "$minor" > "$state/mappings"
   exit 0
 done
@@ -374,11 +376,11 @@ fn an_fio_that_overstays_is_left_running_on_its_bound_drive() {
     let _deaf = Deaf(id);
     assert!(Path::new("/proc").join(id.to_string()).exists());
     assert_eq!(lines(&cell, "signals"), ["INT"]);
-    assert!(refusal.contains("the command reached its 2 s"), "{refusal}");
-    assert!(
-        refusal.ends_with("reboot the host ahead of the next bind"),
-        "{refusal}"
+    let expected = format!(
+        "the command reached its 2 s, and SIGINT did not end fio in 500ms; fio may run as process \
+         {id} on its bound drives: reboot the host ahead of the next bind"
     );
+    assert_eq!(refusal, expected);
     assert_eq!(lines(&cell, "binds").len(), 1, "no release");
     let record = cell.record();
     assert_eq!(*of(&record, "exit"), Value::Integer(1));
