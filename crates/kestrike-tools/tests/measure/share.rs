@@ -628,7 +628,9 @@ fn a_drive_more_on_one_side_two_roads_and_a_second_build_or_shape_in_one_series_
                 let (_, behind) = behind.split_once("}}").expect("the owner's end");
                 let text = format!("{ahead}{behind}");
                 let phase = ", {\"serial\": \"DRIVE1\", \"bytes_per_s\": 6553600000}";
-                swapped(text, phase, "")
+                let settled = ", {\"serial\": \"DRIVE1\", \"bytes\": 65536000000, \
+                               \"bytes_per_s\": 6553600000}";
+                swapped(swapped(text, phase, ""), settled, "")
             }
             _ => text,
         },
@@ -1347,4 +1349,25 @@ fn a_mix_at_saturation_takes_no_raw_side_that_was_paced_at_the_cache_s_own_rate(
     };
     let reasons = ["110000 requests a second, where a mix at saturation asks unpaced"];
     refused("unlike", &reasons, &edited("mixed", "saturation", paced));
+}
+
+#[test]
+fn a_settled_part_that_leaves_out_an_owner_is_unread() {
+    let short: Edit = |name, text| match name {
+        "cache-3" => {
+            let own = "\"settled\": {\"burst_s\": 20, \"burst_bytes\": null, \"owners\": [";
+            let mut kept = String::new();
+            let mut parts = text.split(own);
+            kept += parts.next().expect("the head");
+            for part in parts {
+                let (_, rest) = part.split_once("}, ").expect("the second owner");
+                kept += own;
+                kept += rest;
+            }
+            kept
+        }
+        _ => text,
+    };
+    let reasons = ["phases.2.settled is not of each owner"];
+    refused("unread", &reasons, &two("hit", "saturation", short));
 }

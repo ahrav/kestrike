@@ -357,6 +357,13 @@ pub(super) fn cache(of: String, side: &Side, series: &Series) -> Result<Settings
         let why = format!("{phase} is {own} and not {word} of each owner");
         return Err(format!("{}: {why}", record.name));
     }
+    let settled = format!("{phase}.settled");
+    if series.load == Load::Saturation
+        && *record.at(&settled)? != Value::Null
+        && serials(&format!("{settled}.owners"))? != serials("owners")?
+    {
+        return Err(format!("{}: {settled} is not of each owner", record.name));
+    }
 
     let values = [
         stated(record, "instance_type", is_text)?,
