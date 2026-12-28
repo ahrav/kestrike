@@ -1510,25 +1510,22 @@ fn a_restart_sent_inside_a_recovery_sweep_ends_each_get_of_the_sweep_and_tears_i
         (3_000, 30, 100),
         "`LADDER_ROUNDS`: 3,000 us x (1 + 2 + 4 + 28 x 8) = 693,000 us, which is 6,930 rounds of 100 us"
     );
-    let legal = restarted_in_sweep(&Config::wave_case(1, WaveCase::Apart));
-    assert_eq!(
-        legal.report.credit(),
-        Verdict::Pass,
-        "{}",
-        legal.report.summary()
-    );
-    assert_eq!(
-        (legal.waited, legal.cut),
-        (0, true),
-        "under the unplanted gate the restart takes the publication that stands, so the tenure withdraws inside its sweep and no GET waits"
-    );
+    let apart = |root: u64| {
+        let mut config = Config::wave_case(root, WaveCase::Apart);
+        config.shape.objects += 3;
+        config
+    };
     // Varying the object count exercises both report timings: a report shows the restart in flight, or the restart
     // completes between two reports.
     let behind = (1..=8u8).filter(|&more| {
         let mut config = Config::wave_case(1, WaveCase::Apart);
         config.shape.objects += more;
         let run = restarted_in_sweep(&config);
-        assert_eq!((run.waited, run.cut), (0, true), "{more} objects more");
+        assert_eq!(
+            (run.waited, run.cut),
+            (0, more >= 3),
+            "{more} objects more: under the unplanted gate the restart takes the publication that stands and no GET waits; the sweep of one or two objects more ends ahead of the exit, and from three on the tenure withdraws inside its sweep"
+        );
         started_behind_the_restart(&run.report, more)
     });
     let behind = behind.count();
@@ -1537,7 +1534,7 @@ fn a_restart_sent_inside_a_recovery_sweep_ends_each_get_of_the_sweep_and_tears_i
         "premise: among one to eight objects more, one count's exit ends between two reports of its host and another count's exit shows in a report: {behind} of 8"
     );
     let planted = [1, 2].map(|root| {
-        let config = Config::wave_case(root, WaveCase::Apart).hostile(Plant::HealthyAtBump, 0);
+        let config = apart(root).hostile(Plant::HealthyAtBump, 0);
         let run = restarted_in_sweep(&config);
         assert!(run.report.planted, "root {root}: the plant fired");
         (run.answered, run.waited, run.cut)

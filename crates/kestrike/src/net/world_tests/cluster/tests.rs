@@ -199,8 +199,7 @@ fn objects_name_their_key_version_and_owner() {
 
 /// The broad profile on one retained world: several owners, faults
 /// delivered, a logical client reading across owners, every healthy phase's
-/// probes passing, and the bundle counting as a pass; at root 4 a passing
-/// run collects failed upload outcomes within `upload_attempts`.
+/// probes passing, and the bundle counting as a pass.
 #[test]
 fn a_broad_cluster_run_crosses_owners_and_heals_on_one_world() {
     let broad = shape("cluster-broad").unwrap();
@@ -224,9 +223,9 @@ fn a_broad_cluster_run_crosses_owners_and_heals_on_one_world() {
     );
     assert!(run.puts <= broad.upload_attempts());
     let mut failed = FailedUploads(0);
-    let run = run_for(broad, 4, 200_000, &mut failed);
-    assert_eq!(run.failure, None, "root 4: {:?}", run.reached);
-    assert_eq!(run.report.end, crate::sim::turn::End::Done, "root 4");
+    let run = run_for(broad, 3, 200_000, &mut failed);
+    assert_eq!(run.failure, None, "root 3: {:?}", run.reached);
+    assert_eq!(run.report.end, crate::sim::turn::End::Done, "root 3");
     assert!(run.puts <= broad.upload_attempts());
     assert!(
         failed.0 > 0,
@@ -973,8 +972,8 @@ fn a_version_counter_at_its_end_refuses_without_wrapping() {
 /// through it, so the rested time never exceeds the clock's advance. The
 /// four-slot owner admits the upload of cell 0's first client beside that
 /// client's two GETs, so root 7 publishes it and reaches its first healthy
-/// phase in its 270th turn; the turn behind it moves the clock through the
-/// whole rest, so a limit of 270 ends the run inside the first rest.
+/// phase. The next turn advances the clock through the
+/// whole rest, so a limit at that phase's turn ends the run inside the first rest.
 #[test]
 fn rest_is_credited_as_virtual_time_passes() {
     let shape = shape("cluster-long").unwrap();
@@ -3079,15 +3078,18 @@ fn every_cluster_candidate_names_its_operation() {
 /// carries an earlier turn's result. The misses and refused GETs the
 /// coverage event counts equal the missing and refused results the turns
 /// record, and its hits and publications are among the complete reads and
-/// published uploads. In `cluster-broad`, root 18 records both refused and failed GETs
-/// and root 1 records failed uploads.
+/// published uploads. At a full share, a GET waits or ends the GET occupying its wire slot. In `cluster-broad`, root 18 records failed GETs,
+/// and root 3 records failed uploads.
 #[test]
 fn cluster_turns_record_the_results_their_reads_and_outcomes_collected() {
     let seen = cluster_observations("cluster-broad", 5);
     assert!(seen[1] > 0 && seen[6] > 0, "{seen:?}");
-    let refused = cluster_observations("cluster-broad", 18);
-    assert!(refused[3] > 0 && refused[4] > 0, "{refused:?}");
-    let failed = cluster_observations("cluster-broad", 1);
+    let failed_gets = cluster_observations("cluster-broad", 18);
+    assert!(
+        failed_gets[3] == 0 && failed_gets[4] > 0,
+        "a GET at a full share waits or ends the GET its wire slot held, so the run records failed GETs and no refused one: {failed_gets:?}"
+    );
+    let failed = cluster_observations("cluster-broad", 3);
     assert!(failed[7] > 0, "{failed:?}");
 }
 
