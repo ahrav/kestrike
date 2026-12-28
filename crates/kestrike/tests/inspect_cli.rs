@@ -2644,7 +2644,19 @@ mod format_words {
   --command names the command the answer is for, start where it is not given: in the Link family a start needs the target to read every version the present build writes, and a rollback needs the present build to read every version the target writes
   exit 0: compatible: in every other family each of the two builds reads every version the other writes, and the Link family reads as the command needs; the word compares neither TakeoverFence nor WaveGrade, which a gate compares with its own build
   exit 1: incompatible, with the first family that fails: PresentReads where the present build does not read a version the target writes, TargetReads where the target does not read a version the present build writes
-  exit 2: an argument, a file that cannot be read, a file that is no set of this build's form with each family of this build once, or an answer that cannot be written";
+  exit 2: an argument, a file that cannot be read, a file that is no set of this build's form with each family of this build once, or an answer that cannot be written
+  behind an answer of exit 0 or 1 the word writes one line on standard error: judged for a start, or judged for a rollback, with the executable-sha256 line of the set it read as present and of the set it read as target";
+
+    /// The line the word writes behind a verdict for `command` over the set texts `present` and `target`: each
+    /// set's own second line stands in it.
+    fn judged(command: &str, present: &str, target: &str) -> String {
+        let digest = |set: &str| set.lines().nth(1).unwrap().to_owned();
+        format!(
+            "kestrike-inspect: format-compare: judged for a {command}: present {}, target {}\n",
+            digest(present),
+            digest(target)
+        )
+    }
 
     fn plain() -> String {
         let mut text = format!("format-set=1\nexecutable-sha256={}\n", "ab".repeat(32));
@@ -2730,7 +2742,11 @@ mod format_words {
         for (present, target) in [(&wide, &ahead), (&ahead, &wide), (&own, &own)] {
             assert_eq!(
                 compared(&dir, present, target),
-                (Some(0), "compatible\n".to_owned(), String::new())
+                (
+                    Some(0),
+                    "compatible\n".to_owned(),
+                    judged("start", present, target)
+                )
             );
         }
         let _ = fs::remove_dir_all(&dir);
@@ -2760,7 +2776,15 @@ mod format_words {
                 args.extend(["--command".as_ref(), OsStr::new(command)]);
             }
             let output = inspect(&args);
-            assert_eq!(String::from_utf8_lossy(&output.stderr), "", "{args:?}");
+            let (present, target) = (
+                fs::read_to_string(present).unwrap(),
+                fs::read_to_string(target).unwrap(),
+            );
+            assert_eq!(
+                String::from_utf8_lossy(&output.stderr),
+                judged(command.unwrap_or("start"), &present, &target),
+                "{args:?}: the line names the command the answer is for, start where none is given"
+            );
             let ended = status(&output);
             let said = String::from_utf8(output.stdout).unwrap();
             assert_eq!((ended, said), expected, "{args:?}");
@@ -2774,12 +2798,12 @@ mod format_words {
         let dir = scratch("format-refused");
         let old = plain();
         let new = old.replace(CENSUS, "family=Census reads=1-2 writes=2-2\n");
-        let said = |refusal: &str| {
+        let said = |refusal: &str, present: &str, target: &str| {
             let answer = format!("incompatible refusal={refusal}(Census)\n");
-            (Some(1), answer, String::new())
+            (Some(1), answer, judged("start", present, target))
         };
-        assert_eq!(compared(&dir, &old, &new), said("PresentReads"));
-        assert_eq!(compared(&dir, &new, &old), said("TargetReads"));
+        assert_eq!(compared(&dir, &old, &new), said("PresentReads", &old, &new));
+        assert_eq!(compared(&dir, &new, &old), said("TargetReads", &new, &old));
         let both = (new.replace(PROBE, "family=Probe reads=2-2 writes=2-2\n"))
             .replace(&"ab".repeat(32), &"cd".repeat(32));
         assert_ne!(old.lines().nth(1), both.lines().nth(1));
@@ -2788,7 +2812,10 @@ mod format_words {
         assert_eq!(lines[2], "family=SuffixRun reads=1-1 writes=1-1");
         assert_eq!(lines[7], "family=Probe reads=2-2 writes=2-2");
         let reversed = format!("{}\n", lines.join("\n"));
-        assert_eq!(compared(&dir, &old, &reversed), said("PresentReads"));
+        assert_eq!(
+            compared(&dir, &old, &reversed),
+            said("PresentReads", &old, &reversed)
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -2816,23 +2843,28 @@ mod format_words {
         for (present, target) in [(&wider, &ahead), (&ahead, &wider)] {
             assert_eq!(
                 compared(&dir, present, target),
-                (Some(0), "compatible\n".to_owned(), String::new())
+                (
+                    Some(0),
+                    "compatible\n".to_owned(),
+                    judged("start", present, target)
+                )
             );
         }
         let (old, new) = (dir.join("present.set"), dir.join("target.set"));
         let missing = "the family GenerationWait is missing";
-        let unread = |side: &str| {
+        let unread = |side: &str, command: &str, present: &str, target: &str| {
             let answer = format!("incompatible refusal={side}(GenerationWait)\n");
-            (Some(1), answer, String::new())
+            (Some(1), answer, judged(command, present, target))
         };
         let unset =
             |name: &str, path: &Path| (Some(2), String::new(), refusal(name, path, missing));
         for command in [None, Some("start"), Some("rollback")] {
+            let word = command.unwrap_or("start");
             for (present, target, expected) in [
                 (&own, &rowless, unset("--target", &new)),
                 (&rowless, &own, unset("--present", &old)),
-                (&own, &ahead, unread("PresentReads")),
-                (&ahead, &own, unread("TargetReads")),
+                (&own, &ahead, unread("PresentReads", word, &own, &ahead)),
+                (&ahead, &own, unread("TargetReads", word, &ahead, &own)),
             ] {
                 fs::write(&old, present).unwrap();
                 fs::write(&new, target).unwrap();

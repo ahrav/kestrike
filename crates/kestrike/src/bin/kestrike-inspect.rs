@@ -950,16 +950,36 @@ mod format_words {
   --command names the command the answer is for, start where it is not given: in the Link family a start needs the target to read every version the present build writes, and a rollback needs the present build to read every version the target writes
   exit 0: compatible: in every other family each of the two builds reads every version the other writes, and the Link family reads as the command needs; the word compares neither TakeoverFence nor WaveGrade, which a gate compares with its own build
   exit 1: incompatible, with the first family that fails: PresentReads where the present build does not read a version the target writes, TargetReads where the target does not read a version the present build writes
-  exit 2: an argument, a file that cannot be read, a file that is no set of this build's form with each family of this build once, or an answer that cannot be written";
+  exit 2: an argument, a file that cannot be read, a file that is no set of this build's form with each family of this build once, or an answer that cannot be written
+  behind an answer of exit 0 or 1 the word writes one line on standard error: judged for a start, or judged for a rollback, with the executable-sha256 line of the set it read as present and of the set it read as target";
+
+    fn wrote(text: &str) -> io::Result<()> {
+        (io::stdout().as_fd().try_clone_to_owned())
+            .map(File::from)
+            .and_then(|mut out| out.write_all(text.as_bytes()))
+    }
 
     pub(super) fn put(word: &str, text: &str, status: u8) -> ExitCode {
-        let written = (io::stdout().as_fd().try_clone_to_owned())
-            .map(File::from)
-            .and_then(|mut out| out.write_all(text.as_bytes()));
-        match written {
+        match wrote(text) {
             Ok(()) => ExitCode::from(status),
             Err(error) => refused(word, &format!("writing the answer: {error}")),
         }
+    }
+
+    /// The line that binds a verdict to its question (NAMES-ITS-QUESTION): the command the comparison was made for
+    /// and each set's digest line as `format-set` prints it. An answer kept with this line says which command and
+    /// which two builds it is of.
+    fn judged(rollback: bool, present: &Declared, target: &Declared) -> String {
+        let command = if rollback { "rollback" } else { "start" };
+        let digest = |declared: &Declared| {
+            let set = version::set_text(&declared.digest);
+            set.lines().nth(1).unwrap_or_default().to_owned()
+        };
+        format!(
+            "judged for a {command}: present {}, target {}",
+            digest(present),
+            digest(target)
+        )
     }
 
     pub(super) fn set(mut args: impl Iterator<Item = OsString>) -> ExitCode {
@@ -1022,14 +1042,16 @@ mod format_words {
             Ok(sets) => sets,
             Err(sentence) => return refused(sentence),
         };
-        match compatible(&present.set, &target.set, rollback) {
-            Ok(()) => put("format-compare", "compatible\n", 0),
-            Err(refusal) => put(
-                "format-compare",
-                &format!("incompatible refusal={refusal:?}\n"),
-                1,
-            ),
+        let (answer, status) = match compatible(&present.set, &target.set, rollback) {
+            Ok(()) => ("compatible\n".to_owned(), 0),
+            Err(refusal) => (format!("incompatible refusal={refusal:?}\n"), 1),
+        };
+        if let Err(error) = wrote(&answer) {
+            return refused(format!("writing the answer: {error}"));
         }
+        let bound = judged(rollback, &present, &target);
+        let _ = writeln!(io::stderr(), "kestrike-inspect: format-compare: {bound}");
+        ExitCode::from(status)
     }
 }
 
