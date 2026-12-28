@@ -60,7 +60,7 @@ for block in "$dir"/sys/block/*; do
   read -r own < "$block/device/serial"
   [ "$own" = "$serial" ] || continue
   minor=${block: -1}
-  flock -xn "$dir/drive$minor" true || { echo "kestrike-bind: identity: in-use" >&2; exit 1; }
+  flock -xn "$dir/drive$minor" true || { echo "kestrike-bind: identity: in-use device=drive$minor" >&2; exit 1; }
   echo "$minor" > "$state/minor"
   {
     echo "format=4"
@@ -440,7 +440,7 @@ fn a_drive_that_does_not_come_back_is_recorded_with_its_rung_and_by_what_its_bin
         let line = format!("{} {COMMON} {POINT}", cell.drive(0));
         let refusal = ran(&cell, Word::Point, "spdk", &line).expect_err("a lost drive");
         let order = ["bind wc-manifest", "fio spdk", "bind release"];
-        assert_eq!(lines(&cell, "order"), order);
+        assert_eq!(lines(&cell, "order"), order, "{refusal}");
         let bound = refusal.contains("may hold a bind of the drive of serial \"SERIAL0\"");
         assert_eq!(bound, lost == "refused", "{refusal}");
         let failed = refusal.contains("failed: exit status: 1: kestrike-bind: ");
