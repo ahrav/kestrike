@@ -1167,7 +1167,8 @@ fn the_sizing_page_states_the_plan_s_figures() {
         plan.serving(plane, config.periods, hosted).bounds
     };
     use crate::bind::DeviceKind::{Ebs, Hdd, Nvme};
-    assert_eq!([None, Some(Ebs), Some(Hdd)].map(bounds), [SUFFIX; 3]);
+    assert_eq!([None, Some(Ebs)].map(bounds), [SUFFIX; 2]);
+    assert_eq!(bounds(Some(Hdd)).limits.flush_ns, 1);
     assert_eq!(SUFFIX.limits.flush_ns, 1);
     page.states("On an EBS volume and a rotating disk that age is one nanosecond");
     let nvme = bounds(Some(Nvme));
@@ -1196,6 +1197,33 @@ fn the_sizing_page_states_the_plan_s_figures() {
          {ahead} blocks ahead of each bound",
         grouped(threshold)
     ));
+    let hdd = bounds(Some(Hdd));
+    assert_eq!(
+        (hdd.limits.uncertified, hdd.step, hdd.margin),
+        (above, step, ahead)
+    );
+    let run = crate::storage::device::AttachShape::suffix_run(Hdd);
+    let held = crate::storage::device::AttachShape::suffix_wait_ns(Hdd) / 1_000_000;
+    page.states(&format!(
+        "On a rotating disk one write command carries up to {run} sealed blocks"
+    ));
+    page.states(&format!(
+        "A sealed block waits up to {held} milliseconds for more and goes at once when {run} blocks wait"
+    ));
+    page.states(&format!(
+        "A plan on a rotating disk whose delta region holds {} blocks or more lets {} sealed blocks await their \
+         write, where a plan on a device of another kind lets {}",
+        grouped(threshold),
+        hdd.limits.queue_blocks,
+        SUFFIX.limits.queue_blocks
+    ));
+    page.states(
+        "On the plan's simulated disk, which answered each command in 3,356 microseconds, 7,150 fills a second \
+         filled 306 blocks a second. With one block a command and the bounds of 8 and 64 blocks the journal \
+         made 294 commands a second and refused 5 percent of the fills at its queue. With 64 blocks a command \
+         it made 5 commands a second and refused none, and a record's block was durable 108 milliseconds \
+         behind the record at the median and 213 at the most.",
+    );
     let span = crate::storage::checkpoint::SuffixBounds::least_region() - 1;
     page.states(&format!(
         "A PUT is granted, and its client sends its bytes, while the journal has room ahead of its reserved end \

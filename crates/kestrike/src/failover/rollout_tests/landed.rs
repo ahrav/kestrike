@@ -45,7 +45,7 @@ const LANDED: &[Row] = &[
     ("TakeoverFence", (2, u32::MAX), (2, 2)),
     ("WaveGrade", (2, u32::MAX), (2, 2)),
     ("GenerationWait", (1, 1), (1, 1)),
-    ("SuffixRun", (0, 1), (0, 0)),
+    ("SuffixRun", (0, 2), (0, 0)),
 ];
 
 /// `ENTERED` records the initial row for each family introduced in this build.
@@ -77,7 +77,7 @@ const TABLE: &[Row] = &[
     ("TakeoverFence", (2, u32::MAX), (2, 2)),
     ("WaveGrade", (2, u32::MAX), (2, 2)),
     ("GenerationWait", (1, 1), (1, 1)),
-    ("SuffixRun", (0, 2), (0, 0)),
+    ("SuffixRun", (0, 2), (2, 2)),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1043,7 +1043,7 @@ fn a_rule_number_that_moved_with_no_recorded_break_is_reported() {
 }
 
 #[test]
-fn this_build_reads_named_runs_and_writes_single_blocks_so_it_stands_beside_the_landed_build_and_beside_a_writer_of_named_runs()
+fn this_build_writes_named_runs_so_it_stands_beside_a_reader_of_them_and_is_refused_beside_each_build_that_reads_run_forms_below_2()
  {
     let current = FormatSet::current();
     let run = Family::SuffixRun;
@@ -1055,33 +1055,45 @@ fn this_build_reads_named_runs_and_writes_single_blocks_so_it_stands_beside_the_
         };
         FormatSet::new(rows).expect("a set that reads what it writes")
     };
-    let landed = with((0, 1), 0);
+    let earlier = with((0, 1), 0);
     let reader = with((0, 2), 0);
     let writer = with((0, 2), 2);
     let single = with((0, 0), 0);
     assert_eq!(
-        current, reader,
-        "this build reads run forms 0 to 2 and writes form 0"
+        current, writer,
+        "this build reads run forms 0 to 2 and writes form 2"
     );
     for rollback in [false, true] {
         for (one, other, named) in [
-            (&landed, &reader, "the landed build and this build"),
-            (&reader, &writer, "this build and a writer of named runs"),
-            (&single, &reader, "a reader of single blocks and this build"),
+            (
+                &earlier,
+                &reader,
+                "a reader of run forms 0 to 1 and the landed reader of named runs",
+            ),
+            (
+                &reader,
+                &writer,
+                "the landed reader of named runs and this build",
+            ),
+            (
+                &single,
+                &reader,
+                "a reader of single blocks and the landed reader of named runs",
+            ),
         ] {
             assert_eq!(compatible(one, other, rollback), Ok(()), "{named}");
             assert_eq!(compatible(other, one, rollback), Ok(()), "{named}");
         }
-        for (earlier, named) in [(&landed, "run forms 0 to 1"), (&single, "single blocks")] {
+        for (earlier, named) in [(&earlier, "run forms 0 to 1"), (&single, "single blocks")] {
             assert_eq!(
                 compatible(&writer, earlier, rollback),
                 Err(FormatRefusal::TargetReads(run)),
-                "a rollback or a start from a writer of named runs to a reader of {named}"
+                "a rollback or a start from this build to a reader of {named}"
             );
             assert_eq!(
                 compatible(earlier, &writer, rollback),
                 Err(FormatRefusal::PresentReads(run)),
-                "a start or a rollback of a writer of named runs over a reader of {named}"
+                "a start or a rollback of this build over a reader of {named}"
             );
         }
     }

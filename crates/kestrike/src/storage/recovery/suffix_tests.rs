@@ -12,9 +12,12 @@ use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::capture::CaptureEntry;
-use super::delta::{Cause, Identity, Record, UNIT_LEN, command, decode, identity_of, room};
+use super::delta::{
+    BlockHole, COMMAND_BLOCKS, Cause, Identity, Record, UNIT_LEN, command, decode, identity_of,
+    room, verifies,
+};
 use super::delta_replay::{PLANT, Plant, SuffixLoad, replay};
-use super::delta_tests::{SESSION, block, remove, shard, wide};
+use super::delta_tests::{SESSION, block, earlier_parts, remove, shard, wide};
 use super::durable::{
     LSN_LIMIT, LSN_READ_LIMIT, LSN_SHIFT, NO_RECORD, UNSTAGED, position, reusable,
 };
@@ -2686,4 +2689,221 @@ fn a_waiting_run_goes_at_its_length_at_its_wait_at_a_cut_at_an_ask_at_half_the_q
     let mut log = waiting(1);
     log.runs(4, 0);
     assert_eq!(log.due(), Some(0), "a wait of zero");
+}
+
+/// The command that the log's own writer sends from LSN `first` over a region of 1,024 blocks, block `at` holding the
+/// REMOVE of `base[at]`, and behind its completion the command of one block that removes `last`.
+fn sent_commands(
+    first: u64,
+    base: &[CaptureEntry],
+    last: &CaptureEntry,
+) -> (Vec<Box<[u8; UNIT_LEN]>>, Box<[u8; UNIT_LEN]>) {
+    let limits = SuffixLimits {
+        queue_blocks: 144,
+        uncertified: 256,
+        ..LIMITS
+    };
+    let mut log = opened((limits, 1 << 10), (first, first + 256), first);
+    log.runs(COMMAND_BLOCKS as usize, 0);
+    for entry in base {
+        log.append(5, &remove(entry, Cause::Evict)).unwrap();
+        log.seal();
+    }
+    let (lsn, blocks) = take_run(&mut log, COMMAND_BLOCKS as usize).expect("the command");
+    assert_eq!(
+        (lsn, blocks.len()),
+        (first, base.len()),
+        "one command carries the sealed blocks"
+    );
+    log.written(first);
+    log.append(5, &remove(last, Cause::Evict)).unwrap();
+    log.seal();
+    let (lsn, mut later) = take_run(&mut log, COMMAND_BLOCKS as usize).expect("the later command");
+    assert_eq!((lsn, later.len()), (first + base.len() as u64, 1));
+    (blocks, later.remove(0))
+}
+
+#[test]
+fn commands_of_13_and_of_64_blocks_from_the_log_s_writer_read_as_the_tail_where_torn_and_as_damage_where_a_block_is_lost_under_a_later_command()
+ {
+    const REGION: u64 = 1 << 10;
+    let zeros = || Box::new([0_u8; UNIT_LEN]);
+    let ids =
+        |entries: &[CaptureEntry]| -> Vec<Identity> { entries.iter().map(identity_of).collect() };
+    let lsns = |holes: &[super::delta_replay::Hole]| -> Vec<u64> {
+        holes.iter().map(|hole| hole.lsn).collect()
+    };
+    let last = wide(100, 1001, 1);
+    let mut replays = 0;
+    for n in [13, COMMAND_BLOCKS as usize] {
+        let base: Vec<CaptureEntry> = (0..n).map(|slot| wide(slot, 8 * slot as u64, 1)).collect();
+        let (lap, lap_later) = sent_commands(0, &base, &last);
+        for first in [0, REGION] {
+            let (blocks, later) = match first {
+                0 => (lap.clone(), lap_later.clone()),
+                _ => sent_commands(first, &base, &last),
+            };
+            let under = |at: usize| match (first, at) {
+                (0, _) => zeros(),
+                (_, at) if at < n => lap[at].clone(),
+                (_, at) if at == n => lap_later.clone(),
+                _ => zeros(),
+            };
+            for (at, unit) in blocks.iter().enumerate() {
+                let named = command(first + at as u64, &unit[..]);
+                assert_eq!(
+                    named, first,
+                    "block {at} of {n} names its command's first LSN"
+                );
+            }
+            assert_eq!(command(first + n as u64, &later[..]), first + n as u64);
+            let own = Suffix {
+                session: SESSION,
+                start: first,
+                certified: first,
+                end: first + 256,
+            };
+            let mut read_back = |read: &dyn Fn(usize) -> Box<[u8; UNIT_LEN]>| {
+                replays += 1;
+                replay(
+                    (Crc32c::detect(), shard(), SESSION),
+                    (&layout(REGION), &super::delta_replay_tests::limits()),
+                    base.clone(),
+                    first,
+                    &[own],
+                    |lsn, unit| {
+                        *unit = *read((lsn - first) as usize);
+                        true
+                    },
+                )
+                .unwrap()
+            };
+            for hole in 0..n {
+                let rest: Vec<usize> = (hole + 1..n).collect();
+                let alternate: Vec<usize> = rest.iter().copied().step_by(2).collect();
+                let end: Vec<usize> = rest.last().copied().into_iter().collect();
+                for landed in [rest.clone(), Vec::new(), alternate, end] {
+                    let row = format!(
+                        "a torn command of {n} blocks from LSN {first}, the first hole at block {hole}, \
+                         {} landed behind it",
+                        landed.len()
+                    );
+                    let load = read_back(&|at| match at < hole || landed.contains(&at) {
+                        true => blocks[at].clone(),
+                        false => under(at),
+                    });
+                    let at = first + hole as u64;
+                    assert_eq!(lsns(&load.report.tails), [at], "{row}");
+                    assert!(load.report.damage.is_empty() && load.installable(), "{row}");
+                    assert_eq!(load.report.excluded, ids(&base[..hole]), "{row}");
+                    assert_eq!(load.entries, base[hole..], "{row}");
+                    let counted: Vec<(u64, u64)> = (!landed.is_empty())
+                        .then_some((at, landed.len() as u64))
+                        .into_iter()
+                        .collect();
+                    assert_eq!(load.report.behind, counted, "{row}");
+                }
+            }
+            for lost in 0..n {
+                let mut flipped = blocks[lost].clone();
+                flipped[UNIT_LEN / 2] ^= 0xFF;
+                let gone = [zeros(), flipped, later.clone()];
+                for (change, gone) in ["zeroed", "flipped", "the later command's block"]
+                    .iter()
+                    .zip(&gone)
+                {
+                    for followed in [true, false] {
+                        let row = format!(
+                            "a completed command of {n} blocks from LSN {first}, block {lost} {change}, a later \
+                             command behind it: {followed}"
+                        );
+                        let load = read_back(&|at| match at {
+                            at if at == lost => gone.clone(),
+                            at if at < n => blocks[at].clone(),
+                            at if at == n && followed => later.clone(),
+                            at => under(at),
+                        });
+                        let at = first + lost as u64;
+                        if followed {
+                            assert_eq!(lsns(&load.report.damage), [at], "{row}");
+                            assert!(load.report.tails.is_empty() && !load.installable(), "{row}");
+                            let mut excluded = ids(&base[..lost]);
+                            excluded.extend(ids(&base[lost + 1..]));
+                            excluded.push(identity_of(&last));
+                            assert_eq!(load.report.excluded, excluded, "{row}");
+                        } else {
+                            assert_eq!(lsns(&load.report.tails), [at], "{row}");
+                            assert!(load.report.damage.is_empty() && load.installable(), "{row}");
+                            assert_eq!(load.report.excluded, ids(&base[..lost]), "{row}");
+                            assert_eq!(
+                                load.entries,
+                                base[lost..],
+                                "the removals of the lost block and of the {} written blocks behind it are gone, {row}",
+                                n - 1 - lost
+                            );
+                            let behind = (n - 1 - lost) as u64;
+                            let counted: Vec<(u64, u64)> =
+                                (behind > 0).then_some((at, behind)).into_iter().collect();
+                            assert_eq!(load.report.behind, counted, "{row}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(
+        replays,
+        2 * 10 * (13 + 64),
+        "in a first lap and in a turned one: four landings behind each first hole of a torn command, and each block \
+         lost three ways with and without a later command"
+    );
+}
+
+#[test]
+fn a_build_that_reads_run_forms_0_to_1_reads_this_writer_s_command_as_damage_from_its_second_block_and_a_command_of_one_as_before()
+ {
+    let crc = Crc32c::detect();
+    let limits = SuffixLimits {
+        queue_blocks: 144,
+        uncertified: 256,
+        ..LIMITS
+    };
+    for (kinds, run, damaged) in [("hdd", COMMAND_BLOCKS as usize, 12), ("ebs and nvme", 1, 0)] {
+        let mut log = opened((limits, 1 << 10), (0, 256), 0);
+        log.runs(run, 0);
+        sealed_blocks(&mut log, 13);
+        let (mut commands, mut holes) = (Vec::new(), Vec::new());
+        while let Some((first, units)) = take_run(&mut log, COMMAND_BLOCKS as usize) {
+            commands.push((first, units.len()));
+            for (lsn, unit) in (first..).zip(&units) {
+                let parts = decode(crc, block(lsn), SESSION, &unit[..], Vec::new());
+                assert_eq!(
+                    parts.map(|parts| parts.len()),
+                    Ok(1),
+                    "{kinds}: this build reads block {lsn}"
+                );
+                assert!(
+                    verifies(crc, BlockWrite::Atomic, block(lsn), SESSION, &unit[..]),
+                    "{kinds}: block {lsn} passes the identity and crc checks of either build"
+                );
+                match earlier_parts(&unit[UNIT_LEN - room()..]) {
+                    Ok(1) => {}
+                    Err(BlockHole::Content) => holes.push(lsn),
+                    other => panic!("{kinds}: block {lsn} reads {other:?} at the earlier build"),
+                }
+            }
+            log.written(first);
+        }
+        let sent: Vec<(u64, usize)> = match run {
+            1 => (0..13).map(|lsn| (lsn, 1)).collect(),
+            _ => vec![(0, 13)],
+        };
+        assert_eq!(commands, sent, "{kinds}");
+        assert_eq!(
+            holes,
+            Vec::from_iter(1..=damaged),
+            "{kinds}: the earlier build reads a content hole in each block behind its command's first, a hole in a \
+             block that passed its identity and crc checks, which that build classes as damage on every kind"
+        );
+    }
 }
