@@ -4457,6 +4457,91 @@ fn a_start_waits_on_its_receipt_from_its_first_send_and_charges_no_retry_ahead_o
     }
 }
 
+/// A START that the short-request pass stages and the sent prefix leaves out starts no wait, however long it is held: no retry is charged and no attempt is spent ahead of the poll that sends it, and the first retry falls due one interval behind that send, where a spent attempt would double that wait. [`shaped_core`]'s two reads of 16 fragments take the bucket, so the shaper holds the data round and the pass runs ahead of it; each read's receipt of every fragment it was sent leaves it no wait of its own. The pass stages START and the fragment of a read of 100 bytes, and the sender takes neither. Both go out in the pass of a poll 1,700 us later, behind more than one interval of 1,000 us. A core that starts the wait where the pass stages START counts a retry one interval behind that staging.
+#[test]
+fn a_start_the_short_request_pass_stages_charges_no_retry_ahead_of_the_poll_that_sends_it() {
+    const AT: u64 = Shaper::CONTROL_US;
+    const SENT: u64 = AT + 1_700;
+    let mut core = shaped_core(16);
+    let long = Manifest {
+        allocation: 7,
+        metadata_len: 0,
+        body_len: 16 * 8192,
+    };
+    let peers = [0, 1].map(|peer| Admitted {
+        peer: PeerId(peer),
+        ..session(16)
+    });
+    // Each read of 16 fragments acknowledges through the highest fragment `frames` brought its peer, so it waits on no receipt.
+    let receipts = |core: &mut Core<Chunk>, frames: &[Framed], now_us: u64| {
+        for admitted in peers {
+            let base = frames
+                .iter()
+                .filter(|frame| frame.0 == admitted.peer && frame.1 == Kind::Data)
+                .map(|frame| frame.2 + 1)
+                .max()
+                .expect("a fragment of each read");
+            core.ack(admitted, &ack(&get(1, 0, 16), &long, base, 16), now_us);
+        }
+    };
+    let (first, refused, _) = shaped_order(16);
+    assert_eq!(framed(&poll(&mut core, AT)), first);
+    assert_eq!(
+        refused,
+        (PeerId(0), Kind::Data, 8),
+        "premise: the shaper holds the data round at a fragment of a longer read"
+    );
+    receipts(&mut core, &first, AT);
+    let GetOutcome::Read { id, .. } = core.get(peers[1], &get(2, 0, 1), AT) else {
+        panic!("a new request");
+    };
+    core.read_started(id);
+    let short = Manifest {
+        allocation: 8,
+        metadata_len: 0,
+        body_len: 100,
+    };
+    core.chunk(id, short, 0..100, payload(100).into(), &[], AT);
+    let pass = [(PeerId(1), Kind::Start, 0), (PeerId(1), Kind::Data, 0)];
+    let mut offered = Vec::new();
+    let taken = core.poll(AT, 64, |frames| {
+        frames.for_each(|out| offered.push((out.peer, out.header.kind, out.header.index)));
+        0
+    });
+    assert_eq!(
+        (taken, offered),
+        (0, pass.to_vec()),
+        "the pass stages START and the fragment ahead of the round the shaper holds, and the sender takes neither"
+    );
+    core.check_indexes();
+    for held in [AT + 1_000, SENT - 1] {
+        core.tick(held);
+        core.check_indexes();
+        assert_eq!(
+            core.report().retries,
+            0,
+            "a START that has not gone out charges no retry at {held}, behind the pass's staging at {AT}"
+        );
+    }
+    let sent = framed(&poll(&mut core, SENT));
+    assert_eq!(
+        sent[..2],
+        pass,
+        "the pass sends START and the fragment ahead of the longer reads' fragments"
+    );
+    core.check_indexes();
+    receipts(&mut core, &sent, SENT);
+    core.tick(SENT + 999);
+    assert_eq!(core.report().retries, 0);
+    core.tick(SENT + 1_000);
+    assert_eq!(
+        (core.report().retries, core.is_ended(id)),
+        (1, false),
+        "one interval behind START's first send"
+    );
+    core.check_indexes();
+}
+
 /// A tick disarms a request whose START and sent fragments are all acknowledged, the one place that sets the flag behind a START that went out. A duplicate GET behind it stages no START, so no START goes out while the flag is set and none starts a wait a second time; the next wait counts from the first send of its fragment.
 #[test]
 fn a_duplicate_behind_an_acknowledged_start_stages_no_start_and_starts_no_wait() {
