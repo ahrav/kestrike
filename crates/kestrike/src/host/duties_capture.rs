@@ -687,7 +687,9 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         let read = storage.with_suffix_counted(|log| {
             let at = (log.head(), log.paid());
             let bytes = (log.payload_ahead(), log.payload_left(), log.cut());
-            let room = (log.headroom(), log.turning());
+            let under = |floor: u64| log.recorded().start.saturating_sub(floor);
+            let turning = log.turning().map(|floor| (floor, under(floor)));
+            let room = (log.headroom(), turning);
             (at, room, bytes, log.exit_reach())
         });
         let ((head, paid), (room, turning), (ahead, unpaid, kept), reach) = match read {
@@ -774,10 +776,11 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         let outside = unpublished || behind.is_some_and(|behind| behind > reach);
         let for_capacity = match turning {
             // A log that turns has no bound: each pass leads the capacity by the blocks it lets in and the margin,
-            // once the capacity counts the cut the record names.
-            Some(floor) => {
+            // once the capacity counts the recorded cut. An unpublished tenure starts a pass regardless of `left`
+            // when the turning floor lies more than the margin under the log's start.
+            Some((floor, under)) => {
                 let counted = cut.is_some_and(|cut| cut <= floor);
-                (unpublished || counted) && left <= lets
+                (unpublished && under > margin) || ((unpublished || counted) && left <= lets)
             }
             None => unpublished && short > margin,
         };

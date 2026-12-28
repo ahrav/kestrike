@@ -1399,7 +1399,7 @@ struct Sampled {
 /// One store step of an open suffix, run off the publication path: tells the log whether `read` still names a
 /// checkpoint or a suffix of another tenure (`SuffixLog::inherits`), raises the log's capacity to the floor `read`
 /// settles, records a continuation of the tenure's suffix from the cut when a Publish whose cut reached the reserved
-/// end dropped it and the cut lies below the tenure's bound of `J` blocks from its start, certifies the durable prefix once it passed the certified end, then records a reserved end
+/// end dropped it and the cut lies below the tenure's bound (`SuffixLog::bound`), certifies the durable prefix once it passed the certified end, then records a reserved end
 /// `bounds.step` blocks past the head, at most the capacity, once the head lies within `bounds.margin` of the
 /// reserved end; each write reaches the log only after the store committed it, so the log never admits past what
 /// the store records. When certification and reservation are both due, one record write raises both ends.
@@ -1473,6 +1473,7 @@ fn step_bounded<S: Store, L: WatermarkLog, P: super::Platform>(
     if storage.strayed() {
         possible.stray();
     }
+    let strayed = possible.strayed;
     let reuses = held && possible.reuses();
     // `suffix_step` updates the log's inheritance flag and capacity only when `possible` holds the read under `own`.
     let update = held.then(|| {
@@ -1505,7 +1506,7 @@ fn step_bounded<S: Store, L: WatermarkLog, P: super::Platform>(
         }
         // Behind both tests, an unused log packs under the verdict of the storage its tenure is attached to.
         log.seals(write);
-        match storage.strayed() {
+        match strayed {
             true => log.strayed(),
             false if reuses => log.turns(),
             false => {}
@@ -1553,7 +1554,7 @@ fn step_bounded<S: Store, L: WatermarkLog, P: super::Platform>(
         let ancestry = read.value().ancestry;
         if !(ancestry.as_slice().iter()).any(|kept| kept.session == suffix.session) {
             let cut = read.value().cut;
-            // A continuation starts at the cut, below the tenure's bound of `J` blocks from its start.
+            // A continuation starts at the cut, below the tenure's bound.
             if cut >= bound {
                 return Ok(read);
             }

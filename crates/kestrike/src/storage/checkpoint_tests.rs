@@ -3173,6 +3173,63 @@ fn a_stage_that_ends_with_a_unit_write_out_leaves_each_slot_one_stage_and_one_th
     }
 }
 
+#[test]
+fn a_step_behind_a_stage_that_ended_with_a_unit_write_out_ends_the_log_s_ring_at_its_first_region()
+{
+    use crate::storage::LSN_LIMIT;
+    let loaded = *suffix_set(1).layout();
+    let bounds = SuffixBounds {
+        step: 6,
+        margin: 5,
+        ..open_bounds()
+    };
+    assert_eq!(delta_blocks(&loaded), 16, "premise: the region's blocks");
+    for out in [false, true] {
+        let attached = attached_as(BlockWrite::Atomic, Some((shard(), SESSION)));
+        let store = opened_record(shard(), 1);
+        let mut host = client(&store);
+        let current = read(&mut host);
+        let set = PossiblyNamed::new((shard(), SESSION), loaded, Some(prior()));
+        let mut possible = set.drained(true);
+        let held = (current, own());
+        let opened = open_suffix(&mut host, &mut possible, held, (&attached, &[]), bounds).0;
+        let Ok((committed, true)) = opened else {
+            panic!("{out}: the log opens: {opened:?}")
+        };
+        let ring = || attached.with_suffix(|log| (log.turning(), log.bound()));
+        assert_eq!(
+            ring(),
+            Ok((Some(40), LSN_LIMIT + 1)),
+            "premise: {out}: the open turns the log over the record's cut of 40"
+        );
+        let slot = possible.free_slot().expect("a slot beside the named one");
+        let checkpoint = Checkpoint {
+            shard: shard(),
+            session: SESSION,
+            capture: 1,
+        };
+        let units = vec![Box::new([0; UNIT_LEN])];
+        let mut stage = StagedCheckpoint::reserved_at(&mut possible, checkpoint, slot, units);
+        stage.wrote(0);
+        if !out {
+            stage.returned();
+        }
+        stage.abandon(&mut possible);
+        let held = (committed, own());
+        let (stepped, _) = suffix_step(&mut host, &mut possible, held, &attached, bounds);
+        assert!(stepped.is_ok(), "{out}: {stepped:?}");
+        let left = match out {
+            true => (None, 40 + 16),
+            false => (Some(40), LSN_LIMIT + 1),
+        };
+        assert_eq!(
+            ring(),
+            Ok(left),
+            "{out}: a write left out ends the ring at the start's 40 and the region's 16"
+        );
+    }
+}
+
 /// A Publish the client refuses before sending removes the stage's slot from the set, and the slot the stage wrote
 /// is quarantined: the next reservation skips it, and a retry of the stage refuses `Superseded`.
 #[test]
