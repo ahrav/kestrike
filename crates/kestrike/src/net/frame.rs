@@ -476,6 +476,39 @@ impl std::fmt::Display for OtherVersion {
 
 impl std::error::Error for OtherVersion {}
 
+/// `Foreign::read` interprets foreign-version headers using the local wire layout.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Foreign {
+    pub version: u16,
+    pub client_nonce: [u8; 16],
+    pub request: u64,
+    pub tagged: bool,
+}
+
+impl Foreign {
+    pub fn read(bytes: &[u8], truncated: bool) -> Option<Self> {
+        let head = bytes.first_chunk::<HEADER_LEN>().filter(|_| !truncated)?;
+        let version = be16(head, VERSION_AT);
+        let framed = head[..8] == MAGIC && usize::from(be16(head, HEADER_LEN_AT)) == HEADER_LEN;
+        (framed && version != VERSION).then(|| Self {
+            version,
+            client_nonce: std::array::from_fn(|at| head[CLIENT_NONCE_AT + at]),
+            request: be64(head, REQUEST_AT),
+            tagged: head[TAG_AT..] != [0; 16],
+        })
+    }
+
+    pub fn answer(&self) -> [u8; HEADER_LEN] {
+        let mut out = [0; HEADER_LEN];
+        out[..8].copy_from_slice(&MAGIC);
+        out[VERSION_AT..VERSION_AT + 2].copy_from_slice(&VERSION.to_be_bytes());
+        out[HEADER_LEN_AT..HEADER_LEN_AT + 2].copy_from_slice(&(HEADER_LEN as u16).to_be_bytes());
+        out[CLIENT_NONCE_AT..CLIENT_NONCE_AT + 16].copy_from_slice(&self.client_nonce);
+        out[REQUEST_AT..REQUEST_AT + 8].copy_from_slice(&self.request.to_be_bytes());
+        out
+    }
+}
+
 /// A datagram whose header passed every check through the header crc, and its body, whose crc is still unchecked.
 ///
 /// It holds the kind and borrows the datagram's header and body, and [`header`](Self::header) decodes the fields from the header bytes on each call, so parsing writes no decoded header and a frame is 32 bytes to move.

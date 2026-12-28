@@ -3,10 +3,11 @@
 use crate::storage::Crc32c;
 
 use super::frame::tests::{vector, vectors};
-use super::frame::{Field, FrameError, Kind, Status, parse};
+use super::frame::{Field, Foreign, FrameError, Kind, Status, parse};
 use super::frame_differential::{Verdict, classify, judge, judge_with};
 use super::frame_reference::{
-    BODY_START, Begun, Fields, Hit, Manifest, Refusal, VERSION, begun, bitwise_crc32c, decode, hit,
+    Answer, BODY_START, Begun, Fields, Hit, Manifest, Refusal, VERSION, answer, begun,
+    bitwise_crc32c, decode, hit,
 };
 use super::frame_seed_tests::{Row as SeedRow, table};
 use super::frame_tests::{Raw, crc, goldens, reseal};
@@ -559,6 +560,74 @@ fn the_reference_reads_a_put_error_s_status_as_the_answer_to_its_begin() {
         assert_eq!(begun(&fields), None, "GET's ERROR answers no BEGIN");
         assert_eq!(listed(&get_error), unlisted(Kind::Error));
     }
+}
+
+#[test]
+fn the_reference_reads_the_answer_to_a_frame_of_another_version() {
+    let nonce: [u8; 16] = std::array::from_fn(|at| 0xC0 + at as u8);
+    let request = 0x0102_0304_0506_0708u64;
+    let written = |version: u16| {
+        let mut bytes = [0u8; 192];
+        bytes[..8].copy_from_slice(b"IMGNET01");
+        bytes[8..10].copy_from_slice(&version.to_be_bytes());
+        bytes[12..14].copy_from_slice(&[0x00, 0xC0]);
+        bytes[40..56].copy_from_slice(&nonce);
+        bytes[56..64].copy_from_slice(&[1, 2, 3, 4, 5, 6, 7, 8]);
+        bytes
+    };
+    let said = |version| {
+        Some(Answer {
+            version,
+            client_nonce: nonce,
+            request,
+        })
+    };
+    let mut frame = Raw::get();
+    frame.version = VERSION - 1;
+    frame.client = nonce;
+    frame.request = request;
+    let frame = frame.bytes();
+    let foreign = Foreign::read(&frame, false).expect("a frame of another version");
+    assert_eq!(
+        (foreign.version, foreign.client_nonce, foreign.request),
+        (VERSION - 1, nonce, request)
+    );
+    assert!(foreign.tagged, "the golden GET carries a tag");
+    assert_eq!(Foreign::read(&frame, true), None, "a truncated datagram");
+    assert_eq!(
+        Foreign::read(&frame[..191], false),
+        None,
+        "a short datagram"
+    );
+    assert_eq!(Foreign::read(&Raw::get().bytes(), false), None);
+    let own = foreign.answer();
+    assert_eq!(own, written(VERSION));
+    assert_eq!(answer(&own), said(VERSION));
+    assert_eq!(decode(&own, false), Err(Refusal::Kind));
+    assert_eq!(
+        parse(crc(), &own, false).err(),
+        Some(FrameError::Kind { found: 0 })
+    );
+    for other in [VERSION - 1, VERSION + 1] {
+        let theirs = written(other);
+        assert_eq!(answer(&theirs), said(other));
+        assert_eq!(decode(&theirs, false), Err(Refusal::Version));
+        assert_eq!(
+            parse(crc(), &theirs, false).err(),
+            Some(FrameError::Version { found: other })
+        );
+        let read = Foreign::read(&theirs, false).expect("an answer of another version");
+        assert_eq!(
+            (read.version, read.client_nonce, read.request, read.tagged),
+            (other, nonce, request, false)
+        );
+    }
+    for at in [10, 11, 14, 39, 64, 175, 176, 191] {
+        let mut edited = written(VERSION);
+        edited[at] = 1;
+        assert_eq!(answer(&edited), None, "byte {at}");
+    }
+    assert_eq!(answer(&frame), None, "a frame is no answer");
 }
 
 fn names_the_crate(source: &str) -> bool {

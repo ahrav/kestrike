@@ -37,7 +37,7 @@ use super::fetch::{
     FragmentLease, Outcome, Releases, Terminal, Wanted,
 };
 use super::frame::{
-    DATA_DIGEST_LEN, Direction, Frame, FrameError, Header, Kind, MAX_SLOT_CAP, MAX_WINDOW,
+    DATA_DIGEST_LEN, Direction, Foreign, Frame, FrameError, Header, Kind, MAX_SLOT_CAP, MAX_WINDOW,
     OtherVersion, Status, VERSION, encode, encode_with_body_crc, mac_input_for, parse, seal,
 };
 use super::ownership::{OwnershipBody, Shard, Tenure, Validity};
@@ -168,7 +168,7 @@ pub enum SessionState {
     /// A handshake is under way; an active session, if any, still serves GETs while the shard route admits it.
     Opening,
     Active,
-    /// The last opening spent its resends, the session table refused its HELLO or a resend, or [`Client::abandon_opening`] ended it; an active session, if any, still serves GETs while the shard route admits it. A late CHALLENGE reopens the handshake behind spent resends alone: a refusal of the session table means a retired peer, which takes no reply, and an abandonment draws a bootstrap sequence that no CHALLENGE to the ended opening echoes.
+    /// The last opening spent its resends, the session table refused its HELLO or a resend, or [`Client::abandon_opening`] ended it; an active session, if any, still serves GETs while the shard route admits it.
     Failed,
 }
 
@@ -1504,9 +1504,22 @@ impl<'m> Inbox<'_, 'm> {
             Ok(frame) => Some(frame),
             Err(FrameError::Version { found }) => {
                 self.other_version = Some(found);
+                self.answered(lease.bytes(), meta);
                 None
             }
             Err(_) => None,
+        }
+    }
+
+    /// The client treats an untagged header from another wire version that echoes its boot nonce as a failed opening while in `SessionState::Opening`.
+    #[cold]
+    fn answered(&mut self, bytes: &[u8], meta: Received) {
+        let echoed = Foreign::read(bytes, meta.truncated).is_some_and(|foreign| {
+            !foreign.tagged && foreign.client_nonce == self.sessions.nonce()
+        });
+        if echoed && *self.state == SessionState::Opening {
+            *self.bootstrap = None;
+            *self.state = SessionState::Failed;
         }
     }
 

@@ -4038,3 +4038,122 @@ fn a_store_outage_keeps_the_tenure_serving_and_its_route_bound() {
         }
     });
 }
+
+#[test]
+fn an_owner_answers_a_frame_of_another_version_and_its_answer_ends_the_opening_it_echoes() {
+    use crate::net::frame_reference::VERSION;
+    use crate::net::{OtherVersion, SessionState};
+    for other in [VERSION - 1, VERSION + 1] {
+        scene(&PRINCIPALS, |mut scene| {
+            let recast = |bytes: &[u8], version: u16| {
+                let mut out = bytes.to_vec();
+                out[8..10].copy_from_slice(&version.to_be_bytes());
+                out
+            };
+            let named = Some(OtherVersion {
+                found: other,
+                spoken: VERSION,
+            });
+            let to_owner = |scene: &mut Scene<'_, '_>, bytes: &[u8]| {
+                scene.nets[0].borrow_mut().clear(0);
+                scene.nets[0].borrow_mut().clear(1);
+                scene.nets[0].borrow_mut().inject(1, bytes);
+                scene.nets[0].borrow_mut().advance(scene.turn);
+                scene.owner.poll(scene.turn * 100);
+                let answers = scene.nets[0].borrow().pending(0);
+                (answers, scene.nets[0].borrow().peek(0))
+            };
+            let to_client = |scene: &mut Scene<'_, '_>, bytes: &[u8]| {
+                scene.nets[0].borrow_mut().clear(0);
+                scene.nets[0].borrow_mut().inject(0, bytes);
+                scene.nets[0].borrow_mut().advance(scene.turn);
+                scene.clients[0].poll(scene.turn * 100)
+            };
+            // A purge on the active session meets an owner of the other version.
+            scene.nets[0].borrow_mut().clear(1);
+            let request = scene.clients[0]
+                .invalidate(crate::net::owner_tests::key(5), 3, 5)
+                .unwrap();
+            let purge = scene.nets[0].borrow().peek(1).expect("the INVALIDATE");
+            let mut answer = [0u8; 192];
+            answer[..8].copy_from_slice(b"IMGNET01");
+            answer[8..10].copy_from_slice(&VERSION.to_be_bytes());
+            answer[12..14].copy_from_slice(&[0x00, 0xC0]);
+            answer[40..56].copy_from_slice(&purge[40..56]);
+            answer[56..64].copy_from_slice(&request.to_be_bytes());
+            let before = scene.owner.report;
+            let drawn = to_owner(&mut scene, &recast(&purge, other));
+            assert_eq!(drawn, (1, Some(answer.to_vec())), "version {other}");
+            let after = scene.owner.report;
+            assert_eq!(
+                (
+                    after.other_version_frames() - before.other_version_frames(),
+                    after.dropped - before.dropped,
+                    after.sent - before.sent
+                ),
+                (1, 1, 1)
+            );
+            let report = to_client(&mut scene, &recast(&answer, other));
+            assert_eq!(report.other_version, named);
+            assert_eq!(scene.clients[0].take_invalidated(), None);
+            assert_eq!(scene.clients[0].state(), SessionState::Active);
+            // One answer a peer in 100 ms.
+            scene.turn += 999;
+            assert_eq!(to_owner(&mut scene, &recast(&purge, other)), (0, None));
+            scene.turn += 1;
+            let drawn = to_owner(&mut scene, &recast(&purge, other));
+            assert_eq!(drawn, (1, Some(answer.to_vec())));
+            // An answer is answered by nothing.
+            scene.turn += 1_000;
+            assert_eq!(to_owner(&mut scene, &recast(&answer, other)), (0, None));
+            // An opening meets an owner of the other version.
+            scene.turn += 1_000;
+            scene.nets[0].borrow_mut().clear(1);
+            scene.clients[0].session(scene.turn * 100);
+            let _ = scene.clients[0].poll(scene.turn * 100);
+            let mut hello = None;
+            scene.nets[0].borrow_mut().retain(1, |bytes| {
+                if bytes[10] == 1 {
+                    hello = Some(bytes.to_vec());
+                }
+                false
+            });
+            let hello = hello.expect("the HELLO");
+            assert_eq!(
+                (hello[10], scene.clients[0].state()),
+                (1, SessionState::Opening)
+            );
+            let (answers, answer) = to_owner(&mut scene, &recast(&hello, other));
+            let answer = answer.expect("the owner's answer to the HELLO");
+            assert_eq!(answers, 1);
+            assert_eq!(
+                (&answer[40..56], &answer[56..64]),
+                (&hello[40..56], &[0; 8][..])
+            );
+            let mut stray = recast(&answer, other);
+            stray[40] ^= 1;
+            let report = to_client(&mut scene, &stray);
+            assert_eq!(report.other_version, named);
+            assert_eq!(
+                scene.clients[0].state(),
+                SessionState::Opening,
+                "another nonce"
+            );
+            let report = to_client(&mut scene, &recast(&hello, other));
+            assert_eq!(report.other_version, named);
+            assert_eq!(
+                scene.clients[0].state(),
+                SessionState::Opening,
+                "a tagged frame"
+            );
+            let report = to_client(&mut scene, &recast(&answer, other));
+            assert_eq!(report.other_version, named);
+            assert_eq!(scene.clients[0].state(), SessionState::Failed);
+            assert_eq!(
+                scene.clients[0].bootstrap_sent(),
+                1,
+                "the one HELLO and no resend"
+            );
+        });
+    }
+}
