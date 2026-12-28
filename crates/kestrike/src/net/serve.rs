@@ -502,6 +502,8 @@ pub struct ServeReport {
     pub replays: u64,
     pub retries: u64,
     pub completed: u64,
+    /// GETs that a later GET or PUT BEGIN on their wire slot ended.
+    pub superseded: u64,
     /// ERROR frames of admitted requests the send call reported consumed. Reply-ring ERRORs count in
     /// [`errors_by_status`](Self::errors_by_status) alone.
     pub errors: u64,
@@ -1823,7 +1825,7 @@ impl ServeCore {
     /// A CANCEL with a matching key ends the session's live request, caches the CANCEL's status, and drops the request's pending ERROR.
     /// A matching CANCEL frees the wire slot for another GET while the cancelled request's record drains.
     /// The CANCEL also clears the queued replies of its session on the peer's ring for its wire ID and key. A CANCEL with a different key leaves the live request running.
-    /// A CANCEL on a fresh identity settles the identity, so a later GET for it is dropped. On a wire slot another request still binds, that GET is refused while the binding lasts and dropped once it frees.
+    /// A CANCEL on a fresh identity settles the identity, so a later GET for it is dropped.
     pub fn cancel<C: Chunk, F>(
         &mut self,
         requests: &mut Requests<C, F>,
@@ -1850,6 +1852,28 @@ impl ServeCore {
             unbind_sent(requests, table);
         }
         self.clear_replies(session.peer, session.epoch, header.request, &header.key);
+    }
+
+    /// Ends the GET that `peer`'s wire slot binds when `wire` is fresh for the slot, counts it in [`ServeReport::superseded`], and clears its pending ERROR and its queued replies. The ended record drains until its release.
+    pub(super) fn supersede<C: Chunk, F>(
+        &mut self,
+        requests: &mut Requests<C, F>,
+        peer: PeerId,
+        wire: RequestId,
+        now_us: u64,
+    ) -> bool {
+        let Some(id) = requests.supersede(peer, wire) else {
+            return false;
+        };
+        let Some(serve) = requests.serve(id) else {
+            return false;
+        };
+        let (epoch, request, key) = (serve.epoch, serve.request, serve.fingerprint.key);
+        self.report.superseded += u64::from(!serve.ended);
+        // `requests.supersede` releases the binding, so `end_silently` preserves the slot's row for the next admission.
+        self.end_silently(requests, id, Terminal::Error(Status::Cancelled), now_us);
+        self.clear_replies(peer, epoch, request, &key);
+        true
     }
 
     /// Empties the replies `peer`'s ring queues under session `epoch` for wire request `request` and `key`, an INVALIDATED excepted; a reply queued under another session stays.

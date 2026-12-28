@@ -923,11 +923,7 @@ CHALLENGE for it is delayed, and the older boot's HELLO reaches the owner in tha
 pending handshake. The replacement's CONFIRM and each of its `CONFIRM_REPEATS` repeats then name a
 handshake the owner no longer holds, and the client restarts with a fresh HELLO. No frame is delayed or
 sent by the older boot after that HELLO, so the environment is stable from there on. The sibling runs the
-same steps without the older boot's HELLO, so the delayed CHALLENGE's CONFIRM activates. I24 in
-descending order, in `incidents/descending.rs`, realizes one schedule of `quint/settle.qnt`, its directed
-run `settle-run-refused-order` of the settle family: a higher and then a lower generation are answered
-under a held binding, the lower is ignored, and both are stale once the binding frees. The simulator runs
-that one schedule against the owner; it does not check the model.
+same steps without the older boot's HELLO, so the delayed CHALLENGE's CONFIRM activates.
 
 Pooled fixture writers stop claiming traces when a worker reports a failure. They start
 publication after all traces pass and their state sequences are distinct. In existing-output mode

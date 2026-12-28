@@ -522,7 +522,14 @@ record still drains frees its wire slot this way, and a published PUT's
 record is released as its RESULT is queued; the model's `Unbind` applies to
 an ended PUT of either terminal, more PUT terminals than the owner unbinds,
 and leaves out the owner's raise of the watermark to a generation refused
-while the binding was held (the registry's `Unbind` row). Session replacement clears a peer's
+while the binding was held (the registry's `Unbind` row). A client holds one
+live request on a wire slot and raises the slot's generation with each
+request, so a GET or a PUT BEGIN of a generation above the watermark of a
+slot that binds a GET shows that its client left that GET: `Supersede` ends
+the GET with no row and no RESULT and frees the slot while its record
+drains, marked unbound, and the fresh generation then meets admission on a
+free binding. The action reads the route alone and compares no generation
+of the bound record, and a bound PUT keeps its binding. Session replacement clears a peer's
 watermarks and rows and keeps its live bindings until they drain. The client's upload decides `Published` only from a RESULT of its exact
 peer, wire slot, generation and epoch, and a RESULT resolves `Unknown` while
 the client holds the upload, after an abandon as well; the upload keeps one
@@ -548,7 +555,7 @@ stutter.
 
 | Invariant | Guarantee |
 |---|---|
-| `ExactBinding`, `OneBindingPerHandle` | A live binding names its peer, slot and, while its session lasts, its watermark; every live record is bound once or, once its terminal went out and the slot was freed, marked unbound, never both, and a marked record has ended. |
+| `ExactBinding`, `OneBindingPerHandle` | A live binding names its peer, slot and, while its session lasts, its watermark; every live record is bound once or, once its terminal went out or a later request superseded it and the slot was freed, marked unbound, never both, and a marked record has ended. |
 | `OneAdmission` | Each wire identity admits at most once per session. |
 | `Capacity` | GET and PUT share the table and each peer's share. |
 | `PutCaps` | PUT records, ended ones included, stay within the global cap `PutCap` and the per-peer cap `PeerPutCap` until `Release` frees them. |
@@ -568,10 +575,11 @@ after expiry, an `Unknown` resolved by a RESULT, a retained `Unknown`, shared
 pressure between a GET and a PUT, a draining binding after replacement,
 dropped stale DATA, a release naming a stale table generation, an unbound
 GET record, an unbound PUT record, a successor bound beside an unbound
-record, an orphan and a lease returned under an earlier core. Each control removes one identity
+record, a superseded GET whose freed slot holds its generation and no row
+(`IdNoSuperseded`), an orphan and a lease returned under an earlier core. Each control removes one identity
 check and must violate its invariant: admission without the wire generation
 or onto a busy slot, over the share or over the global or the per-peer PUT
-cap, a release
+cap, a supersession that keeps the binding of the GET it ends, a release
 without the table generation or without the handle, a replay after expiry,
 across operations, of a generation other than the watermark's or of an
 earlier session's retry, a RESULT for a request whose session was replaced,

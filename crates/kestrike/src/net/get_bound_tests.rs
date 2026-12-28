@@ -25,9 +25,9 @@ struct Seen {
     accepted: u64,
     /// The statuses of the ERROR frames the owner sent for the fifth GET.
     fifth: Vec<Status>,
-    /// The GET refusals for request pressure, by cause, behind the fifth GET and a GET on a wire slot a live GET binds, and the GETs refused `RequestPressure` by then.
+    /// After the GET on the PUT-bound slot, `pressure` pairs the cumulative refusal counts by cause with the total `RequestPressure` count.
     pressure: (PressureRefusals, u64),
-    /// The live records and the live PUTs behind the two refusals.
+    /// `live` records the live record and PUT counts after the fifth GET and before PUT BEGIN.
     live: (u32, u32),
     /// Whether a PUT BEGIN behind the two refusals, offered with no device tick behind the first GET, was answered with its authority, under its own request, key and epoch, and with no other frame.
     put_admitted: bool,
@@ -67,7 +67,7 @@ fn four_live(scene: &mut Scene<'_, '_>) {
     }
 }
 
-/// Offers GETs of the published key under [`WIDER`]: three from peer 0 and one from peer 1, which stay live with their reads in flight since no turn ticks the device, then a fifth from peer 1 and one more from peer 0 under a later generation of a wire slot its live GET binds. A PUT BEGIN follows with no device tick behind the first GET, while the volume has seen no read's command return, and then the device runs. With `lifted` the owner's GET bound is lifted first.
+/// Offers GETs of the published key under [`WIDER`]: three from peer 0 and one from peer 1, which stay live with their reads in flight since no turn ticks the device, then a fifth from peer 1. A PUT BEGIN follows with no device tick behind the first GET, while the volume has seen no read's command return, then a GET from peer 1 under a later generation of the wire slot that PUT binds, and then the device runs. With `lifted` the owner's GET bound is lifted first.
 fn past_the_bound(lifted: bool) -> Seen {
     let mut seen = None;
     scene_with(WIDER, &PRINCIPALS, |mut scene: Scene<'_, '_>| {
@@ -91,14 +91,6 @@ fn past_the_bound(lifted: bool) -> Seen {
         scene.inject(1, &fifth);
         scene.polls(2);
         let fifth = errors(&scene.sent(1), &fifth);
-        let busy = scene.get(0, request(0, 2), 1);
-        scene.inject(0, &busy);
-        scene.polls(2);
-        let serve = scene.owner.serve_report();
-        let pressure = (
-            serve.refused_pressure,
-            serve.refused_of(Status::RequestPressure),
-        );
         let live = (scene.live(), scene.owner.put_occupancy().live);
 
         let begin = scene.frame(1, Kind::PutBegin, request(2, 1), 7, |_| {});
@@ -114,6 +106,14 @@ fn past_the_bound(lifted: bool) -> Seen {
             scene.owner.live_gets(),
             scene.owner.put_occupancy().live,
             returned(&scene) - ended,
+        );
+        let busy = scene.get(1, request(2, 2), 1);
+        scene.inject(1, &busy);
+        scene.polls(2);
+        let serve = scene.owner.serve_report();
+        let pressure = (
+            serve.refused_pressure,
+            serve.refused_of(Status::RequestPressure),
         );
 
         scene.turns(8);
