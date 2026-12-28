@@ -1060,3 +1060,73 @@ fn a_stopped_driver_that_outlives_its_range_s_next_lend_moves_neither_the_cell_n
     picked.sort_unstable();
     assert_eq!(picked, [(0, 0), (1, 0)]);
 }
+
+/// A quiet owner on a thread of its own. The scripted layer keeps its script on the thread that built the
+/// drive, and the case moves the driver only behind its last native call.
+struct Away(Owner);
+
+// SAFETY: the driver's type keeps it on one thread for its queue pairs' sake. From `Quiet` on it calls the
+// native layer no more, and the case moves it once, behind that phase.
+unsafe impl Send for Away {}
+
+#[test]
+fn a_quiet_driver_s_calls_on_its_own_thread_leave_its_range_s_cell_to_the_holder_s_disable() {
+    use super::super::super::disk_tests::pause;
+    let mut drive = lender("quiet-cell");
+    let mut quiet = owner(&mut drive, 0);
+    for token in 0..3 {
+        assert_eq!(quiet.submit(true, token, token), Ok(()));
+    }
+    SCRIPT.with_borrow_mut(|script| {
+        script.fanout = true;
+        script.finished.push_back(2);
+    });
+    stall();
+    assert_eq!(
+        quiet.pick(1),
+        [(0, 0)],
+        "premise: an aborted terminal waits certified in the range's cell for room"
+    );
+    assert_eq!(quiet.disk.quiesce(), QuiesceStatus::Pending);
+    assert_eq!(
+        quiet.phase(),
+        SeatPhase::Quiet,
+        "premise: the loss ended the driver's calls with a write open"
+    );
+    assert_eq!(drive.turn(0), Turn::Closing, "the disable starts");
+    let (pause, paused) = pause();
+    Scripted::entering(Call::Free, paused);
+    let away = Away(quiet);
+    let (inside, mut away) = std::thread::scope(|scope| {
+        let owner = scope.spawn(move || {
+            let mut away = away;
+            pause.entered();
+            let inside = (away.0.pick(4), away.0.disk.quiesce());
+            pause.resume();
+            let bound = std::time::Instant::now() + std::time::Duration::from_secs(60);
+            while away.0.disk.quiesce() != QuiesceStatus::Stopped {
+                assert!(
+                    std::time::Instant::now() < bound,
+                    "the holder's proof reaches the owner's thread"
+                );
+                std::thread::yield_now();
+            }
+            (inside, away)
+        });
+        stopped_within(&mut drive, 0);
+        owner.join().unwrap()
+    });
+    assert_eq!(
+        inside,
+        (Vec::new(), QuiesceStatus::Pending),
+        "inside the holder's free of the pairs the quiet driver reads nothing of the range's cell"
+    );
+    assert!(away.0.disk.stop_proof().is_some());
+    // SAFETY: the drive stopped, so no native call is in progress, and the range's driver left the cell.
+    let staging = unsafe { drive.ranges[0].slots.staging() };
+    assert_eq!(
+        (staging.accepted(), staging.staged(), staging.certified()),
+        (2, 2, 1),
+        "the cell holds the terminal the driver left and the one the holder's free staged"
+    );
+}

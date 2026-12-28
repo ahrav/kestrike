@@ -36,7 +36,9 @@ pub trait Holder {
 
     /// A lent driver calls `turned` when its range enters `phase`.
     #[inline(always)]
-    fn turned(&self, _phase: SeatPhase) {}
+    fn turned(&self, _phase: SeatPhase) -> bool {
+        false
+    }
 
     /// Whether the holder proved the controller disabled.
     #[inline(always)]

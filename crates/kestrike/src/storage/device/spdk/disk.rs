@@ -468,7 +468,7 @@ impl<N: Native, H: Holder> Drop for SpdkDisk<'_, N, H> {
                 && self.state == State::Stopped
                 && let Some(slots) = self.slots.take()
             {
-                // SAFETY: `drain` allocated these slots at its stop and passed no pointer into them to SPDK.
+                // SAFETY: Freeing `slots` requires the lent driver to have exclusive access to the cell.
                 unsafe { slots.free() };
             }
             return;
@@ -2582,8 +2582,8 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
             }
             let ended = polled.is_ok() && !open(self.staging());
             let failed = ended && self.staging().failed_write;
-            if failed || quiet(&self.holder) {
-                self.holder.turned(SeatPhase::Quiet);
+            if (failed || quiet(&self.holder)) && self.leave(SeatPhase::Quiet) {
+                self.staging().failed_write = failed;
             }
             if failed {
                 return QuiesceStatus::Failed(None);
@@ -2593,12 +2593,17 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
             }
         }
         self.staging().discard();
-        // The holder may lend the cell again once the phase reads `Drained`, so the stopped driver takes an empty
-        // cell for its exclusive use.
-        self.slots = Some(Slots::over(1, self.pairs.len() as u32, 1));
+        self.leave(SeatPhase::Drained);
         self.state = State::Stopped;
-        self.holder.turned(SeatPhase::Drained);
         QuiesceStatus::Stopped
+    }
+
+    fn leave(&mut self, phase: SeatPhase) -> bool {
+        let left = self.holder.turned(phase);
+        if left {
+            self.slots = Some(Slots::over(1, self.pairs.len() as u32, 1));
+        }
+        left
     }
 
     /// Whether an attach authority still withholds the driver's reads and writes, until a gate pass for the own pair

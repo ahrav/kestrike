@@ -9,9 +9,9 @@
 //!   clear.
 //! - DISABLE-LAST: the holder starts the controller's disable only while every range reads [`SeatPhase::Free`],
 //!   [`SeatPhase::Quiet`], [`SeatPhase::Drained`] or [`SeatPhase::Ended`].
-//! - ONE-TENURE: each lend numbers its tenure in the range's phase word. A driver moves the phase only while
-//!   the word holds its own tenure, and a driver that proved its stop swaps the range's cell for one of its own
-//!   before the phase reads [`SeatPhase::Drained`].
+//! - ONE-TENURE: each lend numbers its tenure in the range's phase word. A driver changes the phase only while
+//!   the phase word holds the driver's tenure. After storing [`SeatPhase::Quiet`] or [`SeatPhase::Drained`],
+//!   the driver uses its own cell.
 
 use std::ffi::c_void;
 use std::ptr::NonNull;
@@ -116,12 +116,12 @@ impl Holder for Lent {
         }
     }
 
-    fn turned(&self, phase: SeatPhase) {
+    fn turned(&self, phase: SeatPhase) -> bool {
         let from: &[SeatPhase] = match phase {
             SeatPhase::Stopping => &[SeatPhase::Lent],
             _ => &CALLING,
         };
-        (self.shared).turn(self.range, Some(self.tenure), from, phase);
+        (self.shared).turn(self.range, Some(self.tenure), from, phase)
     }
 
     fn disabled(&self) -> bool {
@@ -279,11 +279,21 @@ pub struct Seat<N: Native = Spdk> {
     _native: std::marker::PhantomData<N>,
 }
 
-// SAFETY: a seat's queue pairs and staging cell belong to its tenure's thread while the range reads a phase of
-// `CALLING` or `SeatPhase::Quiet`. The holder uses them only while the range reads `SeatPhase::Ended`, which the
-// driver's drop stored, or `SeatPhase::Free`, which follows a driver that swapped the cell for its own
-// (ONE-TENURE). The controller, namespace and PCI handles stay allocated until the holder detaches, which
-// DISABLE-LAST places after every driver's last native call.
+// SAFETY: one thread uses a range's queue pairs and staging cell in each phase of the range's word. The
+// thread that gives them up stores the next phase after its last use of them, and the thread that takes
+// them reads that phase before its first use.
+//
+// | Phase word                    | Exclusive user of the range's queue pairs and staging cell          |
+// |-------------------------------|---------------------------------------------------------------------|
+// | `Free`                        | the holder, which lends them                                        |
+// | `Lent`, `Stopping`, `Overdue` | the tenure's thread: the seat, and the driver made of it            |
+// | `Quiet`                       | the holder, whose disable completes the open commands into the cell |
+// | `Drained`                     | the holder, which frees the range                                   |
+// | `Ended`                       | the holder, which polls the pairs and reads the cell                |
+//
+// The tenure's driver stores `Quiet` and `Drained`, and after either store it uses an empty cell of its own
+// (`SpdkDisk::leave`). The driver's drop stores `Ended`. The controller, namespace and PCI handles stay
+// allocated until the holder detaches, which DISABLE-LAST places after every driver's last native call.
 unsafe impl<N: Native> Send for Seat<N> {}
 
 impl<N: Native> Seat<N> {
