@@ -1315,6 +1315,8 @@ pub(crate) use recovery::io_share::BYPASSED as BYPASSED_SHARE;
 pub(crate) use recovery::io_share::IGNORE as IGNORE_SHARE;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use recovery::io_share::NO_RESERVE as NO_RESERVE_SHARE;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+pub(crate) use recovery::label_tests::Reset as RootPlant;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use recovery::look::first as first_look;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]

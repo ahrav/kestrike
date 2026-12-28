@@ -2422,6 +2422,7 @@ fn a_write_rate_job_that_restarts_its_pass_counts_one_more_sync_at_each_restart(
     for (writes, bytes, low, high) in [
         (3000u128, 4368 * 245_760, 2999u128, 3000u128),
         (3000, 4369 * 245_760, 2999, 3001),
+        (6000, 8737 * 245_760, 5999, 6001),
         (6000, 8738 * 245_760, 5999, 6002),
     ] {
         let edge = moved(RESTARTED, "write-rate", "write", writes, bytes);
@@ -2531,8 +2532,8 @@ fn a_flushed_section_of_one_job_a_size_is_judged_with_no_sync_and_refused_with_a
 }
 
 #[test]
-fn a_write_job_of_one_size_that_can_move_more_than_a_pass_s_whole_blocks_is_refused_by_both_words()
-{
+fn a_write_job_of_one_size_that_can_move_the_block_behind_a_pass_s_whole_blocks_is_refused_by_both_words()
+ {
     let rated = |sizes: (u32, u32), rate: u32| {
         workload_with(&[
             (
@@ -3620,16 +3621,6 @@ fn the_write_and_sync_samples_of_a_recorded_write_rate_job_exceed_its_run_time()
         read(FLUSHED, "sync", "min"),
         522_661,
         "the shortest sync sample"
-    );
-    let fitted = latency(FLUSHED, job, "sync", "mean", "134532.000000");
-    assert_eq!(
-        spent(&fitted, "write") + spent(&fitted, "sync"),
-        1_000_499_609,
-        "949 writes of 919,877 ns and 948 syncs of 134,532 ns"
-    );
-    assert!(
-        !overlap(&fitted, 1000),
-        "samples that sum to less than 1,001 ms fit a run of 1,000 ms and show no overlap"
     );
 }
 

@@ -2846,7 +2846,18 @@ directory holds `watermark`, the store
 client's durable watermark, which only `init` creates. `init` and `run` reach
 the files through the directory they opened and locked, so renaming the
 configured path while one of them runs leaves it working in the locked
-directory.
+directory. Ahead of the lock, the open holds the path of the opened
+directory in the calling thread's descriptor table,
+`/proc/thread-self/fd/<n>/.`, to the directory it opened, since the service
+names some of its files through that table. Where the path reaches another
+directory, as under a mount over `/proc/thread-self/fd`, the start exits 4
+with
+`state directory <path>: the mount of the file /proc/thread-self/fd/<n>/. or of its directory could not be read: the path reached another directory than the held one`,
+and where the path's open or the comparison fails, with that failure's
+error behind the same text. `<path>` is the configured directory and `<n>` a
+descriptor number of the service's process. The refused open took no lock
+and read no entry. Keep the unit stopped and follow step 3 of
+[RB-control-plane](../runbooks/failover/RB-control-plane.md#step-3-restart-a-stopped-service).
 
 Give `init` an empty directory. The root of an ext4 file system holds
 `lost+found`, so on a volume mounted for the service use a subdirectory of

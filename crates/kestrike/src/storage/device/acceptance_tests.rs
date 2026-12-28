@@ -352,12 +352,13 @@ fn the_table_accepts_the_nvme_row_with_no_selection_and_serves_kind_refuses_it_t
 }
 
 #[test]
-fn the_soak_s_rule_accepts_the_nvme_row_of_instance_reach_alone_whatever_the_thread_selects() {
+fn the_soak_s_rule_accepts_the_nvme_row_of_instance_reach_and_the_st1_row_of_attached_reach_alone_whatever_the_thread_selects()
+ {
     use super::acceptance::{assume_label, assume_supplies, serves_kind, soaks_kind};
     let rows = [
         (DeviceKind::Ebs, EBS_PCI, false),
         (DeviceKind::Nvme, CD01, true),
-        (DeviceKind::Hdd, EBS_PCI, false),
+        (DeviceKind::Hdd, EBS_PCI, true),
         (DeviceKind::Hdd, CD02, false),
         (DeviceKind::Nvme, EBS_PCI, false),
         (DeviceKind::Nvme, CD02, false),
@@ -368,7 +369,7 @@ fn the_soak_s_rule_accepts_the_nvme_row_of_instance_reach_alone_whatever_the_thr
     assert_eq!(
         read(),
         expected,
-        "a rule that reads the thread's selection, as `serves_kind` does, refuses nvme here"
+        "a rule that reads the thread's selection, as `serves_kind` does, refuses nvme and the st1 row here"
     );
     assert_eq!(
         std::thread::spawn(read).join().unwrap(),
@@ -389,10 +390,12 @@ fn the_soak_s_rule_accepts_the_nvme_row_of_instance_reach_alone_whatever_the_thr
             );
         }
     }
-    assert!(
-        !serves_kind(DeviceKind::Nvme, CD01),
-        "the serving rule refuses the row the soak's rule accepts"
-    );
+    for (kind, pci) in [(DeviceKind::Nvme, CD01), (DeviceKind::Hdd, EBS_PCI)] {
+        assert!(
+            attaches_kind(kind, pci) && !serves_kind(kind, pci),
+            "{kind}: the device table attaches the row the soak's rule accepts, and the serving rule refuses it"
+        );
+    }
 }
 
 #[test]
