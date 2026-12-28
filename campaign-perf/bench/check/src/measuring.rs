@@ -449,6 +449,11 @@ impl Run {
         custody::private(&root)?;
         node(&device)?;
         let measure = regular(top.join(OUT).join(MEASURE_NAME))?;
+        let named = |fault: String| format!("{}: {fault}", measure.display());
+        let published = custody::regular(&measure).map_err(named)?;
+        let executable_sha256 = sha256::Digested::new(published).drained();
+        let executable_sha256 =
+            executable_sha256.map_err(|error| named(format!("it cannot be read: {error}")))?;
         let tools = regular(top.join(OUT).join(TOOLS_NAME))?;
         let contract = contract(top, &options.inputs, host.var(BASE).cloned())?;
         let user = custody::user()?;
@@ -483,6 +488,7 @@ impl Run {
                 workload_sha256: contract.workload_sha256,
                 shape_sha256: contract.shape_sha256,
                 compare: options.compare(contract.kind),
+                executable_sha256,
             },
             measure,
             state,

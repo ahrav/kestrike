@@ -57,7 +57,7 @@ samples=none
 if [ -f "$state/cell-samples" ]; then samples=$(digest "$state/cell-samples"); fi
 if [ -n "${STAND_IN_LATE_ROW-}" ]; then sed -i 's/,10015,/,10016,/' "$state/cell-samples"; fi
 cat > "$state/cell-record" <<EOF
-{"form":1,"exit":0,"compare":"${STAND_IN_COMPARE-$compare}","kind":"$kind","run":"${STAND_IN_RECORD_RUN-$run}","seed":$7,"workload_sha256":"$workload","shape":{"sha256":"${STAND_IN_SHAPE-$(digest "$3/shape.json")}"},"samples_sha256":"$samples","generator":${STAND_IN_GENERATOR-$GENERATOR}}
+{"form":1,"exit":0,"compare":"${STAND_IN_COMPARE-$compare}","kind":"$kind","run":"${STAND_IN_RECORD_RUN-$run}","seed":$7,"workload_sha256":"$workload","shape":{"sha256":"${STAND_IN_SHAPE-$(digest "$3/shape.json")}"},"samples_sha256":"$samples","executable_sha256":"${STAND_IN_EXECUTABLE-$(digest "${0%/*}/measure")}","generator":${STAND_IN_GENERATOR-$GENERATOR}}
 EOF
 echo 'MEASURE {"target": "'"$kind"'.hit-throughput", "value": 1052000849, "low": 1049531224, "high": 1053680042, "members": {"warm_install_run": 1048576}}'
 echo 'MEASURE {"target": "'"$kind"'.fill-throughput", "value": 880321041, "low": 872847957, "high": 885643796, "members": {"warm_install_run": 1048576}}'
@@ -131,6 +131,7 @@ impl Rig {
         fs::create_dir_all(top.join(BENCH)).expect("made");
         fs::create_dir(&root).expect("made");
         script(&top.join(CHECK), STAND_IN);
+        fs::write(top.join(crate::MEASURE), "the published measure\n").expect("written");
         fs::write(top.join(BENCH).join(WORKLOAD), STATED).expect("written");
         fs::write(top.join(BENCH).join(SHAPE), "{}\n").expect("written");
         fs::write(top.join("run.json"), RUN_FILE).expect("written");
@@ -465,6 +466,11 @@ fn a_run_the_driver_cannot_read_whole_ends_as_unknown_with_no_metric() {
             "STAND_IN_COMPARE",
             "edges",
             "cell-record: the record is of another compare than whole",
+        ),
+        (
+            "STAND_IN_EXECUTABLE",
+            "ab",
+            "cell-record: the record is of another executable than",
         ),
         (
             "STAND_IN_LATE_ROW",

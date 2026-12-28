@@ -77,9 +77,12 @@ check includes from the driver (`campaign-perf/bench/src/inputs.rs`,
   the form they read and an exit of 0, to the run, the kind, the seed, the workload, the
   shape and the compare that they launched, the samples file to the SHA-256 that the
   record states, and the samples' first line to the run, the kind, the seed and the
-  workload that they launched. Each ends at 128 where one of these does not hold. The
-  record's `executable_sha256` is read by neither program: a driver that is started with
-  no new build behind a change of the surface prints a figure of the earlier build. The driver alone reads
+  workload that they launched. Each ends at 128 where one of these does not hold. Each
+  also holds the record's `executable_sha256` to the SHA-256 of the program that stands
+  published at `target/campaign-perf/measure`: the published program wrote the record.
+  That compare shows nothing of the tree that the program was built from, so a driver that
+  is started with no new build behind a change of the surface prints a figure of the
+  earlier build. The driver alone reads
   the lines `BUSY` and `FILL-BUSY`: it takes exactly one valid line of each word, holds
   their spans, hits and fills to the samples file, and ends at 128 where one of those does
   not hold.

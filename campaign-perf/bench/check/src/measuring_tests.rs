@@ -129,13 +129,14 @@ fn launched() -> Launched {
         workload_sha256: "ab".to_owned(),
         shape_sha256: "cd".to_owned(),
         compare: "whole",
+        executable_sha256: "ef".to_owned(),
     }
 }
 
 fn record_of(samples: &str) -> String {
     let digest = crate::sha256::hex(samples.as_bytes());
     format!(
-        "{{\"form\":1,\"exit\":0,\"compare\":\"whole\",\"run\":\"r\",\"kind\":\"ebs\",\"seed\":3,\"workload_sha256\":\"ab\",\"shape\":{{\"sha256\":\"cd\"}},\"samples_sha256\":\"{digest}\"}}\n"
+        "{{\"form\":1,\"exit\":0,\"compare\":\"whole\",\"run\":\"r\",\"kind\":\"ebs\",\"seed\":3,\"workload_sha256\":\"ab\",\"shape\":{{\"sha256\":\"cd\"}},\"executable_sha256\":\"ef\",\"samples_sha256\":\"{digest}\"}}\n"
     )
 }
 
@@ -1073,11 +1074,11 @@ if [ -e "$plan/samples" ]; then
       "${KESTRIKE_CELL_KIND-ebs}" "$KESTRIKE_CELL_SEED" "$(digest "$KESTRIKE_CELL_WORKLOAD")" "$KESTRIKE_CELL_RUN"
     tail -n +2 "$plan/samples"
   } > "$state/cell-samples"
-  printf '{"form":1,"exit":%s,"compare":"%s","run":"%s","kind":"%s","seed":%s,"workload_sha256":"%s","shape":{"sha256":"%s"},"samples_sha256":"%s"}\n' \
+  printf '{"form":1,"exit":%s,"compare":"%s","run":"%s","kind":"%s","seed":%s,"workload_sha256":"%s","shape":{"sha256":"%s"},"executable_sha256":"%s","samples_sha256":"%s"}\n' \
     "$(cat "$plan/exit")" "$(cat "$plan/compare" 2> /dev/null || echo "$KESTRIKE_CELL_COMPARE")" \
     "$(cat "$plan/run" 2> /dev/null || echo "$KESTRIKE_CELL_RUN")" "${KESTRIKE_CELL_KIND-ebs}" "$KESTRIKE_CELL_SEED" \
     "$(digest "$KESTRIKE_CELL_WORKLOAD")" "$(digest "$(cat "$plan/shape" 2> /dev/null || echo "$KESTRIKE_CELL_SHAPE")")" \
-    "$(digest "$state/cell-samples")" > "$state/cell-record"
+    "$(cat "$plan/executable" 2> /dev/null || digest "$0")" "$(digest "$state/cell-samples")" > "$state/cell-record"
   if [ -e "$plan/unsampled" ]; then rm "$state/cell-samples"; fi
 fi
 if [ -e "$plan/hold" ]; then
@@ -1473,6 +1474,7 @@ fn a_run_whose_record_states_another_run_or_shape_is_unknown() {
     for (name, text, fault) in [
         ("run", "check-1-2-3\n", "the record is of another run"),
         ("shape", "/dev/null\n", "the record is of another shape"),
+        ("executable", "ab\n", "the record is of another executable"),
     ] {
         let cell = Cell::new("other-record");
         cell.plan(0, Some(CLEAN));

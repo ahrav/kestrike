@@ -53,7 +53,7 @@ hits of BUSY, and busy_ns_per_fill is busy_ns less made_ns over fills of FILL-BU
 CAMPAIGN_SLOW=<f>, a decimal above 0 and at most 1, it spends f times each of those two times of
 processor time behind the run and adds each spend to its time. It exits with the check's status where
 that is not 0, and 128 where it read no whole run, where the run's cell-record is of another form, exit,
-run, workload, shape, compare or samples file, and where that record states a generator.share_ppm of 250000 or more,
+run, workload, shape, compare, measure executable or samples file, and where that record states a generator.share_ppm of 250000 or more,
 or none, a generator.pattern_us of 0, or fewer generator.compared_bytes than 128 for each hit.";
 
 pub(crate) const UNKNOWN: u8 = 128;
@@ -61,6 +61,8 @@ pub(crate) const UNKNOWN: u8 = 128;
 pub(crate) const STATE_ROOT: &str = "CAMPAIGN_PERF_STATE_ROOT";
 
 pub(crate) const SAMPLES: &str = "cell-samples";
+
+pub(crate) const MEASURE: &str = "target/campaign-perf/measure";
 
 /// The generator's share of a saturation at which a run gives no figure. It equals `BOUND_PPM` of the measurement cell's `merge.rs`.
 pub(crate) const GENERATOR_PPM: u64 = 250_000;
@@ -381,7 +383,7 @@ pub(crate) fn driven(
     }
     let lines = lines.map_err(unknown)?;
     let said = verify::said(&lines, kind).map_err(unknown)?;
-    let state = root.join(&said.run);
+    let (state, published) = (root.join(&said.run), call.top.join(MEASURE));
     let launched = Launched {
         run: said.run.clone(),
         kind,
@@ -389,6 +391,9 @@ pub(crate) fn driven(
         workload_sha256,
         shape_sha256,
         compare: kind.compare(false),
+        executable_sha256: sha256::Digested::new(opened(&published)?)
+            .drained()
+            .map_err(|error| unknown(format!("{} cannot be read: {error}", published.display())))?,
     };
     let path = state.join(RECORD);
     let stated = |fault: String| unknown(format!("{}: {fault}", path.display()));

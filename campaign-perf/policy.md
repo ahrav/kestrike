@@ -123,9 +123,11 @@ and it prints `busy_ns`, `cpu_ns` and the hits of the saturation with it.
   `generator.share_ppm` of 250,000 or more, or none: the harness's own compare then takes
   too much of the saturation. It prints none either for a generator whose `pattern_us` is
   0 or whose `compared_bytes` hold fewer than 128 for each hit of the saturation. The
-  record's `executable_sha256` is read by neither the check nor the driver: a driver that
-  is started with no new build behind a change of the surface prints a figure of the
-  earlier build. No run of this unit on its cell has stated that share for
+  check and the driver each hold the record's `executable_sha256` to the SHA-256 of the
+  program that stands published at `target/campaign-perf/measure`, and end at 128 for
+  another. The compare shows that the published program wrote the record. It shows nothing
+  of the tree that the program was built from: a driver that is started with no new build
+  behind a change of the surface prints a figure of the earlier build. No run of this unit on its cell has stated that share for
   the present compare. The enrollment reads it, and a share at the bound is a finding for
   the head lead and no reason to lift the bound.
 - A busy turn holds the poll that found the work. That poll is the volume's tick, which
