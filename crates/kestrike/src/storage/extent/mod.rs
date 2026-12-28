@@ -37,6 +37,8 @@ mod index_drop_tests;
 #[cfg(test)]
 mod index_tests;
 mod locator;
+#[cfg(test)]
+mod ordered_tests;
 mod partition;
 #[cfg(test)]
 mod partition_tests;
