@@ -9514,15 +9514,37 @@ fn the_watermark_s_open_refuses_a_cut_staged_watermark_by_name_and_removes_a_who
     );
 }
 
+/// The store's open beside a file at each of two displaced names. At the watermark's stands a log whose marks
+/// the watermark lacks, which the open's reload reads and refuses over. At a store record's stands a whole
+/// record of the store, another zone's census at its first version in one slot, under `standbys-2.displaced`:
+/// the store's sweep reads names by their key, a displaced name is no key, and the same bytes under
+/// `standbys-2.tmp` would be a staged create that the sweep removes. The sweep of the store's records keeps
+/// no entry, and a watch on the store directory, read ahead of the case's own reads, shows that the open,
+/// the watermark's own open and the sweep do not touch the store record's file: a sweep that read the entry
+/// and dropped its bytes would leave it standing. Each file holds its bytes, and its name links the file
+/// laid there, by a descriptor the case holds across the opens, with its one name.
 #[test]
 fn the_store_s_open_refuses_over_a_log_at_the_displaced_name_whose_marks_its_watermark_lacks() {
     const THIRD: &[u8] = include_bytes!("../storage/store/fixtures/watermark-v3.marks");
     let state = state("displaced-watermark");
     let mut lock = lock(&state);
     volume_session(&mut lock, "vol-0a").unwrap();
-    let displaced = state.join("soak-store/watermark.displaced");
-    staged(&displaced, THIRD);
-    let stood = fs::metadata(&displaced).unwrap().ino();
+    let store = state.join(STORE_DIR);
+    let displaced = store.join("watermark.displaced");
+    let census = crate::failover::standbys::Census::empty(crate::failover::standbys::Zone(2));
+    let census = Item {
+        version: Version::FIRST,
+        value: census.encode(),
+    };
+    let entries = [
+        ("watermark.displaced", THIRD.to_vec()),
+        ("standbys-2.displaced", slot(0, &census)),
+    ];
+    let laid = entries.each_ref().map(|(name, bytes)| {
+        staged(&store.join(name), bytes);
+        fs::File::open(store.join(name)).unwrap()
+    });
+    let mut watch = Watch::of(&store);
     let opened = volume_session(&mut lock, "vol-0a").map(drop);
     let (dir, owner) = store_dir(&lock).unwrap();
     let loaded = HeldLog::in_dir(&dir)
@@ -9530,12 +9552,14 @@ fn the_store_s_open_refuses_over_a_log_at_the_displaced_name_whose_marks_its_wat
         .map_err(|error| error.to_string());
     let kept = LocalStore::over(dir, owner).unwrap().swept();
     let kept: Vec<String> = kept.iter().map(ToString::to_string).collect();
-    let left = (
-        fs::read(&displaced).ok().map(|held| held == THIRD),
-        fs::metadata(&displaced)
-            .ok()
-            .map(|meta| meta.ino() == stood),
-    );
+    let touched = watch.touched().contains("standbys-2.displaced");
+    let left = std::array::from_fn::<_, 2, _>(|at| {
+        let (name, bytes) = &entries[at];
+        let path = store.join(name);
+        let held = fs::read(&path).ok().map(|held| &held == bytes);
+        (held, crate::bind::fixture::laid(&path, &laid[at]))
+    });
+    let read = watch.touched().contains("standbys-2.displaced");
     let bytes = fs::read(state.join("soak-store/watermark")).unwrap();
     fs::write(&displaced, bytes).unwrap();
     let covered = volume_session(&mut lock, "vol-0a").map(drop);
@@ -9560,8 +9584,15 @@ fn the_store_s_open_refuses_over_a_log_at_the_displaced_name_whose_marks_its_wat
     );
     assert_eq!(
         left,
-        (Some(true), Some(true)),
-        "the displaced name's file: its bytes and its inode"
+        [(Some(true), Some((true, 1))); 2],
+        "each displaced name's file: its bytes, and whether its name links the file laid there with its \
+         one name"
+    );
+    assert_eq!(
+        (touched, read),
+        (false, true),
+        "(whether the opens and the sweep touched the store record's displaced file, control: whether the \
+         watch reports the case's own read of it)"
     );
 }
 
