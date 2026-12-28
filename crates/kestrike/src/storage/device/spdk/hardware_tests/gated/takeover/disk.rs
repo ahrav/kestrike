@@ -9,8 +9,8 @@
 //!   it. Each extent has at most one command with the driver. So no token of the disk
 //!   equals an outstanding token of the cache.
 //! - BUFFER-HELD: the buffer of a command goes back to its pool behind the command's terminal or behind a proven
-//!   stop of the driver, and not before. A buffer whose command has neither when the driver is handed back stays
-//!   in [`Kept`] until the adapter has the rig's stop.
+//!   stop of the driver, and not before. A buffer whose command has neither when the driver is handed back, or when a
+//!   pick of it unwinds, stays in [`Kept`] until the adapter has the rig's stop.
 //! - OWN-RANGE: each command of the disk covers one named extent whole. The extents are the units directly below the cap
 //!   of the driver the disk stands on, which refuses a range that ends past it.
 //! - ONE-STREAM: the first status that deposes the owner, on a command of the disk or of the cache, ends the stream for
@@ -42,7 +42,7 @@ use crate::storage::{
     RefusalReason, ReportError, ReservationCommand, ReservationLimits, SingleReach, SubmitRefusal,
 };
 
-/// The buffers of commands that had no terminal when the tenure's driver was handed back.
+/// The buffers of commands that had no terminal when the tenure's driver was handed back, or when a pick of it unwound.
 pub(super) type Kept<'a> = Rc<RefCell<Vec<ManuallyDrop<Buffer<'a>>>>>;
 
 /// One named extent with the buffer of its commands. `out` is set from a command's submit to its terminal, and `taken`
@@ -403,9 +403,11 @@ impl<'a, D: Disk> Recorder<'a, D> {
 
     /// `returned` gives the driver up for the rig's stop, behind the tenure's last pick and last turn. It publishes the
     /// stream's end, submits nothing more, takes the terminals of the disk's own commands that come inside the armed
-    /// patience, and publishes the closing record. The cache's table released the driver idle or stopped, so no
-    /// completion it picks here is one the cache waits for. A pick of the driver that unwinds here ends the wait, and
-    /// the unwind goes on behind that publication: the driver is then not handed back.
+    /// patience, and publishes the closing record. A write that the disk's last turn submitted can still wait in the
+    /// driver: the first pick here then rings its doorbell, so it reaches the device behind the tenure's last turn. The
+    /// cache's table released the driver idle or stopped, so no completion it picks here is one the cache waits for. A
+    /// pick of the driver that unwinds here ends the wait, and the unwind goes on behind that publication: the driver
+    /// is then not handed back.
     pub(super) fn returned(mut self) -> D {
         self.ceasing();
         self.desk.borrow_mut().publish();
