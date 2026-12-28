@@ -767,10 +767,8 @@ fn saturated(fence: u64) -> CoveragePage {
 /// a full slot's [`KeyHash`]. A key's probe sequence visits groups triangularly from its hash's group and ends at the
 /// first group holding an [`EMPTY`] byte; an entry lies in a group of its key's probe sequence at or before that
 /// group. A group's byte becomes [`EMPTY`] again only while the group holds another [`EMPTY`] byte, so later
-/// probes continue past every group that an insertion found full. Full and deleted slots occupy at most seven
-/// eighths of the table, plus one slot per [`MOVE_SHARE`] groups of the draining table during a move, so every
-/// probe reaches a group with an [`EMPTY`] byte. A saturation leaves its page's entries in their slots and counts
-/// them as deleted slots.
+/// probes continue past every group that an insertion found full. A saturation leaves its page's entries in their
+/// slots and counts them as deleted slots.
 ///
 /// When a nonempty coverage replaces its table, the old table becomes the draining table. Each entry lies in
 /// exactly one table: a lookup probes the new table, then the draining one; an insertion fills the new table; a
