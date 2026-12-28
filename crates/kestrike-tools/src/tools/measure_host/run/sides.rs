@@ -75,7 +75,13 @@ pub(super) fn document(path: &Path) -> Result<(Vec<u8>, Doc), String> {
     let name = path.display().to_string();
     let bytes = input::file(path, FILE_MAX_BYTES).map_err(|why| format!("{name}: {why}"))?;
     let value = reader::parse(&bytes).map_err(|fault| format!("{name}: {fault}"))?;
-    Ok((bytes, Doc { name, value }))
+    let sha256 = sha256::hex(&bytes);
+    let doc = Doc {
+        name,
+        sha256,
+        value,
+    };
+    Ok((bytes, doc))
 }
 
 fn read(dir: &Path, file: &str) -> Result<Doc, String> {

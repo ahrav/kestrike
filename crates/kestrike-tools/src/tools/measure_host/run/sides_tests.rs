@@ -65,7 +65,7 @@ impl StandIn {
     }
 }
 
-fn machine(serials: &[String]) -> String {
+fn machine(word: &str, serials: &[String]) -> String {
     let drives = serials.iter().map(|serial| {
         format!(
             "{{\"serial\": \"{serial}\", \"nsid\": 1, \"span_bytes\": {SPAN}, \
@@ -74,7 +74,7 @@ fn machine(serials: &[String]) -> String {
     });
     let drives = drives.collect::<Vec<_>>().join(", ");
     format!(
-        "\"form\": 1, \"instance_type\": \"made\", \"boot_id\": \"boot\", \"drives\": [{drives}], \
+        "\"form\": 1, \"word\": \"{word}\", \"instance_type\": \"made\", \"boot_id\": \"boot\", \"drives\": [{drives}], \
          \"refusal\": null, \"exit\": 0"
     )
 }
@@ -110,7 +110,7 @@ impl Host for StandIn {
         for (drive, serial) in given["--drive"].iter().zip(&serials) {
             assert_eq!(*drive, format!("/dev/{serial}-{turn}={serial}"));
         }
-        let head = machine(&serials);
+        let head = machine(word, &serials);
         let again = if given.contains_key("--again") {
             " again"
         } else {
@@ -130,11 +130,12 @@ impl Host for StandIn {
             let rate = number(&given, "--rate");
             let requests = rate.unwrap_or(PER_S * 2 / 136_511);
             let payload = rate.map_or(PER_S, |rate| rate * 136_511 / 2);
-            let pacing = rate.map(|rate| format!("{{\"asked_per_s\": {rate}}}"));
+            let pacing =
+                rate.map(|rate| format!("{{\"asked_per_s\": {rate}, \"offered_per_s\": {rate}}}"));
             let side = "{\"p90_ns\": 300000, \"p99_ns\": 700000}";
             let rungs = serials.iter().map(|serial| {
                 format!(
-                    "{{\"serial\": \"{serial}\", \"road\": \"kernel\", \"load\": \"{}\", \
+                    "{{\"serial\": \"{serial}\", \"nsid\": 1, \"road\": \"kernel\", \"load\": \"{}\", \
                      \"depth\": {}, \"queues\": {}, \"pacing\": {}, \"requests_per_s\": {requests}, \
                      \"bytes_per_s\": {payload}, \"payload_bytes_per_s\": {payload}, \
                      \"read\": {side}, \"write\": {side}, \
@@ -153,7 +154,8 @@ impl Host for StandIn {
             let start = self.passed(400);
             self.passed(30_000_000);
             format!(
-                "{{{head}, \"split\": {{\"workload_sha256\": \"{}\"}}, \"length\": {length}, \
+                "{{{head}, \"condition\": {{\"name\": \"as-found\"}}, \
+                 \"split\": {{\"workload_sha256\": \"{}\"}}, \"length\": {length}, \
                  \"fio_start_us\": {start}, {}, \"rungs\": [{rungs}]}}",
                 sha256::hex(&sizes),
                 settled(&given, payload * serials.len() as u64, start)
@@ -178,9 +180,13 @@ impl Host for StandIn {
         let share = |serial: &&str| format!("{{\"serial\": \"{serial}\", \"bytes_per_s\": 9}}");
         let shares = serials.iter().map(share).collect::<Vec<_>>().join(", ");
         let ranks = "{\"p90\": {\"value\": 310}, \"p99\": {\"value\": 720}}";
-        let split = format!("{{\"submit_us\": {ranks}, \"intended_us\": {ranks}}}");
         let begin = self.now_us.get() - 40_000_000;
         let count = read.requests_per_second() * 30 * serials.len() as u64;
+        let split =
+            format!("{{\"count\": {count}, \"submit_us\": {ranks}, \"intended_us\": {ranks}}}");
+        let own = |serial: &&str| format!("{{\"serial\": \"{serial}\", \"bytes_per_s\": {PER_S}}}");
+        let own = serials.iter().map(own).collect::<Vec<_>>().join(", ");
+        let own = format!("\"settled\": {{\"owners\": [{own}], ");
         let phase = |name: &str| {
             format!(
                 "{{\"phase\": \"{name}\", \"begin_us\": {begin}, \"end_us\": {}, \
@@ -189,6 +195,7 @@ impl Host for StandIn {
                  \"failed\": 0}}, {}}}",
                 begin + 30_000_000,
                 settled(&given, PER_S * serials.len() as u64, begin + 20_000_000)
+                    .replace("\"settled\": {", &own)
             )
         };
         let phases = ["load", "steady", "saturation"].map(phase).join(", ");
@@ -267,7 +274,7 @@ fn sweep(serial: &str, load: &str, sizes: &[u8]) -> String {
          \"ceiling\": {{\"payload_bytes_per_s\": {PER_S}}}, \"held_rung\": 0, \
          \"least_in_flight\": 64, \"rungs\": [{{\"road\": \"kernel\", \"depth\": 32, \
          \"queues\": 2, \"payload_bytes_per_s\": {PER_S}}}]}}]}}",
-        machine(&[serial.to_owned()]),
+        machine("sweep", &[serial.to_owned()]),
         sha256::hex(sizes)
     )
 }
