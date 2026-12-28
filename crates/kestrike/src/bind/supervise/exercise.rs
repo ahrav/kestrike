@@ -8,21 +8,28 @@
 //! - HELD-TO-THE-RECORD: [`kill`] signals the process a descriptor names and none by a process ID. It
 //!   opens the descriptor for the process ID of the record's newest child, and sends nothing unless,
 //!   behind that open, the process table shows under that ID the start tick and the command line that the
-//!   child's `start` line holds and the descriptor then reads its process as not ended. The descriptor
-//!   names one process, whatever its ID names later, and that process ran through both reads, so they
-//!   read it and no other. A process that took the ID behind the recorded child's end was started in
-//!   another tick, or stands under a command line of its own. A process that ends between the comparison
-//!   and the signal takes the signal as an ended process does, or the kernel answers that none is there.
-//!   So the signal reaches the recorded child or no process.
+//!   child's `start` line holds and the descriptor then reads its process as not ended. From its open on,
+//!   the descriptor names one process, whatever its ID names later, so the signal cannot move to another
+//!   process, and that process ran through both reads, so they read it and no other. Ahead of the open
+//!   the identity is the agreement of the three, the process ID, the start tick and the command line: a
+//!   process that took the ID behind the recorded child's end, in the same tick and under the same
+//!   command line, would pass it, and so would one of another boot, since the record holds no mark of
+//!   its boot. A process that ends between the comparison and the signal takes the signal as an ended
+//!   process does, or the kernel answers that none is there.
 //! - ONE-SIGNAL: a call sends one `SIGKILL`, to that one process. The supervisor, the other processes of
 //!   its unit and a process group are sent nothing. The supervisor's shell sends no `SIGKILL`
 //!   (DESCRIPTOR-ONLY of `shell`); this module is no part of the shell.
 //! - NOTE-NAMES-ITS-CHILD: the kill file holds the killed child's volume, incarnation, process ID and the
 //!   time of its `start` line beside the two readings of the boot clock around the signal, so a reader
 //!   holds the note to a child of the record it reads ([`Killed::names`]). A reset empties the record and
-//!   leaves the kill file, and the note of an earlier cycle then names no child of the next.
+//!   leaves the kill file: within one boot a later cycle's child has a later start time, so the note
+//!   names no child of it.
 //! - CLOCK-OF-THE-RECORD: the two readings are the boot clock's, in microseconds, read as the shell reads
-//!   the times of its record's lines, so a reader compares them with those times within one boot.
+//!   the times of its record's lines, so a reader compares them with those times within one boot. They
+//!   are taken as the shell takes those times: a reading that the clock refuses is acknowledged and
+//!   taken once more, and a clock that refuses that one too leaves 0 as the first reading, or the first
+//!   reading as the second. The caller stands in the supervisor's time namespace, or its readings
+//!   compare with no time of the record.
 //! - ONE-KILL-AT-A-TIME: the kill file is replaced through the staged rename that the open file's one
 //!   writer uses, and a kill takes no lock. Its caller runs one kill at a time over a state directory: of
 //!   two at once the later removes the earlier's staging entry, and the earlier's signal is sent with no
@@ -40,7 +47,7 @@ use super::super::descriptor::{poll, signal};
 use super::super::held_directory::HeldDirectory;
 use super::super::host::Host;
 use super::super::walk::leader_start_tick;
-use super::reader::{Run, recorded};
+use super::reader::{Run, newest_run};
 use super::record::replaced;
 use super::shell::reading;
 use crate::failover::records::VolumeId;
@@ -118,16 +125,19 @@ impl fmt::Display for Killed {
 /// Why a kill sent no signal.
 #[derive(Debug)]
 pub enum Unkilled {
-    /// The supervisor's record does not read.
+    /// The state directory does not open, or the supervisor's record in it does not read.
     Record(io::Error),
-    /// The record holds no child, or its newest child has ended.
+    /// The record holds no child, its newest child has ended, or its last `start` line reads as no child.
+    /// It speaks for the record's last 16 MiB, which the reader takes: a child whose `start` line stands
+    /// ahead of them is not given.
     NoChild,
     /// The newest child's `start` line holds no start tick, so the record names no process to hold.
     Unnamed,
     /// No descriptor of the recorded process ID, or no reading of it.
     Descriptor(io::Error),
     /// No descriptor is held to the record: the process under the recorded ID is not the recorded child,
-    /// or has ended (HELD-TO-THE-RECORD).
+    /// or has ended (HELD-TO-THE-RECORD). It also stands for a process whose start tick or command line
+    /// could not be read.
     Unheld,
     /// The signal was refused.
     Signal(io::Error),
@@ -156,21 +166,27 @@ impl std::error::Error for Unkilled {}
 /// Sends `SIGKILL` to the newest child of the supervisor's record in the state directory `state`, through a
 /// descriptor held to that child's recorded identity, and writes the kill file (HELD-TO-THE-RECORD,
 /// ONE-SIGNAL, NOTE-NAMES-ITS-CHILD, ONE-KILL-AT-A-TIME). It takes no lock and reads beside the running
-/// supervisor, which reads the child's end and starts the next child as it does behind every end.
+/// supervisor, which reads the child's end and starts the next child as it does behind every end. It
+/// holds the state directory once: the record is read and the kill file replaced through that one hold,
+/// so the note lands beside the record that was read, whatever the directory's path names by then. The
+/// hold freezes no record: the supervisor appends to the record beside the read. The target is the
+/// newest child of the record as read once, at the call's start.
 ///
-/// Behind a signal that was sent it returns the note with the result of the kill file's write: a caller
-/// that reads `Ok` has ended the child, whatever the second value holds, and a second kill would reach
-/// the supervisor's next child.
+/// Behind a signal that was sent it returns the note with the result of the kill file's write. `Ok` says
+/// that the kernel took the `SIGKILL` for the recorded child, whatever the second value holds, and no
+/// more: how the child ended is what its `end` line states. A second kill would reach the supervisor's
+/// next child.
 ///
 /// # Errors
 ///
 /// Each [`Unkilled`], with no signal sent.
 pub fn kill(state: &Path) -> Result<(Killed, io::Result<()>), Unkilled> {
-    let runs = recorded(state).map_err(Unkilled::Record)?;
-    let Some(run) = runs.last().filter(|run| run.end.is_none()) else {
+    let state = HeldDirectory::open(state).map_err(Unkilled::Record)?;
+    let newest = newest_run(&state).map_err(Unkilled::Record)?;
+    let Some(run) = newest.filter(|run| run.end.is_none()) else {
         return Err(Unkilled::NoChild);
     };
-    let held = held(run)?;
+    let held = held(&run)?;
     let mut clock = BootClock::default();
     let before_us = reading(&mut clock, 0);
     signal(&held, libc::SIGKILL).map_err(Unkilled::Signal)?;
@@ -183,8 +199,7 @@ pub fn kill(state: &Path) -> Result<(Killed, io::Result<()>), Unkilled> {
         after_us: reading(&mut clock, before_us),
     };
     let note = format!("{killed}\n");
-    let noted = HeldDirectory::open(state)
-        .and_then(|state| replaced(&state, OsStr::new(KILL_NAME), note.as_bytes()));
+    let noted = replaced(&state, OsStr::new(KILL_NAME), note.as_bytes());
     Ok((killed, noted))
 }
 
@@ -232,7 +247,8 @@ fn command_line(proc: &Path, pid: u32) -> Option<Vec<u8>> {
 }
 
 /// The note of the kill file in the state directory `state`, and `None` where no kill file stands. It takes
-/// no lock and follows no link at the file's name.
+/// no lock and follows no link at the file's name. The file is read whole or refused: one longer than
+/// [`READ_BYTES`] holds no note, whatever its first bytes read as.
 ///
 /// # Errors
 ///
@@ -244,21 +260,22 @@ pub fn killed(state: &Path) -> io::Result<Option<Killed>> {
         Err(absent) if absent.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error),
     };
-    let mut note = Vec::new();
-    file.take(READ_BYTES).read_to_end(&mut note)?;
     let unread = || io::Error::new(io::ErrorKind::InvalidData, "the kill file holds no note");
+    let note = Host::bytes_within(file, READ_BYTES)?.ok_or_else(unread)?;
     Killed::read(&note).map(Some).ok_or_else(unread)
 }
 
 /// Runs `program` with `words` to its end and returns its exit status and the first line of its standard
-/// output, without its line feed and cut at [`READ_BYTES`]: the bind command of a unit's start, whose one
-/// line an operator reads beside its status. The caller gives the program by an absolute path, so no
+/// output, without its line feed and cut at [`READ_BYTES`]: the bind command of a unit's start, whose
+/// first line an operator reads beside its status. The caller gives the program by an absolute path, so no
 /// search path is read for it; a bare name would be searched for, and this function judges no path. The
 /// program takes the caller's environment, working directory and standard error, and the null device as
 /// its standard input: the bind runbook runs the bind from its operator's shell, and the caller stands in
 /// that shell's place. The rest of its standard output is read and dropped, so the program never waits on
-/// its reader. The call has no bound in time and signals nothing: a bind that waits is left as it is, as
-/// its runbook states, and the caller's own deadline bounds the call.
+/// its reader. The call returns once that output has read to its end and the program has ended, so a
+/// process that the program started and that keeps the stream holds the call. The call has no bound in
+/// time and signals nothing: a bind that waits is left as it is, as its runbook states, and the caller's
+/// own deadline bounds the call.
 ///
 /// # Errors
 ///
