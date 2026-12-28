@@ -1762,11 +1762,12 @@ more the result is a table of 192 slots: 128 read commands for 128 GETs, 1 metad
 commands and 61 write commands, with 32 PUTs. The tenure's storage, its arena and its endpoint take each count
 from that result: 128 read operations, lease and right limits for 160 requests, 256 response buffers, 96
 receive-write buffers and 16 maintenance buffers of 262,144 bytes (368 buffers, 96,468,992 bytes of hugepages
-beside the reservation pool), and an endpoint of 32 PUTs beside 128 GETs. The PUT cap is the rule's: the
-workload's `rates.concurrency` gives no width under a rate, and the refusal of a width above 15 does not apply.
-A rate under 384 commands a second lowers the table (300 a second: 150 slots, 111 read commands, 32 PUTs), and
-one under 32 a second is refused with the rule's refusal and both variables' names, since its table would stand
-under the kind's 16 slots.
+beside the reservation pool), and an endpoint of 32 PUTs beside 128 GETs. A storage poll of such a tenure
+submits and takes as many commands as its table holds, 192, as the start plan's does, where every other tenure
+keeps the rig's 8. The PUT cap is the rule's: the workload's `rates.concurrency` gives no width under a rate,
+and the refusal of a width above 15 does not apply. A rate under 384 commands a second lowers the table (300 a
+second: 150 slots, 111 read commands, 32 PUTs), and one under 32 a second is refused with the rule's refusal and
+both variables' names, since its table would stand under the kind's 16 slots.
 
 **The count.** The table reads full where the pending read commands and payload writes together reach the
 result's read commands plus the writes its PUTs hold open: 128 + 32 = 160 of the 192 slots. A GET holds one
