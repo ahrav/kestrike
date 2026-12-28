@@ -3,6 +3,7 @@ use super::series::{Pair, Series, Side};
 use super::settings::{self, Settings};
 
 const PAIRS_LEAST: usize = 10;
+const UNTRUSTED: &str = "segment-untrusted";
 
 pub(super) struct Judged {
     pub(super) series: Series,
@@ -27,6 +28,12 @@ fn cut(side: &Side) -> Result<Option<String>, String> {
 }
 
 impl Series {
+    fn untrusted(&self, side: &Side) -> bool {
+        let clock = |side: &Side| side.record.text("clock").unwrap_or_default() == UNTRUSTED;
+        let mut sides = self.pairs.iter().filter_map(|pair| pair.cache.as_ref());
+        clock(side) && sides.any(|side| !clock(side))
+    }
+
     fn compared(
         &self,
         (at, pair): (usize, &Pair),
@@ -68,6 +75,9 @@ impl Series {
                 self.commit, self.executable
             );
             return Err(refusal("unlike", why));
+        }
+        if self.untrusted(cache) {
+            return Ok(());
         }
         match build {
             Some(first) => first.alike(&own),

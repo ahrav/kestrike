@@ -32,6 +32,8 @@ pub(super) fn series(judged: &Judged) -> String {
         ("compare", judged.stated("compare")),
         ("clock", judged.stated("clock")),
         ("journal", judged.stated("journal")),
+        ("shape_selected", judged.stated("shape selected")),
+        ("queue_pairs", judged.stated("queue pairs")),
         ("run_phases", judged.stated("phases")),
         ("pairs_set", series.set.to_string()),
     ])

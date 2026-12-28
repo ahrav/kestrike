@@ -190,8 +190,12 @@ impl Made {
     fn host(&self, at: usize, workload: &str) -> String {
         let digest = sha256::hex(workload.as_bytes());
         let total = (CEILING as f64 * self.rates[at]).round() as u64;
-        let owners = (0..self.drives)
-            .map(|at| format!("{{\"serial\": \"DRIVE{at}\", \"namespace\": \"nvme{at}n1\"}}"));
+        let owners = (0..self.drives).map(|at| {
+            format!(
+                "{{\"serial\": \"DRIVE{at}\", \"namespace\": \"nvme{at}n1\", \
+                 \"shape_selected\": true, \"queue\": {{\"pairs_requested\": 2, \"pairs\": 2}}}}"
+            )
+        });
         let shares = (0..self.drives)
             .map(|at| format!("{{\"serial\": \"DRIVE{at}\", \"bytes_per_s\": {total}}}"));
         let shares = shares.collect::<Vec<_>>().join(", ");
@@ -539,11 +543,13 @@ fn a_drive_more_on_one_side_and_a_second_build_or_shape_in_one_series_are_refuse
         drives: 2,
         point_share: Some(1.0),
         edit: |name, text| match name {
-            "cache-3" => swapped(
-                text,
-                "}, {\"serial\": \"DRIVE1\", \"namespace\": \"nvme1n1\"}]",
-                "}]",
-            ),
+            "cache-3" => {
+                let (ahead, behind) = text
+                    .split_once(", {\"serial\": \"DRIVE1\", \"namespace\"")
+                    .expect("two owners");
+                let (_, behind) = behind.split_once("}}").expect("the owner's end");
+                format!("{ahead}{behind}")
+            }
             _ => text,
         },
         ..made("hit", "saturation")
@@ -565,6 +571,18 @@ fn a_drive_more_on_one_side_and_a_second_build_or_shape_in_one_series_are_refuse
         ),
         ("compare", |name, text| match name {
             "cache-3" => swapped(text, "\"edges\"", "\"whole\""),
+            _ => text,
+        }),
+        ("queue pairs", |name, text| match name {
+            "cache-3" => swapped(text, "\"pairs\": 2", "\"pairs\": 1"),
+            _ => text,
+        }),
+        ("shape selected", |name, text| match name {
+            "cache-3" => swapped(
+                text,
+                "\"shape_selected\": true",
+                "\"shape_selected\": false",
+            ),
             _ => text,
         }),
         ("clock", |name, text| match name {
@@ -678,6 +696,8 @@ fn a_call_holds_the_loads_of_two_builds_once_each_and_the_record_names_what_a_se
         ("series.0.shape", "(read_ops 64)"),
         ("series.0.compare", "edges"),
         ("series.0.journal", "closed"),
+        ("series.0.queue_pairs", "2"),
+        ("series.0.shape_selected", "true"),
         ("series.0.run_phases", "[load, steady, saturation]"),
         ("series.0.pairs_set", "10"),
     ] {
@@ -707,5 +727,16 @@ fn a_side_that_was_cut_is_compared_with_none() {
             swapped(text, "boot-1", "boot-2")
         }
         _ => text,
+    }));
+}
+
+#[test]
+fn a_pair_whose_clock_alone_reads_untrusted_does_not_refuse_the_series() {
+    judged(&edited("hit", "half", |name, text| match name {
+        "cache-0" => swapped(text, "\"scripted\"", "\"segment-untrusted\""),
+        _ => text,
+    }));
+    judged(&edited("hit", "half", |_, text| {
+        text.replace("\"scripted\"", "\"segment-untrusted\"")
     }));
 }
