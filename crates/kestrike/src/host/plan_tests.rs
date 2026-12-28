@@ -6906,7 +6906,7 @@ fn the_plan_gives_each_put_a_waiting_place_for_the_span_of_a_client_s_resends() 
 
 #[test]
 fn two_clients_with_two_fills_each_at_the_cap_publish_every_fill_over_a_pool_of_one_unit_objects() {
-    const FILLS: usize = 8;
+    const FILLS: usize = 16;
     let payload = 8192_u64;
     let sized = |volume_bytes| Config {
         endpoint: OWNER.endpoint,
