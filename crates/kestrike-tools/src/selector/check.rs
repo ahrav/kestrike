@@ -4605,7 +4605,7 @@ fn outside_keepers(loaded: &Loaded) -> Result<Vec<Text>, Error> {
     }
     files.sort();
     let mut problems = Vec::new();
-    // The crate's roots define the root macros. A new root joins the list.
+    // The crate's roots define the root macros. A new root joins the list. `marked` gives the fault of a file that no reader opens.
     let roots = "lib.rs worker.rs net_unit.rs failover_unit.rs storage_unit.rs cell_unit.rs";
     for path in files {
         let shown = path.strip_prefix(loaded.top).unwrap_or(&path);
@@ -4614,7 +4614,8 @@ fn outside_keepers(loaded: &Loaded) -> Result<Vec<Text>, Error> {
         if !root && names_root(&path)? {
             problems.push(text!(shown.display().to_string(), DIRECT));
         }
-        if !rust_file(file) || file == Path::new("mod.rs") || !may_keep(&path) {
+        let other = !rust_file(file) && marked(&path).map(|_| true)?;
+        if other || file == Path::new("mod.rs") || !may_keep(&path) {
             continue;
         }
         if !unit_tests(&path, &rust_source(&path)?)?.is_empty() {

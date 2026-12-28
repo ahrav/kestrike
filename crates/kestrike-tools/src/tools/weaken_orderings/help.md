@@ -418,8 +418,7 @@ definition and of such calls, each such call is opaque. The lookup takes
 back no clearance in an earlier file, looks for no name in a file that it
 enters with no module of the path left, and holds a call in `lib.rs` for
 opaque. A module that
-one scope declares both plain and in such a call has no model source.
-Every other
+one scope declares both plain and in such a call has no model source. Every other
 item invocation is opaque, `thread_local!`, `include!` and a macro of
 the file among them. A module counted once is followed only where every
 item invocation of the module the walk stands in is cleared. A module

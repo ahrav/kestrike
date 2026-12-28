@@ -10960,8 +10960,7 @@ fn a_wrap_below_the_unit_test_of_a_command_module_is_a_problem() {
 /// Above a tree's `unit_test!` the wrap hands its module to the library's target.
 #[test]
 fn a_wrap_above_the_unit_test_of_a_tree_is_a_problem() {
-    const CALL: &str = "#[cfg(test)]\ntest_module! { mod probe; }\n";
-    let root = format!("{CALL}{NET_ROOT}");
+    let root = format!("#[cfg(test)]\ntest_module! {{ mod probe; }}\n{NET_ROOT}");
     let files = [
         ("mod.rs", WRAPPER),
         ("net/mod.rs", &root),
@@ -10981,7 +10980,7 @@ fn a_wrap_above_the_unit_test_of_a_tree_is_a_problem() {
 #[test]
 fn a_test_handed_to_a_root_macro_by_name_is_a_problem() {
     const CALL: &str = "crate::library_unit_test! { fn direct() {} }\n";
-    let quoted = "// library_unit_test!\nconst A: &str = \"library_unit_test\";\n";
+    let quoted = "super::a! { fn renamed() {} }\n// library_unit_test!\nconst A: &str = \"library_unit_test\";\n";
     let root = format!("{NET_ROOT}#[cfg(test)]\ntest_module! {{ mod probe; }}\n");
     let root = root.replace("$crate::", "$crate /* A note. */ :: ");
     let renamed = format!("{root}pub(crate) use unit_test as a;\n");
@@ -11000,7 +10999,7 @@ fn a_test_handed_to_a_root_macro_by_name_is_a_problem() {
 }
 
 /// The crate's roots define the root macros by name. No other file may name one so, whatever it quotes and
-/// wherever it stands. Prose names none, and groups that nest too deep to read are a fault.
+/// wherever it stands. A text of no tokens names none, and a file too deep or too long to read is a fault.
 #[test]
 fn a_root_macro_named_outside_the_four_trees_is_a_problem() {
     assert_eq!(rule(&Top::new(), super::outside_keepers), [""; 0]);
@@ -11015,4 +11014,7 @@ fn a_root_macro_named_outside_the_four_trees_is_a_problem() {
     let read = |file| super::outside_keepers(&crate_of(&[(file, &deep)]).loaded());
     let faults = ["beside.rs", "cases.inc"].map(read);
     assert!(faults.iter().all(Result::is_err));
+    let over = fs::File::create(source.join("over.inc")).expect("the file is made");
+    over.set_len(268_435_457).expect("the length is set");
+    assert!(super::outside_keepers(&scratch.loaded()).is_err());
 }

@@ -8624,9 +8624,8 @@ every target: a new target compiles that support again, about 6,140 MiB on
 the split of the test support, so that a target compiles the support of the
 tests it keeps. The [wrapped](#test-wraps) declarations of `net`,
 `storage` and `failover` are its first step. What waits: the test modules
-that a record names, that carry a `#[path]` or that a place named under
-[Test wraps](#test-wraps) keeps plain, those that `cell_unit` and the library keep, and the
-worker's own share. Where unit tests do move, each lane
+that a record names, that carry a `#[path]` or that a place named under [Test wraps](#test-wraps)
+keeps plain, those that `cell_unit` and the library keep, and the worker's own share. Where unit tests do move, each lane
 that runs tests of the moved module
 in the library's target (Miri and its sweep, Loom, ThreadSanitizer, litmus,
 the barrier and tag comparison scans, hardware and the ISA lanes) keeps them
