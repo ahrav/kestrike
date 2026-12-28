@@ -274,6 +274,14 @@ pub(super) const OTHER_SHA256: &str =
 /// another record do; a step that sets `selected` and `released` has both printed as the case's two
 /// `observe: ` lines on standard error, the second behind the unlink.
 pub(super) fn release_state(steps: &str) -> State {
+    release_ending(steps, "")
+}
+
+/// `release_ending` is [`release_state`] with the shell lines `behind`, which the test executable
+/// runs behind its unlink of the mappings file and its second `observe: ` line, and ahead of its
+/// passing lines: what `behind` leaves at the record's path is what the lane's read behind the
+/// case finds there.
+fn release_ending(steps: &str, behind: &str) -> State {
     let mut state = State::new();
     let roles = at(at(at(&mut state.manifest, "profiles"), RELEASE), "roles");
     let Some(Value::Object(mut owner)) = roles.remove("host") else {
@@ -305,7 +313,7 @@ pub(super) fn release_state(steps: &str) -> State {
          selected=\nreleased=\n{steps}\
          [ -z \"$selected\" ] || echo \"observe: mappings-selected $selected\" >&2\n\
          /usr/bin/unlink \"$record\" || exit 3\n\
-         [ -z \"$released\" ] || echo \"observe: mappings-released $released\" >&2\n\
+         [ -z \"$released\" ] || echo \"observe: mappings-released $released\" >&2\n{behind}\
          echo 'test {RELEASE_CASE} ... ok'\necho\n\
          echo 'test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 9 filtered out; finished in 0.00s'\n"
     );
@@ -400,4 +408,131 @@ fn a_release_case_credits_only_with_the_two_events_of_the_record_the_lane_read()
             "{events:?}"
         );
     }
+}
+
+/// The stand-in's steps of a release that runs on the record the lane read: both of its lines
+/// print the digest of the record as the stand-in reads it.
+const RELEASES: &str = "selected=$(digest)\nreleased=$selected\n";
+
+/// The judge's line for a release case whose entry holds no admissible digest behind the run.
+fn no_end_digest() -> String {
+    format!(
+        "{RELEASE}: not credited: role owner uncredited by its evidence: {RELEASE_CASE} names a \
+         mappings file that has another digest at the case's end than before it, or none\n"
+    )
+}
+
+/// `summary_rewritten` is the receipt text `recorded` with the value of its one `credited` line
+/// set to `true` and of its one `first_failure` line set to null, each line of the lane's
+/// indented writing replaced in place, so that every other byte of the text stands.
+fn summary_rewritten(recorded: &str) -> String {
+    let mut rewritten = recorded.to_owned();
+    for (opening, value) in [("\"credited\": ", "true"), ("\"first_failure\": ", "null")] {
+        let lines: Vec<&str> = recorded
+            .lines()
+            .filter(|line| line.trim_start().starts_with(opening))
+            .collect();
+        let [line] = lines[..] else {
+            panic!("one line of the receipt opens with {opening}: {recorded}")
+        };
+        let indent = &line[..line.len() - line.trim_start().len()];
+        let comma = if line.ends_with(',') { "," } else { "" };
+        rewritten = rewritten.replacen(line, &format!("{indent}{opening}{value}{comma}"), 1);
+    }
+    rewritten
+}
+
+/// The stand-in releases the record the lane read and prints its two lines, and a file one byte
+/// past the format's byte limit then stands at the record's path, so the lane's read behind the
+/// case is refused: the lane turns the role down and names the file and the cause. The receipt
+/// holds the release's two events of the recorded digest and a null digest behind the run, which
+/// a release that succeeds leaves too, and the judge refuses it by the role's first failure. With
+/// the receipt's two summary fields rewritten, `credited` to `true` and `first_failure` to null,
+/// and no other byte of it changed, the judge still refuses it, by the pass's sentence on the
+/// digest at the case's end: the entry says that the lane's read was refused. The control is the
+/// same stand-in with no file behind its release, which the lane and the judge credit. A judge
+/// that takes a release's null on the two events alone credits the rewritten receipt, and so does
+/// one beside a lane that records a refused read as a path with no entry.
+#[test]
+fn a_release_the_lane_turned_down_behind_its_second_read_stays_refused_with_its_summary_rewritten()
+{
+    let past = super::past_the_limit();
+    let credited = format!("{RELEASE}: credited on platform row {ROW}\n");
+    let mut control = release_ending(RELEASES, "");
+    let observer = control.observer();
+    let ran = control.lane(RELEASE, &["--observer", &observer]);
+    assert_eq!(ran.code, 0, "{}{}", ran.out, ran.err);
+    let receipt = ran.receipt_path();
+    assert_eq!(
+        control.judge(RELEASE, &[&receipt]),
+        (0, credited),
+        "the control: no file stands behind the release"
+    );
+    let grown = format!("/usr/bin/truncate -s {past} \"$record\"\n");
+    let mut state = release_ending(RELEASES, &grown);
+    let observer = state.observer();
+    let ran = state.lane(RELEASE, &["--observer", &observer]);
+    assert_eq!(ran.code, 1, "{}{}", ran.out, ran.err);
+    let turned_down = format!(
+        "{RELEASE_CASE} ended with a mappings file at {} that is longer than 3276766 bytes",
+        super::shown(&state.at("state/mappings"))
+    );
+    let section = ran.section();
+    assert_eq!(failure(&section), turned_down);
+    assert_eq!(member(&section, "credited"), Value::Bool(false));
+    let receipt = ran.receipt_path();
+    assert_eq!(
+        state.judge(RELEASE, &[&receipt]),
+        (
+            1,
+            format!("{RELEASE}: not credited: role owner uncredited: {turned_down}\n")
+        ),
+        "the receipt as the lane left it"
+    );
+    let recorded = fs::read_to_string(&receipt).expect("the receipt reads");
+    fs::write(&receipt, summary_rewritten(&recorded)).expect("the receipt is written");
+    let section = ran.section();
+    assert_eq!(member(&section, "credited"), Value::Bool(true));
+    assert_eq!(member(&section, "first_failure"), Value::Null);
+    assert_eq!(
+        state.judge(RELEASE, &[&receipt]),
+        (1, no_end_digest()),
+        "the two summary fields are rewritten"
+    );
+    let case = first_case(&section);
+    assert_eq!(case.get("mappings_after"), Some(&Value::Null));
+    assert_eq!(member(&case, "mappings_unread"), text("refused"));
+}
+
+/// The stand-in releases the record the lane read and prints its two lines, and a directory then
+/// stands at the record's path. The lane's read behind the case finds an entry that is no regular
+/// file: it gives no digest and is no refusal, so the lane credits the role by its own word. The
+/// judge credits no such receipt: a read that failed is no release, and the entry says that the
+/// read failed. A judge that takes a release's null on the two events alone credits it, and so
+/// does one beside a reader that reports every read with no facts as a path with no entry.
+#[test]
+fn a_release_whose_path_holds_a_directory_behind_the_case_earns_no_credit() {
+    let mut state = release_ending(RELEASES, "/usr/bin/mkdir \"$record\"\n");
+    let observer = state.observer();
+    let ran = state.lane(RELEASE, &["--observer", &observer]);
+    let credited = format!("{RELEASE}/owner: credited on platform row {ROW}\n");
+    assert_eq!(
+        (ran.code, ran.out.as_str()),
+        (0, credited.as_str()),
+        "{}",
+        ran.err
+    );
+    assert!(
+        state.at("state/mappings").is_dir(),
+        "a directory stands at the record's path"
+    );
+    let receipt = ran.receipt_path();
+    assert_eq!(
+        state.judge(RELEASE, &[&receipt]),
+        (1, no_end_digest()),
+        "a directory stands where the release left no entry"
+    );
+    let case = first_case(&ran.section());
+    assert_eq!(case.get("mappings_after"), Some(&Value::Null));
+    assert_eq!(member(&case, "mappings_unread"), text("failed"));
 }
