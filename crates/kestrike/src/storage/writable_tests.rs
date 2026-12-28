@@ -1937,7 +1937,12 @@ fn a_fill_refused_by_another_storage_s_volume_asks_its_own_volume_whether_its_pi
     packet.bytes_mut()[IO_UNIT..IO_UNIT + head.len()].copy_from_slice(head);
     let piece = packet.source(IO_UNIT..IO_UNIT + head.len()).unwrap();
     let piece = piece.hold().unwrap();
-    let refused = fill.lend(&mut foreign.volume, piece, crc.checksum(head), &mut ample_io());
+    let refused = fill.lend(
+        &mut foreign.volume,
+        piece,
+        crc.checksum(head),
+        &mut ample_io(),
+    );
     assert_eq!(
         refused.map_err(|(_, refusal)| refusal),
         Err(ReceiveError::ForeignVolume)
