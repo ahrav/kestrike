@@ -2952,6 +2952,31 @@ pub(crate) fn cell_checked(
     checked_over(var, Arena::Cell, binding::patch_sets(), binding::granted)
 }
 
+/// `journaled` puts `plan` under the journal of `journal`. Under `plan` its shape record is journaled, so each tenure's layout holds the plan's checkpoint slots and journal region and its recovery share is the plan's. The measure command and the composed measure both call it at their input check.
+///
+/// # Errors
+///
+/// `journaled` names `KESTRIKE_CELL_JOURNAL` where the shape's plan is refused, where the plan's recovery share holds no bytes, and where a run that restarts states a `restart_span_s` below twice the checkpoint of its population over that share.
+pub(crate) fn journaled(plan: &mut Plan, journal: Word, end: End) -> Result<(), String> {
+    if journal != Word::Plan {
+        return Ok(());
+    }
+    let record = plan.shape.record.take();
+    plan.shape.record = Some(Record::journaled(record, plan.shape.concurrency));
+    let refused = |rule: &str| Reader::refused(Word::VARIABLE, "plan", rule);
+    let (_, config, _) = plan.shape.plan(false).map_err(|error| refused(&error))?;
+    let share = config.volume().recovery.io;
+    let floor = super::journal::restart_floor_s(plan.population, (share.bytes, share.interval));
+    let floor = floor.ok_or_else(|| refused("a recovery share of some bytes"))?;
+    if end == End::Refill && plan.restart_span_s < floor {
+        return Err(refused(&format!(
+            "a workload whose durations.restart_span_s is {floor} or more: twice the checkpoint of {} objects over the plan's recovery share",
+            plan.population
+        )));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 pub(crate) fn checked(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Result<Checked, String> {
     checked_over(var, Arena::Stand, binding::patch_sets(), binding::granted)
@@ -3078,21 +3103,7 @@ pub(crate) fn checked_over(
         #[cfg(test)]
         Arena::Stand => inputs.shape.as_deref().map(recorded).transpose()?,
     };
-    if journal == Word::Plan {
-        let record = plan.shape.record.take();
-        plan.shape.record = Some(Record::journaled(record, plan.shape.concurrency));
-        let refused = |rule: &str| Reader::refused(Word::VARIABLE, "plan", rule);
-        let (_, config, _) = plan.shape.plan(false).map_err(|error| refused(&error))?;
-        let share = config.volume().recovery.io;
-        let floor = super::journal::restart_floor_s(plan.population, (share.bytes, share.interval));
-        let floor = floor.ok_or_else(|| refused("a recovery share of some bytes"))?;
-        if end == End::Refill && plan.restart_span_s < floor {
-            return Err(refused(&format!(
-                "a workload whose durations.restart_span_s is {floor} or more: twice the checkpoint of {} objects over the plan's recovery share",
-                plan.population
-            )));
-        }
-    }
+    journaled(&mut plan, journal, end)?;
     let puts = match (inputs.shape.as_deref(), arena) {
         (None, Arena::Cell) => binding::puts(&workload.kind, rated.as_ref())?,
         _ => None,

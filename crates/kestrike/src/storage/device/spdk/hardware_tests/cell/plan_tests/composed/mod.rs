@@ -4,6 +4,7 @@ mod file;
 mod full_tests;
 mod input;
 mod input_tests;
+mod journal_tests;
 mod measure;
 mod measure_tests;
 mod ops;

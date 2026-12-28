@@ -142,8 +142,8 @@ fn a_file_of_the_planned_turn_reads_with_each_line_s_waits_and_with_no_other_add
     let plain = Composed::read(sealed(&golden).as_bytes()).unwrap();
     let mut unwaited = read.phases.clone();
     for phase in &mut unwaited {
-        assert_eq!(phase.waits, [Some(3), None], "{:?}", phase.name);
-        phase.waits = [None; 2];
+        assert_eq!(phase.waits, [Some(3), None, None], "{:?}", phase.name);
+        phase.waits = [None; 3];
     }
     assert_eq!(unwaited, plain.phases, "the count changes no other member");
     assert!(read.waited() && !plain.waited());
@@ -152,7 +152,13 @@ fn a_file_of_the_planned_turn_reads_with_each_line_s_waits_and_with_no_other_add
         "\"waits\":3,\"record_waits\":1,\"writes_failed\":0}",
     );
     let read = Composed::read(sealed(&both).as_bytes()).unwrap();
-    assert!((read.phases.iter()).all(|phase| phase.waits == [Some(3), Some(1)]));
+    assert!((read.phases.iter()).all(|phase| phase.waits == [Some(3), Some(1), None]));
+    let unmeant = golden.replace(
+        ending,
+        "\"unmeant_misses\":0,\"waits\":3,\"record_waits\":1,\"writes_failed\":0}",
+    );
+    let read = Composed::read(sealed(&unmeant).as_bytes()).unwrap();
+    assert!((read.phases.iter()).all(|phase| phase.waits == [Some(3), Some(1), Some(0)]));
 
     let steady = "\"rows\":7,\"waits\":3,\"writes_failed\":0}";
     for other in [
@@ -171,7 +177,7 @@ fn a_file_of_the_planned_turn_reads_with_each_line_s_waits_and_with_no_other_add
     }
     let alone = changed(&golden, "\"held\":3,", "\"waits\":3,");
     assert_eq!(refusal(&alone), "line 10", "waits in the place of held");
-    let two = "the phase line states waits or record_waits where a phase line ahead of it states none, or none where one does: a file holds the phase lines of one turn";
+    let two = "the phase line states waits, record_waits or unmeant_misses where a phase line ahead of it states none, or none where one does: a file holds the phase lines of one turn";
     let one = changed(
         &golden,
         "\"rows\":7,\"writes_failed\":0}",

@@ -802,6 +802,47 @@ fn hits_under(
     })
 }
 
+/// The keys of the population that no row of the tape's steady phase and no row of its saturation section names.
+fn unnamed(tape: fn(&str, u64) -> String, population: u64) -> u64 {
+    let text = full_workload(population, 531, 8);
+    let tape = Taped::read(&tape(&text, population), None).unwrap();
+    let mut named = vec![false; population as usize];
+    for row in tape.open().iter().chain(tape.saturation()) {
+        if let Some(named) = named.get_mut(row.request.key as usize) {
+            *named = true;
+        }
+    }
+    named.iter().filter(|&&named| !named).count() as u64
+}
+
+/// What the record states of the order of `fills-back`: the word of the order, the keys that no later row names, the evictions behind the phase and whether the order held.
+fn laid(ran: &Ran) -> (String, u64, u64, String) {
+    let stated = &ran
+        .population
+        .as_ref()
+        .expect("a run under the planned turn")["fills_back"];
+    let word = |member: &str| stated[member].as_str().expect("a word").to_owned();
+    let keys = count(&stated["keys_no_later_row_names"]);
+    (
+        word("order"),
+        keys,
+        count(&stated["evicted_behind"]),
+        word("holds"),
+    )
+}
+
+/// The gets of `phase` in the samples, in the order of their ends, as key and whether the get hit.
+fn gets(ran: &Ran, phase: &str) -> Vec<(u64, bool)> {
+    let samples = ran.cell.samples.text();
+    let opening = format!("{{\"phase\":\"{phase}\",");
+    let rows = (samples.lines()).skip_while(|line| !line.starts_with(&opening));
+    let rows = rows.skip(1).take_while(|line| line.starts_with('['));
+    let fields = rows.map(|row| row.trim_matches(['[', ']']).split(',').collect::<Vec<_>>());
+    let gets = fields.filter(|fields| fields[3] == "\"get\"");
+    gets.map(|fields| (fields[4].parse().unwrap(), fields[6] == "\"hit\""))
+        .collect()
+}
+
 fn ran_phases(ran: &Ran) -> Vec<&'static str> {
     ran.commands.iter().map(|(phase, _)| *phase).collect()
 }
@@ -855,6 +896,20 @@ fn behind_the_load_s_phase_of_fills_the_planned_turn_fills_the_population_back_a
     }
     let unfound = found.iter().filter(|&&found| !found).count();
     assert_eq!(unfound, 0, "keys of {population} that no get found");
+    let stated = ran.population.as_ref().expect("the record's population");
+    assert_eq!(stated["objects"], population, "{stated}");
+    for phase in phases {
+        assert_eq!(stated["unmeant_misses"][phase], 0, "{phase} {stated}");
+        assert_eq!(phased(&ran, phase)["unmeant_misses"], 0, "{phase}");
+    }
+    let evicted = count(&phased(&ran, "steady")["evicted"]);
+    let order = "by the tape's last use".to_owned();
+    assert_eq!(unnamed(hit_tape, population), 0, "the tape names each key");
+    assert_eq!(
+        laid(&ran),
+        (order, 0, evicted, "could not hold".to_owned()),
+        "no key stands in no row, so the record's word is that the order could not hold"
+    );
 
     let cell = hits_under(None, population, (fills, hit_tape));
     assert_eq!(cell.cell.cut, None);
@@ -864,11 +919,96 @@ fn behind_the_load_s_phase_of_fills_the_planned_turn_fills_the_population_back_a
     );
     let missed = |phase: &str| count(&phased(&cell, phase)["ended"]["get"]["miss"]);
     assert!(missed("steady") > 0 && missed("saturation") > 0);
-    let mixed = hits_under(Some(turn), population, (fills, full_tape));
-    assert_eq!(
-        ran_phases(&mixed),
-        ["load", "fills-load", "steady", "saturation"]
+    assert!(cell.population.is_none() && phased(&cell, "steady").get("unmeant_misses").is_none());
+}
+
+/// The misses of steady that the tape means, each get in the tape's order: a get of a new key, and a get of a key behind an invalidation of it with no get or replace of it between. The keys that steady's rows leave invalidated are returned with the count.
+fn meant(tape: fn(&str, u64) -> String, population: u64) -> (u64, Vec<u64>) {
+    let text = full_workload(population, 531, 8);
+    let tape = Taped::read(&tape(&text, population), None).unwrap();
+    let mut gone = std::collections::BTreeSet::new();
+    let mut misses = 0;
+    for row in tape.open() {
+        let key = row.request.key;
+        match row.request.op {
+            Op::Invalidate => drop(gone.insert(key)),
+            Op::Fill => drop(gone.remove(&key)),
+            Op::Get => misses += u64::from(key >= population || gone.remove(&key)),
+        }
+    }
+    (misses, gone.into_iter().collect())
+}
+
+/// A mix of four sizes on the full simulated volume, at the largest population the rule holds, under the planned turn. Behind the load's phase of fills `fills-back` runs for the mix and lays the population by the tape's last use: the keys that no row of steady or of the saturation's section names go first, and they are more than the objects that steady and the saturation evict. The misses of steady are then the ones the tape means, a get of a new key and a get behind an invalidation of its key, and the saturation misses only keys that steady's rows left invalidated. The phase lines and the record state no unmeant miss, and the record states the order, both counts and that the order held.
+///
+/// The second run asks no phase of fills, so the volume holds the population as the load laid it, in the tape's order of keys. The fills of steady then evict keys that later gets read: more than one get in a hundred of steady and of the saturation misses a key that the tape means held, which the phase lines count apart from the meant misses.
+#[test]
+fn fills_back_lays_a_mix_s_population_by_the_tape_s_last_use_and_the_load_s_order_loses_keys_the_tape_reads()
+ {
+    let turn = OwnerTurn {
+        puts: 4,
+        run_waiters: 4,
+        requests: 12,
+        ..TURN
+    };
+    let population = ruled(531, 8);
+    let fills = Fills {
+        load: true,
+        reads: false,
+        seconds: 3,
+    };
+    let ran = hits_under(Some(turn), population, (fills, full_tape));
+    assert_eq!(ran.cell.cut, None);
+    let phases = ["load", "fills-load", "fills-back", "steady", "saturation"];
+    assert_eq!(ran_phases(&ran), phases);
+    let back = phased(&ran, "fills-back");
+    assert_eq!(count(&back["ended"]["fill"]["acked"]), population, "{back}");
+    let (steady, saturation) = (phased(&ran, "steady"), phased(&ran, "saturation"));
+    let (misses, invalidated) = meant(full_tape, population);
+    assert!(misses > 0 && !invalidated.is_empty());
+    assert_eq!(count(&steady["ended"]["get"]["miss"]), misses, "{steady}");
+    let missed: Vec<u64> = (gets(&ran, "saturation").into_iter())
+        .filter_map(|(key, hit)| (!hit).then_some(key))
+        .collect();
+    assert!(!missed.is_empty(), "{saturation}");
+    assert!(
+        missed.iter().all(|key| invalidated.contains(key)),
+        "{missed:?}"
     );
+    let stated = ran.population.as_ref().expect("the record's population");
+    for (phase, line) in [("steady", &steady), ("saturation", &saturation)] {
+        assert_eq!(line["unmeant_misses"], 0, "{line}");
+        assert_eq!(stated["unmeant_misses"][phase], 0, "{stated}");
+    }
+    assert_eq!(
+        stated["load_evicted"],
+        phased(&ran, "load")["evicted"],
+        "{stated}"
+    );
+    let evicted = count(&steady["evicted"]) + count(&saturation["evicted"]);
+    let keys = unnamed(full_tape, population);
+    assert!(
+        evicted > 0 && keys > evicted,
+        "{keys} keys, {evicted} evictions"
+    );
+    let order = "by the tape's last use".to_owned();
+    assert_eq!(laid(&ran), (order, keys, evicted, "held".to_owned()));
+
+    let loaded = hits_under(Some(turn), population, (Fills::default(), full_tape));
+    assert_eq!(loaded.cell.cut, None);
+    assert_eq!(ran_phases(&loaded), ["load", "steady", "saturation"]);
+    let stated = loaded.population.as_ref().expect("the record's population");
+    assert!(stated["fills_back"].is_null(), "{stated}");
+    for phase in ["steady", "saturation"] {
+        let line = phased(&loaded, phase);
+        let (gets, unmeant) = (
+            count(&line["issued"]["get"]),
+            count(&line["unmeant_misses"]),
+        );
+        assert!(unmeant * 100 > gets, "{phase}: {unmeant} of {gets} gets");
+        assert!(unmeant <= count(&line["ended"]["get"]["miss"]), "{line}");
+        assert_eq!(stated["unmeant_misses"][phase], unmeant, "{stated}");
+    }
 }
 
 super::cell::binding::head_form! {

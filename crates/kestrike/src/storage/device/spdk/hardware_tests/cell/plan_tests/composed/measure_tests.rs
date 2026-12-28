@@ -282,6 +282,49 @@ fn with_no_shape_named_the_input_check_takes_the_product_s_shape_of_the_file_s_k
     );
 }
 
+/// The composed input check reads the journal's word as the measure command's does. Under `plan` the plan's shape record is journaled, so each tenure lays the plan's slots and region, and the record's `shape` stays the record the run attaches with: none for a kind outside the product's.
+#[test]
+fn the_input_check_reads_the_journal_s_word_and_journals_the_plan_s_shape_under_plan() {
+    use super::cell::journal::Word;
+    let scratch = Scratch::new();
+    let whole = composed_inputs(&scratch);
+    let check = |changes: &[(&str, &str)]| {
+        let changed = given(&whole, changes);
+        on_low_cpus(|| checked(&|name| changed.get(name).cloned().map(Into::into)))
+    };
+    for closed in [&[][..], &[("JOURNAL", "closed")]] {
+        let read = check(closed).unwrap_or_else(|why| panic!("{closed:?}: {why}"));
+        assert_eq!(read.journal, Word::Closed, "{closed:?}");
+        assert!(!read.plan.shape.journaled(), "{closed:?}");
+    }
+    let unjournaled = check(&[]).unwrap().plan.shape.admitted().unwrap();
+    let read = check(&[("JOURNAL", "plan")]).unwrap_or_else(|why| panic!("{why}"));
+    assert_eq!(read.journal, Word::Plan);
+    assert!(read.plan.shape.journaled());
+    let journaled = read.plan.shape.admitted().unwrap();
+    assert_eq!(u64::from(journaled.slots), crate::host::plan::SLOTS);
+    assert!(journaled.units > unjournaled.units, "{journaled:?}");
+    let stated = check(&[("JOURNAL", "plan")]).unwrap();
+    assert_eq!(
+        stated.plan.shape.record.map(|record| record.values().fills),
+        Some(None)
+    );
+    assert_eq!(
+        refusal(&whole, &[("JOURNAL", "plan"), ("CLOCK", "scripted")]),
+        format!(
+            "KESTRIKE_CELL_JOURNAL: plan: {}",
+            super::cell::journal::SCRIPTED
+        )
+    );
+    assert_eq!(
+        refusal(&whole, &[("JOURNAL", "open")]),
+        format!(
+            "KESTRIKE_CELL_JOURNAL: open: {}",
+            super::cell::journal::WORDS
+        )
+    );
+}
+
 binding::head_form! {
 /// What the planned turn's input check and the attach of its shape state for one kind.
 struct Planned {

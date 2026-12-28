@@ -13,6 +13,8 @@ pub const REFUSED: usize = 3;
 const WAITS: &str = "waits";
 /// A phase line that holds `waits` may hold this member as well: the count of its starts that found every fill record held.
 const RECORD_WAITS: &str = "record_waits";
+/// A phase line that holds `waits` may hold this member as well: the count of its gets that missed a key the tape means held.
+const UNMEANT_MISSES: &str = "unmeant_misses";
 /// `CAUSES` lists the refusal causes a phase line may name: the words a run counts a refusal under, and the three calls of a start with each error of that call.
 pub const CAUSES: [&str; 40] = [
     "read",
@@ -154,8 +156,8 @@ pub struct Phase {
     pub causes: Vec<(String, u64)>,
     pub maintain_us: u64,
     pub elapsed_us: Option<u64>,
-    /// The line's `waits` and `record_waits`, each `None` where the line holds no such member.
-    pub waits: [Option<u64>; 2],
+    /// The line's `waits`, `record_waits` and `unmeant_misses`, each `None` where the line holds no such member.
+    pub waits: [Option<u64>; 3],
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -197,8 +199,8 @@ pub struct Fills {
     pub maintain_us: u64,
     pub fill_bytes: u64,
     pub elapsed_us: Option<u64>,
-    /// The line's `waits` and `record_waits`, as [`Phase::waits`] holds them.
-    pub waits: [Option<u64>; 2],
+    /// The line's `waits`, `record_waits` and `unmeant_misses`, as [`Phase::waits`] holds them.
+    pub waits: [Option<u64>; 3],
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -347,13 +349,13 @@ fn phase(value: &Value, rows: Vec<Row>) -> Option<(Phase, Option<(FillsName, u64
     let Value::Object(members) = value else {
         return None;
     };
-    let (mut waits, mut others) = ([None; 2], members.clone());
-    for (held, key) in waits.iter_mut().zip([WAITS, RECORD_WAITS]) {
+    let (mut waits, mut others) = ([None; 3], members.clone());
+    for (held, key) in waits.iter_mut().zip([WAITS, RECORD_WAITS, UNMEANT_MISSES]) {
         if let Some(at) = others.iter().position(|(name, _)| name == key) {
             *held = Some(number(&others.remove(at).1)?);
         }
     }
-    (waits[0].is_some() || waits[1].is_none()).then_some(())?;
+    (waits[0].is_some() || waits[1..].iter().all(Option::is_none)).then_some(())?;
     let unwaited = Value::Object(others);
     let value = &unwaited;
     let Value::Object(members) = value else {
@@ -395,6 +397,10 @@ fn phase(value: &Value, rows: Vec<Row>) -> Option<(Phase, Option<(FillsName, u64
     for (at, outcomes) in by_word.iter().enumerate() {
         by_outcome[at] = counts(outcomes, OUTCOMES)?;
     }
+    // An unmeant miss is a get that ended miss, so the count stays within the line's missed gets.
+    waits[2]
+        .is_none_or(|unmeant| unmeant <= by_outcome[0][1])
+        .then_some(())?;
     let Value::Object(causes) = refused else {
         return None;
     };
@@ -477,7 +483,7 @@ impl Composed {
         let first = lines.next().ok_or_else(|| refuse(1))?;
         let run = run(&value(first, 1)?).ok_or_else(|| refuse(1))?;
         let (mut phases, mut fills, mut rows) = (Vec::new(), Vec::<Fills>::new(), Vec::new());
-        let mut form: Option<[bool; 2]> = None;
+        let mut form: Option<[bool; 3]> = None;
         for (at, line) in lines.enumerate() {
             let number = at + 2;
             match value(line, number)? {
@@ -491,7 +497,7 @@ impl Composed {
                     let stated = read.0.waits.map(|waits| waits.is_some());
                     if *form.get_or_insert(stated) != stated {
                         return Err(format!(
-                            "line {number}: the phase line states waits or record_waits where a phase line ahead of it states none, or none where one does: a file holds the phase lines of one turn"
+                            "line {number}: the phase line states waits, record_waits or unmeant_misses where a phase line ahead of it states none, or none where one does: a file holds the phase lines of one turn"
                         ));
                     }
                     let placed = match read {

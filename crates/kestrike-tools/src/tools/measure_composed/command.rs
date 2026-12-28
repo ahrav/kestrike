@@ -79,8 +79,8 @@ one whose lookup ended in another error is in neither count and shows no held ke
 A composed file holds a phase of fills as one line with no row ahead of it: fills-load directly behind the
 load's phase line, fills-back directly behind fills-load and fills-reads directly behind the saturation's, each
 once at most. fills-back is the phase of a run under the planned owner's turn that fills each key of the
-population once more, into what the evictions of fills-load freed; both judge and record refuse one that
-issued or acknowledged another count of fills than the population. Such a line holds the
+population once more, into what the evictions of fills-load freed, in the order of the tape's last use; both
+judge and record refuse one that issued or acknowledged another count of fills than the population. Such a line holds the
 members of a phase line and fill_bytes, the summed body bytes of its acknowledged fills. Its open, rows,
 history, held and absent are 0, and it counts fills alone, each ended acked or refused. Both judge and record
 refuse a phase of fills left open, one that issued another count of fills than it ended, one whose refusals
@@ -116,6 +116,18 @@ spare_rights, and of shape_selected. record prints it as turn ahead of phases, w
 tenure's storage held under watermarks, and prints each phase's waits, the claims of its fills that found no
 free run, and its record_waits, where the lines hold one, behind the phase's elapsed_us. Where the record's
 full.settings state applied, the six marks of the plan beside the workload's own, settings holds both.
+A phase line of a planned run may hold unmeant_misses beside waits: the phase's gets that ended miss on a key
+that the tape means held, one whose last acknowledged write was a fill or a replace with no accepted
+invalidation since, which an eviction of the run's own fills took. record prints the count behind the
+phase's record_waits. It refuses, by the phase's name, a phase that states more unmeant misses than one in a
+hundred of its gets: such a phase's misses are not the ones the tape means. Both judge and record refuse a
+line whose unmeant_misses are above its missed gets, and one that states them with no waits.
+Where the record's full states population, record prints it ahead of turn: objects, load_evicted (a whole
+number or null), unmeant_misses, each phase's count under its name, and fills_back, null or an object of
+order (the words by the tape's last use), keys_no_later_row_names, evicted_behind and holds (held or could
+not hold). record refuses a population under the cell's turn, one whose unmeant_misses are other phases or
+other counts than the phase lines state, an order of another word, and a holds that is not held exactly
+where keys_no_later_row_names is above evicted_behind.
 record refuses, each by the name of what it met: a turn that is no object, a word other than cell and plan, a
 member beside the word cell, a member of a planned turn that is missing, of another type or unknown; a planned
 turn whose shape_selected, or the record's where the turn states none, is not true, since the turn is the
@@ -725,6 +737,103 @@ struct Full<'v> {
     applied: bool,
     stated: Stated<'v>,
     commands: Vec<(&'v str, [u64; 2])>,
+    /// The record's `full.population`, which a run under the planned turn states.
+    population: Option<Population<'v>>,
+}
+
+/// The record's `full.population`: the population's objects, the evictions of the load, each phase's unmeant misses under its name, and what `fills-back` laid, `None` where the run held no such phase.
+struct Population<'v> {
+    objects: u64,
+    load_evicted: Option<u64>,
+    unmeant: Vec<(&'v str, u64)>,
+    laid: Option<Laid>,
+}
+
+/// The order of `fills-back` as a record states it: the keys that no later row names, the evictions of the phases behind the phase, and whether the record says the order held.
+struct Laid {
+    unnamed: u64,
+    evicted: u64,
+    held: bool,
+}
+
+/// The record's word for the order of `fills-back`.
+const LAID_ORDER: &str = "by the tape's last use";
+
+/// `populated` reads `full.population`. It refuses an order of another word, and a `holds` that is neither `held` nor `could not hold` or that states another answer than the two counts give: the order held where the keys that no later row names are more than the evictions behind the phase.
+fn populated(value: &Value) -> Option<Population<'_>> {
+    let keys = ["objects", "load_evicted", "unmeant_misses", "fills_back"];
+    let [objects, load_evicted, unmeant, laid] = exactly(value, keys)?;
+    let load_evicted = match load_evicted {
+        Value::Null => None,
+        evicted => Some(number(evicted)?),
+    };
+    let Value::Object(unmeant) = unmeant else {
+        return None;
+    };
+    let unmeant: Option<Vec<(&str, u64)>> = unmeant
+        .iter()
+        .map(|(phase, misses)| Some((phase.as_str(), number(misses)?)))
+        .collect();
+    let laid = match laid {
+        Value::Null => None,
+        laid => {
+            let keys = [
+                "order",
+                "keys_no_later_row_names",
+                "evicted_behind",
+                "holds",
+            ];
+            let [order, unnamed, evicted, holds] = exactly(laid, keys)?;
+            let (unnamed, evicted) = (number(unnamed)?, number(evicted)?);
+            let held = match text(holds)? {
+                "held" => true,
+                "could not hold" => false,
+                _ => return None,
+            };
+            (text(order)? == LAID_ORDER && held == (unnamed > evicted)).then_some(())?;
+            Some(Laid {
+                unnamed,
+                evicted,
+                held,
+            })
+        }
+    };
+    Some(Population {
+        objects: number(objects)?,
+        load_evicted,
+        unmeant: unmeant?,
+        laid,
+    })
+}
+
+impl Population<'_> {
+    fn written(&self) -> String {
+        let unmeant: Vec<(&str, String)> = (self.unmeant.iter())
+            .map(|(phase, misses)| (*phase, misses.to_string()))
+            .collect();
+        let laid = self.laid.as_ref().map_or("null".to_owned(), |laid| {
+            let holds = match laid.held {
+                true => "held",
+                false => "could not hold",
+            };
+            object(&[
+                ("order", quoted(LAID_ORDER)),
+                ("keys_no_later_row_names", laid.unnamed.to_string()),
+                ("evicted_behind", laid.evicted.to_string()),
+                ("holds", quoted(holds)),
+            ])
+        });
+        let evicted = self.load_evicted;
+        object(&[
+            ("objects", self.objects.to_string()),
+            (
+                "load_evicted",
+                evicted.map_or("null".to_owned(), |evicted| evicted.to_string()),
+            ),
+            ("unmeant_misses", object(&unmeant)),
+            ("fills_back", laid),
+        ])
+    }
 }
 
 struct Stated<'v> {
@@ -744,6 +853,24 @@ fn full(value: &Value) -> Option<Full<'_>> {
         "settings",
         "commands",
     ];
+    let Value::Object(members) = value else {
+        return None;
+    };
+    let of_full = |key: &str| {
+        let found = members.iter().find(|(name, _)| name == key);
+        found.map(|(_, value)| value)
+    };
+    let population = match of_full("population") {
+        Some(population) => Some(populated(population)?),
+        None => None,
+    };
+    if members.len() != keys.len() + usize::from(population.is_some()) {
+        return None;
+    }
+    let mut found = [&Value::Null; 7];
+    for (held, key) in found.iter_mut().zip(keys) {
+        *held = of_full(key)?;
+    }
     let [
         drive,
         boot,
@@ -752,7 +879,7 @@ fn full(value: &Value) -> Option<Full<'_>> {
         marks,
         settings,
         commands,
-    ] = exactly(value, keys)?;
+    ] = found;
     let [serial, namespace] = exactly(drive, ["serial", "namespace"])?;
     let drive = [
         ("serial", quoted(text(serial)?)),
@@ -841,6 +968,7 @@ fn full(value: &Value) -> Option<Full<'_>> {
             units: stated,
         },
         commands: commands?,
+        population,
     })
 }
 
@@ -995,6 +1123,13 @@ pub fn recorded_noted(
                 .to_owned(),
         );
     }
+    if full.population.is_some() && turn.is_none() {
+        return Err(
+            "the record's full states a population under the cell's turn, whose runs count no unmeant miss"
+                .to_owned(),
+        );
+    }
+    unmeant(&third, full.population.as_ref())?;
     let lines = third.phases.len() + third.fills.len();
     let unnamed = || {
         "the record's full.commands names other phases than the composed file's phase lines"
@@ -1068,9 +1203,52 @@ pub fn recorded_noted(
         ("marks", quoted(full.marks)),
         ("settings", full.settings),
     ];
+    let population = full.population.as_ref().map(Population::written);
+    line.extend(population.map(|population| ("population", population)));
     line.extend(turn.map(|turn| ("turn", turn)));
     line.push(("phases", format!("[{}]", phases.join(","))));
     Ok((object(&line) + "\n", notes))
+}
+
+/// `unmeant` holds the unmeant misses of a run's phase lines to the record's `full.population` and to the gets of their phase.
+///
+/// # Errors
+///
+/// `unmeant` names a phase whose line states more unmeant misses than one in a hundred of its gets: the run's own evictions took keys that the tape still reads, so the phase's misses are not the ones the tape means. It refuses a record whose population names other phases than the lines that state the count, or another count for a phase than its line.
+fn unmeant(third: &Composed, population: Option<&Population<'_>>) -> Result<(), String> {
+    let mut stated = Vec::new();
+    for phase in &third.phases {
+        let Some(misses) = phase.waits[2] else {
+            continue;
+        };
+        let word = phase.name.word();
+        let gets = phase.ended[0]
+            .iter()
+            .fold(0u64, |sum, count| sum.saturating_add(*count));
+        if misses.saturating_mul(100) > gets {
+            return Err(format!(
+                "phase {word} states {misses} unmeant misses, more than one in a hundred of its {gets} gets: the run's own evictions took keys that the tape still reads, and the phase's misses are not the ones the tape means"
+            ));
+        }
+        stated.push((word, misses));
+        let behind = |fills: &&Fills| fills.name.behind() == phase.name;
+        for fills in third.fills.iter().filter(behind) {
+            stated.extend(fills.waits[2].map(|misses| (fills.name.word(), misses)));
+        }
+    }
+    let Some(population) = population else {
+        return Ok(());
+    };
+    let mut recorded = population.unmeant.clone();
+    recorded.sort_unstable();
+    stated.sort_unstable();
+    match recorded == stated {
+        true => Ok(()),
+        false => Err(
+            "the record's full.population states other unmeant misses than the composed file's phase lines"
+                .to_owned(),
+        ),
+    }
 }
 
 fn entry(
@@ -1079,7 +1257,7 @@ fn entry(
     causes: &[(String, u64)],
     [reads, writes]: [u64; 2],
     [hit_bytes, fill_bytes]: [u64; 2],
-    (elapsed_us, waits): (Option<u64>, [Option<u64>; 2]),
+    (elapsed_us, waits): (Option<u64>, [Option<u64>; 3]),
 ) -> String {
     let causes: Vec<(&str, String)> = causes
         .iter()
@@ -1101,7 +1279,8 @@ fn entry(
             elapsed_us.map_or("null".to_owned(), |us| us.to_string()),
         ),
     ];
-    for (key, waits) in ["waits", "record_waits"].into_iter().zip(waits) {
+    let keys = ["waits", "record_waits", "unmeant_misses"];
+    for (key, waits) in keys.into_iter().zip(waits) {
         members.extend(waits.map(|waits| (key, waits.to_string())));
     }
     object(&members)

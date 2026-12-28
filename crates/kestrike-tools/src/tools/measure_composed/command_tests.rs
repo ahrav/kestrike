@@ -1448,7 +1448,7 @@ fn phase_lines_of_two_forms_and_waits_that_the_record_s_turn_does_not_state_are_
         ..files()
     };
     let refusal = mixed.recorded(&planned).unwrap_err();
-    let two = ": the phase line states waits or record_waits where a phase line ahead of it states none, or none where one does";
+    let two = ": the phase line states waits, record_waits or unmeant_misses where a phase line ahead of it states none, or none where one does";
     assert!(
         refusal.starts_with("the composed file: line ") && refusal.contains(two),
         "{refusal}"
@@ -1485,6 +1485,119 @@ fn phase_lines_of_two_forms_and_waits_that_the_record_s_turn_does_not_state_are_
         .unwrap_err();
     assert!(
         refusal.starts_with("the record's full.settings state applied marks under the cell's turn"),
+        "{refusal}"
+    );
+}
+
+/// The files of [`waited`] whose seven phase lines state `unmeant_misses` as well: `misses` on the line of `phase` and 0 on each other.
+fn unmeant(phase: &str, misses: u64) -> Files {
+    let named = format!("\"phase\":\"{phase}\"");
+    let lines = waited().composed;
+    assert_eq!(lines.matches(&named).count(), 1, "{phase}");
+    let stated = |line: &str| {
+        let misses = if line.contains(&named) { misses } else { 0 };
+        line.replace(WAITED, &format!("\"unmeant_misses\":{misses},{WAITED}"))
+    };
+    Files {
+        composed: lines.split_inclusive('\n').map(stated).collect(),
+        ..files()
+    }
+}
+
+/// The record's `full.population` of the run of [`unmeant`] with `misses` in the saturation, `keys` keys that no later row names and 40 evictions behind `fills-back`, under the word `holds`.
+fn population(misses: u64, keys: u64, holds: &str) -> String {
+    format!(
+        concat!(
+            "{{\"objects\":8,\"load_evicted\":3,\"unmeant_misses\":{{\"fills-load\":0,\"fills-reads\":0,\"load\":0,",
+            "\"refill\":0,\"restart\":0,\"saturation\":{misses},\"steady\":0}},\"fills_back\":{{\"order\":",
+            "\"by the tape's last use\",\"keys_no_later_row_names\":{keys},\"evicted_behind\":40,\"holds\":\"{holds}\"}}}}"
+        ),
+        misses = misses,
+        keys = keys,
+        holds = holds,
+    )
+}
+
+/// The planned record of [`turned`] whose `full` states `population` behind its commands.
+fn populated(population: &str) -> String {
+    let record = turned(&turn("true"));
+    let at = record.rfind("}}").expect("the end of the member full");
+    format!(
+        "{},\"population\":{population}{}",
+        &record[..at],
+        &record[at..]
+    )
+}
+
+/// A run under the planned turn states on each phase line the gets that missed a key the tape means held, and `record` prints the count behind the phase's waits. The golden saturation holds 212 gets and one miss: one unmeant miss there is under one in a hundred and is printed. One unmeant miss among steady's 5 gets is over it and is refused by the phase's name, so no record calls such misses the tape's. A count above the line's missed gets, and one on a line with no waits, are no phase line. A reader that sums the unmeant misses into the meant ones prints the line of the run with none.
+#[test]
+fn a_planned_run_s_unmeant_misses_are_printed_by_phase_and_refused_above_one_in_a_hundred_gets() {
+    let planned = turned(&turn("true"));
+    let none = unmeant("saturation", 0).recorded(&planned).unwrap();
+    let counts = ",\"waits\":61,\"record_waits\":2,\"unmeant_misses\":0}";
+    assert_eq!(none.matches(counts).count(), 7, "{none}");
+    let one = unmeant("saturation", 1).recorded(&planned).unwrap();
+    assert_eq!(one.matches(counts).count(), 6, "{one}");
+    let stated = "\"phase\":\"saturation\"";
+    let entry = one.split("},{").find(|entry| entry.contains(stated));
+    let entry = entry.expect("the saturation's entry");
+    assert!(
+        entry.ends_with(",\"waits\":61,\"record_waits\":2,\"unmeant_misses\":1"),
+        "{entry}"
+    );
+    assert_eq!(
+        unmeant("steady", 1).recorded(&planned),
+        Err("phase steady states 1 unmeant misses, more than one in a hundred of its 5 gets: the run's own evictions took keys that the tape still reads, and the phase's misses are not the ones the tape means".to_owned())
+    );
+    let refusal = unmeant("saturation", 2).recorded(&planned).unwrap_err();
+    assert!(refusal.starts_with("the composed file: line "), "{refusal}");
+    let unwaited = Files {
+        composed: (with_both().composed).replace(
+            "\"writes_failed\":",
+            "\"unmeant_misses\":0,\"writes_failed\":",
+        ),
+        ..files()
+    };
+    assert_eq!(
+        unwaited.recorded(&planned),
+        Err("the composed file: line 2".to_owned())
+    );
+}
+
+/// A planned run's record states under `full.population` the population, the load's evictions, each phase's unmeant misses and the order that `fills-back` laid, with the keys that no later row names, the evictions behind the phase and whether the order held. `record` prints the member ahead of `turn`. It refuses a population whose unmeant misses are not the phase lines', one under the cell's turn, an order of another word, and a `holds` that the two counts do not give.
+#[test]
+fn the_record_s_population_is_printed_and_held_to_the_phase_lines_and_to_its_own_counts() {
+    let files = unmeant("saturation", 1);
+    let held = population(1, 41, "held");
+    let line = files.recorded(&populated(&held)).unwrap();
+    let printed = format!("\"population\":{held},\"turn\":");
+    assert_eq!(line.matches(&printed).count(), 1, "{line}");
+    let short = population(1, 40, "could not hold");
+    let line = files.recorded(&populated(&short)).unwrap();
+    assert_eq!(
+        line.matches(&format!("\"population\":{short},")).count(),
+        1,
+        "{line}"
+    );
+    let other = "the record's full.population states other unmeant misses than the composed file's phase lines";
+    assert_eq!(
+        files.recorded(&populated(&population(0, 41, "held"))),
+        Err(other.to_owned())
+    );
+    let form = Err("the record: the member full is missing or of another form".to_owned());
+    for unheld in [
+        population(1, 40, "held"),
+        population(1, 41, "could not hold"),
+        population(1, 41, "holds"),
+        held.replace("by the tape's last use", "by the load's order"),
+    ] {
+        assert_eq!(files.recorded(&populated(&unheld)), form, "{unheld}");
+    }
+    let at = RECORD.rfind("}}").expect("the end of the member full");
+    let celled = format!("{},\"population\":{held}{}", &RECORD[..at], &RECORD[at..]);
+    let refusal = with_both().recorded(&celled).unwrap_err();
+    assert!(
+        refusal.starts_with("the record's full states a population under the cell's turn"),
         "{refusal}"
     );
 }

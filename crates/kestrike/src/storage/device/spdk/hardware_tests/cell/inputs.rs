@@ -481,10 +481,10 @@ journal, the blocks written, the records, the publications, the passes, the quar
 steps with their time on the owner's thread in nanoseconds, the refusals by cause, and the bytes of the fills that the tenure staged beside the bytes of those it
 acknowledged: a refused fill has written its bytes, so the drive's work is the first and a share of the raw
 drive is formed from the second.
-KESTRIKE_CELL_JOURNAL and KESTRIKE_CELL_FILLS_IN_FLIGHT are the measure command's own: the composed measure and
-the measure of io2 keep the journal closed and fill at rates.concurrency. The composed measure reads
-KESTRIKE_CELL_SHAPE, KESTRIKE_CELL_CLOCK, KESTRIKE_CELL_COMPARE and KESTRIKE_CELL_ENDS as this text states
-them. The measure of io2 reads none of the last three: it compares whole, draws each body ahead of its fill,
+KESTRIKE_CELL_FILLS_IN_FLIGHT is the measure command's own: the composed measure and the measure of io2 fill
+at rates.concurrency, and the measure of io2 keeps the journal closed. The composed measure reads
+KESTRIKE_CELL_JOURNAL, KESTRIKE_CELL_SHAPE, KESTRIKE_CELL_CLOCK, KESTRIKE_CELL_COMPARE and KESTRIKE_CELL_ENDS
+as this text states them. The measure of io2 reads none of the last three: it compares whole, draws each body ahead of its fill,
 runs five phases, attaches the cases' clock and keeps the harness's bounds where KESTRIKE_CELL_SHAPE is unset.
 RECORD states under serving what the owner's serving authority did on a volume of shared reach, the kind ebs.
 The measure command's owner serves there under the soak's bounded tenancy: 2 registrants, 2 reservation commands,

@@ -32,6 +32,8 @@ pub(super) const RUN_WAIT: &str = "run wait";
 pub(super) const PUTS: &str = "puts";
 /// The phase line's member of the starts that found every fill record held (RECORD).
 pub(super) const RECORD_WAITS: &str = "record_waits";
+/// The phase line's member of the gets that missed a key the tape means held.
+pub(super) const UNMEANT_MISSES: &str = "unmeant_misses";
 
 /// `named` returns `None` for `cell` or an unset variable and the planned turn for `plan`.
 ///
