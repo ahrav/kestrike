@@ -1343,7 +1343,12 @@ fn slept(record: &Path, incarnation: u64) -> std::process::Child {
 /// output refuses the note, with the kill file written, it ends with status 5 as well; a word that ended
 /// either with status 1 would read as one that sent nothing. The third kill ends with status 0 and prints
 /// the note: the child's volume, incarnation and process ID, the time of its `start` line, and two
-/// readings of the boot clock in their order, and the kill file holds the line the word printed. A last
+/// readings of the boot clock in their order, and the kill file holds the line the word printed. A kill
+/// leaves no earlier kill's note: behind that kill, a fourth whose kill file is not written leaves no kill
+/// file, and `supervised-restart` over the record, which shows the third and the fourth child ended by
+/// signal 9 and a child behind them that serves, prints the serving child and none of the third kill's
+/// times; a kill that left the earlier note would have the restart report the third kill for the fourth.
+/// A last
 /// run of the word, over the same record, finds no process under the recorded ID, or another one where
 /// the kernel gave the ID out again, and ends with status 1.
 fn killed_by_the_word() {
@@ -1417,6 +1422,31 @@ fn killed_by_the_word() {
         killed.out
     );
     assert_eq!((killed.ran.len(), killed.waits), (0, 0));
+    // Behind the kill that ended at 0, a kill whose note is not written leaves no kill file.
+    let append = |lines: &str| {
+        let mut written = std::fs::read_to_string(&record).expect("the record");
+        written.push_str(lines);
+        std::fs::write(&record, written).expect("the record");
+    };
+    append("end volume=vol-0a incarnation=9 at_us=950 signal=9 label=none\n");
+    std::fs::create_dir(&staging).expect("a directory under the staging name");
+    let mut fourth = slept(&record, 10);
+    assert_eq!(run(&BOUND).status, Some(5));
+    assert_eq!(fourth.wait().expect("the process's end").signal(), Some(9));
+    assert!(!note.exists(), "no earlier kill's note behind this kill");
+    std::fs::remove_dir(&staging).expect("the directory's removal");
+    append("end volume=vol-0a incarnation=10 at_us=1050 signal=9 label=none\n");
+    let mut fifth = slept(&record, 11);
+    append("status volume=vol-0a incarnation=11 at_us=1150 phase=Serving\n");
+    let line = ["supervised-restart", "--config", config];
+    let restarted = stood(&files, &record, &BOUND, &line);
+    let serving = "supervised-restart volume=vol-0a serving=11\n";
+    assert_eq!(
+        (restarted.status, restarted.out.as_str(), restarted.waits),
+        (Some(0), serving, 0)
+    );
+    fifth.kill().expect("the signal");
+    fifth.wait().expect("the process's end");
     let again = run(&BOUND);
     let refused = [
         "kestrike-owner: kill: the recorded child's descriptor: ",

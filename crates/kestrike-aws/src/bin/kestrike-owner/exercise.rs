@@ -127,7 +127,9 @@ phase Serving and the process that child's start line names runs. A start that e
 caller ends, can leave the volume bound and the unit started.
 kill prints `kill volume=V incarnation=N pid=P start_us=T before_us=T after_us=T`: the child it sent \
 SIGKILL, the time of that child's start line in the supervisor's record, and the two readings around the \
-signal. One kill runs at a time over a state directory.
+signal. One kill runs at a time over a state directory. A kill removes the kill file of an earlier kill \
+ahead of its signal, so behind a kill that ended at status 5 with its kill file not written \
+supervised-restart has no note of that kill and prints its serving form.
 supervised-restart starts nothing and reads the record as it stands, so a cycle's reset stands ahead of \
 it. Behind a kill it prints `supervised-restart volume=V killed=N successor=M signal_sent_us=A..B \
 end_seen_us=T started_us=T serving_us=T last_status_us=T first_status_us=T`: A and B are the kill's two \

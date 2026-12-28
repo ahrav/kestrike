@@ -141,6 +141,8 @@ pub enum Unkilled {
     Unheld,
     /// The signal was refused.
     Signal(io::Error),
+    /// The kill file that an earlier kill left could not be removed.
+    Earlier(io::Error),
 }
 
 impl fmt::Display for Unkilled {
@@ -157,6 +159,7 @@ impl fmt::Display for Unkilled {
                  is sent",
             ),
             Self::Signal(error) => write!(f, "the signal: {error}"),
+            Self::Earlier(error) => write!(f, "the kill file of an earlier kill: {error}"),
         }
     }
 }
@@ -170,7 +173,10 @@ impl std::error::Error for Unkilled {}
 /// holds the state directory once: the record is read and the kill file replaced through that one hold,
 /// so the note lands beside the record that was read, whatever the directory's path names by then. The
 /// hold freezes no record: the supervisor appends to the record beside the read. The target is the
-/// newest child of the record as read once, at the call's start.
+/// newest child of the record as read once, at the call's start. Behind its refusals and ahead of the
+/// signal the call removes the kill file through the same hold, so a kill that is refused keeps an
+/// earlier kill's note, and a kill under way leaves none: where its own note's write fails, no kill file
+/// stands, and a reader takes no other kill's note for this one's.
 ///
 /// Behind a signal that was sent it returns the note with the result of the kill file's write. `Ok` says
 /// that the kernel took the `SIGKILL` for the recorded child, whatever the second value holds, and no
@@ -187,6 +193,12 @@ pub fn kill(state: &Path) -> Result<(Killed, io::Result<()>), Unkilled> {
         return Err(Unkilled::NoChild);
     };
     let held = held(&run)?;
+    // A kill under way leaves no earlier kill's note, whatever becomes of its own.
+    match state.unlink(OsStr::new(KILL_NAME)) {
+        Ok(()) => {}
+        Err(absent) if absent.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(Unkilled::Earlier(error)),
+    }
     let mut clock = BootClock::default();
     let before_us = reading(&mut clock, 0);
     signal(&held, libc::SIGKILL).map_err(Unkilled::Signal)?;
