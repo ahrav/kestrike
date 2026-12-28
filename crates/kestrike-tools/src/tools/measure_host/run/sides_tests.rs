@@ -213,7 +213,9 @@ impl Host for StandIn {
         };
         let text = match from.is_empty() {
             true => text,
-            false if self.holds(&record, "idle") => text.replacen(&from, &to, 1),
+            false if self.holds(&record, "idle") => text
+                .replacen(&from, &to, 1)
+                .replace(&(2 * PER_S).to_string(), &(PER_S + 5).to_string()),
             false => text.replace(&from, &to),
         };
         fs::write(&given["--record"][0], text).expect("the record");
@@ -499,7 +501,12 @@ fn four_series_run_over_stand_ins_are_whole_to_the_judge() {
         let record = format!("{record:?}");
         assert_eq!(status, 0, "{metric:?} {load:?}: {record}");
         assert!(record.contains("(\"voids\", Array([]))"), "{record}");
-        assert!(!record.contains("no verdict"), "{record}");
+        for row in record.split("(\"row\", Text(\"").skip(1) {
+            let name = row.split('"').next().unwrap_or_default();
+            let rate = name.ends_with(".rate") || name.ends_with(".delivered");
+            assert_eq!(row.contains("no verdict"), !rate, "{name}: {row}");
+            assert_eq!(row.contains("kernel road"), !rate, "{name}: {row}");
+        }
         let log = host.log.borrow();
         let ahead = if drives > 1 { 3 } else { 1 };
         let raw = ["condition again", "point"].map(str::to_owned).to_vec();
