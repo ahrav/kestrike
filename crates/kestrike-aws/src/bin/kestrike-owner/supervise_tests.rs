@@ -792,7 +792,7 @@ fn a_refused_command_line_file_or_bind_program_ends_each_word_of_the_exercise_wi
         "  2  the command line or the configuration is refused, and nothing was run\n",
         "  3  start: the bind command's status was not 0, and the unit was not asked for\n",
         "  4  stop: the unit reads failed, or did not read inactive in 360 looks a quarter of a second apart\n",
-        "  5  kill: the signal was sent, and the kill file was not written or standard output refused the note\n",
+        "  5  kill: the signal was sent, and the kill file's write was not confirmed or standard output refused the note\n",
     );
     assert!(usage.ends_with(statuses), "{usage}");
     let read = format!(" --config {}/%i.conf\n", exercise::UNITS);
@@ -1535,7 +1535,8 @@ fn killed_by_the_word() {
     std::fs::create_dir(&staging).expect("a directory under the staging name");
     let mut first = slept(&record, 7);
     let unwritten = run(&BOUND);
-    let opens = "kestrike-owner: kill: the signal was sent, and the kill file was not written: ";
+    let opens =
+        "kestrike-owner: kill: the signal was sent, and the kill file's write was not confirmed: ";
     assert_eq!(unwritten.status, Some(5), "{}", unwritten.err);
     assert!(unwritten.err.starts_with(opens), "{}", unwritten.err);
     noted(&unwritten.out, 7, first.id());

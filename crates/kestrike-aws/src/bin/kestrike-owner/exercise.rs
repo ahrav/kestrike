@@ -59,8 +59,8 @@
 //! - RECORD-BY-ITS-END: the words read the supervisor's record through the kernel crate's reader, which
 //!   takes the record's last 16 MiB. A child whose `start` line stands ahead of them is seen by no word.
 //! - A-SENT-SIGNAL-IS-NO-STATUS-1: `kill` ends at status 1 only where it sent no signal. Behind a signal
-//!   that was sent it ends at 0, or at [`UNNOTED`] where the kill file was not written or the report was
-//!   refused: a second `kill` behind either would reach the supervisor's next child.
+//!   that was sent it ends at 0, or at [`UNNOTED`] where the kill file's write was not confirmed or the
+//!   report was refused: a second `kill` behind either would reach the supervisor's next child.
 //! - TIMES-OF-THE-RECORD: every time the words print is a reading of the owner host's boot clock in
 //!   microseconds: the two readings the kill took around its signal, and the times of lines of the
 //!   supervisor's record. The record holds a `status` line for a child's first status and for each
@@ -94,7 +94,8 @@ pub(crate) const DONE: u8 = 0;
 pub(crate) const UNBOUND: u8 = 3;
 /// `stop`: the unit reads `failed`, or did not read `inactive` inside the bound of the word's wait.
 pub(crate) const UNSTOPPED: u8 = 4;
-/// `kill`: the signal was sent, and the kill file was not written or standard output refused the note.
+/// `kill`: the signal was sent, and the kill file's write was not confirmed or standard output refused
+/// the note.
 pub(crate) const UNNOTED: u8 = 5;
 
 /// The statuses of the four words, each with the words the usage text prints for it. Status 1 and status 2
@@ -119,7 +120,8 @@ pub(crate) const STATUSES: [(u8, &str); 6] = [
     ),
     (
         UNNOTED,
-        "kill: the signal was sent, and the kill file was not written or standard output refused the note",
+        "kill: the signal was sent, and the kill file's write was not confirmed or standard output refused \
+         the note",
     ),
 ];
 
@@ -144,7 +146,7 @@ caller ends, can leave the volume bound and the unit started.
 kill prints `kill volume=V incarnation=N pid=P start_us=T before_us=T after_us=T`: the child it sent \
 SIGKILL, the time of that child's start line in the supervisor's record, and the two readings around the \
 signal. One kill runs at a time over a state directory. A kill removes the kill file of an earlier kill \
-ahead of its signal, so behind a kill that ended at status 5 with its kill file not written \
+ahead of its signal, so behind a kill that ended at status 5 with its kill file's write not confirmed \
 supervised-restart has no note of that kill and prints its serving form.
 supervised-restart starts nothing and reads the record as it stands, so a cycle's reset stands ahead of \
 it. Behind a kill it prints `supervised-restart volume=V killed=N successor=M signal_sent_us=A..B \
@@ -472,8 +474,9 @@ impl Exercise<'_> {
             Ok(()) if told == DONE => DONE,
             Ok(()) => UNNOTED,
             Err(error) => {
-                let line =
-                    format_args!("the signal was sent, and the kill file was not written: {error}");
+                let line = format_args!(
+                    "the signal was sent, and the kill file's write was not confirmed: {error}"
+                );
                 self.ended("kill", UNNOTED, line)
             }
         }
