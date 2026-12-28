@@ -692,7 +692,7 @@ fn staged_on<D: crate::storage::Disk, C, R>(
     let client_wire = Wire::new();
     let client_pool = client_wire.pool();
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
-    let (client_end, owner_end, net) = network(64, 8384, 21, [Faults::default(); 2]);
+    let (client_end, owner_end, net) = network(64, 8400, 21, [Faults::default(); 2]);
     let client = sourced_client(
         0,
         &client_pool,

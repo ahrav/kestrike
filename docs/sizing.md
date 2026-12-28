@@ -162,7 +162,7 @@ slot in such a stop ends `StoragePressure` at its start and stores nothing.
   allowance counts it in the recovery's input bytes and in the slot's
   decode. A drive of 5,624,999,997,440 bytes, the whole units of 5,625 GB,
   plans at 1,024 keys with a guard of 171,660,992 bytes and an engine
-  charge of 196,402,472 bytes. Under the absent `engine_bytes` a volume of
+  charge of 196,402,488 bytes. Under the absent `engine_bytes` a volume of
   7,690,388,750,336 bytes plans at 1,024 keys, and one of 4,096 bytes more
   is refused at the engine budget. On that drive the absent key admits
   458,688 keys of 1,024 bytes, and the start's allowance there passes

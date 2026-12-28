@@ -304,7 +304,7 @@ pub(crate) fn endpoint<'w, 'm>(
     wire: &'w Wire,
     receive: &'m PacketPool<'w>,
 ) -> Endpoint<'w, 'm, 'w, Mux<'w>> {
-    let (_client, owner_end, _net) = network(64, 8384, 21, [Faults::default(); 2]);
+    let (_client, owner_end, _net) = network(64, 8400, 21, [Faults::default(); 2]);
     endpoint_on(wire, receive, owner_end)
 }
 

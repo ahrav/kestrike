@@ -162,9 +162,12 @@ fn sealed(
         tag[0] ^= 1;
     }
     seal(&mut encoded, tag);
-    let mut datagram = encoded.to_vec();
-    datagram.extend_from_slice(body);
-    datagram
+    scene.rings[peer].datagram(
+        PeerId(0),
+        (scene.owner.config.endpoint, direction),
+        &encoded,
+        body,
+    )
 }
 
 fn controls(scene: &mut Scene<'_, '_>) -> Vec<Vec<u8>> {
@@ -1676,7 +1679,7 @@ fn the_fencing_boundary_issues_the_own_token_with_the_hellos_reply_queued() {
     let receive = crate::net::owner_tests::pool();
     let client_pool = crate::net::owner_tests::pool();
     let releases = Releases::new(4, &mut crate::storage::EngineBudget::new(1 << 20)).unwrap();
-    let (client_end, owner_end, net) = network(64, 8384, 21, [Faults::default(); 2]);
+    let (client_end, owner_end, net) = network(64, 8400, 21, [Faults::default(); 2]);
     let (disk, control) = device_with(7, BUFFER);
     let volume = crate::storage::Volume::attach(
         &storage,

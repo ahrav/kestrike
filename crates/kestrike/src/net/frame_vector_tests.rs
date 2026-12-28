@@ -9,7 +9,7 @@
 
 use super::auth::{AuthError, KeyEntry, KeyRing};
 use super::auth_tests::crc_preserving_flip;
-use super::datagram::{HEADER_LEN, PeerId};
+use super::datagram::{HEADER_LEN, HEADER_TAG_LEN, PeerId};
 use super::frame::tests::vector as v4;
 use super::frame::{Direction, Field, FrameError, Header, Kind, Status, mac_input_for, parse};
 use super::frame_tests::{Raw, bitwise_crc32c, crc, goldens, reseal};
@@ -446,6 +446,26 @@ fn header_crc_of(bytes: &[u8]) -> u32 {
     bitwise_crc32c(&covered)
 }
 
+/// A version 2 frame's body directly follows its header.
+fn version_2(raw: &Raw) -> Vec<u8> {
+    let v2 = Raw {
+        version: 2,
+        ..raw.clone()
+    };
+    let mut bytes = v2.bytes();
+    let body = bytes.len() - raw.payload.len();
+    bytes.drain(HEADER_LEN..body);
+    bytes
+}
+
+fn body_at(bytes: &[u8]) -> usize {
+    if bytes[10] == Kind::PutData as u8 {
+        HEADER_LEN + HEADER_TAG_LEN
+    } else {
+        HEADER_LEN
+    }
+}
+
 /// Each version 2 corpus file keeps its literal length, crcs and fields, and is the version 2 encoding of its golden
 /// where the golden's body is the same; `parse` refuses every one as an unknown version, so none reaches
 /// authentication or a session.
@@ -481,12 +501,8 @@ fn version_2_corpus_files_keep_their_literal_fields_and_refuse_as_unknown_versio
                 .iter()
                 .find(|(label, _)| *label == golden)
                 .expect("a golden");
-            let v2 = Raw {
-                version: 2,
-                ..raw.clone()
-            };
             assert_eq!(
-                v2.bytes(),
+                version_2(raw),
                 bytes,
                 "{name} equals golden {golden} at version 2"
             );
@@ -842,7 +858,7 @@ fn tagged(name: &str, tag: [u8; 16]) -> Vec<u8> {
             goldens()
                 .into_iter()
                 .find(|(label, _)| *label == name)
-                .map(|(_, raw)| Raw { version: 2, ..raw }.bytes())
+                .map(|(_, raw)| version_2(&raw))
         })
         .expect("a corpus file or golden");
     bytes[176..192].copy_from_slice(&tag);
@@ -888,6 +904,9 @@ fn fixed_version_2_tags_refuse_before_authentication() {
         let mut recast = bytes.clone();
         recast[8..10].copy_from_slice(&super::frame::VERSION.to_be_bytes());
         reseal(&mut recast);
+        if head[10] == Kind::PutData as u8 {
+            recast.splice(HEADER_LEN..HEADER_LEN, [0; HEADER_TAG_LEN]);
+        }
         if let Err(error) = parse(crc(), &recast, false) {
             panic!("{name}: {error:?}");
         }
@@ -912,7 +931,7 @@ fn swapped(direction: Direction) -> Direction {
 /// crc, so that the tag alone tells the changed body from the vector's; `None`
 /// when no offset yields such a frame.
 fn body_altered(bytes: &[u8]) -> Option<Vec<u8>> {
-    (HEADER_LEN..bytes.len().saturating_sub(4)).find_map(|at| {
+    (body_at(bytes)..bytes.len().saturating_sub(4)).find_map(|at| {
         let mut altered = bytes.to_vec();
         crc_preserving_flip(&mut altered, at);
         parse(crc(), &altered, false)
@@ -1015,7 +1034,7 @@ fn fixed_tags_verify_only_under_their_key_principal_and_direction() {
             Some(AuthError::Tag),
             "{name}: tampered tag"
         );
-        if bytes.len() > HEADER_LEN {
+        if bytes.len() > body_at(&bytes) {
             let Some(body_edit) = body_altered(&bytes) else {
                 body_unparsed.push(name);
                 continue;
@@ -1049,6 +1068,13 @@ const SPLIT_STRIDE: usize = 1021;
 fn tagged_put_data_first() -> (&'static str, Vec<u8>) {
     let mut bytes = golden("put data first").expect("the golden");
     bytes[176..192].copy_from_slice(&hex16(b"e9f0ff37d516eb08da151903aa2868a9"));
+    let header_tag = super::tag_reference::header_tag(
+        &VECTOR_KEY,
+        ENDPOINT,
+        Direction::ClientToOwner as u8,
+        &bytes[..HEADER_LEN],
+    );
+    bytes[HEADER_LEN..HEADER_LEN + HEADER_TAG_LEN].copy_from_slice(&header_tag);
     ("golden put data first", bytes)
 }
 
@@ -1067,7 +1093,8 @@ fn a_fixed_put_tag_covers_every_body_byte() {
             continue;
         }
         let (direction, tag) = (frame.header().kind.direction(), frame.header().tag);
-        let body = &bytes[HEADER_LEN..];
+        let body_at = body_at(&bytes);
+        let body = &bytes[body_at..];
         let header = bytes.first_chunk::<HEADER_LEN>().expect("a header");
         let splits = (0..=body.len()).step_by(SPLIT_STRIDE).chain([body.len()]);
         for split in splits {
@@ -1099,7 +1126,7 @@ fn a_fixed_put_tag_covers_every_body_byte() {
             continue;
         }
         bodies += 1;
-        for at in [HEADER_LEN, HEADER_LEN + body.len() / 2, bytes.len() - 1] {
+        for at in [body_at, body_at + body.len() / 2, bytes.len() - 1] {
             let edited = flipped(&bytes, at);
             let frame = parse(crc(), &edited, false).expect("the header verifies");
             assert!(frame.check_body(crc()).is_err(), "{name} byte {at}");

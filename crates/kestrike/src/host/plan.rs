@@ -178,7 +178,7 @@ use super::duties::{Composes, Filed, Periods};
 use super::incarnation::Serving;
 use super::lane::Plane;
 use super::supervise::{SPACED_NAME, spaced_of};
-use crate::bind::{NvmeBinding, identity_reach};
+use crate::bind::{DeviceKind, NvmeBinding, identity_reach};
 use crate::failover::bounds::Bounds;
 use crate::failover::planned::Deadline;
 use crate::failover::records::{
@@ -904,6 +904,7 @@ pub struct Plan {
     suffix: SuffixBounds,
     /// The slots one walk turn of a capture pass visits.
     walk_slots: u32,
+    checks: Checks,
 }
 
 impl Plan {
@@ -960,6 +961,7 @@ impl Plan {
         let flush_ns = AttachShape::suffix_flush_ns(kind);
         let reach = mapped.map_or(Reach::Shared, |entry| identity_reach(entry.kind, entry.pci));
         let queue_pairs = mapped.map_or(1, |entry| AttachShape::queue_pairs(entry.kind));
+        let (recovery, checks) = checking(recovery, mapped.map_or(0, |entry| checkers(entry.kind)));
         // A shard of shared reach is fenced by reservations, whose commands hold table slots and whose Report
         // bounds the table; a shard of single reach issues none.
         let report = match reach {
@@ -1144,6 +1146,7 @@ impl Plan {
             budgets,
             suffix,
             walk_slots,
+            checks,
         };
         let arena = (planned.arena().validate())
             .map_err(|error| reservations(format!("arena config: {error:?}")))?;
@@ -1278,6 +1281,26 @@ impl Plan {
         self.configured.volume.nodes = nodes;
         self.configured.volume.recovery.cpus = recovery;
         Ok(self)
+    }
+
+    pub fn body_check_cpus(&self) -> &[usize] {
+        &self.checks.cpus
+    }
+
+    /// The body-check capacity counts one window of fragments per PUT record, capped at `u32::MAX`.
+    pub fn body_checks(&self) -> u32 {
+        (self.owner.put.puts).saturating_mul(self.owner.put.window)
+    }
+
+    /// Returns a diagnostic when the plan assigns fewer body-check CPUs than the device kind requests.
+    pub fn body_check_shortfall(&self) -> Option<String> {
+        let (named, asked) = (self.checks.cpus.len(), self.checks.asked);
+        (named < asked).then(|| {
+            format!(
+                "body checks: {named} of {asked} threads: the CPUs the owner is permitted beside its \
+                 own and one for its recovery helpers number {named}"
+            )
+        })
     }
 
     pub fn spdk(&self) -> SpdkConfig {
@@ -1432,6 +1455,35 @@ impl Plan {
     }
 }
 
+/// An NVMe owner requests this many body-check threads.
+const NVME_CHECKERS: usize = 1;
+
+/// The device kind sets the requested thread count; available recovery CPUs limit the assignment.
+fn checkers(kind: DeviceKind) -> usize {
+    match kind {
+        DeviceKind::Nvme => NVME_CHECKERS,
+        DeviceKind::Ebs | DeviceKind::Hdd => 0,
+    }
+}
+
+#[derive(Debug, Clone)]
+struct Checks {
+    asked: usize,
+    cpus: Vec<usize>,
+}
+
+/// `checking` reserves the lowest CPU in each nonempty `recovery` set for recovery helpers and assigns up to `asked` of the highest remaining CPUs to body checks.
+fn checking(mut recovery: CpuSet, asked: usize) -> (CpuSet, Checks) {
+    let held: Vec<usize> = recovery.cpus().collect();
+    let spare = held.len().saturating_sub(1).min(asked);
+    let cpus = held[held.len() - spare..].to_vec();
+    for cpu in &cpus {
+        recovery.remove(*cpu);
+    }
+    (recovery, Checks { asked, cpus })
+}
+
+/// The mask of node 0, on which the plan places the volume's memory and the arena.
 fn node_zero() -> NodeMask {
     let mut nodes = NodeMask::default();
     // Node 0 lies inside every mask, so the insert's answer carries nothing.

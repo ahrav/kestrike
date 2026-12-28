@@ -421,7 +421,7 @@ fn a_session_and_gets_deliver_ordered_fragments_and_one_outcome() {
     let source = object(70_000, 1);
     let pool = receive_pool();
     let releases = releases();
-    let (client_end, mut owner_end, net) = network(64, 8384, 3, [Faults::default(); 2]);
+    let (client_end, mut owner_end, net) = network(64, 8400, 3, [Faults::default(); 2]);
     let mut owner = Owner::new(vec![([1; 32], source.clone())]);
     let mut client = client(&pool, &releases, client_end);
     assert_eq!(
@@ -498,7 +498,7 @@ fn a_session_and_gets_deliver_ordered_fragments_and_one_outcome() {
 fn pressure_outcomes_name_their_resource() {
     let pool = receive_pool();
     let releases = releases();
-    let (client_end, mut owner_end, net) = network(64, 8384, 4, [Faults::default(); 2]);
+    let (client_end, mut owner_end, net) = network(64, 8400, 4, [Faults::default(); 2]);
     let mut owner = Owner::new(vec![([1; 32], object(1000, 2))]);
     let mut client = client(&pool, &releases, client_end);
     client.session(0);
@@ -556,7 +556,7 @@ fn leases_outlive_poll_timeout_cancel_and_close() {
     let source = object(90_000, 5);
     let pool = receive_pool();
     let releases = releases();
-    let (client_end, mut owner_end, net) = network(64, 8384, 5, [Faults::default(); 2]);
+    let (client_end, mut owner_end, net) = network(64, 8400, 5, [Faults::default(); 2]);
     let mut owner = Owner::new(vec![([1; 32], source.clone())]);
     let mut held = Vec::new();
     let mut client = client(&pool, &releases, client_end);
@@ -640,7 +640,7 @@ fn an_absent_owner_yields_bounded_outcomes() {
     let pool = receive_pool();
     let releases = releases();
     {
-        let (client_end, _owner_end, _net) = network(64, 8384, 6, [Faults::default(); 2]);
+        let (client_end, _owner_end, _net) = network(64, 8400, 6, [Faults::default(); 2]);
         let mut client = client(&pool, &releases, client_end);
         client.session(0);
         let mut turn = 0;
@@ -653,7 +653,7 @@ fn an_absent_owner_yields_bounded_outcomes() {
             (u64::from(CONFIG.bootstrap_attempts) + 1) * CONFIG.bootstrap_retry_us / 100 + 2;
         assert!(turn <= bound, "failed at turn {turn}, bound {bound}");
     }
-    let (client_end, mut owner_end, net) = network(64, 8384, 7, [Faults::default(); 2]);
+    let (client_end, mut owner_end, net) = network(64, 8400, 7, [Faults::default(); 2]);
     let mut owner = Owner::new(vec![([1; 32], object(500_000, 6))]);
     let mut client = client(&pool, &releases, client_end);
     client.session(0);
@@ -707,7 +707,7 @@ fn an_absent_owner_yields_bounded_outcomes() {
 fn a_session_change_ends_old_requests() {
     let pool = receive_pool();
     let releases = releases();
-    let (client_end, mut owner_end, net) = network(64, 8384, 8, [Faults::default(); 2]);
+    let (client_end, mut owner_end, net) = network(64, 8400, 8, [Faults::default(); 2]);
     let mut owner = Owner::new(vec![]);
     let mut client = client(&pool, &releases, client_end);
     client.session(0);
@@ -750,7 +750,7 @@ fn a_session_change_ends_old_requests() {
 fn a_restarted_owner_reusing_the_epoch_replaces_the_session() {
     let pool = receive_pool();
     let releases = releases();
-    let (client_end, mut owner_end, net) = network(64, 8384, 12, [Faults::default(); 2]);
+    let (client_end, mut owner_end, net) = network(64, 8400, 12, [Faults::default(); 2]);
     let mut owner = Owner::new(vec![]);
     let mut client = client(&pool, &releases, client_end);
     client.session(0);
@@ -807,7 +807,7 @@ fn a_refused_send_goes_out_at_its_deadline() {
 fn refused_sends(at: u64, at_deadline: bool) {
     let pool = receive_pool();
     let releases = releases();
-    let (client_end, mut owner_end, net) = network(64, 8384, 9, [Faults::default(); 2]);
+    let (client_end, mut owner_end, net) = network(64, 8400, 9, [Faults::default(); 2]);
     let mut owner = Owner::new(vec![]);
     let mut client = client(&pool, &releases, client_end);
     let refusing = Faults {
@@ -897,7 +897,7 @@ fn refused_sends(at: u64, at_deadline: bool) {
 fn a_refused_put_waits_one_upload_retry_not_one_fetch_retry() {
     let pool = receive_pool();
     let releases = releases();
-    let (client_end, mut owner_end, net) = network(64, 8384, 9, [Faults::default(); 2]);
+    let (client_end, mut owner_end, net) = network(64, 8400, 9, [Faults::default(); 2]);
     let mut owner = Owner::new(vec![]);
     let config = ClientConfig {
         fetch: FetchConfig {
@@ -938,7 +938,7 @@ fn a_refused_put_waits_one_upload_retry_not_one_fetch_retry() {
 fn a_due_put_frame_is_sent_beside_a_full_get_batch() {
     let pool = receive_pool();
     let releases = releases();
-    let (client_end, mut owner_end, net) = network(64, 8384, 9, [Faults::default(); 2]);
+    let (client_end, mut owner_end, net) = network(64, 8400, 9, [Faults::default(); 2]);
     let mut owner = Owner::new(vec![([1; 32], object(2_000_000, 9))]);
     let mut client = client_with(
         &pool,
@@ -1059,7 +1059,7 @@ fn put_shape_member(
     let releases = releases();
     let shared = crate::storage::owner_fixture::arena(4);
     let sources = super::memory::sources(&shared, 4, &mut EngineBudget::new(1 << 20)).unwrap();
-    let (client_end, mut owner_end, net) = network(64, 8384, 41, [Faults::default(); 2]);
+    let (client_end, mut owner_end, net) = network(64, 8400, 41, [Faults::default(); 2]);
     let mut owner = Owner::new(vec![]);
     let memory = ClientMemory {
         receive: &pool,
@@ -1358,7 +1358,7 @@ fn an_ack_past_the_prepared_count_once_received_changes_nothing() {
 fn a_put_frame_past_the_send_sequence_counts_as_dropped() {
     let pool = receive_pool();
     let releases = releases();
-    let (client_end, mut owner_end, net) = network(64, 8384, 9, [Faults::default(); 2]);
+    let (client_end, mut owner_end, net) = network(64, 8400, 9, [Faults::default(); 2]);
     let mut owner = Owner::new(vec![]);
     let mut client = client(&pool, &releases, client_end);
     client.session(0);
@@ -1391,7 +1391,7 @@ fn a_put_frame_past_the_send_sequence_counts_as_dropped() {
 fn a_get_past_the_send_sequence_ends_with_its_session() {
     let pool = receive_pool();
     let releases = releases();
-    let (client_end, mut owner_end, net) = network(64, 8384, 8, [Faults::default(); 2]);
+    let (client_end, mut owner_end, net) = network(64, 8400, 8, [Faults::default(); 2]);
     let mut owner = Owner::new(vec![]);
     let mut client = client(&pool, &releases, client_end);
     client.session(0);
@@ -1562,7 +1562,7 @@ fn a_poll_sends_its_request_frames_together_and_keeps_refused_ones_due() {
     let source = object(20_000, 11);
     let pool = receive_pool();
     let releases = releases();
-    let (client_end, mut owner_end, net) = network(64, 8384, 10, [Faults::default(); 2]);
+    let (client_end, mut owner_end, net) = network(64, 8400, 10, [Faults::default(); 2]);
     let mut owner = Owner::new(vec![([1; 32], source.clone())]);
     let (transport, limits) = Throttled::new(client_end);
     let mut client = client(&pool, &releases, transport);
@@ -1672,7 +1672,7 @@ fn a_poll_sends_its_request_frames_together_and_keeps_refused_ones_due() {
 fn steady_state_client_paths_allocate_nothing() {
     let pool = receive_pool();
     let releases = releases();
-    let (client_end, mut owner_end, net) = network(64, 8384, 8, [Faults::default(); 2]);
+    let (client_end, mut owner_end, net) = network(64, 8400, 8, [Faults::default(); 2]);
     let mut owner = Owner::new(vec![([1; 32], object(40_000, 8))]);
     let mut client = client(&pool, &releases, client_end);
     let mut turn = 0;
@@ -1898,7 +1898,7 @@ fn a_refused_initialization_returns_the_transport_it_was_given() {
 fn a_replayed_ready_leaves_an_opening_alone() {
     let pool = receive_pool();
     let releases = releases();
-    let (client_end, mut owner_end, net) = network(64, 8384, 11, [Faults::default(); 2]);
+    let (client_end, mut owner_end, net) = network(64, 8400, 11, [Faults::default(); 2]);
     let mut owner = Owner::new(vec![]);
     let mut client = client(&pool, &releases, client_end);
     client.session(0);
@@ -1942,7 +1942,7 @@ fn a_replayed_ready_leaves_an_opening_alone() {
 fn a_confirm_gets_its_own_resends() {
     let pool = receive_pool();
     let releases = releases();
-    let (client_end, mut owner_end, net) = network(64, 8384, 13, [Faults::default(); 2]);
+    let (client_end, mut owner_end, net) = network(64, 8400, 13, [Faults::default(); 2]);
     let mut owner = Owner::new(vec![]);
     let mut client = client(&pool, &releases, client_end);
     client.session(0);
@@ -2015,7 +2015,7 @@ fn older_boot_hello(owner: &Owner, nonce: [u8; 16], sequence: u64) -> Vec<u8> {
 fn a_stale_older_boot_hello_cannot_wedge_the_opening() {
     let pool = receive_pool();
     let releases = releases();
-    let (client_end, mut owner_end, net) = network(64, 8384, 31, [Faults::default(); 2]);
+    let (client_end, mut owner_end, net) = network(64, 8400, 31, [Faults::default(); 2]);
     let mut owner = Owner::new(vec![]);
     let mut client = client(&pool, &releases, client_end);
     let stale = older_boot_hello(&owner, [0x0D; 16], 1);
@@ -2063,7 +2063,7 @@ fn a_stale_older_boot_hello_cannot_wedge_the_opening() {
 fn close_sends_cancels_in_place_of_a_pending_opening() {
     let pool = receive_pool();
     let releases = releases();
-    let (client_end, mut owner_end, net) = network(64, 8384, 14, [Faults::default(); 2]);
+    let (client_end, mut owner_end, net) = network(64, 8400, 14, [Faults::default(); 2]);
     let mut owner = Owner::new(vec![([1; 32], object(500_000, 14))]);
     let (transport, limits) = Throttled::new(client_end);
     let mut client = client(&pool, &releases, transport);
@@ -2137,7 +2137,7 @@ fn a_pool_below_the_ring_plus_a_batch_is_refused() {
         };
         let mut budget = EngineBudget::new(1 << 24);
         budget.charge(PRIOR_USE).unwrap();
-        let (mut end, _, _) = network(64, 8384, 0, [Faults::default(); 2]);
+        let (mut end, _, _) = network(64, 8400, 0, [Faults::default(); 2]);
         end.set_ring(ring);
         assert_eq!(end.rx_ring() as usize, ring);
         let started = Client::initialize(CONFIG, memory, end, &keys(), 1, &mut budget);
@@ -2187,7 +2187,7 @@ fn a_retired_receive_buffer_leaves_the_control_reserve_unchanged() {
             routes: routes(),
         };
         let mut budget = EngineBudget::new(1 << 24);
-        let (mut end, _, _) = network(64, 8384, 0, [Faults::default(); 2]);
+        let (mut end, _, _) = network(64, 8400, 0, [Faults::default(); 2]);
         end.set_ring(8);
         let started = Client::initialize(CONFIG, memory, end, &keys(), 1, &mut budget);
         assert_eq!(
@@ -2211,7 +2211,7 @@ fn the_ring_stays_full_while_the_application_holds_every_grant() {
     let source = object(150_000, 61);
     let pool = super::packet::test_pool(40, 16).unwrap();
     let releases = releases();
-    let (mut client_end, mut owner_end, net) = network(64, 8384, 61, [Faults::default(); 2]);
+    let (mut client_end, mut owner_end, net) = network(64, 8400, 61, [Faults::default(); 2]);
     client_end.set_ring(8);
     let mut owner = Owner::new(vec![([1; 32], source.clone())]);
     let mut client = client(&pool, &releases, client_end);
@@ -2293,7 +2293,7 @@ fn the_ring_stays_full_while_the_application_holds_every_grant() {
 fn gets_beyond_the_negotiated_slot_cap_are_refused_locally() {
     let pool = receive_pool();
     let releases = releases();
-    let (client_end, mut owner_end, net) = network(64, 8384, 21, [Faults::default(); 2]);
+    let (client_end, mut owner_end, net) = network(64, 8400, 21, [Faults::default(); 2]);
     let mut owner = Owner::new(vec![([1; 32], object(20_000, 21))]);
     owner.sessions = Sessions::new(
         Role::Owner,
@@ -2343,7 +2343,7 @@ fn gets_beyond_the_negotiated_slot_cap_are_refused_locally() {
 fn a_late_challenge_resumes_the_opening() {
     let pool = receive_pool();
     let releases = releases();
-    let (client_end, mut owner_end, net) = network(64, 8384, 22, [Faults::default(); 2]);
+    let (client_end, mut owner_end, net) = network(64, 8400, 22, [Faults::default(); 2]);
     let mut owner = Owner::new(vec![]);
     let mut client = client(&pool, &releases, client_end);
     client.session(0);
@@ -2422,7 +2422,7 @@ fn a_late_challenge_resumes_the_opening() {
 fn close_sends_every_cancel_beyond_one_batch() {
     let pool = receive_pool();
     let releases = releases();
-    let (client_end, mut owner_end, net) = network(64, 8384, 23, [Faults::default(); 2]);
+    let (client_end, mut owner_end, net) = network(64, 8400, 23, [Faults::default(); 2]);
     let mut owner = Owner::new(vec![([1; 32], object(500_000, 23))]);
     let memory = ClientMemory {
         receive: &pool,
@@ -2530,7 +2530,7 @@ fn a_pool_of_short_buffers_is_refused() {
 fn close_after_a_blocked_poll_sends_the_cancels() {
     let pool = receive_pool();
     let releases = releases();
-    let (client_end, mut owner_end, net) = network(64, 8384, 24, [Faults::default(); 2]);
+    let (client_end, mut owner_end, net) = network(64, 8400, 24, [Faults::default(); 2]);
     let mut owner = Owner::new(vec![([1; 32], object(500_000, 24))]);
     let (transport, limits) = Throttled::new(client_end);
     let mut client = client(&pool, &releases, transport);
@@ -2567,7 +2567,7 @@ fn every_put_kind_reaching_the_client_is_dropped_with_counters_only() {
     let source = object(20_000, 5);
     let pool = receive_pool();
     let releases = releases();
-    let (client_end, mut owner_end, net) = network(64, 8384, 9, [Faults::default(); 2]);
+    let (client_end, mut owner_end, net) = network(64, 8400, 9, [Faults::default(); 2]);
     let mut owner = Owner::new(vec![([1; 32], source.clone())]);
     let mut client = client(&pool, &releases, client_end);
     client.session(0);
@@ -2713,7 +2713,7 @@ fn silent_client<'m>(
     releases: &'m Releases,
     config: ClientConfig,
 ) -> (Client<'m, LinkEnd<'m>>, Rc<RefCell<Net<'m>>>) {
-    let (client_end, _owner_end, net) = network(64, 8384, 51, [Faults::default(); 2]);
+    let (client_end, _owner_end, net) = network(64, 8400, 51, [Faults::default(); 2]);
     (client_with(pool, releases, client_end, config), net)
 }
 
@@ -2764,7 +2764,7 @@ fn a_client_without_timers_reports_none_at_the_first_and_last_timestamps() {
     assert_eq!(idle.next_deadline_us(), None, "client-timers-absent-zero");
     drop(idle);
 
-    let (client_end, mut owner_end, net) = network(64, 8384, 52, [Faults::default(); 2]);
+    let (client_end, mut owner_end, net) = network(64, 8400, 52, [Faults::default(); 2]);
     let mut owner = Owner::new(vec![([1; 32], object(100, 52))]);
     let mut client = client(&pool, &releases, client_end);
     client.session(0);
@@ -2813,7 +2813,7 @@ fn a_client_without_timers_reports_none_at_the_first_and_last_timestamps() {
 fn a_client_reports_the_earliest_timer_across_gets_and_puts() {
     let pool = receive_pool();
     let releases = releases();
-    let (client_end, mut owner_end, net) = network(64, 8384, 53, [Faults::default(); 2]);
+    let (client_end, mut owner_end, net) = network(64, 8400, 53, [Faults::default(); 2]);
     let mut owner = Owner::new(vec![]);
     let config = ClientConfig {
         fetch: FetchConfig {
@@ -2869,7 +2869,7 @@ fn a_client_reports_the_earliest_timer_across_gets_and_puts() {
 fn a_poll_at_the_last_timestamp_acts_on_each_core_only_for_its_own_requests() {
     let pool = receive_pool();
     let releases = releases();
-    let (client_end, mut owner_end, net) = network(64, 8384, 55, [Faults::default(); 2]);
+    let (client_end, mut owner_end, net) = network(64, 8400, 55, [Faults::default(); 2]);
     let mut owner = Owner::new(vec![]);
     // Retries every `u64::MAX` microseconds leave each request's timer at its deadline.
     let config = ClientConfig {
@@ -2964,7 +2964,7 @@ fn bootstrap_resends_hold_at_zero_and_at_the_largest_limit() {
 fn bootstrap_counts_failed_sends_and_restarts_at_a_challenge() {
     let pool = receive_pool();
     let releases = releases();
-    let (client_end, mut owner_end, net) = network(64, 8384, 54, [Faults::default(); 2]);
+    let (client_end, mut owner_end, net) = network(64, 8400, 54, [Faults::default(); 2]);
     let mut owner = Owner::new(vec![]);
     let config = ClientConfig {
         bootstrap_retry_us: 1_000,
@@ -3039,7 +3039,7 @@ fn a_get_data_body_altered_on_path_is_dropped_before_delivery() {
     let source = object(20_000, 89);
     let pool = receive_pool();
     let releases = releases();
-    let (client_end, mut owner_end, net) = network(64, 8384, 89, [Faults::default(); 2]);
+    let (client_end, mut owner_end, net) = network(64, 8400, 89, [Faults::default(); 2]);
     let mut owner = Owner::new(vec![([1; 32], source.clone())]);
     let mut client = client(&pool, &releases, client_end);
     client.session(0);
@@ -3154,7 +3154,7 @@ fn a_data_frame_sealed_over_a_wrong_body_crc_is_no_admitted_frame_of_its_get() {
     let source = object(12_000, 89);
     let pool = receive_pool();
     let releases = releases();
-    let (client_end, mut owner_end, net) = network(64, 8384, 89, [Faults::default(); 2]);
+    let (client_end, mut owner_end, net) = network(64, 8400, 89, [Faults::default(); 2]);
     let mut owner = Owner::new(vec![([1; 32], source.clone())]);
     let mut client = client(&pool, &releases, client_end);
     client.session(0);
@@ -3203,7 +3203,7 @@ fn a_fragment_the_window_refuses_is_dropped_without_a_body_crc_failure() {
     let source = object(12_000, 89);
     let pool = receive_pool();
     let releases = releases();
-    let (client_end, mut owner_end, net) = network(64, 8384, 89, [Faults::default(); 2]);
+    let (client_end, mut owner_end, net) = network(64, 8400, 89, [Faults::default(); 2]);
     let mut owner = Owner::new(vec![([1; 32], source.clone())]);
     let mut client = client(&pool, &releases, client_end);
     client.session(0);
@@ -3268,7 +3268,7 @@ fn a_data_frame_sealed_over_a_wrong_body_crc_is_dropped_in_each_position_of_a_pa
         let source = object(3 * FRAGMENT, 89);
         let pool = receive_pool();
         let releases = releases();
-        let (client_end, mut owner_end, net) = network(64, 8384, 89, [Faults::default(); 2]);
+        let (client_end, mut owner_end, net) = network(64, 8400, 89, [Faults::default(); 2]);
         let mut owner = Owner::new(vec![([1; 32], source.clone())]);
         let mut client = client(&pool, &releases, client_end);
         client.session(0);
@@ -3351,7 +3351,7 @@ fn a_wanted_fragment_under_the_kept_key_takes_no_second_crc_pass() {
     let source = object(4 * FRAGMENT_LEN as usize, 89);
     let pool = receive_pool();
     let releases = releases();
-    let (client_end, mut owner_end, net) = network(64, 8384, 89, [Faults::default(); 2]);
+    let (client_end, mut owner_end, net) = network(64, 8400, 89, [Faults::default(); 2]);
     let mut owner = Owner::new(vec![([1; 32], source.clone())]);
     let mut client = client(&pool, &releases, client_end);
     client.session(0);
@@ -3490,7 +3490,7 @@ fn every_logical_request_reconciles_to_one_account_and_a_dropped_one_fails() {
     let source = object(20_000, 9);
     let pool = receive_pool();
     let releases = releases();
-    let (client_end, mut owner_end, net) = network(64, 8384, 9, [Faults::default(); 2]);
+    let (client_end, mut owner_end, net) = network(64, 8400, 9, [Faults::default(); 2]);
     let mut owner = Owner::new(vec![([1; 32], source)]);
     let mut client = client(&pool, &releases, client_end);
     let early = client.get_intended([1; 32], 0, 1 << 20, 0, 0, 1_000_000);
@@ -3741,7 +3741,7 @@ fn restarted_owner_history(
 ) -> (u64, super::client::PollReport, u64, u64) {
     let pool = receive_pool();
     let releases = releases();
-    let (client_end, mut owner_end, net) = network(64, 8384, 12, [Faults::default(); 2]);
+    let (client_end, mut owner_end, net) = network(64, 8400, 12, [Faults::default(); 2]);
     let mut owner = Owner::new(vec![]);
     let mut client = client(&pool, &releases, client_end);
     client.session(0);
@@ -3838,7 +3838,7 @@ fn a_cancel_queued_under_a_lost_session_with_another_epoch_is_dropped_unsent() {
 fn a_put_control_frame_past_the_send_sequence_ends_the_sessions_gets() {
     let pool = receive_pool();
     let releases = releases();
-    let (client_end, mut owner_end, net) = network(64, 8384, 13, [Faults::default(); 2]);
+    let (client_end, mut owner_end, net) = network(64, 8400, 13, [Faults::default(); 2]);
     let mut owner = Owner::new(vec![]);
     let mut client = client(&pool, &releases, client_end);
     client.session(0);
@@ -3881,7 +3881,7 @@ fn a_put_data_frame_past_the_send_sequence_ends_the_sessions_gets() {
     let releases = releases();
     let shared = crate::storage::owner_fixture::arena(4);
     let sources = super::memory::sources(&shared, 4, &mut EngineBudget::new(1 << 20)).unwrap();
-    let (client_end, mut owner_end, net) = network(64, 8384, 14, [Faults::default(); 2]);
+    let (client_end, mut owner_end, net) = network(64, 8400, 14, [Faults::default(); 2]);
     let mut owner = Owner::new(vec![]);
     let memory = ClientMemory {
         receive: &pool,
@@ -4069,7 +4069,7 @@ fn a_ready_for_a_shard_the_full_table_does_not_hold_leaves_the_session_unrouted(
     use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration, Tenure};
     let pool = receive_pool();
     let releases = releases();
-    let (client_end, mut owner_end, net) = network(64, 8384, 15, [Faults::default(); 2]);
+    let (client_end, mut owner_end, net) = network(64, 8400, 15, [Faults::default(); 2]);
     let mut owner = Owner::new(vec![]);
     let capacity = std::num::NonZeroU32::new(1).unwrap();
     let full = std::sync::Arc::new(
@@ -4201,7 +4201,7 @@ fn pinned_session<'m>(
     Rc<RefCell<Net<'m>>>,
     u64,
 ) {
-    let (client_end, mut owner_end, net) = network(64, 8384, 3, [Faults::default(); 2]);
+    let (client_end, mut owner_end, net) = network(64, 8400, 3, [Faults::default(); 2]);
     let mut owner = Owner::new(vec![([1; 32], object(40_000, 5))]);
     let mut client = pinned_client(pool, releases, client_end);
     client.session(0);

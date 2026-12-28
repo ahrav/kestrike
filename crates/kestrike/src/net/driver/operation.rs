@@ -795,10 +795,11 @@ impl Operation {
                     return None;
                 }
                 let total = u64::from(metadata_len) + u64::from(body_len);
-                let count = FragmentGeometry::fragments(total);
+                let first = client.put_first(*id)?;
+                let count = FragmentGeometry::cut_fragments(first, total);
                 // One copy a fragment, into a source slot. The owner's READY permits copying into a free source slot; the grant gates sending, not copying. The engine refuses a fragment while it holds no slot for it, and a later turn offers it again. THE REFUSAL'S KIND IS KEPT: where it is `Slots` or `Prefix`, the turn that made this step names the next one within the interval of this endpoint's client, since the device's return of a slot brings no datagram.
                 while u64::from(*supplied) < count {
-                    let range = FragmentGeometry::fragment(*supplied, total);
+                    let range = FragmentGeometry::cut_fragment(first, *supplied, total);
                     let bytes = &buffer[range.start as usize..range.end as usize];
                     if let Err(refused) = client.supply(*id, *supplied, bytes) {
                         *starved =
