@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 104 |
+| Revision | 105 |
 | Status | DRAFT |
 | Outcome | The request is served by one of two operator exits, or it stands with the volume, its generation and its records retained. Nothing is provisioned by this procedure. |
 | Applies to / excludes | A serving owner's flip request (`entries.flip`), a restart or fresh acquisition that parked with a flip request (`Exit::Retire`), and a bring-up that parked on a volume of another format (`entries.metadata` `foreign-format`, [RB-unsupported-volume](RB-blocker.md#a-volume-whose-stored-format-this-build-refuses)). A request whose active volume also reads lost is served here, and step 3 names its exit by the zone's list of impaired and lost volumes, except a `foreign-format` request that [RB-blocker step M1](RB-blocker.md#step-m1-recognise-the-refusal) holds, which step 3 holds at no exit with the volume retained. Only the recorded owner's entry for the active volume with `entries.tenure` matching the shard record's `(g, 2E)` at `E > 0` can put the shard in `RetirementRequested` (`assess` in `failover/zone_loop/plan.rs`). The plan reads `entries.flip` true or, on shared reach, `entries.metadata` `foreign-format` with `entries.serving` present and neither `withdrawn` nor `closed` ahead of the receipt and the volume's health. Without a requesting entry, the plan follows a pending replacement receipt, except an unheld one on shared reach beside an active volume that reads available while the shard record names no spare that awaits its flip (`resumes`, same file): that shard takes the state its own records give it, and its receipt keeps its replace step. If there is also no pending receipt, the usual loss checks can start replacement. Excludes a loss the reconciler judged from EC2 evidence with no retirement request beside it ([RB-correlated-hold](RB-correlated-hold.md)), a planned withdrawal, which keeps the volume, and a single-reach open that ended `other-device` or `blank-device`, which parks with no request ([RB-blocker](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one)). |
@@ -1187,17 +1187,19 @@ later record that closed either. With no such record, or where one of the reads 
     `--eni <ENI>` where that bind took one, with the address and the ENI ID taken from the evidence of that
     bind and not from the record, exits 0 and shows a record of the running boot whose `record:` line names
     the detached volume, that address and that ENI, or `eni.id=none` for a bind that took none, with a
-    `driver:` and an `override:` line for each recorded device. Exit status 0 alone shows no match: a line that
+    `driver:`, an `override:` and a `function:` line for each recorded device. Exit status 0 alone shows no match: a line that
     ends `no read of a device` or `no read of its device` exits 0 as well, confirms no target and is a stop.
-    The read passes at the controller's address only where both of its lines, `driver:` and `override:`,
-    hold `unread:` and end in `No such file or directory`; any other line there is a stop. A `driver:` line
+    The read passes at the controller's address in two cases: both of its lines `driver:` and `override:`
+    hold `unread:` and end in `No such file or directory`; or, over a record of format 5, its `function:`
+    line reads `another one than the bind moved`, where the function that the bind moved left and the release
+    skips the address. Any other read there is a stop. A `driver:` line
     that names a driver, or an
     `override:` line that prints a value, `(null)` among the values, at the controller's
-    address shows a function there, and the read does not show whose function it is: over a record of
-    format 4, and over one of format 5 where it is the bound function, the release refuses it with the
-    record kept, and over a record of format 5 where it is another function the release skips the address.
-    That read is a stop
-    as well, and the detach's approval covers no such controller. The read's lines show the address at the
+    address shows a function there. Where its `function:` line reads `the one that the bind moved`, the
+    volume's controller still stands there, and the release refuses it with the record kept. Where it reads
+    `unstated: the record states no mark`, the record is of format 4, the read does not show whose function
+    it is, and the release refuses it as well. Where it reads `unread:`, the word read no mark.
+    Each of the three is a stop, and the detach's approval covers no such controller. The read's lines show the address at the
     read alone, and a line that holds `unread:` is no proof that the function left.
   - The ENI, where the record names one. The release runs in the host's own network namespace, the one whose
     devices `/sys` shows, and the recorded ENI is the one still attached and stays unmanaged by DHCP, SLAAC

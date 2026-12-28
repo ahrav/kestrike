@@ -25,10 +25,11 @@ use super::fixture::{
     group_of, listened, make_fifo, release as reader_of,
 };
 use super::held_directory::HeldDirectory;
-use super::host::{INSTANCE_MARK, InstanceMark};
+use super::host::{INSTANCE_MARK, InstanceMark, Kernel};
 use super::identity::{ControllerIdentity, IdentityError};
 use super::kind::DeviceRequest;
 use super::mappings::{Mappings, Marks};
+use super::record_reads::{Asked, Sysfs, record_reads};
 use super::replay_control::ahead_of;
 use super::unused_again_tests::{NEXT_TRY, ROUNDS, SECOND_READING, Step, WALK_ROUND, under};
 use crate::exact_child;
@@ -2014,4 +2015,47 @@ fn a_release_keeps_the_record_where_another_mark_stands_and_the_host_admits_no_r
     let outcome = world.run(&refusing, Op::Release(Owner::A), true);
     kept(&world, &before, &outcome, X, "a pair with no identity row");
     assert_eq!(world.release(Owner::A, true), taken(X, false));
+}
+
+fn inspected(world: &World) -> Vec<String> {
+    let asked = Asked::new(world.dir(Owner::A), V1, X, None).unwrap();
+    let read = |read: Sysfs<'_>| match read {
+        Sysfs::Link(path) => fs::read_link(path).map(|to| to.to_str().unwrap().to_owned()),
+        Sysfs::Text(path) => fs::read_to_string(path),
+    };
+    let mut out = Vec::new();
+    record_reads(&world.fixture.host, &asked, read, &mut out).unwrap();
+    let text = String::from_utf8(out).unwrap();
+    text.lines().map(str::to_owned).collect()
+}
+
+#[test]
+fn the_inspector_s_read_tells_another_function_at_the_address_from_the_one_the_bind_moved() {
+    let mut world = World::new();
+    world.bound(Owner::A, false);
+    let own = inspected(&world);
+    assert_eq!(inspected(&world), own, "control: the unchanged function");
+    world.leave(X);
+    world.attach(V2, X);
+    let kernel = FakeKernel::new(&world.fixture.host);
+    let host = &world.fixture.host;
+    for (path, value) in [
+        (host.pci(X).join("driver_override"), "vfio-pci"),
+        (host.unbind_file("nvme"), X),
+        (host.bind_file("vfio-pci"), X),
+    ] {
+        Kernel::write(&kernel, &path, value).unwrap();
+    }
+    let other = inspected(&world);
+    assert_ne!(
+        own, other,
+        "another volume's function on vfio-pci reads as the bound one"
+    );
+    assert_eq!(other[..4], own[..4], "the four lines of the good bind");
+    let moved = format!("{X} function: the one that the bind moved");
+    let another = format!("{X} function: another one than the bind moved");
+    assert_eq!((&own[4..], &other[4..]), (&[moved][..], &[another][..]));
+    world.unmark(Owner::A);
+    let unstated = format!("{X} function: unstated: the record states no mark");
+    assert_eq!(inspected(&world)[4..], [unstated], "a record of format 4");
 }
