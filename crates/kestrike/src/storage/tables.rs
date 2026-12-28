@@ -639,6 +639,17 @@ impl Tables<'_> {
         }
     }
 
+    /// Counts the record of `slot`, which leaves Filling by its publication,
+    /// in: a slot of one extent was counted out in the part of that extent's
+    /// first unit when it was installed, and a slot of several extents was
+    /// not counted.
+    #[inline(always)]
+    pub(crate) fn record_in(&mut self, slot: usize) {
+        if let Held::Direct(locator) = self.held(slot) {
+            self.extents().record_in(locator.start_unit());
+        }
+    }
+
     /// Moves `payload` resident bytes to retired in the raw-byte ledger.
     ///
     /// # Panics

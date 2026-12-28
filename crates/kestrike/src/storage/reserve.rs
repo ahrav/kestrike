@@ -554,6 +554,8 @@ pub(super) fn install_filling(
     record.set_locator(locator);
     if let Some(Held::Direct(extent)) = Held::decode(locator) {
         live.place.link(slot, extent.start_unit());
+        // The slot's record is out until the slot leaves Filling.
+        tables.extents().record_out(extent.start_unit());
     }
     // The record's tail, so every gate holder derives the payload the
     // ledger names from the slot's own tables until the return.
@@ -729,6 +731,9 @@ pub(crate) fn return_extent(
     }
     if let Held::Direct(locator) = tables.held(slot) {
         pool.place.unlink(slot, locator.start_unit());
+        if phase == HeldPhase::Reserved {
+            tables.extents().record_in(locator.start_unit());
+        }
     }
     // The record's locator, fixed since the claim, names what the allocator
     // and, for a sequence, the arena take back; an extent whose units are not all held is corrupt, and the
