@@ -1951,9 +1951,9 @@ The restart schedule alone steps `settle`: the searches of the other schedules
 run close to their time limit without it. So no search holds a settling start
 beside a second host's first acquisition at the next generation, which one
 directed run holds, beside a foreign attachment, or ahead of a standby's
-takeover. The restart schedule's
-six searches report 8,631,770 distinct states with the step, where they
-reported 6,327,461. Every other schedule keeps its counts.
+takeover. The restart schedule's six searches report 9,827,428 distinct states
+with the step, where they reported 6,327,461. Every other schedule keeps its
+counts.
 
 [The settlement's table](../crates/kestrike-tools/src/quint_check/tenure/settle.rs)
 declares six cases, the last of the family:
