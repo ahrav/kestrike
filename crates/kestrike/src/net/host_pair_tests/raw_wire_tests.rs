@@ -2710,8 +2710,9 @@ fn a_samples_directory_that_is_not_opened_leaves_the_file_under_its_second_name(
 /// second name's removal is refused here, behind a link that was made: the final name is removed again, the
 /// file stands whole under its second name, and the sentence says that the name is removed and its directory
 /// synced. Where the final name's removal is refused as well, the name stands and the sentence says that it
-/// may. The removals are the case's own, which refuse an entry by its path; the link, the directory's handle
-/// and its syncs are the file system's.
+/// may. Where the directory's sync behind that removal fails, the sentence says that the removal is not
+/// settled. The removals are the case's own, which refuse an entry by its path, and so is the sync that
+/// fails; the link, the directory's handle and its other syncs are the file system's.
 #[test]
 fn a_step_that_fails_behind_the_link_takes_the_final_name_back_and_says_whether_it_did() {
     use std::io::Write;
@@ -2728,7 +2729,7 @@ fn a_step_that_fails_behind_the_link_takes_the_final_name_back_and_says_whether_
         true => held("second"),
         false => std::fs::remove_file(entry),
     };
-    let refused = named(&second, &samples, second_held).unwrap_err();
+    let refused = named(&second, &samples, second_held, std::fs::File::sync_all).unwrap_err();
     assert_eq!(
         refused,
         "the samples file's final name is not settled: the second name is held; the name is removed again \
@@ -2744,12 +2745,21 @@ fn a_step_that_fails_behind_the_link_takes_the_final_name_back_and_says_whether_
         b"a run's lines\n",
         "the file keeps its second name"
     );
+    // The same with a sync of the directory that fails behind the final name's removal: the refusal says
+    // that the removal is not settled.
+    let unsynced = |_: &std::fs::File| Err(std::io::Error::other("the directory takes no sync"));
+    let refused = named(&second, &samples, second_held, unsynced).unwrap_err();
+    assert_eq!(
+        refused,
+        "the samples file's final name is not settled: the second name is held; the name may still stand, \
+         since its removal is not settled either: the directory takes no sync"
+    );
     // Both removals are refused: the link stands.
     let both_held = |entry: &Path| match entry == second {
         true => held("second"),
         false => held("final"),
     };
-    let refused = named(&second, &samples, both_held).unwrap_err();
+    let refused = named(&second, &samples, both_held, std::fs::File::sync_all).unwrap_err();
     assert_eq!(
         refused,
         "the samples file's final name is not settled: the second name is held; the name may still stand, \
@@ -2762,6 +2772,65 @@ fn a_step_that_fails_behind_the_link_takes_the_final_name_back_and_says_whether_
     );
     assert_eq!(std::fs::read(&second).unwrap(), b"a run's lines\n");
     cleared(&[&samples, &second], &[&dir]).unwrap();
+}
+
+/// A sync that fails behind the second name's removal leaves the samples file under its final name, its one
+/// name: a run that passed keeps its samples. The removal is the file system's, and the directory's sync is the
+/// case's own, which fails. The refusal says that the file stands under that name alone with its directory
+/// not synced, the file holds its bytes there, and its second name is gone. A step that took the final name
+/// back there would remove the file's only name.
+#[test]
+fn a_sync_that_fails_behind_the_removal_keeps_the_samples_file_under_its_final_name() {
+    use std::io::Write;
+    let dir = scratch("raw-wire-unsynced");
+    let samples = dir.join("wire.samples");
+    let second = placed_below(&samples, |_| Ok(())).unwrap();
+    let mut file = created(&second).unwrap();
+    file.write_all(b"a run's lines\n").unwrap();
+    drop(file);
+    let removed = |entry: &std::path::Path| std::fs::remove_file(entry);
+    let unsynced = |_: &std::fs::File| Err(std::io::Error::other("the directory takes no sync"));
+    let refused = named(&second, &samples, removed, unsynced).unwrap_err();
+    assert_eq!(
+        refused,
+        "the samples file's final name is not settled: the directory takes no sync; the file stands under \
+         that name alone, and its directory is not synced"
+    );
+    assert_eq!(
+        std::fs::read(&samples).unwrap(),
+        b"a run's lines\n",
+        "the file keeps its one name"
+    );
+    let gone = second.symlink_metadata();
+    assert!(
+        gone.is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound),
+        "the second name is removed"
+    );
+    cleared(&[&samples], &[&dir]).unwrap();
+}
+
+/// A second name that is no entry at its removal, as behind another process that removed it between the link
+/// and that step, leaves the final name the file's one name: the step goes on to the sync and passes, and the
+/// file holds its bytes under the final name. The removal here is the case's own: it removes the entry and
+/// reports that it found none. A step that took the final name back for that error would remove the file's
+/// only name.
+#[test]
+fn a_second_name_that_is_gone_at_its_removal_leaves_the_final_name_standing() {
+    use std::io::Write;
+    let dir = scratch("raw-wire-gone");
+    let samples = dir.join("wire.samples");
+    let second = placed_below(&samples, |_| Ok(())).unwrap();
+    let mut file = created(&second).unwrap();
+    file.write_all(b"a run's lines\n").unwrap();
+    drop(file);
+    let gone = |entry: &std::path::Path| {
+        std::fs::remove_file(entry)?;
+        Err(std::io::Error::from(std::io::ErrorKind::NotFound))
+    };
+    let settled = named(&second, &samples, gone, std::fs::File::sync_all);
+    assert_eq!(settled, Ok(()));
+    assert_eq!(std::fs::read(&samples).unwrap(), b"a run's lines\n");
+    cleared(&[&samples], &[&dir]).unwrap();
 }
 
 /// The samples file's flush hands the buffered lines to the file and then syncs the file, and reports a sync that
@@ -3639,8 +3708,9 @@ fn the_rows_storage_is_reserved_ahead_of_the_run_and_bounds_each_part() {
 
 /// SPAN: a row's span runs from its send on. A hit whose last datagram is received at the clock read of its
 /// send is a row `ok` of span zero. A hit whose last datagram is received at a clock read below its send, which
-/// a clock that only rises does not give, is no row of span zero: it marks its part, and the run refuses the
-/// part once it ended, with none of its rows written.
+/// a clock that only rises does not give, is no row of span zero: it marks its part on the pinger. A run
+/// holds each clock read to the read before it, so its pinger ends no row below its send: the run refuses the
+/// part in which a read fell, once it ended, with none of its rows written.
 #[test]
 fn a_row_that_ends_at_a_clock_read_below_its_send_ends_the_run_with_its_part() {
     let ((mut near, mut far), _probes) = ends();
@@ -3664,8 +3734,8 @@ fn a_row_that_ends_at_a_clock_read_below_its_send_ends_the_run_with_its_part() {
     assert!(pinger.outlasted, "a clock read below the send is no span");
     drop(pinger);
     // A run whose clock reads below the open part's begin from its fourth read to its eleventh, behind the send
-    // of the part's first request at its third: the datagram that ends the exchange is read below its send,
-    // the part runs to its end under a clock that rises again, and the run is refused with the header alone
+    // of the part's first request at its third: each of those reads counts as the third, the part runs to its
+    // end under a clock that rises again, and the run is refused for the read that fell, with the header alone
     // written.
     let ((mut pinger, responder), _probes) = ends();
     let responder = RefCell::new(responder);
@@ -3684,10 +3754,54 @@ fn a_row_that_ends_at_a_clock_read_below_its_send_ends_the_run_with_its_part() {
     let ended = run(&mut pinger, inputs, rows, &clock, scripted, &mut out);
     assert_eq!(
         ended.unwrap_err(),
-        "a row of the part open ended below its send or more than 4294967295 microseconds behind it, a span its stamp does not hold"
+        "a clock read stood below the read before it, at the part open or ahead of it"
     );
     let text = String::from_utf8(out).unwrap();
     assert_eq!(text, header(PLAN_SHA256, TAPE_SHA256) + "\n");
+}
+
+/// Whether the pinger of `probe`'s end has sent a request of a rate part: a hit behind its first ask.
+fn rated(probe: &Probe) -> bool {
+    let stamps = probe.stamps.borrow();
+    let asked = stamps.iter().position(|stamp| stamp.0 == ASK);
+    asked.is_some_and(|at| {
+        let behind = &stamps[at..];
+        behind.iter().any(|stamp| matches!(stamp.0, HIT | HELD))
+    })
+}
+
+/// SPAN: the clock's guard holds the reads of a rate part as it holds the open part's. The run's clock rises a
+/// millisecond a read, against a responder that answers, through the open part and the opening ask of the
+/// part `hit-1`. The three reads behind the send of that part's first request stand at zero, below the part's
+/// begin, and the clock rises again behind them. The part runs to its end by reads that never fall, and the
+/// run ends with that part's name, the open part's ten lines written and no line of `hit-1`. A rate loop that
+/// took a turn's read below its begin would count the part's time from the later read to the earlier one.
+#[test]
+fn a_clock_read_below_the_read_before_it_in_a_rate_part_ends_the_run_with_that_part() {
+    let ((mut pinger, responder), probes) = ends();
+    let responder = RefCell::new(responder);
+    let (reads, low) = (Cell::new(0_u64), Cell::new(0));
+    let clock = || {
+        responder.borrow_mut().answer();
+        let read = reads.replace(reads.get() + 1) * 1000;
+        if rated(&probes[0]) && low.get() < 3 {
+            low.set(low.get() + 1);
+            return 0;
+        }
+        read
+    };
+    let mut out = Vec::new();
+    let inputs = (&plan(), &tape(), COMMIT);
+    let rows = reserved(&plan(), &tape()).unwrap();
+    let ended = run(&mut pinger, inputs, rows, &clock, scripted, &mut out);
+    assert_eq!(
+        ended.unwrap_err(),
+        "a clock read stood below the read before it, at the part hit-1 or ahead of it"
+    );
+    assert_eq!(low.get(), 3, "three reads fell");
+    let text = String::from_utf8(out).unwrap();
+    assert_eq!(text.lines().count(), 11, "the header and the open part");
+    assert!(!text.contains("hit-1") && text.ends_with('\n'));
 }
 
 /// SPAN: a row's stamp holds a span of `u32::MAX` microseconds at the most. An exchange found lost exactly that
@@ -3749,6 +3863,47 @@ fn a_row_that_ends_further_behind_its_send_than_its_stamp_holds_ends_the_run_wit
         [HEADER_LEN; 8],
         "the open part ran to its last row"
     );
+}
+
+/// SPAN: a rate part whose row its stamp does not hold is refused as the open part is, with its own name and
+/// none of its rows written. The run's clock rises a millisecond a read, against a responder that answers,
+/// through the open part and the opening ask of the part `hit-1`. From the read behind the send of that
+/// part's first request it stands 2^32 microseconds further: the turn that finds the exchange lost ends it
+/// more than a stamp holds behind its send. The run ends with that part's sentence, and the samples hold the
+/// header and the open part's ten lines alone. A run that refused the open part alone would write the part
+/// `hit-1` with that row and go on.
+#[test]
+fn a_row_of_a_rate_part_that_its_stamp_does_not_hold_ends_the_run_with_that_part() {
+    let ((mut pinger, responder), probes) = ends();
+    let responder = RefCell::new(responder);
+    let reads = Cell::new(0_u64);
+    let clock = || {
+        responder.borrow_mut().answer();
+        let read = reads.replace(reads.get() + 1) * 1000;
+        if rated(&probes[0]) {
+            read + (1 << 32)
+        } else {
+            read
+        }
+    };
+    let mut out = Vec::new();
+    let inputs = (&plan(), &tape(), COMMIT);
+    let rows = reserved(&plan(), &tape()).unwrap();
+    let ended = run(&mut pinger, inputs, rows, &clock, scripted, &mut out);
+    assert_eq!(
+        ended.unwrap_err(),
+        "a row of the part hit-1 ended below its send or more than 4294967295 microseconds behind it, a span its stamp does not hold"
+    );
+    let text = String::from_utf8(out).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.len(), 11, "the header and the open part's ten lines");
+    assert_eq!(lines[0], header(PLAN_SHA256, TAPE_SHA256));
+    assert!(lines[1].starts_with("{\"part\":\"open\",\"depth\":0,"));
+    assert!(lines[10].starts_with("{\"part\":\"open\",\"end_us\":"));
+    assert!(!text.contains("hit-1") && text.ends_with('\n'));
+    let asks = probes[0].stamps.borrow();
+    let asks = asks.iter().filter(|stamp| stamp.0 == ASK).count();
+    assert_eq!(asks, 1, "the part's opening ask and no ask behind it");
 }
 
 /// EXCHANGE: a second copy of a request starts no run again behind another pinger's request. A pinger's hit of
@@ -4166,6 +4321,47 @@ fn the_open_part_ends_where_a_due_request_is_not_taken_for_a_minute_with_none_in
 {"part":"open","end_us":91000000}
 "#;
     assert_eq!(String::from_utf8(out).unwrap(), expected);
+}
+
+/// SPAN: the minute counts one unbroken wait with no exchange in flight. Over a transport that takes nothing at
+/// its first 80 sends, 40 seconds of turns, the first request is taken then and answered. The second request
+/// is due 45 seconds behind the part's begin, and the transport takes nothing at the 80 sends from there, 40
+/// seconds more, and takes the request then. The two waits hold 79 seconds together and fewer than 40 each,
+/// with an exchange and turns that owe no request between them, so the part ends with both rows. A minute
+/// counted from the first wait's first turn would end the part inside the second wait.
+#[test]
+fn the_minute_with_none_in_flight_counts_one_unbroken_wait() {
+    let ((mut near, far), probes) = ends();
+    let far = RefCell::new(far);
+    probes[0].caps.borrow_mut().extend([0; 80]);
+    let now = Cell::new(0_u64);
+    // Each clock read stands a quarter of a second behind the one before, and the responder takes its turn
+    // ahead of it. At the read of 44 seconds, with nothing in flight and no request due, the transport is set
+    // to take nothing at its next 80 sends.
+    let clock = || {
+        if now.get() == 44_000_000 {
+            probes[0].caps.borrow_mut().extend([0; 80]);
+        }
+        far.borrow_mut().answer();
+        assert!(now.get() < 120_000_000, "the part goes on past two minutes");
+        now.replace(now.get() + 250_000)
+    };
+    let mut pinger = Pinger::new(&mut near, vec![8076], storage(4));
+    let rows = [row(0, 0, 0), row(45_000_000, 1, 0)];
+    let span = pinger.open(4, &rows, &clock).unwrap();
+    let mut out = Vec::new();
+    let open = Beside::Open(&rows);
+    part(&mut out, ("open", 0), span, &pinger.rows, &open).unwrap();
+    let expected = r#"{"part":"open","depth":0,"begin_us":0}
+[0,40500000,41000000,"hit",0,"ok"]
+[45000000,85250000,85750000,"hit",0,"ok"]
+{"part":"open","end_us":86000000}
+"#;
+    assert_eq!(String::from_utf8(out).unwrap(), expected);
+    assert!(
+        probes[0].caps.borrow().is_empty(),
+        "the transport refused 80 sends in each wait"
+    );
 }
 
 /// One storage holds a part's rows: the rows of `saturation_s` at 300,000 a second or the open part's rows,

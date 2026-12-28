@@ -324,7 +324,7 @@ fn a_failed_read_of_the_look_refuses_the_first_format_and_writes_nothing() {
         let before = store.borrow().clone();
         let mut faulted = false;
         let run = soaked_with(&store, session_at(1, 2), |control| {
-            if let (false, Some(token)) = (faulted, read_tokens(control).get(2).copied()) {
+            if let (false, Some(token)) = (faulted, read_tokens(control).get(4).copied()) {
                 control.fault(
                     token,
                     Fault::Status(crate::storage::DeviceStatus::Kernel(-5)),
@@ -332,7 +332,10 @@ fn a_failed_read_of_the_look_refuses_the_first_format_and_writes_nothing() {
                 faulted = true;
             }
         });
-        assert!(faulted, "the look's first read follows the two root probes");
+        assert!(
+            faulted,
+            "the look's first read follows the two root probes and their second reads"
+        );
         assert_eq!(run.failure, REFUSED, "{fill:?}");
         assert_eq!(run.writes, 0, "{fill:?}");
         assert!(*store.borrow() == before, "{fill:?}: a byte changed");

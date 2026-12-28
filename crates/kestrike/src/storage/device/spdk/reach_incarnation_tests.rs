@@ -250,6 +250,8 @@ fn opens_cold_then_warm_twice(kind: (usize, DeviceKind), bdf: &str, keeps: bool)
     );
     warm(&behind_drop, 6, &arm);
     assert_eq!(connects, RESTARTED, "{arm}");
+    assert_eq!(behind_drop.custody, Some("driver"), "{arm}");
+    wrote_nothing_behind(&behind_drop, store, &format!("{arm}: the second stop"));
     let missing = (Outcome::Missing, Vec::new());
     assert_eq!(
         behind_drop.fetched,
@@ -382,6 +384,8 @@ fn refused_twice_then_cold(wrong: Wrong, kind: (usize, DeviceKind), bdf: &str) {
     relabel(&entry.serial);
     let (right, connects) = device.start(&[Step::Fills(9), Step::Gets(9), Step::Names]);
     assert_eq!(right.exit, Exit::Stopped, "{arm}: {:?}", right.open);
+    assert_eq!(right.custody, Some("driver"), "{arm}");
+    wrote_nothing_behind(&right, store, &format!("{arm}: the stop"));
     assert!(
         matches!(&right.open, Opening::Cold(_, a) if a.get() == 4),
         "{arm}: {:?}",

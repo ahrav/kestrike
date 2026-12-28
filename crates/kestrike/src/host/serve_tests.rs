@@ -33,8 +33,8 @@ use crate::storage::warm_sim::{
     suffix_block, tenure_replacing,
 };
 use crate::storage::{
-    BufferArena, CaptureEntry, EngineBudget, IO_UNIT, MetadataOutcome, Operation, PoolKind,
-    Readiness, Storage, WorkBudget,
+    BufferArena, CaptureEntry, EngineBudget, HostGrant, IO_UNIT, MetadataOutcome, Operation,
+    PoolKind, Readiness, Storage, WorkBudget,
 };
 
 /// The bytes of object `n`: four metadata bytes, then a body of `fill`.
@@ -219,7 +219,12 @@ impl Wire {
     }
 
     pub(crate) fn pool(&self) -> PacketPool<'_> {
-        PacketPool::new(&self.packets, PoolKind::PacketReceive, 8).expect("a packet pool")
+        self.reserving(8)
+    }
+
+    /// The pool reserves `reserve` packets for control traffic.
+    pub(crate) fn reserving(&self, reserve: u32) -> PacketPool<'_> {
+        PacketPool::new(&self.packets, PoolKind::PacketReceive, reserve).expect("a packet pool")
     }
 }
 
@@ -255,6 +260,7 @@ pub(crate) fn attachment(storage: &Storage<TestPlatform>) -> Attachment<'_, Test
         storage,
         clock: ScriptedClock::trusted(),
         depth: DEPTH,
+        grant: HostGrant::UNSTATED,
         tick: TICK,
     }
 }
@@ -1044,7 +1050,7 @@ fn bring_up_case(case: Case, drive: Drive) -> (Ended, Target) {
 fn a_bring_up_driven_turn_by_turn_ends_where_bring_up_ends() {
     for (case, pinned) in [
         (Case::Warm, (15, 0, 1)),
-        (Case::Fresh, (42, 3, 1)),
+        (Case::Fresh, (44, 3, 1)),
         (Case::Damaged, (10, 0, 1)),
         (Case::Unrecorded, (3, 0, 1)),
     ] {
@@ -1157,7 +1163,7 @@ fn accepted_reads(control: &SimControl) -> Vec<(u64, u32)> {
     reads
 }
 
-fn cold_store() -> Shared {
+pub(crate) fn cold_store() -> Shared {
     cold_store_at(4)
 }
 

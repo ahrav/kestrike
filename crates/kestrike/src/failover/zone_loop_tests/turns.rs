@@ -1301,12 +1301,9 @@ fn five_detaches_that_stay_listed_leave_a_standby_need_s_attach_its_turn_at_one_
     attach_beside_five_listed_detaches(1);
 }
 
-/// A ranked `Replace` step reserves one of the tick's two calls, leaving one for `Detach` requests.
-/// Shard 5 holds an issued receipt whose layout the provider refuses, so its `Replace` step keeps a call.
-/// Each tick sends one detach request; the four remaining `Detach` steps wait `Budget`.
-/// Each five-tick round sends one detach request per shard.
-#[test]
-fn a_replacement_s_kept_call_leaves_five_listed_detaches_one_request_a_tick() {
+/// Shard 5 holds an issued receipt whose layout the provider refuses, so its ranked `Replace` step keeps one of
+/// each tick's two calls.
+fn five_detaches_beside_a_kept_call() -> Cell {
     let mut cell = five_detaches_listed(2);
     let held = crate::failover::sim::layout();
     let wide = Layout {
@@ -1317,6 +1314,16 @@ fn a_replacement_s_kept_call_leaves_five_listed_detaches_one_request_a_tick() {
     cell.fixture.world.provider.refuses = Some(SettleError::Ambiguous);
     let token = cell.shard(5);
     issued_at(&mut cell, &token, wide, true);
+    cell
+}
+
+/// A ranked `Replace` step reserves one of the tick's two calls, leaving one for `Detach` requests.
+/// Shard 5 holds an issued receipt whose layout the provider refuses, so its `Replace` step keeps a call.
+/// Each tick sends one detach request; the four remaining `Detach` steps wait `Budget`.
+/// Each five-tick round sends one detach request per shard.
+#[test]
+fn a_replacement_s_kept_call_leaves_five_listed_detaches_one_request_a_tick() {
+    let mut cell = five_detaches_beside_a_kept_call();
     let reads = cell.fixture.world.provider.reads;
     let mut turns: Vec<Vec<u32>> = Vec::new();
     for tick in 1..=10 {
@@ -1336,12 +1343,45 @@ fn a_replacement_s_kept_call_leaves_five_listed_detaches_one_request_a_tick() {
         turns.push(detaches);
     }
     assert!(turns.iter().all(|sent| sent.len() == 1), "{turns:?}");
-    for round in turns.chunks(5) {
+    for round in turns.windows(5) {
         let mut sent: Vec<u32> = round.iter().flatten().copied().collect();
         sent.sort_unstable();
         assert_eq!(sent, [1, 2, 3, 4, 5], "{turns:?}");
     }
     assert!(cell.fixture.world.provider.reads > reads);
+}
+
+fn shard_writes_since(cell: &Cell, from: usize) -> Vec<u32> {
+    let written = |event: &Event| match event {
+        Event::Write(Key::Shard(of)) => (1..=5).find(|number| shard(*number) == *of),
+        _ => None,
+    };
+    let events = cell.fixture.world.events();
+    events[from..].iter().filter_map(written).collect()
+}
+
+/// The `Detach` step checks the shared calls ahead of its shard record's write-back. A restarted loop holds an
+/// empty set of confirmed entries, so each `Detach` step owes that write-back ahead of its first request. Each
+/// tick sends at most one detach request and writes a shard record only on that shard's first request after the
+/// restart.
+#[test]
+fn a_detach_that_waits_on_the_kept_call_keeps_its_write_back_for_the_tick_of_its_request() {
+    let mut cell = five_detaches_beside_a_kept_call();
+    cell.restart();
+    let mut confirmed: Vec<u32> = Vec::new();
+    for tick in 1..=10 {
+        let from = cell.fixture.world.events().len();
+        cell.tick();
+        let (detaches, _) = calls_since(&cell, from);
+        assert!(detaches.len() <= 1, "tick {tick}: {detaches:?}");
+        let first: Vec<u32> = (detaches.iter().copied())
+            .filter(|number| !confirmed.contains(number))
+            .collect();
+        assert_eq!(shard_writes_since(&cell, from), first, "tick {tick}");
+        confirmed.extend(first);
+    }
+    confirmed.sort_unstable();
+    assert_eq!(confirmed, [1, 2, 3, 4, 5]);
 }
 
 /// CALL-ROTATION's place for a detach never requested, at one call a tick. Shard 2's first standby was lost and
@@ -2341,6 +2381,64 @@ fn an_attach_step_that_alarms_on_an_unbound_entry_leaves_its_shard_s_repeat_deta
         turns.push(calls_since(&cell, from));
     }
     assert_eq!(turns, vec![(vec![1], 0); 4]);
+}
+
+/// The scene of the case above with an enrolled slot host in the successor's place. The named standby's process
+/// stops, the plan reserves a successor, and the successor enrolls beside the standby it displaces. Its instance
+/// then leaves the volume's listing, so the plan holds its `Attach` step, and the named standby's live entry
+/// binds no instance, so that step alarms on the record's bindings ahead of any request. The step runs in the
+/// fourth band, behind the shard's repeat detach, which keeps its call on each tick. An order that asks the
+/// record of the slot host as of an unnamed, enrolled host reads no alarm, runs the step first, and the step's
+/// alarm stops the detach on every tick.
+#[test]
+fn an_attach_step_of_a_displacing_slot_host_that_alarms_leaves_its_shard_s_repeat_detach_its_call()
+{
+    let mut config = config_of(8);
+    config.detach_settle_us = config.tick_us;
+    let bounds = config.validate_under_settle_floor(0).unwrap();
+    let mut cell = Cell::with(12, 1, true, bounds.with_calls(2));
+    cell.fixture.waiting = true;
+    cell.run_until(400, Cell::designated);
+    (cell.fixture.world.faults.detach).extend([DetachFault::Lingers; 256]);
+    let first = cell.shard(1).standby.unwrap();
+    cell.lose(first.get());
+    cell.run_until(300, |cell| {
+        let named = cell.shard(1).standby;
+        let replaced = named.is_some_and(|named| named != first);
+        replaced && cell.volume(1).ended(first) && !cell.zone.detach_turns.is_empty()
+    });
+    let second = cell.shard(1).standby.unwrap();
+    cell.drops = false;
+    cell.fixture.stopped.insert((second.get(), 1));
+    cell.run_until(60, |cell| {
+        slot_host(cell, 1).is_some_and(|host| host != second)
+    });
+    let third = slot_host(&cell, 1).unwrap();
+    assert!(third != second && third != first, "{third:?}");
+    cell.fixture.stopped.insert((third.get(), 1));
+    cell.run_until(40, |cell| cell.volume(1).enrolled(third).is_some());
+    assert!(cell.volume(1).enrolled(third).is_some());
+    assert_eq!(cell.shard(1).standby, Some(second));
+    let active = cell.shard(1).active;
+    cell.fixture.world.detach(active, instance(third.get()));
+    cell.fixture.stopped.remove(&(third.get(), 1));
+    plant_volume(&cell, 1, |held| {
+        let seq = held.live(second).unwrap();
+        let entry = held.events.iter_mut().find(|event| event.seq == seq);
+        entry.unwrap().instance = None;
+    });
+    let attaches = |step: &Step| matches!(*step, Step::Attach { host, .. } if host == third);
+    let mut turns = Vec::new();
+    for _ in 0..4 {
+        let from = cell.fixture.world.events().len();
+        let (_, outcomes) = cell.tick();
+        let attach = outcomes.iter().find(|outcome| attaches(&outcome.step));
+        let attach = attach.map(|outcome| (outcome.verdict, outcome.reply));
+        assert_eq!(attach, Some((Verdict::Alarm(Reason::Binding), None)));
+        turns.push(calls_since(&cell, from));
+    }
+    assert_eq!(turns, vec![(vec![1], 0); 4]);
+    assert_eq!(cell.shard(1).standby, Some(second));
 }
 
 /// Shard 2's `End` can return `Wait(Unknown)` on a tick when the same shard sends its retry. Shard 3's survey

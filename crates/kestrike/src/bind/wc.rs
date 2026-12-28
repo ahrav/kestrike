@@ -84,8 +84,9 @@ pub struct WcManifest {
 #[derive(Clone, PartialEq, Eq)]
 pub enum WcError {
     /// A field is missing, repeated, unknown, empty or malformed, or the
-    /// manifest has a non-root owner or grants group or other users write
-    /// permission.
+    /// manifest has a non-root owner, grants group or other users write
+    /// permission, or resides on a file system whose type `local_fs::local`
+    /// rejects. `WcManifest::read` returns `Manifest("file system")` for that rejection.
     Manifest(&'static str),
     /// `step` identifies the manifest file operation that failed.
     ManifestFile {

@@ -64,7 +64,7 @@ trusted_base:
   - the archive pins the worker binary and the files it records beside it
   - the validator freeze pins the Rust modules the validator reaches and its listed build inputs; other modules linked into the tools binary lie outside this validator freeze
   - the campaign binary, the installed Rust toolchain, the AWS CLI and gh float
-  - the installed probe_fence.py that writes each fence receipt floats
+  - the tool probe-fence that writes each fence receipt, bash scripts/tool.sh probe-fence LEDGER FENCE, is built by scripts/tool.sh from the working tree, and its root crates/kestrike-tools/src/tools/probe_fence.rs lies outside frozen_paths and outside both build digests, so a commit can change what writes a fence receipt and neither a freeze check nor a digest reports it; the approval policy stops such a change for the owner before the tool runs
   - the installed render_loop.py and vacuity_check.py float
   - the simulated datagram links both apply each link fault and write its record, so the injection oracle of ks-cluster-link-faults reads the injector's own report
   - ruled by the workstream's lead on the owner's delegation of 25 November 2026, OQ-6 of #297: each invariant row whose property.source.ref cites docs/agents/simulation.md, An agreed property, place 2, stands as property.agreed owner because an existing profile judges its rule text

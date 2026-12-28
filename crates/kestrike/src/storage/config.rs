@@ -653,6 +653,11 @@ impl ValidatedConfig {
         self.geometry.payload_units().saturating_sub(charge)
     }
 
+    #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+    pub fn place_bytes(&self) -> usize {
+        super::place::PlaceLists::bytes(self.volume.slot_count, self.geometry.payload_units())
+    }
+
     /// The structural floor of `low_units` for an owner admitting `promises`
     /// PUTs: `R + promises × Cmax + T`, with `R` the clean reserve, `Cmax`
     /// the largest object's charged units, which validation checks as its

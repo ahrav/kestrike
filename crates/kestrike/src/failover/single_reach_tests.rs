@@ -535,7 +535,12 @@ fn a_cut_creation_s_shard_is_created_under_a_new_volume_name_and_its_fresh_start
             let principal = AsProvisioner(store.clone());
             let client = Client::open(principal, MemLog::default()).unwrap();
             let layout = fresh_fixture::volume_record().layout;
-            Reconciler::new(client).create_first(record, layout, ERA)
+            Reconciler::new(client).create_first(
+                record,
+                layout,
+                ERA,
+                Some(fresh_fixture::holder().instance),
+            )
         };
         let stored = || store.0.borrow().current(&Key::Volume(cut.active)).cloned();
         for arm in [Arm::Pass, Arm::Pass, Arm::Unavailable] {
@@ -1281,6 +1286,15 @@ fn lands(store: &Shared, landed: Lands) {
             ..held
         },
     };
+    if landed == Lands::Suffix {
+        assert!(matches!(
+            other.replace(&read, next),
+            Err(crate::storage::store::StoreError::Successor(
+                crate::failover::records::SuccessorRule::Ancestry
+            ))
+        ));
+        return crate::storage::store_tests::overwrite(store, &read, &next);
+    }
     other.replace(&read, next).unwrap();
 }
 
@@ -2486,6 +2500,7 @@ fn single_reach_check_enroll_refused_for_an_altered_pair() {
             host,
             pair: pinned,
             attach: 0,
+            limits: None,
         }],
         ..fresh_fixture::volume_record()
     };
@@ -3349,7 +3364,13 @@ fn a_confirm_reread_that_names_a_suffix_and_no_checkpoint_refuses_suffix_only() 
             .unwrap(),
             ..*read.value()
         };
-        other.replace(&read, suffixed).unwrap();
+        assert!(matches!(
+            other.replace(&read, suffixed),
+            Err(crate::storage::store::StoreError::Successor(
+                crate::failover::records::SuccessorRule::Ancestry
+            ))
+        ));
+        crate::storage::store_tests::overwrite(&writer, &read, &suffixed);
     });
     let before = fences(&store);
     let raced = std::rc::Rc::new(Cell::new(0));

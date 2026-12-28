@@ -896,6 +896,9 @@ fn a_lost_owners_fence_waits_for_the_standby_s_nomination() {
         let (_, outcomes) = cell.tick();
         assert!(!outcomes.iter().any(owner_step(owner)), "{outcomes:?}");
     }
+    let successor = cell.shard(1).standby.unwrap();
+    assert_ne!(successor, standby);
+    let standby = successor;
     let nominated_from = cell.now_us;
     let seen = run(&mut cell, Some(standby), TICKS, |cell| {
         marked(&cell.volume(1), owner)
@@ -1853,7 +1856,12 @@ fn plant_front(cell: &mut Cell, front: &[Planted], behind: &[Planted]) {
         for (&(kind, n, bound), attach) in front.iter().zip(0..) {
             if kind == EventKind::Attach && bound {
                 let (host, pair) = (Host::new(n).unwrap(), pair(n as u8, 1, attach + 1));
-                held.pairs.push(RecordedPair { host, pair, attach });
+                held.pairs.push(RecordedPair {
+                    host,
+                    pair,
+                    attach,
+                    limits: None,
+                });
             }
         }
     });
@@ -2749,6 +2757,7 @@ fn an_owner_instance_a_paired_bystander_holds_through_the_directory_behind_its_m
                     host: third,
                     pair,
                     attach,
+                    limits: None,
                 });
                 held.push(marker, third, ERA).unwrap();
             });
@@ -3573,9 +3582,17 @@ fn a_landed_flip_gives_the_owner_s_end_back_to_the_takeover_fence() {
                 ..displaced_pair
             },
             attach: own,
+            limits: None,
         };
-        held.pairs
-            .extend([own, RecordedPair { host, pair, attach }]);
+        held.pairs.extend([
+            own,
+            RecordedPair {
+                host,
+                pair,
+                attach,
+                limits: None,
+            },
+        ]);
     });
     plant_shard(&cell, |record| {
         record.attempts = 1;

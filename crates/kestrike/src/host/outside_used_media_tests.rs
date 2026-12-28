@@ -310,3 +310,6 @@ fn a_second_record_over_untouched_media_of_a_two_tenure_record_restarts_warm_on_
 
 #[path = "outside_first_format_guard_tests.rs"]
 mod first_format_guard;
+
+#[path = "single_reach_used_media_tests.rs"]
+mod single_reach;
