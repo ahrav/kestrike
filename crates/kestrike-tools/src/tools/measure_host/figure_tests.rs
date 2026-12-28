@@ -3,7 +3,9 @@ use std::io::ErrorKind;
 use std::os::unix::fs::symlink;
 
 use super::super::unit::in_host_time;
-use super::{COUNT_MAX, Latency, P50, P99, QUANTILES, idle, ranked};
+use super::{
+    Burst, COUNT_MAX, Latency, P50, P99, PhaseName, QUANTILES, Requests, Shared, idle, ranked,
+};
 use crate::paths::tests::Scratch;
 
 #[test]
@@ -23,6 +25,45 @@ fn an_owner_is_idle_under_one_tenth_of_an_even_share_also_where_most_owners_are(
     assert_eq!(idle(&[20, 1]), Some(1));
     assert_eq!(idle(&[800, 1, 1, 1]), Some(1));
     assert_eq!(idle(&[0, 0]), Some(0));
+}
+
+fn read(burst: Burst, end_us: u64) -> Option<(u64, u128, u128)> {
+    let mut shared = Shared {
+        name: PhaseName::Load,
+        spans: vec![(1_000_000, end_us), (400_000, 40_000_000)],
+        bytes: Vec::new(),
+        requests: Requests::default(),
+        burst,
+        settled_bytes: 0,
+        ended: Vec::new(),
+    };
+    for (end_us, bytes) in [
+        (21_000_000, 40),
+        (1_500_000, 700),
+        (26_000_000, 60),
+        (20_999_999, 200),
+    ] {
+        shared.count(end_us, bytes);
+    }
+    let settled = shared.settled();
+    settled.map(|settled| (settled.begin_us, settled.bytes, settled.bytes_per_s))
+}
+
+#[test]
+fn a_settled_rate_leaves_out_the_burst_s_seconds_and_asks_five_behind_them() {
+    let burst = Burst::Seconds(20);
+    assert_eq!(read(burst, 26_000_000), Some((21_000_000, 100, 20)));
+    assert_eq!(read(burst, 25_999_999), None);
+    assert_eq!(read(burst, 2_000_000), None);
+}
+
+#[test]
+fn a_settled_rate_leaves_out_the_burst_s_bytes_in_the_order_in_which_they_ended() {
+    let ends = [700, 701, 900, 1_000].map(|bytes| read(Burst::Bytes(bytes), 30_000_000));
+    let first = Some((1_500_000, 300, 10));
+    let second = Some((20_999_999, 100, 11));
+    assert_eq!(ends, [first, second, second, None]);
+    assert_eq!(read(Burst::Bytes(1_001), 40_000_000), None);
 }
 
 #[test]

@@ -1,5 +1,5 @@
 use super::command::Call;
-use super::figure::{Figures, Latency, Shared};
+use super::figure::{Burst, Figures, Latency, Requests, Shared};
 use super::unit::{Refusal, Unit, listed};
 use crate::measure::judge::Verdict;
 use crate::measure::samples::PhaseName;
@@ -55,9 +55,27 @@ fn phase(shared: &Shared, figures: &Figures) -> String {
         ("latency".to_owned(), object(split))
     });
     let ((begin_us, end_us), total) = (shared.window(), shared.total());
+    let settled = shared.settled().map(|settled| {
+        let (seconds, bytes) = match settled.burst {
+            Burst::Seconds(seconds) => (Some(seconds), None),
+            Burst::Bytes(bytes) => (None, Some(bytes)),
+        };
+        object(members! {
+            "burst_s": or_null(seconds), "burst_bytes": or_null(bytes),
+            "begin_us": settled.begin_us, "bytes": settled.bytes,
+            "bytes_per_s": settled.bytes_per_s,
+        })
+    });
+    let Requests {
+        all,
+        refused,
+        failed,
+    } = shared.requests;
+    let requests = object(members! { "all": all, "refused": refused, "failed": failed });
     let own = members! {
         "phase": quoted(shared.name.word()), "begin_us": begin_us, "end_us": end_us,
         "owners": listed(owners), "bytes": total, "bytes_per_s": shared.rate(total),
+        "settled": or_null(settled), "requests": requests,
     };
     object(own.into_iter().chain(split))
 }

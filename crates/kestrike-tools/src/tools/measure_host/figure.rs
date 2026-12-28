@@ -14,6 +14,7 @@ const SAMPLES: &str = "cell-samples";
 const SAMPLES_MAX_BYTES: u64 = 1 << 33;
 const MICROS: u64 = 1_000_000;
 const SHARED: [PhaseName; 3] = [PhaseName::Load, PhaseName::Steady, PhaseName::Saturation];
+const COUNTED_LEAST_US: u64 = 5 * MICROS;
 const QUANTILES: [(&str, Quantile); 3] = [("p50", P50), ("p90", P90), ("p99", P99)];
 
 fn refused(why: impl Display) -> Refusal {
@@ -89,6 +90,30 @@ pub(super) struct Shared {
     pub(super) name: PhaseName,
     spans: Vec<(u64, u64)>,
     pub(super) bytes: Vec<u128>,
+    pub(super) requests: Requests,
+    burst: Burst,
+    settled_bytes: u128,
+    ended: Vec<(u64, u64)>,
+}
+
+#[derive(Default)]
+pub(super) struct Requests {
+    pub(super) all: u64,
+    pub(super) refused: u64,
+    pub(super) failed: u64,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Burst {
+    Seconds(u64),
+    Bytes(u64),
+}
+
+pub(super) struct Settled {
+    pub(super) burst: Burst,
+    pub(super) begin_us: u64,
+    pub(super) bytes: u128,
+    pub(super) bytes_per_s: u128,
 }
 
 fn idle(bytes: &[u128]) -> Option<usize> {
@@ -107,6 +132,42 @@ impl Shared {
     fn us(&self) -> u128 {
         let (begin, end) = self.window();
         u128::from(end.saturating_sub(begin))
+    }
+
+    fn count(&mut self, end_us: u64, bytes: u64) {
+        match self.burst {
+            Burst::Bytes(_) => self.ended.push((end_us, bytes)),
+            Burst::Seconds(seconds) => {
+                let behind = end_us.saturating_sub(self.window().0) >= seconds * MICROS;
+                self.settled_bytes += u128::from(if behind { bytes } else { 0 });
+            }
+        }
+    }
+
+    pub(super) fn settled(&self) -> Option<Settled> {
+        let (begin, end) = self.window();
+        let (begin_us, bytes) = match self.burst {
+            Burst::Seconds(seconds) => (begin.checked_add(seconds * MICROS)?, self.settled_bytes),
+            Burst::Bytes(burst) => {
+                let mut ended = self.ended.clone();
+                ended.sort_unstable();
+                let mut left_out = 0;
+                let last = ended.iter().position(|(_, bytes)| {
+                    left_out += u128::from(*bytes);
+                    left_out >= u128::from(burst)
+                })?;
+                let counted = ended[last + 1..].iter();
+                let counted = counted.map(|(_, bytes)| u128::from(*bytes));
+                (ended[last].0, counted.sum())
+            }
+        };
+        let us = end.checked_sub(begin_us)?;
+        (us >= COUNTED_LEAST_US).then(|| Settled {
+            burst: self.burst,
+            begin_us,
+            bytes,
+            bytes_per_s: bytes * u128::from(MICROS) / u128::from(us),
+        })
     }
 
     pub(super) fn total(&self) -> u128 {
@@ -202,6 +263,13 @@ impl Figures {
             name,
             spans: Vec::new(),
             bytes: Vec::new(),
+            requests: Requests::default(),
+            burst: match (name, asked.burst_bytes) {
+                (PhaseName::Load, Some(bytes)) => Burst::Bytes(bytes),
+                _ => Burst::Seconds(asked.burst_s),
+            },
+            settled_bytes: 0,
+            ended: Vec::new(),
         });
         let mut owners = Vec::with_capacity(units.len());
         for (unit, (_, named)) in units.into_iter().zip(&asked.units) {
@@ -219,10 +287,15 @@ impl Figures {
                 for row in rows.iter().filter(held) {
                     let (fill, outcome) = (row.op() == Op::Fill, row.outcome());
                     misses += usize::from(steady && outcome == Outcome::Miss);
+                    let requests = &mut shared.requests;
+                    requests.all += 1;
+                    requests.refused += u64::from(outcome == Outcome::Refused);
+                    requests.failed += u64::from(outcome == Outcome::Error);
                     if !matches!(outcome, Outcome::Hit | Outcome::Acked) {
                         continue;
                     }
                     bytes += u128::from(row.bytes());
+                    shared.count(row.end_us(), row.bytes());
                     if steady {
                         timed.push(Timed {
                             behind_us: [row.start_us(), row.intended_us()]

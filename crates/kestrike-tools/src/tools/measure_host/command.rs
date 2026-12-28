@@ -17,7 +17,8 @@ use crate::tools::measure_pair::published;
 
 const WORKLOAD_MAX_BYTES: u64 = 1 << 20;
 const GENERATOR_PPM: u64 = 250_000;
-const FLAGS: [&str; 8] = [
+const BURST_S: u64 = 20;
+const FLAGS: [&str; 10] = [
     "--owners",
     "--run",
     "--cycle",
@@ -26,12 +27,14 @@ const FLAGS: [&str; 8] = [
     "--executable",
     "--record",
     "--generator-ppm",
+    "--burst-s",
+    "--burst-bytes",
 ];
 
 const USAGE: &str = "\
 usage: measure-host judge --owners N --unit DIR=SERIAL [--unit DIR=SERIAL]... --run RUN
                           --cycle CYCLE --workload FILE --commit COMMIT --executable SHA256
-                          --record FILE [--generator-ppm PPM]
+                          --record FILE [--generator-ppm PPM] [--burst-s N] [--burst-bytes N]
 On the measurement road this tool stands behind kestrike-measure and ahead of measure-trace:
 docs/agents/tools.md, section The measurement road.
 judge gives one figure for the N owners that ran in step on this host in this boot, each one run of
@@ -42,6 +45,10 @@ cell-record to the drive of cell-identity. SERIAL is that drive's serial; for th
 ID reads alike with and without its hyphen. COMMIT is the starter's word, so SHA256, the executable's
 digest as measure-symbols prints it, is held beside it. PPM bounds each owner's generator share, which is
 of saturation alone, 1 to 1000000 and 250000 where unset.
+A drive can serve a burst to the first load that asks for more than it holds. Beside each phase's own rate
+the record states under settled the rate behind the burst: behind --burst-s seconds of the shared window, 5
+to 86400 and 20 where unset, or for load behind the first --burst-bytes bytes that ended in it, where given.
+It is null where fewer than five seconds stand behind them.
 A refusal prints one word, the unit's serial and the reason:
   missing        another count of units than N (no unit); a directory, file or member that is absent, not
                  read, a link or of no known form; an exit other than 0, which is read ahead of the kind,
@@ -83,6 +90,8 @@ pub(super) struct Asked {
     pub(super) executable: String,
     record: PathBuf,
     pub(super) bound_ppm: u64,
+    pub(super) burst_s: u64,
+    pub(super) burst_bytes: Option<u64>,
 }
 
 fn unit(word: &OsString) -> Option<(PathBuf, String)> {
@@ -130,6 +139,16 @@ fn arguments(args: &[OsString]) -> Result<Asked, String> {
     if !(1..=1_000_000).contains(&bound_ppm) {
         return Err("--generator-ppm takes 1 to 1000000".to_owned());
     }
+    let burst = value("--burst-s").map(|_| number("--burst-s"));
+    let burst_s = burst.unwrap_or(Ok(BURST_S))?;
+    if !(5..=86_400).contains(&burst_s) {
+        return Err("--burst-s takes 5 to 86400".to_owned());
+    }
+    let burst = value("--burst-bytes").map(|_| number("--burst-bytes"));
+    let burst_bytes = burst.map_or(Ok(None), |bytes| bytes.map(Some))?;
+    if burst_bytes == Some(0) {
+        return Err("--burst-bytes takes 1 or more".to_owned());
+    }
     let named = |run: &str| {
         let plain = |byte: u8| byte.is_ascii_alphanumeric() || b"._-".contains(&byte);
         (1..=64).contains(&run.len()) && run.bytes().all(plain)
@@ -146,6 +165,8 @@ fn arguments(args: &[OsString]) -> Result<Asked, String> {
         executable: text("--executable", "a lowercase SHA-256", &sha256::is_hex)?,
         record: PathBuf::from(value("--record")?),
         bound_ppm,
+        burst_s,
+        burst_bytes,
     })
 }
 

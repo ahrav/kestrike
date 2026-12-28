@@ -341,6 +341,13 @@ fn two_owners_that_overlap_in_part_give_the_sums_and_quantiles_worked_by_hand() 
             ("phases.0.begin_us", 5_000_357),
             ("phases.0.end_us", 5_003_570),
             ("phases.0.owners.0.bytes", 6_299_648),
+            ("phases.0.requests.all", 14),
+            ("phases.0.requests.refused", 0),
+            ("phases.1.requests.all", 12),
+            ("phases.1.requests.refused", 1),
+            ("phases.2.requests.all", 18),
+            ("phases.2.requests.refused", 2),
+            ("phases.2.requests.failed", 0),
             ("phases.0.owners.1.bytes", 5_246_976),
             ("phases.0.owners.1.bytes_per_s", 1_633_045_751),
             ("phases.0.bytes", 11_546_624),
@@ -385,6 +392,7 @@ fn two_owners_that_overlap_in_part_give_the_sums_and_quantiles_worked_by_hand() 
         ("journal", text("closed")),
         ("run_phases.4", text("refill")),
         ("owners.0.shape_selected", Value::Null),
+        ("phases.2.settled", Value::Null),
         ("owners.1.shape_selected", Value::Bool(true)),
         ("condition", Value::Null),
         ("ceiling", Value::Null),
@@ -465,7 +473,7 @@ fn a_third_owner_bounds_the_window_joins_the_sums_and_is_held_to_each_other() {
 
 #[test]
 fn a_row_that_failed_inside_a_window_counts_in_no_sum() {
-    for outcome in ["\"refused\"", "\"error\""] {
+    for (outcome, [refused, failed]) in [("\"refused\"", [2, 0]), ("\"error\"", [1, 1])] {
         let mut case = Case::new();
         case.units[0].samples = samples("ebs").replace("\"refused\"", outcome);
         case.write();
@@ -478,6 +486,8 @@ fn a_row_that_failed_inside_a_window_counts_in_no_sum() {
                 ("phases.1.owners.0.bytes", 3_149_824),
                 ("phases.1.latency.fills.count", 2),
                 ("phases.2.owners.0.bytes", 6_303_744),
+                ("phases.2.requests.refused", refused),
+                ("phases.2.requests.failed", failed),
                 ("delivered.requests", 10),
             ],
         );
@@ -989,6 +999,8 @@ const FAULTS: &str = r#"--unit | made | --unit takes DIR=SERIAL
 --record | without it | --record is missing
 --generator-ppm | more 0 | --generator-ppm takes 1 to 1000000
 --generator-ppm | more 1000001 | --generator-ppm takes 1 to 1000000
+--burst-s | more 4 | --burst-s takes 5 to 86400
+--burst-bytes | more 0 | --burst-bytes takes 1 or more
 --owners | more 2 | "--owners" repeats
 --made | more 2 | unknown argument "--made""#;
 
