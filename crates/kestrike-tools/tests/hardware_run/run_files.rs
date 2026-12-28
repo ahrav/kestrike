@@ -23,6 +23,7 @@ use std::fs;
 use std::io::Read;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -790,12 +791,45 @@ fn a_role_the_lane_ended_on_a_signal_behind_its_last_case_stays_refused_with_its
     );
 }
 
+/// The interrupter signals a process only where it carries this fixture's state. With the id of a
+/// process that does not, a `sleep` this case starts, in the file the stand-in writes, the helper
+/// ends with a panic and the process lives on. A helper that signals the id it reads ends that
+/// process.
+#[test]
+fn the_interrupter_signals_no_process_that_lacks_the_lane_s_state() {
+    let state = State::new();
+    let root = &state.path;
+    let log = root.join("log.jsonl");
+    fs::write(&log, "{\"kind\": \"exit\"}\n").expect("the log is written");
+    let mut stray = Command::new("/usr/bin/sleep");
+    let mut stray = stray.arg("60").spawn().expect("the stray process starts");
+    let lane = format!("{}\n{}\n", stray.id(), root.display());
+    fs::write(root.join("lane"), lane).expect("the stray process is named");
+    let helped = thread::scope(|scope| {
+        let helper = scope.spawn(|| interrupt_behind_the_case(root, &log));
+        helper.join()
+    });
+    let deadline = Instant::now() + Duration::from_millis(500);
+    let mut ended = None;
+    while ended.is_none() && Instant::now() < deadline {
+        ended = stray.try_wait().expect("the stray process's status reads");
+        thread::sleep(Duration::from_millis(2));
+    }
+    let _ = stray.kill();
+    let _ = stray.wait();
+    assert!(helped.is_err(), "the helper refuses the process");
+    assert_eq!(ended, None, "the stray process took no signal");
+}
+
 /// A credited run's log holds the role's one `end` event, with the status 0, as its last line.
 /// With that line cut from the log the judge refuses the receipt, which the lane wrote as
 /// credited, by a reason that names the log; with the line's status changed to 1 it refuses by
-/// that status; and with the log put back as the run left it the receipt credits again. A judge
-/// that reads no `end` event credits both changed logs, one that takes a log without the event
-/// credits the first, and one that asks only that the event stands credits the second.
+/// that status; with the line whole but for its line feed, as a write that failed ahead of the
+/// line feed leaves it, it refuses as for a log with no such event; and with the log put back as
+/// the run left it the receipt credits again. A judge that reads no `end` event credits each
+/// changed log, one that takes a log without the event credits the first, one that asks only
+/// that the event stands credits the second, and one that takes an event whose line has no end
+/// credits the third.
 #[test]
 fn a_receipt_whose_role_s_end_event_was_cut_from_the_observer_s_log_or_changed_there_is_refused() {
     let (mut state, profile, _, receipt) = credited();
@@ -812,12 +846,12 @@ fn a_receipt_whose_role_s_end_event_was_cut_from_the_observer_s_log_or_changed_t
         .expect("the end event is the log's last line");
     let at = Text::from_os(log.as_os_str()).repr();
     fs::write(&log, cut).expect("the log is written");
-    let reason = format!(
+    let gone = format!(
         "the observer's log {at} holds no end event of the role behind its last case's exit event"
     );
     assert_eq!(
         state.judge(profile, &[&receipt]),
-        refused_by_its_files(profile, &reason),
+        refused_by_its_files(profile, &gone),
         "the role's end event is cut from the observer's log"
     );
     let changed = end.replacen(r#""status": 0"#, r#""status": 1"#, 1);
@@ -830,6 +864,15 @@ fn a_receipt_whose_role_s_end_event_was_cut_from_the_observer_s_log_or_changed_t
         state.judge(profile, &[&receipt]),
         refused_by_its_files(profile, &reason),
         "the end event's status is changed in the observer's log"
+    );
+    let unended = events
+        .strip_suffix('\n')
+        .expect("the log ends with a line feed");
+    fs::write(&log, unended).expect("the log is written");
+    assert_eq!(
+        state.judge(profile, &[&receipt]),
+        refused_by_its_files(profile, &gone),
+        "the end event's line holds no line feed"
     );
     fs::write(&log, &events).expect("the log is written");
     assert_eq!(

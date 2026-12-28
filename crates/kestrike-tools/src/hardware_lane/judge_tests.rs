@@ -4156,6 +4156,225 @@ fn the_first_end_event_behind_a_role_s_last_case_decides_and_holds_the_status_0(
     assert_eq!(judged(&later_args), credited, "the later run, whole");
 }
 
+/// The judge's line for the stopped owner refused by `reason` over its run's files, and nothing
+/// on standard error.
+fn stopped_refused(reason: &str) -> (u8, String, String) {
+    let role = "role owner uncredited by its run's files";
+    let line = format!("spdk-volume-stop: not credited: {role}: {reason}\n");
+    (1, line, String::new())
+}
+
+/// Two runs of the stopped owner under one episode and one artifacts directory: the judge's
+/// arguments ahead of a receipt, each run's receipt path, the log both append to, and the three
+/// lines each run planted there, its two exit events and its `end` event.
+struct TwoRuns {
+    _written: Written,
+    head: Vec<OsString>,
+    receipts: [PathBuf; 2],
+    log: PathBuf,
+    lines: [[String; 3]; 2],
+}
+
+impl TwoRuns {
+    /// The log as the judge's line names it for the receipt at `receipt`: joined from the
+    /// receipt's own directory.
+    fn log_of(&self, receipt: &Path) -> String {
+        let name = self.log.file_name().expect("the log has a name");
+        let run = resolved(receipt.parent().expect("a receipt stands in a directory"));
+        shown(&run.join("..").join("observer").join(name))
+    }
+}
+
+/// `two_runs` lays `earlier` as the stopped owner's receipt of a first run and `later` as that
+/// of a second, in a run directory of its own, each with its run's files.
+fn two_runs(earlier: &Value, later: &Value) -> TwoRuns {
+    let mut written = Written::new();
+    let mut head = stopped_args(&mut written, earlier);
+    let own = PathBuf::from(head.pop().expect("the receipt's path"));
+    let section = object(member(object(earlier), "hardware"));
+    let episode = string(member(section, "episode"));
+    let log = resolved(&written.scratch.0).join(format!("../observer/{episode}.jsonl"));
+    let first = planted_log(&log);
+    let again = lay_run(&written, "again", later);
+    let both = planted_log(&log);
+    let second = both.strip_prefix(&first).expect("the later run's lines");
+    let lines = [first.as_str(), second].map(|run| {
+        let lines: Vec<String> = run.lines().map(str::to_owned).collect();
+        <[String; 3]>::try_from(lines).expect("two exit events and the end event")
+    });
+    TwoRuns {
+        _written: written,
+        head,
+        receipts: [own, again],
+        log,
+        lines,
+    }
+}
+
+/// The start event of the case whose exit event is the line `exit`, as a line of the log: the
+/// same members under the kind `start`, with no status.
+fn started(exit: &str) -> String {
+    let Value::Object(mut event) = parsed(exit) else {
+        panic!("an exit event is an object")
+    };
+    event.insert("kind", Value::String(Text::from("start")));
+    event.remove("status");
+    json::line_sorted(&Value::Object(event))
+}
+
+/// `receipt` with the events of the lines `exits` as the `end` of its recorded cases, in their
+/// order, written as the file `name` beside the receipt at `beside`.
+fn given_exits(receipt: &Value, exits: &[&String], beside: &Path, name: &str) -> PathBuf {
+    let mut given = receipt.clone();
+    for (case, exit) in cases_mut(&mut given).iter_mut().zip(exits) {
+        let Value::Object(event) = parsed(exit) else {
+            panic!("an exit event is an object")
+        };
+        *end_mut(case) = event;
+    }
+    let path = beside.with_file_name(name);
+    fs::write(&path, json::text(&given)).expect("the receipt is written");
+    path
+}
+
+/// The exit events a receipt records must stand in the log in the receipt's order, with no `end`
+/// event of the role between two of them: the stopped owner's receipt, of two cases, credits
+/// beside its run's log, and also with a start event of its second case between the two exit
+/// events, as the lane leaves one. With the first case's exit line moved behind the `end` event
+/// the receipt, unchanged, is refused. Two runs in one log, the earlier ended with 0 and the
+/// later with 5: the later run's receipt that names the earlier run's last exit event as its
+/// last case's is refused; and where the earlier run ended with 5 and the later with 0, so is
+/// the earlier run's receipt that names the later run's last exit event. A judge that holds the
+/// role's end to the last case's exit event alone credits all three.
+#[test]
+fn the_recorded_exit_events_stand_in_the_receipt_s_order_within_one_run_of_the_role() {
+    let earlier = ended(receipt("stopped-owner"));
+    let later = a_later_attempt(&earlier);
+    let runs = two_runs(&earlier, &later);
+    let [[first, last, end], [first_again, last_again, end_again]] = &runs.lines;
+    let [own, again] = &runs.receipts;
+    let judged = |log: String, receipt: &Path| {
+        fs::write(&runs.log, log).expect("the log is written");
+        judged_over(&runs.head, [receipt])
+    };
+    let credited = (0, STOPPED_CREDITED.to_owned(), String::new());
+    let split = |receipt: &Path| {
+        stopped_refused(&format!(
+            "the observer's log {} does not hold the exit events of the receipt's cases in \
+             their order within one run of the role",
+            runs.log_of(receipt)
+        ))
+    };
+    let whole = format!("{first}\n{last}\n{end}\n");
+    assert_eq!(judged(whole, own), credited, "the run's own log");
+    let begun = format!("{first}\n{}\n{last}\n{end}\n", started(last));
+    assert_eq!(judged(begun, own), credited, "the second case's start");
+    let moved = format!("{last}\n{end}\n{first}\n");
+    assert_eq!(
+        judged(moved, own),
+        split(own),
+        "the first exit behind the end"
+    );
+    let five = |end: &String| end.replacen(r#""status": 0"#, r#""status": 5"#, 1);
+    let runs_of = |end: String, end_again: String| {
+        format!("{first}\n{last}\n{end}\n{first_again}\n{last_again}\n{end_again}\n")
+    };
+    let mixed = given_exits(&later, &[first_again, last], again, "mixed.json");
+    assert_eq!(
+        judged(runs_of(end.clone(), five(end_again)), &mixed),
+        split(&mixed),
+        "the later run's receipt with the earlier run's last exit event"
+    );
+    let mixed = given_exits(&earlier, &[first, last_again], own, "mixed.json");
+    assert_eq!(
+        judged(runs_of(five(end), end_again.clone()), &mixed),
+        split(&mixed),
+        "the earlier run's receipt with the later run's last exit event"
+    );
+}
+
+/// The stopped owner's receipt as a run that starts at the clock reading `base` leaves it: each
+/// case with its exit event and a start event of its own, every event with the host
+/// `node.recorded` and a reading, a case's start one ahead of its exit.
+fn stamped(base: u64) -> Value {
+    let mut stamped = ended(receipt("stopped-owner"));
+    for (at, case) in cases_mut(&mut stamped).iter_mut().enumerate() {
+        let reading = base + 2 * u64::try_from(at).expect("a case's place is small");
+        let end = end_mut(case);
+        end.insert("host", Value::String(Text::from("node.recorded")));
+        end.insert("monotonic_ns", Value::Integer((reading + 2).into()));
+        let mut start = end.clone();
+        start.insert("kind", Value::String(Text::from("start")));
+        start.insert("monotonic_ns", Value::Integer((reading + 1).into()));
+        start.remove("status");
+        let Value::Object(case) = case else {
+            panic!("a recorded case is an object")
+        };
+        case.insert("start", Value::Object(start));
+    }
+    stamped
+}
+
+/// A receipt judged alone is held to the order of its own two events: two runs of the stopped
+/// owner in one log, the earlier ended with 0 and the later, a hundred readings on, with 5. The
+/// earlier receipt credits and the later is refused by its `end` event. The later receipt that
+/// keeps its own start events and names the earlier run's exit events is refused: each exit
+/// event reads its host's clock ahead of the start event its case records. The same receipt
+/// keeps the credit the earlier run's `end` event gives it where its start events hold no clock
+/// reading, where it records no start event, and where its start events name another host: the
+/// check compares two stamped events of one host and nothing else. A judge that gives a receipt
+/// judged alone no such reason credits the first of the four.
+#[test]
+fn a_receipt_judged_alone_whose_exit_event_reads_ahead_of_its_start_event_is_refused() {
+    let (earlier, later) = (stamped(0), stamped(100));
+    let runs = two_runs(&earlier, &later);
+    let [[first, last, end], [first_again, last_again, end_again]] = &runs.lines;
+    let [own, again] = &runs.receipts;
+    let five = end_again.replacen(r#""status": 0"#, r#""status": 5"#, 1);
+    let log = format!("{first}\n{last}\n{end}\n{first_again}\n{last_again}\n{five}\n");
+    fs::write(&runs.log, log).expect("the log is written");
+    let judged = |receipt: &Path| judged_over(&runs.head, [receipt]);
+    let credited = (0, STOPPED_CREDITED.to_owned(), String::new());
+    assert_eq!(judged(own), credited, "the earlier run's receipt");
+    let ended = stopped_refused(&format!(
+        "the role ended with the status 5, not 0, by its end event in the observer's log {}",
+        runs.log_of(again)
+    ));
+    assert_eq!(judged(again), ended, "the later run's receipt");
+    let section = object(member(object(&later), "hardware"));
+    let id = string(member(object(&array(member(section, "cases"))[0]), "id"));
+    let ahead = stopped_refused(&format!(
+        "{id} records an exit event that reads its host's clock ahead of its start event"
+    ));
+    let given = given_exits(&later, &[first, last], again, "given.json");
+    assert_eq!(judged(&given), ahead, "the earlier run's exit events");
+    let with_starts = |key: &str, told: &dyn Fn(&Value) -> Value| {
+        let mut other = later.clone();
+        for case in cases_mut(&mut other) {
+            let Value::Object(case) = case else {
+                panic!("a recorded case is an object")
+            };
+            let start = case.get("start").expect("the case records its start");
+            let start = retold(start, key, told);
+            case.insert("start", start);
+        }
+        given_exits(&other, &[first, last], again, "other.json")
+    };
+    let unread = with_starts("monotonic_ns", &|_| Value::Null);
+    assert_eq!(judged(&unread), credited, "start events with no reading");
+    let hosted = with_starts("host", &|_| Value::String(Text::from("node.other")));
+    assert_eq!(judged(&hosted), credited, "start events of another host");
+    let mut unstarted = later.clone();
+    for case in cases_mut(&mut unstarted) {
+        let Value::Object(case) = case else {
+            panic!("a recorded case is an object")
+        };
+        case.insert("start", Value::Null);
+    }
+    let unstarted = given_exits(&unstarted, &[first, last], again, "unstarted.json");
+    assert_eq!(judged(&unstarted), credited, "no start event");
+}
+
 /// A receipt copied out of its run directory has no transcript beside it, and the judge refuses it
 /// by the first transcript of its first case. The log is found from each receipt's own place as
 /// well: with the pair under two artifacts directories, each receipt beside its transcripts and a
