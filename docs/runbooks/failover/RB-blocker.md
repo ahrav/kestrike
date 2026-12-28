@@ -79,10 +79,15 @@ that completed; `entries.missed`, the answers of missing it sent; and `entries.e
 storage's maintenance evicted. Each count starts from zero with the tenure and only rises within it, so a reader
 takes the difference of two entries of one `entries.tenure`, and a count below the last one read belongs to a new
 tenure. Two readings matter. Where `entries.missed` rises while `entries.evicted` stands still, the keys were
-never stored here, or an INVALIDATE or the expiry sweep removed them, or the owner withholds its reads
-(`entries.withheld`). Where both rise, the volume is too small for the stream of keys. A GET that ends with
+never stored here, or an earlier tenure held them and this one started without them (`entries.retention`,
+`entries.metadata`), or an INVALIDATE or the expiry sweep removed them, or the owner withholds its reads
+(`entries.withheld`). Where both rise, the volume can be too small: a stream of keys asked for once reads the
+same. A repeated request's repeated answer counts in `entries.missed` again, a GET whose first extent names
+another key counts there, and a GET of an expired object that the sweep has not yet removed is answered
+`Expired`, which a client takes as a miss and which moves neither count. A GET that ends with
 another status than missing moves neither count. A fourth count, `entries.reports_late`, holds the Reports of the
-serving authority that passed their deadline in the tenure.
+serving authority that a deadline pass of the owner's thread found past their deadline in the tenure; a stall of
+that thread counts a Report that the device answered in time.
 
 ### The health bit of a host
 
