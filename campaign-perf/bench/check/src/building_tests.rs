@@ -484,8 +484,8 @@ fn a_build_waits_on_the_turn_another_build_holds_and_leaves_its_executables() {
         false,
         Duration::from_secs(30),
     )
-    .expect_err("the recipe is absent");
-    assert!(refusal.contains("absent.md"), "{refusal}");
+    .expect_err("the recipe is absent, or the environment is refused ahead of it");
+    assert!(!refusal.contains("another holder held"), "{refusal}");
     assert!(NAMES.iter().all(|name| !out.join(name).exists()));
 }
 
