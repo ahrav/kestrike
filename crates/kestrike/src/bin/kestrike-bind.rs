@@ -8,6 +8,15 @@
 //! A failed diagnostic or
 //! verdict write preserves the exit status.
 //!
+//! `format-set`, as the first argument alone, prints the format set this build declares under the SHA-256 of
+//! the regular file at `/proc/self/exe`, which on the kernel's own `/proc` is the file the kernel started, this
+//! program's own executable where the program is started by its path, in the
+//! form `kestrike-inspect format-set` prints its own
+//! (`kestrike::failover::rollout::print::word`), and exits 0, or 2 with no set where the executable could not be
+//! read and 2 where the set could not be written. It needs no privilege, reads no state directory and changes
+//! nothing; a word behind it is a usage refusal, with status 2, except `--version` and `-V`, which answer the
+//! version.
+//!
 #![doc = include_str!("../../help/kestrike-bind.md")]
 
 use std::collections::BTreeSet;
@@ -1025,8 +1034,8 @@ fn unverifiable(what: &str) -> Option<String> {
              read the interface's network state, as an event of any device of the host moves it"
         }
         "version" => {
-            "the host's ip is no iproute2 6.1.0 or newer, or ip -V did not print its version in \
-             the one form the tool takes"
+            "the host's ip is no iproute2 6.2.0 or newer, or ip -V did not print its version in \
+             the one form the tool takes, or its run failed or wrote to its standard error"
         }
         "ip" | "flags" | "mtu" | "addresses" | "route" | "ipv6_route" | "class/net"
         | "neighbors" => {
@@ -1133,7 +1142,8 @@ fn eni_slip(error: &EniError, arguments: &Arguments, classes: &EniClasses) -> Op
         | EniError::Attribute(_)
         | EniError::NotEna
         | EniError::Neighbor(_)
-        | EniError::Limit(_) => None,
+        | EniError::Limit(_)
+        | EniError::Names(_) => None,
     }
 }
 
@@ -2466,7 +2476,24 @@ fn main() -> ExitCode {
     if version::asked(&words) {
         return ExitCode::from(version::answer("kestrike-bind", REVISION, &FORMATS));
     }
-    let arguments = match arguments(words.into_iter()) {
+    let mut args = words.into_iter().peekable();
+    // The word `format-set` stands as the first argument; every other command line goes unchanged to the
+    // parser.
+    match args.peek().and_then(|word| word.to_str()) {
+        Some("format-set") => {
+            args.next();
+            match args.next() {
+                None => ExitCode::from(kestrike::failover::rollout::print::word("kestrike-bind")),
+                Some(_) => usage("format-set takes no argument"),
+            }
+        }
+        _ => bound(args),
+    }
+}
+
+/// Hands `args`, the command line behind the program's name, unchanged to the parser and runs what it asks.
+fn bound(args: impl Iterator<Item = OsString>) -> ExitCode {
+    let arguments = match arguments(args) {
         Ok(Asked::Devices(arguments)) => arguments,
         Ok(Asked::MoveKept(state_dir)) => return ExitCode::from(moved_kept(&state_dir)),
         Err(code) => return code,
@@ -2717,7 +2744,7 @@ fn located<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kestrike::bind::{DeviceState, LockOwnerRefusal, Mappings};
+    use kestrike::bind::{DeviceState, LockOwnerRefusal, Mappings, NamesRefusal};
 
     const VOLUME: &str = "vol-0123456789abcdef0";
 
@@ -6398,7 +6425,11 @@ mod tests {
                 "name",
                 "uevent counter could not be read as a number, or moved while the tool read",
             ),
-            ("version", "the host's ip is no iproute2 6.1.0 or newer"),
+            (
+                "version",
+                "the host's ip is no iproute2 6.2.0 or newer, or ip -V did not print its version \
+                 in the one form the tool takes, or its run failed or wrote to its standard error",
+            ),
         ];
         let unread =
             "the tool could not read the part of the interface's network state that the word";
@@ -6821,7 +6852,7 @@ mod tests {
         }
     }
 
-    const NAMED: [(&str, &str); 51] = [
+    const NAMED: [(&str, &str); 52] = [
         ("`Lock(", "Lock("),
         ("`OtherOwner {", "OtherOwner { bdf: "),
         ("`RecordChanged {", "RecordChanged { state_dir: "),
@@ -6894,6 +6925,7 @@ mod tests {
             "Mappings(OtherVersion { record: ",
         ),
         ("`OtherVolume {", "OtherVolume { expected: "),
+        ("`Names(<refusal>)`", "Eni(Names(NamesRefusal { file: "),
     ];
 
     const fn named(error: &BindError) -> Result<usize, &'static str> {
@@ -6943,6 +6975,7 @@ mod tests {
             BindError::Eni(EniError::Unverifiable(_)) => Ok(29),
             BindError::Eni(EniError::Neighbor(_)) => Ok(30),
             BindError::Eni(EniError::Limit(_)) => Ok(31),
+            BindError::Eni(EniError::Names(_)) => Ok(51),
             BindError::Changed => Ok(32),
             BindError::Posture => Ok(33),
             BindError::Group => Ok(34),
@@ -7031,6 +7064,11 @@ mod tests {
             EniError::Unverifiable("routes"),
             EniError::Neighbor(hop),
             EniError::Limit("listing"),
+            EniError::Names(NamesRefusal {
+                file: "/etc/iproute2/rt_protos".into(),
+                line: 1,
+                row: "a name that spells a number",
+            }),
         ];
         let wc = [
             WcError::Kernel(KernelFault::ReleaseUnread {
@@ -7129,7 +7167,7 @@ mod tests {
         );
     }
 
-    const OWN: [(&str, &str); 36] = [
+    const OWN: [(&str, &str); 37] = [
         (
             "`<slip>; give --wc-manifest <file> ...`",
             "\"kestrike-bind: {message}; give --wc-manifest <file> with",
@@ -7178,6 +7216,10 @@ mod tests {
         (
             "`--earlier-boot takes no --help and no --version`",
             "usage(\"--earlier-boot takes no --help and no --version\")",
+        ),
+        (
+            "`format-set takes no argument`",
+            "usage(\"format-set takes no argument\")",
         ),
         (
             "`the help text: <error>`",
@@ -7284,7 +7326,7 @@ mod tests {
                     .matches("usage(&format!(\"{name} needs UTF-8\"))")
                     .count(),
             ),
-            (10, 16, 1),
+            (10, 17, 1),
             "(the binary's sites of a line on standard error, of a usage line with its definition, and of a \
              value outside UTF-8): a new site names its line in the list above and in the help"
         );
