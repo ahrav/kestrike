@@ -296,7 +296,7 @@ fn a_pass_moves_each_whole_block_of_its_region() {
     let issued = text.replace("\"total_ios\": 1000", "\"total_ios\": 999");
     let refusal = taken(&issued, &pass).expect_err("a pass has no warm-up");
     assert!(refusal.contains("differ by 1, above its 0"), "{refusal}");
-    let short = text.replace(&(4096 * 1000).to_string(), &(4096 * 999).to_string());
+    let short = text.replace("\"io_bytes\": 4096000", "\"io_bytes\": 4091904");
     let refusal = taken(&short, &pass).expect_err("a pass short of a block");
     assert!(refusal.contains("and not its whole region"), "{refusal}");
 }
@@ -359,4 +359,25 @@ fn the_edges_that_fio_s_clock_and_its_last_bin_set_are_read_as_they_are() {
     let group = &taken(&last, &read).expect("a slow drive")[0];
     let figures = [50, 90, 99].map(|percent| group.sides[0].percentile_ns(percent));
     assert_eq!(figures, [Some(90), Some(90), None]);
+}
+
+#[test]
+fn a_drawn_side_moves_no_more_and_no_less_than_its_sizes_allow() {
+    let drawn = Job {
+        block: Block::Drawn {
+            options: vec![("bssplit", "4096/50:16384/50".to_owned())],
+            sizes: (4_096, 16_384),
+        },
+        ..job(Load::Read)
+    };
+    let of = |bytes: u64| {
+        let text = made(&drawn).replace("\"io_bytes\": 4096000", &format!("\"io_bytes\": {bytes}"));
+        taken(&text, &drawn).map(drop)
+    };
+    assert_eq!(of(996 * 4_096), Ok(()));
+    assert_eq!(of(1_004 * 16_384), Ok(()));
+    for bytes in [996 * 4_096 - 1, 1_004 * 16_384 + 1] {
+        let refusal = of(bytes).expect_err("no such draw");
+        assert!(refusal.contains("requests of 4096 to 16384"), "{refusal}");
+    }
 }

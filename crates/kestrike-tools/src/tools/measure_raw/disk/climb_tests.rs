@@ -146,6 +146,20 @@ fn a_gain_in_queues_at_the_greatest_depth_goes_on_from_half_of_it_where_that_hol
 }
 
 #[test]
+fn two_repeats_leave_a_climb_its_step_to_half_the_greatest_depth() {
+    let next = |rates: &std::cell::RefCell<Vec<u64>>| rates.borrow_mut().pop().unwrap_or(3_878);
+    let one = std::cell::RefCell::new(vec![3_900, 4_000, 4_200]);
+    let two = std::cell::RefCell::new(vec![4_070, 4_150]);
+    let (bound, rungs) = walked(2, |depth, queues| match (depth, queues) {
+        (256, 1) => next(&one),
+        (256, 2) => next(&two),
+        _ => (30 * depth * queues).min(3_878),
+    });
+    assert_eq!(bound, Bound::Drive);
+    assert_eq!(rungs.last(), Some(&(128, 1)));
+}
+
+#[test]
 fn a_burst_at_the_greatest_depth_gives_way_to_half_of_it() {
     let burst = std::cell::Cell::new(4_226);
     let (bound, rungs) = walked(2, |depth, queues| match (depth, queues) {

@@ -390,8 +390,12 @@ fn a_shape_or_a_record_s_place_that_cannot_serve_writes_no_drive() {
     let pipe = pipe.expect("no NUL in the path");
     // SAFETY: `pipe` is a NUL-terminated string that lives until `mkfifo` returns.
     assert_eq!(unsafe { libc::mkfifo(pipe.as_ptr(), 0o600) }, 0);
-    for (parent, cause) in [("pipe", "Not a directory"), ("absent", "No such file")] {
-        let record = cell.at(parent).join("record");
+    for (record, cause) in [
+        ("pipe/record", "Not a directory"),
+        ("absent/record", "No such file"),
+        ("made/", "Not a directory"),
+    ] {
+        let record = cell.at(record);
         let rest = format!(
             "--fio {} --record {}",
             cell.at("fio").display(),
@@ -462,10 +466,8 @@ flock -sn \"$dir/drive1\" true; echo $? > \"$dir/lock\"
         given(runs[2], "--size="),
         [region.to_string(), region.to_string()]
     );
-    assert_eq!(
-        given(runs[2], "--offset_increment="),
-        given(runs[2], "--size=")
-    );
+    let part = (2_u64 << 20).to_string();
+    assert_eq!(given(runs[2], "--offset_increment="), [&*part, &*part]);
     assert_eq!(given(runs[2], "--ramp_time="), ["2"; 2]);
     assert_eq!(given(runs[2], "--runtime="), ["10"; 2]);
     let record = cell.record();
@@ -964,6 +966,9 @@ fn a_sweep_climbs_every_load_and_size_to_its_plateau_in_the_condition_it_made() 
     let given = [&blocks[..]; 3].concat();
     let given = given.iter().flat_map(|block| vec![block; walked.len()]);
     assert!(sized.iter().eq(given), "{sized:?}");
+    let drawn = words.lines().filter(|run| run.contains("--bssplit="));
+    let whole = drawn.filter(|run| run.contains("--bs_unaligned=1"));
+    assert_eq!(whole.count(), loads.len() * walked.len());
     assert_eq!(*of(&record, "split.shares.2.0"), Value::Integer(241_664));
     assert_eq!(*of(&record, "split.shares.2.1"), Value::Integer(25));
     let digest = sha256::hex(&fs::read(&workload).expect("the workload"));
@@ -1177,6 +1182,32 @@ fn a_workload_that_does_not_read_ends_the_command_at_its_limit_ahead_of_any_writ
 }
 
 #[test]
+fn processors_that_get_other_queues_under_the_command_refuse_it() {
+    let cell = Cell::new("measure-raw-remapped");
+    let mq = "$dir/sys/dev/block/259:0/mq";
+    cell.write("behavior", &format!("mv \"{mq}/0/cpu0\" \"{mq}/1/cpu0\"\n"));
+    let line = format!("{} {COMMON} {POINT}", cell.drive(0));
+    let refusal = cell.run(Word::Point, &line).expect_err("another map");
+    assert!(
+        refusal.contains("gave the processors other queues"),
+        "{refusal}"
+    );
+    assert_eq!(*of(&cell.record(), "exit"), Value::Integer(1));
+}
+
+#[test]
+fn a_request_of_several_commands_counts_as_many_against_a_queue() {
+    let cell = Cell::new("measure-raw-commands");
+    cell.fact(0, "device/sqsize", "17\n");
+    let shape = "--load random-read --size 1048576 --depth 4 --queues 1";
+    let line = format!("{} {COMMON} {shape}", cell.drive(0));
+    cell.run(Word::Point, &line).expect("the point is taken");
+    let record = cell.record();
+    assert_eq!(*of(&record, "rungs.0.asked_in_flight"), Value::Integer(4));
+    assert_eq!(*of(&record, "rungs.0.device_in_flight"), Value::Integer(2));
+}
+
+#[test]
 fn a_sweep_s_deepest_rung_fits_the_memory_that_is_available() {
     let run = |kib: u64| {
         let cell = Cell::new("measure-raw-memory");
@@ -1273,6 +1304,7 @@ fn a_sustained_sweep_overwrites_ahead_of_each_load_until_the_drive_settles() {
     assert_eq!(*of(&steps[2], "queues"), Value::Integer(2));
     assert_eq!(*of(&steps[2], "depth"), Value::Integer(32));
     assert_eq!(items(of(&steps[2], "bytes_per_s.0")).len(), 6);
+    assert!(matches!(of(&steps[2], "window_s"), Value::Decimal(_)));
     assert_eq!(
         *of(&steps[3], "bytes_per_s.0.4"),
         Value::Integer(4_000 * 4096)
@@ -1357,6 +1389,7 @@ fn a_workload_of_one_size_ends_its_last_request_inside_each_queue_s_part() {
     let words = self::kept(&cell, "words");
     assert_eq!(given(&words, "--bs="), ["241664"]);
     assert_eq!(given(&words, "--size="), ["966656"]);
+    assert_eq!(given(&words, "--offset_increment="), ["1048576"]);
     assert_eq!(*of(&cell.record(), "rungs.0.size"), text("workload"));
 }
 
@@ -1378,6 +1411,10 @@ fn a_paced_split_runs_one_job_a_size_and_holds_each_size_s_p99() {
     let part = 1_u64 << 30;
     let sizes = [part, part, 4_443 * 241_664].map(|size| size.to_string());
     assert_eq!(given(&words, "--size="), sizes);
+    assert_eq!(
+        given(&words, "--offset_increment="),
+        vec![part.to_string(); 3]
+    );
     let record = cell.record();
     let rung = of(&record, "rungs.0");
     assert_eq!(*of(rung, "asked_in_flight"), Value::Integer(12));

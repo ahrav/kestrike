@@ -151,7 +151,10 @@ impl Command<'_> {
                     .map(|&(size, share)| (Block::One(size), share))
                     .collect()
             }
-            (None, Some(split)) => vec![(Block::Drawn(split.blocks.clone()), 100)],
+            (None, Some(split)) => {
+                let (options, sizes) = (split.blocks.clone(), (split.smallest(), split.largest()));
+                vec![(Block::Drawn { options, sizes }, 100)]
+            }
             (None, None) => return Err("a point has no size and no workload".to_owned()),
         };
         let parts = blocks.into_iter().map(|(block, share)| {
@@ -233,6 +236,9 @@ impl Command<'_> {
             _ => (0, 0),
         };
         self.buffers(requests, queues)?;
+        if self.asked.condition != Condition::AsFound {
+            self.buffers(PASS, 1)?;
+        }
         self.counts().map(drop)
     }
 
@@ -410,7 +416,6 @@ impl Command<'_> {
         for (at, drive) in self.drives.iter().enumerate() {
             for part in &parts {
                 let size = part.block.one();
-                let unit = size.unwrap_or(MIB);
                 jobs.push(Job {
                     name: format!(
                         "drive-{at}-{}",
@@ -421,7 +426,7 @@ impl Command<'_> {
                     block: part.block.clone(),
                     depth: point.depth,
                     queues: point.queues,
-                    region: self.span(drive) / point.queues / unit * unit,
+                    region: self.span(drive) / point.queues,
                     timed: Some(timed),
                     rates: part.rates,
                     cpus: self.cpus(at)[..point.queues as usize].to_vec(),
@@ -439,7 +444,11 @@ impl Command<'_> {
                 load_ahead_s: load_s + timed.0,
                 offered_per_s: offered,
                 device_in_flight: self.device_in_flight(at, point, &parts),
-                region_bytes: own.iter().map(|job| job.region).min().unwrap_or(0),
+                region_bytes: own
+                    .iter()
+                    .map(|job| job.whole().unwrap_or(job.region))
+                    .min()
+                    .unwrap_or(0),
             };
             rung(drive, point, &setting, split, &parts, groups)
         });
@@ -660,6 +669,14 @@ impl Command<'_> {
         }
         if word == Word::Sweep {
             self.swept(log)?;
+        }
+        for (at, drive) in self.drives.iter().enumerate() {
+            if drive.queues(self.cpus(at))? != self.queues[at] {
+                return Err(format!(
+                    "the kernel gave the processors other queues of {:?} during the command",
+                    drive.path
+                ));
+            }
         }
         self.going()
     }
@@ -930,7 +947,7 @@ fn done(host: &Host, word: Word, asked: &Asked, begun: Instant) -> Result<(), St
     let name = name.ok_or_else(|| named(io::ErrorKind::InvalidFilename.into()))?;
     let within = format!("/proc/self/fd/{}", directory.as_raw_fd());
     let mut record = measure_judge::fresh(&Path::new(&within).join(name), false).map_err(named)?;
-    directory.sync_all().map_err(named)?;
+    published(&record, &directory, &asked.record).map_err(named)?;
     let mut log = Log::default();
     let worked = command.worked(word, &mut log);
     let text = command.text(&head, &log, worked.as_ref().err());

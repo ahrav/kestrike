@@ -35,14 +35,14 @@ pub(super) type Options = Vec<(&'static str, String)>;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Block {
     One(u64),
-    Drawn(Options),
+    Drawn { options: Options, sizes: (u64, u64) },
 }
 
 impl Block {
     pub(super) fn one(&self) -> Option<u64> {
         match self {
             Block::One(size) => Some(*size),
-            Block::Drawn(_) => None,
+            Block::Drawn { .. } => None,
         }
     }
 }
@@ -113,7 +113,7 @@ impl Job {
         }
         match &self.block {
             Block::One(size) => options.push(("bs", size.to_string())),
-            Block::Drawn(drawn) => options.extend(drawn.iter().cloned()),
+            Block::Drawn { options: drawn, .. } => options.extend(drawn.iter().cloned()),
         }
         let cpus: Vec<String> = self.cpus.iter().map(u32::to_string).collect();
         options.extend([
@@ -121,7 +121,7 @@ impl Job {
             ("numjobs", self.queues.to_string()),
             ("cpus_allowed", cpus.join(",")),
             ("offset_increment", self.region.to_string()),
-            ("size", self.region.to_string()),
+            ("size", self.whole().unwrap_or(self.region).to_string()),
         ]);
         if let Some((warm, seconds)) = self.timed {
             options.push(("time_based", "1".to_owned()));
@@ -434,6 +434,17 @@ fn side(job: &Job, read: &Value, (issued, bytes): (u64, u64)) -> Result<(Side, u
     {
         return Err(format!(
             "moved {bytes} bytes in {completed} requests of {block}"
+        ));
+    }
+    if let Block::Drawn {
+        sizes: (least, most),
+        ..
+    } = job.block
+        && (bytes < completed.saturating_sub(job.depth).saturating_mul(least)
+            || bytes > completed.saturating_add(job.depth).saturating_mul(most))
+    {
+        return Err(format!(
+            "moved {bytes} bytes in {completed} requests of {least} to {most}"
         ));
     }
     let bins = members(latency, "bins")?
