@@ -4994,8 +4994,9 @@ fn reports_behind_a_load(config: &Config, each: usize, pace: u64) -> Behind {
 /// Under each plan the device holds 46 reads at once, each Report is applied 8 rounds behind its submit at the
 /// most, and every GET reads its object. On a device that ends 64 commands every 16 rounds, half the stated
 /// rate, a Report takes 16. A table of the whole deadline's commands in place of half would be 128. A poll
-/// that took 8 terminals, or one for each GET, would leave the Report's terminal behind the reads' and apply it
-/// a poll or more later, past the eighth round.
+/// that took 8 terminals would leave the Report's terminal behind the reads' and apply it polls later, past the
+/// eighth round. The load holds no write, so the case tells a poll of the table's depth from one of a terminal
+/// for each GET in no figure.
 #[test]
 fn each_report_behind_a_full_read_share_returns_inside_half_its_deadline_at_the_stated_rates() {
     let limits = ReservationLimits::new(8, RESERVATION_COMMANDS, 1_600, 100).unwrap();
