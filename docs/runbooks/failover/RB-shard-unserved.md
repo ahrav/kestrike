@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 37 |
+| Revision | 38 |
 | Status | DRAFT |
 | Outcome | Each shard past the unserved bound has the runbook of its cause open, or is escalated with its records retained. This procedure changes nothing. |
 | Applies to / excludes | A shard whose record stands and whose owner has served nothing for longer than the bound, whatever its class. Excludes a shard whose clock stands still. Six inputs stop it: a warm-up (`warm-up-unended`), a directory that the loop did not admit (`sources-unread`), a zone with no fresh host report (`host-silent`), an unread record (`store-unread`), which is the zone's census for every shard of the zone and for one shard its own record, its active volume's, its spare's, its replacement receipt or that receipt's volume, a failed read of its owner's report, and a refused report of its owner (`report-forged` for its tag, `report-schema` for its schema). No other row names two of them: a failed read of the owner's report while the last report is still fresh, and a report refused for another reason than those two. |
@@ -176,7 +176,8 @@ shard, and hears nothing of it while its clock stands still.
   ends with each running owner and its processor: none of the processors this owner is permitted is free. The act is
   the same: move or stop one owner that the line names, or place this one on another host. Or the unit repeats
   `recovery CPUs: none apart from the owner's CPU <n>`: its thread is permitted one processor alone, so permit the
-  unit a second processor.
+  unit a second processor. Where the line on the permitted processors goes on `none of the free ones lies below 128`,
+  a processor stands free that no owner can run on: permit the unit a free processor below 128, or do the act of that line.
 - **Expected invariant:** one line fits.
 - **Timeout:** none.
 - **Deviation:** no line fits, or the runbook it names ends at its own escalation or at an act marked
