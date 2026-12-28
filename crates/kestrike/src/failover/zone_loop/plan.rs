@@ -252,7 +252,9 @@
 //!   ends when two listings `detach_settle_us` or more apart both omit the host's instance on the volume: a row
 //!   of the volume without the instance, or a whole listing with no row of the volume. A listing that shows the
 //!   instance, the step's read of the attachments that shows it, or an attach request answered `Accepted`,
-//!   `AlreadyListed` or `Unknown` starts that pair again, and a failed listing counts for neither. A debt ends
+//!   `AlreadyListed` or `Unknown` starts that pair again, and so does a sighting of a refused listing that holds
+//!   the instance on the volume (`ZoneView::sighted`; SIGHTING-RESETS in `zone_loop::reclaim`). A refused listing
+//!   counts for neither of the two. A debt ends
 //!   when a survey reads
 //!   the shard's records and the pending receipt no longer names the volume as created.
 //!   End, by bound: every debt ends at the latest `debt_max_us` after it started. A debt past its bound charges
@@ -4221,12 +4223,16 @@ fn recorded(held: &ShardView) -> Option<(VolumeId, Host)> {
     debtor(made).map(|host| (made.volume, host))
 }
 
-/// A row of `volume` that lists `instance` shows the attachment, whatever else the volume's rows hold. A whole
-/// listing with no row of the volume, and rows of the volume that `ZoneView::listing` reads as one set of
-/// instance identifiers without the instance, show it absent. `None` for a failed listing, and for rows without
-/// the instance that disagree or hold an unreadable identifier.
+/// A row of `volume` that lists `instance` shows the attachment, whatever else the volume's rows hold, and so
+/// does a sighting of a refused listing that holds `instance` on `volume`. A whole listing with no row of the
+/// volume, and rows of the volume that `ZoneView::listing` reads as one set of instance identifiers without the
+/// instance, show it absent. `None` for a refused listing with no such sighting, and for rows without the
+/// instance that disagree or hold an unreadable identifier.
 fn lists_attached(view: &ZoneView, volume: VolumeId, instance: InstanceId) -> Option<bool> {
-    let rows = view.volumes.as_ref().ok()?;
+    let Ok(rows) = &view.volumes else {
+        let sighted = rows_of(view, volume).any(|id| id == instance.as_str());
+        return sighted.then_some(true);
+    };
     let mut held = rows.iter().filter(|row| row.volume == volume).peekable();
     if held.peek().is_none() {
         return Some(false);
@@ -4304,7 +4310,7 @@ impl Debt {
     }
 
     /// True at the second of two listings that omit the host's instance on `volume`, `settle_us` or more after
-    /// the first. A listing that shows the instance starts the pair again.
+    /// the first. A listing that shows the instance, or a refused listing's sighting of it, starts the pair again.
     fn absent(&mut self, view: &ZoneView, volume: VolumeId, now_us: u64, settle_us: u64) -> bool {
         let seen = view.hosts.iter().find(|seen| seen.entry.host == self.host);
         let attached = seen.and_then(|seen| lists_attached(view, volume, seen.entry.instance));
