@@ -179,20 +179,21 @@ pub(crate) fn limits() -> Result<ReservationLimits, Refused> {
     ReservationLimits::new(2, 2, 10, 10).map_err(|_| Refused::new("limits"))
 }
 
-pub(crate) fn requested(depth: u16) -> SpdkConfig {
+pub(crate) fn queue_depth(depth: u16) -> u32 {
+    CONFIG.queue_depth.max(u32::from(depth))
+}
+
+pub(crate) fn asked_of(depth: u16, kind: Option<crate::bind::DeviceKind>) -> SpdkConfig {
     SpdkConfig {
-        queue_depth: CONFIG.queue_depth.max(u32::from(depth)),
+        queue_depth: queue_depth(depth),
+        queue_pairs: kind.map_or(CONFIG.queue_pairs, AttachShape::queue_pairs),
         ..CONFIG
     }
 }
 
 pub(crate) fn asked(depth: u16, lock: &OwnerLock) -> SpdkConfig {
     let entry = (lock.0.mappings().ok()).and_then(|mappings| mappings.nvme);
-    let pairs = entry.map(|entry| AttachShape::queue_pairs(entry.kind));
-    SpdkConfig {
-        queue_pairs: pairs.unwrap_or(CONFIG.queue_pairs),
-        ..requested(depth)
-    }
+    asked_of(depth, entry.map(|entry| entry.kind))
 }
 
 pub(crate) const QUEUE_SHORT: &str = "queue-pairs";
@@ -230,7 +231,7 @@ pub(crate) fn io_shape(
 ) -> serde_json::Value {
     serde_json::json!({
         "table_depth": depth,
-        "queue_depth_requested": requested(depth).queue_depth,
+        "queue_depth_requested": queue_depth(depth),
         "read_ops": storage.read_ops,
         "read_commands": storage.read_commands,
         "read_ahead": storage.read_ahead,

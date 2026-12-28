@@ -1,5 +1,5 @@
 use super::super::cell::cap::Capped;
-use super::super::cell::device::requested;
+use super::super::cell::device::asked_of;
 use super::super::cell::measure::Stopped;
 use super::super::cell::owner::{CellRig, Opened, Refused, Shape, variant};
 use super::super::cell::sim::Sim;
@@ -38,6 +38,8 @@ pub(super) struct Alone {
     rig_bound: bool,
     refusals: Option<Rc<RefCell<Vec<String>>>>,
     freshes: u32,
+    /// `asked` records the queue-pair count requested at the latest fresh start.
+    asked: Option<u32>,
     shaped: bool,
 }
 
@@ -99,10 +101,11 @@ impl<'a> Inside<'a, Sim<'a>> for Alone {
         &mut self,
         rig: &mut Sim<'a>,
         _: &FreshRecords<'_>,
-        _: Admitting,
+        (admission, _): Admitting,
         storage: &Stored,
     ) -> Result<(Capped<SimDisk>, Attacher), Refused> {
         self.freshes += 1;
+        self.asked = Some(admission.queue_pairs());
         let started = self.gated(rig).map(|disk| (disk, Attacher::Rig))?;
         match self.shaped {
             true => shaped(rig, started, storage),
@@ -154,7 +157,10 @@ fn assumed(lock: &crate::bind::OwnerLock, mapped: NvmeBinding, depth: u16) -> Si
         let record = LocalSource::local(lock)
             .map_err(|_| SpdkAttachError::Authority(AdmissionError::Record))?;
         let authority = crate::bind::AttachAuthority::of(record, entry.clone());
-        Ok(FreshAdmission::of(authority, requested(depth)))
+        Ok(FreshAdmission::of(
+            authority,
+            asked_of(depth, Some(entry.kind)),
+        ))
     });
     Single { mapped, admit }
 }
@@ -182,6 +188,7 @@ pub(super) fn alone(mapped: &NvmeBinding) -> Alone {
         rig_bound: false,
         refusals: None,
         freshes: 0,
+        asked: None,
         shaped: false,
     }
 }
@@ -594,11 +601,21 @@ fn the_cache_s_admission_refuses_another_volume_s_assignment_and_a_missing_one_a
                     assert_eq!(ended, (Opened::Refused, "Exit::Rerun Unactivated"), "{row}");
                     assert_eq!(*refusals.borrow(), [refusal], "{row}");
                     assert_eq!((started, bumps), ((0, 0, 0), 0), "{row}");
+                    assert_eq!(inside.asked, None, "{row}");
                 }
                 None => {
                     assert_eq!(ended, (Opened::Cold, "opened fresh"), "{row}");
                     assert!(refusals.borrow().is_empty(), "{row}");
                     assert_eq!((started, bumps), ((1, 1, 0), 1), "{row}");
+                    let pairs = match kind {
+                        DeviceKind::Nvme => 2,
+                        _ => 1,
+                    };
+                    assert_eq!(
+                        inside.asked,
+                        Some(pairs),
+                        "{row}: the admission asks the pairs of the entry's kind"
+                    );
                 }
             }
         }
@@ -710,6 +727,59 @@ fn a_tenure_that_kept_its_default_shape_ends_with_the_shape_s_refusal_and_a_prov
             assert_eq!(served.stopped, Stopped::Clean, "{kind:?}, start {ordinal}");
         }
         assert_eq!((inside.freshes, inside.restarts), (1, 1), "{kind:?}");
+    }
+}
+
+fn granting(capacity: u64, pairs: u32) -> Option<crate::storage::AttachFacts> {
+    let mut facts = facts_of(DeviceKind::Nvme, capacity, 131_072)?;
+    facts.identify.grant(crate::storage::QueueGrant {
+        entries: 128,
+        commands: 96,
+        pairs,
+    });
+    Some(facts)
+}
+
+/// Each start record states 2 pairs requested and the granted `pairs`; a grant of one pair opens and stops clean.
+#[test]
+fn the_record_of_a_start_states_the_pairs_asked_and_the_pairs_granted_and_one_of_two_serves() {
+    let kind = DeviceKind::Nvme;
+    let mapped = entry(kind);
+    let _supplied = crate::storage::device::assume_supplies(kind);
+    let kinded = super::sizing::kinded(shape()).unwrap();
+    type Facts = fn(u64) -> Option<crate::storage::AttachFacts>;
+    let rows: [(u32, Facts); 2] = [
+        (2, |capacity| granting(capacity, 2)),
+        (1, |capacity| granting(capacity, 1)),
+    ];
+    for (pairs, facts) in rows {
+        let setup = bound(&mapped);
+        let arena = kinded.arena(TestPlatform::heap(4096));
+        let mut rig = Sim::shaped(&arena, &kinded);
+        rig.facts = Some(facts);
+        let mut inside = Alone {
+            shaped: true,
+            ..alone(&mapped)
+        };
+        for (ordinal, opened) in [
+            (1, (Opened::Cold, "opened fresh")),
+            (2, (Opened::Warm, "opened warm")),
+        ] {
+            let run = Run {
+                shape: kinded.clone(),
+                ..Run::of(ordinal)
+            };
+            let served = tenured_by(&mut rig, &mut inside, &setup, run);
+            let row = format!("{pairs} granted, start {ordinal}: {served:?}");
+            assert_eq!((served.open, served.code.as_str()), opened, "{row}");
+            assert_eq!(served.stopped, Stopped::Clean, "{row}");
+            let start = record(&setup, &format!("cell-gated.{ordinal}"));
+            let stated = json!({
+                "pairs_requested": 2, "pairs": pairs, "entries": 128, "commands": 96,
+            });
+            assert_eq!(start["queue"], stated, "{row}");
+            assert_eq!(start.as_object().unwrap().len(), 13, "{row}");
+        }
     }
 }
 

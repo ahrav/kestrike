@@ -834,7 +834,7 @@ fn an_empty_store_opens_fresh_and_its_clean_stop_opens_warm_with_one_stop_a_tenu
         "why": super::owner::WHY, "checkpoint_named": false,
         "seeded": ["page-1-0", "shard-1", "volume-vol-0123456789abcdef0"],
         "played": ["attachment-listing"], "first_publish": start["first_publish"],
-        "seed": SEED, "keys": KEYS,
+        "seed": SEED, "keys": KEYS, "queue": null,
     });
     assert_eq!(start, expected);
     let turn = start["first_publish"]["turn_us"].as_u64();
@@ -1517,7 +1517,10 @@ fn the_gated_connect_starts_the_device_rig_s_driver_under_the_medium_gate_ahead_
     let connect = body(owner, opens, "\n    };\n");
     let handed = "_=>{letstarted=inside.borrow_mut().gated(&mut**rig.borrow_mut());\
                   started.map(|disk|(disk,Attacher::Rig))}};matchstarted{\
-                  Ok((capped,attacher))=>{letcapped=inside.borrow_mut().wrap(capped,pair);\
+                  Ok((capped,attacher))=>{\
+                  let(stated,_)=queued(json!({}),granted(capped.attach_facts()));\
+                  *scope.queue.lock().unwrap_or_else(PoisonError::into_inner)=stated[\"\"].clone();\
+                  letcapped=inside.borrow_mut().wrap(capped,pair);\
                   Ok((Relayed::tapped(capped,tap),pair,attacher))}";
     assert_eq!(connect.matches(handed).count(), 1, "{connect}");
     // A restart over a device that one host reaches takes its driver from the adapter's `restart`, with the
@@ -1617,6 +1620,8 @@ fn the_gated_connect_starts_the_device_rig_s_driver_under_the_medium_gate_ahead_
                      letmapped=mappings.nvme.filter(alone);\
                      Ok(mapped.map(|mapped|admitting(mapped,local,rig.depth)))";
     assert_eq!(direct.matches(admission).count(), 1, "{direct}");
+    let entry = "let(limits,config)=(self.limits,asked_of(rig.depth,Some(held.2.kind)));";
+    assert_eq!(direct.matches(entry).count(), 1, "{direct}");
     let fresh = "letstarted=connected(rig,FRESH_REFUSED,|host,lock,registration|{\
                  connect_single_fresh(host,lock,metadata,registration,admitted,reach,limits)});\
                  shaped(rig,started?,storage)";
@@ -1628,6 +1633,8 @@ fn the_gated_connect_starts_the_device_rig_s_driver_under_the_medium_gate_ahead_
     let admitting = body(owner, "\npub(crate) fn admitting<'s>(\n", "\n}\n");
     let admit = "letadmit=Box::new(move|reach|{admit_fresh(host,lock,metadata,config,reach)";
     assert_eq!(admitting.matches(admit).count(), 1, "{admitting}");
+    let kind = "letconfig=asked_of(depth,Some(mapped.kind));";
+    assert_eq!(admitting.matches(kind).count(), 1, "{admitting}");
     let connected = body(owner, "\nfn connected<'a, 'l>(\n", "\n}\n");
     let steps = [
         "letregistered=ArenaRegistration::register(rig.env,rig.arena,policy);",
