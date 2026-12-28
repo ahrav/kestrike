@@ -680,14 +680,16 @@ impl StateDir {
 }
 
 pub(crate) fn fill_command(var: Var<'_>) -> i32 {
-    fill_in(var, StateDir::Of(0))
+    let caller = (0, (own_euid(), &Host::system()));
+    match stated_as(var, caller) {
+        Ok(exercise) => fill_in(var, exercise, StateDir::Of(0)),
+        Err(why) => usage(&why),
+    }
 }
 
-pub(crate) fn fill_in(var: Var<'_>, state: StateDir) -> i32 {
-    let caller = (0, (own_euid(), &Host::system()));
-    let read = stated_as(var, caller).and_then(|exercise| Ok((exercise, Given::read(var)?)));
-    match read {
-        Ok((exercise, given)) => {
+pub(crate) fn fill_in(var: Var<'_>, exercise: Exercise, state: StateDir) -> i32 {
+    match Given::read(var) {
+        Ok(given) => {
             let timing: Timing<'_> = (&mut clock_us, &mut |pace| std::thread::sleep(pace));
             let out = &mut Printed;
             filling(&exercise, state, &given, commands::remote, timing, out)
@@ -1374,15 +1376,15 @@ fn tried(
 }
 
 pub(crate) fn reuse_command(var: Var<'_>) -> i32 {
-    reuse_in(var, StateDir::Of(0))
-}
-
-pub(crate) fn reuse_in(var: Var<'_>, state: StateDir) -> i32 {
     let caller = (0, (own_euid(), &Host::system()));
     match stated_as(var, caller) {
-        Ok(exercise) => reusing(&exercise, state, commands::remote, &mut clock_us),
+        Ok(exercise) => reuse_in(exercise, StateDir::Of(0)),
         Err(why) => usage(&why),
     }
+}
+
+pub(crate) fn reuse_in(exercise: Exercise, state: StateDir) -> i32 {
+    reusing(&exercise, state, commands::remote, &mut clock_us)
 }
 
 /// `reusing` runs `reuse` behind the cycle's last start and publishes `cell-reuse.<ordinal>`. It holds the same
@@ -3230,22 +3232,19 @@ fn voided(exercise: &Exercise, start: u64, handed: &Handed, why: &str) -> Result
 }
 
 pub(crate) fn check_command(var: Var<'_>) -> i32 {
-    check_in(var, StateDir::Of(0))
-}
-
-pub(crate) fn check_in(var: Var<'_>, state: StateDir) -> i32 {
-    let host = Host::system();
-    match stated_as(var, (0, (own_euid(), &host))) {
-        Ok(exercise) => {
-            let seen = Seen {
-                boot: host.instance_and_boot().map(|(_, boot)| boot),
-                host_time: in_host_time(Path::new("/proc")).unwrap_or(false),
-            };
-            let seams = (commands::answering, commands::remote);
-            checking(exercise, state, &seen, seams, &mut clock_us, &mut Printed)
-        }
+    match stated_as(var, (0, (own_euid(), &Host::system()))) {
+        Ok(exercise) => check_in(exercise, StateDir::Of(0)),
         Err(why) => usage(&why),
     }
+}
+
+pub(crate) fn check_in(exercise: Exercise, state: StateDir) -> i32 {
+    let seen = Seen {
+        boot: Host::system().instance_and_boot().map(|(_, boot)| boot),
+        host_time: in_host_time(Path::new("/proc")).unwrap_or(false),
+    };
+    let seams = (commands::answering, commands::remote);
+    checking(exercise, state, &seen, seams, &mut clock_us, &mut Printed)
 }
 
 /// What a case hands [`JUDGED`]: a reader of the ledger that the crash's rules judge.

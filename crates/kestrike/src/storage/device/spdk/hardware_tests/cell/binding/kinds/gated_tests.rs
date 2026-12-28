@@ -23,8 +23,8 @@ use super::super::super::units::{Live, Stopped, Units, system_tool, unit_name};
 use super::super::{Binder, Host, spawn_quiet};
 use super::gated::{
     ByRecord, Lined, Mained, Noted, OTHER_CAUSE, OWNER_CASE, PROCESS, Process, UNREAD_STATUS,
-    Unkilled, by_kill, counted, exit_of, kind_stated, main_of, prepare_by, recording, started,
-    started_at, wait_status,
+    Unkilled, by_kill, counted, exit_of, kind_stated, main_of, on_disk, owner_with, prepare_by,
+    recording, started, started_at, wait_status,
 };
 use super::{KIND, Local, SERIAL, VOLUME};
 use crate::failover::records::Reach;
@@ -554,25 +554,26 @@ fn each_entry_runs_under_the_kind_s_label_and_the_shared_commands() {
         OWNER_CASE,
         "the owner whose parked entry the loop reads"
     );
-    for command in ["fill", "reuse", "check"] {
-        let body = format!(
-            "pub(super) fn {command}_command(var: Var<'_>) -> i32 {{\n    held_first(var, crash::{command}_in)\n}}"
-        );
-        assert_eq!(source.matches(&body).count(), 1, "{body}");
+    for body in [
+        "pub(super) fn fill_command(var: Var<'_>) -> i32 {\n    held_first(var, |exercise, state| crash::fill_in(var, exercise, state))\n}",
+        "pub(super) fn reuse_command(var: Var<'_>) -> i32 {\n    held_first(var, crash::reuse_in)\n}",
+        "pub(super) fn check_command(var: Var<'_>) -> i32 {\n    held_first(var, crash::check_in)\n}",
+    ] {
+        assert_eq!(source.matches(body).count(), 1, "{body}");
     }
     let (_, first) = source.split_once("\npub(super) fn held_by(").unwrap();
     let (first, _) = first.split_once("\n}\n").unwrap();
     let steps = [
         "commands::state_held(&exercise.base.state, owner)?;",
         "held_to_cycle(var, ",
-        "Ok(held) => command(var, StateDir::Held(held)),",
+        "Ok((exercise, held)) => command(exercise, StateDir::Held(held)),",
     ];
     let places = steps.map(|step| first.find(step).unwrap_or_else(|| panic!("{step}")));
     assert!(
         places.is_sorted(),
         "the words are held ahead of the command: {places:?}"
     );
-    assert_eq!(source.matches("=> command(var").count(), 1);
+    assert_eq!(source.matches("=> command(exercise").count(), 1);
     assert_eq!(source.matches("held_by(").count(), 2, "one caller");
     assert_eq!(
         source
@@ -816,4 +817,68 @@ fn a_start_and_a_prepare_take_one_reading_of_the_kind_s_word() {
     let unlaid = |_: Var<'_>, _: Reach| -> i32 { panic!("a record is laid for kind nvme") };
     assert_eq!(prepare_by(&changing, &Host::system(), unlaid), 2);
     assert_eq!(asked.get(), 1, "the prepare's lookups of the kind's word");
+}
+
+#[test]
+fn a_loop_a_blank_and_a_return_take_one_reading_of_the_kind_s_word() {
+    let st1 = var(&[(VOLUME, "vol-0123456789abcdef0")]);
+    let (kind, asked) = (Reader::name(KIND), std::cell::Cell::new(0_u32));
+    let changing = |name: &str| match name == kind {
+        true => {
+            asked.set(asked.get() + 1);
+            (asked.get() == 1).then(|| OsString::from("nvme"))
+        }
+        false => st1(name),
+    };
+    let reached = std::cell::Cell::new(None);
+    let exit = on_disk(&changing, |_, disks| {
+        reached.set(Some(disks.reach));
+        7
+    });
+    assert_eq!(
+        (exit, reached.get()),
+        (2, None),
+        "kind nvme with an st1 volume ID and no serial is refused, and no disk is acted on"
+    );
+    assert_eq!(asked.get(), 1, "the lookups of the kind's word");
+}
+
+#[test]
+fn the_owner_holds_the_instant_it_arms_from_to_the_words_of_a_disk_that_one_host_reaches() {
+    let scratch = Scratch::new();
+    let binder = Binder::new(Host::system(), scratch.path().to_owned());
+    let stated = [("RUN", "run-1"), ("CYCLE", "7"), ("ORDINAL", "1")];
+    let words = var(&[
+        NVME[0],
+        NVME[1],
+        (KIND, "nvme"),
+        stated[0],
+        stated[1],
+        stated[2],
+    ]);
+    let (instant, asked) = (Reader::name("INSTANT"), std::cell::Cell::new(0_u32));
+    let changing = |name: &str| match name == instant {
+        true => {
+            asked.set(asked.get() + 1);
+            let word = match asked.get() {
+                1 => "segment-write",
+                _ => "payload-write-outstanding",
+            };
+            Some(OsString::from(word))
+        }
+        false => words(name),
+    };
+    let exit = owner_with(&changing, |var, kind| {
+        let armed = var(&instant);
+        assert_eq!(armed, Some(OsString::from("segment-write")));
+        let refused = kind(binder, Some("nvme")).map(|owner| owner.case());
+        let refused = refused.expect_err("an owner armed with a state of the write path");
+        assert!(refused.contains("the network-disk kind alone"), "{refused}");
+        7
+    });
+    assert_eq!(
+        (exit, asked.get()),
+        (7, 1),
+        "the lookups of the instant's word"
+    );
 }
