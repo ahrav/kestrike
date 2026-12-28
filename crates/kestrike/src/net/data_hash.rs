@@ -113,6 +113,7 @@ impl DataHash {
         bytes: &[u8],
     ) {
         let mut rest = bytes;
+        let mut completed = None;
         if absorbed.held > 0 {
             let (head, after) = rest.split_at((BLOCK - absorbed.held).min(rest.len()));
             absorbed.pending[absorbed.held..][..head.len()].copy_from_slice(head);
@@ -123,12 +124,11 @@ impl DataHash {
                 return;
             }
             absorbed.held = 0;
-            let block = std::mem::take(&mut absorbed.pending);
-            absorbed.sum = self.blocks(absorbed.sum, &block);
+            completed = Some(std::mem::take(&mut absorbed.pending));
         }
         let (whole, tail) = rest.split_at(rest.len() / BLOCK * BLOCK);
-        if !whole.is_empty() {
-            absorbed.sum = self.blocks_and_fold(absorbed.sum, crc, whole);
+        if completed.is_some() || !whole.is_empty() {
+            absorbed.sum = self.blocks_and_fold(absorbed.sum, crc, completed.as_ref(), whole);
         }
         if !tail.is_empty() {
             crc.update(tail);
@@ -137,19 +137,12 @@ impl DataHash {
         }
     }
 
-    /// XORing `sum` into the first block lets [`digest`](Self::digest) continue a stream of whole blocks from its previous accumulator.
-    fn blocks(&self, sum: [u8; BLOCK], blocks: &[u8]) -> [u8; BLOCK] {
-        let Some((first, after)) = blocks.split_first_chunk::<BLOCK>() else {
-            return sum;
-        };
-        let joined = u128::from_le_bytes(*first) ^ u128::from_le_bytes(sum);
-        self.digest([&joined.to_le_bytes(), after])
-    }
-
+    /// When present, `first` precedes `blocks`, and `crc` already covers it. XORing `sum` into the first block of this call lets [`digest`](Self::digest) continue from `sum`.
     fn blocks_and_fold(
         &self,
         sum: [u8; BLOCK],
         crc: &mut RunningCrc,
+        first: Option<&[u8; BLOCK]>,
         blocks: &[u8],
     ) -> [u8; BLOCK] {
         #[cfg(target_arch = "aarch64")]
@@ -157,10 +150,16 @@ impl DataHash {
             && let Some(register) = crc.instruction_register()
         {
             // SAFETY: `instruction_register` returned the register, so the CPU implements the CRC extension.
-            return unsafe { powers.blocks_and_fold(sum, register, blocks) };
+            return unsafe { powers.blocks_and_fold(sum, register, first, blocks) };
         }
         crc.update(blocks);
-        self.blocks(sum, blocks)
+        let (first, after) = match (first, blocks.split_first_chunk::<BLOCK>()) {
+            (Some(first), _) => (first, blocks),
+            (None, Some((first, after))) => (first, after),
+            (None, None) => return sum,
+        };
+        let joined = u128::from_le_bytes(*first) ^ u128::from_le_bytes(sum);
+        self.digest([&joined.to_le_bytes(), after])
     }
 
     /// Zero-pads the stream to a whole block and leaves `absorbed` empty.
@@ -270,7 +269,7 @@ mod pmull {
             unsafe { digest(self, body) }
         }
 
-        /// Returns the accumulator after `blocks`, which continue the input accumulated in `sum`, and updates `register` over the same bytes with the CRC instructions.
+        /// The function extends `sum` over `first` (when present), then `blocks`, and returns the result. CRC instructions update `register` over `blocks` only.
         ///
         /// # Safety
         ///
@@ -279,9 +278,10 @@ mod pmull {
             &self,
             sum: [u8; BLOCK],
             register: &mut u32,
+            first: Option<&[u8; BLOCK]>,
             blocks: &[u8],
         ) -> [u8; BLOCK] {
-            unsafe { blocks_and_fold(self, sum, register, blocks) }
+            unsafe { blocks_and_fold(self, sum, register, first, blocks) }
         }
     }
 
@@ -932,15 +932,43 @@ mod pmull {
         };
     }
 
-    /// `run` must contain 1 to 63 whole blocks. The function returns the [`fold`] accumulator and the CRC after processing `run` in order.
+    // The lone block uses its entry's second power, matching `Sums::lone`.
+    macro_rules! fold_lone {
+        ($from:literal) => {
+            concat!(
+                "ldr q22, ",
+                $from,
+                "\n",
+                "eor v22.16b, v22.16b, v3.16b\n",
+                "movi v3.2d, #0\n",
+                "ldp q4, q5, [{keys}]\n",
+                "ldr q6, [{keys}, #32]\n",
+                "ext v23.16b, v22.16b, v22.16b, #8\n",
+                "eor v24.16b, v22.16b, v23.16b\n",
+                "pmull2 v8.1q, v23.2d, v4.2d\n",
+                "pmull2 v9.1q, v22.2d, v5.2d\n",
+                "pmull2 v10.1q, v24.2d, v6.2d\n",
+                "add {keys}, {keys}, #64\n",
+            )
+        };
+    }
+
+    /// When present, `first` precedes `run`, and `crc` already covers it. `first` and `run` together hold 1 to 64 whole blocks. The function returns the [`fold`] accumulator over them and the CRC after `run`.
     #[inline(never)]
     #[target_feature(enable = "neon,aes,sha3,crc")]
-    fn fold_and_crc(entries: &[Entry; PAIRS], sum: u128, crc: u32, run: &[u8]) -> (u128, u32) {
+    fn fold_and_crc(
+        entries: &[Entry; PAIRS],
+        sum: u128,
+        crc: u32,
+        first: Option<&[u8; BLOCK]>,
+        run: &[u8],
+    ) -> (u128, u32) {
         let blocks = run.len() / BLOCK;
-        assert!((1..STEP).contains(&blocks) && run.len().is_multiple_of(BLOCK));
+        let total = blocks + usize::from(first.is_some());
+        assert!((1..=STEP).contains(&total) && run.len().is_multiple_of(BLOCK));
         let (low, high): (u64, u64);
         let register: u32;
-        // SAFETY: `run` contains 1 to 63 whole blocks. Fold and CRC loads stay within `run`. Key loads read three vectors per entry from the final `blocks.div_ceil(2)` entries. The asm declares every written register as an output or clobber and preserves the stack pointer.
+        // SAFETY: `first` is null or points to one block. `run` contains `blocks` whole blocks. Counting both inputs, `total` ranges from 1 to 64 blocks. Fold loads stay within those inputs; CRC loads stay within `run`. Key loads read three vectors per entry from the final `total.div_ceil(2)` entries. The asm declares every written register as an output or clobber and preserves the stack pointer.
         unsafe {
             std::arch::asm!(
                 "fmov d3, {low}",
@@ -949,23 +977,34 @@ mod pmull {
                 "movi v8.2d, #0",
                 "movi v9.2d, #0",
                 "movi v10.2d, #0",
-                "tbz {n}, #0, 3f",
-                // The lone block uses its entry's second power, matching `Sums::lone`.
-                "ldr q22, [{data}]",
+                "cbz {first}, 2f",
+                "tbnz {n}, #0, 7f",
+                fold_lone!("[{first}]"),
+                "b 3f",
+                "7:",
+                "ldr q22, [{first}]",
+                "ldr q23, [{data}]",
                 "eor v22.16b, v22.16b, v3.16b",
                 "movi v3.2d, #0",
                 "ldp q4, q5, [{keys}]",
-                "ldr q6, [{keys}, #32]",
-                "ext v23.16b, v22.16b, v22.16b, #8",
-                "eor v24.16b, v22.16b, v23.16b",
-                "pmull2 v8.1q, v23.2d, v4.2d",
-                "pmull2 v9.1q, v22.2d, v5.2d",
-                "pmull2 v10.1q, v24.2d, v6.2d",
+                "uzp1 v28.2d, v22.2d, v23.2d",
+                "uzp2 v29.2d, v22.2d, v23.2d",
+                "eor v30.16b, v28.16b, v29.16b",
+                "ldp {a}, {b}, [{data}]",
+                "crc32cx {crc:w}, {crc:w}, {a}",
+                "crc32cx {crc:w}, {crc:w}, {b}",
+                multiply!("[{keys}, #32]", "4", "5", "28", "29", "30", "v8", "v9", "v10", ""),
+                "add {data}, {data}, #16",
+                "add {keys}, {keys}, #64",
+                "sub {n}, {n}, #1",
+                "b 3f",
+                "2:",
+                "tbz {n}, #0, 3f",
+                fold_lone!("[{data}]"),
                 "ldp {a}, {b}, [{data}]",
                 "crc32cx {crc:w}, {crc:w}, {a}",
                 "crc32cx {crc:w}, {crc:w}, {b}",
                 "add {data}, {data}, #16",
-                "add {keys}, {keys}, #64",
                 "3:",
                 "lsr {n}, {n}, #1",
                 "tbz {n}, #0, 4f",
@@ -1007,8 +1046,9 @@ mod pmull {
                 low = inout(reg) sum as u64 => low,
                 high = inout(reg) (sum >> 64) as u64 => high,
                 data = inout(reg) run.as_ptr() => _,
-                keys = inout(reg) entries.as_ptr().wrapping_add(PAIRS - blocks.div_ceil(2)) => _,
+                keys = inout(reg) entries.as_ptr().wrapping_add(PAIRS - total.div_ceil(2)) => _,
                 n = inout(reg) blocks => _,
+                first = in(reg) first.map_or(std::ptr::null(), |block| block.as_ptr()),
                 p1 = in(reg) P1,
                 crc = inout(reg) crc => register,
                 a = out(reg) _,
@@ -1023,12 +1063,13 @@ mod pmull {
         (u128::from(low) | u128::from(high) << 64, register)
     }
 
-    /// `blocks` continues the input accumulated in `sum`. [`fold_and_crc`] handles the remainder modulo 64 first; [`steps_eor3_crc`] then handles 64-block steps.
+    /// `first`, when given, and `blocks` continue the input accumulated in `sum`. [`fold_and_crc`] handles `first` and the blocks beyond a multiple of 64; [`steps_eor3_crc`] then handles 64-block steps.
     #[target_feature(enable = "neon,aes,sha3,crc")]
     fn blocks_and_fold(
         powers: &Powers,
         sum: [u8; BLOCK],
         register: &mut u32,
+        first: Option<&[u8; BLOCK]>,
         blocks: &[u8],
     ) -> [u8; BLOCK] {
         #[cfg(test)]
@@ -1037,8 +1078,8 @@ mod pmull {
         let count = blocks.len() / BLOCK;
         let (head, steps) = blocks.split_at(count % STEP * BLOCK);
         let (mut sum, mut crc) = (u128::from_le_bytes(sum), *register);
-        if !head.is_empty() {
-            (sum, crc) = fold_and_crc(&powers.entries, sum, crc, head);
+        if first.is_some() || !head.is_empty() {
+            (sum, crc) = fold_and_crc(&powers.entries, sum, crc, first, head);
         }
         if count >= STEP {
             (sum, crc) =
