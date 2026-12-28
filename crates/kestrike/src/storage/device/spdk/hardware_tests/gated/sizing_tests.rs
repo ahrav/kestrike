@@ -170,8 +170,8 @@ fn the_exercise_s_grant_and_result_are_the_start_plan_s_for_one_configuration_of
 /// A tenure under a stated rate takes each count from the rule's result. The figures are those of the first
 /// case: an arena of 256 response buffers, 96 receive-write buffers and 16 maintenance buffers of 262,144
 /// bytes; an endpoint of 32 PUTs beside 128 read-backed slots, a table of 160; a storage of 128 read
-/// operations over 128 read commands. The simulated tenure of that shape opens fresh and, behind its clean
-/// stop, warm, at a table of 192 slots.
+/// operations over 128 read commands; and a storage poll of 192 submits and 192 terminals, the table's depth.
+/// The simulated tenure of that shape opens fresh and, behind its clean stop, warm, at a table of 192 slots.
 #[test]
 fn a_tenure_under_a_stated_rate_takes_its_storage_its_arena_and_its_endpoint_from_the_rule() {
     let roomy = Shape {
@@ -219,6 +219,16 @@ fn a_tenure_under_a_stated_rate_takes_its_storage_its_arena_and_its_endpoint_fro
         ),
         ((32, 32), (128, 128), (160, 160), (160, 160))
     );
+    // The rule's table is polled whole, and a shape with no result of the rule keeps the rig's bursts of 8.
+    let rig_tick = super::super::TICK;
+    let polled = super::owner::ticked(rig_tick, &wide);
+    assert_eq!((polled.submit_burst, polled.terminal_burst), (192, 192));
+    let unruled = Wide {
+        ruled: None,
+        ..wide
+    };
+    let kept = super::owner::ticked(rig_tick, &unruled);
+    assert_eq!((kept.submit_burst, kept.terminal_burst), (8, 8));
     let pattern = Pattern {
         fills: 24,
         invalidations: 8,

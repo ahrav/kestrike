@@ -1717,6 +1717,29 @@ fn carried(
     Ok(())
 }
 
+/// The work of one storage poll of a tenure of `shape`: the rig's `tick`, and under a result of the attach
+/// shape's rule that is another shape than its kind's with no stated rate, as many submits and terminals as
+/// that result's table holds. The product's start plan polls such a table whole, so a Report's terminal is
+/// applied by the first poll behind its completion.
+pub(super) fn ticked(
+    tick: crate::storage::TickConfig,
+    shape: &Wide<'_>,
+) -> crate::storage::TickConfig {
+    let chunk = super::super::cell::owner::CHUNK_LEN;
+    let today = AttachShape::expected(AttachShape::UNMAPPED, chunk);
+    match shape.ruled.filter(|ruled| ruled.shaped.shape != today) {
+        Some(ruled) => {
+            let depth = u32::from(ruled.shaped.shape.table_depth);
+            crate::storage::TickConfig {
+                submit_burst: depth,
+                terminal_burst: depth,
+                ..tick
+            }
+        }
+        None => tick,
+    }
+}
+
 /// The control buffers the owner's receive pool keeps from data use.
 const RECEIVE_RESERVE: u32 = 8;
 
@@ -2063,7 +2086,7 @@ where
             clock: provider,
             depth: planner.table_depth,
             grant: crate::storage::HostGrant::UNSTATED,
-            tick: planner.tick,
+            tick: ticked(planner.tick, gated.shape),
         },
         endpoint,
         budget: &mut budget,
