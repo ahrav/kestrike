@@ -108,9 +108,7 @@ unsafe impl<D: Disk> Disk for Capped<D> {
         self.disk.pick_completions(sink);
     }
 
-    fn pick_arrived(&mut self, sink: &mut CompletionSink<'_>) -> usize {
-        self.disk.pick_arrived(sink)
-    }
+    super::binding::forward_reaping_pick!();
 
     fn admit_medium(&mut self, gate: &Fenced) {
         self.disk.admit_medium(gate);
