@@ -1624,6 +1624,7 @@ impl<'a, R: Rig<'a>> Ops for Local<'_, '_, 'a, R> {
         }
         if let Some(journal) = self.journal.as_deref_mut() {
             let mut stepped = journal.certify(self.storage);
+            journal.lends(self.volume);
             for (id, key, version, removed) in std::mem::take(&mut self.covering) {
                 match journal.covered(&key, version) {
                     Ok(true) => {

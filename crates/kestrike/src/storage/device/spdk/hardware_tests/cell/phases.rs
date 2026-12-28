@@ -743,7 +743,8 @@ impl Journals {
         let (volume, _) = tenure.parts();
         let mut admit = admitting(clock, plan.limit_us);
         let opened = Journal::begun(rig, volume, (layout, stored), &mut admit);
-        let (tenure, journal) = live(rig, tenure, opened)?;
+        let (mut tenure, journal) = live(rig, tenure, opened)?;
+        journal.lends(tenure.parts().0);
         let (pass_unit_ns, pass_run_units) = journal.pace();
         self.stated.opening = Some(Opening {
             region: journal.region(),

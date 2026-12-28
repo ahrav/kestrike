@@ -15,7 +15,7 @@ use crate::failover::retire::Target;
 use crate::host::plan::{INTERVALS, SLOTS};
 use crate::storage::cache::coverage::{Fencing, Interval, Progress};
 use crate::storage::checkpoint::{
-    LostTries, PossiblyNamed, SuffixBounds, open_suffix, suffix_step,
+    LostTries, PossiblyNamed, SuffixBounds, certain_end, inherited, open_suffix, suffix_step,
 };
 use crate::storage::store::sim::{MemLog, Shared};
 use crate::storage::store::{Client, Key, Read};
@@ -361,6 +361,14 @@ impl Journal {
     #[cfg(test)]
     pub(crate) fn store(&self) -> Shared {
         self.store.shared.clone()
+    }
+    pub(crate) fn lends<D: Disk>(&self, volume: &mut RigVolume<'_, '_, D>) {
+        let (record, session) = (self.record(), volume.tenure().get());
+        let ahead = !inherited(record, session);
+        volume.lend_ahead(ahead);
+        if ahead {
+            volume.certify_to(certain_end(record, session));
+        }
     }
 }
 

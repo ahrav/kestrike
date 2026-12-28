@@ -815,6 +815,10 @@ struct Readied {
     lies: String,
     fragment_at: u64,
     check: String,
+    #[expect(
+        dead_code,
+        reason = "a member the merge reads no value of is decoded for its JSON type alone"
+    )]
     edged: [bool; 2],
     #[serde(deserialize_with = "stated")]
     checker_cpu: Option<u64>,

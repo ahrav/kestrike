@@ -1955,3 +1955,45 @@ fn a_removal_acknowledged_ahead_of_a_clean_stop_misses_behind_the_warm_restart()
     stop(&mut rig, tenure).unwrap();
 }
 }
+
+#[test]
+fn a_step_s_answer_hands_the_volume_its_certified_end_and_a_fill_behind_removals_sends_ahead() {
+    let scratch = Scratch::new();
+    let arena = shape().cell_arena(TestPlatform::heap(4096));
+    let mut sim = Sim::shaped(&arena, &shape());
+    zero(&mut sim, scratch.path(), &shape()).unwrap();
+    let (tick, clocks) = clocks();
+    clocks.draw(1).unwrap();
+    let mut rig = Clocked::over(&mut sim, &clocks);
+    let storages = Storages::default();
+    let mut tenure = cold(&mut rig, scratch.path(), &storages);
+    let classes = shape().classes;
+    let session = tenure.volume().session();
+    let mut journal = journaled(&mut rig, &mut tenure, bounds(8, 8), &tick).unwrap();
+    let opened = crate::storage::checkpoint::certain_end(journal.record(), session);
+    journal.lends(tenure.parts().0);
+    assert_eq!(tenure.volume().certified_to(), opened);
+
+    let mut ops = Local::new(&mut rig, &mut tenure, SEED, &classes).unwrap();
+    ops.journal = Some(&mut journal);
+    for version in 1..=2 {
+        for key in 0..KEYS {
+            let id = version * KEYS + key;
+            let acked = sent(&mut ops, id, fill(key, version), &mut || {});
+            assert_eq!(acked, Some(Outcome::Acked), "fill {key} at {version}");
+        }
+    }
+    idled(&mut ops, 64);
+    drop(ops);
+    let certified = crate::storage::checkpoint::certain_end(journal.record(), session);
+    assert!(
+        certified > opened,
+        "the steps certified the removals' records"
+    );
+    let (volume, _) = tenure.parts();
+    assert_eq!(volume.certified_to(), certified);
+    assert!(volume.certain(), "no returned removal stands above the end");
+    assert!(volume.sends_ahead());
+    assert_eq!(volume.report().lends_checked, 0);
+    stop(&mut rig, tenure).unwrap();
+}
