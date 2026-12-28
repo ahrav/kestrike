@@ -460,6 +460,7 @@ pub(crate) struct Member<'a> {
     visited: bool,
 }
 
+#[cfg(any(test, fuzzing))]
 impl Member<'_> {
     pub(crate) fn marked(self, visited: bool) -> Self {
         Self { visited, ..self }
