@@ -1282,10 +1282,12 @@ impl Host {
         let devices = self
             .kernel_text(&self.task_net().join("dev"))
             .ok_or(EniError::Unverifiable("route"))?;
-        // Two header lines precede one `name: counters` line a device.
+        // Two header lines precede one `name: counters` line a device. The kernel pads a name
+        // with ASCII spaces ahead of it, and a name can hold white space outside ASCII: the
+        // padding alone is cut, so that a name is compared whole.
         Ok(devices.lines().skip(2).any(|line| {
             line.split_once(':')
-                .is_some_and(|(name, _)| name.trim() == netdev)
+                .is_some_and(|(name, _)| name.trim_ascii() == netdev)
         }))
     }
 

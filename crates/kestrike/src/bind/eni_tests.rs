@@ -3428,6 +3428,34 @@ fn a_host_without_a_device_listing_refuses_the_resolution() {
     );
 }
 
+/// The device listing names a device whole. Where it lists a device whose
+/// name is the ENI's name and a space outside ASCII in the place of the
+/// ENI's name, the name the resolution searched for is gone, and the
+/// resolution refuses as `Unverifiable("route")`, as it does where the
+/// listing holds `ens9` in that place. The kernel pads a name with ASCII
+/// spaces ahead of it. A read that trims every white space from a name
+/// takes the other device for the ENI and returns the pass.
+#[test]
+fn a_device_listing_names_a_device_with_a_space_outside_ascii_whole() {
+    let fixture = Fixture::new(512);
+    let metadata = FakeMetadata::new();
+    let listing = fixture.host.proc.join("thread-self/net/dev");
+    let mut seen = Vec::new();
+    let mut listed = "ens6";
+    for name in ["ens6\u{2003}", "ens9", "ens6"] {
+        rename_listed(&listing, listed, name);
+        listed = name;
+        seen.push(fixture.host.resolve_eni(&metadata, ENI).map(drop));
+    }
+    let gone = || Err(EniError::Unverifiable("route"));
+    assert_eq!(
+        seen,
+        [gone(), gone(), Ok(())],
+        "the resolution where the listing holds, in the ENI's place, its name and U+2003, \
+         `ens9`, and its own name"
+    );
+}
+
 /// Resolves the ENI, which carries the main IPv4 table's default route, once while the read of `proc/net/route` waits in a FIFO, and returns the result with what a resolution of the tree as the first one left it finds.
 /// With `renamed`, the ENI's device takes the name `ens9` during the wait, as `ip link set ens6 name ens9` makes it, and the table the read then returns lists its routes under that name, as the kernel prints them.
 fn resolve_a_managing_eni_beside_the_route_read(renamed: bool) -> [Result<(), EniError>; 2] {
