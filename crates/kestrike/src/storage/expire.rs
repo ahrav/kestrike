@@ -155,6 +155,7 @@ pub(crate) struct ExpiryReport {
     /// `covered` counts scanned slots and slots skipped by a region deadline bound. An unexpired
     /// `earliest_deadline` credits the entire table.
     pub covered: usize,
+    pub pressed: bool,
 }
 
 impl<P: Platform> Storage<P> {
@@ -217,7 +218,9 @@ impl<P: Platform> Storage<P> {
                 budget
                     .debit(WorkKind::Comparison)
                     .expect("the preflight covered the room read");
-                if !self.read_domain(tables, marks).short() {
+                let read = self.read_domain(tables, marks);
+                report.pressed = read.pressed();
+                if !read.short() {
                     roomy = true;
                     if owed == 0 {
                         return None;
