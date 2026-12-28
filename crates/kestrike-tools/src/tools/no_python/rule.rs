@@ -28,9 +28,9 @@ pub enum Finding {
     /// A line that [`starts`] takes, in a regular file that [`scanned`] takes and that [`source`]
     /// does not take or [`shell`] takes by its first line, a shell text, which both readings
     /// of a Rust source read as well, where a comment line of the shell that holds a form of
-    /// theirs is a finding and a line that [`starts`] takes is this one, or a line that
-    /// [`invokes`] takes and [`launches`] does not, in a Rust source outside the rule's own two
-    /// directories: the path and the line without its line feed.
+    /// theirs is a finding and a line that [`starts`] takes is this one unless [`launches`]
+    /// takes it, or a line that [`invokes`] takes and [`launches`] does not, in a Rust source
+    /// outside the rule's own two directories: the path and the line without its line feed.
     Starts(Vec<u8>, Vec<u8>),
     /// A line that [`launches`] takes, in a regular file that [`source`] takes: the path and the
     /// line without its line feed. No row of the port list passes it.
@@ -75,7 +75,7 @@ pub fn shell(path: &[u8], first: &[u8]) -> bool {
 /// and a file under `scripts/` whose name ends in neither `.json` nor `.jsonl`. A Rust source
 /// that [`source`] takes is read by [`launches`] and [`invokes`] alone, whatever this function
 /// says of it, but for one whose first line is a shell's by [`shell`]: that file is a shell
-/// text, which the rule reads line by line as well, as this function says, ahead of the two,
+/// text, which the rule reads line by line as well, as this function says, beside the two,
 /// which read it as a Rust source and so take a comment line of the shell that holds a form
 /// of theirs.
 pub fn scanned(path: &[u8], first: &[u8]) -> bool {
@@ -1990,7 +1990,7 @@ pub fn invokes(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
 /// `forms` returns each line of the entry at `path` with the bytes `held` that [`invokes`]
 /// takes, where the entry is a Rust source outside the rule's own two directories, and no line
 /// for any other entry but a shell text in a file whose name ends in `.rs`, which
-/// [`bounded`] tells by the file's first line and reads line by line as well: of such a file
+/// it tells by the file's first line and reads line by line as well: of such a file
 /// it returns the lines that [`starts`] takes with those that [`invokes`] takes outside the
 /// rule's own two directories, each once and in the file's order. It reads the source as
 /// [`bounded`] does, behind an interpreter line
@@ -2003,8 +2003,9 @@ pub fn invokes(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
 /// parent in which the read found a line of the class, at the path of a row that the commit's
 /// list gains. A line that both readings take then counts as a line the parent holds, so its
 /// row enters where the commit takes the cause of the class's finding away and keeps the line.
-/// A shell text can hold a line of the class, on a line that the shell reads as a comment, and
-/// the lines that [`starts`] takes of it count beside that line as they count without it.
+/// A shell text can hold a line of the class, on a line that the shell reads as a comment or
+/// on one that [`starts`] takes, and each line that [`starts`] takes of it counts whether the
+/// class takes it or not.
 ///
 /// `None` stands for a source whose pieces or lists [`invokes`] does not hold within
 /// [`SCRATCH`] bytes, and for a shell text whose list of lines takes more than that or is
@@ -2120,12 +2121,14 @@ fn interpreted(held: &[u8]) -> bool {
 /// place and its copies ahead of its charge, and the shell finding its place ahead of the
 /// charge and the copy that [`shells`] makes. It returns
 /// [`Spent::Scratch`] for a Rust source whose pieces or lists [`launches`] or [`invokes`] does
-/// not hold. Of a Rust source that opens with an interpreter line, by [`interpreted`], both
-/// read the bytes behind that line, and the check of a file's first line reads the line.
+/// not hold, and for a shell text whose list of lines [`forms`] does not hold. Of a Rust
+/// source that opens with an interpreter line, by [`interpreted`], both read the bytes behind
+/// that line, and the check of a file's first line reads the line.
 /// A file whose name ends in `.rs` and whose first line is a shell's, by [`shell`], is a shell
-/// text: [`starts`] reads it line by line, and the two read it behind that as they read a Rust
-/// source, where a line that [`starts`] took is that one finding. A comment line of the shell
-/// that holds a form of either is a finding by that.
+/// text: [`starts`] reads it line by line, and the two read it as they read a Rust source. A
+/// line that several of the three take is one finding: of the class of [`launches`] where that
+/// takes the line, and else a starting line. A comment line of the shell that holds a form of
+/// either of the two is a finding by that.
 /// On failure, `room` retains only the deductions for earlier findings.
 pub fn bounded(path: &[u8], held: Option<&[u8]>, room: &mut u64) -> Result<Vec<Finding>, Spent> {
     let record = u64::try_from(size_of::<Finding>() + 2 * ALLOCATION).ok();
@@ -2187,49 +2190,41 @@ pub fn bounded(path: &[u8], held: Option<&[u8]>, room: &mut u64) -> Result<Vec<F
     // start nothing, so a Rust source is read by its own two readings alone. A file whose name
     // ends in `.rs` and whose first line is a shell's is a shell text: the two readings cut it
     // by Rust's comments and quotes, where a `/*`, a `//` or a quote mark of a shell line hides
-    // what follows, so it is read line by line as well, as a file of any other name with that
-    // first line is. The compiler reads no token of an interpreter line, so such a file can be
-    // a Rust source too, in which the line scan takes an attribute's line for a comment: the
-    // two readings read it below as they read each Rust source.
-    let text = source(path) && shell(path, first);
-    if text || !source(path) && scanned(path, first) {
-        for line in std::iter::once(first).chain(lines) {
-            if starts(line) {
-                lined(&mut found, line, Finding::Starts)?;
-            }
-        }
-    }
-    // A line of a shell text that the line scan took is that one finding, and each other line
-    // of the two readings is a finding of its reading's class. The cost is a comment line of
-    // the shell that holds a form of either reading, which is a finding.
-    let given = |line: &[u8]| text && starts(line);
+    // what follows, so [`forms`] reads it line by line as well, as a file of any other name
+    // with that first line is read. The compiler reads no token of an interpreter line, so such
+    // a file can be a Rust source too, in which the line scan takes an attribute's line for a
+    // comment: the two readings read it as they read each Rust source. The cost is a comment
+    // line of the shell that holds a form of either reading, which is a finding.
     if source(path) {
         // The compiler reads no token of an interpreter line that opens a source, where a
-        // quote or the opening of a comment would take the code below it, so both readings
-        // are handed the bytes behind that line. Their lines stay lines of the source.
-        let held = if interpreted(held) {
+        // quote or the opening of a comment would take the code below it, so [`launches`] is
+        // handed the bytes behind that line, as [`forms`] hands them to [`invokes`]. The lines
+        // of both stay lines of the source.
+        let behind = if interpreted(held) {
             &held[first.len()..]
         } else {
             held
         };
-        let launched = launches(held, SCRATCH).ok_or(Spent::Scratch)?;
+        let launched = launches(behind, SCRATCH).ok_or(Spent::Scratch)?;
         for line in &launched {
-            if !given(line) {
-                lined(&mut found, line, Finding::Launches)?;
-            }
+            lined(&mut found, line, Finding::Launches)?;
         }
         // A line that names an interpreter as a program to start is a finding of that class
-        // alone, so one line gives one fault. Both readings give their lines in the source's
-        // order.
+        // alone, whichever other reading takes it, so one line gives one fault and no row of
+        // the port list spares it. Both lists stand in the source's order.
         let classed = |line: &[u8]| {
             let place = |taken: &&[u8]| taken.as_ptr();
             launched.binary_search_by_key(&line.as_ptr(), place).is_ok()
         };
-        if !OWN.iter().any(|own| path.starts_with(own)) {
-            for line in invokes(held, SCRATCH).ok_or(Spent::Scratch)? {
-                if !classed(line) && !given(line) {
-                    lined(&mut found, line, Finding::Starts)?;
-                }
+        for line in forms(path, held).ok_or(Spent::Scratch)? {
+            if !classed(line) {
+                lined(&mut found, line, Finding::Starts)?;
+            }
+        }
+    } else if scanned(path, first) {
+        for line in std::iter::once(first).chain(lines) {
+            if starts(line) {
+                lined(&mut found, line, Finding::Starts)?;
             }
         }
     }

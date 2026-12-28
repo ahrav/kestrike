@@ -4068,19 +4068,22 @@ fn a_rust_source_is_read_by_no_whole_word_scan() {
 }
 
 /// A file whose name ends in `.rs` and whose first line is a shell's is a shell text. The rule
-/// reads it line by line, as it reads a file of any other name with that first line, ahead of
-/// the two readings of a Rust source, and a line that the line scan takes is that one finding,
-/// so each starting line of it is one finding beside the finding of a shell file. The findings
-/// are written by hand from the lines of each file. The case below holds the lines that the
-/// two readings add, a comment line of the shell that holds a form of theirs among them.
+/// reads it line by line, as it reads a file of any other name with that first line, beside
+/// the two readings of a Rust source, and each line that any of the three takes is one
+/// finding beside the finding of a shell file: of the class on a program's name where that
+/// class takes the line, and a starting line otherwise. The findings are written by hand from
+/// the lines of each file. The case below holds the lines that the two readings add, a comment
+/// line of the shell that holds a form of theirs among them.
 ///
 /// In the first file a comment line of the shell holds `/*`: a reading that cuts the file as a
 /// Rust source alone takes the lines below it for a block comment and passes the `exec` on the
 /// third line. In the second the name stands with neither `exec` nor `env` ahead of it, which
 /// no form of a Rust source takes. The start of the third is a form of a source's code as
 /// well, and the line of the fourth, a line of a here-document, is one that the class on a
-/// program's name takes in a Rust source: a rule that gives each line of the two readings
-/// beside the lines of the line scan gives two findings for the one line of either.
+/// program's name takes as well: a rule that gives each line of the two readings beside the
+/// lines of the line scan gives two findings for the one line of either, and one that gives
+/// each line of the line scan as a starting line gives one for the fourth, which a row of the
+/// port list would spare.
 ///
 /// A file whose name ends in `.rs` with no first line of a shell stays a Rust source, an entry
 /// of `scripts/` among them: the bare name on its one line is no form, and a rule that reads
@@ -4103,11 +4106,6 @@ fn a_shell_text_in_a_file_whose_name_ends_rs_is_read_line_by_line_and_a_line_is_
             "#!/bin/sh\nexec python3 tool\n",
             "exec python3 tool",
         ),
-        (
-            "tools/plant.rs",
-            "#!/bin/sh\ncat > run.rs <<'EOF'\n    Command::new(\"python3\");\nEOF\n",
-            "    Command::new(\"python3\");",
-        ),
     ] {
         assert_eq!(
             findings(path.as_bytes(), Some(held.as_bytes())),
@@ -4118,6 +4116,15 @@ fn a_shell_text_in_a_file_whose_name_ends_rs_is_read_line_by_line_and_a_line_is_
             "{path}"
         );
     }
+    let path = "tools/plant.rs";
+    let held = "#!/bin/sh\ncat > run.rs <<'EOF'\n    Command::new(\"python3\");\nEOF\n";
+    assert_eq!(
+        findings(path.as_bytes(), Some(held.as_bytes())),
+        [
+            launching(path, "    Command::new(\"python3\");"),
+            Finding::Shell(path.as_bytes().to_vec())
+        ]
+    );
     assert_eq!(
         findings(b"scripts/plain.rs", Some(b"python3 tools/demo\n")),
         []
@@ -4127,9 +4134,10 @@ fn a_shell_text_in_a_file_whose_name_ends_rs_is_read_line_by_line_and_a_line_is_
 /// The compiler reads no token of an interpreter line, so a shell text in a file whose name
 /// ends in `.rs` can be a Rust source as well, and the line scan takes an attribute's line of
 /// it, which opens with `#`, for a comment. So the two readings of a Rust source read such a
-/// file behind the line scan, and each line of theirs that the line scan did not take is a
-/// finding of its reading's class. The findings of each file are those that the reading of a
-/// Rust source gave for it while the rule read no such file line by line, written by hand.
+/// file beside the line scan, and each line of theirs that the line scan does not take is a
+/// finding of its reading's class, as each line that the class on a program's name takes is.
+/// The findings of each file are those that the reading of a Rust source gave for it while the
+/// rule read no such file line by line, written by hand.
 ///
 /// The first file holds a start through `Command::new` on an attribute's line. In the second
 /// the escape of a tab stands between `exec` and the name, where the line scan reads the

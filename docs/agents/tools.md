@@ -2464,9 +2464,9 @@ one list it reads is the rule's own source file in the tree it judges. A tree fa
   A file whose name ends in `.rs` and whose first line is a shell's, by the test of a shell file
   that [Where the rule runs](#where-the-rule-runs) states, is a shell text that the compiler can
   read as a Rust source as well, so the rule reads it line by line, as it reads a file of any
-  other name with that first line, and by the two items below, which give no second fault for a
-  line that the reading by lines takes, and a comment line of the shell that holds a form of
-  either item is a line of theirs;
+  other name with that first line, and by the two items below. A line of it counts once: one that
+  the item below takes is a line of that item alone, also where the reading by lines takes it, and
+  a comment line of the shell that holds a form of either item is a line of theirs;
 - for each line of a regular file whose name ends in `.rs` that names a Python interpreter as a
   program to start, in one of three forms. The first is the one argument of a `Command::new`, behind
   any `&` and with or without a comma behind it: a string literal that spells the name, alone or as
@@ -2749,7 +2749,8 @@ parent's Rust source that names an interpreter as a program to start counts amon
 where one of the two forms stands on it as well, each line once: the parent's own tree fails for
 it whatever its list holds, and its row enters where the commit takes the cause of that fault
 away, as by another value of a constant, and keeps the line. A line that only names a program to
-start holds no form and counts as none. To tell, the
+start holds no form and counts as none, but for such a line of a shell text in a file whose name
+ends in `.rs` that the reading by lines takes as well, which counts once. To tell, the
 tool reads of the parent the
 file at the row's path, by the reading it was built with, and no other file, and reads that
 file's bytes a second time where the first read finds in it a line that names a program to
