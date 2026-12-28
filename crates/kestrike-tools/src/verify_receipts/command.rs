@@ -8,13 +8,13 @@ use std::ffi::{OsStr, OsString};
 use std::fs::OpenOptions;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::sync::LazyLock;
 
 use regex::Regex;
 
 use super::admit::{Checkout, INVENTORY, crashed, quint_blocks};
 use super::checker::{Checker, CheckerJudges, checker_inputs, derive_checker_receipt};
+use super::contract::{confined, git_ended};
 use super::credit::{Lane, Refused, Workspace, blocked_lines, credit};
 use super::evidence::read_committed;
 use super::fault::Fault;
@@ -286,24 +286,18 @@ fn with_ci(derived: &Value, imported: &Value) -> Value {
     Value::Object(joined)
 }
 
-fn git_revision(top: &Path) -> Result<Text, Fault> {
-    let crash = |reason: String| Fault::new("Crash", format!("git rev-parse failed: {reason}"));
-    let environ = super::contract::confined(top, &std::env::vars_os().collect())?;
-    let run = Command::new("git")
-        .arg("-C")
-        .arg(top)
-        .args(["rev-parse", "HEAD"])
-        .env_clear()
-        .envs(environ)
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|error| crash(error.to_string()))?;
+fn git_revision(top: &Path, environ: &Environ) -> Result<Text, Fault> {
+    let environ = confined(top, environ)?;
+    let run = git_ended(top, &environ, &["rev-parse", "HEAD"].map(OsStr::new))?;
     if !run.status.success() {
         let code = python::returncode(run.status);
-        return Err(crash(format!(
-            "Command '['git', '-C', {}, 'rev-parse', 'HEAD']' returned non-zero exit status {code}.",
-            python::repr_3_9(&Value::String(Text::from_os(top.as_os_str())))
-        )));
+        return Err(Fault::new(
+            "Crash",
+            format!(
+                "git rev-parse failed: Command '['git', '-C', {}, 'rev-parse', 'HEAD']' returned non-zero exit status {code}.",
+                python::repr_3_9(&Value::String(Text::from_os(top.as_os_str())))
+            ),
+        ));
     }
     Ok(Text::from(String::from_utf8_lossy(&run.stdout).trim()))
 }
@@ -769,7 +763,7 @@ pub(super) fn lane_command(top: &Path, values: &Values, environ: &Environ) -> Ou
             .filter(|revision| !revision.is_empty())
         {
             Some(revision) => Text::from_os(revision),
-            None => git_revision(top)?,
+            None => git_revision(top, environ)?,
         };
         if read_only && !(command == "credit" && receipt.is_some()) {
             return Ok(Err(

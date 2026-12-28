@@ -443,9 +443,28 @@ labels! {
 }
 
 impl Withdrawal {
-    /// For matching labels, the decoder requires a clear `flip` bit and a serving state of `Withdrawn` or `Closed`.
-    pub(crate) const fn decodes_withdrawn_unflipped(self) -> bool {
-        matches!(self, Self::Unverified | Self::HolderVolume | Self::Suspend)
+    pub(crate) const fn requests_flip(self) -> bool {
+        match self {
+            Self::Report
+            | Self::ForceDetach
+            | Self::Attachment
+            | Self::Modification
+            | Self::RestartCheck
+            | Self::Exhausted => true,
+            Self::RecordedHolder
+            | Self::Unheld
+            | Self::Conflict
+            | Self::PreemptAborted
+            | Self::ActivationRecord
+            | Self::Planned
+            | Self::Flipped
+            | Self::NewerFence
+            | Self::LaterTenure
+            | Self::Regression
+            | Self::Unverified
+            | Self::HolderVolume
+            | Self::Suspend => false,
+        }
     }
 }
 
@@ -604,8 +623,8 @@ labels! {
 }
 
 labels! {
-    /// The kind of a checkpoint slot's first damage, which outranks the rest: a unit's record header, its chunk
-    /// checksum, its content, unit 0's unit count, or a unit the device could not read.
+    /// The kind of a checkpoint slot's first damage: a unit's record header, its chunk checksum, its content, unit 0's
+    /// unit count, or a unit the device could not read.
     Damage, DAMAGES, [Header, Chunk, Content, Units, Unread]
 }
 
@@ -1327,9 +1346,16 @@ impl BuildIdentity {
     /// The running build: [`records::ERA`] and the SHA-256 of `/proc/self/exe`. Each call reads the whole
     /// executable; callers should cache the result for the process lifetime.
     pub fn running() -> Self {
+        Self::of(Path::new("/proc/self/exe"))
+    }
+
+    /// The build whose executable is the file at `executable`: [`records::ERA`] and the SHA-256 of that file's
+    /// bytes, with no digest where no regular file stands there or a read of it fails. The open does not wait
+    /// for a pipe's writer: a named pipe with no writer gives no digest at once. A regular file on a filesystem
+    /// that stalls can still hold the read.
+    fn of(executable: &Path) -> Self {
         let mut hash = Sha256::new();
-        let read =
-            crate::bind::Host::stream(Path::new("/proc/self/exe"), |chunk| hash.update(chunk));
+        let read = crate::bind::Host::stream_regular(executable, |chunk| hash.update(chunk));
         Self {
             era: records::ERA,
             digest: read.map(|()| hash.finalize().into()),
@@ -2505,8 +2531,8 @@ fn take_fields<const N: usize>(e: &[u8; N], out: &mut VolumeEntry) -> Result<(),
         serving,
         Some(serving::State::Withdrawn | serving::State::Closed)
     );
-    let no_flip = withdrawal.is_some_and(Withdrawal::decodes_withdrawn_unflipped);
-    field(!no_flip | (withdrawn & !out.flip))?;
+    let paired = withdrawal.is_none_or(|label| withdrawn & (label.requests_flip() == out.flip));
+    field(paired)?;
     out.refusal = f.label(t.refusals)?;
     out.enumeration = f.pick(t.enumerations)?;
     out.watermark = f.pick(t.watermarks)?;
@@ -2675,8 +2701,9 @@ fn take_fields<const N: usize>(e: &[u8; N], out: &mut VolumeEntry) -> Result<(),
 }
 
 /// The retention account in `bytes`. An absent account uses the all-zero encoding. A present account's first damage
-/// matches its unit counts: no damage with no failed or unread unit, `Unread` with unread units and no failed one,
-/// `Header`, `Chunk` and `Units` with a failed unit, and `Content` with any counts.
+/// matches its unit counts: `None` requires `failed_units == 0` and `unread_units == 0`. `Unread` requires
+/// `unread_units > 0`, and at `ENTRY_9` and `ENTRY_10` also `failed_units == 0`. `Header`, `Chunk` and `Units`
+/// require `failed_units > 0`. `Content` accepts any counts.
 #[inline(always)]
 fn take_retention<const N: usize>(
     bytes: &[u8; RETENTION],
@@ -2708,7 +2735,7 @@ fn take_retention<const N: usize>(
     field(match first_damage {
         None => (failed_units | unread_units) == 0,
         Some(Damage::Content) => true,
-        Some(Damage::Unread) => (failed_units == 0) & (unread_units != 0),
+        Some(Damage::Unread) => (unread_units != 0) & (N == ENTRY_11 || failed_units == 0),
         Some(Damage::Header | Damage::Chunk | Damage::Units) => failed_units != 0,
     })?;
     let retention = Retention {

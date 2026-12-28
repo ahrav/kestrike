@@ -54,7 +54,7 @@ use super::checkpoint;
 use super::count::recount;
 use super::eni::{
     ENA_DRIVER, ENA_PCI, Eni, EniClasses, EniError, HostRoutes, IP_SHOW, IpShows, Listings,
-    NetState, Sighting, replay_order,
+    NetState, Sighting, one_station, replay_order,
 };
 use super::group::GroupError;
 use super::held_directory::{HeldDirectory, entry_of, link_target, opened_path, parent_of};
@@ -118,6 +118,9 @@ const SESSION_PATH: &str = "api/token";
 #[derive(Clone, Copy)]
 pub struct EniRequest<'r> {
     pub id: &'r str,
+    /// The peers, 1 to [`MAX_PEERS`] of them, each the address of one
+    /// station ([`one_station`]) inside the ENI's subnet or outside it. A
+    /// bind refuses any other list with [`BindError::Request`].
     pub peers: &'r [Ipv4Addr],
     pub metadata: &'r dyn Metadata,
 }
@@ -227,19 +230,11 @@ pub enum EarlierBoot {
 pub enum OtherRecord {
     /// The record belongs to the running boot and names a caller device's PCI address.
     Running,
-    Bound {
-        at: String,
-    },
     /// The record belongs to earlier boot `boot` and names the caller controller's serial or the caller ENI's ID.
-    Named {
-        boot: String,
-        at: String,
-    },
+    Named { boot: String, at: String },
     /// The record belongs to earlier boot `boot` and names the PCI address of a release's device whose `held` is
     /// `false`.
-    Unheld {
-        boot: String,
-    },
+    Unheld { boot: String },
     /// The record has another instance's ID, or the record's or the host's boot ID is malformed; the record
     /// names a caller device's PCI address.
     Other,
@@ -252,6 +247,13 @@ struct Consulted<'a> {
     name: &'a str,
     /// Each caller driver write at `bdf` reaches the device that carries `name`.
     held: &'a dyn Fn() -> bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Consult {
+    Bind,
+    Release,
+    Clear,
 }
 
 /// [`Binder::bind_earlier`] returns the replaced record's boot ID followed by the mappings from the bind
@@ -308,7 +310,9 @@ pub enum BindError {
         state_dir: PathBuf,
         requested_volume: Option<String>,
     },
-    /// The request names no device, or an ENI with no peers or more than [`MAX_PEERS`].
+    /// The request names no device, or an ENI with no peers, with more than
+    /// [`MAX_PEERS`], or with a peer that names no single station
+    /// ([`one_station`]).
     Request,
     /// The write-combining kernel or modules failed their check; nothing moved after it.
     Wc(WcError),
@@ -502,7 +506,7 @@ impl VfioUnbind<'_> {
 pub const RELEASE_SCOPE: &str = "kestrike-bind release revalidates the recorded BDF, the host's \
 instance and boot identity, the module manifest, the controller's PCI vendor and device ID against the \
 record and the identity table of the recorded kind, the ENI's PCI vendor and device ID against the \
-supported ENA IDs, the driver state and the guards, and refuses a device another given owner's state directory records; a controller on \
+supported ENA IDs, the driver state, the network device of an ENI on its recorded driver against the recorded MAC, and the guards, and refuses a device another given owner's state directory records; a controller on \
 vfio-pci reports no NVMe serial, so release identifies the volume by those facts alone";
 
 /// Binds and releases the configured controller and dataplane ENI.
@@ -573,18 +577,15 @@ pub(crate) fn private_canonical(state_dir: &Path, owner: u32) -> Result<PathBuf,
     trusted.canonical(state_dir).map_err(|refused| refused.path)
 }
 
-/// Checks `state_dir` as [`private_canonical`] does and returns its
-/// canonical form, and refuses each path the walk reads at or below `/proc`
-/// or a mount point in `proc_mounts`, naming that path, ahead of its owner
-/// and mode check.
+/// The walk applies [`private_canonical`]'s checks to `state_dir`.
+/// If it encounters a path at or below `/proc`, it returns that path as an error before checking its owner or mode.
 #[cfg(any(test, kestrike_lab))]
 pub(crate) fn private_canonical_outside_proc(
     state_dir: &Path,
     owner: u32,
-    proc_mounts: &[PathBuf],
 ) -> Result<PathBuf, PathBuf> {
     let trusted = Trusted::read(owner).map_err(|_| state_dir.to_owned())?;
-    (trusted.canonical_outside_proc(state_dir, proc_mounts)).map_err(|refused| refused.path)
+    (trusted.canonical_outside_proc(state_dir)).map_err(|refused| refused.path)
 }
 
 /// The owners the state-directory rule trusts: root and `owner`, each only
@@ -609,27 +610,17 @@ impl Trusted {
         .map(|(path, _)| path)
     }
 
-    /// [`canonical`](Self::canonical), refusing each path the walk reads at
-    /// or below `/proc` or a mount point in `proc_mounts`, naming that
-    /// path, ahead of its owner and mode check.
-    pub(crate) fn canonical_outside_proc(
-        self,
-        state_dir: &Path,
-        proc_mounts: &[PathBuf],
-    ) -> Result<PathBuf, Untrusted> {
-        self.judged_outside_proc(state_dir, proc_mounts)
-            .map(|(path, _)| path)
+    /// The walk applies [`canonical`](Self::canonical)'s checks but rejects paths at or below `/proc` by name before checking their owner or mode.
+    pub(crate) fn canonical_outside_proc(self, state_dir: &Path) -> Result<PathBuf, Untrusted> {
+        self.judged_outside_proc(state_dir).map(|(path, _)| path)
     }
 
     pub(crate) fn judged_outside_proc(
         self,
         state_dir: &Path,
-        proc_mounts: &[PathBuf],
     ) -> Result<(PathBuf, File), Untrusted> {
         canonical_where(state_dir, |component, opened| {
-            if component.starts_with("/proc")
-                || proc_mounts.iter().any(|mount| component.starts_with(mount))
-            {
+            if component.starts_with("/proc") {
                 return Err(Untrusted::at(component, PathFault::Proc));
             }
             self.private(component, opened)
@@ -696,7 +687,7 @@ pub enum PathFault {
     /// directory or a link's target, or passed more links than the kernel
     /// follows.
     Unresolved,
-    /// `Proc` names an entry at or below `/proc` or a `proc` mount, which
+    /// `Proc` names an entry at or below `/proc`, which
     /// `Trusted::canonical_outside_proc` refuses. [`prepare_state_dir`] walks
     /// with `Trusted::canonical`.
     Proc,
@@ -1391,11 +1382,14 @@ impl<K: Kernel> Binder<K> {
 
     /// Reads the version of the host's `ip` through a listing run of
     /// `ip -V` and holds it to the closed form's floor
-    /// ([`listing::admitted`]). A bind makes the read ahead of its first
-    /// other `ip` process and a release ahead of its first driver write,
-    /// each only where it names an ENI: the binder reads the JSON an `ip`
-    /// from that floor on prints, and a listing of an older one would be
-    /// refused behind a device's move.
+    /// ([`listing::admitted`]). A bind that names an ENI makes the read
+    /// ahead of its first other `ip` process, and a release that restores
+    /// one ahead of its first driver write; no other bind and no other
+    /// release makes it. The floor has the reasons that
+    /// [`listing::FLOOR`] states, and no listing shows them: the closed
+    /// form takes the link, address and neighbor listings of an `ip` of
+    /// 6.1.0 as it takes those of 6.2.0, so this read is what refuses
+    /// such a tool.
     ///
     /// # Errors
     ///
@@ -1502,6 +1496,9 @@ impl<K: Kernel> Binder<K> {
     /// and `AlreadyBound` with the state directory and the requested volume
     /// where that entry is anything else than a symbolic link, each ahead
     /// of the request's own check and of every check of a device.
+    /// `Request`, ahead of every check of a device, where the request names
+    /// no device, or an ENI with no peer, with more than [`MAX_PEERS`], or
+    /// with a peer that names no single station ([`one_station`]).
     /// `Lock` also when another holder has a requested device's lock,
     /// `OtherOwner` when one of `request.others` records a requested device,
     /// `RecordChanged` with the directory when a lookup of another owner's
@@ -1710,9 +1707,11 @@ impl<K: Kernel> Binder<K> {
                 Err(error) => return Err(BindError::Mappings(MappingsError::Io(error))),
             }
             if (request.device.is_none() && request.eni.is_none())
-                || request
-                    .eni
-                    .is_some_and(|eni| eni.peers.is_empty() || eni.peers.len() > MAX_PEERS)
+                || request.eni.is_some_and(|eni| {
+                    eni.peers.is_empty()
+                        || eni.peers.len() > MAX_PEERS
+                        || !eni.peers.iter().copied().all(one_station)
+                })
             {
                 return Err(BindError::Request);
             }
@@ -1781,7 +1780,7 @@ impl<K: Kernel> Binder<K> {
             })
             .collect();
         checkpoint::step("consultRecords", "", || {
-            self.check_unrecorded(lock, &consulted, request.others, false)
+            self.check_unrecorded(lock, &consulted, request.others, Consult::Bind)
         })?;
         // Resolving the next hops can remove and refresh neighbor entries,
         // a change to the ENI's network state, so it runs once the ownership
@@ -2055,7 +2054,7 @@ impl<K: Kernel> Binder<K> {
         lock: &OwnerLock,
         devices: &[Consulted<'_>],
         others: &[PathBuf],
-        clear: bool,
+        caller: Consult,
     ) -> Result<(), BindError> {
         let io = |error| BindError::Mappings(MappingsError::Io(error));
         let replaced = || BindError::Mappings(MappingsError::Format("state directory"));
@@ -2124,9 +2123,14 @@ impl<K: Kernel> Binder<K> {
                 let at = || bdf.clone();
                 let there = |device: &&Consulted<'_>| device.bdf == bdf.as_str();
                 let named = |device: &&Consulted<'_>| device.name == name.as_str();
-                let unheld = |device: &&Consulted<'_>| there(device) && !(device.held)();
+                let unheld =
+                    |device: &&Consulted<'_>| there(device) && !named(device) && !(device.held)();
+                let running = |device: &&Consulted<'_>| {
+                    there(device) && (caller != Consult::Clear || named(device))
+                };
                 let held = match earlier {
-                    true => (devices.iter().find(|device| !clear && named(device)))
+                    true => (devices.iter())
+                        .find(|device| caller == Consult::Bind && named(device))
                         .map(|device| {
                             let (boot, at) = (boot(), at());
                             (device, OtherRecord::Named { boot, at })
@@ -2135,12 +2139,10 @@ impl<K: Kernel> Binder<K> {
                             (devices.iter().find(unheld))
                                 .map(|device| (device, OtherRecord::Unheld { boot: boot() }))
                         }),
-                    false => match (&current, clear) {
-                        (Ok(()), true) => (devices.iter().find(named))
-                            .map(|device| (device, OtherRecord::Bound { at: at() })),
-                        (Ok(()), false) => (devices.iter().find(there))
+                    false => match &current {
+                        Ok(()) => (devices.iter().find(running))
                             .map(|device| (device, OtherRecord::Running)),
-                        (Err(_), _) => {
+                        Err(_) => {
                             (devices.iter().find(there)).map(|device| (device, OtherRecord::Other))
                         }
                     },
@@ -2958,8 +2960,12 @@ impl<K: Kernel> Binder<K> {
             held,
         });
         let consulted: Vec<Consulted<'_>> = nvme.chain(eni).collect();
+        let caller = match earlier {
+            true => Consult::Clear,
+            false => Consult::Release,
+        };
         checkpoint::step("releaseConsult", "", || {
-            self.check_unrecorded(&lock, &consulted, others, earlier)
+            self.check_unrecorded(&lock, &consulted, others, caller)
         })?;
         let released = match earlier {
             true => {

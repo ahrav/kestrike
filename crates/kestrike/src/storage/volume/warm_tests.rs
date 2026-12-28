@@ -247,6 +247,7 @@ fn limits(storage: &Storage<TestPlatform>) -> LoadLimits {
         slot_count: descriptor.slot_count,
         n_max: 1024,
         record_chunk_len: storage.record.chunk_len(),
+        extents: crate::storage::geometry::EXTENT_LIMIT as usize,
     }
 }
 
@@ -2570,7 +2571,7 @@ fn warm_share(storage: &Storage<TestPlatform>, rows: u32) -> (super::Planned, us
         layout,
         reader: session,
         coverage: fenced(&[]),
-        captures: false,
+        captures_until: None,
     };
     let unit = super::super::super::IO_UNIT as u32;
     let planned = super::Planned::on(storage, (unit, unit), &source).unwrap();
@@ -3499,6 +3500,7 @@ fn a_load_past_the_unit_capacity_waits_for_the_clock_and_a_trusted_reading_opens
                     outcome,
                     cause: warm.cause,
                     unread_units: warm.unread_units,
+                    failed_read: warm.failed_reads.any,
                     unread_blocks: warm.suffix_missed,
                     authority: crate::failover::serving::State::Recovering,
                     identity: true,

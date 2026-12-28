@@ -146,6 +146,62 @@ fn the_barrier_identity_names_the_scanned_build_and_binds_its_revision() {
 }
 
 #[test]
+fn a_barrier_lane_records_its_end_only_behind_a_scan_that_exits_0() {
+    let scan = fixture(AARCH64_CPUINFO);
+    let launcher = scan.root.join("scripts/tool.sh");
+    let whole = scan.lane.read_path(&launcher);
+    let end = scan.evidence.join("end.txt");
+    let summary = || scan.lane.read("summary.md");
+    let report = "{\"credited\": true, \"executable\": \"kestrike-1\"}";
+    for (exit, heading, code) in [(0, "credited (exit 0)", 0), (120, "red (exit 120)", 1)] {
+        let ended = format!(
+            "[ \"$1 $2\" != 'scan-barriers scan' ] || {{ echo '{report}' > \"$EVIDENCE/report.json\"; exit {exit}; }}\nexec "
+        );
+        fs::write(&launcher, whole.replacen("exec ", &ended, 1)).unwrap();
+        fs::write(scan.lane.path("summary.md"), "").unwrap();
+        let step = scan.lane.run(scan.command(&scan.root));
+        assert_eq!(step.code, Some(code), "{step:?}");
+        let written = summary();
+        assert!(
+            written.contains(&format!("### Barrier scan: {heading}\n")),
+            "{written}"
+        );
+        let recorded = fs::read_to_string(&end).ok();
+        assert_eq!(
+            recorded.as_deref(),
+            (exit == 0).then_some("0\n"),
+            "{step:?}"
+        );
+    }
+}
+
+#[test]
+fn a_barrier_run_replaces_the_summary_of_an_earlier_run_in_its_evidence_and_keeps_a_job_s() {
+    for own in [true, false] {
+        let scan = fixture(AARCH64_CPUINFO);
+        let summary = match own {
+            true => scan.evidence.join("summary.md"),
+            false => scan.lane.path("job.md"),
+        };
+        fs::create_dir_all(&scan.evidence).unwrap();
+        fs::write(&summary, "### Barrier scan: credited (exit 0)\n").unwrap();
+        let mut command = scan.command(&scan.root);
+        match own {
+            true => command.env_remove("GITHUB_STEP_SUMMARY"),
+            false => command.env("GITHUB_STEP_SUMMARY", &summary),
+        };
+        let step = scan.lane.run(command);
+        let written = scan.lane.read_path(&summary);
+        assert!(
+            written.contains("### Barrier scan: red (exit 2)\n"),
+            "{step:?}: {written}"
+        );
+        let kept = written.contains("credited (exit 0)");
+        assert_eq!(kept, !own, "{written}");
+    }
+}
+
+#[test]
 fn a_barrier_scan_that_ends_ahead_of_its_report_prints_no_report_of_an_earlier_run() {
     let scan = fixture(AARCH64_CPUINFO);
     let judged = "run 4242 attempt 2; the scan gates rust-gate";

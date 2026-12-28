@@ -104,9 +104,9 @@ pub const SETTLE_ROUNDS: usize = 10;
 /// The pause, in microseconds, ahead of each settling read after the first.
 pub const SETTLE_WAIT_US: u64 = 2_000_000;
 
-/// First-bump settlement starts a later round only while less than `SETTLE_SPAN_US` microseconds have passed since it
-/// began. The time limit applies to a round only when both the initial and that round's [`Client::pause`] calls return
-/// timestamps.
+/// First-bump settlement starts a later round, and sends a bump, only while less than `SETTLE_SPAN_US` microseconds
+/// have passed since it began. An in-flight call can finish after that limit. The limit applies only when the initial
+/// [`Client::pause`] call and the one before that round or bump both return timestamps.
 pub const SETTLE_SPAN_US: u64 = 20_000_000;
 
 /// Device completions preserve their raw failure status. `Ok` acknowledges the step's completion; Report

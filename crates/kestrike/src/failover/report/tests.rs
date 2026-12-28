@@ -24,6 +24,14 @@ const SEALED: u64 = 1_750_000_000_000_000;
 const WRITER_HOST: u64 = 0x0102_0304_0506_0708;
 const STATED: &str = "i-0123456789abcdef0";
 const CONTRACT: &str = include_str!("contract.json");
+const FLIPS: [&str; 6] = [
+    "report",
+    "force-detach",
+    "attachment",
+    "modification",
+    "restart-check",
+    "exhausted",
+];
 
 fn volume(name: &str) -> VolumeId {
     VolumeId::new(name).unwrap()
@@ -907,13 +915,11 @@ fn assert_labels_match(
                 bytes[ENTRY + 196] = 24;
             }
             if field == "withdrawal"
-                && listed.is_some_and(|label| {
-                    ["unverified", "holder-volume", "suspend"].contains(&label)
-                })
+                && let Some(label) = listed
             {
-                // An unverified withdrawal stands under a withdrawn serving state with no flip request.
                 bytes[label_offset("serving")] = code_of("serving", "withdrawn");
-                bytes[label_offset("serving") + 1] &= !4;
+                let flags = &mut bytes[label_offset("serving") + 1];
+                *flags = *flags & !4 | u8::from(FLIPS.contains(&label)) << 2;
             }
             if field == "withdrawal" && listed == Some("holder-volume") {
                 // The fixture models the owner's reservation state during a record-basis tenure.
@@ -1606,24 +1612,17 @@ fn fields_and_fixtures() {
             role: Some(v),
             ..base
         }))
-        .chain(WITHDRAWALS.iter().map(|&v| match v {
-            // An unverified withdrawal stands under a withdrawn serving state with no flip request.
-            Withdrawal::Unverified | Withdrawal::Suspend => VolumeEntry {
+        .chain(WITHDRAWALS.iter().map(|&v| {
+            let withdrawn = VolumeEntry {
                 withdrawal: Some(v),
                 serving: Some(serving::State::Withdrawn),
-                flip: false,
+                flip: FLIPS.contains(&withdrawal_label(v)),
                 ..base
-            },
-            Withdrawal::HolderVolume => VolumeEntry {
-                withdrawal: Some(v),
-                serving: Some(serving::State::Withdrawn),
-                flip: false,
-                ..record_basis(base)
-            },
-            v => VolumeEntry {
-                withdrawal: Some(v),
-                ..base
-            },
+            };
+            match v {
+                Withdrawal::HolderVolume => record_basis(withdrawn),
+                _ => withdrawn,
+            }
         }))
         .chain(REFUSALS.iter().map(|&v| VolumeEntry {
             refusal: Some(v),
@@ -2378,11 +2377,10 @@ mod field_by_field {
             serving,
             Some(serving::State::Withdrawn | serving::State::Closed)
         );
-        let no_flip = matches!(
-            withdrawal,
-            Some(Withdrawal::Unverified | Withdrawal::HolderVolume | Withdrawal::Suspend)
-        );
-        if no_flip && !(withdrawn && flags & 4 == 0) {
+        let paired = withdrawal.is_none_or(|label| {
+            withdrawn && FLIPS.contains(&withdrawal_label(label)) == (flags & 4 != 0)
+        });
+        if !paired {
             return Err(ReportError::Field);
         }
         let refusal = optional(r, REFUSALS)?;
@@ -2514,7 +2512,7 @@ mod field_by_field {
                 let consistent = match retention.first_damage {
                     None => failed == 0 && unread == 0,
                     Some(Damage::Content) => true,
-                    Some(Damage::Unread) => failed == 0 && unread != 0,
+                    Some(Damage::Unread) => unread != 0,
                     Some(_) => failed != 0,
                 };
                 if !consistent {
@@ -3160,6 +3158,7 @@ fn report_grants_no_authority() {
             let flipped = VolumeEntry {
                 volume: volume("vol-0b"),
                 role: Some(RecordedRole::Standby),
+                serving: Some(serving::State::Withdrawn),
                 withdrawal: Some(Withdrawal::Flipped),
                 named: Some(true),
                 ..claimed
@@ -4168,7 +4167,7 @@ fn largest(at: usize) -> VolumeEntry {
         quarantine: true,
         flip: true,
         spent: true,
-        withdrawal: Some(Withdrawal::Regression),
+        withdrawal: Some(Withdrawal::Exhausted),
         refusal: last(REFUSALS),
         enumeration: last(ENUMERATIONS).unwrap(),
         watermark: last(WATERMARKS).unwrap(),
@@ -4337,6 +4336,11 @@ fn a_maximum_report_seals_and_accepts_at_max_len() {
         admitted.map(|at| &WITHDRAWALS[at + 1..]),
         Some(
             &[
+                Withdrawal::Planned,
+                Withdrawal::Flipped,
+                Withdrawal::NewerFence,
+                Withdrawal::LaterTenure,
+                Withdrawal::Regression,
                 Withdrawal::Unverified,
                 Withdrawal::HolderVolume,
                 Withdrawal::Suspend
@@ -4360,70 +4364,104 @@ fn a_maximum_report_seals_and_accepts_at_max_len() {
     assert_eq!(report, expected);
 }
 
-/// CLOSED-LABELS: a lapsed deferral's withdrawal reads `unverified` with no flip request, under the serving state
-/// `Withdrawn` or `Closed`. An entry that carries the label beside a flip request under either of those states, or
-/// beside each other serving state, an absent one included, refuses at `VolumeEntry::encode`, at the decoder and at
-/// `Writer::seal` with `Field`.
 #[test]
-fn an_unverified_withdrawal_decodes_only_withdrawn_or_closed_with_no_flip() {
+fn a_withdrawal_label_decodes_only_withdrawn_or_closed_beside_the_flip_bit_its_cause_requests() {
+    use serving::State::{Closed, PreBoundary, Recovering, Serving, Withdrawn};
+    let rows = [
+        (
+            Cause::Report(ReportTrigger::new(NotSole::Excess).unwrap()),
+            Withdrawal::Report,
+            true,
+        ),
+        (Cause::RecordedHolder, Withdrawal::RecordedHolder, false),
+        (Cause::Unheld, Withdrawal::Unheld, false),
+        (
+            Cause::Status(Deposing::Conflict),
+            Withdrawal::Conflict,
+            false,
+        ),
+        (
+            Cause::Status(Deposing::PreemptAborted),
+            Withdrawal::PreemptAborted,
+            false,
+        ),
+        (Cause::ForceDetach, Withdrawal::ForceDetach, true),
+        (Cause::Attachment, Withdrawal::Attachment, true),
+        (Cause::Modification, Withdrawal::Modification, true),
+        (Cause::RestartCheck, Withdrawal::RestartCheck, true),
+        (Cause::ActivationRecord, Withdrawal::ActivationRecord, false),
+        (Cause::Exhausted, Withdrawal::Exhausted, true),
+        (Cause::Planned, Withdrawal::Planned, false),
+        (Cause::Flipped, Withdrawal::Flipped, false),
+        (
+            Cause::NewerFence { page: 3, fence: 9 },
+            Withdrawal::NewerFence,
+            false,
+        ),
+        (Cause::LaterTenure, Withdrawal::LaterTenure, false),
+        (Cause::Regression, Withdrawal::Regression, false),
+        (Cause::Unverified, Withdrawal::Unverified, false),
+        (Cause::HolderVolume, Withdrawal::HolderVolume, false),
+        (Cause::Suspend, Withdrawal::Suspend, false),
+    ];
+    let listed: Vec<Withdrawal> = rows.iter().map(|&(_, label, _)| label).collect();
+    assert_eq!(listed, WITHDRAWALS, "the rows hold every label once");
     let (state, entries) = owner_serving();
-    for label in [
-        Withdrawal::Unverified,
-        Withdrawal::HolderVolume,
-        Withdrawal::Suspend,
-    ] {
+    let mut failed = Vec::new();
+    for (cause, label, flip) in rows {
+        let name = withdrawal_label(label);
+        let mut hold = |held: bool, row: String| {
+            if !held {
+                failed.push(format!("{name}: {row}"));
+            }
+        };
+        hold(Withdrawal::from(cause) == label, "the cause's label".into());
+        hold(cause.requests_flip() == flip, "the cause's request".into());
+        hold(FLIPS.contains(&name) == flip, "the list of flips".into());
         let base = match label {
             Withdrawal::HolderVolume => record_basis(entries[0]),
             _ => entries[0],
         };
-        let unverified = VolumeEntry {
+        let entry = |serving, flip| VolumeEntry {
+            serving,
+            flip,
             withdrawal: Some(label),
             ..base
         };
-        for serving in [serving::State::Withdrawn, serving::State::Closed] {
-            let entry = VolumeEntry {
-                serving: Some(serving),
-                ..unverified
-            };
-            let bytes = entry.encode().unwrap();
-            assert_eq!(VolumeEntry::decode(&bytes), Ok(entry), "{serving:?}");
+        let mut invalid = Vec::new();
+        for serving in [Withdrawn, Closed] {
+            let valid = entry(Some(serving), flip);
+            let read = valid.encode().map(|bytes| VolumeEntry::decode(&bytes));
+            hold(read == Ok(Ok(valid)), format!("{serving:?} decodes"));
+            let read = (writer(1).seal(&state, &[valid], 0, 0))
+                .map(|bytes| Reader::default().accept(&bytes, key_of));
+            let read = read.map(|report| report.map(|report| report.entries));
+            hold(read == Ok(Ok(vec![valid])), format!("{serving:?} seals"));
+            invalid.push(entry(Some(serving), !flip));
         }
-        let flipped =
-            [serving::State::Withdrawn, serving::State::Closed].map(|serving| VolumeEntry {
-                serving: Some(serving),
-                flip: true,
-                ..unverified
-            });
-        let elsewhere = [
-            None,
-            Some(serving::State::PreBoundary),
-            Some(serving::State::Recovering),
-            Some(serving::State::Serving),
-        ]
-        .map(|serving| VolumeEntry {
-            serving,
-            ..unverified
-        });
-        for invalid in flipped.into_iter().chain(elsewhere) {
-            // The entry encodes under another label, so the rule of `unverified` is the one that refuses it.
-            let labelled = VolumeEntry {
-                withdrawal: Some(Withdrawal::Unheld),
+        // A set flag under no serving state refuses with `Flag`, so that row carries a clear flip bit.
+        for serving in [None, Some(PreBoundary), Some(Recovering), Some(Serving)] {
+            invalid.push(entry(serving, flip && serving.is_some()));
+        }
+        for invalid in invalid {
+            let row = format!("{:?} flip {}", invalid.serving, invalid.flip);
+            let twin = VolumeEntry {
+                withdrawal: None,
                 ..invalid
             };
-            assert_eq!(
-                labelled.encode().map(|bytes| VolumeEntry::decode(&bytes)),
-                Ok(Ok(labelled)),
-                "{labelled:?}"
-            );
-            assert_eq!(invalid.encode(), Err(ReportError::Field), "{invalid:?}");
-            assert_eq!(
-                VolumeEntry::decode(&entry_bytes(&invalid)),
-                Err(ReportError::Field)
-            );
-            let refused = writer(1).seal(&state, &[invalid], 0, 0);
-            assert_eq!(refused, Err(SealError::Field(ReportError::Field)));
+            let read = twin.encode().map(|bytes| VolumeEntry::decode(&bytes));
+            hold(read == Ok(Ok(twin)), format!("{row}: the twin decodes"));
+            let refused = Err(ReportError::Field);
+            hold(invalid.encode() == refused, format!("{row}: encode"));
+            let decoded = VolumeEntry::decode(&entry_bytes(&invalid));
+            hold(decoded == Err(ReportError::Field), format!("{row}: decode"));
+            let sealed = writer(1).seal(&state, &[invalid], 0, 0);
+            let refused = Err(SealError::Field(ReportError::Field));
+            hold(sealed == refused, format!("{row}: seal"));
         }
     }
+    let (checks, lines) = (failed.len(), failed.join("\n"));
+    assert!(failed.is_empty(), "{checks} checks failed:\n{lines}");
 }
 
 #[test]
@@ -4718,23 +4756,26 @@ fn recovery_fields_follow_their_kind_outcome_and_damage() {
             "{failed_units} {unread_units}"
         );
     }
-    let cross = VolumeEntry {
+    let cross = |first_damage, units| VolumeEntry {
         retention: Some(Retention {
-            first_damage: Some(Damage::Content),
-            failed_units: 0,
-            unread_units: 0,
+            first_damage: Some(first_damage),
+            failed_units: units,
+            unread_units: units,
             ..account
         }),
         ..blank
     };
-    assert_eq!(
-        cross.encode().and_then(|bytes| VolumeEntry::decode(&bytes)),
-        Ok(cross)
-    );
-    // A first damage matches its unit counts: an unread one has unread units and no failed one, and a header, chunk
-    // or unit-count damage has a failed unit.
+    for (first_damage, units) in [(Damage::Content, 0), (Damage::Unread, 1)] {
+        let entry = cross(first_damage, units);
+        assert_eq!(
+            entry.encode().and_then(|bytes| VolumeEntry::decode(&bytes)),
+            Ok(entry),
+            "{first_damage:?}"
+        );
+    }
+    // `Unread` requires `unread_units > 0`; `Header`, `Chunk` and `Units` require `failed_units > 0`.
     for (first_damage, failed_units, unread_units) in [
-        (Damage::Unread, 1, 1),
+        (Damage::Unread, 1, 0),
         (Damage::Unread, 0, 0),
         (Damage::Header, 0, 1),
         (Damage::Chunk, 0, 0),
@@ -6836,19 +6877,20 @@ fn answers() -> (String, [usize; 3]) {
 const ANSWERS: (u16, u16, &str) = (
     11,
     12,
-    "1010a8ac9d7b9ae744487e79d9b6ed6942b83d01d0f0deec7f9d2b02881da9c6",
+    "22bf60e46042114f89ca747bdbd2afbd10e9d551c5a9c832e1a5165aabf8ea9c",
 );
 
 #[test]
-fn the_reader_s_answer_to_each_one_bit_edit_of_the_base_entries_moves_only_with_the_schema_and_the_link_version()
+fn the_reader_s_answer_to_each_one_bit_edit_of_the_base_entries_is_pinned_beside_the_schema_and_the_link_version()
  {
     let (digest, counts) = answers();
     assert!(counts.iter().all(|count| *count != 0), "{counts:?}");
     assert_eq!(
         (SCHEMA, crate::host::link::VERSION, digest.as_str()),
         ANSWERS,
-        "the reader answers an encoded entry otherwise than it did ({counts:?}): the report's schema and the \
-         link's version move with such a change, and this pin moves with them"
+        "the reader answers an encoded entry otherwise than it did ({counts:?}): this pin moves with the report's \
+         schema and the link's version, or alone while no production build has sealed a report, where the \
+         decoder newly refuses encodings that no entry builder writes and accepts none that it refused before"
     );
 }
 
@@ -7167,5 +7209,54 @@ fn each_label_table_holds_its_pinned_labels_at_each_schema_and_link_version_this
     assert!(
         refusal.starts_with("the first 15 labels of `exit` are not the labels that schema 9 holds"),
         "{refusal}"
+    );
+}
+
+/// A named pipe with no writer where the executable's file is read gives a build with no digest, inside three
+/// seconds: `of` reads a regular file alone, so its open of the pipe returns at once. A read that opens whatever
+/// stands at the path waits in that open for a writer that never comes, and a program's word `format-set` does
+/// not end. The read runs on a thread. Behind the wait the case opens the pipe for writing and closes it, so a
+/// read that did wait ends at the pipe's end.
+#[test]
+fn a_named_pipe_with_no_writer_where_the_executable_is_read_gives_no_digest_inside_three_seconds() {
+    use std::os::unix::fs::OpenOptionsExt;
+    let dir = crate::scratch::own_dir(&std::env::temp_dir(), "report-exe-pipe", 0o700);
+    let pipe = dir.join("exe");
+    crate::bind::fixture::make_fifo(&pipe);
+    let (sent, read) = std::sync::mpsc::channel();
+    let path = pipe.clone();
+    let reader = std::thread::spawn(move || {
+        let _ = sent.send(BuildIdentity::of(&path));
+    });
+    let build = read.recv_timeout(std::time::Duration::from_secs(3));
+    let writer = std::fs::OpenOptions::new()
+        .write(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(&pipe);
+    drop(writer);
+    reader.join().unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(
+        build,
+        Ok(BuildIdentity {
+            era: records::ERA,
+            digest: None
+        }),
+        "a read that waits for the pipe's writer gives no build inside three seconds"
+    );
+}
+
+/// A device node where the executable's file is read gives a build with no digest: `/dev/null` opens at once
+/// and reads as a file of no bytes, and `of` takes a regular file alone. A read that refused a pipe alone
+/// would state for it the digest of no bytes.
+#[test]
+fn a_device_node_where_the_executable_is_read_gives_no_digest() {
+    assert_eq!(
+        BuildIdentity::of(std::path::Path::new("/dev/null")),
+        BuildIdentity {
+            era: records::ERA,
+            digest: None
+        },
+        "a read that takes a device node states the digest of the bytes it read there"
     );
 }

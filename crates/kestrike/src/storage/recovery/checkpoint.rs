@@ -20,7 +20,7 @@
 //!   form.
 //! - CONFIRM-BEFORE-COUNT: a check failure describes one read.
 //!   Incorrect bytes in a device read can invalidate checks for multiple units and blocks in that read.
-//!   The decode defers a window whose read failed a unit's check and requests the whole read again ([`Reread`]).
+//!   When a unit fails its check, the decode requests a second read ([`Reread`]) before it counts the unit.
 //!   The decode uses the second read to decode the deferred window.
 //!   A read opens a block when the block passes its header and chunk checks and its parts decode.
 //!   A block that any issue of its read left without bytes is unread for this load.
@@ -1972,6 +1972,13 @@ pub struct Window {
     lost: Vec<u32>,
 }
 
+pub(in crate::storage) struct Alone {
+    pub bytes: Vec<u8>,
+    pub failed: Vec<u32>,
+    pub lost: Vec<u32>,
+    pub unread: Vec<u32>,
+}
+
 /// `Failed` pairs a unit's failed check with the checksum of the full unit.
 type Failed = (UnitDamage, u32);
 
@@ -1996,7 +2003,7 @@ pub struct WindowOut {
     refused: bool,
     confirms: bool,
     disputed: u32,
-    /// The window's read buffer, emptied, which the decode keeps for a later read's copy.
+    /// `SlotDecode::keep_spare` can retain the window's read buffer for reuse.
     bytes: Vec<u8>,
     /// The unit whose rows pass the window's room and the count of its rows the window holds.
     rest: Option<(u32, usize)>,
@@ -2035,7 +2042,6 @@ fn image(bytes: &[u8], place: u64) -> Option<&[u8]> {
     bytes.get(at..at + UNIT_LEN)
 }
 
-/// A read the decode requests again, whole (CONFIRM-BEFORE-COUNT).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reread {
     /// The slot read of `count` units from unit `first`.
@@ -2431,10 +2437,6 @@ impl Window {
             }
         });
         let facts = facts.collect();
-        let mut bytes = self.bytes;
-        if rest.is_none() {
-            bytes.clear();
-        }
         WindowOut {
             context: Arc::clone(context),
             first,
@@ -2448,7 +2450,7 @@ impl Window {
             confirms: self.confirms.is_some(),
             disputed,
             lost: self.lost,
-            bytes,
+            bytes: self.bytes,
             rest,
             room: self.room,
         }
@@ -2477,6 +2479,7 @@ pub struct SlotDecode {
     unread: Vec<u32>,
     lost: Vec<u32>,
     confirming: BTreeMap<u32, Arc<[(u32, Seen)]>>,
+    alone: Vec<(u32, Option<Kept>)>,
     rereads: VecDeque<Reread>,
     reissued: u32,
     /// Rereads that [`take_reread`](Self::take_reread) returned and whose second read has yet to arrive. A completion
@@ -2516,12 +2519,14 @@ pub struct SlotDecode {
 
 type Classes = (Vec<u32>, Vec<u32>);
 
+type Kept = (Vec<u8>, Vec<u32>);
+
 #[derive(Debug)]
 struct Waiting {
     first: u32,
     count: u32,
     bytes: Vec<u8>,
-    classes: Option<Classes>,
+    classes: Classes,
 }
 
 /// `Rest` represents the rows beyond a stitched window's `room`.
@@ -2621,6 +2626,7 @@ impl SlotDecode {
             unread: Vec::new(),
             lost: Vec::new(),
             confirming: BTreeMap::new(),
+            alone: Vec::new(),
             rereads: VecDeque::new(),
             reissued: 0,
             issued: Vec::new(),
@@ -2792,38 +2798,10 @@ impl SlotDecode {
         count: u32,
         mut bytes: Vec<u8>,
     ) -> Option<Work> {
-        if first != 0 && !self.settled && !self.helper_failed {
-            self.waiting.push(Waiting {
-                first,
-                count,
-                bytes,
-                classes: None,
-            });
-            return None;
-        }
         let count = count.min(self.context.named.saturating_sub(first));
         bytes.truncate((bytes.len() / UNIT_LEN).min(count as usize) * UNIT_LEN);
         bytes.shrink_to_fit();
-        let second = self.take_issued(Reread::Units { first, count });
-        if !self.settled && first == 0 {
-            match (bytes.get(..UNIT_LEN)).map(|unit| self.context.stated(unit)) {
-                Some(Ok(pair)) => self.settle(pair),
-                Some(Err(_)) if !second => {}
-                _ => self.settle(None),
-            }
-        }
-        Some(Work::Window(Box::new(Window {
-            context: Arc::clone(&self.context),
-            first,
-            count,
-            bytes,
-            patch: (self.replayed.as_ref()).map(|replayed| Arc::clone(&replayed.patch)),
-            room: count as usize * ROWS,
-            rest: None,
-            confirms: self.confirming.get(&first).filter(|_| second).cloned(),
-            undecoded: Vec::new(),
-            lost: Vec::new(),
-        })))
+        self.job((first, count), bytes, Classes::default())
     }
 
     pub fn settled(&self) -> bool {
@@ -2852,10 +2830,7 @@ impl SlotDecode {
             bytes,
             classes,
         } = self.waiting.remove(at);
-        match classes {
-            Some(classes) => self.window_of((first, count), bytes, classes),
-            None => self.window(first, count, bytes),
-        }
+        self.job((first, count), bytes, classes)
     }
 
     pub(crate) fn stated(&self, unit: &[u8]) -> Option<KeyPair> {
@@ -2875,6 +2850,18 @@ impl SlotDecode {
 
     pub(in crate::storage) fn window_of(
         &mut self,
+        range: (u32, u32),
+        bytes: Vec<u8>,
+        classes: Classes,
+    ) -> Option<Work> {
+        if self.alone.iter().all(|window| window.0 != range.0) {
+            self.alone.push((range.0, None));
+        }
+        self.job(range, bytes, classes)
+    }
+
+    fn job(
+        &mut self,
         (first, count): (u32, u32),
         bytes: Vec<u8>,
         (lost, unread): Classes,
@@ -2884,12 +2871,12 @@ impl SlotDecode {
                 first,
                 count,
                 bytes,
-                classes: Some((lost, unread)),
+                classes: (lost, unread),
             });
             return None;
         }
-        let undecoded: Vec<u32> = lost.iter().chain(&unread).copied().collect();
         let second = self.take_issued(Reread::Units { first, count });
+        let undecoded: Vec<u32> = lost.iter().chain(&unread).copied().collect();
         if !self.settled && first == 0 {
             let unit = (bytes.get(..UNIT_LEN)).filter(|_| !undecoded.contains(&0));
             match unit.map(|unit| self.context.stated(unit)) {
@@ -2898,6 +2885,7 @@ impl SlotDecode {
                 _ => self.settle(None),
             }
         }
+        let confirms = (self.confirming.get(&first)).filter(|_| second).cloned();
         Some(Work::Window(Box::new(Window {
             context: Arc::clone(&self.context),
             first,
@@ -2906,10 +2894,37 @@ impl SlotDecode {
             patch: (self.replayed.as_ref()).map(|replayed| Arc::clone(&replayed.patch)),
             room: count as usize * ROWS,
             rest: None,
-            confirms: self.confirming.get(&first).filter(|_| second).cloned(),
+            confirms,
             undecoded,
             lost,
         })))
+    }
+
+    pub(in crate::storage) fn take_alone(&mut self, first: u32) -> Option<Alone> {
+        let window = self.alone.iter_mut().find(|window| window.0 == first)?;
+        let (bytes, lost) = window.1.take()?;
+        let (mut failed, mut unread) = (Vec::new(), Vec::new());
+        for (unit, (damage, _)) in self.confirming.get(&first)?.iter() {
+            match damage {
+                Some(UnitDamage::Unread { .. }) if !lost.contains(unit) => unread.push(*unit),
+                Some(UnitDamage::Unread { .. }) | None => {}
+                Some(_) => failed.push(*unit),
+            }
+        }
+        Some(Alone {
+            bytes,
+            failed,
+            lost,
+            unread,
+        })
+    }
+
+    fn keep_spare(&mut self, out: &mut WindowOut) {
+        if out.rest.is_none() && self.spares.len() < SPARES {
+            let mut bytes = std::mem::take(&mut out.bytes);
+            bytes.clear();
+            self.spares.push(bytes);
+        }
     }
 
     pub(in crate::storage) fn rereads(&self, first: u32, count: u32) -> bool {
@@ -3024,11 +3039,16 @@ impl SlotDecode {
                 let repeat =
                     first_read && (waits_for_second_read || self.landed.contains_key(&out.first));
                 self.helper_failed |= out.refused && !repeat;
-                if out.rest.is_none() && self.spares.len() < SPARES {
-                    self.spares.push(std::mem::take(&mut out.bytes));
-                }
                 let failed = out.damage.iter().any(|held| held.1.is_some());
                 let defers = first_read && failed && !repeat;
+                let alone = self.alone.iter_mut().find(|window| window.0 == out.first);
+                match alone.filter(|_| defers) {
+                    Some((_, kept)) => {
+                        let lost = std::mem::take(&mut out.lost);
+                        *kept = Some((std::mem::take(&mut out.bytes), lost));
+                    }
+                    None => self.keep_spare(&mut out),
+                }
                 let repeats_deferred_first_read = first_read && waits_for_second_read;
                 if defers {
                     let (first, count) = (out.first, out.count);
@@ -3099,9 +3119,7 @@ impl SlotDecode {
                     }
                     .held();
                     self.helper_failed |= out.refused;
-                    if out.rest.is_none() && self.spares.len() < SPARES {
-                        self.spares.push(std::mem::take(&mut out.bytes));
-                    }
+                    self.keep_spare(&mut out);
                     Box::new(out)
                 }
                 Some(rest) => return self.rest = Some(rest),
@@ -3177,8 +3195,7 @@ impl SlotDecode {
     /// Removes and returns the first queued reread the caller can issue. A slot reread reuses its first read's
     /// window. A suffix reread takes a window and names a device range, so it stays queued unless `suffix` admits
     /// its first LSN and block count. The caller delivers one completion for the returned range: [`blocks`](Self::blocks)
-    /// or [`window`](Self::window) with empty bytes when its read failed, or [`window_of`](Self::window_of) with the
-    /// units the reader read individually after the slot reread failed.
+    /// or [`window`](Self::window), with empty bytes when its read failed.
     pub(in crate::storage) fn take_reread(
         &mut self,
         suffix: impl Fn(u64, u64) -> bool,
