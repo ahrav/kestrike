@@ -1474,7 +1474,17 @@ count times a page's KB in write units. A pass sends its reads and then
 its writes in store calls of up to 64 pages, one request a page, with the
 requests of a call out together (`Store::at_once` in
 `crates/kestrike/src/storage/store/contract.rs`; `IDLE_CONNECTIONS` in
-`crates/kestrike-aws/src/wire.rs`). A serving owner's page job stays at
+`crates/kestrike-aws/src/wire.rs`). A call carries fewer where 64 pages of
+the shard's `page_cap` pass 6,553,600 bytes, the bytes of sixteen items of
+400 KB: as many pages as those bytes hold at the cap and sixteen at the
+least, so 38 pages at a cap of 172,003 bytes and sixteen at a cap of
+400 KB (`Store::call_bytes`; `CALL_BYTES` in
+`crates/kestrike-aws/src/dynamo.rs`). The requests of one call share a
+deadline of one second, and the bound keeps what a call asks of the host's
+link inside that second at what a call of sixteen full pages asks: 8.7 MB
+of request or reply bodies, 70 Mbit/s for each starting owner, where 64
+full pages would ask 35 MB and 280 Mbit/s. A serving owner's page job
+stays at
 sixteen. Behind a pass with a throttled write, or with a read that
 returned no value, the fence waits 100 ms. Where the table refused at
 least half of that pass's pages in one of those two ways, the next pass
@@ -1529,27 +1539,39 @@ table's write capacity and read capacity raised to them
 A model of the table gives the figures their margin. It holds one second
 of the table's write units in reserve, admits a write while the reserve
 covers its units and charges a throttled write nothing; a store call
-carries up to 64 pages and takes 10 ms. At the page count times the KB of
-a page, divided by 30, with no tenth more, the first start fences 1,024
-pages of 400 KB in 29.2 s, at 13,654 units a second, and 2,400 pages in
-29.5 s at 32,000. With the tenth, 15,020 units a second fence the
-1,024 pages in 26.5 s and 35,200 fence the 2,400 in 26.7 s. Those two
-starts send 2,721 and 5,096 page writes, 2.7 and 2.1 a page, and read a
-page ahead of each. At 40,000 units a second the first start fences
-1,024 pages of 400 KB in 9.5 s and 2,400 in 23.5 s. A slower store asks
-more of the largest shard. At 30 ms a call the two starts with the tenth
-end in 26.9 s and 27.5 s, and the 2,400 pages with no tenth end no start.
-At 100 ms a call the 1,024 pages end in 28.0 s with the tenth, and the
-2,400 pages end no start at 35,200 units, of which a start fences 2,384;
-at 60,800 units a second they end in 19.2 s. At
+takes 10 ms and carries sixteen pages of 400 KB, the bound above. At the
+page count times the KB of a page, divided by 30, with no tenth more, the
+first start fences 1,024 pages of 400 KB in 29.7 s, at 13,654 units a
+second, and 2,400 pages end no start at 32,000: a start fences 2,351 of
+them. With the tenth, 15,020 units a second fence the 1,024 pages in
+27.0 s and 35,200 fence the 2,400 in 27.9 s. Those two starts send 2,358
+and 5,478 page writes, 2.3 a page, and read a page ahead of each: 235,800
+and 547,800 read units, 8,727 and 19,634 a second, under the six tenths.
+At 40,000 units a second the first start fences 1,024 pages of 400 KB in
+9.9 s and 2,400 in 24.6 s. A slower store asks more. At 30 ms a call the
+1,024 pages end in 28.3 s with the tenth, and the 2,400 pages end no start
+at 35,200 units and take two tenths over the formula, 38,400, for 28.7 s.
+At 100 ms a call one pass over the 2,400 pages takes the 30 s by its calls
+alone, so the start ends only where the table throttles no write of that
+pass, at 60,800 units a second in the model; the 1,024 pages end no start
+at 15,020 units, of which a start fences 881, and take 20,481 units for
+28.5 s. Pages that a call carries 64 of gain by the wider call. With the
+tenth, 1,024 pages of 100 KB end their first start in 26.5 s at 3,755
+write units a second and 2,400 such pages in 26.7 s at 8,800; at 30 ms a
+call they end in 26.9 s and 27.5 s; at 100 ms a call the 1,024 end in
+28.0 s and the 2,400 end no start, of which a start fences 2,384. With the
+reads unlimited the 1,024 pages of 100 KB ask 2,565 read units a second,
+above their six tenths, 2,253, and the 2,400 pages 4,772, under theirs,
+5,280; held to the six tenths those two starts end in 26.5 s and 26.8 s,
+and for that time a start takes each read unit the table admits it. At
 4,000 units a second three shapes
-end no start: 1,024 pages of 400 KB, of which a start fences 308, 2,400
-pages of 400 KB, 306, and 1,024 pages of 205 KB, 600. At 4,000 units a
+end no start: 1,024 pages of 400 KB, of which a start fences 303, 2,400
+pages of 400 KB, 294, and 1,024 pages of 205 KB, 596. At 4,000 units a
 shard ends its first start where its pages take 102,400 units or fewer, as
-256 pages of 400 KB do in 24.7 s. With the reads limited the same way, one
+256 pages of 400 KB do in 24.8 s. With the reads limited the same way, one
 second of the read units in reserve and a throttled read charged nothing,
 the two starts with the tenth end at six tenths of their write units in
-26.5 s and 26.8 s. A small shard ends its start there as well, since the
+26.9 s and 27.8 s. A small shard ends its start there as well, since the
 fence waits behind a read that returned no value: of the page counts from
 28 to 299 at 400 KB each ends its first start but 28, 29, 30 and 32, which
 fence 25 to 30 pages. At the read units of 256 pages, with the KB of one
