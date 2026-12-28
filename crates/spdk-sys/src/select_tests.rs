@@ -2989,7 +2989,11 @@ fn the_header_digest_keeps_the_headers_the_compiler_names_under_the_physical_inc
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("native/header-digest.sh");
     std::fs::copy(script, krate.join("native/header-digest.sh")).unwrap();
     // The stand-in compiler prints the dependency line of the file `deps` beside it.
-    executable(&stub, "cc", "cat \"$(dirname \"$0\")/deps\"\n");
+    executable(
+        &stub,
+        "cc",
+        &std::format!("{GCC}cat \"$(dirname \"$0\")/deps\"\n"),
+    );
     let path = std::env::join_paths(
         std::iter::once(stub.clone())
             .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
@@ -3259,7 +3263,9 @@ esac
     executable(
         stub,
         "cc",
-        "echo \"x: bindings.h $(cd \"$(dirname \"$0\")/../include\" && pwd)/own.h\"\n",
+        &std::format!(
+            "{GCC}echo \"x: bindings.h $(cd \"$(dirname \"$0\")/../include\" && pwd)/own.h\"\n"
+        ),
     );
     executable(
         stub,
@@ -8151,7 +8157,7 @@ fn the_header_digest_stops_where_its_sort_fails() {
     std::fs::write(include.join("a.h"), "int a;\n").unwrap();
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("native/header-digest.sh");
     std::fs::copy(script, krate.join("native/header-digest.sh")).unwrap();
-    let named = std::format!("echo 'x: bindings.h {}/a.h'\n", include.display());
+    let named = std::format!("{GCC}echo 'x: bindings.h {}/a.h'\n", include.display());
     executable(&stub, "cc", &named);
     let path = std::env::join_paths(
         std::iter::once(stub.clone())
@@ -9402,9 +9408,11 @@ fn the_regeneration_starts_bindgen_without_a_target_and_keeps_a_relative_tmpdir_
     );
 }
 
-/// The build script starts its own `cc` from the crate's directory, and the digest script changes
-/// into `native/` ahead of its compiler. The digest script makes a relative entry of `PATH`
-/// absolute against its caller's directory, so both find one compiler through it.
+/// The digest script changes into the crate's directory ahead of its compiler, where the build
+/// script starts its own `cc`, whatever directory its caller stands in. The digest script makes a
+/// relative entry of `PATH` absolute against its caller's directory, so a caller that stands in
+/// `native/` finds through it the compiler it would start itself, and not the one that the same
+/// entry names from the crate's directory.
 #[test]
 fn the_header_digest_finds_its_compiler_through_a_relative_path_entry_of_its_caller() {
     let tree = Tree::new("header-digest-relative-path");
@@ -9414,15 +9422,15 @@ fn the_header_digest_finds_its_compiler_through_a_relative_path_entry_of_its_cal
         std::fs::create_dir_all(dir).unwrap();
     }
     std::fs::write(krate.join("native/bindings.h"), "").unwrap();
-    for name in ["caller.h", "native.h"] {
+    for name in ["caller.h", "crate.h"] {
         std::fs::write(include.join(name), std::format!("int {};\n", &name[..1])).unwrap();
     }
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("native/header-digest.sh");
     std::fs::copy(script, krate.join("native/header-digest.sh")).unwrap();
     let named =
-        |header: &str| std::format!("echo 'x: bindings.h {}/{header}'\n", include.display());
-    executable(&krate.join("bin"), "cc", &named("caller.h"));
-    executable(&krate.join("native/bin"), "cc", &named("native.h"));
+        |header: &str| std::format!("{GCC}echo 'x: bindings.h {}/{header}'\n", include.display());
+    executable(&krate.join("native/bin"), "cc", &named("caller.h"));
+    executable(&krate.join("bin"), "cc", &named("crate.h"));
     let inherited = std::env::var_os("PATH").unwrap();
     let digest = |first: &Path| {
         let path = std::env::join_paths(
@@ -9430,9 +9438,9 @@ fn the_header_digest_finds_its_compiler_through_a_relative_path_entry_of_its_cal
         )
         .unwrap();
         let output = Command::new("bash")
-            .arg("native/header-digest.sh")
+            .arg("header-digest.sh")
             .arg(&include)
-            .current_dir(&krate)
+            .current_dir(krate.join("native"))
             .env_remove("CDPATH")
             .env("PATH", &path)
             .output()
@@ -9441,10 +9449,376 @@ fn the_header_digest_finds_its_compiler_through_a_relative_path_entry_of_its_cal
         assert!(output.status.success(), "{}: {stderr}", first.display());
         String::from_utf8(output.stdout).unwrap()
     };
-    let by_full_path = digest(&krate.join("bin"));
+    let by_full_path = digest(&krate.join("native/bin"));
     assert!(one_digest(&by_full_path, 64), "{by_full_path:?}");
-    assert_ne!(by_full_path, digest(&krate.join("native/bin")));
+    assert_ne!(by_full_path, digest(&krate.join("bin")));
     assert_eq!(digest(Path::new("bin")), by_full_path);
+}
+
+/// The lines a stand-in `cc` opens with so that the digest script takes it for GCC: asked to
+/// preprocess the three names of the script's test of its driver, it gives a number for the first
+/// and leaves the two of Clang as they stand.
+const GCC: &str =
+    "case \" $* \" in *' -E '*) echo '11 __clang__ __clang_version__'; exit ;; esac\n";
+
+/// Makes under `root` a scratch crate `crate` with the checkout's digest script and an empty
+/// `native/bindings.h`, an include root `include` with the header `a.h`, and a directory `stub`
+/// for stand-in programs. Returns the three.
+fn listing_tree(root: &Path) -> (PathBuf, PathBuf, PathBuf) {
+    let (krate, stub, include) = (root.join("crate"), root.join("stub"), root.join("include"));
+    for dir in [&krate.join("native"), &stub, &include] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    std::fs::write(krate.join("native/bindings.h"), "").unwrap();
+    std::fs::write(include.join("a.h"), "int a;\n").unwrap();
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("native/header-digest.sh");
+    std::fs::copy(script, krate.join("native/header-digest.sh")).unwrap();
+    (krate, stub, include)
+}
+
+/// The run of the digest script of `krate` over `words`, the include root and the flags, under a
+/// `PATH` that `stub` leads.
+fn listing_digest(krate: &Path, stub: &Path, words: &[&OsStr]) -> std::process::Output {
+    let inherited = std::env::var_os("PATH").unwrap();
+    let path = std::env::join_paths(
+        std::iter::once(stub.to_path_buf()).chain(std::env::split_paths(&inherited)),
+    )
+    .unwrap();
+    Command::new("bash")
+        .arg("native/header-digest.sh")
+        .args(words)
+        .current_dir(krate)
+        .env_remove("CDPATH")
+        .env("PATH", path)
+        .output()
+        .unwrap()
+}
+
+/// The words behind each refusal of a listing: the row of the table in the digest script.
+fn listing_row(name: &str) -> String {
+    std::format!(
+        " (row {name} of the table of the listing in crates/spdk-sys/native/header-digest.sh)\n"
+    )
+}
+
+/// The SHA-256 of `stream`, the name records and bytes a digest covers, by `sha256sum`.
+fn stream_digest(root: &Path, stream: &[u8]) -> String {
+    std::fs::write(root.join("records"), stream).unwrap();
+    let hashed = Command::new("sha256sum")
+        .arg(root.join("records"))
+        .output()
+        .unwrap();
+    let line = String::from_utf8(hashed.stdout).unwrap();
+    std::format!("{}\n", line.split(' ').next().unwrap())
+}
+
+/// The listing is read as the one rule it is. A stand-in GCC prints the file `deps` beside it. A
+/// rule of two lines gives the digest of its two headers. Every listing outside the table's form
+/// is refused by its row, with no digest, where a reader of every word of every line hashed a
+/// file in a header's place: a name that a line feed cuts, whose first part names a file under
+/// the include root and whose rest stands on a line of its own; a blank line and a second rule
+/// behind the rule's end; the phony target that `-MP` writes for a header, at whose name with
+/// the colon a file stands; a first line of two targets; and a rule whose last line ends in a
+/// continuation.
+#[test]
+fn the_header_digest_reads_the_listing_as_one_rule_and_refuses_each_line_outside_it() {
+    let tree = Tree::new("header-digest-rule");
+    let root = &tree.0;
+    let (krate, stub, include) = listing_tree(root);
+    std::fs::create_dir(include.join("sub")).unwrap();
+    std::fs::write(include.join("sub/b.h"), "int b;\n").unwrap();
+    for planted in ["cut", "a.h:"] {
+        std::fs::write(include.join(planted), "int planted;\n").unwrap();
+    }
+    executable(&stub, "cc", &std::format!("{GCC}cat \"${{0%/*}}/deps\"\n"));
+    let at = include.display();
+    let digest = |deps: &str| {
+        std::fs::write(stub.join("deps"), deps).unwrap();
+        listing_digest(&krate, &stub, &[include.as_os_str()])
+    };
+    let rule = digest(&std::format!(
+        "x: native/bindings.h {at}/a.h \\\n {at}/sub/b.h /usr/include/stdint.h\n"
+    ));
+    let stderr = String::from_utf8_lossy(&rule.stderr);
+    assert!(rule.status.success(), "{stderr}");
+    assert_eq!(
+        String::from_utf8(rule.stdout).unwrap(),
+        stream_digest(root, b"a.h\0int a;\nsub/b.h\0int b;\n")
+    );
+    let behind = |line: &str| {
+        std::format!("header-digest.sh: cc lists a line behind the end of its one rule: {line}")
+    };
+    let rows = [
+        (
+            std::format!("x: native/bindings.h {at}/a.h \\\n {at}/cut\ntail/b.h\n"),
+            behind("tail/b.h"),
+            "L4",
+        ),
+        (
+            std::format!("x: native/bindings.h {at}/a.h\n\n"),
+            behind(""),
+            "L4",
+        ),
+        (
+            std::format!("x: native/bindings.h {at}/a.h\ny: {at}/sub/b.h\n"),
+            behind(&std::format!("y: {at}/sub/b.h")),
+            "L4",
+        ),
+        (
+            std::format!("x: native/bindings.h {at}/a.h\n{at}/a.h:\n"),
+            behind(&std::format!("{at}/a.h:")),
+            "L4",
+        ),
+        (
+            std::format!("y x: native/bindings.h {at}/a.h\n"),
+            std::format!(
+                "header-digest.sh: cc lists no rule of the one target x on its first line: y x: \
+                 native/bindings.h {at}/a.h"
+            ),
+            "L3",
+        ),
+        (
+            std::format!("x: native/bindings.h {at}/a.h \\\n"),
+            "header-digest.sh: cc lists a rule whose last line ends in a continuation".to_string(),
+            "L4",
+        ),
+    ];
+    for (deps, what, table) in rows {
+        let refused = digest(&deps);
+        assert_eq!(refused.status.code(), Some(1), "{deps:?}");
+        assert!(refused.stdout.is_empty(), "{deps:?} gave a digest");
+        assert_eq!(
+            String::from_utf8_lossy(&refused.stderr),
+            std::format!("{what}{}", listing_row(table)),
+            "{deps:?}"
+        );
+    }
+}
+
+/// A listing holds at most 1,048,576 bytes, and the read ends one byte past that bound. A
+/// stand-in GCC prints the file `deps` beside it and then, where the file `more` stands, that
+/// file, and leaves a mark behind a whole write of it. A rule of the bound's bytes, padded with
+/// spaces, gives the digest of its one header; the same rule with one space more is refused by
+/// the bound and its row with no digest, also where 4 MiB follow it, and the mark of a whole
+/// write is absent.
+#[test]
+fn the_header_digest_refuses_a_listing_above_its_bound_and_reads_no_further() {
+    const BOUND: usize = 1 << 20;
+    let tree = Tree::new("header-digest-bound");
+    let root = &tree.0;
+    let (krate, stub, include) = listing_tree(root);
+    let printing = std::format!(
+        "{GCC}cat \"${{0%/*}}/deps\"\n[ ! -e \"${{0%/*}}/more\" ] || {{ cat \"${{0%/*}}/more\" && : > \
+         \"${{0%/*}}/whole\"; }}\n"
+    );
+    executable(&stub, "cc", &printing);
+    let rule = |bytes: usize| {
+        let (head, tail) = (
+            "x: native/bindings.h",
+            std::format!(" {}/a.h\n", include.display()),
+        );
+        let spaces = " ".repeat(bytes - head.len() - tail.len());
+        std::fs::write(stub.join("deps"), std::format!("{head}{spaces}{tail}")).unwrap();
+        listing_digest(&krate, &stub, &[include.as_os_str()])
+    };
+    let within = rule(BOUND);
+    let stderr = String::from_utf8_lossy(&within.stderr);
+    assert!(within.status.success(), "{stderr}");
+    assert_eq!(
+        String::from_utf8(within.stdout).unwrap(),
+        stream_digest(root, b"a.h\0int a;\n")
+    );
+    let above = std::format!(
+        "header-digest.sh: cc lists more than 1048576 bytes{}",
+        listing_row("L2")
+    );
+    for more in [false, true] {
+        if more {
+            std::fs::write(stub.join("more"), std::vec![b' '; 4 << 20]).unwrap();
+        }
+        let refused = rule(BOUND + 1);
+        assert_eq!(refused.status.code(), Some(1), "more: {more}");
+        assert!(refused.stdout.is_empty(), "more: {more}: a digest");
+        assert_eq!(
+            String::from_utf8_lossy(&refused.stderr),
+            above,
+            "more: {more}"
+        );
+    }
+    assert!(
+        !stub.join("whole").exists(),
+        "the script read 4 MiB behind the byte above the bound"
+    );
+}
+
+/// The digest script reads the listing in GCC's form and checks its driver first: it gives `cc`
+/// three names to preprocess, and GCC alone gives a number for `__GNUC__` and leaves `__clang__`
+/// and `__clang_version__` as they stand. A stand-in that answers as Clang does, with its
+/// version for the third name, and one that fails are refused by what they answered and row L1,
+/// with no digest, and neither is asked for a listing: the stand-in leaves a mark where it is.
+#[test]
+fn the_header_digest_refuses_a_driver_other_than_gcc_by_what_it_preprocesses() {
+    let tree = Tree::new("header-digest-driver");
+    let root = &tree.0;
+    let (krate, stub, include) = listing_tree(root);
+    let listed = stub.join("listed");
+    for (probe, answered) in [
+        (
+            "echo '4 1 \"15.0.7 (AWS 15.0.7-3.amzn2023.0.4)\"'; exit",
+            "4 1 \"15.0.7 (AWS 15.0.7-3.amzn2023.0.4)\"",
+        ),
+        ("exit 1", ""),
+    ] {
+        let driver = std::format!(
+            "case \" $* \" in *' -E '*) {probe} ;; esac\n: > \"${{0%/*}}/listed\"\necho 'x: \
+             native/bindings.h {}/a.h'\n",
+            include.display()
+        );
+        executable(&stub, "cc", &driver);
+        let refused = listing_digest(&krate, &stub, &[include.as_os_str()]);
+        assert_eq!(refused.status.code(), Some(1), "{probe}");
+        assert!(refused.stdout.is_empty(), "{probe}: a digest");
+        let what = std::format!(
+            "header-digest.sh: cc is not GCC, whose listing alone the digest reads: it \
+             preprocesses `__GNUC__ __clang__ __clang_version__` to `{answered}`{}",
+            listing_row("L1")
+        );
+        assert_eq!(String::from_utf8_lossy(&refused.stderr), what, "{probe}");
+        assert!(!listed.exists(), "{probe}: the script asked for a listing");
+    }
+}
+
+/// The digest's compiler starts as the shim's compile starts: in the crate directory, with
+/// `-Inative` ahead of the install's flags and the source by its path `native/bindings.h`. A
+/// stand-in GCC writes its working directory and its words beside it. Under the host's `cc`, a
+/// file the flags force in is looked up in the compiler's working directory first, and behind
+/// `-Inative` ahead of the include root: a `forced.h` in the crate directory or in `native/` is
+/// then the file the shim compiles against, and stands outside the digest. The script refuses
+/// each by the name the compiler lists it under and row L6, where the install's own gives the
+/// digest of its two headers. An include root that opens with no slash names one directory to
+/// the compiler and another to the script's caller, and is refused ahead of the compiler.
+#[test]
+fn the_header_digest_compiles_where_the_shim_compiles_and_refuses_a_forced_include_outside_the_include_root()
+ {
+    let tree = Tree::new("header-digest-shim-form");
+    let root = &tree.0;
+    let (krate, stub, _) = listing_tree(root);
+    let include = krate.join("include");
+    std::fs::create_dir(&include).unwrap();
+    std::fs::write(krate.join("native/bindings.h"), "#include <own.h>\n").unwrap();
+    std::fs::write(include.join("own.h"), "int own;\n").unwrap();
+    std::fs::write(include.join("forced.h"), "#define FORCED 1\n").unwrap();
+    let flag = std::format!("-I{}", include.display());
+    let words = [
+        include.as_os_str(),
+        OsStr::new(&flag),
+        OsStr::new("-include"),
+        OsStr::new("forced.h"),
+    ];
+    let noting = std::format!(
+        "{GCC}pwd -P > \"${{0%/*}}/directory\"\nprintf '%s\\n' \"$@\" > \"${{0%/*}}/words\"\necho \
+         'x: native/bindings.h {0}/forced.h {0}/own.h'\n",
+        include.display()
+    );
+    executable(&stub, "cc", &noting);
+    let noted = listing_digest(&krate, &stub, &words);
+    let stderr = String::from_utf8_lossy(&noted.stderr);
+    assert!(noted.status.success(), "{stderr}");
+    let read = |name: &str| std::fs::read_to_string(stub.join(name)).unwrap();
+    assert_eq!(read("directory"), std::format!("{}\n", krate.display()));
+    assert_eq!(
+        read("words"),
+        std::format!("-Inative\n{flag}\n-include\nforced.h\n-M\n-MT\nx\nnative/bindings.h\n")
+    );
+    std::fs::remove_file(stub.join("cc")).unwrap();
+    let own = listing_digest(&krate, &stub, &words);
+    let stderr = String::from_utf8_lossy(&own.stderr);
+    assert!(own.status.success(), "{stderr}");
+    assert_eq!(
+        String::from_utf8(own.stdout).unwrap(),
+        stream_digest(root, b"forced.h\0#define FORCED 1\nown.h\0int own;\n")
+    );
+    for stray in ["forced.h", "native/forced.h"] {
+        std::fs::write(krate.join(stray), "#define FORCED 2\n").unwrap();
+        let refused = listing_digest(&krate, &stub, &words);
+        assert_eq!(refused.status.code(), Some(1), "{stray}");
+        assert!(refused.stdout.is_empty(), "{stray}: a digest");
+        let what = std::format!(
+            "header-digest.sh: cc lists the forced include forced.h as {stray}, outside the \
+             include root{}",
+            listing_row("L6")
+        );
+        assert_eq!(String::from_utf8_lossy(&refused.stderr), what, "{stray}");
+        std::fs::remove_file(krate.join(stray)).unwrap();
+    }
+    let relative = [
+        OsStr::new("include"),
+        OsStr::new("-Iinclude"),
+        OsStr::new("-include"),
+        OsStr::new("forced.h"),
+    ];
+    let refused = listing_digest(&krate, &stub, &relative);
+    assert_eq!(refused.status.code(), Some(1));
+    assert!(
+        refused.stdout.is_empty(),
+        "a relative include root: a digest"
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&refused.stderr),
+        "header-digest.sh: the include root include opens with no slash; the compiler would \
+         resolve it from the crate directory\n"
+    );
+}
+
+/// The header digest is the SHA-256 of one stream, each header's name, a NUL byte and the
+/// header's bytes in byte order of the names, and the stream holds no length of a header. Two
+/// sets of headers whose streams are equal so digest alike: two headers apart, and one header
+/// whose bytes hold the name record and the bytes of the second behind its own. The texts that
+/// say what the check of the digest holds an install to, in the crate, the build script, the
+/// digest script and the hosts' guide, state the digest as that stream, and none says that an
+/// install whose headers differ in a byte has another digest.
+#[test]
+fn the_header_digest_is_one_stream_of_names_and_bytes_and_the_texts_claim_no_more() {
+    let tree = Tree::new("header-digest-stream");
+    let root = &tree.0;
+    let (krate, stub, include) = listing_tree(root);
+    executable(&stub, "cc", &std::format!("{GCC}cat \"${{0%/*}}/deps\"\n"));
+    let at = include.display();
+    let digest = |deps: &str| {
+        std::fs::write(stub.join("deps"), deps).unwrap();
+        let run = listing_digest(&krate, &stub, &[include.as_os_str()]);
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert!(run.status.success(), "{deps:?}: {stderr}");
+        String::from_utf8(run.stdout).unwrap()
+    };
+    std::fs::write(include.join("b.h"), "int b;\n").unwrap();
+    let apart = digest(&std::format!("x: native/bindings.h {at}/a.h {at}/b.h\n"));
+    assert_eq!(apart, stream_digest(root, b"a.h\0int a;\nb.h\0int b;\n"));
+    std::fs::write(include.join("a.h"), b"int a;\nb.h\0int b;\n").unwrap();
+    let joined = digest(&std::format!("x: native/bindings.h {at}/a.h\n"));
+    assert_eq!(joined, apart);
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    for file in [
+        "src/lib.rs",
+        "build.rs",
+        "native/header-digest.sh",
+        "../../docs/agents/sim-hosts.md",
+    ] {
+        let text = std::fs::read_to_string(manifest.join(file)).unwrap();
+        let marks: &[_] = &['/', '!', '#', ' '];
+        let words: Vec<&str> = text
+            .lines()
+            .flat_map(|line| line.trim_start_matches(marks).split_whitespace())
+            .collect();
+        let prose = words.join(" ");
+        let stream =
+            "the SHA-256 of the stream of each header's name, a NUL byte and the header's bytes";
+        assert!(prose.contains(stream), "{file} states no stream");
+        assert!(
+            !prose.contains("differ in a byte"),
+            "{file} claims a refusal for a byte"
+        );
+    }
 }
 
 /// The metadata directories of the install the crate was built against, as the build read them.
