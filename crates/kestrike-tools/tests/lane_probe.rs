@@ -355,7 +355,10 @@ fn a_command_that_does_not_start_exits_1_with_the_reason() {
 /// reason, behind the copy as each refusal there stands: on a line of its own behind a last line
 /// with no line feed, and with no byte of the tool's ahead of it behind a last line that ended and
 /// behind no output. `env` starts the tool with SIGCHLD ignored, in the tool's process alone, so
-/// the system takes the command's exit itself and the tool's wait for it fails with `ECHILD`. The
+/// the system takes the command's exit itself and the tool's wait for it fails with `ECHILD`. `env`
+/// reads an operand that holds an equals sign as an assignment and not as its command, so the case
+/// names `nice -n 0` as the command and the tool's path behind it, as the lane script starts the
+/// owner binary: the tool then starts wherever its path lies. The
 /// case states the reason as the system's text of that error and compares both streams whole, so
 /// a line that gives another reason, or a second line, fails it.
 #[test]
@@ -375,7 +378,8 @@ fn a_command_whose_exit_is_not_read_exits_1_with_the_reason_on_a_line_of_its_own
     ];
     for (row, program, ahead) in rows {
         let mut ignoring = Command::new("/usr/bin/env");
-        ignoring.args(["--ignore-signal=CHLD", "--"]).arg(BINARY);
+        let words = ["--ignore-signal=CHLD", "--", "nice", "-n", "0"];
+        ignoring.args(words).arg(BINARY);
         let ran = started(ignoring, &script("2", "", LAB, program));
         let (out, err) = (text(&ran.stdout), text(&ran.stderr));
         assert_eq!(ran.status.code(), Some(1), "{row}: {out}{err}");
