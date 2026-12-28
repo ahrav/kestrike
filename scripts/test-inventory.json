@@ -9858,6 +9858,8 @@
             "storage::window_tests::a_window_whose_extents_are_in_flight_is_the_one_window_of_its_run",
             "storage::window_tests::an_object_is_new_to_the_window_until_half_as_many_binds_as_the_volume_has_members_lie_behind_it",
             "storage::window_tests::an_object_of_the_largest_size_outlasts_a_warm_load_and_an_idle_owner_on_the_least_volume",
+            "storage::window_tests::expired_pool::a_call_under_the_mark_is_the_policy_s_while_the_window_rests",
+            "storage::window_tests::expired_pool::a_largest_fill_over_living_residents_gets_its_run_inside_the_owner_s_hold_while_the_count_lies_under_the_mark",
             "storage::window_tests::turned_volume::a_volume_of_two_unit_residents_turned_to_four_sizes_holds_its_free_units_under_a_thirty_second_of_its_units_and_refuses_no_fill",
             "storage::word::tests::a_reserved_bit_fails_every_transition",
             "storage::word::tests::the_dropped_range_bit_is_well_formed_beside_the_failed_write_mark_alone",

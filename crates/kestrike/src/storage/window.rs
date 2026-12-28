@@ -136,6 +136,10 @@ impl Window {
         matches!(self.phase, Phase::Commit | Phase::Wait)
     }
 
+    pub(super) fn resting(&self) -> bool {
+        self.phase == Phase::Rest
+    }
+
     pub(super) fn end(&mut self) {
         self.phase = Phase::Idle;
         self.tried = 0;

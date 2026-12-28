@@ -411,12 +411,21 @@ impl DomainReport {
             || 2 * self.free_units.saturating_sub(self.escrow_units) < self.low_units
     }
 
+    /// True when `members * charge_units > 8 * used_units`: the mean member holds under an eighth of
+    /// `charge_units`.
+    fn members_small(&self) -> bool {
+        self.members as u64 * self.charge_units > 8 * self.used_units
+    }
+
     fn admit(&self) -> Admit {
-        match (self.short(), self.low_short() || self.slots_short()) {
-            (false, _) => Admit::Rest,
-            (true, true) => Admit::Policy,
-            (true, false) => Admit::Place(u32::try_from(self.kept_run).unwrap_or(u32::MAX)),
+        if !self.short() {
+            return Admit::Rest;
         }
+        let counted = self.low_short() && (self.policy_keeps_runs() || !self.members_small());
+        if self.longest_run >= self.kept_run || self.slots_short() || counted {
+            return Admit::Policy;
+        }
+        Admit::Place(u32::try_from(self.kept_run).unwrap_or(u32::MAX))
     }
 }
 
@@ -1121,7 +1130,12 @@ impl<P: Platform> Storage<P> {
                 } else if read.policy_keeps_runs() {
                     self.maintain.window().leave();
                 }
-                let admit = read.admit();
+                let admit = match read.admit() {
+                    Admit::Place(_) if read.low_short() && self.maintain.window().resting() => {
+                        Admit::Policy
+                    }
+                    admit => admit,
+                };
                 report.domain = Some(read);
                 admit
             };

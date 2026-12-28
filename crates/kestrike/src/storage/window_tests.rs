@@ -873,6 +873,11 @@ fn full_volume(units: usize, keys: usize) -> Storage<TestPlatform> {
 }
 
 fn joining_volume(units: usize, keys: usize, write_join: u32) -> Storage<TestPlatform> {
+    marked_volume(units, keys, write_join, 1)
+}
+
+/// A volume whose low-unit mark is `marks` times its floor.
+fn marked_volume(units: usize, keys: usize, write_join: u32, marks: u64) -> Storage<TestPlatform> {
     let slots = keys + 64;
     let mut volume = super::test_volume(units * IO_UNIT, slots);
     volume.alloc_search_words = super::work_bound(units as u64, slots, 63);
@@ -887,9 +892,11 @@ fn joining_volume(units: usize, keys: usize, write_join: u32) -> Storage<TestPla
     let largest = largest_charge(&config);
     assert_eq!(largest, 63);
     let retired = 2 * u64::from(OPEN_FILLS) * largest + 1;
+    let floor = floor_marks(&config, OPEN_FILLS, retired);
     config.volume.maintenance = Some(VolumeWatermarks {
         min_free_slots: slots - keys,
-        ..floor_marks(&config, OPEN_FILLS, retired)
+        low_units: marks * floor.low_units,
+        ..floor
     });
     let limits = [slots];
     let index = IndexConfig {
