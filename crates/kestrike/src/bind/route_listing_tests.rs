@@ -592,6 +592,59 @@ fn a_link_listing_with_no_link_at_the_eni_s_index_refuses_the_capture() {
     assert_eq!(listed_beside(&elsewhere, &[]).0, IP);
 }
 
+/// On a host without IPv6 the capture feeds its IPv6 program no command,
+/// and a program fed none prints nothing. The capture holds the program
+/// to that: an output it prints all the same, an empty array, a line feed
+/// alone or three arrays, refuses the capture with `ip`, as a failed run
+/// of the program does, and none of the three classes a bind prints
+/// counts as read whole. With no output the same host is captured, its
+/// classes read whole, and the program was started once and fed nothing.
+/// A read that takes whatever a program fed no command prints captures
+/// beside each of those outputs.
+#[test]
+fn an_ipv6_program_fed_no_command_prints_nothing_or_the_capture_refuses() {
+    let read = |printed: Option<&str>| {
+        let fixture = Fixture::new(512);
+        let kernel = FakeKernel::new(&fixture.host);
+        if let Some(printed) = printed {
+            let unfed = "ip -6 -json -details -N".to_owned();
+            (kernel.outputs.borrow_mut()).insert(unfed, Some(printed.to_owned()));
+        }
+        let (state, listings) = fixture.host.net_state_listed(&kernel, None, "ens6", None);
+        let classes = listings.classes();
+        let of_the_program = |lines: &[String]| {
+            (lines.iter())
+                .filter(|line| line.starts_with("ip -6"))
+                .count()
+        };
+        (
+            state,
+            [
+                classes.defaults.whole,
+                classes.tables.whole,
+                classes.rules.whole,
+            ],
+            of_the_program(&kernel.starts.borrow()),
+            of_the_program(&kernel.runs.borrow()),
+        )
+    };
+    let (state, whole, started, fed) = read(None);
+    assert!(state.is_ok(), "premise: {state:?}");
+    assert_eq!(
+        (whole, started, fed),
+        ([true; 3], 1, 0),
+        "(the classes read whole, the IPv6 programs started, the commands they were fed)"
+    );
+    for printed in ["[]\n", "\n", "[]\n[]\n[]\n"] {
+        assert_eq!(
+            read(Some(printed)),
+            (IP, [false; 3], 1, 0),
+            "(the capture, the classes read whole, the IPv6 programs started, the commands they \
+             were fed) beside {printed:?}"
+        );
+    }
+}
+
 /// What a capture answers beside the kernel's own entries, where the
 /// ENI holds the alternative names `altnames` and the host's IPv6 rules
 /// are the two it holds until one is added and `rules` behind them.

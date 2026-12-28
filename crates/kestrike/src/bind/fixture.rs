@@ -2158,7 +2158,11 @@ impl Kernel for FakeKernel {
     }
 
     /// `-batch -` runs each input line as its own command line, after the
-    /// other options, and stops at the first that fails.
+    /// other options, and stops at the first that fails. A batch that is
+    /// fed no line prints what a case scripted in `outputs` for the
+    /// program and its options alone, with no command behind them, and
+    /// nothing where no case did: a real tool fed no command prints
+    /// nothing.
     fn run(&self, program: &str, args: &[&str], input: &str) -> io::Result<String> {
         let (options, commands): (&[&str], Vec<&str>) = match args {
             [options @ .., "-batch", "-"] => (options, input.lines().collect()),
@@ -2166,6 +2170,15 @@ impl Kernel for FakeKernel {
         };
         let mut stdout = String::new();
         self.processes.borrow_mut().push(self.runs.borrow().len());
+        if commands.is_empty() {
+            let unfed = std::iter::once(program)
+                .chain(options.iter().copied())
+                .collect::<Vec<_>>()
+                .join(" ");
+            if let Some(Some(text)) = self.outputs.borrow().get(&unfed) {
+                stdout.push_str(text);
+            }
+        }
         for command in commands {
             let line = std::iter::once(program)
                 .chain(options.iter().copied())

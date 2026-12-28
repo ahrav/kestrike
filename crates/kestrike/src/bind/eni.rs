@@ -1629,9 +1629,14 @@ impl Host {
         );
         let (output, output6, device) = (ip.finish(), ip6.finish(), device.finish());
         let addressed6 = v6_addresses.lines().any(|line| !line.trim().is_empty());
+        // On a host without IPv6 the IPv6 program is fed no command, and a program fed none
+        // prints nothing. An output it prints all the same is outside the form, which holds one
+        // array for each command: it is kept as no output, so the capture refuses it where it
+        // refuses a failed run and the classes do not read it as whole.
+        let output6 = output6.ok().filter(|output| ipv6 || output.is_empty());
         *kept = Listings {
             output: output.ok(),
-            output6: output6.ok(),
+            output6,
             device: device.ok(),
             netdev: netdev.to_owned(),
             link_local,
