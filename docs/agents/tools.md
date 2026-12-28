@@ -4925,9 +4925,9 @@ without words prints the rows, the states, the words of a void pair and of a ref
 - The raw side runs at the shape of the ceiling's climb for the row's own load, so reads and writes each stand
   against the drive's best.
 - `limit` is a reading of the run and no proof of a cause. `owner-thread` rests on the owners' `BUSY` lines, or
-  `FILL-BUSY` for fills, over the whole phase with its burst. `unknown` says that
-  none of the three signs held, or that no sign was read: the call holds no judged saturation of that build. A mix
-  never reads `owner-thread`.
+  `FILL-BUSY` for fills, over the whole phase with its burst. No program prints `FILL-BUSY` yet: name an empty list
+  for a fill, whose row then reads `unstated` in its place. `unknown` says that none of the three signs held, or
+  that no sign was read: the call holds no judged saturation of that build. A mix never reads `owner-thread`.
 
 ## The raw drive words
 
