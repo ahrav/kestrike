@@ -19,7 +19,7 @@ use crate::storage::seeded::SplitMix64;
 const AT: u64 = 30;
 const WAIT: u64 = 40;
 
-const SHIPPED: Trial = counted(3);
+pub(super) const SHIPPED: Trial = counted(3);
 const FOUR: Trial = counted(4);
 const FIVE: Trial = counted(5);
 const LARGEST: Trial = Trial {
@@ -30,7 +30,7 @@ const LARGEST_BRAKE_3: Trial = Trial {
     suspects: Suspects::Largest,
     brake: Some(3),
 };
-const CAPPED: Trial = Trial {
+pub(super) const CAPPED: Trial = Trial {
     suspects: Suspects::Capped(2),
     brake: None,
 };

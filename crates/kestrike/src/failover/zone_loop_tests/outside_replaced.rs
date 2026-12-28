@@ -1,0 +1,348 @@
+//! Counts, over the zone loop's own double, the shards that a zone leaves with no standby once hosts have been lost and
+//! replaced one at a time, by the zone's hosts. A replacement host owns no shard, so `standbys_per_host_max` bounds
+//! its roles below `host_roles_max`.
+
+use std::collections::BTreeMap;
+
+use crate::failover::records::{Host, ShardRecord};
+use crate::failover::retire::Target;
+use crate::failover::sim::host;
+use crate::failover::zone_loop::directory::DirectoryState;
+use crate::failover::zone_loop::evidence::{Instance, InstanceState, StatusCheck};
+use crate::storage::seeded::SplitMix64;
+use crate::storage::store::Key;
+
+use super::actuate::{Cell, owner, shard};
+use super::config::config_of;
+use super::directory::{entry, instance};
+use super::outside_zone_size::across;
+use super::spread::{Spread, left, live, lose, records, settle, wait};
+
+/// The hosts that replace others are numbered from here on.
+const FRESH: u64 = 101;
+
+/// `old` reads retired and `fresh`, an empty host in its partition and color, joins the zone; the loop then places
+/// standbys until it places no more.
+fn replace(cell: &mut Cell, old: u64, fresh: u64) {
+    let mut listing = cell.fixture.listing.clone().unwrap();
+    listing.version += 1;
+    let at = listing.hosts.iter().position(|row| row.host == host(old));
+    let at = at.unwrap();
+    let mut row = entry(fresh, 0);
+    row.placement = listing.hosts[at].placement;
+    listing.hosts[at].state = DirectoryState::Retired;
+    listing.hosts.push(row);
+    cell.fixture.listing = Some(listing);
+    cell.fixture.world.instances.push(Instance {
+        instance: instance(fresh),
+        state: InstanceState::Running,
+        system_check: StatusCheck::Ok,
+        instance_check: StatusCheck::Ok,
+    });
+    for number in cell.fixture.hosts + 1..fresh {
+        if !cell.silent.contains(&number) {
+            cell.silent.push(number);
+        }
+    }
+    let build = cell.fixture.digests[&1];
+    cell.fixture.digests.insert(fresh, build);
+    cell.fixture.reboot(fresh);
+    cell.fixture.hosts = fresh;
+    cell.silent.retain(|&number| number != fresh);
+    // The loop reads a joined host live from its second report on, and the settling counts no change before.
+    (0..6).for_each(|_| drop(cell.tick()));
+    settle(cell);
+}
+
+/// The roles of each live host: the shards it owns, and those it stands by for.
+fn roles(cell: &Cell) -> BTreeMap<Host, (usize, usize)> {
+    let mut roles = BTreeMap::new();
+    let listing = cell.fixture.listing.as_ref().unwrap();
+    for row in listing.hosts.iter().filter(|row| live(cell, row.host)) {
+        roles.insert(row.host, (0, 0));
+    }
+    for (_, record) in records(cell) {
+        if let Some(held) = roles.get_mut(&record.owner) {
+            held.0 += 1;
+        }
+        if let Some(held) = record.standby.and_then(|named| roles.get_mut(&named)) {
+            held.1 += 1;
+        }
+    }
+    roles
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Life {
+    zone: Spread,
+    shards: u32,
+    /// `standbys_per_host_max`.
+    cap: u32,
+    rounds: u64,
+    /// Draws the host that each round loses, or 0 for the zone's first hosts in turn.
+    seed: u64,
+    /// Whether the loop runs the rounds at its default rates and not at the raised ones of the first placement.
+    shipped: bool,
+    /// The shards handed to each replacement host once it stands by for them.
+    handed: usize,
+}
+
+/// What a zone reads behind each round: the shards with no standby, the live hosts' free roles in all, the hosts
+/// that own no shard, and the most shards of the lost host that one host took over.
+#[derive(Debug, Clone, Copy)]
+struct Read {
+    left: usize,
+    free: usize,
+    empty: usize,
+    taken: usize,
+}
+
+fn read(cell: &Cell, taken: usize) -> Read {
+    let roles = roles(cell);
+    Read {
+        left: left(cell),
+        free: roles
+            .values()
+            .map(|(owned, named)| 10 - owned - named)
+            .sum(),
+        empty: roles.values().filter(|(owned, _)| *owned == 0).count(),
+        taken,
+    }
+}
+
+/// The most shards of `owner` that one host stands by for.
+fn most_taken(cell: &Cell, owner: Host) -> usize {
+    let mut by = BTreeMap::new();
+    for (_, record) in records(cell).filter(|(_, record)| record.owner == owner) {
+        *by.entry(record.standby).or_insert(0) += 1;
+    }
+    by.into_values().max().unwrap_or(0)
+}
+
+/// Moves up to `count` shards to `fresh`, their standby, each from the live host that holds the most roles, and lets
+/// the loop take the old owners' attaches back and place standbys.
+fn hand_to(cell: &mut Cell, fresh: Host, count: usize) {
+    for _ in 0..count {
+        let held = roles(cell);
+        let of = |host: &Host| held.get(host).map_or(0, |(owned, named)| owned + named);
+        let ready = records(cell).filter(|(number, record)| {
+            let enrolled = cell.volume(*number).enrolled(fresh).is_some();
+            record.standby == Some(fresh) && live(cell, record.owner) && enrolled
+        });
+        let Some((number, record)) = ready.max_by_key(|(_, record)| of(&record.owner)) else {
+            return;
+        };
+        let mut client = owner(cell.store());
+        let read = client
+            .read::<ShardRecord>(Key::Shard(shard(number)))
+            .unwrap();
+        client.take_over(&read, Target::of(&record), fresh).unwrap();
+        for _ in 0..80 {
+            cell.tick();
+            if left(cell) == 0 {
+                break;
+            }
+        }
+    }
+}
+
+fn lived(life: &Life) -> (Cell, Vec<Read>) {
+    let mut cell = life.zone.settled(life.shards, |config| {
+        config.standbys_per_host_max = life.cap;
+    });
+    if life.shipped {
+        let mut config = config_of(life.shards as usize);
+        config.standbys_per_host_max = life.cap;
+        cell.bounds = config.validate().unwrap();
+        cell.restart();
+        wait(&mut cell, 100);
+    }
+    let mut reads = vec![read(&cell, 0)];
+    let mut draws = SplitMix64::new(life.seed);
+    for round in 0..life.rounds {
+        let hosts: Vec<Host> = roles(&cell).into_keys().collect();
+        let old = match life.seed {
+            0 => host(round + 1),
+            _ => hosts[draws.below(hosts.len() as u64) as usize],
+        };
+        let taken = most_taken(&cell, old);
+        lose(&mut cell, &[old.get()]);
+        replace(&mut cell, old.get(), FRESH + round);
+        hand_to(&mut cell, host(FRESH + round), life.handed);
+        reads.push(read(&cell, taken));
+    }
+    (cell, reads)
+}
+
+/// Loses the owner of a shard that has no standby and returns the ticks to a live owner of each of its shards, those
+/// with no standby first; a shard that has none in `ticks` ticks reads 0.
+fn next_loss(cell: &mut Cell, ticks: usize) -> Option<(Vec<usize>, Vec<usize>)> {
+    let bare = |record: &ShardRecord| record.standby.is_none();
+    let lost = records(cell).find(|(_, record)| bare(record))?.1.owner;
+    let of = records(cell).filter(|(_, record)| record.owner == lost);
+    let shards: Vec<(u32, bool)> = of.map(|(number, record)| (number, bare(&record))).collect();
+    let mut taken: BTreeMap<u32, usize> = BTreeMap::new();
+    cell.lose(lost.get());
+    for tick in 1..=ticks {
+        wait(cell, 1);
+        for (number, _) in &shards {
+            if live(cell, cell.shard(*number).owner) {
+                taken.entry(*number).or_insert(tick);
+            }
+        }
+    }
+    let read = |wanted: bool| {
+        let of = shards.iter().filter(|(_, bare)| *bare == wanted);
+        of.map(|(number, _)| taken.get(number).copied().unwrap_or(0))
+            .collect()
+    };
+    Some((read(true), read(false)))
+}
+
+fn line(life: &Life) -> String {
+    let begun = std::time::Instant::now();
+    let (mut cell, reads) = lived(life);
+    let first = reads.iter().position(|read| read.left > 0);
+    let bad = reads.iter().filter(|read| read.left > 0).count();
+    let most = reads.iter().map(|read| read.left).max().unwrap();
+    let all = |of: fn(&Read) -> usize| reads.iter().map(of).collect::<Vec<usize>>();
+    let taken = reads.iter().map(|read| read.taken).max().unwrap();
+    // The shards with no standby once 200 more ticks lose no host.
+    wait(&mut cell, 200);
+    let kept = left(&cell);
+    let next = next_loss(&mut cell, 270);
+    format!(
+        "LIFE\thosts {}\tpartitions {}\tcolors {}\tshards {}\tcap {}\thanded {}\tseed {}\tfirst {first:?}\trounds with some {bad} of {}\tmost {most}\tone host took {taken}\tleft {:?}\tfree roles {:?}\thosts that own none {:?}\t200 ticks later {kept}\tticks to an owner behind the next loss, no standby and standby: {next:?}\t{} ms",
+        life.zone.hosts,
+        life.zone.partitions,
+        life.zone.colors,
+        life.shards,
+        life.cap,
+        life.handed,
+        life.seed,
+        reads.len() - 1,
+        all(|read| read.left),
+        all(|read| read.free),
+        all(|read| read.empty),
+        begun.elapsed().as_millis(),
+    )
+}
+
+/// Runs each row of the file that `OZS_LIVES` names: `hosts partitions colors shards cap handed rounds seeds`, where
+/// `seeds` 0 replaces the hosts in turn.
+#[test]
+fn outside_replaced_hosts_of_the_rows() {
+    if std::env::var_os("OZS_COUNTS").is_none() {
+        return eprintln!("not run: OZS_COUNTS asks for the counts");
+    }
+    let path = std::env::var("OZS_LIVES").expect("OZS_LIVES names the rows");
+    let text = std::fs::read_to_string(path).unwrap();
+    let mut lives = Vec::new();
+    for row in text
+        .lines()
+        .filter(|row| !row.is_empty() && !row.starts_with('#'))
+    {
+        let words: Vec<u64> = row
+            .split_whitespace()
+            .map(|word| word.parse().unwrap())
+            .collect();
+        let [
+            hosts,
+            partitions,
+            colors,
+            shards,
+            cap,
+            handed,
+            rounds,
+            seeds,
+        ] = words[..]
+        else {
+            panic!("a row of eight numbers: {row}");
+        };
+        for seed in seeds.min(1)..=seeds {
+            lives.push(Life {
+                zone: Spread {
+                    hosts,
+                    partitions,
+                    colors,
+                },
+                shards: shards as u32,
+                cap: cap as u32,
+                shipped: std::env::var_os("OZS_SHIPPED").is_some(),
+                handed: handed as usize,
+                rounds,
+                seed,
+            });
+        }
+    }
+    across(&lives, line);
+}
+
+/// The sizing page's zone, 111 shards on 26 hosts of two colors, with its hosts replaced in turn.
+fn page_s_zone(cap: u32) -> Life {
+    Life {
+        zone: Spread {
+            hosts: 26,
+            partitions: 4,
+            colors: 2,
+        },
+        shards: 111,
+        cap,
+        rounds: 26,
+        seed: 0,
+        shipped: true,
+        handed: 0,
+    }
+}
+
+#[test]
+fn outside_each_shard_keeps_a_standby_while_the_hosts_of_the_page_s_zone_are_replaced_in_turn() {
+    let (_, reads) = lived(&page_s_zone(6));
+    let left: Vec<usize> = reads.iter().map(|read| read.left).collect();
+    assert_eq!(left, vec![0; 27], "{reads:?}");
+}
+
+/// The same hosts under a standby limit of the host's whole role limit: the control of the case above.
+#[test]
+fn outside_each_shard_keeps_a_standby_where_a_host_may_stand_by_for_as_many_shards_as_it_has_roles()
+{
+    let (_, reads) = lived(&page_s_zone(10));
+    let left: Vec<usize> = reads.iter().map(|read| read.left).collect();
+    assert_eq!(left, vec![0; 27], "{reads:?}");
+}
+
+/// 110 shards on 24 hosts, one host a color above the fewest that hold them, six of which were lost and replaced one
+/// at a time. The owner of a shard with no standby goes down, and each other host runs.
+#[test]
+fn outside_each_shard_of_a_host_lost_behind_six_replacements_gets_an_owner_again() {
+    let life = Life {
+        zone: Spread {
+            hosts: 24,
+            partitions: 4,
+            colors: 2,
+        },
+        shards: 110,
+        cap: 6,
+        rounds: 6,
+        seed: 9,
+        shipped: true,
+        handed: 0,
+    };
+    let (mut cell, reads) = lived(&life);
+    wait(&mut cell, 200);
+    let (bare, stood) = next_loss(&mut cell, 1_000).expect("a shard with no standby");
+    let down = records(&cell).filter(|(_, record)| !live(&cell, record.owner));
+    let down: Vec<u32> = down.map(|(number, _)| number).collect();
+    let survey = cell.survey();
+    let rows = survey.status().shards.iter();
+    let named: Vec<String> = rows
+        .filter(|row| down.contains(&row.shard.get()))
+        .map(|row| format!("{:?} {:?}", row.state, row.blocker))
+        .collect();
+    let free = read(&cell, 0).free;
+    assert_eq!(
+        down,
+        Vec::<u32>::new(),
+        "{named:?} with {free} roles free; ticks to an owner {bare:?} and {stood:?}; {reads:?}"
+    );
+}

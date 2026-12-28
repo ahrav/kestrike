@@ -419,7 +419,7 @@ fn print(text: &str) {
     writeln!(out, "{text}").unwrap();
 }
 
-fn across<T: Sync>(work: &[T], run: impl Fn(&T) -> String + Sync) {
+pub(super) fn across<T: Sync>(work: &[T], run: impl Fn(&T) -> String + Sync) {
     let next = AtomicUsize::new(0);
     let lines = Mutex::new(());
     let threads = std::thread::available_parallelism().map_or(8, |n| n.get());

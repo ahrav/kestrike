@@ -183,6 +183,8 @@ mod held_shape_key_tests;
 #[cfg(test)]
 mod inputs_tests;
 #[cfg(test)]
+mod outside_capped_tests;
+#[cfg(test)]
 mod outside_threshold_tests;
 #[cfg(test)]
 mod outside_zone_size_tests;

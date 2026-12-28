@@ -133,6 +133,8 @@ pub(crate) struct Node {
     clock_skew: u64,
     pub(crate) reads_store: bool,
     pub(crate) stopped: bool,
+    /// The directory this host reads in place of the one that [`Hosts`] gives every host.
+    pub(crate) listed: Option<Directory<HostProjection>>,
     /// From this network time on each serving process of the host publishes the phase `Held`.
     pub(crate) held_from: Option<u64>,
     pub(crate) paused_until: u64,
@@ -221,6 +223,7 @@ impl Hosts {
                 clock_skew: at as u64 * 7 * H,
                 reads_store: true,
                 stopped: false,
+                listed: None,
                 held_from: None,
                 paused_until: 0,
                 processes: (records.iter())
@@ -367,7 +370,7 @@ impl Hosts {
         }
         let sync = node.reads_store.then_some(Synced {
             records: &self.records,
-            directory: &self.directory,
+            directory: node.listed.as_ref().unwrap_or(&self.directory),
         });
         let inputs = Inputs {
             statuses: &statuses,
