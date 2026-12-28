@@ -5044,9 +5044,12 @@ hosted admission step runs `admit` with a base and no
 The refusals join the report behind the contract comparison's. Each is one
 line on standard error, `verify-receipts: <code>: <reason>`, and one object
 of the report's `refusals`, under these codes: `ledger-link`, a link whose
-ledger, row, record, job or file does not resolve, and a row whose members
-or whose selection of tests the command `row` takes no verdict from;
-`ledger-no-link`, an entry the rule cannot read as a link; `ledger-held`, a
+ledger, row, record, job or file does not resolve, a row whose members
+or whose selection of tests the command `row` takes no verdict from, and a
+`credited` row over a case of a `quint` record that the lane withholds
+from credit or does not pin;
+`ledger-no-link`, an entry the rule cannot read as a link, and a property
+whose `intent.ref` names a record the catalog lacks; `ledger-held`, a
 status of a lane-backed property without its evidence form;
 `ledger-change`, a change under a standing credit, which the rule reads
 with a base alone; `ledger-project`, a project file of a verification
