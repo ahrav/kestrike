@@ -102,7 +102,7 @@ use kestrike::failover::restart::LocalSource;
 use kestrike::host::cause::Cause;
 use kestrike::host::config::Config;
 use kestrike::host::cycle::CycleEnd;
-use kestrike::host::duties::STATUS_US;
+use kestrike::host::duties::{STATUS_US, StrayedRoll};
 use kestrike::host::incarnation::{
     Announce, Composition, Device, Ending, Held, Opening, Serving, Stopped,
 };
@@ -134,6 +134,7 @@ const PATIENCE_US: u64 = 30_000_000;
 const CHECK_US: u64 = 10_000;
 /// The longest one sleep of a park, in microseconds, so a stop request ends a park's call within it.
 const SLICE_US: u64 = 50_000;
+
 /// The period of a park's role reads, in microseconds. The configuration's view period has no reader on
 /// its type, so a park reads its role at this period of the word's own.
 const PARK_US: u64 = 1_000_000;
@@ -553,6 +554,7 @@ where
     let (parking, parked) = (Cell::new(Parking::Unstopped), Cell::new(0_u64));
     let mut checked = 0_u64;
     let mut held = None::<(&'static str, Option<String>)>;
+    let mut rolling = None::<StrayedRoll>;
     // The relay runs for as long as the incarnation holds this sender, which it drops at its return and
     // where it unwinds (STATUSES-RELAYED).
     let (publishing, published) = mpsc::channel::<Infallible>();
@@ -603,11 +605,18 @@ where
             composition,
             now_us,
             (vet, lane, opened),
-            |_: &mut Owner<'_, '_, '_, _, _, _>, duties: &Duties<'_, _, _, _>, now: u64| {
+            |owner: &mut Owner<'_, '_, '_, _, _, _>, duties: &Duties<'_, _, _, _>, now: u64| {
                 if now.saturating_sub(checked) < CHECK_US {
                     return None;
                 }
                 checked = now;
+                let strayed = duties.strayed_roll(owner);
+                if strayed != rolling {
+                    rolling = strayed;
+                    if let Some(roll) = strayed {
+                        said(err, format_args!("{roll}"));
+                    }
+                }
                 if duties.start_changed(&mut held)
                     && let Some(refusal) = duties.start_refused()
                 {

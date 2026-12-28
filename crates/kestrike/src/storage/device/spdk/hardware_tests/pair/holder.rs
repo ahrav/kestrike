@@ -836,7 +836,8 @@ fn ended<N: Native>(
 ///
 /// The volume must be Multi-Attach io2, bound as a disposable test binding under a state directory outside
 /// `/run`, whose records are this attach entry's or absent: the case refuses a directory that holds another
-/// entry's. The run overwrites the volume's first 32 KiB and leaves its pair registered and holding the type-2
+/// entry's, or records of another volume or instance than the run's.
+/// The run overwrites the volume's first 32 KiB and leaves its pair registered and holding the type-2
 /// reservation: the driver binds no command that releases either.
 #[test]
 #[ignore = "needs a cell: root, a bound Multi-Attach io2 volume shared with the non-holder's host, whose first 32 KiB the run overwrites, and KESTRIKE_MAPPINGS and KESTRIKE_PAIR_HOLDER_SECONDS of the module documentation"]
