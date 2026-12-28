@@ -7364,7 +7364,7 @@ fn a_generator_of_no_hit_beside_compared_bytes_is_the_edges_compare_s_alone() {
     }
 }
 
-/// Two units whose runs state other rates of their volumes are refused by the member's name, one rated and one not as well as two of other rates, and two units of one pair of rates merge into a record that holds the pair. Units that state no rate hold neither `volume_rates` nor `shape_scope`, and their merge writes no `volume_rates`. A rate of 0, a member of another form, a null and one of the two members without the other are no record of the measure command. A merge that left the member out of its compared keys would join a rated unit with an unrated one.
+/// Two units whose runs state other rates of their volumes are refused by the member's name, one rated and one not as well as two of other rates, and two units of one pair of rates merge into a record that holds the pair. Units that state no rate hold neither `volume_rates` nor `shape_scope`, and their merge writes no `volume_rates`. A rate of 0, a member of another form, a null, beside `shape_scope` and alone, and one of the two members without the other are no record of the measure command. A record that holds a null `volume_rates` beside the merge's keys is no merge's: it stays, and the merge ends with exit 2. A merge that left the member out of its compared keys would join a rated unit with an unrated one, and one that read a null as no member would take both records.
 #[test]
 fn units_that_state_other_rates_of_their_volumes_are_refused_by_volume_rates_and_merge_where_both_state_one()
  {
@@ -7428,6 +7428,7 @@ fn units_that_state_other_rates_of_their_volumes_are_refused_by_volume_rates_and
     }
     let lone = [
         ("volume_rates", rates(256_000, 4_194_304_000)),
+        ("volume_rates", Value::Null),
         ("shape_scope", "the attach alone".into()),
         ("shape_scope", Value::Null),
     ];
@@ -7438,6 +7439,13 @@ fn units_that_state_other_rates_of_their_volumes_are_refused_by_volume_rates_and
             "{member} alone, {value}: {refusal}"
         );
     }
+    let pair = Pair::golden();
+    let first = pair.merged(None);
+    assert_eq!(pair.merged(None), first, "premise: the record is a merge's");
+    let mut nulled: Value = serde_json::from_str(&read_record(&pair)).unwrap();
+    nulled["volume_rates"] = Value::Null;
+    let name = "a null volume_rates in the record of a merge of units that state no rate";
+    refused_keeping(&pair, &format!("{nulled}\n"), b"earlier samples\n", name);
 }
 
 #[test]

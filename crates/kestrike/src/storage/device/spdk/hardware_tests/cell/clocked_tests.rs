@@ -719,14 +719,18 @@ fn the_two_words_reach_an_attach_of_192_commands_and_128_reads_through_the_input
     let unrated = binding::puts("ebs", None).unwrap().expect("the plan of no rate");
     assert_eq!(binding::puts("ebs", Some(&rated)), Ok(Some(32)), "the rule's most PUTs");
     assert!(unrated < 32, "premise: {unrated} PUTs with no rate");
-    let word = (unrated + 1).to_string();
-    let tuned = given(&stated, &[("CLASS", "characterization"), ("FILLS_IN_FLIGHT", &word)]);
-    let tuned = on_low_cpus(|| {
+    let filling = |count: u32| {
+        let word = count.to_string();
+        let tuned = given(&stated, &[("CLASS", "characterization"), ("FILLS_IN_FLIGHT", &word)]);
         let var = |name: &str| tuned.get(name).cloned().map(Into::into);
-        checked_over(&var, Arena::Cell, sets, planning)
-    });
-    let fills = tuned.unwrap_or_else(|refused| panic!("{refused}")).plan.fills;
-    assert_eq!(fills, Some(unrated + 1), "a count inside the rated plan's PUTs");
+        on_low_cpus(|| checked_over(&var, Arena::Cell, sets, planning)).map(|read| read.plan.fills)
+    };
+    assert_eq!(filling(unrated + 1), Ok(Some(unrated + 1)), "a count inside the rated plan's PUTs");
+    assert_eq!(filling(32), Ok(Some(32)), "the rated plan's last PUT");
+    let named = "KESTRIKE_CELL_FILLS_IN_FLIGHT: 33: a count at or below the 32 PUTs that the host's \
+                 plan admits for the workload's kind";
+    assert_eq!(filling(33), Err(named.to_owned()), "the 33rd fill of the rated run");
+    assert!(!scratch.path().join("state").exists());
 
     fn granting(capacity: u64) -> Option<AttachFacts> {
         let (kind, _) = crate::host::plan::planned_shape("ebs");
