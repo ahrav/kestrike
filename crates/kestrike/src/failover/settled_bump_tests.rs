@@ -427,11 +427,12 @@ fn a_settling_read_that_withdraws_the_client_leaves_the_refusal_of_the_unknown_b
     let store = awaiting(&[Arm::Timeout { commit: true }]);
     let log = MemLog::default();
     let fail = Rc::clone(&log.fail);
-    let stepped = Stepped::over(&store, SETTLING_READ, move || fail.set(true));
-    let asked = Rc::clone(&stepped.asked);
+    let mut stepped = Stepped::over(&store, SETTLING_READ, move || fail.set(true));
+    stepped.call_us = Some(1);
+    let (asked, now_us) = (Rc::clone(&stepped.asked), Rc::clone(&stepped.now_us));
     let mut host = Host::new();
     let end = host.start(stepped, log);
     assert_eq!((end, host.commands()), (unknown(), vec![]));
-    assert_eq!(asked.get(), SETTLING_READ);
+    assert_eq!((asked.get(), now_us.get()), (SETTLING_READ, 5), "no pause");
     assert!(host.local.refused);
 }
