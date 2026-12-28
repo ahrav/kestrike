@@ -923,16 +923,10 @@ fn a_hold_at_the_tenure_s_first_write_with_no_publication_ahead_is_no_result_ove
     assert!(why.contains("waited for no publication"), "{why}");
 }
 
-#[test]
-fn the_fill_s_relay_takes_the_trip_record_of_its_own_start_and_point_alone() {
-    let cycle = Cycle::new();
-    let point = State::SegmentWrite;
-    cycle.started(1, &given(point));
+fn kept_trip(cycle: &Cycle, point: State) -> Trip {
     let (dir, base) = (cycle.dir(), cycle.base());
-    let held = |ordinal, point| super::super::point::held(dir, (base, ordinal), point);
-    assert_eq!(held(1, point), Ok(None), "no trip record stands");
     let digest = "0".repeat(64);
-    let trip = Trip {
+    Trip {
         of: hold::Header {
             run: base.run.clone(),
             cycle: base.cycle,
@@ -947,7 +941,18 @@ fn the_fill_s_relay_takes_the_trip_record_of_its_own_start_and_point_alone() {
         new: vec![digest],
         prefixes: Vec::new(),
         removed: Vec::new(),
-    };
+    }
+}
+
+#[test]
+fn the_fill_s_relay_takes_the_trip_record_of_its_own_start_and_point_alone() {
+    let cycle = Cycle::new();
+    let point = State::SegmentWrite;
+    cycle.started(1, &given(point));
+    let (dir, base) = (cycle.dir(), cycle.base());
+    let held = |ordinal, point| super::super::point::held(dir, (base, ordinal), point);
+    assert_eq!(held(1, point), Ok(None), "no trip record stands");
+    let trip = kept_trip(&cycle, point);
     state::publish(dir, TRIP, trip.line().as_bytes()).unwrap();
     assert_eq!(held(1, point), Ok(Some(trip.line())));
     assert!(held(2, point).is_err(), "the trip record of another start");
@@ -961,6 +966,50 @@ fn the_fill_s_relay_takes_the_trip_record_of_its_own_start_and_point_alone() {
         held(1, point).is_err(),
         "another start record at the ordinal"
     );
+}
+
+/// The fill's word and the limit of the fill's wait bind the relay of a point's trip record as they bind the
+/// owner's record. The clock's reading takes the record's entry away, so a watcher that read the clock ahead of the
+/// record finds none.
+#[test]
+fn a_watcher_relays_a_point_s_trip_record_under_an_open_word_and_inside_the_limit_of_the_fill_s_wait_alone()
+ {
+    const LIMIT: u64 = 1_000_000;
+    let cycle = Cycle::new();
+    let point = State::SegmentWrite;
+    cycle.started(1, &given(point));
+    let (dir, entry) = (cycle.dir(), cycle.dir().join(TRIP));
+    let trip = kept_trip(&cycle, point).line();
+    let lines = format!("\nHELD {}\n\nINSTANT {}\n", trip.trim_end(), point.name());
+    let rows = [
+        (false, None, true),
+        (true, None, false),
+        (false, Some(Some(LIMIT - 1)), true),
+        (false, Some(Some(LIMIT)), false),
+        (false, Some(Some(LIMIT + 1)), false),
+        (false, Some(None), false),
+    ];
+    for (closed, reading, relays) in rows {
+        let limit = reading.map(|_| LIMIT);
+        let row = format!("closed {closed}, the limit {limit:?}, the clock's reading {reading:?}");
+        state::publish(dir, TRIP, trip.as_bytes()).unwrap();
+        let word = std::sync::OnceLock::new();
+        if closed {
+            assert!(word.set(Word::Closed).is_ok());
+        }
+        let now = || {
+            std::fs::remove_file(&entry).unwrap();
+            reading.flatten()
+        };
+        let (relayed, out, _) = last_turn(&cycle, Instant::Point(point), &word, (limit, &now));
+        let expected = if relays { lines.as_str() } else { "" };
+        assert_eq!((relayed, out.as_str()), (Ok(relays), expected), "{row}");
+        assert_eq!(
+            matches!(word.get(), Some(Word::Taken)),
+            relays,
+            "{row}: the watcher takes the word that it relays under"
+        );
+    }
 }
 
 #[test]
