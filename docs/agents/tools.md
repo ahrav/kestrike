@@ -833,6 +833,16 @@ them, and a copy of the first commit's loss check program with the declarations 
 `crates/kestrike-tools/src/quint_check/loss.rs` entered by hand. The note names the model's blob,
 the copy's blob where a row depends on the copy, and the rows that hold that family's change.
 
+`crates/kestrike-tools/src/quint_check/window_recorded.json` holds every case of the window family
+as `crates/kestrike-tools/src/quint_check/window.rs` declares it: the model's exchange holds no START
+and no COMPLETE frame, and the check program of the first record declares the cases of the model
+with both. Each case row is the case's fields from `quint-check cases --case NAME`, with a null trace
+in the row of a run's reached twin, and each input row holds the SHA-256 of each input text of the
+same listing. The head's `again` names the commit that holds the model and the count of rows that
+equal the first record, and the refusal rows stand as recorded. The family's cases stand in no row of
+`added_cases.json`. Its command-level replay is the row `the-window-family-runs-a-case` of
+`tests/quint_check_command_recorded.json`, which `NAMED` of `tests/quint_starts/mod.rs` gives it.
+
 `quint_replay_report/watermark_run_recorded.json` holds the program that recorded its rows, and the
 program prints a head without `over`. The header states its invocation over the overlay in
 `command`, as numbered steps: a checkout of the base that `commit` names; the paths of `over.paths`
@@ -925,11 +935,7 @@ CHALLENGE for it is delayed, and the older boot's HELLO reaches the owner in tha
 pending handshake. The replacement's CONFIRM and each of its `CONFIRM_REPEATS` repeats then name a
 handshake the owner no longer holds, and the client restarts with a fresh HELLO. No frame is delayed or
 sent by the older boot after that HELLO, so the environment is stable from there on. The sibling runs the
-same steps without the older boot's HELLO, so the delayed CHALLENGE's CONFIRM activates. I24 in
-descending order, in `incidents/descending.rs`, realizes one schedule of `quint/settle.qnt`, its directed
-run `settle-run-refused-order` of the settle family: a higher and then a lower generation are answered
-under a held binding, the lower is ignored, and both are stale once the binding frees. The simulator runs
-that one schedule against the owner; it does not check the model.
+same steps without the older boot's HELLO, so the delayed CHALLENGE's CONFIRM activates.
 
 Pooled fixture writers stop claiming traces when a worker reports a failure. They start
 publication after all traces pass and their state sequences are distinct. In existing-output mode

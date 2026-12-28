@@ -153,11 +153,9 @@ pub(super) struct State<'s, 'm> {
     sent: u64,
     /// Uploads the owner had published when I10's take step ran.
     published: u64,
-    /// GETs the owner had admitted when I9's successor was issued.
-    admitted: u64,
-    /// GET frames the link had carried toward the owner when I9's wire
-    /// slot freed, or the carried ordinal the reader's link gives its next
-    /// datagram when a census history's cancel began.
+    /// The refused history records `refusals_sent(world)` to detect a later
+    /// increase. A census history records the ordinal of the reader link's
+    /// next datagram when cancellation begins.
     carried: u64,
     /// The receipt base and grant the client held when a late-ACK history
     /// read its receipt of every fragment.
@@ -1565,11 +1563,6 @@ fn census_none_left(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     census_judge_gone(world, reported)
 }
 
-/// The premise of the uncancelled GET's last point, marked when it forms:
-/// the client collected the GET as complete. The owner ends a request when
-/// the transport takes its COMPLETE, so a completed GET is draining or
-/// gone at the owner; a GET the client ended otherwise may still be
-/// active there.
 fn census_completed_formed(world: &mut Mixed<'_, '_, '_>) -> bool {
     let completed = world.gets[1]
         .as_ref()
@@ -1666,9 +1659,6 @@ fn census_release_judged_gone(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
     census_judge_gone(world, (((0, 0), (0, 0)), (0, 0, 0)))
 }
 
-/// A control: the completed GET's last point judges both reports with the
-/// request still active, as an owner that sent the COMPLETE and left the
-/// request in its active count would report it.
 fn census_completed_left_active(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     if !census_completed_formed(world) {
         return 0;
@@ -2938,7 +2928,7 @@ fn peer_read_in_bound(
 /// The other peer's GET completes exactly within the bound while the share
 /// stays saturated, and each peer's charge, read by `charged`, holds only
 /// its own live requests within its share: the saturating peer its held
-/// GETs, the other peer at most its completed GET while it drains.
+/// GETs, the other peer at most one request, active or draining.
 /// Judges the peer's GET as observed at `decided_at`: it completed exactly
 /// within `BOUND_US` of its issue, and each peer's charge stayed in its share.
 fn peer_exact_charged(
@@ -2959,8 +2949,7 @@ fn peer_exact_charged(
             rule!("a peer's charge left its live requests or its share"),
         );
     }
-    // The completed GET may still drain while its references return.
-    if other.active != 0 || other.draining > 1 {
+    if other.active + other.draining > 1 {
         return fail(
             world,
             Obligation::Resources,
@@ -4171,13 +4160,7 @@ const H2_GET_CENSUS_CHARGED_TWICE: [Step; 10] = replaced(
     ),
 );
 
-/// The same GET with no cancel: one request active when the read is first
-/// held, and again once the cancel's bound has passed with no cancel sent,
-/// where the cancelled GET is judged draining at the latest; the read is
-/// released and the GET completes with the resident object. That it
-/// completed is the last point's premise: the owner ended the request when
-/// its COMPLETE was sent, so it holds the request draining or holds none,
-/// as after a cancel.
+/// The last census point requires the client to collect the uncancelled GET with `Outcome::Complete`.
 const H2_GET_CENSUS_UNCANCELLED: [Step; 9] = [
     step("arm", always, census_arm_reads),
     step("old-get", active_get, old_get),
@@ -6592,7 +6575,6 @@ fn complete(world: &Mixed<'_, '_, '_>) -> bool {
 pub(crate) fn every() -> impl Iterator<Item = &'static History> {
     HISTORIES
         .iter()
-        .chain(incidents::descending::DESCENDING.iter())
         .chain(incidents::unknowns::UNKNOWNS.iter())
         .chain(incidents::INCIDENTS.iter())
         .chain(incidents::RETRIED_PREPARES.iter())

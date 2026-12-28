@@ -5834,6 +5834,13 @@ call:
   replaced ends without one.
 - `unbind` frees the wire slot of an ended request whose row is retained and
   marks the record unbound, so a successor admits beside the draining record.
+- `supersede` names a generation above the watermark of a slot that binds a
+  GET: the GET ends with no row of its own and frees the slot while its
+  record drains, marked unbound, so the fresh generation meets `admit` on a
+  free binding. A client holds one live request on a wire slot and raises
+  the slot's generation with each request, so such a generation shows that
+  the client left the bound GET. A slot that binds a PUT keeps its binding,
+  and `refuse` names `Busy` there.
 - `release` names a handle and a table generation. The handle's current
   generation frees the record, clears the binding when the slot still binds
   that handle and advances the generation; an earlier generation frees
@@ -5871,37 +5878,45 @@ Abstractions:
 | `ExactRelease` | A release frees only the record admitted under the table generation it names. |
 
 [The identity family](../crates/kestrike-tools/src/quint_check/identity.rs) checks `safety`, the conjunction of
-the five, with the free scheduler at `BOUND = 6` steps. Twenty-one
+the five, with the free scheduler at `BOUND = 6` steps. Twenty-three
 reachability witnesses, each checked as the inverted invariant
 `not(witness)` at five steps, reach every outcome of every action: an
 admission, each of the five refusals, an end with and without a row, an
-unbind, a release that clears its binding and one that leaves a successor's,
+unbind, a supersession, a fresh generation refused as busy on a PUT's slot,
+a release that clears its binding and one that leaves a successor's,
 a stale release (at six steps, the fewest that give a handle an earlier
 generation), a replacement plain and with a binding still draining, a
 successor admitted beside an unbound record, an identity admitted again
 under the next session, each of the four routes, and `WrongOperation`
-against a retained row alone. Two directed runs are checked with `BOUND` set
+against a retained row alone. Three directed runs are checked with `BOUND` set
 to the recipe's length, each with its reachability case:
 `identity-run-successor` (a PUT ends and unbinds, its identity is refused as
 stale on the free slot and as busy under its successor, whose binding the
-PUT's release leaves) and
+PUT's release leaves),
 `identity-run-replacement` (a request outlives its session, drains under its
 binding, and the next session admits the same generation once; a release
-naming the earlier table generation frees nothing). Five mutations each
+naming the earlier table generation frees nothing) and
+`identity-run-superseded` (a later generation supersedes a GET, a PUT
+admits under it, a third generation is refused as busy on the PUT's slot,
+and the superseded record's release leaves the PUT's binding). Six mutations each
 break the property that names the case: an admission that skips the
 watermark check (`OneAdmission`), one that skips the busy check
-(`OneBindingPerHandle`), a release that acts on a handle the slot neither
+(`OneBindingPerHandle`), a supersession that ends the bound GET and keeps
+its binding (`OneBindingPerHandle`, the case
+`identity-mutant-supersede-keeps-binding`), a release that acts on a handle the slot neither
 binds nor marks (`ExactBinding`), an admission that skips the peer's share
 (`Capacity`) and a release that frees under an earlier table generation
 (`ExactRelease`). These are finite checks at the stated bounds; no
-refinement mapping to the implementation is claimed. The 32 cases took 387
-seconds at eight workers, one case at a time, on a shared 128-core
-development host, `identity-safety` 159 of them over 8,807,695 distinct
+refinement mapping to the implementation is claimed. The 37 cases took 485
+seconds at eight workers, one case at a time, on a 32-vCPU Graviton4
+(Neoverse V2) host that ran other builds beside them, under Quint 0.33.0 and
+Apalache 0.62.1 with that host's aarch64 builds of Temurin 21.0.12.1 and
+Node.js v24.22.3, `identity-safety` 245 of them over 11,999,515 distinct
 states.
 
 Each invariant restates the `Identity.tla` invariant of the same name. The
-model's `admit`, `refuse`, `end`, `unbind`, `release` and `replace` restate
-that module's `Admit`, `Refuse`, `End`, `Unbind`, `Release` and `Replace`
+model's `admit`, `refuse`, `end`, `unbind`, `supersede`, `release` and `replace` restate
+that module's `Admit`, `Refuse`, `End`, `Unbind`, `Supersede`, `Release` and `Replace`
 without its frames and saturating counters, and `route` restates `WrongOp`
 and adds the three routes that count nothing. `refuse` names the refusal it
 meets, which `Refuse` leaves unnamed, and no PUT cap refuses here. The
@@ -7155,35 +7170,45 @@ exactly the schedules these traces record.
 ## Receive window model
 
 [window.qnt](window.qnt) models the client's receive core for one GET, as
-`FetchCore` in `crates/kestrike/src/net/fetch.rs` keeps it: the manifest
-START binds, the fragments held in the window, handed to the application
-and released, the grant, and the request's one outcome. Its family in
-[the case dispatch](../crates/kestrike-tools/src/quint_check/dispatch.rs) is `window`. It restates five sentences of that
-module's documentation, each of which the code checks with a refusal, and
-claims nothing stronger: a fragment is accepted only at or above the receipt
-base and below the grant; DATA before START is held without exposure, and a
-fragment naming another manifest is dropped; only fragments below the base
-are handed out, in order; success requires START, every fragment and
-COMPLETE; and a request that ends otherwise after a fragment was handed out
-ends `Incomplete`.
+`FetchCore` in `crates/kestrike/src/net/fetch.rs` keeps it under the exchange
+in which a hit is its DATA frames alone: the manifest the first fragment that
+fits binds, the fragments held in the window, handed to the application and
+released, the grant, the request's one outcome and the final ACK behind
+`Complete`. Its family in
+[the case dispatch](../crates/kestrike-tools/src/quint_check/dispatch.rs) is `window`. It restates six rules of that
+core, each of which the code checks with a refusal, and claims nothing
+stronger: a fragment is accepted only at or above the receipt base and below
+the grant; the first fragment that fits binds the manifest its header names,
+nothing is held before it, and a later fragment naming another manifest is
+dropped; only fragments below the base are handed out, in order; success is
+every fragment of one manifest; a request that ends otherwise after a
+fragment was handed out ends `Incomplete`; and a decided request retires once
+its CANCEL or its final ACK went out.
 
 The finite instance is one request of three fragments through a window of
 two, under two manifests, `A` and `B`, of three fragments each, and a third,
 `Big`, above the GET's caps. Each step is one call on the core or one owner
 frame, and its event records what the call shows:
 
-- `poll` folds the released grant in and sends the one due frame, a CANCEL,
-  a GET before START or an ACK with the receipt base and the grant. The
-  transport takes the frame or refuses it, which leaves it due.
-- `start`, `data`, `complete` and `error` deliver one owner frame. START
-  binds its manifest, repeats, is ignored under another manifest, or ends
-  the request when it names `Big`. A DATA frame is held or dropped. An ERROR
-  is a miss, a pressure refusal or a failure.
+- `poll` folds the released grant in and sends the one due frame: a CANCEL,
+  a GET until a fragment binds the manifest, or an ACK with the receipt base
+  and the grant, which behind `Complete` is the final one. The transport
+  takes the frame or refuses it, which leaves it due.
+- `data` and `error` deliver one owner frame. A DATA frame binds the manifest
+  it names where none is bound and it fits the window, ends the request where
+  that manifest is `Big`, is held under the bound manifest, or is dropped. The
+  fragment that brings the receipt base to the fragment count decides
+  `Complete` in its own step and leaves the final ACK due. A fragment that
+  binds above the base leaves the ACK to the base, the credit rule and the
+  retry timer, and a resent fragment below the base makes the ACK due
+  again, behind `Complete` as well. An ERROR is a miss,
+  a pressure refusal or a failure.
 - `take` hands the application the next fragment in order, `release` drops
   the application's lease of a fragment, `cancel` ends the request and
-  `close` retires it once it is decided and its CANCEL went out.
-- `retry` is the retry timer, `deadline` the request's deadline and
-  `endSession` the end of its session.
+  `close` retires it once it is decided and its CANCEL or its final ACK went
+  out.
+- `retry` is the retry timer, which runs while the request is undecided,
+  `deadline` the request's deadline and `endSession` the end of its session.
 
 The model keeps the credit rule that decides when a grant raised by releases
 goes out by itself: the highest fragment received, the base and the grant
@@ -7197,43 +7222,53 @@ each such state.
 Abstractions:
 
 - The owner is the environment: any frame may arrive in any state, under
-  either manifest. Frames whose index, offset or length disagree with the
-  manifest they name are not modeled, because the frame parser refuses them
-  before the core.
+  any of the three manifests. Frames whose index, offset or length disagree
+  with the manifest they name are not modeled, because the frame parser
+  refuses them before the core.
+- A fragment binds the manifest whether or not a GET of the request stands
+  with the transport. The code drops a fragment that arrives while the
+  request's first GET is still due and leaves the request as it stands.
+- The model ends at the request's retirement. The record a client keeps of
+  a retired request, and the frames it sends again from that record, are
+  outside it.
 - Time is the three timer actions. The resend budget and its doubling wait,
   the gap ACK's wait and receipt mask, receive-pool pressure, fragment bytes
   and lengths, the wire identity and a second request are omitted.
-- `foreign` and `completed` are history the invariants read; production
-  keeps neither.
+- `foreign` is history the invariants read; production keeps no such flag.
 
 | Property | Guarantee |
 |---|---|
 | `InWindow` | A held fragment lies at or above the fragments handed out and below the grant. |
-| `BoundManifest` | Nothing is handed out and the base stays at zero before START; after it every held fragment and every fragment handed out names the bound manifest. |
+| `BoundManifest` | Nothing is held or handed out and the base stays at zero before a fragment bound the manifest; after it every held fragment and every fragment handed out names the bound manifest. |
 | `InOrder` | The fragments handed out are those below the receipt base, in order. |
-| `CompleteNeedsAll` | `Complete` follows START, a base at the fragment count and an accepted COMPLETE. |
+| `CompleteNeedsAll` | `Complete` follows a bound manifest and a base at the fragment count. |
 | `ExposedIsIncomplete` | A miss, a pressure refusal or a failure is the outcome only when no fragment was handed out, and `Incomplete` only when one was. |
+| `ClosedOwesNothing` | A retired request has no CANCEL and no ACK due. |
 
 [The window family](../crates/kestrike-tools/src/quint_check/window.rs) checks `safety`, the conjunction of the
-five, with the free scheduler at `BOUND = 14` steps. Forty-two reachability
+six, with the free scheduler at `BOUND = 14` steps. Forty-one reachability
 witnesses, each checked as the inverted invariant `not(witness)` at
 `BOUND = 14`, reach every action and every result an action records, among
-them a START that drops every fragment held for another manifest, one that
-exposes held fragments, a fragment at the grant, a resent fragment below the
-base, an ACK that carries a raised grant, a fragment handed out after
+them a first fragment that binds the manifest above the base, a fragment
+that names a manifest above the caps, a fragment at the grant, a resent
+fragment below the base, an ACK that carries a raised grant, the final ACK
+sent, refused and due again behind a resent fragment, a `close` that waits
+for it, a fragment handed out after
 `Complete`, and a lease released after close. Seven directed runs are
 checked with `BOUND` set to the recipe's length, each with its reachability
-case: `window-run-complete`, `window-run-heldBeforeStart`,
+case: `window-run-complete`, `window-run-boundAboveBase`,
 `window-run-incomplete`, `window-run-cancel`, `window-run-otherManifest`,
-`window-run-deadline` and `window-run-startHoldingNothing`, a START with no
-fragment held, which does not meet the dropped-fragments witness. Five
+`window-run-deadline` and `window-run-finalAckRefused`, in which the
+transport refuses the final ACK and `close` leaves the request live. Six
 mutations each break the property that names the
-case: a fragment accepted at the grant (`InWindow`), a START that keeps the
-fragments of another manifest (`BoundManifest`), a `take` that hands out the
-fragment at the base (`InOrder`), a COMPLETE accepted with fragments missing
-(`CompleteNeedsAll`) and an ERROR after a handoff that keeps its status's
-outcome (`ExposedIsIncomplete`). These are finite checks at the stated
-bounds; no refinement mapping to the implementation is claimed.
+case: a fragment accepted at the grant (`InWindow`), a fragment of another
+manifest held under the bound one (`BoundManifest`), a `take` whose lease
+names the fragment at the base (`InOrder`), `Complete` decided when the last
+fragment arrives with one below it missing (`CompleteNeedsAll`), an ERROR
+after a handoff that keeps its status's outcome (`ExposedIsIncomplete`) and a
+`close` that retires a request whose final ACK is due (`ClosedOwesNothing`).
+These are finite checks at the stated bounds; no refinement mapping to the
+implementation is claimed.
 
 ## Visit model
 

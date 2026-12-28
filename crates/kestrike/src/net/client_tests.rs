@@ -278,7 +278,7 @@ impl Owner {
     }
 
     fn get(&mut self, session: super::session::Admitted, header: &Header, now_us: u64) {
-        let GetOutcome::Read { id, .. } = self.serve.get(session, header, now_us) else {
+        let GetOutcome::Read { id, .. } = self.serve.take_get(session, header, now_us) else {
             return;
         };
         let object = self.objects.iter().find(|(key, _)| *key == header.key);
@@ -3141,9 +3141,7 @@ fn held_reply<'m, D: Datagrams<'m>>(
     let crc = Crc32c::detect();
     let kinds = |frame: &Vec<u8>| parse(crc, frame, false).unwrap().header().kind;
     let sent: Vec<Kind> = queued.iter().map(kinds).collect();
-    let mut reply = vec![Kind::Data; count];
-    reply[0] = Kind::Start;
-    assert_eq!(sent, reply, "premise: the reply");
+    assert_eq!(sent, vec![Kind::Data; count], "premise: the reply");
     queued
 }
 
@@ -3163,13 +3161,10 @@ fn a_data_frame_sealed_over_a_wrong_body_crc_is_no_admitted_frame_of_its_get() {
         .get([1; 32], 0, 1 << 20, start * 100, 1_000_000)
         .unwrap();
     let crc = Crc32c::detect();
-    let queued = held_reply(&mut client, &mut owner, &mut owner_end, &net, start, 3);
+    let queued = held_reply(&mut client, &mut owner, &mut owner_end, &net, start, 2);
     let now = (start + 100) * 100;
-    net.borrow_mut().inject(0, &queued[0]);
-    let report = client.poll(now);
-    assert_eq!((report.accepted, client.admitted(id)), (1, 1), "the START");
     let fragments = client.fetch_report().dropped;
-    for (at, honest) in queued[1..].iter().enumerate() {
+    for (at, honest) in queued.iter().enumerate() {
         let honest = parse(crc, honest, false).unwrap();
         let wrong = honest.body_crc() ^ 1;
         let sealed = sealed_over(crc, &owner.ring, &honest.header(), honest.raw_body(), wrong);
@@ -3178,7 +3173,7 @@ fn a_data_frame_sealed_over_a_wrong_body_crc_is_no_admitted_frame_of_its_get() {
         net.borrow_mut().inject(0, &sealed);
         let report = client.poll(now + 100 * (at as u64 + 1));
         assert_eq!((report.accepted, report.dropped), (0, 1), "DATA {at}");
-        assert_eq!(client.admitted(id), 1, "the count leaves DATA {at} out");
+        assert_eq!(client.admitted(id), 0, "the count leaves DATA {at} out");
     }
     assert_eq!(
         client.fetch_report().dropped,
@@ -3186,7 +3181,7 @@ fn a_data_frame_sealed_over_a_wrong_body_crc_is_no_admitted_frame_of_its_get() {
         "neither frame reached the fetch core"
     );
     let duplicates = client.session_report().duplicate;
-    for honest in &queued[1..] {
+    for honest in &queued {
         net.borrow_mut().inject(0, honest);
     }
     let _ = client.poll(now + 300);
@@ -3212,19 +3207,18 @@ fn a_fragment_the_window_refuses_is_dropped_without_a_body_crc_failure() {
         .get([1; 32], 0, 1 << 20, start * 100, 1_000_000)
         .unwrap();
     let crc = Crc32c::detect();
-    let queued = held_reply(&mut client, &mut owner, &mut owner_end, &net, start, 3);
+    let queued = held_reply(&mut client, &mut owner, &mut owner_end, &net, start, 2);
     let now = (start + 100) * 100;
     net.borrow_mut().inject(0, &queued[0]);
-    net.borrow_mut().inject(0, &queued[1]);
     let report = client.poll(now);
     assert_eq!(
         (report.accepted, client.admitted(id)),
-        (2, 2),
+        (1, 1),
         "premise: the window took the first fragment"
     );
-    let taken = parse(crc, &queued[1], false).unwrap();
+    let taken = parse(crc, &queued[0], false).unwrap();
     let header = Header {
-        sequence: parse(crc, &queued[2], false).unwrap().header().sequence,
+        sequence: parse(crc, &queued[1], false).unwrap().header().sequence,
         ..taken.header()
     };
     let wrong = taken.body_crc() ^ 1;
@@ -3247,7 +3241,7 @@ fn a_fragment_the_window_refuses_is_dropped_without_a_body_crc_failure() {
         fragments + 1,
         "the fetch core dropped the fragment its window had taken"
     );
-    net.borrow_mut().inject(0, &queued[2]);
+    net.borrow_mut().inject(0, &queued[1]);
     let _ = client.poll(now + 200);
     assert_eq!(
         client.session_report().duplicate,
@@ -3277,28 +3271,27 @@ fn a_data_frame_sealed_over_a_wrong_body_crc_is_dropped_in_each_position_of_a_pa
             .get([1; 32], 0, 1 << 20, start * 100, 1_000_000)
             .unwrap();
         let crc = Crc32c::detect();
-        let queued = held_reply(&mut client, &mut owner, &mut owner_end, &net, start, 4);
+        let queued = held_reply(&mut client, &mut owner, &mut owner_end, &net, start, 3);
         let now = (start + 100) * 100;
         net.borrow_mut().inject(0, &queued[0]);
-        net.borrow_mut().inject(0, &queued[1]);
         let report = client.poll(now);
         assert_eq!(
             (report.accepted, client.admitted(id)),
-            (2, 2),
+            (1, 1),
             "premise: the first DATA frame verified, so the client keeps its data key"
         );
         let first = client.take(id).expect("premise: the first fragment");
         assert_eq!(first.bytes(), &source[..FRAGMENT]);
         drop(first);
-        let honest = parse(crc, &queued[3], false).unwrap();
+        let honest = parse(crc, &queued[2], false).unwrap();
         let wrong = honest.body_crc() ^ 1;
         let sealed = sealed_over(crc, &owner.ring, &honest.header(), honest.raw_body(), wrong);
         let refused = parse(crc, &sealed, false).unwrap().check_body(crc);
         assert!(refused.is_err(), "premise: the body fails its crc");
         let pair = if bad_first {
-            [&sealed, &queued[2]]
+            [&sealed, &queued[1]]
         } else {
-            [&queued[2], &sealed]
+            [&queued[1], &sealed]
         };
         let (fragments, duplicates) = (
             client.fetch_report().dropped,
@@ -3315,7 +3308,7 @@ fn a_data_frame_sealed_over_a_wrong_body_crc_is_dropped_in_each_position_of_a_pa
             (2, 1, 1),
             "the sealed frame first: {bad_first}"
         );
-        assert_eq!(client.admitted(id), 3, "the count takes the honest frame");
+        assert_eq!(client.admitted(id), 2, "the count takes the honest frame");
         let second = client.take(id).expect("the honest fragment is delivered");
         assert_eq!(second.bytes(), &source[FRAGMENT..2 * FRAGMENT]);
         drop(second);
@@ -3334,7 +3327,7 @@ fn a_data_frame_sealed_over_a_wrong_body_crc_is_dropped_in_each_position_of_a_pa
                 "the client refused the folded checksum with no pass of the crc32c kernel"
             );
         }
-        net.borrow_mut().inject(0, &queued[3]);
+        net.borrow_mut().inject(0, &queued[2]);
         let _ = client.poll(now + 200);
         assert_eq!(
             client.session_report().duplicate,
@@ -3359,7 +3352,7 @@ fn a_wanted_fragment_under_the_kept_key_takes_no_second_crc_pass() {
     let id = client
         .get([1; 32], 0, 1 << 20, start * 100, 1_000_000)
         .unwrap();
-    let queued = held_reply(&mut client, &mut owner, &mut owner_end, &net, start, 5);
+    let queued = held_reply(&mut client, &mut owner, &mut owner_end, &net, start, 4);
     let now = (start + 100) * 100;
     let mut polled = |frames: &[Vec<u8>], at: u64| {
         for frame in frames {
@@ -3372,16 +3365,15 @@ fn a_wanted_fragment_under_the_kept_key_takes_no_second_crc_pass() {
             runs(Kernel::CrcPmull) - folds,
         )
     };
-    let first = polled(&queued[..1], 0);
-    let derived = polled(&queued[1..2], 100);
-    let alone = polled(&queued[2..3], 200);
-    let paired = polled(&queued[3..], 300);
+    let derived = polled(&queued[..1], 100);
+    let alone = polled(&queued[1..2], 200);
+    let paired = polled(&queued[2..], 300);
     assert_eq!(
-        [first.0, derived.0, alone.0, paired.0],
-        [(1, 0), (1, 0), (1, 0), (2, 0)],
+        [derived.0, alone.0, paired.0],
+        [(1, 0), (1, 0), (2, 0)],
         "premise: the client accepts each frame"
     );
-    assert_eq!(client.admitted(id), 5, "premise: the GET admits each frame");
+    assert_eq!(client.admitted(id), 4, "premise: the GET admits each frame");
     if cfg!(target_endian = "little") && detected!(aarch64: "neon", "aes", "sha3", "crc").present {
         assert!(
             derived.1 > 0,
@@ -4252,40 +4244,34 @@ fn owner_turn(
     owner.turn(owner_end, turn * 100);
 }
 
-/// The datagrams toward the client that answer `request`'s START, taken off the link; every other datagram stays.
-fn take_start(net: &Rc<RefCell<Net<'_>>>, request: u64) -> Vec<u8> {
+/// `take_first` removes all client-bound datagrams for `request` and returns the one carrying DATA fragment 0.
+fn take_first(net: &Rc<RefCell<Net<'_>>>, request: u64) -> Vec<u8> {
     let crc = Crc32c::detect();
     let mut start = None;
     net.borrow_mut().retain(0, |bytes| {
         let header = parse(crc, bytes, false).expect("a frame").header();
-        if header.kind == Kind::Start && header.request == request {
+        if header.kind == Kind::Data && header.index == 0 && header.request == request {
             start = Some(bytes.to_vec());
         }
         header.request != request
     });
-    start.expect("the owner's START")
+    start.expect("the first fragment")
 }
 
 /// The two datagrams of [`a_poll_of_one_get_and_one_ack_sends_the_pinned_datagrams`] whose hand-out puts the GET
 /// first, in send order.
 const GET_THEN_ACK: [&str; 2] = [
     "494d474e455430310004050000c0000000000c11000000010a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0001000000000001000000000000000200000000000000000000000000000000000000000010000000000000000000000000000000000000000000000000000800000000000003e801010101010101010101010101010101010101010101010101010101010101012cd4083a000000000000000000000001338ede8fe4c2da3ad7f9f7eb5c9f36de",
-    "494d474e455430310004080000c0000000000c11000000010a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0000000000000000000000000000000300000005000000010000000000009c400000000000009c40000000000000000500000000000000000000000000000008000000000000000001010101010101010101010101010101010101010101010101010101010101011a05d505000000000000000000000001d9c371515dbe9953ab11e496ab178968",
+    "494d474e455430310004080000c0000000000c11000000010a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0000000000000000000000000000000300000005000000010000000000009c400000000000009c4000000001000000050000000000000000000000000000000800000000000000000101010101010101010101010101010101010101010101010101010101010101a0524c45000000000000000000000001a7d1de8e7aa81a8556f14eeb79cdef6a",
 ];
 
 /// The two datagrams of [`a_poll_of_one_get_and_one_ack_sends_the_pinned_datagrams`] whose hand-out puts the ACK
 /// first, in send order.
 const ACK_THEN_GET: [&str; 2] = [
-    "494d474e455430310004080000c0000000000c11000000010a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0001000000000001000000000000000400000005000000010000000000009c400000000000009c4000000000000000050000000000000000000000000000000800000000000000000101010101010101010101010101010101010101010101010101010101010101797248e200000000000000000000000187d882a53bb6c1fbbf1cb1022a360418",
+    "494d474e455430310004080000c0000000000c11000000010a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0001000000000001000000000000000400000005000000010000000000009c400000000000009c4000000001000000050000000000000000000000000000000800000000000000000101010101010101010101010101010101010101010101010101010101010101c325d1a20000000000000000000000019517e6779633d3bcb3e2e2c9003bfd65",
     "494d474e455430310004050000c0000000000c11000000010a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0002000000000002000000000000000500000000000000000000000000000000000000000010000000000000000000000000000000000000000000000000000800000000000003e80101010101010101010101010101010101010101010101010101010101010101228da5fd00000000000000000000000139d9e654c2ab12017490ebf0a2ab467a",
 ];
 
-/// A poll that hands out one GET and one ACK sends two 192-byte datagrams in hand-out order, each frame under the next
-/// session sequence, and their bytes equal [`GET_THEN_ACK`] or [`ACK_THEN_GET`], by hand-out order. In the GET-first
-/// poll, request A's START arrives while B's GET waits in the slot after the cursor, so the hand-out reaches B's GET
-/// before it wraps to A's ACK. In the ACK-first poll, request D's START arrives alone first, so D's ACK leaves the
-/// cursor at A's slot, ahead of B's. Each setup poll hands out one GET, at one time and with no owner turn between
-/// them, so both GETs reach the owner in one turn as lone datagrams.
 #[test]
 fn a_poll_of_one_get_and_one_ack_sends_the_pinned_datagrams() {
     let pools = [receive_pool(), receive_pool()];
@@ -4298,7 +4284,7 @@ fn a_poll_of_one_get_and_one_ack_sends_the_pinned_datagrams() {
         panic!("A's GET")
     };
     owner_turn(&mut owner, &mut owner_end, &net, turn + 1);
-    let start = take_start(&net, wire_a);
+    let start = take_first(&net, wire_a);
     net.borrow_mut().clear(0);
     net.borrow_mut().inject(0, &start);
     let b = client
@@ -4326,8 +4312,8 @@ fn a_poll_of_one_get_and_one_ack_sends_the_pinned_datagrams() {
         panic!("D's and A's GETs")
     };
     owner_turn(&mut owner, &mut owner_end, &net, turn + 1);
-    let start = take_start(&net, wire_a);
-    let start_d = take_start(&net, wire_d);
+    let start = take_first(&net, wire_a);
+    let start_d = take_first(&net, wire_d);
     net.borrow_mut().clear(0);
     net.borrow_mut().inject(0, &start_d);
     assert_eq!(client.poll(now + 100).sent, 1);

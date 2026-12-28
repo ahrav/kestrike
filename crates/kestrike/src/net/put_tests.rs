@@ -1422,6 +1422,7 @@ impl<'s, 'm> Scene<'s, 'm> {
             )
             .unwrap();
         let mut bytes = Vec::new();
+        let (mut outcome, mut left) = (None, 0);
         for _ in 0..4_000 {
             let turn = self.turn;
             let now = turn * 100;
@@ -1448,16 +1449,24 @@ impl<'s, 'm> Scene<'s, 'm> {
             }
             self.turn += 1;
             self.audited();
+            if outcome.is_some() {
+                left -= 1;
+                if left == 0 {
+                    break;
+                }
+                continue;
+            }
             while let Some(fragment) = self.clients[reader].take(id) {
                 bytes.extend_from_slice(fragment.bytes());
             }
-            if self.clients[reader].outcome(id).is_some() {
-                break;
+            outcome = self.clients[reader].outcome(id);
+            if outcome.is_some() {
+                assert!(self.clients[reader].retire(id));
+                if outcome != Some(super::fetch::Outcome::Complete) {
+                    break;
+                }
+                left = super::owner_tests::RECEIPT_TURNS;
             }
-        }
-        let outcome = self.clients[reader].outcome(id);
-        if outcome.is_some() {
-            assert!(self.clients[reader].retire(id));
         }
         (outcome, bytes)
     }
@@ -2999,6 +3008,40 @@ fn a_zero_ttl_prepare_drops_at_parse_and_keeps_the_attempt() {
 #[test]
 fn a_begin_the_namespace_refuses_repeats_its_refusal() {
     scene(&PRINCIPALS, |mut scene| {
+        for slot in [0, 1] {
+            scene.sequences[1] += 1;
+            let get = Header {
+                request: request(slot, 1),
+                sequence: scene.sequences[1],
+                key: key(1),
+                ..scene.templates[1]
+            };
+            scene.inject(1, &get);
+        }
+        scene.polls(2);
+        assert_eq!(scene.live(), 2, "two GETs fill peer 1's share");
+        for _ in 0..2 {
+            let full = scene.frame(1, Kind::PutBegin, request(2, 1), 5, |_| {});
+            let replies = scene.send(1, &full);
+            let put: Vec<_> = replies.iter().filter_map(error).collect();
+            assert_eq!(put, [Status::RequestPressure]);
+        }
+        let report = scene.owner.put_report();
+        assert_eq!(
+            (report.refused_live, report.refused_namespace),
+            (0, 1),
+            "the namespace, not the PUT capacity, refused once and its row answered the repeat: {report:?}"
+        );
+        assert_eq!(
+            scene.begin(0, request(1, 1), 5),
+            scene.begin(0, request(1, 1), 5)
+        );
+    });
+}
+
+#[test]
+fn a_begin_on_a_get_s_wire_slot_supersedes_the_get_and_is_admitted() {
+    scene(&PRINCIPALS, |mut scene| {
         scene.sequences[1] += 1;
         let get = Header {
             request: request(1, 1),
@@ -3009,21 +3052,24 @@ fn a_begin_the_namespace_refuses_repeats_its_refusal() {
         scene.inject(1, &get);
         scene.polls(2);
         assert_eq!(scene.live(), 1, "the GET holds wire slot 1");
-        for _ in 0..2 {
-            let busy = scene.frame(1, Kind::PutBegin, request(1, 2), 5, |_| {});
-            let replies = scene.send(1, &busy);
-            let put: Vec<_> = replies.iter().filter_map(error).collect();
-            assert_eq!(put, [Status::RequestPressure]);
-        }
-        let report = scene.owner.put_report();
+        let superseded = scene.owner.serve_report().superseded;
+        scene.begin(1, request(1, 2), 5);
+        let (serve, put) = (scene.owner.serve_report(), scene.owner.put_report());
         assert_eq!(
-            (report.refused_live, report.refused_namespace),
-            (0, 2),
-            "the namespace, not the PUT capacity, refused: {report:?}"
+            (
+                serve.superseded - superseded,
+                put.begun,
+                put.refused_namespace,
+                scene.owner.put_occupancy().live
+            ),
+            (1, 1, 0, 1),
+            "the BEGIN ends the GET on its wire slot and takes the slot: {put:?}"
         );
+        let slot = scene.owner.request_slot(PeerId(1), 1).expect("a wire slot");
         assert_eq!(
-            scene.begin(0, request(1, 1), 5),
-            scene.begin(0, request(1, 1), 5)
+            (slot.watermark, slot.active.is_some(), slot.refused),
+            (Some(2), true, None),
+            "the slot binds the PUT at its generation"
         );
     });
 }
@@ -6466,7 +6512,7 @@ fn reused_while_draining(scene: &mut Scene<'_, '_>, held: &[CommandToken], label
         .collect();
     assert_eq!(
         answers.first().map(|frame| frame.kind),
-        Some(Kind::Start),
+        Some(Kind::Data),
         "{label}: the GET on the ended upload's wire slot is admitted: {answers:?}"
     );
     assert_eq!(

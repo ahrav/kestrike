@@ -2,13 +2,13 @@
 
 use crate::storage::EngineBudget;
 
-use super::client_namespace::{ClientNamespace, ClientRecord, IdentityPressure, Left};
+use super::client_namespace::{ClientNamespace, ClientRecord, IdentityPressure, Left, Receipt};
 use super::datagram::PeerId;
 use super::fetch::{FetchCoreError, Releases};
 use super::frame::{Header, Kind, Status};
 use super::namespace::{Operated, Operation};
 use super::requests::{RequestCensus, RequestId, RequestPressure, RequestTable};
-use super::serve::header;
+use super::serve::{Manifest, header};
 use super::session::{Admitted, Caps};
 
 struct Record {
@@ -458,6 +458,50 @@ fn left(peer: u16, wire: u64, operation: Operation) -> Left {
     }
 }
 
+/// Admission takes free slots below `cap` in two groups: slots with pending ACKs in deadline order, then the remaining slots in slot-number order.
+#[test]
+fn the_next_request_takes_the_free_wire_slot_whose_receipt_waits_longest() {
+    let peer = PeerId(0);
+    let receipt = Receipt {
+        manifest: Manifest {
+            allocation: 1,
+            metadata_len: 0,
+            body_len: 1,
+        },
+        grant: 1,
+    };
+    let completed = [(2, 500), (1, 700), (3, 900)];
+    for (ripe_us, cap, expected) in [
+        (0, 4, vec![2, 1, 3, 0]),
+        (500, 4, vec![1, 3, 0, 2]),
+        (0, 2, vec![1, 0]),
+        (900, 4, vec![0, 1, 2, 3]),
+    ] {
+        let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
+        let mut requests = namespace(&releases, RequestTable::new(4, 1, 4));
+        let all: Vec<_> = (0..4)
+            .map(|_| admit(&mut requests, Operation::Get, peer, 4).unwrap())
+            .collect();
+        for (slot, due_us) in completed {
+            requests.leave_received(left(0, all[slot].1, Operation::Get), receipt, due_us);
+        }
+        assert_eq!(
+            admit(&mut requests, Operation::Get, peer, 4),
+            Err(IdentityPressure::Requests(RequestPressure::Peer)),
+            "a completed request holds its wire slot until it is released"
+        );
+        for (id, _) in &all {
+            assert!(requests.release(*id));
+        }
+        requests.ripen(ripe_us);
+        let taken: Vec<u32> =
+            std::iter::from_fn(|| admit(&mut requests, Operation::Get, peer, cap).ok())
+                .map(|(_, wire)| u32::from(RequestId::from_wire(wire).slot()))
+                .collect();
+        assert_eq!(taken, expected, "ACKs due by {ripe_us}, cap {cap}");
+    }
+}
+
 fn start(wire: u64) -> Header {
     header(Kind::Start, wire, [7; 32])
 }
@@ -730,9 +774,9 @@ fn an_upload_its_spent_resends_ended_marks_its_wire_slot_and_an_ended_get_marks_
 }
 
 #[test]
-fn the_namespace_charges_two_identities_of_64_bytes_for_each_wire_slot() {
+fn the_namespace_charges_two_identities_of_64_bytes_a_receipt_and_a_due_time_for_each_wire_slot() {
     let table = RequestTable::<Record>::new(8, 2, 4);
-    let wire_slot = size_of::<u16>() + 2 * 64;
+    let wire_slot = size_of::<u16>() + 2 * 64 + 32 + size_of::<u64>();
     let words = 6 * size_of::<u64>();
     assert_eq!(
         ClientNamespace::charge(&table),

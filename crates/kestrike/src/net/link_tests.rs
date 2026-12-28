@@ -940,6 +940,14 @@ fn each_corruption_class_is_rejected_by_its_named_layer() {
             .borrow_mut()
             .set_rules(Chain::new(rules, &[], &MANIFEST).unwrap());
         scene.read(1, 1, 0);
+        for _ in 0..8 {
+            scene.turn_with(&mut [(
+                crate::sim::round::Actor::Client(1),
+                &mut |clients, _, now| {
+                    let _ = clients[1].poll(now);
+                },
+            )]);
+        }
         let net = scene.nets[1].borrow();
         assert!(net.damaged().is_empty(), "nothing was flipped");
         let Verdict::Fail(record) = net.verdict(&[]) else {

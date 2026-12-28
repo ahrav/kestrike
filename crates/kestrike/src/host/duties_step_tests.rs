@@ -2176,7 +2176,7 @@ pub(super) fn run_cycle_as(
                         pending = Some((n, rounds.get(n), Vec::new()));
                     }
                     if let Some((n, id, bytes)) = pending.as_mut()
-                        && let Some(outcome) = rounds.fetched(*id, bytes)
+                        && let Some(outcome) = rounds.fetched_late(*id, bytes)
                     {
                         let got = (*n, outcome, std::mem::take(bytes));
                         if let Err(mismatch) = judged(&expected, got) {

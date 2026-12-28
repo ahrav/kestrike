@@ -928,16 +928,21 @@ fn a_ready_get_and_a_stalled_reads_answers_take_a_peers_pacing_tokens_in_turn() 
                 break;
             }
         }
-        let answered = scene.clients[1].fetch_report().parked_answers - before;
+        let beside = scene.clients[1].fetch_report().parked_answers - before;
+        for _ in 0..8_000 {
+            turn(&mut scene, &mut disk);
+        }
+        let behind = scene.clients[1].fetch_report().parked_answers - before - beside;
         assert_eq!(
             (
                 scene.clients[1].outcome(ready),
                 bytes,
                 scene.clients[1].outcome(stalled),
-                answered >= 2
+                beside <= 1,
+                behind >= 2
             ),
-            (Some(Outcome::Complete), 1000, None, true),
-            "under one pacing token in 200 ms the peer's ready GET completes while its stalled GET goes on drawing answers: {answered} counted beside the transfer"
+            (Some(Outcome::Complete), 1000, None, true, true),
+            "under one pacing token in 200 ms the peer's ready GET completes with at most one answer of its stalled GET ahead of its DATA, and the stalled GET goes on drawing answers: {beside} counted beside the transfer and {behind} in the four token times behind it"
         );
     });
 }
@@ -1016,9 +1021,9 @@ fn asked(
     )
 }
 
-/// A lost CANCEL leaves the owner serving a wire slot the reader has released. The reader's next GET reuses that slot and ends with `Pressure(RequestPressure)`; the next seven complete on other slots while the owner still serves the original GET.
+/// A lost CANCEL leaves the owner serving a wire slot the reader has released. The reader's next GET supersedes the given-up GET, and all eight GETs complete on that slot while the device holds the original read.
 #[test]
-fn a_lost_cancel_costs_the_reader_one_refused_get() {
+fn a_get_on_the_slot_of_a_lost_cancel_supersedes_the_given_up_get_and_completes() {
     scene(&PRINCIPALS, |mut scene| {
         publish(&mut scene);
         drive(&mut scene, 40);
@@ -1027,33 +1032,37 @@ fn a_lost_cancel_costs_the_reader_one_refused_get() {
             once: true,
             ..Disk::stopping(&scene, 1)
         };
+        let before = scene.owner.serve_report();
         let bound = lost_cancel(&mut scene, &mut disk, 1);
         let ends: Vec<_> = (0..8)
-            .map(|_| asked(&mut scene, &mut disk, (1, 0)))
+            .map(|_| asked(&mut scene, &mut disk, (0, 1)))
             .map(|(slot, end, exact)| (slot == bound, end, exact))
             .collect();
         assert_eq!(
             serving(&scene, 1),
+            (0, 1),
+            "premise: the device held the given-up GET's read through every later GET"
+        );
+        let after = scene.owner.serve_report();
+        assert_eq!(
+            (
+                after.superseded - before.superseded,
+                after.refused_of(Status::RequestPressure)
+                    - before.refused_of(Status::RequestPressure)
+            ),
             (1, 0),
-            "premise: the owner served the given-up GET through every later one"
+            "the first GET on the bound slot ends the given-up GET, and the owner refuses none"
         );
-        let refused = (
-            true,
-            Some(Outcome::Pressure(Status::RequestPressure)),
-            false,
-        );
-        let complete = (false, Some(Outcome::Complete), true);
         assert_eq!(
             ends,
-            [&[refused][..], &[complete; 7][..]].concat(),
-            "one GET meets the bound slot, and each later one completes on another slot"
+            [(true, Some(Outcome::Complete), true); 8],
+            "every GET completes on the slot the lost CANCEL left bound"
         );
     });
 }
 
-/// With refusal marks on both of a reader's wire slots, the next GET takes slot 0, which clears both marks. The owner refuses it on the binding a lost CANCEL left and the reader marks slot 0 again, so each later GET completes on slot 1.
 #[test]
-fn refusal_marks_on_every_wire_slot_cost_the_reader_one_refused_get() {
+fn refusal_marks_on_every_wire_slot_clear_at_the_next_get_which_completes() {
     let two = OwnerConfig {
         caps: Caps {
             slots: 2,
@@ -1074,9 +1083,9 @@ fn refusal_marks_on_every_wire_slot_cost_the_reader_one_refused_get() {
             once: true,
             ..Disk::stopping(&scene, 1)
         };
-        let before = scene.owner.serve_report().refused_pressure;
+        let before = scene.owner.serve_report();
         let bound = lost_cancel(&mut scene, &mut disk, 1);
-        let on_bound = asked(&mut scene, &mut disk, (1, 0));
+        let on_bound = asked(&mut scene, &mut disk, (0, 1));
         let first = pending_reads(&scene.control);
         disk = Disk::stopping(&scene, 0);
         let now = scene.turn * TURN_US;
@@ -1099,55 +1108,58 @@ fn refusal_marks_on_every_wire_slot_cost_the_reader_one_refused_get() {
         assert!(scene.clients[1].retire(cancelled));
         assert_eq!(
             serving(&scene, 1),
-            (1, 1),
-            "premise: the owner serves the GET whose CANCEL was lost, and the cancelled GET's record drains in the peer's share"
+            (0, 2),
+            "premise: the superseded GET and the cancelled GET drain in the peer's share behind their held reads"
         );
-        let on_share = asked(&mut scene, &mut disk, (1, 1));
-        let causes = scene.owner.serve_report().refused_pressure;
+        let on_share = [(); 2].map(|()| asked(&mut scene, &mut disk, (0, 2)));
+        let after = scene.owner.serve_report();
         let refused = Some(Outcome::Pressure(Status::RequestPressure));
         assert_eq!(
             (
                 bound,
-                [on_bound, on_share],
-                causes.busy - before.busy,
-                causes.peer - before.peer
+                on_bound,
+                on_share,
+                after.superseded - before.superseded,
+                after.refused_pressure.busy - before.refused_pressure.busy,
+                after.refused_pressure.peer - before.refused_pressure.peer
             ),
-            (0, [(0, refused, false), (1, refused, false)], 1, 1),
-            "premise: the owner refuses one GET on the bound slot 0 and one on slot 1 for the peer's share"
+            (
+                0,
+                (0, Some(Outcome::Complete), true),
+                [(0, refused, false), (1, refused, false)],
+                1,
+                0,
+                2
+            ),
+            "premise: the GET on the bound slot 0 supersedes and completes, and the owner refuses one GET on each slot for the peer's share"
         );
         for token in share {
             scene.control.release(token);
         }
         for _ in 0..4_000 {
-            if serving(&scene, 1) == (1, 0) {
+            if serving(&scene, 1) == (0, 1) {
                 break;
             }
             turn(&mut scene, &mut disk);
         }
         assert_eq!(
             serving(&scene, 1),
-            (1, 0),
+            (0, 1),
             "premise: the cancelled GET's read returned and its record left the peer's share"
         );
         let ends: Vec<_> = (0..6)
-            .map(|_| asked(&mut scene, &mut disk, (1, 0)))
+            .map(|_| asked(&mut scene, &mut disk, (0, 1)))
             .collect();
         assert_eq!(
-            serving(&scene, 1),
-            (1, 0),
-            "premise: the owner served the abandoned GET through every later one"
-        );
-        let complete = (1, Some(Outcome::Complete), true);
-        assert_eq!(
             ends,
-            [&[(0, refused, false)][..], &[complete; 5][..]].concat(),
-            "behind the share's release one GET meets the bound slot 0, and each later one completes on slot 1"
+            [(0, Some(Outcome::Complete), true); 6],
+            "behind the share's release each GET completes on slot 0"
         );
     });
 }
 
 #[test]
-fn a_lost_get_cancel_costs_the_writer_one_refused_put() {
+fn a_put_on_the_slot_of_a_lost_get_cancel_supersedes_the_given_up_get_and_publishes() {
     scene(&PRINCIPALS, |mut scene| {
         publish(&mut scene);
         drive(&mut scene, 40);
@@ -1156,6 +1168,7 @@ fn a_lost_get_cancel_costs_the_writer_one_refused_put() {
             once: true,
             ..Disk::stopping(&scene, 1)
         };
+        let before = scene.owner.serve_report().superseded;
         let bound = lost_cancel(&mut scene, &mut disk, 0);
         let mut ends = Vec::new();
         for name in 20..23u8 {
@@ -1171,7 +1184,7 @@ fn a_lost_get_cancel_costs_the_writer_one_refused_put() {
                     let _ = scene.clients[0].supply(id, 0, &object);
                 }
                 end = end.or(scene.clients[0].put_outcome(id));
-                if end.is_some() && serving(&scene, 0) == (1, 0) && scene.clients[0].retire(id) {
+                if end.is_some() && serving(&scene, 0) == (0, 1) && scene.clients[0].retire(id) {
                     break;
                 }
             }
@@ -1179,18 +1192,18 @@ fn a_lost_get_cancel_costs_the_writer_one_refused_put() {
         }
         assert_eq!(
             serving(&scene, 0),
-            (1, 0),
-            "premise: the owner served the given-up GET through every PUT"
+            (0, 1),
+            "premise: the device held the given-up GET's read through every PUT"
         );
-        let refused = UploadOutcome::Failed(Status::RequestPressure);
+        assert_eq!(
+            scene.owner.serve_report().superseded - before,
+            1,
+            "the first PUT BEGIN on the bound slot ends the given-up GET"
+        );
         assert_eq!(
             ends,
-            [
-                (true, Some(refused)),
-                (false, Some(UploadOutcome::Published)),
-                (false, Some(UploadOutcome::Published))
-            ],
-            "one PUT meets the bound slot, and each later one publishes on another slot"
+            [(true, Some(UploadOutcome::Published)); 3],
+            "every PUT publishes on the slot the lost CANCEL left bound"
         );
     });
 }

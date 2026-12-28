@@ -557,10 +557,12 @@ fn a_status_counts_an_answered_request_once_and_a_held_one_in_flight() {
         let control = stage.rounds.control.clone();
         let sent = Cell::new(None);
         let held = Cell::new(None::<(Status, u64)>);
-        let fetched = Cell::new(false);
+        let fetched = Cell::new(None::<u64>);
+        let round = Cell::new(0);
         let answered = Cell::new(None::<(Status, VolumeReport)>);
         let (served, _) = stage.serve_until(
-            |rounds, _, stop| {
+            |rounds, turn, stop| {
+                round.set(turn);
                 if held.get().is_none() {
                     let mut id = sent.get();
                     read_held(rounds, &mut id);
@@ -568,10 +570,12 @@ fn a_status_counts_an_answered_request_once_and_a_held_one_in_flight() {
                     return;
                 }
                 rounds.frozen.set(false);
-                if !fetched.get() {
+                if fetched.get().is_none() {
                     let id = sent.get().expect("the GET was sent");
                     let outcome = rounds.fetched(id, &mut Vec::new());
-                    fetched.set(outcome == Some(Fetched::Complete));
+                    if outcome == Some(Fetched::Complete) {
+                        fetched.set(Some(turn));
+                    }
                 }
                 if answered.get().is_some() {
                     stop.store(true, Ordering::Release);
@@ -582,11 +586,13 @@ fn a_status_counts_an_answered_request_once_and_a_held_one_in_flight() {
                 let Some(status) = link.status.take() else {
                     return exit;
                 };
+                let acked = (fetched.get())
+                    .is_some_and(|at| round.get() >= at + crate::net::owner_tests::RECEIPT_TURNS);
                 if held.get().is_none() {
                     if sent.get().is_some() && control.pending() > 0 {
                         held.set(Some((status, outstanding(&owner.volume_report()))));
                     }
-                } else if fetched.get() && answered.get().is_none() {
+                } else if acked && answered.get().is_none() {
                     answered.set(Some((status, owner.volume_report())));
                 }
                 exit
@@ -601,9 +607,7 @@ fn a_status_counts_an_answered_request_once_and_a_held_one_in_flight() {
             commands + 1,
             "the payload and metadata commands at the device and the one GET"
         );
-        let (answered, report) = answered
-            .get()
-            .expect("a status after the client's COMPLETE");
+        let (answered, report) = answered.get().expect("a status behind the GET's final ACK");
         assert_eq!(answered.completions, 1, "the one GET, answered once");
         assert!(report.reads_done > 0, "the GET's read ended: {report:?}");
         assert_eq!(

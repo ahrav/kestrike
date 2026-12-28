@@ -515,7 +515,7 @@ fn live<'w>(
                     asked = Some((n, rounds.get(n), Vec::new()));
                 }
                 if let Some((n, id, bytes)) = asked.as_mut()
-                    && let Some(outcome) = rounds.fetched(*id, bytes)
+                    && let Some(outcome) = rounds.fetched_late(*id, bytes)
                 {
                     if waits.get() {
                         early.push((*n, got(outcome, bytes)));
@@ -528,7 +528,7 @@ fn live<'w>(
                     pending = Some((n, rounds.get(n), Vec::new()));
                 }
                 if let Some((n, id, bytes)) = pending.as_mut()
-                    && let Some(outcome) = rounds.fetched(*id, bytes)
+                    && let Some(outcome) = rounds.fetched_late(*id, bytes)
                 {
                     match got(outcome, bytes) {
                         Ok(bytes) => _ = served.insert(*n, bytes),

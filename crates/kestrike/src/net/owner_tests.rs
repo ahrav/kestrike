@@ -17,7 +17,7 @@ use super::adapters::fills_written;
 use super::auth::{KeyEntry, KeyError};
 use super::client::{Client, ClientConfig, ClientMemory, SessionState};
 use super::datagram::{DatagramError, Datagrams, Outgoing, PeerId, Received};
-use super::fetch::{Decider, FetchConfig, Outcome, Releases};
+use super::fetch::{Decider, FetchConfig, GAP_WAIT_US, Outcome, Releases};
 use super::frame::{MAX_WINDOW, Status};
 use super::link::{Faults, LinkEnd, Net, network, rx_drawn_stands};
 use super::owner::{
@@ -653,6 +653,9 @@ pub(crate) fn keyed_client<'m>(
     )
     .unwrap()
 }
+
+/// `RECEIPT_TURNS` allows the gap wait plus two 100 µs turns for the owner to receive the final ACK after the client reports `Outcome::Complete`.
+pub(crate) const RECEIPT_TURNS: u64 = GAP_WAIT_US / 100 + 2;
 
 /// Turns every link, every client, the device and the owner as one controller round per turn from turn `start` until `done` holds or `turns` pass, 100 µs per turn; returns the turn reached.
 pub(super) fn drive<'m>(
@@ -1840,7 +1843,7 @@ fn observed_turn<'m>(
 ///
 /// Geometry: one peer whose owner paces at 1 frame per second with a burst of 2 and a reply ring of 2, two GETs per peer and a PUT grant list that excludes the peer; a 1,000-byte object in one fragment; GET deadlines 20 ms after each GET and a PUT deadline 4 ms after its BEGIN; lossless links and 100 µs per turn, every frame a poll sends receivable at its receiver's next poll.
 ///
-/// Schedule: GET 1 stages START and DATA while the link holds no transmit slot, so the owner's first batch goes out as a one-frame prefix and the owner refunds the DATA's token; once the link has slots, the DATA spends the second token and the link withholds its reference. The client's PUT BEGIN and its resend 3 ms later are refused, both PUT ERRORs fill the ring, and the PUT ends at its 4 ms deadline. GET 2 and GET 3 then arrive in one turn: GET 2 takes the peer's second request share and its read is held by the device, and GET 3 is refused under request pressure into the full ring. Once every deadline has passed, the clock moves 2 s so the pacer refills and the ring drains, and 2 s more show it empty; the client then replaces its session, the link returns its references, and the device completes the held read.
+/// Schedule: The client's PUT BEGIN and its resend 3 ms later are refused, both PUT ERRORs fill the ring, and the PUT ends at its 4 ms deadline. GET 2 and GET 3 then arrive in one turn: GET 2 takes the peer's second request share and its read is held by the device, and GET 3 is refused under request pressure into the full ring. Once every deadline has passed, the clock moves 2 s so the pacer refills and the ring drains, and 2 s more show it empty; the client then replaces its session, the link returns its references, and the device completes the held read.
 #[test]
 fn a_dropped_get_refusal_ends_at_its_deadline_and_custody_waits_for_the_devices() {
     use super::frame::Kind;
@@ -1902,15 +1905,27 @@ fn a_dropped_get_refusal_ends_at_its_deadline_and_custody_waits_for_the_devices(
             "buffers out of the free stack against device references"
         );
     };
+    let missed = client.get(key(9), 0, 1 << 20, turn * 100, WAIT_US).unwrap();
+    let start = turn;
+    while client.outcome(missed).is_none() {
+        assert!(turn < start + 100, "the miss's ERROR reached the client");
+        observed_turn(&mut client, &mut owner, &control, net, turn);
+        assert_held();
+        turn += 1;
+    }
+    assert_eq!(
+        client.outcome(missed),
+        Some(Outcome::Missing),
+        "the miss's ERROR spent the pacer's first token"
+    );
+    assert!(client.retire(missed));
     let mut seen = Vec::new();
     net.borrow_mut().set_tx_release(TxRelease::Withheld);
-    // With no transmit slot the link takes START, whose bytes it copies, and refuses the DATA after it.
     net.borrow_mut().set_limits(LinkLimits {
         tx_slots: 0,
         ..UNBOUNDED
     });
     let first = client.get(key(1), 0, 1 << 20, turn * 100, WAIT_US).unwrap();
-    let first_deadline = turn * 100 + WAIT_US;
     let start = turn;
     while net.borrow().report(0).full == 0 {
         assert!(turn < start + 100, "GET 1's batch reached the link");
@@ -1921,8 +1936,8 @@ fn a_dropped_get_refusal_ends_at_its_deadline_and_custody_waits_for_the_devices(
     }
     assert_eq!(
         seen.iter().map(|header| header.kind).collect::<Vec<_>>(),
-        [Kind::Start],
-        "the link accepted START and refused the DATA after it"
+        [],
+        "the link refused GET 1's DATA"
     );
     net.borrow_mut().set_limits(UNBOUNDED);
     let start = turn;
@@ -1934,7 +1949,7 @@ fn a_dropped_get_refusal_ends_at_its_deadline_and_custody_waits_for_the_devices(
         turn += 1;
     }
     assert_custody();
-    // The PUT ends before GET 3 arrives, and resends of the live GET 1 and GET 2 queue no reply, so after GET 3's refusal only GET 3's own resends meet the ring. The BEGIN's refusal settles its identity, so the resend replays the refusal into the ring without a second refusal count.
+    // The BEGIN's refusal settles its identity, so the resend replays the refusal into the ring without a second refusal count.
     let put = client
         .put(
             key(7),
@@ -1992,9 +2007,9 @@ fn a_dropped_get_refusal_ends_at_its_deadline_and_custody_waits_for_the_devices(
         "only GET 2 and GET 3 reached this poll"
     );
     assert_eq!(
-        owner.census().active,
-        2,
-        "GET 1 and GET 2 hold the peer's shares"
+        (owner.census().active, owner.census().draining),
+        (1, 1),
+        "GET 2 and the draining GET 1 hold the peer's shares"
     );
     assert_eq!(
         owner.serve_report().dropped_replies,
@@ -2021,9 +2036,9 @@ fn a_dropped_get_refusal_ends_at_its_deadline_and_custody_waits_for_the_devices(
     }
     let ended = outcomes.map(|outcome| outcome.expect("every GET ended"));
     assert_eq!(
-        ended[0],
-        (first_deadline, Outcome::Failed(Status::TimedOut)),
-        "GET 1 ended at the poll of its deadline, its fragment untaken"
+        ended[0].1,
+        Outcome::Complete,
+        "GET 1 ended at its fragment, which stays untaken"
     );
     assert_eq!(
         ended[1],
@@ -2875,7 +2890,7 @@ fn a_spent_send_sequence_retires_the_peers_requests_with_its_session() {
     assert_eq!(bytes, object);
 }
 
-/// A GET whose final ACK and last DATA device return reach the COMPLETE poll frees its wire slot for the next poll's higher generation.
+/// The owner frees the GET's wire slot in the poll that observes both the final ACK and the last DATA device return.
 #[test]
 fn a_complete_poll_releases_the_wire_slot_after_the_last_device_return() {
     let object = payload(900, 26);
@@ -2911,25 +2926,31 @@ fn a_complete_poll_releases_the_wire_slot_after_the_last_device_return() {
 
     nets[0].borrow_mut().advance(turn + 1);
     let received = client.poll((turn + 1) * 100);
-    assert_eq!(received.received, 2, "START and the single DATA frame");
-    assert_eq!(received.sent, 1, "the final ACK waits for the owner");
+    assert_eq!(received.received, 1, "the single DATA frame");
+    assert_eq!(received.sent, 0, "the final ACK waits in the kept record");
     let mut bytes = Vec::new();
     collect(&mut client, first, &mut bytes);
     assert_eq!(bytes, object);
-    assert_eq!(client.outcome(first), None);
+    assert_eq!(client.outcome(first), Some(Outcome::Complete));
     assert_eq!(nets[0].borrow().withheld(), 1);
     assert_eq!(owner.census().active, 1);
+    let turn = turn + GAP_WAIT_US / 100;
+    assert_eq!(
+        client.poll((turn + 1) * 100).sent,
+        1,
+        "the final ACK, one gap wait behind the outcome"
+    );
 
-    // The device return and final ACK become visible to the same COMPLETE poll.
+    // The device return and the final ACK become visible to the same poll.
     nets[0].borrow_mut().return_tx(0);
     nets[0].borrow_mut().advance(turn + 2);
     assert_eq!(nets[0].borrow().reclaimable(1), 1);
     let before = owner.report();
     owner.poll((turn + 2) * 100);
     assert_eq!(owner.report().received - before.received, 1);
-    assert_eq!(owner.report().sent - before.sent, 1);
+    assert_eq!(owner.report().sent - before.sent, 0);
     assert_eq!(nets[0].borrow().nic_held(), 0);
-    assert_eq!(owner.census().active, 0, "COMPLETE ended the GET");
+    assert_eq!(owner.census().active, 0, "the final ACK ended the GET");
 
     nets[0].borrow_mut().advance(turn + 3);
     client.poll((turn + 3) * 100);
@@ -6778,8 +6799,8 @@ fn a_transport_that_takes_part_of_a_turn_loses_no_frame() {
     assert_eq!(report.failed, 0);
     assert_eq!(
         report.sent - bootstrap_sends,
-        7,
-        "START, five fragments and COMPLETE, each sent once"
+        5,
+        "five fragments, each sent once"
     );
 }
 
@@ -8843,10 +8864,16 @@ fn a_complete_frees_the_wire_binding_while_the_nic_keeps_custody() {
     owner.poll(turn * 100);
     nets[0].borrow_mut().advance(turn + 1);
     let received = client.poll((turn + 1) * 100);
-    assert_eq!((received.received, received.sent), (2, 1));
+    assert_eq!((received.received, received.sent), (1, 0));
     let mut bytes = Vec::new();
     collect(&mut client, first, &mut bytes);
     assert_eq!(bytes, object);
+    let turn = turn + GAP_WAIT_US / 100;
+    assert_eq!(
+        client.poll((turn + 1) * 100).sent,
+        1,
+        "the final ACK, one gap wait behind the outcome"
+    );
     nets[0].borrow_mut().advance(turn + 2);
     owner.poll((turn + 2) * 100);
     assert_eq!(owner.census().draining, 1);

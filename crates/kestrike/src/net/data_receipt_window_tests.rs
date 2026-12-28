@@ -2,7 +2,7 @@
 //! yet released; a fragment is accepted only when its index lies at or above the receipt base and below the
 //! cumulative grant, so the grant counts every slot the request can fill.
 //!
-//! Each test drives one GET of a `FetchCore` with a START and DATA frames it builds, encodes
+//! Each test drives one GET of a `FetchCore` with DATA frames it builds, encodes
 //! and parses itself, so each frame is one the codec admits, of an object with more fragments than the grant.
 //! The owner in these tests sends what a production owner never does: a fragment at or above the cumulative
 //! grant. Such a fragment is refused by `wants`, counted in `report().dropped`, never handed out by `take`,
@@ -19,7 +19,7 @@
 use crate::storage::{Crc32c, EngineBudget};
 
 use super::datagram::{HEADER_LEN, PeerId};
-use super::fetch::{FetchConfig, FragmentLease, Outcome, Releases};
+use super::fetch::{FetchConfig, FragmentLease, GAP_WAIT_US, Outcome, Releases};
 use super::fetch_tests::{Fetcher, lease_of};
 use super::frame::{Header, Kind, encode, parse};
 use super::geometry::FRAGMENT_LEN;
@@ -61,12 +61,11 @@ struct World {
     crc: Crc32c,
     session: Admitted,
     id: RequestId,
-    start: Header,
+    hit: Header,
     count: u32,
 }
 
 impl World {
-    /// Starts the GET and admits its START; the manifest ACK that follows carries base 0 and the initial grant.
     fn new(window: u32, count: u32) -> Self {
         assert!(
             count > window,
@@ -107,8 +106,8 @@ impl World {
             get.grant, window,
             "premise: the GET carries the initial grant"
         );
-        let start = Header {
-            kind: Kind::Start,
+        let hit = Header {
+            kind: Kind::Data,
             allocation: 9,
             total: u64::from(count) * u64::from(FRAGMENT_LEN),
             metadata_len: 0,
@@ -118,23 +117,15 @@ impl World {
             remaining_ms: 0,
             ..get
         };
-        let mut world = Self {
+        Self {
             client,
             pool,
             crc,
             session,
             id,
-            start,
+            hit,
             count,
-        };
-        let admitted = world.admitted(start, &[]);
-        world.client.start(session, &admitted, 0);
-        assert_eq!(
-            world.acks(),
-            [(0, window)],
-            "premise: the manifest ACK carries base 0 and the initial grant"
-        );
-        world
+        }
     }
 
     /// Encodes `header` over `body` as the owner's datagram and returns the bytes with the header `parse` admits.
@@ -177,7 +168,7 @@ impl World {
             kind: Kind::Data,
             index,
             offset: u64::from(index) * u64::from(FRAGMENT_LEN),
-            ..self.start
+            ..self.hit
         };
         let (bytes, header) = self.frame(header, &body);
         assert_eq!(
@@ -197,13 +188,23 @@ impl World {
 
     /// The base and the cumulative grant of each ACK one `poll` sends; the started request sends nothing else.
     fn acks(&mut self) -> Vec<(u32, u32)> {
+        self.acks_at(0)
+    }
+
+    fn acks_at(&mut self, now_us: u64) -> Vec<(u32, u32)> {
         let mut acks = Vec::new();
-        self.client.poll(0, 4, |ask| {
+        self.client.poll(now_us, 4, |ask| {
             assert_eq!(ask.header.kind, Kind::Ack, "a started request sends ACKs");
             acks.push((ask.header.index, ask.header.grant));
             true
         });
         acks
+    }
+
+    fn final_ack(&mut self) -> Vec<(u32, u32)> {
+        assert_eq!(self.acks(), [], "the final ACK waits in the kept record");
+        self.client.tick(GAP_WAIT_US);
+        self.acks_at(GAP_WAIT_US)
     }
 
     /// The next fragment in order, checked to be fragment `index` with its own bytes.
@@ -282,7 +283,7 @@ fn a_fragment_at_or_above_the_grant_is_dropped_until_a_release_raises_the_grant(
     assert_eq!(world.acks(), [(3, 5)], "two dropped leases add two");
     assert_eq!(world.offer(4), HELD);
     assert_eq!(world.offer(3), HELD);
-    assert_eq!(world.acks(), [(5, 5)]);
+    assert_eq!(world.final_ack(), [(5, 5)]);
     drop(world.take(3));
     drop(world.take(4));
     assert_eq!(world.boxes(), 0);
@@ -444,7 +445,12 @@ fn the_grant_is_the_window_plus_the_dropped_leases_through_a_whole_transfer() {
                 );
                 held.push_back(world.take(base));
                 base += 1;
-                assert_eq!(world.acks(), [(base, grant)], "window {window}: receipt");
+                let receipt = if base == count {
+                    world.final_ack()
+                } else {
+                    world.acks()
+                };
+                assert_eq!(receipt, [(base, grant)], "window {window}: receipt");
             } else {
                 assert_eq!(
                     held.len() as u32,
@@ -471,7 +477,7 @@ fn the_grant_is_the_window_plus_the_dropped_leases_through_a_whole_transfer() {
             Header {
                 kind: Kind::Complete,
                 index: count,
-                ..world.start
+                ..world.hit
             },
             &[],
         );

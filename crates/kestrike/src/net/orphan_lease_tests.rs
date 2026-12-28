@@ -10,7 +10,7 @@
 //! count: the initial grant of each live request plus one for each lease it holds from a closed request.
 
 use super::fetch::{FragmentLease, Outcome, Releases};
-use super::fetch_tests::{Fetcher, SESSION, client, deliver, start_for};
+use super::fetch_tests::{Fetcher, SESSION, client, deliver, hit_for};
 use super::frame::{Header, Kind};
 use super::packet::{PacketPool, test_pool};
 use super::requests::RequestId;
@@ -42,13 +42,13 @@ const STEPS: [(&str, u32); 9] = [
     ("B's last lease dropped", 0),
 ];
 
-/// Starts a GET on `client`, answers it with a START of four fragments and the four DATA frames, each in a lease
-/// of `pool`, and takes the four fragments as the application does. Returns the request, its START and the four
-/// leases in fragment order, or the premise that failed.
+/// The helper starts a GET on `client` and delivers four DATA frames in separate `pool` leases. The manifest declares `count` fragments.
+/// The helper takes all four fragments and returns the request, the DATA header for fragment 0, and the leases in fragment order. On failure, the helper returns the failed premise.
 fn handed_out<'p>(
     client: &mut Fetcher<'p>,
     pool: &'p PacketPool<'_>,
     crc: Crc32c,
+    count: u32,
 ) -> Result<(RequestId, Header, Vec<FragmentLease<'p>>), String> {
     let id = client
         .fetch(SESSION, [7; 32], 0, 1 << 20, 0, 1_000_000)
@@ -59,11 +59,10 @@ fn handed_out<'p>(
         get = get.or((ask.header.request == wire).then_some(ask.header));
         true
     });
-    let total = u64::from(FRAGMENTS) * FRAGMENT as u64;
-    let start = start_for(&get.ok_or("the core sends the GET")?, total);
-    client.start(SESSION, &start, 0);
+    let total = u64::from(count) * FRAGMENT as u64;
+    let hit = hit_for(&get.ok_or("the core sends the GET")?, total);
     for index in 0..FRAGMENTS {
-        deliver(client, pool, crc, SESSION, &start, index);
+        deliver(client, pool, crc, SESSION, &hit, index);
     }
     let leases: Vec<_> = (0..FRAGMENTS).map_while(|_| client.take(id)).collect();
     if leases.len() != FRAGMENTS as usize {
@@ -72,7 +71,7 @@ fn handed_out<'p>(
             leases.len()
         ));
     }
-    Ok((id, start, leases))
+    Ok((id, hit, leases))
 }
 
 /// Runs the steps and returns `reserved()` after each step of `STEPS`, or the premise that failed. Every
@@ -85,21 +84,14 @@ fn readings() -> Result<Vec<u32>, String> {
     let mut seen = Vec::new();
     let mut first = client(&releases, 2, WINDOW, BOXES);
 
-    let (a, start, mut held) = handed_out(&mut first, &pool, crc)?;
+    let (a, _, mut held) = handed_out(&mut first, &pool, crc, FRAGMENTS)?;
     drop(held.pop());
     drop(held.pop());
     seen.push(first.reserved());
-    first.complete(
-        SESSION,
-        &Header {
-            kind: Kind::Complete,
-            index: FRAGMENTS,
-            ..start
-        },
-    );
+    first.poll(0, 4, |_| true);
     if first.outcome(a) != Some(Outcome::Complete) {
         return Err(format!(
-            "the COMPLETE decides request A: {:?}",
+            "the last fragment decides request A: {:?}",
             first.outcome(a)
         ));
     }
@@ -112,7 +104,7 @@ fn readings() -> Result<Vec<u32>, String> {
     drop(held.pop());
     seen.push(first.reserved());
 
-    let (b, _, mut held) = handed_out(&mut first, &pool, crc)?;
+    let (b, _, mut held) = handed_out(&mut first, &pool, crc, FRAGMENTS + 1)?;
     drop(held.pop());
     seen.push(first.reserved());
     if first.outcome(b).is_some() {

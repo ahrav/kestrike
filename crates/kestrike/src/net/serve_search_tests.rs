@@ -25,9 +25,9 @@ use super::pace::Shaper;
 use super::requests::RequestId;
 use super::serve::{Chunk, GetOutcome, Retained, ServeConfig};
 use super::serve_clone_tests::{
-    Action, BATCH, Broken, Budgets, CHUNK, Hold, LANES, MANIFEST, Node, Owned, Plant, Seen, Sender,
-    TABLE_SLOTS, Visit, WIRE_SLOTS, World, admitted, apply, canonical, content, digest, enabled,
-    grant, holds, node, node_with, owned, scripted,
+    Action, BATCH, Broken, Budgets, CHUNK, End, Hold, LANES, MANIFEST, Node, Owned, Plant, Seen,
+    Sender, TABLE_SLOTS, Visit, WIRE_SLOTS, World, admitted, apply, canonical, content, digest,
+    enabled, grant, holds, node, node_with, owned, scripted,
 };
 use super::serve_tests::{CONFIG, get};
 
@@ -47,29 +47,8 @@ const POLL_BOUND: usize = 1;
 /// The batch of [`PRESSED`], which two refusals fill.
 const PRESSED_BATCH: u32 = 2;
 
-/// The frames a due GET stages up to and including its due DATA frame:
-/// its START, a resend of every fragment below the due one, which a
-/// duplicate GET requeues, and the due frame. With two-chunk content one
-/// fragment lies below it: three.
-const DUE_FRAMES: usize = 3;
+const DUE_FRAMES: usize = 2;
 
-/// Polls a request whose premises hold may wait before it stages its
-/// fragment while the other peer queues refusals before every poll, at a
-/// batch of [`PRESSED_BATCH`]. Replies stage first unless the previous
-/// poll left requests waiting, and replies that fill the batch while a
-/// request is ready leave requests waiting, so with the shaper unshaped the
-/// core alternates: at worst one poll the refusals fill, then one
-/// requests-first poll. A requests-first poll visits the cursor's request
-/// for up to [`DATA_BURST`](super::serve::DATA_BURST) frames; the batch
-/// cuts that visit and leaves the cursor on the other request, and a
-/// request out of frames yields the batch's rest to the other in the same
-/// poll, so every requests-first poll stages [`PRESSED_BATCH`] frames while
-/// the two requests hold that many. Each GET holds at most [`DUE_FRAMES`]
-/// frames, the two together `TABLE_SLOTS * DUE_FRAMES`, so the due frame
-/// stages within `ceil(2 * 3 / 2)` = 3 requests-first polls, each after a
-/// poll the refusals fill: 6. The premises give the peer's pacer [`BATCH`]
-/// = 8 tokens, and three requests-first polls stage at most six of its
-/// frames, so the pacer never binds.
 const PRESSED_BOUND: usize =
     2 * (TABLE_SLOTS as usize * DUE_FRAMES).div_ceil(PRESSED_BATCH as usize);
 
@@ -121,7 +100,6 @@ enum Root {
     /// Lane 0's GET sent every DATA frame and its read ended, with its
     /// client's final ACK outstanding.
     PrefinalAck,
-    /// Lane 0's GET sent COMPLETE while the device holds its chunks.
     CompletedHeld,
 }
 
@@ -135,14 +113,13 @@ impl Root {
             Action::ReadEnd(0),
             Action::Poll,
         ];
-        const COMPLETED_HELD: [Action; 7] = [
+        const COMPLETED_HELD: [Action; 6] = [
             Action::Get(0),
             Action::Chunk(0),
             Action::Chunk(0),
             Action::ReadEnd(0),
             Action::Poll,
             Action::Ack(0, 2, 2, 0),
-            Action::Poll,
         ];
         match self {
             Self::Fresh => &[],
@@ -164,7 +141,7 @@ impl Root {
             Self::CompletedHeld => {
                 every_fragment
                     && ended
-                    && node.world.terminal(0) == Some(Kind::Complete)
+                    && node.world.terminal(0) == Some(End::Complete)
                     && node.world.completed_held[0]
                     && node.world.holds[0] > 0
             }
@@ -172,15 +149,8 @@ impl Root {
     }
 }
 
-/// The seeded GET's client reported every fragment received with its read
-/// ended, and a poll answered with COMPLETE, from a state the byte and
-/// terminal rules accept. From the completed-held root that COMPLETE is the
-/// replay of the GET's cached terminal, the same logical result.
 const COMPLETE_WITNESS: &str = "ef-09-prefinal-ack-complete";
 
-/// A drain released the seeded GET, which sent COMPLETE while the device
-/// held one of its chunks, once the device returned them: the logical
-/// completion with a retained chunk followed by the device return.
 const RELEASE_WITNESS: &str = "ef-09-completed-held-release";
 
 /// The witnesses a seeded bound must observe.
@@ -201,8 +171,7 @@ const SHALLOW: Bounds = Bounds {
 };
 
 /// The nightly bound: the specification's two faults and four time
-/// advances at depth 6, with about 0.8 GB of stored forms. Distinct states
-/// grow about sixfold per level.
+/// advances at depth 6, with about 0.6 GB of stored forms.
 const NIGHTLY: Bounds = Bounds {
     name: "serve-search-nightly",
     root: Root::Fresh,
@@ -215,18 +184,12 @@ const NIGHTLY: Bounds = Bounds {
     staging: Staging::Quiet,
 };
 
-/// The nightly bound from the pre-final-ACK root, where COMPLETE takes the
-/// final ACK and a poll, and the release of the completed GET two device
-/// returns and a drain more.
 const PREFINAL_ACK: Bounds = Bounds {
     name: "serve-search-prefinal-ack",
     root: Root::PrefinalAck,
     ..SEEDED
 };
 
-/// The nightly bound from the completed-held root, where the release takes
-/// two device returns and a drain, and a replayed COMPLETE an ACK and a
-/// poll.
 const COMPLETED_HELD: Bounds = Bounds {
     name: "serve-search-completed-held",
     root: Root::CompletedHeld,
@@ -235,7 +198,7 @@ const COMPLETED_HELD: Bounds = Bounds {
 
 /// The seeded bounds' shared depth, budgets and watchdog: the nightly
 /// bound's two faults and four time advances at depth 5, where the
-/// pre-final-ACK search stores about 0.5 GB of canonical forms.
+/// pre-final-ACK search stores about 0.4 GB of canonical forms.
 const SEEDED: Bounds = Bounds {
     name: "serve-search-seeded",
     root: Root::Fresh,
@@ -248,15 +211,6 @@ const SEEDED: Bounds = Bounds {
     staging: Staging::Quiet,
 };
 
-/// The reply-pressure bound: a batch of two, which two refusals fill, at
-/// depth 7 with no fault and no time advance, under the pressed lookahead.
-/// Depth 6 is the shallowest that applies a poll replies fill while a
-/// request is due: two GETs fill the table, two more draw refusals, a chunk
-/// makes the first due and the poll stages the refusals. Depth 7 is the
-/// shallowest whose lookahead needs all of [`PRESSED_BOUND`]: a duplicate
-/// of a GET that sent its first fragment requeues its START and that
-/// fragment ahead of the due one. The search stores about 0.7 GB of
-/// canonical forms.
 const PRESSED: Bounds = Bounds {
     name: "serve-search-pressed",
     root: Root::Fresh,
@@ -276,14 +230,6 @@ enum Obligation {
     Bytes,
     /// The core dropped a chunk the device held (O-CUSTODY).
     Custody,
-    /// A terminal broke its rules: a terminal frame while the request is
-    /// pending, a COMPLETE before every fragment was acknowledged, an ERROR
-    /// as the first terminal of a GET whose client acknowledged every
-    /// fragment with its read ended, a first terminal whose manifest or key
-    /// differ from the GET's request and bound object, a second or
-    /// conflicting terminal, DATA after a terminal, a release of a GET with
-    /// no terminal, or a release while the device held one of the GET's
-    /// chunks.
     Terminal,
     /// A request failed to stage a chunk while `staging_due` held, skipped
     /// a fragment, or left the core before the request ended; the
@@ -291,7 +237,9 @@ enum Obligation {
     Staging,
     /// Under the pressed lookahead, the GET on `lane` failed to stage its
     /// due fragment within [`PRESSED_BOUND`] polls.
-    Starved { lane: usize },
+    Starved {
+        lane: usize,
+    },
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -393,26 +341,16 @@ where
     (world.broken.any() || world.released_held > 0).then_some(Obligation::Terminal)
 }
 
-/// The staging monitor's premises for `lane`'s GET: it is live and not
-/// ended; a delivered fragment is unsent and inside the client's grant;
-/// its peer's pacer holds a token for every frame of a batch, so no reply,
-/// START or other request's frame staged ahead of it on that peer exhausts
-/// them; and the shaper is unshaped with no refused frame waiting. ACK,
-/// grant, chunk, refill and device waits fall outside these premises. A
-/// read runs ahead of the client's grant while the request has a free
-/// buffer, so a delivered fragment can lie outside the grant, where it
-/// waits for an ACK; the driver's grant is the core's, since the state
-/// admits a valid ACK only once the core can take it. The searched
-/// configuration's pacer and shaper never bind within the declared bounds,
-/// so the premise test is what checks those two premises.
 fn staging_due<C>(node: &Node<C>, lane: usize) -> bool {
     let Some(live) = node.world.live[lane] else {
         return false;
     };
     let serve = &node.core.serve;
+    let last = live.sent + 1 == MANIFEST.count();
     !node.core.requests.get_is_ended(live.id)
         && live.sent < u32::from(live.delivered)
         && live.sent < live.grant
+        && (!last || live.read_ended)
         && serve.paced(admitted(lane).peer, node.world.now_us, BATCH)
         && serve.report().shaped_bytes_per_s == Shaper::UNSHAPED
         && serve.egress_need() == 0
@@ -621,13 +559,6 @@ fn search<C: Searched>(
     )
 }
 
-/// Records into `witnessed` the witnesses the step from `parent` to
-/// `child` under `action` shows for the seeded GET `seed`, lane 0's at the
-/// root, when `child` breaks no byte or terminal rule: a poll that sends
-/// COMPLETE for it once its client reported every fragment received with
-/// its read ended witnesses [`COMPLETE_WITNESS`], and a drain that releases
-/// it after it sent COMPLETE while the device held one of its chunks
-/// witnesses [`RELEASE_WITNESS`].
 fn witness<C>(
     seed: RequestId,
     (parent, child): (&Node<C>, &Node<C>),
@@ -639,16 +570,11 @@ fn witness<C>(
         return;
     }
     let seeded = |node: &Node<C>| node.world.live[0].filter(|live| live.id == seed);
-    let completed = matches!(action, Action::Poll | Action::Prefix(_))
-        && seeded(child).is_some_and(|live| {
-            live.read_ended
-                && live.acked == MANIFEST.count()
-                && world.last_poll.iter().any(|&(peer, kind, request, _)| {
-                    kind == Kind::Complete
-                        && peer == admitted(0).peer
-                        && request == live.request.request
-                })
-        });
+    let (before, after) = (parent.core.serve.report(), child.core.serve.report());
+    let completed = matches!(action, Action::Ack(0, base, ..) if base == MANIFEST.count())
+        && seeded(child).is_some_and(|live| live.read_ended)
+        && world.terminal(0) == Some(End::Complete)
+        && (after.completed > before.completed || after.replays > before.replays);
     let released = action == Action::Drain
         && parent.world.completed_held[0]
         && seeded(parent).is_some()
@@ -740,10 +666,10 @@ fn the_shallow_search_exhausts_its_bound() {
 /// the search is deterministic, so these totals pin the reachable state
 /// space, and a change to the alphabet, the driver or the pruning that
 /// alters that space fails this test.
-const SHALLOW_TOTALS: (usize, u64, usize) = (12_690, 24_451, 50);
+const SHALLOW_TOTALS: (usize, u64, usize) = (9_794, 20_563, 45);
 
 /// The nightly search's distinct states, transitions and stack high water.
-const NIGHTLY_TOTALS: (usize, u64, usize) = (118_247, 238_975, 64);
+const NIGHTLY_TOTALS: (usize, u64, usize) = (77_789, 176_915, 58);
 
 /// Collision control at search scale: bucketing states by the length of
 /// their canonical form, which sends distinct states to one bucket, reaches
@@ -843,6 +769,7 @@ fn the_staging_monitor_fires_only_under_its_premises() {
         Action::Poll,
         Action::Ack(2, 1, 2, 0),
         Action::Chunk(2),
+        Action::ReadEnd(2),
     ];
     let narrow = scripted(&script[..3]);
     let live = narrow.world.live[2].expect("a live GET");
@@ -851,8 +778,17 @@ fn the_staging_monitor_fires_only_under_its_premises() {
         !staging_due(&narrow, 2),
         "it sent everything delivered, and a grant of one commands no second chunk"
     );
+    let open = scripted(&script[..5]);
+    assert!(
+        !staging_due(&open, 2),
+        "the last fragment waits for the read's end"
+    );
+    assert!(!stages(&open, 2, owned, Staging::Quiet));
     let widened = scripted(&script);
-    assert!(staging_due(&widened, 2), "the ACK widened the grant");
+    assert!(
+        staging_due(&widened, 2),
+        "the ACK widened the grant and the read ended"
+    );
     assert!(stages(&widened, 2, owned, Staging::Quiet));
     let narrow_pacer = ServeConfig {
         rate_per_sec: 1_000,
@@ -860,12 +796,19 @@ fn the_staging_monitor_fires_only_under_its_premises() {
         ..CONFIG
     };
     let mut starved = node_with::<Owned>(narrow_pacer, BATCH);
-    for action in [Action::Get(0), Action::Chunk(0)] {
+    for action in [
+        Action::Get(0),
+        Action::Chunk(0),
+        Action::Chunk(0),
+        Action::ReadEnd(0),
+        Action::Poll,
+    ] {
         apply(&mut starved, action, owned);
     }
+    assert_eq!(starved.world.live[0].map(|live| live.sent), Some(1));
     assert!(
         !staging_due(&starved, 0),
-        "one token pays for the unacknowledged START, not the fragment too"
+        "the one token paid for fragment 0, not for fragment 1 too"
     );
     assert!(!stages(&starved, 0, owned, Staging::Quiet));
     let batch_pacer = ServeConfig {
@@ -878,12 +821,13 @@ fn the_staging_monitor_fires_only_under_its_premises() {
         Action::Chunk(0),
         Action::Poll,
         Action::Chunk(0),
+        Action::ReadEnd(0),
     ] {
         apply(&mut paced, action, owned);
     }
     assert!(
         !staging_due(&paced, 0),
-        "START and fragment 0 spent two of the batch's tokens"
+        "fragment 0 spent one of the batch's tokens"
     );
     apply(&mut paced, Action::Advance, owned);
     assert!(
@@ -907,7 +851,7 @@ fn the_staging_monitor_fires_only_under_its_premises() {
 fn a_resend_in_place_of_the_due_fragment_fails_the_staging_monitor() {
     let mut state = scripted(&[Action::Get(0), Action::Chunk(0), Action::Poll]);
     state.world.sender = Sender::ResendsOnly;
-    for action in [Action::Advance, Action::Chunk(0)] {
+    for action in [Action::Advance, Action::Chunk(0), Action::ReadEnd(0)] {
         apply(&mut state, action, owned);
     }
     assert!(staging_due(&state, 0), "{:?}", state.world.live[0]);
@@ -977,6 +921,7 @@ fn a_fragment_sent_ahead_of_the_first_unsent_fails_the_staging_monitor() {
         Action::Chunk(0),
         Action::Poll,
         Action::Chunk(0),
+        Action::ReadEnd(0),
     ]);
     let live = state.world.live[0].as_mut().expect("a live GET");
     assert_eq!((live.sent, live.delivered), (1, 2));
@@ -1046,6 +991,8 @@ fn every_sendable_prefix_is_enabled() {
     let two_ready = scripted(&[
         Action::Get(0),
         Action::Chunk(0),
+        Action::Chunk(0),
+        Action::ReadEnd(0),
         Action::Get(1),
         Action::Chunk(1),
     ]);
@@ -1053,7 +1000,7 @@ fn every_sendable_prefix_is_enabled() {
         .core
         .clone()
         .poll(two_ready.world.now_us, 64, |frames| frames.count());
-    assert!(staged > 2, "both GETs stage START and DATA: {staged}");
+    assert_eq!(staged, 3, "one GET stages both fragments, the other one");
     let actions = enabled(&two_ready);
     let prefixes: Vec<usize> = actions
         .iter()
@@ -1130,6 +1077,7 @@ fn valid_acks_vary_receipt_and_grant_independently() {
         "a free buffer commands the next read although the grant stops below its fragment"
     );
     apply(&mut received, Action::Chunk(2), owned);
+    apply(&mut received, Action::ReadEnd(2), owned);
     assert!(
         !staging_due(&received, 2),
         "the delivered fragment lies outside the grant of one"
@@ -1138,6 +1086,7 @@ fn valid_acks_vary_receipt_and_grant_independently() {
     apply(&mut widened, Action::Ack(2, 1, 2, 0), owned);
     assert_eq!(widened.core.report().stale_acks, 0, "the core accepted it");
     apply(&mut widened, Action::Chunk(2), owned);
+    apply(&mut widened, Action::ReadEnd(2), owned);
     assert!(
         staging_due(&widened, 2) && stages(&widened, 2, owned, Staging::Quiet),
         "the wider grant makes the delivered fragment due, and the next poll stages it"
@@ -1156,6 +1105,7 @@ fn a_selective_receipt_names_a_hole_and_spends_a_fault() {
         Action::Get(0),
         Action::Chunk(0),
         Action::Chunk(0),
+        Action::ReadEnd(0),
         Action::Poll,
     ]);
     let live = both_sent.world.live[0].expect("a live GET");
@@ -1267,11 +1217,11 @@ fn a_duplicate_before_the_drain_reaches_the_post_release_replay_state() {
 
 /// The pre-final-ACK search's distinct states, transitions and stack high
 /// water.
-const PREFINAL_ACK_TOTALS: (usize, u64, usize) = (70_606, 160_500, 88);
+const PREFINAL_ACK_TOTALS: (usize, u64, usize) = (47_250, 120_338, 82);
 
 /// The completed-held search's distinct states, transitions and stack high
 /// water.
-const COMPLETED_HELD_TOTALS: (usize, u64, usize) = (28_452, 65_051, 73);
+const COMPLETED_HELD_TOTALS: (usize, u64, usize) = (16_744, 45_689, 67);
 
 /// Runs seeded bound `bounds` unplanted and checks it exhausts at its depth
 /// with `pinned` totals, observes every witness it names and earns credit.
@@ -1295,18 +1245,12 @@ fn seeded(bounds: Bounds, pinned: (usize, u64, usize)) {
     assert!(credited(Some(&report)));
 }
 
-/// The nightly seeded bound from the pre-final-ACK root: the final ACK and
-/// a poll send COMPLETE while the device holds both chunks, and the device
-/// returns and a drain release the GET.
 #[test]
 #[ignore = "nightly search bound; run with --ignored"]
 fn the_prefinal_ack_search_exhausts_its_bound() {
     seeded(PREFINAL_ACK, PREFINAL_ACK_TOTALS);
 }
 
-/// The nightly seeded bound from the completed-held root: the device
-/// returns and a drain release the completed GET, and an ACK and a poll
-/// replay its COMPLETE.
 #[test]
 #[ignore = "nightly search bound; run with --ignored"]
 fn the_completed_held_search_exhausts_its_bound() {
@@ -1322,26 +1266,17 @@ fn the_seeded_roots_stand_in_their_named_states() {
     assert_eq!((live.sent, live.acked, live.read_ended), (2, 0, true));
     assert_eq!(prefinal.world.terminal(0), None);
     let held = root(COMPLETED_HELD, owned, Sender::Takes, Plant::None);
-    assert_eq!(held.world.terminal(0), Some(Kind::Complete));
+    assert_eq!(held.world.terminal(0), Some(End::Complete));
     assert_eq!(held.world.holds[0], 2, "the device holds both chunks");
     assert!(!Root::PrefinalAck.holds(&held) && !Root::CompletedHeld.holds(&prefinal));
 }
 
-/// A seeded bound short enough for the fast tier: depth 3 from the
-/// pre-final-ACK root, which reaches COMPLETE and, under each terminal
-/// plant, the frame or release the plant breaks.
 const CONTROL: Bounds = Bounds {
     name: "serve-search-terminal-control",
     depth: 3,
     ..PREFINAL_ACK
 };
 
-/// Controls: a core that stages COMPLETE ahead of each DATA frame, one
-/// that stages every terminal frame twice, one that releases an ended GET
-/// while the device holds its chunks, one that sends ERROR in place of
-/// COMPLETE, and one whose COMPLETE carries another allocation each fail
-/// the terminal monitor with a path that, replayed, breaks that plant's
-/// own rule, while the same bound unplanted exhausts and sends COMPLETE.
 #[test]
 fn a_premature_complete_a_duplicate_terminal_a_held_release_a_wrong_kind_and_a_wrong_manifest_fail_the_terminal_monitor()
  {
@@ -1352,7 +1287,7 @@ fn a_premature_complete_a_duplicate_terminal_a_held_release_a_wrong_kind_and_a_w
         !credited(Some(&clean)),
         "a missing release witness earns no credit"
     );
-    let early = |world: &World| world.broken.early > 0 && world.broken.data_after > 0;
+    let early = |world: &World| world.broken.early > 0 && world.broken.unended > 0;
     let repeated = |world: &World| world.broken.repeated > 0;
     let held = |world: &World| world.released_held > 0;
     let errored = |world: &World| world.broken.errored > 0;
@@ -1382,37 +1317,28 @@ fn a_premature_complete_a_duplicate_terminal_a_held_release_a_wrong_kind_and_a_w
     }
 }
 
-/// The terminal monitor permits one replay queued by the final ACK before
-/// the drain releases the GET. The terminal monitor rejects a second replay
-/// after the GET is released, and a replay whose manifest differs from the
-/// settled COMPLETE's.
 #[test]
 fn a_duplicate_terminal_after_its_get_released_fails_the_terminal_monitor() {
-    for (plant, repeated, completes_sent) in [
+    for (plant, repeated, errors_sent) in [
         (Plant::None, false, 1),
         (Plant::DoubleTerminal, true, 2),
         (Plant::ConflictingReplay, true, 1),
     ] {
-        let mut state = root(COMPLETED_HELD, owned, Sender::Takes, plant);
-        let id = state.world.live[0].expect("the seeded GET").id;
-        let mut path = Vec::new();
-        loop {
-            let Some(at) = holds(&state.core.requests, id).next().map(|(at, _)| at) else {
-                break;
-            };
-            path.push(Action::Return(0, at));
-            apply(&mut state, Action::Return(0, at), owned);
-        }
-        for action in [Action::Ack(0, 2, 2, 0), Action::Drain, Action::Poll] {
+        let mut state = root(SHALLOW, owned, Sender::Takes, plant);
+        for action in [
+            Action::Get(0),
+            Action::Cancel(0),
+            Action::Duplicate(0),
+            Action::Drain,
+            Action::Poll,
+        ] {
             assert!(enabled(&state).contains(&action), "{action:?}");
-            path.push(action);
             apply(&mut state, action, owned);
         }
-        assert!(path.len() <= COMPLETED_HELD.depth as usize, "{path:?}");
         assert!(state.world.live[0].is_none(), "the drain released the GET");
-        let completes = state.world.last_poll.iter();
-        let completes = completes.filter(|&&(_, kind, ..)| kind == Kind::Complete);
-        assert_eq!(completes.count(), completes_sent, "{plant:?}");
+        let errors = state.world.last_poll.iter();
+        let errors = errors.filter(|&&(_, kind, ..)| kind == Kind::Error);
+        assert_eq!(errors.count(), errors_sent, "{plant:?}");
         assert_eq!(state.world.broken.repeated > 0, repeated, "{plant:?}");
         assert_eq!(
             monitor(&state, owned, Staging::Quiet),
@@ -1455,14 +1381,15 @@ fn a_refused_get_is_not_admitted_on_a_retry_under_the_same_request_id() {
     assert_eq!(monitor(&state, owned, Staging::Quiet), None);
 }
 
-/// Controls for the unended and unterminated rules. A core that stages a
-/// COMPLETE ahead of a live GET's DATA sends a terminal for a GET it has not
-/// ended. A core that ends a GET at its COMPLETE and sends no frame for it
-/// releases the GET with no terminal.
 #[test]
 fn an_unended_terminal_and_an_unterminated_release_fail_the_terminal_monitor() {
     let mut state = root(SHALLOW, owned, Sender::Takes, Plant::EarlyComplete);
-    for action in [Action::Get(0), Action::Chunk(0), Action::Poll] {
+    for action in [
+        Action::Get(0),
+        Action::Chunk(0),
+        Action::Poll,
+        Action::Ack(0, 1, 2, 0),
+    ] {
         assert!(enabled(&state).contains(&action), "{action:?}");
         apply(&mut state, action, owned);
     }
@@ -1474,19 +1401,14 @@ fn an_unended_terminal_and_an_unterminated_release_fail_the_terminal_monitor() {
 
     let mut state = root(PREFINAL_ACK, owned, Sender::Takes, Plant::SilentComplete);
     let id = state.world.live[0].expect("the seeded GET").id;
-    for action in [Action::Ack(0, 2, 2, 0), Action::Poll] {
-        assert!(enabled(&state).contains(&action), "{action:?}");
-        apply(&mut state, action, owned);
-    }
+    let last = Action::Ack(0, 2, 2, 0);
+    assert!(enabled(&state).contains(&last), "{last:?}");
+    apply(&mut state, last, owned);
     assert!(
         state.core.requests.get_is_ended(id),
-        "the COMPLETE ended the GET"
+        "the final ACK ended the GET"
     );
-    assert!(
-        state.world.last_poll.is_empty(),
-        "{:?}",
-        state.world.last_poll
-    );
+    assert_eq!(state.world.terminal(0), None, "{:?}", state.world);
     loop {
         let Some(at) = holds(&state.core.requests, id).next().map(|(at, _)| at) else {
             break;
@@ -1532,13 +1454,22 @@ fn a_kept_replay_after_dropped_refusals_is_owed() {
 
 #[test]
 fn data_after_a_terminal_settled_by_an_earlier_poll_fails_the_terminal_monitor() {
-    let mut state = root(
-        COMPLETED_HELD,
-        owned,
-        Sender::Takes,
-        Plant::DataAfterTerminal,
-    );
-    assert_eq!(state.world.terminal(0), Some(Kind::Complete));
+    let mut state = root(SHALLOW, owned, Sender::Takes, Plant::DataAfterTerminal);
+    for action in [Action::Get(0), Action::Chunk(0), Action::Poll] {
+        assert!(enabled(&state).contains(&action), "{action:?}");
+        apply(&mut state, action, owned);
+    }
+    let id = state.world.live[0].expect("a live GET").id;
+    let mut advances = 0;
+    while !state.core.is_ended(id) {
+        advances += 1;
+        assert!(advances <= 64, "the retries run out: {:?}", state.world);
+        state.budgets.advances = 1;
+        apply(&mut state, Action::Advance, owned);
+    }
+    apply(&mut state, Action::Poll, owned);
+    assert_eq!(state.world.terminal(0), Some(End::Error));
+    assert_eq!(state.world.broken, Broken::default(), "{:?}", state.world);
     for action in [Action::Duplicate(0), Action::Poll] {
         assert!(enabled(&state).contains(&action), "{action:?}");
         apply(&mut state, action, owned);
@@ -1558,13 +1489,10 @@ fn data_after_a_terminal_settled_by_an_earlier_poll_fails_the_terminal_monitor()
     );
 }
 
-/// A seeded search that ends before its GET's final ACK reaches a poll
-/// exhausts without a COMPLETE, reports the witnesses missing and earns no
-/// credit.
 #[test]
 fn a_seeded_search_without_its_witnesses_earns_no_credit() {
     let short = Bounds {
-        depth: 1,
+        depth: 0,
         ..PREFINAL_ACK
     };
     let report = run(short, owned, Sender::Takes, Plant::None);
@@ -1575,11 +1503,11 @@ fn a_seeded_search_without_its_witnesses_earns_no_credit() {
 }
 
 /// The pressed search's distinct states, transitions and stack high water.
-const PRESSED_TOTALS: (usize, u64, usize) = (90_537, 232_853, 54);
+const PRESSED_TOTALS: (usize, u64, usize) = (65_089, 172_792, 46);
 
 /// The states the pressed search stores that a poll reached whose batch
 /// replies filled while a request was due.
-const PRESSED_ACTIVATIONS: u64 = 880;
+const PRESSED_ACTIVATIONS: u64 = 720;
 const _: () = assert!(PRESSED_ACTIVATIONS > 0, "a vacuous monitor earns nothing");
 
 /// Runs [`PRESSED`] under `plant` and returns its report; a lookahead that
@@ -1634,25 +1562,15 @@ fn negative_control_replies_first_after_a_poll_replies_fill_starves_a_due_get() 
     pressed(Plant::RepliesFirst);
 }
 
-/// The pressed lookahead's worst case meets its bound at its last poll: a
-/// duplicate of lane 1's GET after it sent its first fragment requeues its
-/// START and that fragment, lane 0's fresh GET is ready beside it, and the
-/// other peer's two refusals fill every replies-first poll, so lane 1's
-/// second fragment stages at poll [`PRESSED_BOUND`], and the first poll is
-/// one the refusals fill while both GETs are due. Up to the bound no two
-/// polls in a row are ones the refusals fill, which is what gives the
-/// bound. With replies staged first at every poll neither GET stages, and
-/// the monitor names lane 0, the first due lane it checks. Without
-/// refusals no poll's batch is filled with replies, and each GET's due
-/// fragment stages within the bound's three requests-first polls.
 #[test]
 fn a_duplicated_get_under_reply_pressure_stages_its_due_fragment_at_the_bound() {
     let script = [
         Action::Get(1),
         Action::Chunk(1),
-        Action::Chunk(1),
         Action::Get(0),
         Action::Poll,
+        Action::Chunk(1),
+        Action::ReadEnd(1),
         Action::Duplicate(1),
         Action::Chunk(0),
     ];
@@ -1663,7 +1581,7 @@ fn a_duplicated_get_under_reply_pressure_stages_its_due_fragment_at_the_bound() 
         }
         state
     };
-    assert_eq!(DUE_FRAMES as u32, MANIFEST.count() + 1);
+    assert_eq!(DUE_FRAMES as u32, MANIFEST.count());
     let fixed = state(Plant::None);
     assert!(staging_due(&fixed, 0) && staging_due(&fixed, 1));
     let mut pressed = fixed.clone();

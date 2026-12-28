@@ -1747,7 +1747,7 @@
         },
         {
           "test": "net::parked_tests::answers::negative_control_an_owner_that_queues_an_answer_for_each_frame_fails_the_paced_wake",
-          "violation": "the START of the peer's other GET the next"
+          "violation": "the DATA of the peer's other GET the next"
         },
         {
           "test": "net::parked_tests::answers::negative_control_parked_gets_that_end_as_silent_give_up_their_places",
@@ -10938,8 +10938,8 @@
     {
       "id": "exact-identity-gates-every-owner-mutation",
       "property": "P-N-150",
-      "transition": "admission, routing, retained-row replay, unbinding at the sent terminal, release and session retirement in the identity model",
-      "invariant": "a live binding names exactly its peer and wire slot and its watermark while its session lasts, every live record is bound once or marked unbound after its terminal went out, never both, each wire identity admits at most once per session, a release frees only the record it names, bound or marked, leaves a successor's binding alone and frees only under the table generation it names, a replay answers only from a current row of the frame's epoch and operation, and the client's Published names a RESULT of its exact peer, wire identity and epoch",
+      "transition": "admission, routing, retained-row replay, unbinding at the sent terminal, the end of a bound GET by a later generation on its wire slot, release and session retirement in the identity model",
+      "invariant": "a live binding names exactly its peer and wire slot and its watermark while its session lasts, every live record is bound once or marked unbound after its terminal went out or after a later generation on its wire slot ended it, never both, each wire identity admits at most once per session, a release frees only the record it names, bound or marked, leaves a successor's binding alone and frees only under the table generation it names, a replay answers only from a current row of the frame's epoch and operation, and the client's Published names a RESULT of its exact peer, wire identity and epoch",
       "job": "tlc",
       "module": "pr",
       "tests": [
@@ -10965,7 +10965,8 @@
         "IdNoStaleRelease",
         "IdNoUnbound",
         "IdNoUnboundPut",
-        "IdNoReuseBesideUnbound"
+        "IdNoReuseBesideUnbound",
+        "IdNoSuperseded"
       ],
       "controls": [
         {
@@ -10997,6 +10998,10 @@
           "violation": "OneBindingPerHandle"
         },
         {
+          "test": "supersede-keeps-binding",
+          "violation": "OneBindingPerHandle"
+        },
+        {
           "test": "reply-without-peer",
           "violation": "PublishedNeedsResult"
         },
@@ -11017,7 +11022,7 @@
           "violation": "PublishedNeedsResult"
         }
       ],
-      "reference": "tla/Identity.tla at the bounds tla/Identity.cfg and each case's settings state; witnesses are inverted invariants in tla/IdentityMC.tla, and each control removes one identity check: the wire generation, the busy binding, the share, the table generation, the released handle, the successor's binding at an unbound release, the unbound mark, the row's expiry and operation, and the reply's peer, generation and epoch. Refuse and Replace change only the refusal counters and the peer's epoch, watermarks and rows by their definitions, which the IdNoRefusal and IdNoReplacementDrain witnesses reach; those postconditions rest on the definitions, outside the credited invariant"
+      "reference": "tla/Identity.tla at the bounds tla/Identity.cfg and each case's settings state; witnesses are inverted invariants in tla/IdentityMC.tla, and each control removes one identity check: the wire generation, the busy binding, the share, the table generation, the released handle, the successor's binding at an unbound release, the unbound mark, the freed binding of a GET that a later generation ends, the row's expiry and operation, and the reply's peer, generation and epoch. Refuse and Replace change only the refusal counters and the peer's epoch, watermarks and rows by their definitions, which the IdNoRefusal and IdNoReplacementDrain witnesses reach; those postconditions rest on the definitions, outside the credited invariant"
     },
     {
       "id": "exact-token-terminal-returns-buffer-once",
@@ -25136,8 +25141,8 @@
     {
       "id": "serve-search-due-get-stages-within-k-under-reply-pressure",
       "property": "u10-p-serve-ready-request-stages-within-k",
-      "transition": "the finite ServeCore search at a batch of two from the fresh core at depth 7, no fault and no advance, where the staging lookahead polls a copy six times and before each poll the other peer queues every refusal the full table draws",
-      "invariant": "at every searched state where a live GET has an unsent delivered fragment inside its grant, its peer's pacer holds eight tokens, the shaper is unshaped with no refused frame waiting and the sender takes every staged frame, a DATA frame for that fragment stages within six polls while, whenever every table slot holds a GET, the other peer queues a refusal on each of its free lanes before each poll; the search stores 880 states that a poll reached whose batch replies filled while a request was due, and a core that stages replies first after such a poll starves a due GET",
+      "transition": "the finite ServeCore search at a batch of two from the fresh core at depth 7, no fault and no advance, where the staging lookahead polls a copy four times and before each poll the other peer queues every refusal the full table draws",
+      "invariant": "at every searched state where a live GET has an unsent delivered fragment inside its grant, whose read ended where the fragment is the manifest's last, its peer's pacer holds eight tokens, the shaper is unshaped with no refused frame waiting and the sender takes every staged frame, a DATA frame for that fragment stages within four polls while, whenever every table slot holds a GET, the other peer queues a refusal on each of its free lanes before each poll; the search stores 720 states that a poll reached whose batch replies filled while a request was due, and a core that stages replies first after such a poll starves a due GET",
       "job": "search-nightly",
       "tests": [
         "net::serve_search_tests::the_pressed_search_exhausts_its_bound"
@@ -25148,7 +25153,7 @@
           "violation": "lane 3 starved under reply pressure after 7 actions"
         }
       ],
-      "reference": "the search's pinned totals and its pinned, printed activation count; the bound derived in the test from the batch, the two table slots and START before DATA, met at its last poll by the ordinary lane's duplicated-GET witness; the activation count also witnesses u10-p-serve-search-reaches-reply-saturation and the staging order u10-serve-rounds-visit-each-peer-and-ready-slot-once"
+      "reference": "the search's pinned totals and its pinned, printed activation count; the bound derived in the test from the batch, the two table slots and a resent fragment before the due one, met at its last poll by the ordinary lane's duplicated-GET witness; the activation count also witnesses u10-p-serve-search-reaches-reply-saturation and the staging order u10-serve-rounds-visit-each-peer-and-ready-slot-once"
     },
     {
       "id": "serve-search-exhausts-its-completed-held-bound",

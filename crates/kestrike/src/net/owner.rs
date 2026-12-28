@@ -3744,9 +3744,22 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 match header.kind {
                     Kind::Get => {
                         self.report.get_frames += 1;
+                        // A fresh generation means the client has left the bound GET. `supersede` frees its wire binding; the draining GET retains its table slot and peer share until release.
+                        let wire = RequestId::from_wire(header.request);
+                        self.serve
+                            .supersede(&mut self.requests, session.peer, wire, now_us);
+                        // Release ended requests whose reads the volume confirms have drained so their slots are available for GET admission.
+                        if self.requests.census().draining > 0 {
+                            self.release();
+                        }
                         let outcome = self
                             .serve
                             .get(&mut self.requests, *session, &header, now_us);
+                        if outcome == GetOutcome::Refused(Status::RequestPressure)
+                            && self.requests.census().draining > 0
+                        {
+                            self.serve.count_refused_draining();
+                        }
                         if let GetOutcome::Read { id, deadline_us } = outcome {
                             self.start_read(
                                 id,
@@ -3804,6 +3817,15 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                     .admit(&frame)
                     .map_err(|_| DropReason::Session)?;
                 let open = self.fill_open();
+                if header.kind == Kind::PutBegin {
+                    let wire = RequestId::from_wire(header.request);
+                    let ended =
+                        self.serve
+                            .supersede(&mut self.requests, session.peer, wire, now_us);
+                    if ended {
+                        self.release();
+                    }
+                }
                 self.put.take(
                     &mut self.requests,
                     &mut self.serve,

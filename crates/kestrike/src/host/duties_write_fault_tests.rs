@@ -534,7 +534,7 @@ fn tenure(
                         pending = Some((n, rounds.get(n), Vec::new()));
                     }
                     if let Some((n, id, bytes)) = pending.as_mut()
-                        && let Some(outcome) = rounds.fetched(*id, bytes)
+                        && let Some(outcome) = rounds.fetched_late(*id, bytes)
                     {
                         match outcome {
                             Fetched::Complete => {
@@ -565,7 +565,7 @@ fn tenure(
                         }
                     }
                     if let Some((n, id, bytes)) = probing.as_mut()
-                        && let Some(outcome) = rounds.fetched(*id, bytes)
+                        && let Some(outcome) = rounds.fetched_late(*id, bytes)
                     {
                         let got = match outcome {
                             Fetched::Complete => Ok(Some(std::mem::take(bytes))),

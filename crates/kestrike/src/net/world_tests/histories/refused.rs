@@ -19,7 +19,7 @@
 //! - `rf1-get-refused-then-retransmitted`: the device holds reads, and the
 //!   client issues two GETs of key 1 that fill its share. It then issues a
 //!   third GET on a free wire slot, and the link delays an ERROR of the
-//!   third GET's identity toward the client by 300 link turns and a START of
+//!   third GET's identity toward the client by 300 link turns and a DATA frame of
 //!   it by 600, so the client retransmits the GET before it learns of the
 //!   refusal. The held reads are then released. The step `room` runs when
 //!   the owner first charges the client less than its share and keeps the
@@ -27,7 +27,7 @@
 //!   decided the third GET, the premise `REFUSED` forms when the outcome is
 //!   `Pressure(RequestPressure)` and the premise `RESENT` when the client
 //!   had sent a GET again since the issue, and the client retires the
-//!   request. After `QUIET_US` more, past the delayed START's arrival and
+//!   request. After `QUIET_US` more, past the delayed DATA frame's arrival and
 //!   the client's last retransmission, the step `row` reads the owner's wire
 //!   slot of the refused identity. It fails with the rule when the slot's
 //!   watermark is the refused generation and the slot binds a request.
@@ -78,7 +78,7 @@ pub(super) const ADMITTED: &str = "a settled GET's row held an admitted request"
 pub(super) const UNSETTLED: &str = "a refused GET's wire identity stayed unsettled";
 
 const HELD: &str = "reads held";
-const DELAYED: &str = "a GET past the share issued, its refusal and START delayed";
+const DELAYED: &str = "a GET past the share issued, its refusal and DATA delayed";
 const PROMPT: &str = "a GET past the share issued, its refusal prompt";
 const ROOM: &str = "the share had room again";
 const REFUSED: &str = "the GET past the share was refused typed";
@@ -100,11 +100,11 @@ const CLIENT_END: usize = 0;
 /// Link turns the first history delays the refusal's ERROR: past the client's first retransmissions.
 const ERROR_TURNS: u64 = 300;
 
-/// Link turns the first history delays a START of the refused identity: past the delayed ERROR.
-const START_TURNS: u64 = 600;
+/// Link turns the first history delays a DATA frame of the refused identity: past the delayed ERROR.
+const DATA_TURNS: u64 = 600;
 
 /// Microseconds after the client settled before the identity's slot is judged: past the delayed
-/// START's arrival and the client's last retransmission, and inside the GET's wait.
+/// DATA frame's arrival and the client's last retransmission, and inside the GET's wait.
 const QUIET_US: u64 = 80_000;
 const _: () = assert!(QUIET_US < WAIT_US);
 
@@ -154,22 +154,21 @@ fn third_get(
     mark(world, witness)
 }
 
-/// The first history's fault: the refusal reaches the client after its GET retransmissions, and a START
-/// those retransmissions earn after the refusal.
+/// The first history delays the refusal past the client's first GET retransmissions and delays DATA for the refused identity past the refusal.
 fn late_answers(wire: u64) -> Vec<Rule> {
     let error = Selector::All(vec![
         Selector::Kind(Kind::Error),
         Selector::Request(wire),
         Selector::Toward(CLIENT_END),
     ]);
-    let start = Selector::All(vec![
-        Selector::Kind(Kind::Start),
+    let data = Selector::All(vec![
+        Selector::Kind(Kind::Data),
         Selector::Request(wire),
         Selector::Toward(CLIENT_END),
     ]);
     vec![
         Rule::new(error, Effect::Delay(ERROR_TURNS)),
-        Rule::new(start, Effect::Delay(START_TURNS)),
+        Rule::new(data, Effect::Delay(DATA_TURNS)),
     ]
 }
 

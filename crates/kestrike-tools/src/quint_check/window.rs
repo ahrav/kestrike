@@ -13,19 +13,24 @@ const FAMILY_NAME: &str = "window";
 const BOUND: &str = "14";
 
 #[rustfmt::skip]
-const WITNESSES: [&str; 42] = [
+const WITNESSES: [&str; 41] = [
     "witnessGet", "witnessAck", "witnessCancelFrame", "witnessRefused", "witnessNothingDue", "witnessGrantAck",
-    "witnessBound", "witnessBoundDropsHeld", "witnessBoundExposesHeld", "witnessStartRepeat", "witnessStartOther",
-    "witnessTooLarge", "witnessHeld", "witnessHeldBeforeStart", "witnessGap", "witnessDuplicate",
-    "witnessBelowBase", "witnessAtGrant", "witnessOtherManifest", "witnessHeldBack", "witnessComplete",
-    "witnessEarlyComplete", "witnessMissing", "witnessPressure", "witnessFailed", "witnessIncomplete",
-    "witnessErrorIgnored", "witnessCancelled", "witnessCancelledExposed", "witnessTaken", "witnessTakeNone",
-    "witnessTakenAfterComplete", "witnessRelease", "witnessReleaseAfterClose", "witnessClosed",
-    "witnessCloseWaitsForCancel", "witnessRetryGet", "witnessRetryAck", "witnessDeadline",
-    "witnessDeadlineExposed", "witnessSessionEnd", "witnessSessionEndKeeps",
+    "witnessFinalAck", "witnessFinalAckRefused", "witnessFinalAckAgain", "witnessBound", "witnessBoundAboveBase",
+    "witnessTooLarge", "witnessHeld", "witnessGap", "witnessDuplicate", "witnessBelowBase", "witnessAtGrant",
+    "witnessOtherManifest", "witnessHeldBack", "witnessComplete", "witnessMissing", "witnessPressure",
+    "witnessFailed", "witnessIncomplete", "witnessErrorIgnored", "witnessCancelled", "witnessCancelledExposed",
+    "witnessTaken", "witnessTakeNone", "witnessTakenAfterComplete", "witnessRelease",
+    "witnessReleaseAfterClose", "witnessClosed", "witnessCloseWaitsForCancel", "witnessCloseWaitsForAck",
+    "witnessRetryGet", "witnessRetryAck", "witnessDeadline", "witnessDeadlineExposed", "witnessSessionEnd",
+    "witnessSessionEndKeeps",
 ];
 
-const BOUND_A: &[&str] = &["poll(true)", r#"start("A")"#];
+/// The GET, then fragments 0 and 1 of manifest `A`, the first of which binds it.
+const WINDOW_A: &[&str] = &["poll(true)", r#"data(0, "A")"#, r#"data(1, "A")"#];
+
+/// The window of `A` released by one fragment, the raised grant sent and the last fragment received, which
+/// decides `Complete`.
+const LAST_A: &[&str] = &["take", "release(0)", "poll(true)", r#"data(2, "A")"#];
 
 /// A recipe is the concatenation of its parts.
 type Parts = &'static [&'static [&'static str]];
@@ -33,49 +38,46 @@ type Parts = &'static [&'static [&'static str]];
 #[rustfmt::skip]
 const RUNS: [(&str, Parts, &str); 7] = [
     ("window-run-complete",
-        &[BOUND_A, &[r#"data(0, "A")"#, r#"data(1, "A")"#, "take", "release(0)", "poll(true)", r#"data(2, "A")"#,
-                     "take", "take", r#"complete("A")"#, "release(1)", "release(2)", "close"]],
+        &[WINDOW_A, LAST_A, &["take", "take", "release(1)", "release(2)", "poll(true)", "close"]],
         r#"r.closed and r.outcome == "Complete" and r.handed == 3 and r.granted == 3"#),
-    ("window-run-heldBeforeStart",
-        &[&["poll(true)", r#"data(1, "A")"#, r#"data(0, "B")"#, "take", r#"start("A")"#, r#"data(0, "A")"#,
-            "take", "take"]],
-        "r.handed == 2 and r.base == 2 and not(r.foreign) and r.seenTo == 2"),
+    ("window-run-boundAboveBase",
+        &[&["poll(true)", r#"data(1, "A")"#, r#"data(0, "B")"#, "take", r#"data(0, "A")"#, "take", "take"]],
+        r#"r.handed == 2 and r.base == 2 and not(r.foreign) and r.seenTo == 2 and r.manifest == "A""#),
     ("window-run-incomplete",
-        &[BOUND_A, &[r#"data(0, "A")"#, "take", r#"error("Missing")"#, "close"]],
+        &[&["poll(true)", r#"data(0, "A")"#, "take", r#"error("Missing")"#, "close"]],
         r#"r.closed and r.outcome == "Incomplete" and r.handed == 1"#),
     ("window-run-cancel",
-        &[BOUND_A, &[r#"data(0, "A")"#, "cancel", "take", "close", "poll(true)", "close"]],
+        &[&["poll(true)", r#"data(0, "A")"#, "cancel", "take", "close", "poll(true)", "close"]],
         r#"r.closed and r.outcome == "Failed" and r.handed == 0"#),
     ("window-run-otherManifest",
-        &[BOUND_A, &[r#"data(0, "B")"#, r#"start("B")"#, r#"data(0, "A")"#, r#"complete("B")"#, r#"data(1, "A")"#,
-                     "take", "take", "release(0)", "release(1)", "poll(true)", r#"data(2, "A")"#,
-                     r#"complete("A")"#]],
-        r#"r.outcome == "Complete" and r.granted == 4 and r.base == 3"#),
+        &[&["poll(true)", r#"data(0, "A")"#, r#"data(1, "B")"#, r#"data(1, "Big")"#, r#"data(1, "A")"#, "take",
+            "take", "release(0)", "release(1)", "poll(true)", r#"data(2, "A")"#]],
+        r#"r.outcome == "Complete" and r.manifest == "A" and r.granted == 4 and r.base == 3"#),
     ("window-run-deadline",
-        &[BOUND_A, &[r#"data(1, "A")"#, "retry", "poll(true)", "deadline", "poll(true)", "close"]],
+        &[&["poll(true)", r#"data(1, "A")"#, "retry", "poll(true)", "deadline", "poll(true)", "close"]],
         r#"r.closed and r.outcome == "Failed" and r.ev.res == "true""#),
-    ("window-run-startHoldingNothing",
-        &[&[r#"start("A")"#]],
-        r#"r.ev.res == "bound" and r.manifest == "A" and not(witnessBoundDropsHeld)"#),
+    ("window-run-finalAckRefused",
+        &[WINDOW_A, LAST_A, &["poll(false)", "close"]],
+        r#"r.ev.res == "false" and r.outcome == "Complete" and r.ackDue and not(r.closed)"#),
 ];
 
 /// Each mutant's first field is the invariant that rejects it.
 #[rustfmt::skip]
-const MUTANTS: [(&str, Parts, forms::Mutation); 5] = [
-    ("InWindow", &[BOUND_A, &[r#"data(2, "A")"#]],
+const MUTANTS: [(&str, Parts, forms::Mutation); 6] = [
+    ("InWindow", &[&["poll(true)", r#"data(2, "A")"#]],
         ("val fits = undecided(r) and i >= r.base and i < r.granted and",
          "val fits = undecided(r) and i >= r.base and i <= r.granted and")),
-    ("BoundManifest", &[&[r#"data(0, "B")"#, r#"start("A")"#]],
-        ("val kept = r.held.keys().filter(i => r.held.get(i) == m)", "val kept = r.held.keys()")),
+    ("BoundManifest", &[&[r#"data(0, "A")"#, r#"data(1, "B")"#]],
+        ("(not(bound(r)) or r.manifest == m)", "true")),
     ("InOrder", &[&[r#"data(0, "A")"#, "take"]],
-        ("if (live(r) and r.handed < r.base and has(r, r.handed))",
-         "if (live(r) and r.handed <= r.base and has(r, r.handed))")),
-    ("CompleteNeedsAll", &[BOUND_A, &[r#"complete("A")"#]],
-        ("if (live(r) and undecided(r) and r.manifest == m and r.base == N)",
-         "if (live(r) and undecided(r) and r.manifest == m)")),
-    ("ExposedIsIncomplete", &[BOUND_A, &[r#"data(0, "A")"#, "take", r#"error("Failed")"#]],
+        ("leases: r.leases.union(Set(r.handed)),", "leases: r.leases.union(Set(r.base)),")),
+    ("CompleteNeedsAll", &[&[r#"data(0, "A")"#], LAST_A],
+        ("if (undecided(s) and bound(s) and s.base == N)", "if (undecided(s) and bound(s) and s.seenTo == N)")),
+    ("ExposedIsIncomplete", &[&[r#"data(0, "A")"#, "take", r#"error("Failed")"#]],
         (r#"outcome: if (s.handed > 0) "Incomplete" else outcome, cancelDue: cancel,"#,
          "outcome: outcome, cancelDue: cancel,")),
+    ("ClosedOwesNothing", &[WINDOW_A, LAST_A, &["close"]],
+        (r#"not(undecided(r)) and r.cancelDue == "" and not(r.ackDue)"#, r#"not(undecided(r)) and r.cancelDue == """#)),
 ];
 
 fn cases(_: Option<&str>) -> Result<Vec<Case>, Refusal> {

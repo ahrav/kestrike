@@ -9,14 +9,20 @@
 //! - Each wire slot keeps its session's highest admitted or settled
 //!   generation, a generation refused while a request held the binding, the
 //!   table handle of the request bound to it, and a retained outcome row. Admission
-//!   binds a request. `unbind` clears the binding and marks the record unbound;
-//!   release clears the binding or the mark. An unbound draining record keeps
-//!   its table slot and peer share until release.
+//!   binds a request. `unbind` and `supersede` clear the binding and mark the
+//!   record unbound; release clears the binding or the mark. An unbound draining
+//!   record keeps its table slot and peer share until release.
 //! - Generations below the watermark route as older. The watermark routes to
 //!   the bound request and row. Higher generations, or an unset watermark, route
 //!   as fresh; admission requires a free binding, a generation above every
 //!   settled one and below [`GENERATION_LIMIT`], and room in the peer's share
 //!   and table, and builds the request record only after all three checks pass.
+//! - A client holds one live request on a wire slot and raises the slot's
+//!   generation with each request, so a GET or a PUT BEGIN that routes as
+//!   fresh on a slot that binds a GET shows that its client left that GET.
+//!   [`Namespace::supersede`] starts the drain if the GET is active and frees
+//!   its binding ahead of the fresh identity's admission. A bound PUT keeps
+//!   its binding, and admission refuses the fresh identity as busy.
 //! - An operation that answers a fresh identity without admitting it settles
 //!   the identity through [`Namespace::settle`]: on a free binding the answer
 //!   the operation keeps becomes the retained row and the generation the
@@ -31,14 +37,14 @@
 //!   [`Namespace::lookup`] leaves it unchanged. Every other field stays
 //!   unchanged. Rows keep their operation through expiry.
 //! - Release preserves the watermark and row of a slot with no refused
-//!   generation; with one, unbind or release sets the watermark to it and
-//!   drops the row. Admission advances the watermark
+//!   generation; with one, unbind, supersede or release sets the watermark to
+//!   it and drops the row. Admission advances the watermark
 //!   and clears the row. Session retirement clears both. The operation checks
 //!   row epoch and expiry when answering a frame.
 //! - A bound wire slot names a live record of the slot's peer: admission
 //!   binds the handle it just admitted for that peer, and `release` clears
-//!   that binding when it drops the record unless `unbind` cleared it
-//!   earlier.
+//!   that binding when it drops the record unless `unbind` or `supersede`
+//!   cleared it earlier.
 //! - Session retirement preserves live bindings and their census charges. Each
 //!   operation ends its requests and keeps custody until drain completes.
 //!   Release checks the exact table handle and peer before clearing a binding,
@@ -290,6 +296,29 @@ impl<R: Operated, T: Operated + Copy> Namespace<R, T> {
     #[cfg(test)]
     pub(super) fn forget_unbound(&mut self) {
         self.unbound.fill(0);
+    }
+
+    /// If `wire` is fresh for `peer`'s slot and the slot binds a GET,
+    /// `supersede` frees the binding and returns the GET's table handle.
+    #[inline]
+    pub(super) fn supersede(&mut self, peer: PeerId, wire: RequestId) -> Option<RequestId> {
+        let at = self.at(peer, wire.slot())?;
+        let mark = self.marks[at];
+        let fresh = wire.generation() + 1 > mark.seen & WATERMARK;
+        if !fresh || mark.seen & (BOUND | BOUND_PUT) != BOUND {
+            return None;
+        }
+        let id = RequestId::from_wire(mark.active);
+        debug_assert_eq!(
+            self.table.peer(id),
+            Some(peer),
+            "a bound handle is live for its slot's peer"
+        );
+        self.table.begin_drain(id);
+        self.free(at);
+        let slot = usize::from(id.slot());
+        self.unbound[slot / 64] |= 1 << (slot % 64);
+        Some(id)
     }
 
     #[inline]

@@ -6,11 +6,10 @@
 //! - A request reserves its initial grant's receive boxes from the core's `boxes` when it starts and returns them when it closes; leases the application still holds from a closed request stay reserved until dropped, so every granted fragment has a box, given a pool sized as [`FetchConfig::boxes`] requires.
 //! - [`ClientRequests`] issues each request's wire ID. A received frame reaches a request only when its wire ID, peer and operation match the request's, and the request acts on it only when its session epoch and key match too.
 //! - The cumulative grant starts at the request's initial grant and grows by one for each fragment lease the application drops, counted by [`Releases`]; receipt, duplicates, replays and stale frames add nothing.
-//! - DATA that arrives before a matching START is held without exposure or acknowledgement; START binds the manifest, and a held or later fragment naming another manifest is dropped; [`parse`](super::parse) already matched each fragment's index, offset and length to the manifest it names.
+//! - [`parse`](super::parse) already matched each fragment's index, offset and length to the manifest it names.
 //! - The receipt base is the count of contiguous fragments received under the bound manifest, and every ACK names it; only fragments below the base are handed to the application, in order.
-//! - Success requires START, every DATA fragment and COMPLETE. An ERROR, a deadline, a cancel or exhausted retries after any fragment was handed out ends the request `Incomplete`; before that, the status decides between miss, pressure and failure. A failed request returns its untaken fragments to their pool when it ends.
+//! - An ERROR, a deadline, a cancel or exhausted retries after any fragment was handed out ends the request `Incomplete`; before that, the status decides between miss, pressure and failure. A failed request returns its untaken fragments to their pool when it ends.
 //! - A fragment held above the base means the base's fragment is missing, and the request is in a gap. A gap that outlasts [`GAP_WAIT_US`] queues a gap ACK carrying the receipt mask of the fragments held above the base, and one more after each further [`GAP_ACK_US`], outside the retry count; every other ACK carries an empty mask. Fragments the network reorders within the wait fill their gap before any ACK names it, a lost fragment is named within the wait and filled a round trip later, and the deadline and the retry count bound a gap the owner never fills.
-//! - The owner's next frame waits for the ACK sent when the highest received fragment reaches the previous grant or all manifest fragments have arrived. If the application holds back no granted fragment and [`GAP_WAIT_US`] elapses without another arrival, the request requeues the ACK. Each arrival resets the one-repeat limit. The repeat leaves both the retry count and the gap ACK count unchanged.
 //! - GET retries before START and ACK retries after it run on an interval that starts at `retry_us` and doubles with each retry the count holds, up to [`RETRY_DOUBLINGS`](super::RETRY_DOUBLINGS) times, from a clock that starts in the turn `poll` hands the request's first GET to its `send` and restarts on each retry, on START, on a grant advance and on each DATA fragment the window holds, and a finite count, each GET carrying the request's immutable fingerprint and the remaining duration; the count restarts when START binds the manifest or the receipt base or the grant advances, and pauses while every granted fragment has arrived and awaits the application's release, and a resent fragment below the base queues the ACK again.
 //! - A request ends `OwnerUnavailable`, decided by its own wait, when a retry falls due after `attempts` retries in a row drew no answer: the wait behind the last of them is part of the ladder. The count is of retries that fell due, whether or not the transport took each one's frame. No retry falls due ahead of the request's first GET: while `poll` has handed no GET of the request to its `send`, or `unsend` put back the one it handed, the request waits on its deadline alone with its GET due, so it counts no retry and cannot end for want of attempts, at a limit of zero either. A START that arrives while the first GET is still due is ignored: it binds no manifest and starts no ACK retry. A GET handed to `send` and not put back counts as handed over whether or not it reached the owner: the client puts back the frames of a send the transport refused and none of a send the transport failed, whose frames count as sent and lost. Progress is an answer. The owner's PARKED frame is one too: a PARKED frame that names an undecided request, by its session, wire ID and key, restarts the count of retries without an answer and changes nothing else. The retry interval keeps the length the request's retries doubled it to, so from its fourth retry on a parked request's retry falls due once at most in each `retry_us × 2^RETRY_DOUBLINGS`, and the deadline stands. A request whose owner answers each GET frame therefore waits up to its deadline. One whose owner stops answering ends `attempts` retries and one wait behind the last retry that fell due before its last answer arrived, a sum of scheduled waits of at most `retry_us × 2^RETRY_DOUBLINGS × (attempts + 1)`. That sum and the ladder's hold where each due retry is polled at its time: a late poll adds its lateness to every wait behind it. A PARKED frame that names another request, key or session, or a decided request, changes nothing. [`parked`](super::parked) states how a parked request ends on the owner.
 //! - Application releases raise the grant the next ACK carries. The request tracks the owner's burst, the most fragments received beyond the last acknowledged base; a grant-only ACK becomes due when the grant exceeds the advertised one, fragments remain owed and the advertised grant admits at most a burst beyond the highest fragment received, whether the release or the fragment that ran the credit low came last, so an owner at its credit limit learns of released credit at once.
@@ -21,7 +20,7 @@ use std::cell::Cell;
 
 use crate::storage::{EngineBudget, EngineBudgetExceeded};
 
-use super::client_namespace::{ClientRequest, ClientRequests, IdentityPressure, Left};
+use super::client_namespace::{ClientRequest, ClientRequests, IdentityPressure, Left, Receipt};
 use super::datagram::{HEADER_LEN, MAX_PACKED_GETS, PeerId};
 use super::frame::{Header, Kind, MAX_WINDOW, RETRY_DOUBLINGS, Status, retry_wait};
 use super::geometry::FRAGMENT_LEN;
@@ -634,10 +633,11 @@ impl Fetch {
 
     /// Whether DATA `header`, naming `manifest`, lies in this request's window: the request is undecided, the index lies at or above the base, below the grant and the manifest's count, and the manifest matches the bound one, or none is bound yet.
     fn fits(&self, header: &Header, manifest: Manifest) -> bool {
+        let empty = manifest.count() == 0 && header.index == 0 && self.manifest.is_none();
         self.outcome.is_none()
             && header.index >= self.base
             && header.index < self.granted
-            && header.index < manifest.count()
+            && (header.index < manifest.count() || empty)
             && self.manifest.is_none_or(|bound| bound == manifest)
     }
 
@@ -1143,7 +1143,27 @@ impl<'p> FetchCore<'p> {
         }
         let manifest = manifest_of(header);
         let window = self.config.window;
-        let held = if fetch.fits(header, manifest) {
+        if fetch.manifest.is_none() && fetch.fits(header, manifest) {
+            if fetch.first_get_due() {
+                self.report.dropped += 1;
+                return;
+            }
+            if manifest.metadata_len > fetch.metadata_cap || manifest.body_len > fetch.body_cap {
+                self.finish(requests, id, Status::TooLarge, Decider::Cancel);
+                return;
+            }
+            fetch.manifest = Some(manifest);
+            fetch.get_due = false;
+            fetch.attempts = 0;
+        }
+        let bound_empty = fetch.outcome.is_none()
+            && fetch
+                .manifest
+                .is_some_and(|bound| bound == manifest && bound.count() == 0);
+        let held = if bound_empty {
+            drop(lease);
+            Hold::Held
+        } else if fetch.fits(header, manifest) {
             let at = entries(id, window).start + fetch.entry_of(header.index, window);
             hold(&mut self.held[at], lease, manifest)
         } else {
@@ -1167,32 +1187,65 @@ impl<'p> FetchCore<'p> {
                 return;
             }
         }
-        fetch.filled += 1;
-        fetch.spent = false;
-        if header.index + 1 < fetch.seen_to {
-            self.report.reordered += 1;
-        }
-        fetch.seen_to = fetch.seen_to.max(header.index + 1);
-        fetch.burst = fetch.burst.max(fetch.seen_to - fetch.acked_base);
-        // A grant folded while the owner had credit goes out as soon as this fragment leaves the advertised grant within a burst of the highest received.
-        if fetch.grant_due(fetch.granted) {
-            fetch.ack_due = true;
-            self.marked.set(id.slot());
+        if !bound_empty {
+            fetch.filled += 1;
+            fetch.spent = false;
+            if header.index + 1 < fetch.seen_to {
+                self.report.reordered += 1;
+            }
+            fetch.seen_to = fetch.seen_to.max(header.index + 1);
+            fetch.burst = fetch.burst.max(fetch.seen_to - fetch.acked_base);
+            // A grant folded while the owner had credit goes out as soon as this fragment leaves the advertised grant within a burst of the highest received.
+            if fetch.grant_due(fetch.granted) {
+                fetch.ack_due = true;
+                self.marked.set(id.slot());
+            }
         }
         fetch.progress_us = now_us;
         // `filled - base` fragments are held at or above the base; when the base's own fragment is the only one, the base moves by one without a scan.
-        if fetch.manifest.is_some() && header.index == fetch.base && fetch.filled - fetch.base == 1
-        {
-            fetch.base += 1;
-            fetch.base_at = wrap(fetch.base_at + 1, window);
-            fetch.ack_due = true;
-            fetch.attempts = 0;
-            self.marked.set(id.slot());
-        } else {
-            advance(fetch, &self.held[entries(id, window)], &self.marked, id);
+        if !bound_empty {
+            if fetch.manifest.is_some()
+                && header.index == fetch.base
+                && fetch.filled - fetch.base == 1
+            {
+                fetch.base += 1;
+                fetch.base_at = wrap(fetch.base_at + 1, window);
+                fetch.ack_due = true;
+                fetch.attempts = 0;
+                self.marked.set(id.slot());
+            } else {
+                advance(fetch, &self.held[entries(id, window)], &self.marked, id);
+            }
+        }
+        let received = fetch
+            .manifest
+            .filter(|bound| fetch.base == bound.count() && (bound.count() > 0 || bound_empty));
+        let mut left = None;
+        if let Some(manifest) = received {
+            fetch.decide(Outcome::Complete, Decider::Owner, now_us);
+            self.count(Outcome::Complete, Decider::Owner);
+            fetch.ack_due = false;
+            fetch.gap_ack_due = false;
+            let receipt = Receipt {
+                manifest,
+                grant: fetch.granted,
+            };
+            let kept = Left {
+                peer: fetch.peer,
+                epoch: fetch.epoch,
+                wire: fetch.wire,
+                key: fetch.key,
+                serial: 0,
+                status: Status::Cancelled,
+                operation: Operation::Get,
+            };
+            left = Some((kept, receipt));
         }
         fetch.track_gap(now_us);
         self.retime(id.slot(), fetch);
+        if let Some((left, receipt)) = left {
+            requests.leave_received(left, receipt, now_us.saturating_add(GAP_WAIT_US));
+        }
     }
 
     /// Takes an admitted COMPLETE: success once every fragment arrived under the bound manifest.
@@ -1442,6 +1495,7 @@ impl<'p> FetchCore<'p> {
     pub fn tick(&mut self, requests: &mut ClientRequests<'p>, now_us: u64) {
         self.check_pair(requests);
         self.begin(now_us);
+        requests.ripen(now_us);
         if self.timers.floor().is_some_and(|floor| now_us >= floor) {
             self.tick_timers(requests, now_us, true);
         }
@@ -1533,7 +1587,11 @@ impl<'p> FetchCore<'p> {
     /// The earliest retry or deadline [`tick`](Self::tick) acts on, or `None` with no live request waiting on a timer.
     pub fn deadline(&self, requests: &ClientRequests<'_>) -> Option<u64> {
         self.check_pair(requests);
-        self.timers.least(requests.table().high_water() as usize)
+        let timer = self.timers.least(requests.table().high_water() as usize);
+        match (timer, requests.ack_deadline()) {
+            (Some(timer), Some(ack)) => Some(timer.min(ack)),
+            (timer, ack) => timer.or(ack),
+        }
     }
 
     pub(super) fn wake(&self, requests: &ClientRequests<'_>) -> Wake {
@@ -1604,8 +1662,11 @@ impl<'p> FetchCore<'p> {
     /// Puts back a frame [`poll`](Self::poll) handed to its `send` that the transport then refused, so the request's CANCEL, GET or ACK stays due. A GET put back leaves the request's count of GETs handed over, and a request with none left waits on its deadline alone until `poll` hands its GET over again.
     pub(super) fn unsend(&mut self, requests: &mut ClientRequests<'p>, frame: Asked) {
         self.check_pair(requests);
-        let Some(fetch) = frame.fetch_mut(requests) else {
-            if matches!(frame.kind, Kind::Cancel | Kind::PutCancel) {
+        let live = frame
+            .fetch_mut(requests)
+            .filter(|fetch| fetch.outcome.is_none() || frame.kind == Kind::Cancel);
+        let Some(fetch) = live else {
+            if matches!(frame.kind, Kind::Cancel | Kind::PutCancel | Kind::Ack) {
                 requests.unsend_left(frame.request);
             }
             return;
@@ -1766,10 +1827,13 @@ impl<'p> FetchCore<'p> {
                 Due::Ack(_) => {
                     fetch.ack_due = false;
                     fetch.gap_ack_due = false;
-                    fetch.spent |= fetch.seen_to >= fetch.advertised || !fetch.owed();
+                    fetch.spent |= fetch.seen_to >= fetch.advertised;
                     fetch.advertised = ask.header.grant;
                     fetch.acked_base = ask.header.index;
-                    let timer = (fetch.outcome.is_none()).then(|| fetch.timer(config.retry_us));
+                    let timer = fetch
+                        .outcome
+                        .is_none()
+                        .then(|| fetch.timer(config.retry_us));
                     timers.set(usize::from(id.slot()), timer);
                 }
             }
@@ -1833,6 +1897,9 @@ impl FetchCore<'_> {
             earliest = Some(earliest.map_or(at, |earliest: u64| earliest.min(at)));
         }
         due |= requests.left_due();
+        if let Some(ack) = requests.ack_deadline() {
+            earliest = Some(earliest.map_or(ack, |earliest: u64| earliest.min(ack)));
+        }
         assert_eq!(
             self.wake(requests),
             Wake {
@@ -1890,19 +1957,33 @@ fn send_left(
     while sent < room
         && let Some(left) = requests.take_left()
     {
-        let kind = match left.operation {
-            Operation::Get => Kind::Cancel,
-            Operation::Put => Kind::PutCancel,
-        };
-        let ask = Ask {
-            peer: left.peer,
-            slot: 0,
-            epoch: left.epoch,
-            header: Header {
-                allocation: left.serial,
-                status: left.status as u16,
-                ..header(kind, left.wire, left.key)
+        let ask = match requests.receipt(&left) {
+            Some(receipt) => Ask {
+                peer: left.peer,
+                slot: 0,
+                epoch: left.epoch,
+                header: Header {
+                    index: receipt.manifest.count(),
+                    grant: receipt.grant,
+                    ..manifest_header(Kind::Ack, left.wire, left.key, &receipt.manifest)
+                },
             },
+            None => {
+                let kind = match left.operation {
+                    Operation::Get => Kind::Cancel,
+                    Operation::Put => Kind::PutCancel,
+                };
+                Ask {
+                    peer: left.peer,
+                    slot: 0,
+                    epoch: left.epoch,
+                    header: Header {
+                        allocation: left.serial,
+                        status: left.status as u16,
+                        ..header(kind, left.wire, left.key)
+                    },
+                }
+            }
         };
         if !send(ask) {
             requests.unsend_left(left.wire);

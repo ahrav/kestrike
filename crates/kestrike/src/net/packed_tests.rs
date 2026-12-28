@@ -924,7 +924,7 @@ fn a_refused_frame_is_dropped_alone_under_its_own_reason() {
             let replies = scene.sent(0);
             let mut started: Vec<u64> = replies
                 .iter()
-                .filter(|sent| sent.kind == Kind::Start)
+                .filter(|sent| sent.kind == Kind::Data)
                 .map(|sent| sent.request)
                 .collect();
             started.sort_unstable();
@@ -1293,22 +1293,42 @@ fn busy_slot(order: [u64; 2]) -> impl Fn(&mut Scene<'_, '_>) -> Vec<Item> {
     }
 }
 
-/// A GET for a wire slot whose earlier generation is live is refused `RequestPressure` in every partition, and the
-/// earlier generation keeps its read. The control swaps the two frames of that slot: the outcome differs, so the
-/// comparison tells frame orders apart.
+/// A GET for a wire slot whose earlier generation is a live GET supersedes that GET in every partition.
+/// All three hits start reads. Reversing the slot's two frames changes the outcome; repartitioning preserves it.
 #[test]
-fn a_get_for_a_busy_wire_slot_is_refused_in_every_partition() {
+fn a_get_for_a_get_s_wire_slot_supersedes_it_in_every_partition() {
     let (lone, count) = equal_in_every_partition(config(8), &busy_slot([1, 2]));
     assert_eq!(count, 4);
+    assert!(refusals(&lone, 0).is_empty());
+    assert_eq!(lone.serve.superseded, 1);
+    assert_eq!((lone.get_frames, lone.reads), (3, 3));
+    let (swapped, _) = equal_in_every_partition(config(8), &busy_slot([2, 1]));
+    assert_ne!(swapped, lone, "two swapped frames leave another outcome");
+    assert_eq!((swapped.serve.superseded, swapped.reads), (0, 2));
+}
+
+/// In every partition, the serve core refuses the same-slot GET with `RequestPressure`, and the live PUT retains
+/// the slot.
+#[test]
+fn a_get_for_a_put_s_wire_slot_is_refused_in_every_partition() {
+    let (lone, count) = equal_in_every_partition(config(8), &|scene| {
+        scene.begin(0, request(0, 1), 6);
+        vec![
+            get(scene, 0, request(0, 2), 1),
+            get(scene, 0, request(1, 1), 1),
+        ]
+    });
+    assert_eq!(count, 2);
     assert_eq!(
         refusals(&lone, 0),
         [(request(0, 2), Status::RequestPressure)]
     );
-    assert_eq!(lone.serve.refused_pressure.busy, 1);
-    assert_eq!((lone.get_frames, lone.reads), (3, 2));
-    let (swapped, _) = equal_in_every_partition(config(8), &busy_slot([2, 1]));
-    assert_ne!(swapped, lone, "two swapped frames leave another outcome");
-    assert!(refusals(&swapped, 0).is_empty());
+    assert_eq!(
+        (lone.serve.refused_pressure.busy, lone.serve.superseded),
+        (1, 0)
+    );
+    assert_eq!((lone.get_frames, lone.reads), (2, 1));
+    assert_eq!(lone.slots[0][0], (Some(1), true, Some(2)));
 }
 
 /// GETs beside saturated PUT caps: peer 0 holds its one PUT, a second PUT BEGIN is refused `RequestPressure` at the
@@ -1369,9 +1389,9 @@ fn gets_beside_a_saturated_global_put_cap_start_in_every_partition() {
     assert_eq!((lone.get_frames, lone.reads), (3, 3));
 }
 
-/// A reply ring of two entries meets one hit and three GETs for its busy wire slot: the three are refused
-/// `RequestPressure`, the ring takes the first two refusals and the third reply is dropped and counted, in every
-/// partition, a datagram of all four frames among them.
+/// The hit starts a read. In every partition, the serve core refuses the three GETs for the busy wire slot with
+/// `RequestPressure`. The two-entry reply ring takes the first two refusals; the third increments the
+/// dropped-reply count.
 #[test]
 fn a_reply_ring_smaller_than_the_datagram_drops_the_excess_replies_in_every_partition() {
     let ring = OwnerConfig {
@@ -1383,7 +1403,10 @@ fn a_reply_ring_smaller_than_the_datagram_drops_the_excess_replies_in_every_part
         ..config(8)
     };
     let (lone, count) = equal_in_every_partition(ring, &|scene| {
-        (1..5).map(|at| get(scene, 0, request(0, at), 1)).collect()
+        scene.begin(0, request(0, 1), 6);
+        let mut items = vec![get(scene, 0, request(1, 1), 1)];
+        items.extend((2..5).map(|at| get(scene, 0, request(0, at), 1)));
+        items
     });
     assert_eq!(count, 8);
     assert_eq!(
@@ -1404,8 +1427,8 @@ fn a_reply_ring_smaller_than_the_datagram_drops_the_excess_replies_in_every_part
     assert_eq!(lone.slots[0][0], (Some(1), true, Some(4)));
 }
 
-/// Mechanisms indexed by receive slot keep their work between packed datagrams, beside a refusal inside each. Each
-/// peer's two hits name one wire slot under two generations, so the second meets a busy slot. Peer 0 sends its two
+/// Mechanisms indexed by receive slot keep their work between packed datagrams, beside a refusal inside each.
+/// Peer 0 sends its two
 /// hits and two ACKs; peer 1 sends a WHO HOLDS, a PROBE and its two hits. In every partition the two ACKs are tagged
 /// as one pair, the first question is answered with a HOLDER and the second is declined behind it, each peer's
 /// first hit starts its read and its second is refused `RequestPressure`.
@@ -1413,7 +1436,12 @@ fn a_reply_ring_smaller_than_the_datagram_drops_the_excess_replies_in_every_part
 fn an_ack_pair_and_two_questions_between_packed_datagrams_keep_their_handling() {
     use super::owner::tests::{query_body, session_header, token};
     let (lone, count) = equal_in_every_partition(config(8), &|scene| {
-        let mut items: Vec<Item> = (1..3).map(|at| get(scene, 0, request(0, at), 1)).collect();
+        scene.begin(0, request(0, 1), 6);
+        scene.begin(1, request(0, 1), 8);
+        let mut items = vec![
+            get(scene, 0, request(1, 1), 1),
+            get(scene, 0, request(0, 2), 1),
+        ];
         for slot in 2..4 {
             let ack = ack(scene, 0, request(slot, 1));
             items.push(Item::Lone(0, scene.sealed(0, &ack, &[], |_| {})));
@@ -1423,19 +1451,22 @@ fn an_ack_pair_and_two_questions_between_packed_datagrams_keep_their_handling() 
             let header = session_header(scene, 1, kind, body.len());
             items.push(Item::Lone(1, scene.sealed(1, &header, &body, |_| {})));
         }
-        items.extend((1..3).map(|at| get(scene, 1, request(0, at), 1)));
+        items.extend([
+            get(scene, 1, request(1, 1), 1),
+            get(scene, 1, request(0, 2), 1),
+        ]);
         items
     });
     assert_eq!(count, 4);
     assert_eq!(lone.paired, 2);
     assert_eq!(lone.serve.stale_acks, 2);
     let pressure = Status::RequestPressure as u16;
-    assert_eq!(lone.sent[0], [(Kind::Error, request(0, 2), pressure, 1)]);
+    assert_eq!(lone.sent[0], [(Kind::Error, request(0, 2), pressure, 2)]);
     assert_eq!(
         lone.sent[1],
         [
-            (Kind::Holder, 0, 0, 2),
-            (Kind::Error, request(0, 2), pressure, 1)
+            (Kind::Holder, 0, 0, 3),
+            (Kind::Error, request(0, 2), pressure, 2)
         ],
         "the HOLDER carries the question's sequence and leaves ahead of the refusal"
     );
@@ -1705,10 +1736,11 @@ fn frames_that_straddle_the_replay_window_are_cut_at_its_edge_in_every_partition
 /// One poll handles `batch` packed datagrams of eight frames: eight datagrams, four from each peer, raise
 /// `get_frames` by 64 in the receiving poll. Each datagram names its peer's four wire slots twice, under two
 /// successive generations, so a peer's four datagrams name each slot eight times. All 64 frames reach the serve
-/// core, which admits four GETs within each peer's share of four and refuses the other 28 of each peer
-/// `RequestPressure`; lookups stop at the two shares, and no receive lease stays held. Each peer's reply ring takes
-/// as many refusals as it has entries and drops and counts the rest. The volume's read commands go to the first
-/// hits in the receiving poll, and the hits behind them submit theirs on later polls.
+/// core, which fills each peer's four-GET share. The next generation on each slot supersedes
+/// the hit there, and the core refuses the other 28 frames of each peer `RequestPressure`: a superseded record
+/// counts against its peer's share during the receiving poll. Each peer's reply ring takes
+/// as many refusals as it has entries and drops and counts the rest. The volume submits five reads in the
+/// receiving poll. Newer generations supersede the other three hits while they wait for submission.
 #[test]
 fn one_poll_handles_batch_packed_datagrams_of_eight_frames() {
     windowed(8, 8, |mut scene| {
@@ -1745,11 +1777,19 @@ fn one_poll_handles_batch_packed_datagrams_of_eight_frames() {
             (all, batch as u64, 0)
         );
         let shares = 2 * u64::from(config(8).peer_requests);
+        let commands = super::window_tests::READ_COMMANDS as u64;
         assert_eq!(scene.owner.lookups() - lookups, shares);
-        assert_eq!(u64::from(scene.owner.census().live()), shares);
+        assert_eq!(u64::from(scene.owner.census().live()), commands);
         assert_eq!(scene.owner.held_receive_leases(), 0);
         assert!(scene.owner.preparation_is_empty());
         let served = scene.owner.serve_report();
+        assert_eq!(
+            (
+                served.requests - serve.requests,
+                served.superseded - serve.superseded
+            ),
+            (shares, shares)
+        );
         let pressure = &served.refused_pressure;
         let refused = pressure.peer + pressure.table + pressure.busy
             - serve.refused_pressure.peer
@@ -1775,9 +1815,10 @@ fn one_poll_handles_batch_packed_datagrams_of_eight_frames() {
             "the receiving poll submits a first command for as many hits as the volume has read commands"
         );
         scene.turns(40);
-        assert!(
-            submitted(&scene.control) - reads >= shares as usize,
-            "the hits that waited for a read command submit theirs with no further GET"
+        assert_eq!(
+            submitted(&scene.control) - reads,
+            super::window_tests::READ_COMMANDS,
+            "the superseded hits that waited for a read command submit none"
         );
     });
 }

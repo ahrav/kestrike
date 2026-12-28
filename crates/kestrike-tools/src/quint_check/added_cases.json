@@ -218,6 +218,11 @@
 {"family": "detect", "name": "detect-mutant-brake-ignores-the-observer", "after": "detect-mutant-one-vote-nominates"},
 {"family": "coverage", "name": "coverage-replay", "after": "coverage-mutant-repeat-before-fenced"},
 {"family": "prefix", "name": "prefix-replay", "after": "prefix-mutant-timeout-frees-slot"},
+{"family": "identity", "name": "identity-reach-witnessSuperseded", "after": "identity-reach-witnessWrongOperationRow"},
+{"family": "identity", "name": "identity-reach-witnessBusyOnPut", "after": "identity-reach-witnessSuperseded"},
+{"family": "identity", "name": "identity-run-superseded", "after": "identity-run-replacement-reached"},
+{"family": "identity", "name": "identity-run-superseded-reached", "after": "identity-run-superseded"},
+{"family": "identity", "name": "identity-mutant-supersede-keeps-binding", "after": "identity-mutant-ExactRelease"},
 {"family": "preserve", "name": "preserve-replay", "after": "preserve-mutant-fallback-keeps-cold-cut"}
 ]
 }

@@ -337,7 +337,7 @@ fn the_cores_complete_over_the_simulator_under_each_fault_class() {
     for (name, faults) in classes() {
         let mut reports = Vec::new();
         for _ in 0..2 {
-            let (mut owner, mut client, net) = network(64, 8384, 7, [faults; 2]);
+            let (mut owner, mut client, net) = network(64, 8384, 11, [faults; 2]);
             let Exchange {
                 outcome,
                 bytes,

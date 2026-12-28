@@ -470,6 +470,8 @@ mod stale_session_data_tests;
 #[cfg(test)]
 mod status_literal_tests;
 #[cfg(test)]
+mod superseded_get_tests;
+#[cfg(test)]
 mod tag_input_tests;
 #[cfg(test)]
 mod tag_reference;

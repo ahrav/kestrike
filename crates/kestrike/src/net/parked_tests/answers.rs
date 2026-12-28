@@ -1099,11 +1099,12 @@ fn a_requests_end_leaves_the_queued_answer_of_its_peers_other_parked_request() {
 
 /// A parked GET's answers and its wake under the one-token pacer. Three
 /// duplicates and a GET of another key arrive in one receive step: the
-/// duplicates share one answer, which takes the pacer's token, and the
-/// other GET's START takes the next, 25 turns behind it. Then the fill
+/// duplicates share one answer, which takes the pacer's token. The other
+/// GET's DATA takes the next pacing token, 25 turns after the PARKED answer
+/// takes its token. Then the fill
 /// publishes while a duplicate arrives in every turn, so an answer stands
-/// queued in the turn of the wake: the wake empties it, and the read's
-/// START is the next frame toward the reader, with no PARKED frame behind.
+/// queued in the turn of the wake. The wake drains the queued PARKED answer,
+/// and DATA leaves for the reader next.
 fn a_paced_wake() {
     scene_with(PACED, &PRINCIPALS, |mut scene| {
         let (put, object) = open_upload(&mut scene);
@@ -1127,8 +1128,8 @@ fn a_paced_wake() {
         assert!(
             sent.len() == 2
                 && answers(&sent[0], at)
-                && (sent[1].kind, sent[1].request) == (Kind::Start, hit),
-            "a round's duplicates of a parked GET take one pacing token, and the START of the peer's other GET the next: {sent:?}"
+                && (sent[1].kind, sent[1].request) == (Kind::Data, hit),
+            "a round's duplicates of a parked GET take one pacing token, and the DATA of the peer's other GET the next: {sent:?}"
         );
         assert_eq!(
             counts(&scene, &before),
@@ -1163,10 +1164,9 @@ fn a_paced_wake() {
         sent.extend(sent_in(&mut scene, 60));
         assert!(
             held == 1
-                && (sent.first())
-                    .is_some_and(|sent| (sent.kind, sent.request) == (Kind::Start, at))
+                && (sent.first()).is_some_and(|sent| (sent.kind, sent.request) == (Kind::Data, at))
                 && sent.iter().all(|sent| sent.kind != Kind::Parked),
-            "the wake empties the answer queued in its turn ({held}), and the read's START leaves next: {sent:?}"
+            "the wake empties the answer queued in its turn ({held}), and the read's DATA leaves next: {sent:?}"
         );
     });
 }
@@ -1177,9 +1177,9 @@ fn a_parked_gets_answers_take_one_pacing_token_a_round_and_none_behind_its_wake(
 }
 
 /// The planted owner queues an answer for each of the three duplicates, so
-/// the answers take the pacer's next token ahead of the other GET's START.
+/// the answers take the pacer's next token ahead of the other GET's DATA.
 #[test]
-#[should_panic(expected = "the START of the peer's other GET the next")]
+#[should_panic(expected = "the DATA of the peer's other GET the next")]
 fn negative_control_an_owner_that_queues_an_answer_for_each_frame_fails_the_paced_wake() {
     PLANT.with(|plant| plant.set(Plant::AnswerEach));
     a_paced_wake();

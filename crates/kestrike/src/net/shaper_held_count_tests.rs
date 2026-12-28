@@ -157,7 +157,7 @@ fn stepped(rise: bool, between: Between) -> Seen {
 /// The rate R that one interval of the loaded core's egress is cut to. Every test of the core shares it.
 fn cut_rate() -> u64 {
     let wire = |carried: u64| (FRAME_OVERHEAD + HEADER_LEN) as u64 + carried;
-    first_cut(2 * (wire(0) + u64::from(FRAGMENTS) * wire(8192)))
+    first_cut(2 * u64::from(FRAGMENTS) * wire(8192))
 }
 
 /// After one rise shapes the core at R, strictly inside the floor and the ceiling, a count that

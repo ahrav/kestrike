@@ -62,12 +62,12 @@ fn probe(core: &mut Core<Chunk>, request: &Header, times: &[u64]) -> Vec<Probe> 
 }
 
 /// The probes a cached `terminal` with horizon `horizon_us` answers: a replay before the horizon, silence from it on.
-fn expected(times: &[u64], horizon_us: u64, terminal: (Kind, u16)) -> Vec<Probe> {
+fn expected(times: &[u64], horizon_us: u64, terminal: Option<(Kind, u16)>) -> Vec<Probe> {
     times
         .iter()
         .map(|&now_us| {
             if now_us < horizon_us {
-                (now_us, GetOutcome::Replayed, vec![terminal])
+                (now_us, GetOutcome::Replayed, terminal.into_iter().collect())
             } else {
                 (now_us, GetOutcome::Dropped, Vec::new())
             }
@@ -108,12 +108,12 @@ fn a_get_completed_early_replays_until_its_deadline_plus_the_linger() {
     core.chunk(id, manifest, 0..100, payload(100).into(), &[], 0);
     core.read_done(id, ReadEnd::Complete(manifest), 0);
     let first = poll(&mut core, 0);
-    if first != [(Kind::Start, 0), (Kind::Data, 0)] {
+    if first != [(Kind::Data, 0)] {
         premises.push(format!("the transfer sent {first:?}"));
     }
     core.ack(session(2), &ack(&request, &manifest, 1, 3), end_us);
     let last = poll(&mut core, end_us);
-    if last != [(Kind::Complete, 0)] || !core.is_ended(id) {
+    if !last.is_empty() || !core.is_ended(id) {
         premises.push(format!("the final ACK at {end_us} sent {last:?}"));
     }
     core.release_drained(|_| true);
@@ -127,8 +127,8 @@ fn a_get_completed_early_replays_until_its_deadline_plus_the_linger() {
     );
     assert_eq!(
         probes,
-        expected(&times, horizon_us, (Kind::Complete, 0)),
-        "the cached COMPLETE answers while now_us < max(deadline_us, end_us) + linger_us"
+        expected(&times, horizon_us, None),
+        "a duplicate counts as a replay while now_us < max(deadline_us, end_us) + linger_us"
     );
 }
 
@@ -172,7 +172,11 @@ fn a_get_ended_after_its_deadline_replays_until_its_end_plus_the_linger() {
     );
     assert_eq!(
         probes,
-        expected(&times, horizon_us, (Kind::Error, Status::TimedOut as u16)),
+        expected(
+            &times,
+            horizon_us,
+            Some((Kind::Error, Status::TimedOut as u16))
+        ),
         "the cached ERROR answers while now_us < max(deadline_us, end_us) + linger_us"
     );
 }
