@@ -4790,8 +4790,9 @@ the tree holds it. The driver runs a kind's seeded tape against a cache through 
 interface, compares every returned byte with content it generates itself, and writes a samples file
 of form 2. Reading that file into `MEASURE` lines is the work of the pair's measuring command, a tool
 of its own ([The tool measure-pair](#the-tool-measure-pair)). The tool's usage text states the plan's
-seven lines, the dry run on the stand-in client, what the header, the phase lines and the rows of the
-samples file hold, the read limits and the exit statuses 0, 1 and 2. The tool takes no `--help`: a
+seven lines, the dry run on the stand-in client, the last members of the samples file's header and of
+a row, what a phase line holds behind its stamp, the read limits and the exit statuses 0, 1 and 2;
+`samples.rs` states the file's whole form. The tool takes no `--help`: a
 command line it cannot read, that word among them, prints its cause and the whole usage text on
 standard error and exits 2.
 
