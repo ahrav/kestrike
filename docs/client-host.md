@@ -126,6 +126,24 @@ the host. That is one run on one host and no peak. A start
 records the drop across its environment's stage as `share` in its `end`
 record.
 
+On a host with no guest IOMMU nothing pins these pages, and the network
+device keeps the physical address of each. Such a host runs with two
+settings, under which its kernel moves no huge page by itself. A start
+refuses the host without them, at exit status 1 and ahead of every stage.
+Its line starts `the start failed: Dma(` and holds
+`no IOMMU pins a huge page here`, what stood and the act:
+
+- the kernel has no contiguous memory: take `numa_cma=` off the kernel's
+  command line, add `cma=0` there and boot the host. `CmaTotal` of
+  `/proc/meminfo` then reads `0 kB`;
+- the kernel offlines no page softly: `vm.enable_soft_offline = 0` in a file
+  under `/etc/sysctl.d`, and `sysctl -w vm.enable_soft_offline=0` for the
+  boot that runs.
+
+"A host whose kernel can move its huge pages" in
+`docs/runbooks/failover/RB-bind-volume.md` holds the order for a host that
+already stands. A host with a guest IOMMU needs neither setting.
+
 The counts are the host's. They show a start's own pages only while each
 pool keeps its size (`nr_hugepages`), holds and allows no surplus page
 (`surplus_hugepages` and `nr_overcommit_hugepages` of 0), and no other user
