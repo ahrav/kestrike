@@ -3,10 +3,10 @@
 //! out of resident storage: the key's write, and the eviction its publication would force, never happen.
 //!
 //! The rule is the cache-on-second-hit rule of content delivery (Maggs and Sitaraman, *Algorithmic Nuggets in
-//! Content Delivery*, SIGCOMM CCR 45(3), 2015, section 4), held in the doorkeeper form with its aging by reset
-//! (Einziger, Friedman and Manes, *TinyLFU: A Highly Efficient Cache Admission Policy*, ACM ToS 13(4), 2017,
-//! section 3.4) over blocks of one word (Putze, Sanders and Singler, *Cache-, Hash- and Space-Efficient Bloom
-//! Filters*, WEA 2007).
+//! Content Delivery*, SIGCOMM CCR 45(3), 2015), held in the doorkeeper form with its aging by reset
+//! (Einziger, Friedman and Manes, *TinyLFU: A Highly Efficient Cache Admission Policy*, ACM ToS 13(4), 2017)
+//! over blocks of one word (Putze, Sanders and Singler, *Cache-, Hash- and Space-Efficient Bloom Filters*,
+//! WEA 2007).
 //!
 //! Invariants owned by this module:
 //!
