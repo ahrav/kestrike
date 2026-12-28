@@ -1286,7 +1286,7 @@ impl<P: Platform> Storage<P> {
             Stepped::Named => evicted.commit != Some(Commit::Contended),
             Stepped::Waiting | Stepped::Allowance | Stepped::Resting => true,
         };
-        let refused = evicted.commit == Some(Commit::History);
+        let refused = matches!(evicted.commit, Some(Commit::History | Commit::Replacing));
         report.more_work |= match stepped {
             Stepped::Passing => true,
             Stepped::Named => !refused,

@@ -3,7 +3,7 @@
 use std::sync::atomic::Ordering;
 
 use super::IO_UNIT;
-use super::attempt_tests::invalidate;
+use super::attempt_tests::{begin, invalidate};
 use super::budget::WorkBudget;
 use super::config::StorageConfig;
 use super::evict::{Admit, Commit};
@@ -480,6 +480,34 @@ fn a_window_s_victim_that_the_journal_refuses_leaves_the_call_with_no_more_work(
         evicted_by(&storage, 60),
         2,
         "the same window goes on once the journal takes its records"
+    );
+    assert_eq!(missing(&storage, 1..=31), [9, 10, 11, 12, 21, 26]);
+    assert_eq!(runs(&storage), (7, 4, 0), "units 8 to 11 are one run");
+}
+
+#[test]
+fn a_window_s_victim_whose_key_a_live_put_replaces_leaves_the_call_with_no_more_work() {
+    let storage = filled(&[11, 12, 21, 26]);
+    refuse_four(&storage);
+    let attempt = begin(&storage, &key(10)).unwrap();
+    for call in 0..3 {
+        let report = maintain(&storage);
+        assert_eq!(
+            (report.replacing, report.evicted),
+            (1, 0),
+            "call {call}: the window's first victim, the resident of unit 9, is named again and its commit refused: {report:?}"
+        );
+        assert!(
+            report.headroom.done && !report.more_work,
+            "call {call}: a victim under a live PUT is no work a turn's next call can do: {report:?}"
+        );
+    }
+    assert_eq!(missing(&storage, 1..=31), [11, 12, 21, 26]);
+    attempt.abort();
+    assert_eq!(
+        evicted_by(&storage, 60),
+        2,
+        "the same window goes on once the PUT ends"
     );
     assert_eq!(missing(&storage, 1..=31), [9, 10, 11, 12, 21, 26]);
     assert_eq!(runs(&storage), (7, 4, 0), "units 8 to 11 are one run");
