@@ -5257,25 +5257,30 @@ fn a_peer_waits_behind_its_own_draining_records_with_one_get_for_each() {
 }
 
 #[test]
-fn releases_admit_a_peer_s_waiting_gets_in_wire_slot_order() {
-    let mut core = core();
-    let requests = [get(0, 0, 1), get(1, 0, 1)];
-    let ids = requests.map(|request| started(&mut core, &request, 1));
-    for request in requests {
-        let cancel = Header {
-            kind: Kind::Cancel,
-            status: Status::Cancelled as u16,
-            ..request
-        };
-        core.cancel(session(1), &cancel, 1);
+fn releases_admit_a_peer_s_waiting_gets_by_deadline_and_by_wire_slot_at_a_tie() {
+    for (second_us, order) in [(8, [5, 3]), (7, [3, 5])] {
+        let mut core = core();
+        let requests = [get(0, 0, 1), get(1, 0, 1)];
+        let ids = requests.map(|request| started(&mut core, &request, 1));
+        for request in requests {
+            let cancel = Header {
+                kind: Kind::Cancel,
+                status: Status::Cancelled as u16,
+                ..request
+            };
+            core.cancel(session(1), &cancel, 1);
+        }
+        assert_eq!(core.get(session(1), &get(5, 0, 1), 7), GetOutcome::Waiting);
+        let second = core.get(session(1), &get(3, 0, 1), second_us);
+        assert_eq!(second, GetOutcome::Waiting);
+        for (id, slot) in ids.into_iter().zip(order) {
+            assert_eq!(core.release_at(9, |ended| ended == id), 1);
+            let handed = core.take_woken().map(|(id, ..)| id);
+            assert!(handed.is_some(), "each release admits one GET");
+            let bound = core.requests.slot(PeerId(0), slot).unwrap().active;
+            assert_eq!(bound, handed, "second GET at {second_us}: slot {slot}");
+            assert_eq!(core.take_woken(), None);
+        }
+        core.check_indexes();
     }
-    assert_eq!(core.get(session(1), &get(5, 0, 1), 7), GetOutcome::Waiting);
-    assert_eq!(core.get(session(1), &get(3, 0, 1), 8), GetOutcome::Waiting);
-    for (id, deadline_us) in [(ids[0], 100_008), (ids[1], 100_007)] {
-        assert_eq!(core.release_at(9, |ended| ended == id), 1);
-        let handed = core.take_woken().map(|(_, _, _, deadline_us)| deadline_us);
-        assert_eq!(handed, Some(deadline_us));
-        assert_eq!(core.take_woken(), None);
-    }
-    core.check_indexes();
 }

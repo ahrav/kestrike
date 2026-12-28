@@ -1287,10 +1287,11 @@ impl ServeCore {
         let Some(row) = self.cell(peer, 0) else {
             return;
         };
-        for at in row..row + self.config.slots as usize {
-            let Some(ask) = self.waiting[at] else {
-                continue;
-            };
+        let cells = row..row + self.config.slots as usize;
+        while let Some((_, at, ask)) = (cells.clone())
+            .filter_map(|at| self.waiting[at].map(|ask| (ask.deadline_us, at, ask)))
+            .min_by_key(|&(deadline_us, at, _)| (deadline_us, at))
+        {
             let places = self.gets < self.read_backed
                 && self.peer_gets[usize::from(peer.0)] < self.get_places;
             if ask.deadline_us > now_us && !places {
