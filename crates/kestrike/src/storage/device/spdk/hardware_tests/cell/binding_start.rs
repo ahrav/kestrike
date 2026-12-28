@@ -2433,6 +2433,7 @@ impl Journal {
     pub(crate) fn planned(
         _layout: crate::failover::records::Layout,
         _storage: &Storage<TestPlatform>,
+        _facts: Option<&crate::storage::AttachFacts>,
     ) -> Option<super::journal::Planned> {
         None
     }

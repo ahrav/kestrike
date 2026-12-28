@@ -3607,6 +3607,7 @@ const REPLACEMENTS: [(&str, &str, &str); 78] = [
             "    pub(crate) fn planned(\n",
             "        _layout: crate::failover::records::Layout,\n",
             "        _storage: &Storage<TestPlatform>,\n",
+            "        _facts: Option<&crate::storage::AttachFacts>,\n",
             "    ) -> Option<super::journal::Planned> {\n",
             "        None\n",
             "    }\n",

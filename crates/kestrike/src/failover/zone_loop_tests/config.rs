@@ -567,7 +567,7 @@ fn the_first_failed_check_in_the_documented_order_names_the_refusal() {
                 c.report_period_us = 3_000_000;
                 c.tick_us = 3_000_001;
             },
-            ConfigRefusal::Tick,
+            ConfigRefusal::ReportPeriod,
         ),
         (
             |c| {

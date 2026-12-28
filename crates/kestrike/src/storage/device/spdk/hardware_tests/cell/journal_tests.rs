@@ -767,6 +767,31 @@ fn filled_to_the_end(keys: u64, every: u64) -> (u64, Option<String>, (u64, u64, 
 }
 
 #[test]
+fn a_journal_runs_under_the_bounds_that_the_host_s_plan_holds_for_its_device_s_kind() {
+    use crate::host::plan::planned_suffix;
+    use crate::storage::volume_fixture::facts_for;
+    let shape = planned_shape(400);
+    let storage = shape.storage(false).unwrap();
+    let layout = shape.admitted().unwrap();
+    let under = |word: Option<&str>| {
+        let facts = word.map(|word| {
+            let mut facts = facts_for(shape.bytes, 131_072);
+            (facts.kind, _) = crate::host::plan::planned_shape(word);
+            facts
+        });
+        let (_, bounds, _) = Journal::planned(layout, &storage, facts.as_ref()).unwrap();
+        bounds
+    };
+    for word in ["ebs", "nvme", "hdd"] {
+        assert_eq!(under(Some(word)), planned_suffix(word), "{word}");
+    }
+    let nvme = under(Some("nvme"));
+    let stated = (nvme.limits.uncertified, nvme.step, nvme.margin, nvme.limits.flush_ns);
+    assert_eq!(stated, (256, 256, 128, 250_000));
+    assert_eq!(under(None), planned_suffix("ebs"));
+}
+
+#[test]
 fn a_small_room_fills_ahead_of_a_large_region_and_a_small_region_ahead_of_the_room() {
     let (acked, ended, (head, bound, start), region) = filled_to_the_end(50_000, 64);
     assert_eq!(ended.as_deref(), Some("journal-full: room"));

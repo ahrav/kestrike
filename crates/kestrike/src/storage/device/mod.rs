@@ -217,6 +217,7 @@ pub use reservation::{
     parse_extended_report, report_exhid,
 };
 pub(crate) use shape::ShapeHeld;
+pub(crate) use shape::WALK_SLOTS_MOST;
 pub use shape::{
     AttachShape, DriverGrant, HostGrant, PUTS_MAX, ReportShare, ShapeMember, ShapeRefusal, Shaped,
 };
@@ -224,6 +225,8 @@ pub use shape::{
 pub use spdk::BoundClaim;
 #[cfg(test)]
 pub use spdk::CanaryError;
+#[cfg(any(test, kestrike_lab))]
+pub(crate) use spdk::QuietCertificate;
 pub use spdk::connect;
 #[cfg(all(feature = "measure", not(test)))]
 #[doc(hidden)]
@@ -244,6 +247,8 @@ pub use spdk::{
     StatisticsFailure, StatisticsHandle, StatisticsReceipt,
 };
 pub(crate) use spdk::{MAX_COMMAND, Native, Spdk};
+#[cfg(any(test, kestrike_lab))]
+pub use spdk::{MarkAhead, marked_ahead, quiet_boot};
 pub(crate) use spdk::{Unattached, attaches_binding, recorded_identity, unattached};
 pub use status::{Classification, ControllerEvent, DeviceStatus};
 pub use table::{

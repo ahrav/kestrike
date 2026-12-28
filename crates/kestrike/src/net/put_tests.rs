@@ -7080,6 +7080,114 @@ fn a_prepare_short_of_the_clean_reserve_counts_under_its_part() {
     });
 }
 
+/// Over the storage of the case above, with maintenance idle, a third PREPARE of the largest body waits one unit short of the clean reserve. The invalidation of one published object then retires its charge, which is the whole retired allowance, so each later claim of the waiter meets retired pressure.
+#[test]
+fn a_waiting_claim_at_the_retired_allowance_waits_on_and_claims_once_the_retired_units_return() {
+    const UNITS: u64 = 130;
+    let storage = storage_marked(UNITS as usize, |largest| {
+        UNITS - (u64::from(PUTS) + 1) * largest
+    });
+    let idle = OwnerConfig {
+        maintain_work: 0,
+        caller_maintains: true,
+        ..OWNER
+    };
+    scene_over(storage, idle, &PRINCIPALS, |mut scene| {
+        for (generation, name) in [(1, 6), (2, 7)] {
+            let object = payload(BODY_CAP as usize, u64::from(name));
+            publish_upload(&mut scene, request(1, generation), name, &object);
+            scene
+                .storage
+                .service_fills(
+                    crate::index::ShardIndex(0),
+                    3,
+                    &mut WorkBudget::new(1 << 10),
+                )
+                .unwrap();
+        }
+        let at = request(1, 3);
+        let serial = scene.begin(1, at, 10);
+        let header = scene.frame(
+            1,
+            Kind::PutPrepare,
+            at,
+            10,
+            prepare(serial, BODY_CAP, 1_000),
+        );
+        scene.inject(1, &header);
+        scene.polls(2);
+        let before = scene.owner.put_report();
+        let replies = |scene: &mut Scene<'_, '_>| -> Vec<_> {
+            let replies = scene.replies(1);
+            replies
+                .iter()
+                .map(|reply| (reply.kind, error(reply)))
+                .collect()
+        };
+        assert_eq!(
+            (replies(&mut scene), before.run_waiters),
+            (vec![], 1),
+            "premise: the claim waits one unit short of the clean reserve: {before:?}"
+        );
+        scene
+            .owner
+            .invalidate(&key(6), 4, &mut WorkBudget::new(1 << 12))
+            .unwrap();
+        let domain = scene.storage.domain_report().unwrap();
+        assert_eq!(
+            domain.retired_units, domain.retired_limit,
+            "premise: the removal spent the retired allowance while the claim waits: {domain:?}"
+        );
+        scene.polls(3);
+        let report = scene.owner.put_report();
+        assert_eq!(
+            (replies(&mut scene), report.run_waiters, scene.live()),
+            (vec![], 1, 1),
+            "each claim of the waiter meets retired pressure, and it waits on for the units' return, as \
+             a waiting placement does; the wrong form ends it StoragePressure at that claim: {report:?}"
+        );
+        assert_eq!(
+            (
+                report.run_waits,
+                report.reserve_refused,
+                refusal_parts(&report)
+            ),
+            (
+                before.run_waits + 3,
+                before.reserve_refused,
+                refusal_parts(&before)
+            ),
+            "one run wait a poll and no refusal: {report:?}"
+        );
+        for _ in 0..64 {
+            if scene.storage.domain_report().unwrap().retired_units == 0 {
+                break;
+            }
+            scene
+                .storage
+                .maintain(&mut WorkBudget::new(1 << 12))
+                .unwrap();
+        }
+        assert_eq!(
+            scene.storage.domain_report().unwrap().retired_units,
+            0,
+            "premise: maintenance returned the retired units"
+        );
+        scene.polls(2);
+        let report = scene.owner.put_report();
+        assert_eq!(
+            (replies(&mut scene), report.run_waiters, scene.live()),
+            (vec![(Kind::PutReady, None)], 0, 1),
+            "the waiter claims once the retired units are free: {report:?}"
+        );
+        assert_eq!(
+            (report.reserve_refused, refusal_parts(&report)),
+            (before.reserve_refused, refusal_parts(&before)),
+            "{report:?}"
+        );
+    });
+}
+
 /// An unformatted recovery owner keeps READY and payload work withheld.
 #[test]
 fn recovering_withholds_ready_and_put_under_received_client_traffic() {
@@ -12434,7 +12542,7 @@ fn two_peers_that_ask_for_one_entry_each_keep_their_own_refused_invalidated() {
     });
 }
 
-/// A pair still held when its asker's session ends leaves no kept answer, at reply rings of one. Two INVALIDATEs of each peer stand held, peer 0's first, while peer 1's session is replaced, or while every session ends with no successor; where it was replaced ahead of the write, peer 1's new session then sends a fifth INVALIDATE. One page write acknowledges them all and no pair stays held. In a third row the write is begun first and peer 1's session is replaced while it is in flight, as a write that runs across polls meets it, and the write's reply is applied behind the replacement. A ring takes each peer's first INVALIDATED, and the send round discards those of an ended session by their epoch. Of the refused answers the owner keeps those of an active session alone, each read by its own asker as the reply is applied: peer 0's and the new session's where peer 1 was replaced, and none where every session ended. No answer of an ended session holds a place or reaches peer 1, which receives the INVALIDATED of its new session's request where it has one. The write and the polls behind it count no dropped reply: the refused answer of an ended session is dropped uncounted.
+/// A pair still held when its asker's session ends leaves no kept answer, at reply rings of one. Two INVALIDATEs of each peer stand held, peer 0's first, while peer 1's session is replaced, or while every session ends with no successor; where it was replaced ahead of the write, peer 1's new session then sends a fifth INVALIDATE. One page write acknowledges them all and no pair stays held. In a third row the write is begun first and peer 1's session is replaced while it is in flight, as a write that runs across polls meets it, and the write's reply is applied behind the replacement. A ring takes the first INVALIDATED of each active session, each read by its own asker as the reply is applied, and the owner keeps the answers a ring refuses: peer 0's second in the two rows where peer 1 was replaced, and none where every session ended. The new session's answer finds peer 1's ring free. No answer of an ended session holds a place or reaches peer 1, which receives the INVALIDATED of its new session's request where it has one. The write and the polls behind it count no dropped reply: the answer of an ended session is dropped uncounted.
 #[test]
 fn an_invalidated_of_a_session_that_ended_while_its_pair_was_held_is_not_kept() {
     use super::owner_drain_tests::invalidated;
@@ -12467,7 +12575,7 @@ fn an_invalidated_of_a_session_that_ended_while_its_pair_was_held_is_not_kept() 
                 "replaced" => {
                     scene.reopen(1);
                     ask(&mut scene, 1, 5);
-                    let kept = vec![(PeerId(0), request(2, 1)), (PeerId(1), request(5, 1))];
+                    let kept = vec![(PeerId(0), request(2, 1))];
                     (kept, vec![request(5, 1)])
                 }
                 "replaced in flight" => {
