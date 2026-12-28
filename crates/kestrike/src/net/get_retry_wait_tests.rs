@@ -8,17 +8,13 @@
 //! core's retry counter rose: `ServeReport::retries` on the owner's transfer core (`serve_tests::Core`), and
 //! `FetchReport::{get_retries, ack_retries}` on the client's fetch core (`fetch_tests::Fetcher`).
 //!
-//! - Owner, no progress: START and two DATA fragments are sent at 0 and never acknowledged. The retries come
+//! - Owner, no progress: two DATA fragments are sent at 0 and never acknowledged. The retries come
 //!   at 1,000, 3,000, 7,000, 15,000 and 23,000.
 //! - Owner, progress: the same request retries at 1,000 and 3,000; an ACK at 4,500 advances the receipt base
 //!   to 1; the next retries come at 5,500 and 7,500, not at 7,000.
-//! - Client before START: a GET sent at 0 and never answered is resent at 1,000, 3,000, 7,000, 15,000, 23,000.
-//! - Client after START: a START at 0 with no DATA after it has the ACK resent at the same five times.
-//! - Client, progress: the GET is resent at 1,000 and 3,000; a START at 4,500 has the ACK resent at 5,500 and
-//!   7,500; DATA fragment 0 at 8,000 advances the base and has the ACK resent at 9,000 and 11,000.
 //!
 //! The gap ACKs, the hole resends and the PUT resends are outside these tests: no ACK here carries a receipt
-//! mask, and the one DATA fragment the client receives is the fragment at its base.
+//! mask, and each DATA fragment the client receives is the fragment at its base.
 //!
 //! Each run reads its result into plain values and lets its fixtures go before a test asserts, so a failure
 //! ends in the test's own result line.
@@ -125,7 +121,7 @@ fn owner_run(until_us: u64, ack_at: Option<u64>) -> OwnerRun {
     }
 }
 
-/// The owner's first poll sends START and both fragments, which is what the retries wait on.
+/// The owner's first poll sends both fragments, which is what the retries wait on.
 fn assert_owner_sent(run: &OwnerRun) {
     assert_eq!(
         run.first,
@@ -134,7 +130,7 @@ fn assert_owner_sent(run: &OwnerRun) {
     );
 }
 
-/// On the owner, a request whose START and fragments are never acknowledged retries after waits of R, 2R, 4R,
+/// On the owner, a request whose fragments are never acknowledged retries after waits of R, 2R, 4R,
 /// 8R and 8R: three doublings and no fourth.
 #[test]
 fn an_owner_without_progress_waits_r_2r_4r_8r_8r() {
@@ -187,10 +183,7 @@ fn client_poll(client: &mut Fetcher<'_>, now_us: u64) -> Vec<Header> {
     sent
 }
 
-/// Fetches one object whose GET goes out at 0, then steps the clock to `until_us`. With `start_at`, the START
-/// of a four-fragment object arrives at that time; with `data_at`, its fragment 0 arrives at that time. No
-/// other frame arrives and the application takes no fragment.
-fn client_run(until_us: u64, start_at: Option<u64>, data_at: Option<u64>) -> ClientRun {
+fn client_run(until_us: u64, first_at: Option<u64>, second_at: Option<u64>) -> ClientRun {
     let crc = Crc32c::detect();
     let pool = test_pool(8, 2).expect("a receive pool of eight boxes");
     let releases =
@@ -214,8 +207,8 @@ fn client_run(until_us: u64, start_at: Option<u64>, data_at: Option<u64>) -> Cli
     let get = client_poll(&mut client, 0)
         .pop()
         .expect("premise: the fetch sends a frame at 0");
-    let start = Header {
-        kind: Kind::Start,
+    let hit = Header {
+        kind: Kind::Data,
         allocation: 9,
         total: 4 * 8192,
         body_len: 4 * 8192,
@@ -229,18 +222,16 @@ fn client_run(until_us: u64, start_at: Option<u64>, data_at: Option<u64>) -> Cli
     let mut ack_retries = Vec::new();
     let mut now = 0;
     loop {
-        if start_at == Some(now) {
-            client.start(SESSION, &start, now);
-        }
-        if data_at == Some(now) {
-            let header = Header {
-                kind: Kind::Data,
-                index: 0,
-                offset: 0,
-                ..start
-            };
-            let bytes = datagram(crc, header, SESSION.epoch, 1, [&[0u8; 8192], &[]]);
-            client.data(SESSION, &header, lease_of(&pool, &bytes), now);
+        for (index, at) in [(0, first_at), (1, second_at)] {
+            if at == Some(now) {
+                let header = Header {
+                    index,
+                    offset: u64::from(index) * 8192,
+                    ..hit
+                };
+                let bytes = datagram(crc, header, SESSION.epoch, 1, [&[0u8; 8192], &[]]);
+                client.data(SESSION, &header, lease_of(&pool, &bytes), now);
+            }
         }
         let before = client.report();
         client.tick(now);
@@ -265,9 +256,8 @@ fn client_run(until_us: u64, start_at: Option<u64>, data_at: Option<u64>) -> Cli
     }
 }
 
-/// On the client, a GET that no START answers is resent after waits of R, 2R, 4R, 8R and 8R.
 #[test]
-fn a_client_before_start_waits_r_2r_4r_8r_8r() {
+fn a_client_before_its_first_fragment_waits_r_2r_4r_8r_8r() {
     let run = client_run(24_000, None, None);
     assert_eq!(
         run.first,
@@ -281,13 +271,15 @@ fn a_client_before_start_waits_r_2r_4r_8r_8r() {
          since the last progress, three doublings at most; retries seen at {:?}",
         run.get_retries
     );
-    assert_eq!(run.ack_retries, [0u64; 0], "no ACK retry before START");
+    assert_eq!(
+        run.ack_retries, [0u64; 0],
+        "no ACK retry before a fragment binds the manifest"
+    );
     assert!(run.live, "five of eight attempts leave the request live");
 }
 
-/// On the client, a START at 0 that no DATA follows has its ACK resent after waits of R, 2R, 4R, 8R and 8R.
 #[test]
-fn a_client_after_start_waits_r_2r_4r_8r_8r() {
+fn a_client_after_its_first_fragment_waits_r_2r_4r_8r_8r() {
     let run = client_run(24_000, Some(0), None);
     assert_eq!(
         run.first,
@@ -301,15 +293,15 @@ fn a_client_after_start_waits_r_2r_4r_8r_8r() {
          since the last progress, three doublings at most; retries seen at {:?}",
         run.ack_retries
     );
-    assert_eq!(run.get_retries, [0u64; 0], "no GET retry after START");
+    assert_eq!(
+        run.get_retries, [0u64; 0],
+        "no GET retry after fragment 0 bound the manifest"
+    );
     assert!(run.live, "five of eight attempts leave the request live");
 }
 
-/// On the client, a START after two GET retries and a DATA fragment that advances the base after two ACK
-/// retries each restore the wait: the next retry comes one R after that progress, and the one after it 2R
-/// later.
 #[test]
-fn a_client_retries_one_interval_after_start_and_after_data_advances_its_base() {
+fn a_client_retries_one_interval_after_each_fragment_that_advances_its_base() {
     let run = client_run(12_000, Some(4_500), Some(8_000));
     assert_eq!(
         run.first,
@@ -322,8 +314,8 @@ fn a_client_retries_one_interval_after_start_and_after_data_advances_its_base() 
             [1_000, 3_000].as_slice(),
             [5_500, 7_500, 9_000, 11_000].as_slice()
         ),
-        "after GET retries at R and 3R the wait is 4R; START at 4,500 restores it to R, then 2R; DATA \
-         fragment 0 at 8,000 advances the base and restores it to R, then 2R"
+        "after GET retries at R and 3R the wait is 4R; DATA fragment 0 at 4,500 binds the manifest and restores it to R, then 2R; DATA \
+         fragment 1 at 8,000 advances the base and restores it to R, then 2R"
     );
-    assert!(run.live, "the request still owes three fragments");
+    assert!(run.live, "the request still owes two fragments");
 }
