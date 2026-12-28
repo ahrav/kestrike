@@ -1,7 +1,8 @@
 //! Named files in the owner's hugetlbfs directory retain pages the device can access.
 //!
 //! The kernel frees a hugetlbfs page when its file's last name, descriptor and mapping are gone, so a
-//! named file's pages stay allocated after the mapping process ends.
+//! named file retains its pages after the mapping process exits as long as the pool stays mounted and a
+//! directory entry names the file.
 //!
 //! Invariants:
 //!
@@ -29,6 +30,9 @@ use super::local_fs;
 use super::lock::OwnerLock;
 
 const PREFIX: &str = "kestrike-held-";
+
+/// The directory-length check reserves 34 bytes of the native library's 4,096-byte path budget.
+const LIBRARY_PATH: usize = 4096 - 34;
 
 /// The native library's start unlinks each unlocked entry of its hugepage directory whose name contains
 /// this text.
@@ -62,7 +66,8 @@ impl Held {
 impl fmt::Display for Held {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let Self { files, bytes } = self;
-        write!(f, "{files} files of {bytes} bytes")
+        let noun = if *files == 1 { "file" } else { "files" };
+        write!(f, "{files} {noun} of {bytes} bytes in length")
     }
 }
 
@@ -94,9 +99,31 @@ pub struct Standing {
     pub held: Held,
 }
 
+impl Standing {
+    fn none(path: PathBuf) -> Self {
+        let held = Held::default();
+        Self { path, held }
+    }
+}
+
+fn listed(dir: &HeldDirectory) -> io::Result<Vec<(OsString, u64)>> {
+    let names = dir.names_where(|_| true)?;
+    let sized = |name: OsString| {
+        let flags = libc::O_PATH | libc::O_NOFOLLOW;
+        let bytes = dir.entry(&name, flags, 0)?.metadata()?.len();
+        Ok((name, bytes))
+    };
+    names.into_iter().map(sized).collect()
+}
+
 impl fmt::Display for Standing {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{} stand in {}", self.held, self.path.display())
+        let verb = if self.held.files == 1 {
+            "stands"
+        } else {
+            "stand"
+        };
+        write!(f, "{} {verb} in {}", self.held, self.path.display())
     }
 }
 
@@ -121,8 +148,11 @@ fn own(above: &HeldDirectory, at: &Path, name: &OsStr) -> io::Result<(HeldDirect
     if found.uid() != fs::metadata("/proc/thread-self")?.uid() {
         return Err(refused(&path, "the directory belongs to another user"));
     }
-    if found.mode() & 0o7777 & !0o700 != 0 {
-        return Err(refused(&path, "the directory's mode exceeds 0700"));
+    if found.mode() & 0o077 != 0 {
+        return Err(refused(
+            &path,
+            "the directory grants its group or other users a right",
+        ));
     }
     if found.dev() != over.dev() {
         return Err(refused(
@@ -162,6 +192,32 @@ impl HeldStart {
         self.made.get()
     }
 
+    /// `directory_of` returns the start's directory when it resides on a hugetlbfs mount with `page`-byte pages.
+    pub fn directory_of(&self, page: u64) -> Result<&HeldMemory, String> {
+        let pool = self.pool.display();
+        let made = self.directory().map_err(|error| {
+            format!("the start's directory under the hugepage pool {pool}: {error}")
+        })?;
+        match made.page_bytes() {
+            Some(found) if found == page => Ok(made),
+            Some(found) => Err(format!(
+                "the hugepage pool {pool} is a mount of {found}-byte pages, and the arena takes \
+                 {page}-byte pages"
+            )),
+            None => Err(format!(
+                "the hugepage pool {pool} stands on a file system other than hugetlbfs, and the arena \
+                 takes {page}-byte hugepages"
+            )),
+        }
+    }
+
+    pub fn clear_behind(&self, released: bool) -> io::Result<Option<Held>> {
+        match (released, self.made.get()) {
+            (true, Some(made)) => made.clear_released().map(Some),
+            _ => Ok(None),
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn paged(mut self, page: u64) -> Self {
         self.page = Some(page);
@@ -189,6 +245,15 @@ fn started(pool: &Path, owner: &str) -> io::Result<HeldMemory> {
             .ok_or_else(|| io::Error::other("every directory number is taken"))?,
     };
     let name = OsString::from(next.to_string());
+    let long = at.as_os_str().len().saturating_add(name.len() + 1);
+    if long > LIBRARY_PATH {
+        let refused = format!(
+            "the start's directory {}/{} is {long} bytes long, and the native library takes {LIBRARY_PATH}",
+            at.display(),
+            name.display()
+        );
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, refused));
+    }
     make(&owner, &name)?;
     HeldMemory::opened(owner, &at, name)
 }
@@ -208,36 +273,26 @@ impl OwnerLock {
         })
     }
 
-    pub fn standing_held_memory(&self, pool: &Path) -> io::Result<(PathBuf, Vec<HeldMemory>)> {
+    pub fn held_standing(&self, pool: &Path) -> io::Result<Standing> {
         let owner = named(&self.directory().metadata()?);
+        let path = pool.join(&owner);
+        let absent = |error: &io::Error| error.kind() == io::ErrorKind::NotFound;
         let above = match HeldDirectory::open(pool) {
             Ok(above) => above,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                return Ok((pool.join(owner), Vec::new()));
-            }
+            Err(error) if absent(&error) => return Ok(Standing::none(path)),
             Err(error) => return Err(error),
         };
         let (owner, at) = match own(&above, pool, OsStr::new(&owner)) {
             Ok(opened) => opened,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                return Ok((pool.join(owner), Vec::new()));
-            }
+            Err(error) if absent(&error) => return Ok(Standing::none(path)),
             Err(error) => return Err(error),
         };
-        let mut starts = Vec::new();
-        for name in owner.names_where(|_| true)? {
-            starts.push(HeldMemory::opened(owner.try_clone()?, &at, name)?);
-        }
-        Ok((at, starts))
-    }
-
-    pub fn held_standing(&self, pool: &Path) -> io::Result<Standing> {
-        let (path, starts) = self.standing_held_memory(pool)?;
         let mut held = Held::default();
-        for start in starts {
-            let found = start.stands()?;
-            held.files = held.files.saturating_add(found.files);
-            held.bytes = held.bytes.saturating_add(found.bytes);
+        for name in owner.names_where(|_| true)? {
+            let (start, _) = own(&owner, &at, &name)?;
+            for (_, bytes) in listed(&start)? {
+                held = held.with(bytes);
+            }
         }
         Ok(Standing { path, held })
     }
@@ -268,7 +323,7 @@ impl HeldMemory {
     }
 
     pub fn stands(&self) -> io::Result<Held> {
-        let entries = self.entries()?;
+        let entries = listed(&self.0.held)?;
         Ok(entries
             .iter()
             .fold(Held::default(), |held, (_, bytes)| held.with(*bytes)))
@@ -301,11 +356,19 @@ impl HeldMemory {
         Ok(file)
     }
 
+    /// After an unlink fails, `clear_released` leaves the failed entry and directory in place and attempts
+    /// to unlink each remaining entry.
     pub fn clear_released(&self) -> io::Result<Held> {
         let mut removed = Held::default();
-        for (name, bytes) in self.entries()? {
-            self.0.held.unlink(&name)?;
-            removed = removed.with(bytes);
+        let mut first = None;
+        for (name, bytes) in listed(&self.0.held)? {
+            match self.0.held.unlink(&name) {
+                Ok(()) => removed = removed.with(bytes),
+                Err(error) => first = first.or(Some(error)),
+            }
+        }
+        if let Some(error) = first {
+            return Err(error);
         }
         let entry = CString::new(self.0.name.as_bytes())?;
         let above = self.0.above.as_fd().as_raw_fd();
@@ -314,16 +377,6 @@ impl HeldMemory {
             0 => Ok(removed),
             _ => Err(io::Error::last_os_error()),
         }
-    }
-
-    fn entries(&self) -> io::Result<Vec<(OsString, u64)>> {
-        let names = self.0.held.names_where(|_| true)?;
-        let sized = |name: OsString| {
-            let flags = libc::O_PATH | libc::O_NOFOLLOW;
-            let bytes = self.0.held.entry(&name, flags, 0)?.metadata()?.len();
-            Ok((name, bytes))
-        };
-        names.into_iter().map(sized).collect()
     }
 
     /// The returned handle uses the supplied hugetlbfs page size for the same ordinary directory.

@@ -1169,17 +1169,8 @@ impl<P: Platform> Stages<P> for Native {
     ) -> Result<Environment, EnvError> {
         // The log is kept whatever the initialization returned.
         let mut kept = self.log.is_some().then(String::new);
-        let env = match self.held.as_deref().map(HeldStart::directory) {
-            Some(Ok(held)) => {
-                let named = EnvConfig {
-                    hugepage_dir: held.path(),
-                    ..config.clone()
-                };
-                Environment::initialize_named(&named, reservation, kept.as_mut())
-            }
-            Some(Err(_)) => Err(EnvError::Config),
-            None => Environment::initialize_reserved(config, reservation, kept.as_mut()),
-        };
+        let held = self.held.as_deref();
+        let env = Environment::initialize_placed(config, held, reservation, kept.as_mut());
         if let (Some(slot), Some(log)) = (&self.log, kept) {
             slot.keep(log);
         }

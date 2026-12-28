@@ -24,7 +24,8 @@ KillMode=control-group
 KillSignal=SIGTERM
 TimeoutStopSec=40
 # A kernel memory kill of the owner leaves the supervisor running. The supervisor reads the kill as its child's
-# end and starts the next incarnation under its policy.
+# end and starts the next incarnation under its policy. On a host with no IOMMU that incarnation meets the mark
+# of the boot and ends refused, and each later one does, until the host restarts.
 OOMPolicy=continue
 # The owner locks its hugepage arena.
 LimitMEMLOCK=infinity

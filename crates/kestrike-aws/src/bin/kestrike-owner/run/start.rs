@@ -726,6 +726,13 @@ impl Start<'_> {
                     ));
                 }
             };
+            let page = u64::try_from(dataplane.arena.hugepage.bytes()).unwrap_or(u64::MAX);
+            if let Some(files) = files.as_deref()
+                && let Err(refused) = files.directory_of(page)
+            {
+                let _ = files.clear_behind(true);
+                return short(refused);
+            }
             let custody = left(|| {
                 keys.with_view(|keys| {
                     let parts = Parts {
@@ -770,15 +777,15 @@ impl Start<'_> {
                 // controller no stop was proven for.
                 std::mem::forget(stage);
             }
-            match (custody, files.as_deref().and_then(|start| start.made())) {
-                (Custody::Released(((end, mut line), held)), Some(files)) => {
-                    if let Err(error) = files.clear_released() {
-                        line.push_str(&format!(
-                            "; the start's files in {} stay: {error}",
-                            files.path().display()
-                        ));
-                    }
-                    Custody::Released(((end, line), held))
+            let released = matches!(custody, Custody::Released(_));
+            let cleared = files.as_deref().map(|files| files.clear_behind(released));
+            match (custody, cleared) {
+                (Custody::Released(((_, mut line), held)), Some(Err(error))) => {
+                    line.push_str(&format!(
+                        "; the start's files under {} stay: {error}",
+                        pool.display()
+                    ));
+                    Custody::Released(((End::Failed, line), held))
                 }
                 (custody, _) => custody,
             }

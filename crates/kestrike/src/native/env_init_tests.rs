@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use spdk_sys as sys;
 
 use super::{
-    EnvConfig, EnvError, EnvSteps, Environment, Files, Finalizer, PciAddress, Reservation,
+    EnvConfig, EnvError, EnvSteps, Environment, Files, Finalizer, PciAddress, Reservation, placed,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -742,4 +742,39 @@ fn a_start_with_named_files_asks_for_single_file_segments_in_its_directory_and_n
     Environment::initialize_files(&config, &mut script, None, None, Files::Unlinked).unwrap();
     let unlinked = script.options.unwrap();
     assert!(!unlinked.single_segments && unlinked.shm_id == -1);
+}
+
+#[test]
+fn a_held_start_places_the_library_in_its_directory_with_named_files_and_no_start_leaves_the_pool()
+{
+    let scratch = crate::bind::ScratchStart::new("env-placed");
+    let pool = EnvConfig {
+        hugepage_dir: scratch.pool(),
+        ..config(&ALLOWED)
+    };
+    let (unheld, files) = placed(&pool, None).unwrap();
+    assert_eq!(
+        (unheld.hugepage_dir, files),
+        (scratch.pool(), Files::Unlinked)
+    );
+
+    let start = scratch.lock.held_start(scratch.pool()).unwrap();
+    let (held, files) = placed(&pool, Some(&start)).unwrap();
+    let made = start
+        .made()
+        .expect("the placement makes the start's directory");
+    assert_eq!((held.hugepage_dir, files), (made.path(), Files::Named));
+    assert_ne!(
+        held.hugepage_dir,
+        scratch.pool(),
+        "the library is told the start's directory"
+    );
+    assert_eq!(
+        (held.core, held.allowed.len()),
+        (pool.core, pool.allowed.len())
+    );
+
+    let absent = scratch.pool().join("absent");
+    let unmade = scratch.lock.held_start(&absent).unwrap();
+    assert_eq!(placed(&pool, Some(&unmade)).err(), Some(EnvError::Config));
 }

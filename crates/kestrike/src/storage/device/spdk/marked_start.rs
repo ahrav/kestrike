@@ -89,7 +89,9 @@ pub(crate) fn under_mark(
     };
     let stands = match lock.held_standing(pool) {
         Ok(standing) if standing.held.is_empty() => String::new(),
-        Ok(standing) => format!("; {standing} and stay until then"),
+        Ok(standing) => {
+            format!("; {standing} and stay while the pool stays mounted and the files are left")
+        }
         Err(error) => format!(
             "; what stands of this owner's memory under {} did not read: {error}",
             pool.display()

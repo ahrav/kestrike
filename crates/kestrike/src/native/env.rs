@@ -30,6 +30,7 @@ use std::sync::{Mutex, PoisonError};
 use spdk_sys as sys;
 
 use super::watchdog::{Disarm, Watchdog};
+use crate::bind::HeldStart;
 
 /// Runs before SPDK's environment init, in order. The native log's
 /// destination is set up first, ahead of every native call that can log.
@@ -64,6 +65,23 @@ pub struct EnvConfig<'a> {
 pub(crate) enum Files {
     Unlinked,
     Named,
+}
+
+pub(crate) fn placed<'a>(
+    config: &EnvConfig<'a>,
+    held: Option<&'a HeldStart>,
+) -> Result<(EnvConfig<'a>, Files), EnvError> {
+    match held.map(HeldStart::directory) {
+        None => Ok((config.clone(), Files::Unlinked)),
+        Some(Ok(made)) => {
+            let named = EnvConfig {
+                hugepage_dir: made.path(),
+                ..config.clone()
+            };
+            Ok((named, Files::Named))
+        }
+        Some(Err(_)) => Err(EnvError::Config),
+    }
 }
 
 /// A refused or failed initialization.
@@ -795,13 +813,14 @@ impl Environment {
         Self::initialize_files(config, steps, reserved, kept, Files::Unlinked)
     }
 
-    /// The native library keeps named hugepage files in `config.hugepage_dir`.
-    pub(crate) fn initialize_named(
+    pub(crate) fn initialize_placed(
         config: &EnvConfig<'_>,
+        held: Option<&HeldStart>,
         reservation: &mut Option<Reservation<'static>>,
         kept: Option<&mut String>,
     ) -> Result<Self, EnvError> {
-        Self::initialize_files(config, &mut Native, Some(reservation), kept, Files::Named)
+        let (config, files) = placed(config, held)?;
+        Self::initialize_files(&config, &mut Native, Some(reservation), kept, files)
             .inspect_err(|_| super::log::written())
     }
 

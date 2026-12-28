@@ -81,7 +81,7 @@ fn a_file_stands_behind_the_end_of_its_start_and_a_later_start_leaves_it() {
     assert_eq!(
         standing.to_string(),
         format!(
-            "2 files of 12288 bytes stand in {}",
+            "2 files of 12288 bytes in length stand in {}",
             place.owner_dir().display()
         )
     );
@@ -145,7 +145,11 @@ fn an_entry_at_the_owner_s_name_that_is_no_private_directory_of_the_user_is_refu
     fs::set_permissions(place.owner_dir(), fs::Permissions::from_mode(0o750)).unwrap();
     let open = place.lock.held_memory(&place.pool).unwrap_err();
     assert_eq!(open.kind(), std::io::ErrorKind::PermissionDenied);
-    assert!(open.to_string().ends_with("mode exceeds 0700"), "{open}");
+    assert!(
+        open.to_string()
+            .ends_with("grants its group or other users a right"),
+        "{open}"
+    );
     assert!(place.lock.held_standing(&place.pool).is_err());
 }
 
@@ -172,4 +176,154 @@ fn a_start_makes_its_directory_at_the_first_ask_and_an_absent_pool_holds_nothing
     let refused = unmade.directory().unwrap_err();
     assert_eq!(refused.kind(), std::io::ErrorKind::NotFound);
     assert!(unmade.made().is_none());
+}
+
+#[test]
+fn one_file_that_stands_is_said_in_the_singular() {
+    let place = Place::new();
+    filled(&place.start(), "arena", 4096);
+    let standing = place.lock.held_standing(&place.pool).unwrap();
+    let said = format!(
+        "1 file of 4096 bytes in length stands in {}",
+        place.owner_dir().display()
+    );
+    assert_eq!(standing.to_string(), said);
+}
+
+#[test]
+fn a_pool_with_the_set_group_id_bit_takes_a_start_and_a_right_of_the_group_is_refused() {
+    let place = Place::new();
+    fs::set_permissions(&place.pool, fs::Permissions::from_mode(0o2775)).unwrap();
+    let start = place.start();
+    let inherited = fs::metadata(place.owner_dir())
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(
+        inherited & 0o2077,
+        0o2000,
+        "the owner's directory inherits the bit alone"
+    );
+    filled(&start, "arena", 4096);
+    assert_eq!(place.lock.held_standing(&place.pool).unwrap().held.files, 1);
+
+    fs::set_permissions(place.owner_dir(), fs::Permissions::from_mode(0o2710)).unwrap();
+    let refused = place.lock.held_memory(&place.pool).unwrap_err();
+    assert_eq!(refused.kind(), std::io::ErrorKind::PermissionDenied);
+}
+
+#[test]
+fn a_start_s_directory_too_long_for_the_native_library_is_refused_with_its_length_and_the_limit() {
+    let place = Place::new();
+    let mut pool = place.pool.clone();
+    while pool.as_os_str().len() < 3_900 {
+        pool.push("p".repeat(100));
+    }
+    pool.push("p".repeat(4_040 - pool.as_os_str().len() - 1));
+    assert_eq!(pool.as_os_str().len(), 4_040);
+    fs::create_dir_all(&pool).unwrap();
+    let start = place.lock.held_start(&pool).unwrap();
+    let refused = start.directory().unwrap_err();
+    assert_eq!(
+        refused.kind(),
+        std::io::ErrorKind::InvalidInput,
+        "{refused}"
+    );
+    let said = refused.to_string();
+    let long = 4_040 + 1 + place.owner_dir().file_name().unwrap().len() + 2;
+    assert!(
+        said.ends_with(&format!(
+            "is {long} bytes long, and the native library takes 4062"
+        )),
+        "{said}"
+    );
+    assert!(start.made().is_none());
+    let owner = pool.join(place.owner_dir().file_name().unwrap());
+    assert_eq!(names(&owner), [""; 0], "no directory of a start was made");
+}
+
+#[test]
+fn a_pool_of_another_page_size_or_file_system_is_refused_in_words_that_name_both_sizes() {
+    let place = Place::new();
+    let pool = place.pool.display();
+    let ordinary = place.lock.held_start(&place.pool).unwrap();
+    assert_eq!(
+        ordinary.directory_of(2 << 20).unwrap_err(),
+        format!(
+            "the hugepage pool {pool} stands on a file system other than hugetlbfs, and the arena takes \
+             2097152-byte hugepages"
+        )
+    );
+    let other = place.lock.held_start(&place.pool).unwrap().paged(1 << 30);
+    assert_eq!(
+        other.directory_of(2 << 20).unwrap_err(),
+        format!(
+            "the hugepage pool {pool} is a mount of 1073741824-byte pages, and the arena takes \
+             2097152-byte pages"
+        )
+    );
+    let fitting = place.lock.held_start(&place.pool).unwrap().paged(2 << 20);
+    assert_eq!(
+        fitting.directory_of(2 << 20).unwrap().page_bytes(),
+        Some(2 << 20)
+    );
+    let absent = place.lock.held_start(&place.pool.join("absent")).unwrap();
+    let said = absent.directory_of(2 << 20).unwrap_err();
+    assert!(
+        said.starts_with("the start's directory under the hugepage pool "),
+        "{said}"
+    );
+}
+
+#[test]
+fn a_start_clears_its_files_behind_a_release_and_leaves_them_behind_a_kept_custody() {
+    let place = Place::new();
+    let unmade = place.lock.held_start(&place.pool).unwrap();
+    assert_eq!(unmade.clear_behind(true).unwrap(), None);
+    assert_eq!(
+        names(&place.pool),
+        [""; 0],
+        "a start with no directory makes none"
+    );
+
+    let kept = place.lock.held_start(&place.pool).unwrap();
+    filled(kept.directory().unwrap(), "arena", 4096);
+    assert_eq!(kept.clear_behind(false).unwrap(), None);
+    assert_eq!(
+        names(kept.made().unwrap().path()),
+        ["arena"],
+        "a kept custody keeps its files"
+    );
+
+    let released = place.lock.held_start(&place.pool).unwrap();
+    filled(released.directory().unwrap(), "arena", 8192);
+    let removed = released.clear_behind(true).unwrap().unwrap();
+    assert_eq!((removed.files, removed.bytes), (1, 8192));
+    assert!(!released.made().unwrap().path().exists());
+    assert_eq!(
+        names(kept.made().unwrap().path()),
+        ["arena"],
+        "and no file of another start"
+    );
+}
+
+#[test]
+fn a_clean_up_goes_on_over_an_entry_it_cannot_unlink_and_returns_that_error() {
+    let place = Place::new();
+    let start = place.start();
+    filled(&start, "arena", 4096);
+    fs::create_dir(start.path().join("blocked")).unwrap();
+    filled(&start, "library-0", 4096);
+    let refused = start.clear_released().unwrap_err();
+    assert_eq!(refused.raw_os_error(), Some(libc::EISDIR), "{refused}");
+    assert_eq!(
+        names(start.path()),
+        ["blocked"],
+        "each file is gone, and the directory stands"
+    );
+    let standing = place.lock.held_standing(&place.pool).unwrap();
+    assert_eq!(
+        standing.held.files, 1,
+        "what stands is read at the next start"
+    );
 }

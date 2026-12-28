@@ -566,7 +566,10 @@ fn a_refused_start_under_the_mark_names_the_directory_the_files_and_their_bytes_
     let dead = place.held(2, 8192);
     let (left, _) = refused(&place, Scene::killed(), place.shown(), None);
     let owner = dead.parent().unwrap().display();
-    let stands = format!("; 2 files of 16384 bytes stand in {owner} and stay until then; reboot");
+    let stands = format!(
+        "; 2 files of 16384 bytes in length stand in {owner} and stay while the pool stays mounted and \
+         the files are left; reboot"
+    );
     let unmarked = line("the mapped device entry carries no mark of the instance its bind bound");
     assert_eq!(left.line, unmarked.replace("; reboot", &stands));
     assert!(left.mark_kept, "the refusal keeps the mark");
