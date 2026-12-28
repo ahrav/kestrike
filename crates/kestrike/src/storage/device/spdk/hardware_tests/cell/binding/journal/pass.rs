@@ -1,6 +1,6 @@
 //! Capture passes for the measured owner's journal.
 //!
-//! [`Pass::step`] walks [`UNIT_ENTRIES`] slots, dispatches an encode, adopts its result, issues or completes one unit command, proves and publishes the checkpoint, or calls `finish_capture`. [`driven`] repeats these steps until the pass reaches [`Pass::Done`].
+//! [`Pass::step`] walks the slots of one walk turn of the capture policy, dispatches an encode, adopts its result, issues or completes one unit command, proves and publishes the checkpoint, or calls `finish_capture`. A turn's pass stage makes one such step, and [`driven`] repeats these steps until the pass reaches [`Pass::Done`].
 //!
 //! - RESERVED-IN-THE-TENURE-SET: the journal's set reserves a free slot for the pass, so unit writes preserve every checkpoint the store's record may name.
 //! - UNWRITTEN-FREES-ITS-SLOT: a pass that ends before its first unit write releases its reservation. A pass that ends unpublished after a staged unit write quarantines its slot.
@@ -11,7 +11,6 @@ use std::time::Instant;
 use super::super::super::journal::{Admit, Clock, Ended};
 use super::super::super::owner::{CellRig, Cut, EVENTS, idle};
 use super::Store;
-use crate::failover::records::UNIT_ENTRIES;
 use crate::storage::checkpoint::{self, Checkpoint, StagedCheckpoint, publish};
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::warm_cycle::RigVolume;
@@ -110,7 +109,12 @@ impl Pass {
                 counter,
                 cut,
                 visited,
-            } => walked(volume, store, counter, (cut, visited)),
+            } => walked(
+                volume,
+                store,
+                (counter, policy.walk_slots()),
+                (cut, visited),
+            ),
             Self::Encoding { counter, members } => encoded(volume, store, (counter, members)),
             Self::Writing {
                 counter,
@@ -147,13 +151,13 @@ impl Pass {
 fn walked<D: Disk>(
     volume: &mut RigVolume<'_, '_, D>,
     store: &mut Store,
-    counter: u32,
+    (counter, slots): (u32, u32),
     (mut cut, visited): (checkpoint::Cut, usize),
 ) -> Pass {
     let storage = volume.storage();
     let budget = unbounded();
     let mut copied = true;
-    let walked = storage.capture_visit(counter, UNIT_ENTRIES as usize, |entry| {
+    let walked = storage.capture_visit(counter, slots as usize, |entry| {
         copied = copied && cut.push(entry, &budget).is_ok();
     });
     let walking = |cut, slots: usize| Pass::Walking {

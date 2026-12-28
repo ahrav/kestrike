@@ -738,7 +738,9 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
             until_us: Some(until),
         };
         let tenure = self.timed(rig, tenure, (tape.open(), replay), Span::of("restart"))?;
-        self.journals.closed();
+        let mut admit = admitting(&mut self.clock, plan.limit_us);
+        let tenure = self.journals.closed(rig, tenure, &mut admit)?;
+        drop(admit);
         stop(rig, tenure)
     }
 
@@ -871,7 +873,9 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
             ..Span::of("refill")
         };
         let tenure = self.timed(rig, tenure, (tape.load(), Mode::Closed), span)?;
-        self.journals.closed();
+        let mut admit = admitting(&mut self.clock, plan.limit_us);
+        let tenure = self.journals.closed(rig, tenure, &mut admit)?;
+        drop(admit);
         stop(rig, tenure)?;
         self.now().map(|_| ())
     }

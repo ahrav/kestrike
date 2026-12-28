@@ -89,6 +89,17 @@ fn clocks_stepping(every: u64) -> (Rc<Cell<u64>>, Clocks) {
     (tick, Clocks::over(open, ticks))
 }
 
+/// Clocks whose storage clock stands `step_ns` later at each reading.
+pub(crate) fn clocks_at(step_ns: u64) -> Clocks {
+    let tick = Cell::new(5_000_000_000u64);
+    let ticks = move || {
+        tick.set(tick.get() + step_ns);
+        Some(tick.get())
+    };
+    let open = Box::new(|_: &dyn Fn() -> bool| Ok(ScriptedClock::trusted()));
+    Clocks::over(open, Box::new(ticks))
+}
+
 fn watched(rig: &mut Sim<'_>) -> Rc<RefCell<Option<SimControl>>> {
     let kept = Rc::new(RefCell::new(None));
     let keep = Rc::clone(&kept);
@@ -655,11 +666,14 @@ fn journaled_plan() -> super::phases::Plan {
 }
 
 fn run_of(plan: &super::phases::Plan, tape: &str) -> (super::phases::Ran, Clocks) {
+    run_under(plan, tape, clocks().1)
+}
+
+fn run_under(plan: &super::phases::Plan, tape: &str, clocks: Clocks) -> (super::phases::Ran, Clocks) {
     use super::phases::{End, gated_pooled};
     let (scratch, tape) = (Scratch::new(), super::tape::Tape::parse(tape).unwrap());
     let arena = plan.shape.cell_arena(TestPlatform::heap(4096));
     let mut rig = Sim::shaped(&arena, &plan.shape);
-    let (_, clocks) = clocks();
     let now = Cell::new(super::phases_tests::FIRST_US);
     let clock = || {
         now.set(now.get() + 250);
@@ -702,6 +716,32 @@ fn a_run_under_the_plan_s_journal_ends_whole_and_its_restart_opens_warm_from_the
     assert_eq!(load["publications"], 0, "the opening's publication stands ahead of the load");
     assert!(load["store_step_ns"].as_u64() > Some(0), "{load}");
     assert_eq!(load["fill_bytes_acknowledged"], load["fill_bytes_staged"]);
+}
+
+/// The cell's five phases under a storage clock that stands a second later at each reading, so the capture policy's ceiling of 60 s passes inside the first tenure. The turn's pass stage, behind each settle's store step, then begins a pass and makes one transition of it a turn: by the saturation's end the tenure counts passes and publications beyond its opening's, and each phase that held a turn of the stage states the age that its oldest unpublished record reached. Under the cases' clock of 1 ms a reading no ceiling passes, and the tenure counts its opening's pass alone.
+#[test]
+fn a_tenure_whose_storage_clock_passes_the_ceiling_publishes_inside_its_phases() {
+    let plan = journaled_plan();
+    let (ran, _) = run_under(&plan, super::phases_tests::WARM_TAPE, clocks_at(1_000_000_000));
+    assert_eq!(ran.cut.as_ref().map(|cut| cut.what.as_str()), None);
+    let read = |ran: &super::phases::Ran, at: usize| ran.journal.phases[at];
+    let (phase, saturation) = read(&ran, 3);
+    assert_eq!(phase, "saturation");
+    let counts = saturation.counts;
+    assert!(counts.passes > 1, "{counts:?}");
+    assert!(counts.publications > 1, "{counts:?}");
+    assert!(counts.passes_ended + 1 >= counts.passes, "{counts:?}");
+    assert!(counts.pass_ns > 0 && !counts.pass_unread, "{counts:?}");
+    let ceiling = 60_000_000_000;
+    let aged = (1..=3).map(|at| read(&ran, at).1.aged_ns).max();
+    assert!(aged >= Some(ceiling), "a record waited the ceiling for its publication: {aged:?}");
+    let rows = ran.samples.text();
+    for word in ["\"error\"", "\"mismatched\""] {
+        assert!(!rows.contains(word), "a row reads {word}");
+    }
+    let (slow, _) = run_of(&plan, super::phases_tests::WARM_TAPE);
+    let counts = read(&slow, 3).1.counts;
+    assert_eq!((counts.passes, counts.publications, counts.passes_ended), (1, 1, 1));
 }
 
 fn planned_shape(keys: u64) -> Shape {

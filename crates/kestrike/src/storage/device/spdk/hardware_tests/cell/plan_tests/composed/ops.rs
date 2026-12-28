@@ -148,6 +148,9 @@ pub(super) trait Reporting: Ops {
     }
 
     fn unclaim(&mut self, _id: u64) {}
+
+    /// `passed` runs the journal's pass stage of a turn under the planned turn, whose maintenance stage holds it.
+    fn passed(&mut self) {}
 }
 
 impl<'a, R: Rig<'a>> Reporting for Local<'_, '_, 'a, R> {
@@ -177,6 +180,10 @@ impl<'a, R: Rig<'a>> Reporting for Local<'_, '_, 'a, R> {
 
     fn unclaim(&mut self, id: u64) {
         Local::unclaim(self, id);
+    }
+
+    fn passed(&mut self) {
+        Local::passed(self);
     }
 }
 
@@ -676,6 +683,9 @@ impl<'c, 's, O: Reporting> Counted<'c, 's, O> {
             return;
         }
         let to = self.maintained(from);
+        if self.turn.is_some() {
+            self.ops.passed();
+        }
         if self.late(to) {
             return;
         }

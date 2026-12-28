@@ -467,17 +467,28 @@ behind its open and ahead of its first request: one capture pass over its member
 to a store in memory, and the product's opening of the suffix under the plan's bounds. In the refill the
 opening stands inside the timed span. A fill is acknowledged once the journal admitted its record. Behind each
 settle the owner runs the product's store step, which certifies the written blocks and extends the reserved
-end. A fill that the journal refuses is counted by its cause, read from the log on the same turn: queue,
+end, and then one turn of its pass stage, as an owner's capture duty decides it: with no pass running, a pass
+begins where the capture policy is due by its time ceiling of 60 s, or where a store step reported a
+publication due, which counts as the policy's byte trigger for that start; with a pass running, the stage
+makes one transition of it, a walk turn of the policy's slots, the encode's dispatch or adoption, one
+checkpoint-unit command, the proof with its publication, or the pass's end. A start that the storage refuses
+for another cause than a busy capture is counted, and the next stands behind the ceiling or the next such
+report. The store's record of the measured owner is of shared reach, whose set reuses no slot and no block
+inside a tenure: behind the opening's publication and three more a due start is refused, and no publication
+gives a block of the region back. A fill that the journal refuses is counted by its cause, read from the log on the same turn: queue,
 certificate, capacity, or full where the journal's region or its room of record bytes is spent. In the load and
 the refill a refused fill is offered again at each later turn; in the other phases it is a refused row. A full
 journal ends the run with the cut journal-full and the word region or room. The load's blocks are written out
 ahead of the steady phase. The clean stop writes the journal's blocks, publishes a last checkpoint where a
 slot is free, and the restart loads the checkpoint that the store's record names, replays the blocks above its
-cut and opens its journal again.
+cut and opens its journal again. A stop that finds a pass running drives it to its end first.
 RECORD states under journal the word closed or open. Beside open it states store, the word memory, since a
 slower store lowers a journal's pace; under journal_opening the region's blocks and the recovery share's bytes
 and interval of the run's last opening; and under journal_phases, for each phase of a tenure that held a
-journal, the blocks written, the records, the publications, the passes, the quarantined slots, the store
+journal, the blocks written, the records, the publications, the passes begun and those ended, the starts
+refused, the time of the pass stages on the owner's thread in nanoseconds, the blocks that publications gave
+back, the greatest age that an unpublished record reached in nanoseconds of the storage's clock, read at each
+turn as the time since the cut of the last published pass, the quarantined slots, the store
 steps with their time on the owner's thread in nanoseconds, the refusals by cause, and the bytes of the fills that the tenure staged beside the bytes of those it
 acknowledged: a refused fill has written its bytes, so the drive's work is the first and a share of the raw
 drive is formed from the second.
