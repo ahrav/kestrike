@@ -1,3 +1,4 @@
+super::binding::head_form! {
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -278,4 +279,5 @@ fn the_bounds_the_usage_text_states_as_a_record_are_the_rig_s_earlier_default() 
         let parsed = Record::parse(record.to_string().as_bytes()).unwrap();
         assert_eq!(parsed.values(), Values::absent(concurrency));
     }
+}
 }
