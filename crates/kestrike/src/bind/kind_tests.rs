@@ -819,7 +819,7 @@ fn each_new_key_missing_or_malformed_answers_format_naming_it() {
 }
 
 #[test]
-fn a_file_of_format_3_or_5_answers_version_whatever_its_keys_and_a_bind_beside_it_names_both_formats()
+fn a_file_of_format_3_or_6_answers_version_whatever_its_keys_and_a_bind_beside_it_names_both_formats()
  {
     let dir = scratch("other-format");
     let path = dir.join("mappings");
@@ -836,7 +836,7 @@ fn a_file_of_format_3_or_5_answers_version_whatever_its_keys_and_a_bind_beside_i
         .map(|line| format!("{line}\n"))
         .collect();
     let mut files = Vec::new();
-    for (format, record) in [("format=3", 3), ("format=5", 5)] {
+    for (format, record) in [("format=3", 3), ("format=6", 6)] {
         files.push((record, text.replacen("format=4", format, 1)));
         files.push((record, without_new_keys.replacen("format=4", format, 1)));
         files.push((
