@@ -1239,6 +1239,67 @@ fn a_due_step_waits_for_the_adoption_of_a_page_job() {
     });
 }
 
+#[test]
+fn a_step_that_the_log_needs_goes_out_ahead_of_a_held_invalidate_s_page_job() {
+    staged_over(warm_volume_certified(0), |mut stage| {
+        let mut duties = step_duties(&stage, None);
+        let storage = stage.storage;
+        let mut churn = Churn::new();
+        let SuffixBounds { step, margin, .. } = wide();
+        let (mut met, mut turns) = (None::<(bool, bool)>, 0_u32);
+        let ended = Cell::new(false);
+        let (served, _) = stage.serve_until(
+            |_, _, stop| {
+                if ended.get() {
+                    stop.store(true, Ordering::Release);
+                }
+            },
+            |owner, now| {
+                turns += 1;
+                let opened = duties.open == Open::Opened && duties.read.is_some();
+                if opened && met.is_none() {
+                    churn.step(owner, storage, now);
+                }
+                let needs = storage
+                    .with_suffix(|log| {
+                        log.extension(step, margin).is_some() || log.certification_due(margin)
+                    })
+                    .unwrap();
+                let moved = now >= duties.need_at && storage.suffix_stamp() != duties.suffix_seen;
+                let step_due = now >= duties.step_at || moved;
+                let view_due = now >= duties.view_at && duties.viewing.is_none();
+                let free =
+                    duties.lane.outstanding() == 0 && !duties.paging && now >= duties.page_at;
+                let both = met.is_none() && opened && needs && step_due && free && !view_due;
+                if both {
+                    let mut budget = WorkBudget::new(1 << 20);
+                    let interval = Interval::new(CacheVersion(3), CacheVersion(5)).unwrap();
+                    let held = owner.invalidate_interval(&object_key(4), interval, 2, &mut budget);
+                    assert!(
+                        held.is_ok() && owner.cover_waits(),
+                        "premise: the INVALIDATE waits for its page: {held:?}"
+                    );
+                }
+                let at = duties.step_at;
+                let exit = duties.turn(owner, now);
+                if both {
+                    met = Some((duties.step_at != at, duties.paging));
+                }
+                ended.set(met.is_some() || turns > 12_000);
+                exit
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+        assert_eq!(
+            met,
+            Some((true, false)),
+            "on a turn with an idle lane, no view due and the head within the margin of its reserved or \
+             certified end, an INVALIDATE held ahead of the turn has its page job due beside the step: the turn \
+             submits the step and leaves the page job for a later turn: (stepped, paged)"
+        );
+    });
+}
+
 /// A due step waits for an idle lane: a listing due on the turn a step is due goes out first, and the step stays
 /// unsubmitted while the listing's completion is unadopted, so a step is the lane's one outstanding job at its
 /// submit. The step goes out once the listing is adopted.
