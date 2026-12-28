@@ -742,6 +742,104 @@ fn the_sizing_page_states_the_plan_s_figures() {
         tenths % 10
     ));
     page.states(&format!(
+        "a page write costs one write unit for each started {} bytes of its item, and a page read one read unit \
+         for each started {}",
+        grouped(1024),
+        grouped(4096)
+    ));
+    page.states(&format!(
+        "An owner that ends its tenures by its slots starts about every {warm} minutes on any shard whose objects \
+         change"
+    ));
+    page.states(&format!(
+        "`B` page writes of the pages' size about every {warm} minutes."
+    ));
+    let pace = 303_u64;
+    assert!(pace >= warm * 60 && pace < warm * 60 + plan.capture.time_ceiling_ns / 1_000_000_000);
+    let starts = 86_400 / pace;
+    page.states(&format!(
+        "with the plan's {slots} slots and one change of a cached key a second, ended each tenure 302.99 s behind \
+         its open, and each start wrote every page. At that pace, {pace} s, a day holds {starts} starts."
+    ));
+    let units = |pages: u16, entries: usize, unit: usize| -> u64 {
+        let item =
+            |at| page_len(entries) + beside + text(&Key::Page(Shard::new(1).unwrap(), at)).len();
+        (0..pages).map(|at| item(at).div_ceil(unit) as u64).sum()
+    };
+    let tenths = |value: u64, unit: u64| {
+        let tenths = (value * 10 + unit / 2) / unit;
+        format!("{}.{}", tenths / 10, tenths % 10)
+    };
+    let hundredths = |value: u64, unit: u64| {
+        let hundredths = (value * 100 + unit / 2) / unit;
+        format!("{}.{:02}", hundredths / 100, hundredths % 100)
+    };
+    let row = |pages: u16, entries: usize| {
+        let count = u64::from(pages) * entries as u64;
+        let bytes = u64::from(pages) * page_len(entries) as u64;
+        (
+            count,
+            bytes,
+            units(pages, entries, 1024),
+            units(pages, entries, 4096),
+        )
+    };
+    let (million, giga) = (1_000_000_u64, 1_000_000_000_u64);
+    let (count, bytes, writes, _) = row(430, 233);
+    page.states(&format!(
+        "430 pages of 233 entries, {} entries: {} MB and {} write units a start, {} GB and {} million write \
+         units a day.",
+        grouped(count),
+        tenths(bytes, million),
+        grouped(writes),
+        hundredths(bytes * starts, giga),
+        hundredths(writes * starts, million)
+    ));
+    let (count, bytes, writes, _) = row(430, 2_326);
+    page.states(&format!(
+        "430 pages of 2,326 entries, {} entries: {} MB and {} write units a start, {} GB and {} million write \
+         units a day.",
+        grouped(count),
+        tenths(bytes, million),
+        grouped(writes),
+        tenths(bytes * starts, giga),
+        tenths(writes * starts, million)
+    ));
+    let (count, bytes, writes, reads) = row(430, 6_401);
+    page.states(&format!(
+        "430 pages of 6,401 entries, {} entries: {} MB, {} write units and {} read units a start, {} GB and {} \
+         million write units a day.",
+        grouped(count),
+        tenths(bytes, million),
+        grouped(writes),
+        grouped(reads),
+        tenths(bytes * starts, giga),
+        tenths(writes * starts, million)
+    ));
+    let commit = units(1, 6_401, 1024);
+    page.states(&format!(
+        "An entry of the third row costs {} write units for each day it stands. Its commit, alone in a page \
+         write, costs the {commit} units of its page once, so the starts pass the commit's price after {} days.",
+        tenths(writes * starts, count),
+        commit * count / (writes * starts)
+    ));
+    let (count, bytes, writes, _) = row(1024, 2_688);
+    page.states(&format!(
+        "1,024 pages of 2,688 entries, {} entries: {} MB and {} write units a start, {} GB and {} million write \
+         units a day.",
+        grouped(count),
+        tenths(bytes, million),
+        grouped(writes),
+        tenths(bytes * starts, giga),
+        tenths(writes * starts, million)
+    ));
+    page.states(&format!(
+        "wherever fewer than `B / {pace}` changes a second each take a page write: {} a second on 430 pages and \
+         {} on 1,024.",
+        tenths(430, pace),
+        tenths(1024, pace)
+    ));
+    page.states(&format!(
         "at most 208 bytes an entry by the sizes of those types, {} bytes at the ceiling",
         grouped(208 * ceiling)
     ));

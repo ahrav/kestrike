@@ -451,6 +451,43 @@ about 8.6 hours; at one delete in a hundred of the same changes they are
 used in about 18 days. No document names the rate at which a service
 invalidates distinct keys: whoever creates a shard needs that figure first.
 
+**What the entries cost at each start.** An entry is paid for when its
+invalidation commits, and again at every start for the shard's whole life.
+A start reads and then writes each of the `B` pages whole, whatever the
+tenure before it changed (`Fencing::fenced` in
+`crates/kestrike/src/storage/cache/coverage.rs`), so its price follows the
+pages' size and not the changes. Under the production class a page write
+costs one write unit for each started 1,024 bytes of its item, and a page
+read one read unit for each started 4,096. An owner that ends its tenures
+by its slots starts about every 5 minutes on any shard whose objects change
+([How a tenure ends](#how-a-tenure-ends)), from one change of a cached object
+a minute on. The two rules multiply: `B` page writes of
+the pages' size about every 5 minutes.
+
+Runs of five tenures in a row on a simulated store and device, of an owner
+with the plan's 4 slots and one change of a cached key a second, ended each
+tenure 302.99 s behind its open, and each start wrote every page. At that
+pace, 303 s, a day holds 285 starts. By the two unit rules, on pages of
+equal counts:
+
+- 430 pages of 233 entries, 100,190 entries: 4.8 MB and 4,730 write units
+  a start, 1.37 GB and 1.35 million write units a day.
+- 430 pages of 2,326 entries, 1,000,180 entries: 48.0 MB and 47,300 write
+  units a start, 13.7 GB and 13.5 million write units a day.
+- 430 pages of 6,401 entries, 2,752,430 entries: 132.1 MB, 129,430 write
+  units and 32,680 read units a start, 37.7 GB and 36.9 million write units
+  a day.
+- 1,024 pages of 2,688 entries, 2,752,512 entries: 132.1 MB and 130,048
+  write units a start, 37.7 GB and 37.1 million write units a day.
+
+An entry of the third row costs 13.4 write units for each day it stands.
+Its commit, alone in a page write, costs the 301 units of its page once, so
+the starts pass the commit's price after 22 days. The starts write more
+page bytes than the changes of their tenures wherever fewer than `B / 303`
+changes a second each take a page write: 1.4 a second on 430 pages and 3.4
+on 1,024. No store of a provider was called for these figures, and a
+start's store calls took no time in the runs.
+
 A warm start charges its budget nothing for the coverage: it reads the
 table through its fencing's own pointer (`WarmSource::new` in
 `crates/kestrike/src/storage/volume/warm.rs`), so a restart and a takeover
