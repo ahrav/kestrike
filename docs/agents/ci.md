@@ -101,8 +101,8 @@ Pull requests and pushes to `main` run, in dependency order:
    the dev profile: the launcher passes its build no profile value, so
    the fresh build compiles the tools crate at that level. One reading
    at each level, 4,732 MiB at level 0 and 5,098 MiB at level 2, stands
-   with its frame in the entry of 2026-12-27 under "Tooling" in
-   `docs/DECISIONS.md`.
+   with its frame in the entry of 2026-12-27 on the dev profile's level
+   for the tools crate, under "Tooling" in `docs/DECISIONS.md`.
    A test executable of the `kestrike` crate fixes glibc's trim
    threshold at 128 KiB at its start where `PEAK_RSS_OWN` and
    `PEAK_RSS_RUNNER` are set, the process that `PEAK_RSS_RUNNER` names
@@ -4722,8 +4722,8 @@ at four; a hosted runner's own time is read once the workflow is enabled. A buil
 the committed census takes about 5 s.
 The six builds above were taken ahead of `opt-level = 2` for the tools crate in the dev profile, and
 the launcher passes its build no profile value; one reading at each level, 78 s at level 0 and 190 s
-at level 2 at four Cargo jobs, stands with its frame in the entry of 2026-12-27 under "Tooling" in
-`docs/DECISIONS.md`.
+at level 2 at four Cargo jobs, stands with its frame in the entry of 2026-12-27 on the dev profile's
+level for the tools crate, under "Tooling" in `docs/DECISIONS.md`.
 
 ## Cases that read the host sources
 
