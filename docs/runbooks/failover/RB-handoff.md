@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 112 |
+| Revision | 113 |
 | Status | DRAFT |
 | Outcome | Each shard of the plan moved to its recorded standby on the same volume and serves warm there, or it resumed in place on its owner before the withdrawal, or, after a withdrawal whose transfer write did not move the record, its owner restarted once on its own tenure and serves there, or a confirmed non-enqueue (`Closed` or `Full`) stopped the procedure at step 2 with no action admitted for that submission, or the gate refused the handoff at step 2 and the procedure stopped there: the gate admitted no action for it and this procedure wrote nothing, a read of the shard record issued after the refusal names the owner at step 1's `(g, E)` or a tenure that another writer recorded since step 1's read, from which a handoff starts again at step 1, and the escalation stays open where the reason reads `receipts`; a drained host takes no new role, and a drain in which a designation gave it a standby role is not complete: it stays open at step 5's escalation. A handoff that the gate released shows that the target serves under the gate's checks (step 4); whether the target serves the bytes stored ahead of the handoff is shown by a read, ahead of any refill of its key, of a key known from ahead of the handoff. |
 | Applies to / excludes | A planned transfer of one shard to the standby its record names, and a drain of one host (every shard it owns, one handoff at a time). Excludes a deploy wave's restarts in place ([RB-wave](RB-wave.md)) and the replacement of a host ([RB-host-replacement](RB-host-replacement.md)). |
@@ -34,12 +34,22 @@
 - A standby states the limits of its present process in its pair. It states them as it enrolls. Over a pair that
   is already enrolled it states them in the first view period whose role read shows the pair with other limits or
   with none: one write of the volume record, then the write-back of the shard record (`stand_by`,
-  `VolumeRecord::enroll_stating`). The owner program states the limits of its plan's storage on
+  `VolumeRecord::enroll_stating`). Its vetting step runs ahead of that write, as ahead of an enrollment: a step
+  that refuses the records writes the same limits with `admitted` `false`, which holds no owner's set, and ends
+  the process with the step's fault. The owner program hands that wait the limits of its plan's storage on
   an `ebs` volume (`Plan::inputs`). From a standby's restart until that write the record states
   the limits of the process before it, and the owner compares those.
+  A process enrolls and states only where its wait reaches a role read, in a composition whose park waits out
+  the view period. The owner program ends the wait of a standby and of an unnamed role at its first view period,
+  ahead of the role read (STANDBY-ENDS in the program's run): under it no restart enrolls a pair or writes
+  limits, and a pair states what its enrollment stated.
 - The withdrawal and the transfer write are one turn. The transfer write is an exact-version compare-and-swap that
   names the standby owner at `E + 1`, clears the standby and keeps the generation, the volume and the spare; it
-  takes no replacement parameter and records no standby (`flip::transferred`, `Client::transfer`). From
+  takes no replacement parameter and records no standby (`flip::transferred`, `Client::transfer`). Ahead of that
+  write the transfer job reads the active volume's record and compares the limits the target's pair states
+  there with the owner's: limits that cannot hold the owner's set refuse the write, and the owner restarts once
+  on its own tenure (`admits_transfer`). A statement that commits between that read and the write is compared by
+  neither. From
   `withdrawn` the owner leaves only by an exit or one restart (WITHDRAWN-EXITS-ONLY-TO-CLOSED). **The transfer
   write is the point of no return.**
 - The target activates only through its own restart's acknowledged bump, at `E + 2`, and serves warm. The
@@ -578,8 +588,11 @@
   withdrawal, consumed no attempt and serves on. The gate's one retry toward the same target resumes again and halts
   `resumed-twice`.
   Read the target's limits on its pair's line of the active volume's record in `kestrike-record`, behind the word `limits`, beside the owner's own.
-  A `largest_units` below the owner's is an `object_bytes` in the target's owner file below the owner's: set the target's `object_bytes` to the owner's value or above, restart the target's process, wait for its pair to state the new limits, and start again at step 1.
+  A `largest_units` below the owner's is an `object_bytes` in the target's owner file below the owner's. An `admitted` of `false` is a target whose vetting step refused the records as it stated its limits; its exit names what the step refused.
+  A target whose process runs a standby's wait (What the code does) writes its pair in its first view period: set the target's `object_bytes` to the owner's value or above, or repair what its vetting step refused, restart the target's process, wait for its pair to state the new limits with `admitted` `true`, and start again at step 1.
+  A target that runs the owner program writes no pair at any restart, so wait for none: its pair states limits again only at an enrollment for a new attach of its host, by a process whose wait runs. The handoff toward that target stays refused: escalate to `{escalation_owner}` with both pairs' lines, and follow [RB-wave](RB-wave.md) step 5 for the retry's `resumed-twice` halt.
   A target that restarted with limits that hold the set is refused on the limits of the process before it from that restart until the write of its first view period.
+  A statement that the target writes behind the owner's last comparison meets the transfer job's own comparison (What the code does): the exit then reads `restarting-transfer-refused`, above.
   The gate keeps the action and admits its one retry by itself, with no further
   command, once `{wave_retry_us}` has passed since it read the resume and while the record still names the owner,
   the tenure and the target (`Gate::retry` in `failover/rollout/gate.rs`); until then it reads `Held` with
