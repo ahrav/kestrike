@@ -2,7 +2,6 @@
 
 use super::super::super::cell::ops::key_bytes;
 use super::super::commands::recorded;
-use super::super::commands_tests::UNBOUNDED_US;
 use super::super::hold::{self, Arming, Recording, TRIP, Trip, WRITES};
 use super::super::instant::Instant as State;
 use super::super::ops::{Link, PLANT, Plant};
@@ -30,7 +29,7 @@ fn served<'a, W: Inside<'a, Sim<'a>>, T: Send>(
     (rig, adapter): (&mut Sim<'a>, &mut W),
     (ordinal, ceiling_ns, devices): (u64, u64, &Devices),
     flags: &(Arc<AtomicBool>, Arc<AtomicBool>),
-    commands: impl FnOnce(&AtomicBool) -> T + Send,
+    commands: impl FnOnce(&AtomicBool, &PacedTicks) -> T + Send,
 ) -> (Tenured, T) {
     let (kill, stop) = flags;
     killable(rig, Arc::clone(kill), Arc::clone(stop));
@@ -42,14 +41,14 @@ fn served<'a, W: Inside<'a, Sim<'a>>, T: Send>(
         attached.borrow_mut().extend(control.cloned());
     }));
     let (requested, open) = (AtomicBool::new(false), AtomicBool::new(false));
+    let turns = PacedTicks::default();
     let served = std::thread::scope(|threads| {
         let client = threads.spawn(|| {
             let _requested = Raised(&requested);
-            let begun = Reading::now();
-            while !open.load(Ordering::Acquire) && begun.elapsed() < SPAN {
+            while !open.load(Ordering::Acquire) && turns.spent() < SPAN {
                 std::thread::sleep(Duration::from_millis(1));
             }
-            commands(kill)
+            commands(kill, &turns)
         });
         let run = Run {
             pattern: counted(&cycle.acts),
@@ -60,6 +59,7 @@ fn served<'a, W: Inside<'a, Sim<'a>>, T: Send>(
             opened: &|_| open.store(true, Ordering::Release),
             patience_us: if ordinal == 1 { 200_000 } else { 10_000_000 },
             serving_clock: &Paced::open,
+            ticks_ns: &|| turns.read(),
             ceiling_ns,
             ..Run::of(ordinal)
         };
@@ -134,9 +134,9 @@ fn killed_by<W: Made>(
     let mut recording = Recording::new(W::made(), writes);
     let exercise = &cycle.exercise;
     let tenure = (1, ceiling(point), &devices);
-    let (tenured, (fill, live)) = served(cycle, (rig, &mut recording), tenure, &flags, |kill| {
-        filled_until(exercise, &given, kill)
-    });
+    let commands =
+        |kill: &AtomicBool, turns: &PacedTicks| filled_until(exercise, &given, (kill, turns));
+    let (tenured, (fill, live)) = served(cycle, (rig, &mut recording), tenure, &flags, commands);
     assert!(
         !unkilled.get(),
         "the owner's hold ended at its bound: the fill raised no kill behind it"
@@ -165,7 +165,11 @@ impl<C: Call> Call for Cut<'_, C> {
     }
 }
 
-fn filled_until(exercise: &Exercise, given: &Given, kill: &AtomicBool) -> ((i32, String), bool) {
+fn filled_until(
+    exercise: &Exercise,
+    given: &Given,
+    (kill, turns): (&AtomicBool, &PacedTicks),
+) -> ((i32, String), bool) {
     let instant = given.instant.expect("a fill at a point");
     let (seen, returned) = (Arc::new(AtomicBool::new(false)), AtomicBool::new(false));
     let mut out = Relayed::of(instant, &seen);
@@ -178,16 +182,17 @@ fn filled_until(exercise: &Exercise, given: &Given, kill: &AtomicBool) -> ((i32,
             let timing: Timing<'_> = (&mut clock_us, &mut |pace| std::thread::sleep(pace));
             filling(exercise, own_euid(), given, connect, timing, &mut out)
         });
-        let begun = Reading::now();
+        let begun = turns.spent();
+        let within = |span: Duration| turns.spent().saturating_sub(begun) < span;
         let waits = || !(seen.load(Ordering::Acquire) || returned.load(Ordering::Acquire));
-        while waits() && begun.elapsed() < SPAN {
+        while waits() && within(SPAN) {
             std::thread::sleep(Duration::from_millis(1));
         }
         let ends = matches!(
             instant.point(),
             Some(State::CheckpointWrite | State::CheckpointLanded)
         );
-        while ends && !returned.load(Ordering::Acquire) && begun.elapsed() < SPAN / 2 {
+        while ends && !returned.load(Ordering::Acquire) && within(SPAN / 2) {
             std::thread::sleep(Duration::from_millis(1));
         }
         let live = seen.load(Ordering::Acquire) && !returned.load(Ordering::Acquire);
@@ -205,7 +210,7 @@ fn recovered<W: Made, T: Send>(
 ) -> (Tenured, T) {
     cycle.started(2, &given(point));
     let tenure = (2, TIME_CEILING_NS, &Devices::default());
-    served(cycle, (rig, doubled), tenure, &flags(), |_| commands())
+    served(cycle, (rig, doubled), tenure, &flags(), |_, _| commands())
 }
 
 fn reuse(exercise: &Exercise) -> i32 {
@@ -841,18 +846,27 @@ fn a_pointed_start_behind_a_later_interruption_is_held_to_its_owner_s_record_ove
     let mut rig = rebooted(&rig, &second);
     cycle.started(2, &unworded);
     let tenure = (2, TIME_CEILING_NS, &Devices::default());
-    let (silent, ()) = served(&cycle, (&mut rig, &mut doubled), tenure, &flags(), |kill| {
-        kill.store(true, Ordering::Release);
-    });
+    let (silent, ()) = served(
+        &cycle,
+        (&mut rig, &mut doubled),
+        tenure,
+        &flags(),
+        |kill, _| {
+            kill.store(true, Ordering::Release);
+        },
+    );
     assert_eq!(silent.open, Opened::Warm, "{silent:?}");
     let third = shape().arena(TestPlatform::heap(4096));
     let mut rig = rebooted(&rig, &third);
     cycle.started(3, &unworded);
     let (tenure, exercise) = ((3, TIME_CEILING_NS, &Devices::default()), &cycle.exercise);
-    let (last, (reused, (exit, out))) =
-        served(&cycle, (&mut rig, &mut doubled), tenure, &flags(), |_| {
-            (reuse(exercise), check(exercise))
-        });
+    let (last, (reused, (exit, out))) = served(
+        &cycle,
+        (&mut rig, &mut doubled),
+        tenure,
+        &flags(),
+        |_, _| (reuse(exercise), check(exercise)),
+    );
     assert_eq!((last.open, reused), (Opened::Warm, 0));
     let report = cycle.report(3);
     assert_eq!((exit, tagged(&out, "RESULT")), (1, None), "{report}");
@@ -1168,13 +1182,33 @@ fn the_points_planted_forms_read_the_same_over_each_kind_of_disk_that_one_host_r
 /// clock by at most its pace, so no Report is held past its deadline on it. The case asserts that three
 /// syncs stalled, that the fill command ends 0 and that the owner parks once: the first fill is
 /// acknowledged, and the second fill's first payload write is the held one.
-///
-/// The wire's wait is unbounded here ([`UNBOUNDED_US`]): the wire counts a fill's wait on the turn clock,
-/// which reads the boot ticks with no pace, so the three stalls alone would spend 3.3 s of its default 5 s
-/// and a loaded host could spend the rest.
 #[test]
 fn a_tenure_reaches_its_point_where_three_syncs_of_the_writes_record_outlast_the_report_s_deadline()
 {
+    let (stalls, first) = stalled(3);
+    assert_eq!(
+        stalls, 3,
+        "premise: three syncs behind the first fill's start stalled"
+    );
+    assert_eq!((first.fill.0, first.parks), (0, 1));
+}
+
+#[test]
+fn a_fill_that_five_syncs_of_the_writes_record_hold_past_the_wire_s_wait_is_acknowledged() {
+    let (stalls, first) = stalled(5);
+    assert_eq!(
+        stalls, 5,
+        "premise: five syncs behind the first fill's start stalled, 5.5 s of the host's clock, where the wire \
+         waits 5 s for a fill on the tenure's turn clock"
+    );
+    assert_eq!(
+        (first.fill.0, first.parks),
+        (0, 1),
+        "the first fill is acknowledged: a stall advances the tenure's paced turn clock by its pace at the most"
+    );
+}
+
+fn stalled(syncs: u32) -> (u32, Killed<Doubled>) {
     const STALL: Duration = Duration::from_millis(1_100);
     let cycle = Cycle::new();
     let arena = shape().arena(TestPlatform::heap(4096));
@@ -1186,21 +1220,15 @@ fn a_tenure_reaches_its_point_where_three_syncs_of_the_writes_record_outlast_the
     });
     PLANT.set(Plant {
         link: Some(link),
-        wait_us: Some(UNBOUNDED_US),
         ..Plant::default()
     });
     hold::SYNCING.set(Some(Box::new(move || {
-        if filling.get() && stalled.get() < 3 {
+        if filling.get() && stalled.get() < syncs {
             stalled.set(stalled.get() + 1);
             std::thread::sleep(STALL);
         }
     })));
     let first = killed::<Doubled>(&cycle, &mut rig, State::SegmentWrite);
     hold::SYNCING.take();
-    assert_eq!(
-        stalls.get(),
-        3,
-        "premise: three syncs behind the first fill's start stalled"
-    );
-    assert_eq!((first.fill.0, first.parks), (0, 1));
+    (stalls.get(), first)
 }

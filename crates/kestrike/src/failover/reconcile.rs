@@ -1793,7 +1793,8 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// key of a number at or above `next` is one a later attach derives.
     ///
     /// The binding write records another host's attach, which needs a free live slot. At `MAX_ATTACHED` live
-    /// attaches an unbound entry therefore keeps its slot until another live attach of the volume ends.
+    /// attaches an unbound entry therefore keeps its slot until another live attach of the volume ends or
+    /// [`Reconciler::end_attach_bound`] ends the entry with its instance.
     ///
     /// # Errors
     ///
