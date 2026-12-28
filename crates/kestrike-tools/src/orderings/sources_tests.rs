@@ -10727,22 +10727,26 @@ fn the_help_gives_each_bound_of_the_classification_its_constant() {
 /// The definition of the wrapping macro that the scope rule holds, in the text of the crate's `mod.rs`.
 const WRAPPER: &str = "#[cfg(test)]\nmacro_rules! test_module {\n    ($visibility:vis mod $name:ident;) => {\n        unit_test! { #[cfg(any())] fn dropped() {} $visibility mod $name; }\n    };\n}\n";
 
-/// `wrapping` returns what [`stopped`] returns for `sub/held.rs` in a crate whose `mod.rs` holds
-/// `defined` and `mod sub;`, whose `sub/mod.rs` is `module` and whose `sub/probe.rs` is `probe`.
-fn wrapping(
-    defined: &str,
-    module: &str,
-    probe: &str,
-) -> (Vec<String>, Vec<String>, Vec<String>, Option<String>) {
+type Wrapping = (Vec<String>, Vec<String>, Vec<String>, Option<String>);
+
+/// `wrapping_of` returns what [`stopped`] returns for `held`, one of the two files of the name, in a crate
+/// whose `mod.rs` holds `defined` and `mod sub;`, whose `sub/mod.rs` is `module` and whose `sub/probe.rs`
+/// is `probe`.
+fn wrapping_of(held: &str, defined: &str, module: &str, probe: &str) -> Wrapping {
     let (_scratch, root, crate_dir) = scratch_crate("sources-wrapping");
     let files = [
         ("mod.rs", &*format!("{defined}mod sub;\n")),
         ("sub/mod.rs", module),
         ("sub/probe.rs", probe),
         ("sub/held.rs", ""),
+        ("sub/inner/held.rs", ""),
     ];
     written(&crate_dir, &files);
-    stopped(&root, HELD)
+    stopped(&root, held)
+}
+
+fn wrapping(defined: &str, module: &str, probe: &str) -> Wrapping {
+    wrapping_of(HELD, defined, module, probe)
 }
 
 const HELD: &str = "crates/kestrike/src/sub/held.rs";
@@ -10771,12 +10775,20 @@ fn a_wrapped_declaration_excludes_its_file_as_the_plain_one_does() {
             }
         }
     }
-    let inline = |declared: &str| {
+    let nested = "crates/kestrike/src/sub/inner/held.rs";
+    let inline = |held: &str, root: &str, declared: &str| {
         let inner = format!("#[cfg(test)]\nmod inner {{\n    #[cfg(test)]\n    {declared}\n}}\n");
-        wrapping(WRAPPER, &inner, "")
+        wrapping_of(held, root, &inner, "")
     };
-    assert_eq!(inline("test_module! { mod held; }"), inline("mod held;"));
-    assert_ne!(inline("mod held;"), excluded, "it loads sub/inner/held.rs");
+    let live = format!("{WRAPPER}#[path = \"sub/inner/held.rs\"]\nmod live;\n");
+    let outside = inline(HELD, WRAPPER, "mod held;");
+    assert_ne!(outside, excluded, "it loads sub/inner/held.rs");
+    let wrapped = "test_module! { mod held; }";
+    assert_eq!(inline(HELD, WRAPPER, wrapped), outside);
+    let excluded = (vec![], vec![nested.to_owned()], vec![], None);
+    assert_eq!(inline(nested, WRAPPER, wrapped), excluded);
+    let production = (vec![nested.to_owned()], vec![], vec![], None);
+    assert_eq!(inline(nested, &live, wrapped), production);
 }
 
 /// Each row breaks one thing that the scope rule holds a wrap to: the macro's one definition, or the
