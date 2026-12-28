@@ -679,14 +679,24 @@ impl<'m> PutCore<'m> {
     }
 
     /// Sends one ACK to every PUT that received or consumed fragments this turn and is still ready, with its receipt base, mask and grant as they stand now; a PUT that ended this turn sent its own terminal reply.
+    #[inline]
     pub(super) fn flush_acks<C, P: Platform>(
         &mut self,
         requests: &mut Requests<C, Put<'_, '_, P>>,
         serve: &mut ServeCore,
     ) {
-        if self.acks_pending == 0 {
-            return;
+        if self.acks_pending != 0 {
+            self.flush_pending_acks(requests, serve);
         }
+    }
+
+    /// Out-of-line sends keep the hot path in [`flush_acks`](Self::flush_acks) small.
+    #[inline(never)]
+    fn flush_pending_acks<C, P: Platform>(
+        &mut self,
+        requests: &mut Requests<C, Put<'_, '_, P>>,
+        serve: &mut ServeCore,
+    ) {
         let mut from = 0;
         while let Some(slot) = next_set(&self.acks, from) {
             from = slot + 1;
@@ -1828,6 +1838,7 @@ impl<'m> PutCore<'m> {
         }
     }
 
+    #[inline]
     pub(super) fn progress<'s, 'a, C, P: Platform, D: Disk>(
         &mut self,
         requests: &mut Requests<C, Put<'s, 'a, P>>,
@@ -1836,9 +1847,21 @@ impl<'m> PutCore<'m> {
         coverage: Option<&Fencing>,
         now_us: u64,
     ) {
-        if self.pending == 0 {
-            return;
+        if self.pending != 0 {
+            self.progress_pending(requests, serve, volume, coverage, now_us);
         }
+    }
+
+    /// Out-of-line visits keep the hot path in [`progress`](Self::progress) small.
+    #[inline(never)]
+    fn progress_pending<'s, 'a, C, P: Platform, D: Disk>(
+        &mut self,
+        requests: &mut Requests<C, Put<'s, 'a, P>>,
+        serve: &mut ServeCore,
+        volume: &mut Volume<'s, 'a, P, D>,
+        coverage: Option<&Fencing>,
+        now_us: u64,
+    ) {
         self.refresh_wait_floor(requests);
         let storage = volume.storage();
         let all_marked = (self.marked_waiters.iter())

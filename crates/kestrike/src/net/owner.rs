@@ -2405,41 +2405,11 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     }
 
     /// State or token changes retire buffered work before a new incarnation can send it, but for one reply. On the step from `Recovering` to `Serving` under one token, equal in every field, a peer's waiting CHALLENGE that still names its pending handshake's epoch, nonces and caps stays queued with the bootstrap sequence it echoes: the owner took its HELLO in the custody of the token that now serves and sent no bootstrap reply under it, and the send admits the reply under that serving token alone. The first observation of a withdrawal cause ends every session and starts the readiness withdrawal, whatever state the machine reached since; each call makes one nonblocking pool gate attempt until the withdrawal completes, so the owner's turn never waits on another thread's hold.
+    #[inline]
     fn observe_authority(&mut self, now_us: u64) {
         let seen = (self.volume.authority_state(), self.volume.serving_token());
         if seen != self.authority_seen {
-            let tenure = seen.1.map(super::owner_view::tenure_of);
-            let withdrawn = matches!(
-                seen.0,
-                crate::failover::serving::State::Closed
-                    | crate::failover::serving::State::Withdrawn
-            );
-            if tenure != self.authority_seen.1.map(super::owner_view::tenure_of) || withdrawn {
-                self.sessions.end_sessions();
-            }
-            let kept_edge = self.authority_seen.0 == crate::failover::serving::State::Recovering
-                && seen.0 == crate::failover::serving::State::Serving
-                && seen.1.is_some()
-                && seen.1 == self.authority_seen.1;
-            for peer in 0..self.peers {
-                let challenge = self.pending_challenge(PeerId(peer)).filter(|_| kept_edge);
-                self.retire_peer(PeerId(peer), now_us, Some(FillFailure::Closed));
-                if let Some(challenge) = challenge {
-                    self.reply(challenge);
-                }
-            }
-            // The first observation past a `Basis::Record` crossing anchors a bound view to the session's active
-            // volume, so a status or an ownership reply built before the next view names that volume alone.
-            if self.authority_seen.0 == crate::failover::serving::State::PreBoundary
-                && self.volume.window_basis() == Some(crate::storage::Basis::Record)
-            {
-                let active = self.volume.tenure().active();
-                self.ownership_view.rebind(active);
-            }
-            self.authority_seen = seen;
-            if let Some(exit) = self.exit.as_mut().filter(|_| withdrawn) {
-                exit.withdrawn();
-            }
+            self.authority_moved(seen, now_us);
         }
         if self.close_effects == CloseEffects::Awaiting
             && self.volume.authority_withdrawal().is_some()
@@ -2449,6 +2419,50 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         }
         if self.close_effects == CloseEffects::GateOwed && self.volume.storage().try_withdraw() {
             self.close_effects = CloseEffects::Applied;
+        }
+    }
+
+    /// Out-of-line retirement keeps the hot path in [`observe_authority`](Self::observe_authority) small.
+    #[cold]
+    #[inline(never)]
+    fn authority_moved(
+        &mut self,
+        seen: (
+            crate::failover::serving::State,
+            Option<crate::failover::serving::Token>,
+        ),
+        now_us: u64,
+    ) {
+        let tenure = seen.1.map(super::owner_view::tenure_of);
+        let withdrawn = matches!(
+            seen.0,
+            crate::failover::serving::State::Closed | crate::failover::serving::State::Withdrawn
+        );
+        if tenure != self.authority_seen.1.map(super::owner_view::tenure_of) || withdrawn {
+            self.sessions.end_sessions();
+        }
+        let kept_edge = self.authority_seen.0 == crate::failover::serving::State::Recovering
+            && seen.0 == crate::failover::serving::State::Serving
+            && seen.1.is_some()
+            && seen.1 == self.authority_seen.1;
+        for peer in 0..self.peers {
+            let challenge = self.pending_challenge(PeerId(peer)).filter(|_| kept_edge);
+            self.retire_peer(PeerId(peer), now_us, Some(FillFailure::Closed));
+            if let Some(challenge) = challenge {
+                self.reply(challenge);
+            }
+        }
+        // The first observation past a `Basis::Record` crossing anchors a bound view to the session's active
+        // volume, so a status or an ownership reply built before the next view names that volume alone.
+        if self.authority_seen.0 == crate::failover::serving::State::PreBoundary
+            && self.volume.window_basis() == Some(crate::storage::Basis::Record)
+        {
+            let active = self.volume.tenure().active();
+            self.ownership_view.rebind(active);
+        }
+        self.authority_seen = seen;
+        if let Some(exit) = self.exit.as_mut().filter(|_| withdrawn) {
+            exit.withdrawn();
         }
     }
 
@@ -2793,8 +2807,10 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         if let Some(last) = self.last_poll_us {
             let gap = now_us.saturating_sub(last);
             let bucket = (gap.max(1).ilog2() as usize).min(POLL_GAP_BUCKETS - 1);
-            let first = self.report.poll_gaps == [0; POLL_GAP_BUCKETS];
             self.report.poll_gaps[bucket] += 1;
+            // A repeat hit rules out the first gap with a single counter check.
+            let first = self.report.poll_gaps[bucket] == 1
+                && self.report.poll_gaps.iter().sum::<u64>() == 1;
             if first || gap > self.report.poll_gap_max_us {
                 self.report.poll_gap_max_us = gap;
                 self.report.poll_gap_max_after = self.last_turn;
@@ -2804,15 +2820,23 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     }
 
     /// A turn that unwound left `armed` set and its state may be half applied, so admission ends; the receive leases the turn left unhandled return to their pool and the lookahead empties, while admitted reads, requests and device references keep their custody.
+    #[inline]
     fn observe_unwind(&mut self) {
         if self.armed {
-            self.end_turn_sources();
-            self.poisoned = true;
-            // A visit the unwound pass settled may not have reached its entry.
-            self.parked.owe_all();
-            self.scratch.iter_mut().for_each(|lease| *lease = None);
-            self.preparation.reset();
+            self.end_unwound();
         }
+    }
+
+    /// Out-of-line ending keeps the hot path in [`observe_unwind`](Self::observe_unwind) small.
+    #[cold]
+    #[inline(never)]
+    fn end_unwound(&mut self) {
+        self.end_turn_sources();
+        self.poisoned = true;
+        // A visit the unwound pass settled may not have reached its entry.
+        self.parked.owe_all();
+        self.scratch.iter_mut().for_each(|lease| *lease = None);
+        self.preparation.reset();
     }
 
     /// Whether a turn unwound, which ends admission while every read keeps its custody.
@@ -3015,6 +3039,9 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.report.received += got as u64;
         let end = got.min(self.scratch.len());
         self.drop_as(DropReason::Vacant, (got - end) as u64);
+        if end == 0 {
+            return;
+        }
         // The ordinals of the frames of the window being handled; its keys lead `window`.
         let mut run = 0..0;
         // The ordinal of the next frame: one per lone datagram and one per frame of a packed datagram.
@@ -4167,10 +4194,16 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
 
     /// Cancels the read of every request that ended while its read runs.
     /// The GET scheduler marks each logical end; this pass consumes that mark before scanning running reads.
+    #[inline]
     fn cancel_ended(&mut self) {
-        if !self.serve.take_ends() {
-            return;
+        if self.serve.take_ends() {
+            self.cancel_ended_reads();
         }
+    }
+
+    /// Out-of-line scan keeps the hot path in [`cancel_ended`](Self::cancel_ended) small.
+    #[inline(never)]
+    fn cancel_ended_reads(&mut self) {
         // An ended request's parked follower detaches at its next visit.
         self.parked.owe_ended(self.serve.ended_slots());
         for read in self.bound.iter_mut().flatten().take(self.reads as usize) {
