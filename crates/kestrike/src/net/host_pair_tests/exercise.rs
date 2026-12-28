@@ -1345,9 +1345,9 @@ fn a_load_that_no_run_ends_is_ended_by_sigterm_at_once() {
     let mut child = exact_child::ExactChild::spawn(TERM_CASE, &[]).expect("the child starts");
     let said = child.next_report(Instant::now() + started);
     assert_eq!(said.as_deref(), Some("the first pass has ended"));
-    let id = libc::pid_t::try_from(child.id()).expect("a process ID");
-    // SAFETY: `kill` takes no pointer. The child is unreaped until `finish`, so its ID names it.
-    assert_eq!(unsafe { libc::kill(id, libc::SIGTERM) }, 0);
+    child
+        .terminate()
+        .expect("the signal through the child's descriptor");
     let outcome = child.finish(Instant::now() + ended);
     let ended_by = match &outcome {
         exact_child::Outcome::Crashed { signal, .. } => Some(*signal),
