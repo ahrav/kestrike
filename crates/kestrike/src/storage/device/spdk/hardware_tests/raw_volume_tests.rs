@@ -20,7 +20,6 @@ use super::{
     tape_bytes, timed, vacant, write_start,
 };
 use crate::native::{Environment, Unregistered, registration_tests};
-use crate::storage::device::loss_pairing::unlatched;
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::{
     AttachFacts, BufferArena, CommandToken, CompletionSink, DeviceGeometry, DeviceRange, Disk,
@@ -1349,9 +1348,43 @@ fn submitted() -> Vec<(bool, u64, u32)> {
     })
 }
 
-/// Whether the scripted driver holds no command whose completion it has yet to deliver.
+/// Whether the scripted driver holds no command whose completion it has yet to deliver: each command it
+/// accepted has had its callback run, and it holds no callback queued.
 fn idle() -> bool {
-    SCRIPT.with_borrow(|script| script.queued.is_empty())
+    SCRIPT.with_borrow(|script| {
+        let mut delivered = vec![false; script.submits.len()];
+        for ran in script.origins.iter().filter_map(|ran| ran.submission) {
+            delivered[ran] = true;
+        }
+        let accepted = script.submits.iter().map(|submit| submit.rc == 0);
+        let owed = accepted
+            .zip(delivered)
+            .any(|(accepted, ran)| accepted && !ran);
+        script.queued.is_empty() && !owed
+    })
+}
+
+/// `idle` holds each command the scripted driver accepted to a completion it delivered. A driver that took a
+/// write and holds its callback queued is not idle. Neither is one whose queue was emptied with the callback
+/// unrun, which a reading of the queue alone takes for idle. Once the rig picked the completion the driver
+/// is idle.
+#[test]
+fn a_command_the_scripted_driver_accepted_is_outstanding_until_its_completion_is_delivered() {
+    let (arena, mut disk) = scripted("outstanding", 256 << 10);
+    let mut rig = rigged(&mut disk, &arena, 8);
+    let clock = stepped();
+    rig.submit(true, 0, 0, 4096, &clock).unwrap();
+    assert!(!idle(), "the write's callback is queued");
+    let queued = SCRIPT.with_borrow_mut(|script| std::mem::take(&mut script.queued));
+    assert!(
+        !idle(),
+        "the queue is empty and the write's completion was not delivered"
+    );
+    SCRIPT.with_borrow_mut(|script| script.queued = queued);
+    while rig.live > 0 {
+        rig.poll(clock(), &clock);
+    }
+    assert!(idle());
 }
 
 /// A rig over the scripted driver, with the fixture's shape on the driver's geometry and a storage of `rows` rows.
@@ -2411,57 +2444,15 @@ fn the_header_states_the_digest_of_the_tape_the_case_read() {
     );
 }
 
-/// A driver that captured no facts of its volume. It takes no command.
-struct Factless;
-
-// SAFETY: the driver refuses every command, so it holds no command's memory behind a submit and owes no
-// completion, and the stop it reports has no command to prove ended.
-unsafe impl Disk for Factless {
-    fn geometry(&self) -> DeviceGeometry {
-        geometry(256 << 10, 8)
-    }
-
-    unsafe fn submit_read(
-        &mut self,
-        _: CommandToken,
-        _: DeviceRange,
-        _: DmaRange,
-    ) -> Result<(), SubmitRefusal> {
-        let reason = RefusalReason::Unsupported;
-        Err(SubmitRefusal { reason, code: None })
-    }
-
-    unsafe fn submit_write(
-        &mut self,
-        _: CommandToken,
-        _: DeviceRange,
-        _: DmaRange,
-    ) -> Result<(), SubmitRefusal> {
-        let reason = RefusalReason::Unsupported;
-        Err(SubmitRefusal { reason, code: None })
-    }
-
-    fn pick_completions(&mut self, _: &mut CompletionSink<'_>) {}
-
-    fn quiesce(&mut self) -> QuiesceStatus {
-        QuiesceStatus::Stopped
-    }
-}
-
 /// FLUSH: a driver that captured no facts of its volume is refused by that name, since the case reads from the
-/// volume's Identify data whether its completions are durable.
+/// volume's Identify data whether its completions are durable. The check takes the facts the driver captured,
+/// and the case hands it none.
 #[test]
 fn a_driver_that_captured_no_facts_of_the_volume_is_refused() {
     assert_eq!(
-        durable(&Factless).unwrap_err(),
+        durable(None).unwrap_err(),
         "the driver captured no facts of the volume"
     );
-}
-
-/// `Factless` keeps the trait's defaults: `lost` answers false and `loss_word` answers `None`.
-#[test]
-fn the_factless_double_keeps_the_default_loss_answers() {
-    unlatched::<Factless>(&Factless);
 }
 
 /// The attach facts of the scripted volume with decodable Identify data of its own serial, block and capacity,
@@ -2548,7 +2539,7 @@ fn a_refusal_behind_the_attach_leaves_no_samples_file_and_no_command_outstanding
     );
     assert!(unmade(), "a volatile write cache");
     identify_durable(&mut disk);
-    assert_eq!(durable(&disk), Ok(()));
+    assert_eq!(durable(disk.attach_facts()), Ok(()));
     let crowded = Plan {
         concurrency: 9,
         ..plan()
@@ -3361,6 +3352,99 @@ fn a_file_above_its_bound_is_refused_by_its_length_with_none_of_its_bytes_held()
     cleared(&[&path], &[&dir]).unwrap();
 }
 
+/// INPUTS: a length whose bytes find no memory is refused by that name. The loader asks the allocator for
+/// nothing ahead of the room of the file's length: a load of an empty file counts no allocation on the case's
+/// thread, so the one refusal the case arms ahead of a load meets that reservation. The load is then refused
+/// as no memory for the file's bytes, with the refusal counted once, and the same file is loaded whole behind
+/// it. A loader that passed over the failed reservation would read the file and hand its text over. The
+/// refusing allocator stands in a test build with debug assertions on, and so does the case.
+#[cfg(debug_assertions)]
+#[test]
+fn a_length_whose_bytes_find_no_memory_is_refused_by_that_name() {
+    let dir = scratch("raw-volume-roomless");
+    let (empty, path) = (dir.join("empty"), dir.join("launched"));
+    std::fs::write(&empty, "").unwrap();
+    std::fs::write(&path, TAPE_TEXT).unwrap();
+    let before = crate::instrument::allocations();
+    let none = loaded("KESTRIKE_RAW_TAPE", &empty, 64);
+    let asked = crate::instrument::allocations() - before;
+    assert_eq!((none.as_deref(), asked), (Ok(""), 0));
+    let fired = crate::instrument::refusals();
+    crate::instrument::refuse_next();
+    let refused = loaded("KESTRIKE_RAW_TAPE", &path, 1 << 20);
+    assert_eq!(crate::instrument::refusals() - fired, 1);
+    assert_eq!(
+        refused.unwrap_err(),
+        "KESTRIKE_RAW_TAPE: no memory for the file's bytes"
+    );
+    let whole = loaded("KESTRIKE_RAW_TAPE", &path, 1 << 20);
+    assert_eq!(whole.as_deref(), Ok(TAPE_TEXT));
+    cleared(&[&empty, &path], &[&dir]).unwrap();
+}
+
+/// INPUTS: a file of bytes that are no UTF-8 text is refused by that name, a plan's and a tape's alike, and no
+/// text of it reaches a reader or a digest: the fixture plan's bytes with one byte of no UTF-8 sequence
+/// behind them. A loader that replaced such a byte would hand the plan's reader a text.
+#[test]
+fn a_file_of_bytes_that_are_no_utf_8_text_is_refused_by_that_name() {
+    let dir = scratch("raw-volume-bytes");
+    let path = dir.join("launched");
+    let bytes = [PLAN_TEXT.as_bytes(), &[0xff]].concat();
+    std::fs::write(&path, &bytes).unwrap();
+    for (name, limit) in [
+        ("KESTRIKE_RAW_PLAN", PLAN_BYTES),
+        ("KESTRIKE_RAW_TAPE", 1 << 20),
+    ] {
+        assert_eq!(
+            loaded(name, &path, limit),
+            Err(format!("{name}: the file's bytes are no UTF-8 text"))
+        );
+    }
+    cleared(&[&path], &[&dir]).unwrap();
+}
+
+/// The body of `the_raw_volume_is_timed` keeps its order, which no case runs: the body runs on the cell's
+/// volume alone, so the case reads it from the file's text and finds each statement by its words. The path's
+/// check, the arm's read and the admission stand ahead of the attach; the guard that aborts on an unwind
+/// stands ahead of the page handle and of the timed call, and is dropped behind that call; the refusal's line
+/// is written without a panic ahead of the stop path, which stops the controller and tears the attach down;
+/// and the last line and the file's final name stand behind it. So a body that takes the page handle ahead
+/// of the guard, one that writes its last line ahead of the stop path, and one that names the file ahead of
+/// that line each fail the case, and so does a refusal's line written through a macro that panics.
+#[test]
+fn the_hardware_case_keeps_the_order_of_its_body() {
+    let text = include_str!("raw_volume.rs");
+    let (_, body) = text.split_once("\nfn the_raw_volume_is_timed() {").unwrap();
+    let (body, _) = body
+        .split_once("\n#[path = \"raw_volume_tests.rs\"]")
+        .unwrap();
+    let steps = [
+        "placed(samples)",
+        "Arm::read(",
+        "admitted(",
+        "start_with(",
+        "let guard = AbortOnUnwind;",
+        "disk.statistics()",
+        "timed(",
+        "drop(guard);",
+        "let _ = writeln!(std::io::stderr(), \"the raw volume case ends: {reason}\");",
+        "stopped(disk, registration, PATIENCE)",
+        "eprintln!(\"observe: raw-volume samples written\")",
+        "concluded(",
+    ];
+    let places: Vec<usize> = steps
+        .iter()
+        .map(|step| {
+            let place = body.find(step);
+            place.unwrap_or_else(|| panic!("the body holds no {step}"))
+        })
+        .collect();
+    assert!(places.is_sorted(), "{steps:?} stand at {places:?}");
+    for once in ["disk.statistics()", "observe: raw-volume samples written"] {
+        assert_eq!(body.matches(once).count(), 1, "the body holds {once} once");
+    }
+}
+
 /// INPUTS: the tape's bound is stated from the plan's population at the widest lines the case's readers take.
 /// A header of a kind of 32 bytes and a seed of 20 digits is read, and so is each section's opening with
 /// counts of 20 digits: 166, 47, 75 and 53 bytes with their line feeds, the 341 of the bound. A row of each
@@ -3812,7 +3896,7 @@ use super::{AbortOnUnwind, CONFIG, PATIENCE, TestPlatform, bound, start_with};
 use crate::bind::private_state_dir;
 use crate::native::ArenaRegistration;
 use crate::storage::seeded::SplitMix64;
-use crate::storage::{Buffer, BufferArena, BufferConfig, Classification, CommandToken, Completion, CompletionSink, DeviceGeometry, DeviceRange, Disk, EbsStatistics, EngineBudget, HugepageSize, Native, NodeMask, PoolKind, PoolSpec, RefusalReason, SpdkConfig, SpdkDisk, StatisticsError, StatisticsFailure, StatisticsHandle, StatisticsReceipt, SubmitRefusal, completion_is_durable};
+use crate::storage::{AttachFacts, Buffer, BufferArena, BufferConfig, Classification, CommandToken, Completion, CompletionSink, DeviceGeometry, DeviceRange, Disk, EbsStatistics, EngineBudget, HugepageSize, Native, NodeMask, PoolKind, PoolSpec, RefusalReason, SpdkConfig, SpdkDisk, StatisticsError, StatisticsFailure, StatisticsHandle, StatisticsReceipt, SubmitRefusal, completion_is_durable};
 ";
     assert_eq!(outer_uses(text), outer_uses(named));
     // An item of the file's top level opens its line; an indented `use` is read as code.
@@ -4074,8 +4158,9 @@ fn a_row_that_does_not_complete_ends_the_case_while_the_held_read_completes() {
         let read = reads.replace(reads.get() + 1);
         if read == 4 {
             let row = SCRIPT.with_borrow_mut(|script| script.queued.pop_front());
+            let left = SCRIPT.with_borrow(|script| script.queued.len());
             assert!(
-                row.is_some() && idle(),
+                row.is_some() && left == 0,
                 "the row's command alone was queued"
             );
         }

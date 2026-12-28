@@ -615,6 +615,50 @@ fn the_tape_of_a_plan_holds_the_open_rows_inside_its_steady_seconds() {
     );
 }
 
+/// An open row's offset is `floor(index * 1,000,000 / rate)`, the row's place multiplied before the division:
+/// at three rows a second the offsets are 0, 333,333, 666,666, 1,000,000, 1,333,333 and 1,666,666 microseconds,
+/// where a period cut to 333,333 microseconds would put the fourth row at 999,999. The rows below one second are
+/// the first three, the fourth is due at 1,000,000 and stands outside a steady span of that length, and a tape
+/// that states 999,999 for it is refused at that row, as a row behind the cut is at its place.
+#[test]
+fn an_open_row_s_offset_is_its_place_over_the_rate_cut_once() {
+    let (ahead, behind) = TAPE_TEXT.split_once("{\"section\":\"open\"").unwrap();
+    let (_, behind) = behind.split_once("{\"section\":\"saturation\"").unwrap();
+    let thirds = format!(
+        "{ahead}{{\"section\":\"open\",\"rows\":6,\"rate\":3}}
+[0,\"get\",2,1,1]
+[333333,\"get\",4,3,1]
+[666666,\"get\",2,1,1]
+[1000000,\"get\",5,0,1]
+[1333333,\"get\",3,0,1]
+[1666666,\"get\",3,0,1]
+{{\"section\":\"saturation\"{behind}"
+    );
+    let offsets = |steady_us: u64| {
+        let read = Tape::read(&thirds, steady_us, 8).unwrap();
+        assert_eq!((read.load.len(), read.saturation.len()), (4, 4));
+        let offsets = read.open.iter().map(|row| row.offset_us);
+        offsets.collect::<Vec<_>>()
+    };
+    assert_eq!(
+        offsets(2_000_000),
+        [0, 333_333, 666_666, 1_000_000, 1_333_333, 1_666_666]
+    );
+    assert_eq!(offsets(1_000_000), [0, 333_333, 666_666]);
+    assert_eq!(offsets(1_000_001), [0, 333_333, 666_666, 1_000_000]);
+    let cut = thirds.replacen("[1000000,", "[999999,", 1);
+    assert_eq!(
+        Tape::read(&cut, 1_000_000, 8).unwrap_err(),
+        "row 3 of the tape's section open does not read",
+        "the first row behind the cut"
+    );
+    let late = thirds.replacen("[1666666,", "[1666665,", 1);
+    assert_eq!(
+        Tape::read(&late, 1_000_000, 8).unwrap_err(),
+        "row 5 of the tape's section open does not read"
+    );
+}
+
 /// [`admitted`] for texts a case holds: each loader hands over a copy of its text.
 fn admitted_of(plan: &str, tape: &str, commit: &str) -> Result<(Plan, Tape, Vec<Stamp>), String> {
     admitted(|| Ok(plan.to_owned()), || Ok(tape.to_owned()), commit)
@@ -790,6 +834,77 @@ fn the_loader_refuses_a_plan_s_file_past_its_bound_and_a_fifo_ahead_of_the_plan_
     let whole = loaded("KESTRIKE_RAW_TAPE", &tape, true);
     assert_eq!(whole.as_deref(), Ok(long.as_str()));
     cleared(&[&plan, &fifo, &tape], &[&dir]).unwrap();
+}
+
+/// A plan's file far above its bound is refused by its length, with none of its bytes held: a file of a
+/// megabyte is refused with the bound in the loader's sentence and fewer than 4,096 bytes live on the case's
+/// thread at the most. A loader that judged the length only behind its read would refuse the file by the
+/// bytes it reads, with the room of the file's length live.
+#[test]
+fn a_plan_s_file_far_above_its_bound_is_refused_by_its_length_with_none_of_its_bytes_held() {
+    let dir = scratch("raw-wire-length");
+    let path = dir.join("plan");
+    std::fs::write(&path, "9".repeat(1 << 20)).unwrap();
+    crate::instrument::reset_peak();
+    let before = crate::instrument::live_bytes();
+    let refused = loaded("KESTRIKE_RAW_PLAN", &path, false);
+    let grown = crate::instrument::peak_bytes().wrapping_sub(before);
+    assert_eq!(
+        refused.unwrap_err(),
+        "KESTRIKE_RAW_PLAN: the file holds more than the 16384 bytes a plan's text is read to"
+    );
+    assert!(grown < 4096, "{grown} bytes live for a refused file");
+    cleared(&[&path], &[&dir]).unwrap();
+}
+
+/// A length whose bytes find no memory is refused by that name, a plan's file and a tape's alike. The loader
+/// asks the allocator for nothing ahead of the room of the file's length: a load of an empty file counts no
+/// allocation on the case's thread, so the one refusal the case arms ahead of a load meets that reservation.
+/// The load is then refused as no memory for the file's bytes, with the refusal counted once, and the same
+/// file is loaded whole behind it. A loader that passed over the failed reservation would read the file and
+/// hand its text over. The refusing allocator stands in a test build with debug assertions on, and so does
+/// the case.
+#[cfg(debug_assertions)]
+#[test]
+fn a_length_whose_bytes_find_no_memory_is_refused_by_that_name() {
+    let dir = scratch("raw-wire-roomless");
+    let (empty, path) = (dir.join("empty"), dir.join("launched"));
+    std::fs::write(&empty, "").unwrap();
+    std::fs::write(&path, PLAN_TEXT).unwrap();
+    for (name, whole) in [("KESTRIKE_RAW_PLAN", false), ("KESTRIKE_RAW_TAPE", true)] {
+        let before = crate::instrument::allocations();
+        let none = loaded(name, &empty, whole);
+        let asked = crate::instrument::allocations() - before;
+        assert_eq!((none.as_deref(), asked), (Ok(""), 0), "{name}");
+        let fired = crate::instrument::refusals();
+        crate::instrument::refuse_next();
+        let refused = loaded(name, &path, whole);
+        assert_eq!(crate::instrument::refusals() - fired, 1, "{name}");
+        assert_eq!(
+            refused,
+            Err(format!("{name}: no memory for the file's bytes"))
+        );
+        assert_eq!(loaded(name, &path, whole).as_deref(), Ok(PLAN_TEXT));
+    }
+    cleared(&[&empty, &path], &[&dir]).unwrap();
+}
+
+/// A file of bytes that are no UTF-8 text is refused by that name, a plan's and a tape's alike, and no text of
+/// it reaches a reader or a digest: the fixture plan's bytes with one byte of no UTF-8 sequence behind them.
+/// A loader that replaced such a byte would hand the plan's reader a text.
+#[test]
+fn a_file_of_bytes_that_are_no_utf_8_text_is_refused_by_that_name() {
+    let dir = scratch("raw-wire-bytes");
+    let path = dir.join("launched");
+    let bytes = [PLAN_TEXT.as_bytes(), &[0xff]].concat();
+    std::fs::write(&path, &bytes).unwrap();
+    for (name, whole) in [("KESTRIKE_RAW_PLAN", false), ("KESTRIKE_RAW_TAPE", true)] {
+        assert_eq!(
+            loaded(name, &path, whole),
+            Err(format!("{name}: the file's bytes are no UTF-8 text"))
+        );
+    }
+    cleared(&[&path], &[&dir]).unwrap();
 }
 
 /// A tape of the fixture's sections whose open section holds `rows` rows at eight a second, of which a plan of
@@ -2014,7 +2129,10 @@ fn a_datagram_of_another_length_than_its_place_s_counts_for_nothing() {
 }
 
 /// The responder acknowledges a fill once it has received the object's DATA datagrams of the fill's own
-/// sequence: DATA datagrams of an earlier sequence on the slot count for nothing.
+/// sequence: DATA datagrams of an earlier sequence on the slot count for nothing. Neither does a DATA
+/// datagram of the fill's slot, word, sequence, place and length that names other object bytes, one byte
+/// more: the fill counts no place and is not acknowledged, and the datagram of the fill's own object bytes
+/// at that place then counts.
 #[test]
 fn the_responder_counts_the_data_datagrams_of_the_fill_s_own_sequence() {
     let ((mut near, mut far), probes) = ends();
@@ -2028,6 +2146,14 @@ fn the_responder_counts_the_data_datagrams_of_the_fill_s_own_sequence() {
         probes[1].sent.borrow().len(),
         1,
         "two datagrams of a fill before"
+    );
+    bare(&mut near, (DATA, 0, 2), (8241, 0));
+    far.answer();
+    let fill = &far.slots[0];
+    assert_eq!(
+        (fill.awaited, fill.seen, probes[1].sent.borrow().len()),
+        (2, 0, 1),
+        "a datagram of other object bytes at the place's length"
     );
     bare(&mut near, (DATA, 0, 2), (8240, 0));
     far.answer();
@@ -2043,32 +2169,39 @@ fn the_responder_counts_the_data_datagrams_of_the_fill_s_own_sequence() {
 
 /// EXCHANGE: the responder takes a request only as a pinger sends it: a header alone, under a sequence from one
 /// to the rows of a run's five parts. A request with a byte behind its header, of sequence zero or of a sequence
-/// above those rows moves nothing, and its slot then serves a pinger's first request. The responder answers
+/// above those rows moves nothing, and its slot then serves a pinger's first request. A request of sequence
+/// zero is refused by its form and not as a stale one: on slot 5 it stands under a pinger's word that the
+/// idle slot does not hold, which is no older than anything the slot took, and it moves nothing; the same
+/// request under sequence one is taken. The responder answers
 /// under a header it writes: a request whose wire slot differs from its raw slot, with bytes set that the
 /// transport reads for a source port, is answered under its raw slot alone, every other byte zero.
 #[test]
 fn the_responder_takes_a_request_of_a_pinger_s_form_alone_and_answers_under_its_own_header() {
     let ((mut near, mut far), probes) = ends();
     let most = 5 * PART_ROWS as u32;
+    let other = 0x0000_0007_0000_0005;
     sized(&mut near, (HIT, 0, 5), (8240, 0), 1);
     sized(&mut near, (FILL, 1, 5), (8240, 0), 1);
     bare(&mut near, (HIT, 2, 0), (8240, 0));
     bare(&mut near, (HIT, 3, most + 1), (8240, 0));
     bare(&mut near, (FILL, 4, u32::MAX), (8240, 0));
+    hands(&mut near, (HIT, 5, 0, 8076), other, (0, [0; COUNTERS]), 0);
     far.answer();
     assert!(probes[1].sent.borrow().is_empty() && far.sending.is_empty());
     let untouched = |slot: &super::Slot| (slot.sequence, slot.awaits, slot.total) == (0, 0, 0);
-    assert!(far.slots[..5].iter().all(untouched));
+    assert!(far.slots[..6].iter().all(untouched));
     bare(&mut near, (HIT, 0, 1), (8076, 0));
     bare(&mut near, (HIT, 3, most), (8076, 0));
     bare(&mut near, (HIT, 4, 1), (8076, 0));
+    hands(&mut near, (HIT, 5, 1, 8076), other, (0, [0; COUNTERS]), 0);
     far.answer();
     assert_eq!(
         *probes[1].stamps.borrow(),
-        [(DATA, 0, 0), (DATA, 3, 0), (DATA, 4, 0)],
+        [(DATA, 0, 0), (DATA, 3, 0), (DATA, 4, 0), (DATA, 5, 0)],
         "a header alone under a pinger's first and last sequence"
     );
-    assert_eq!(taken(&mut near).len(), 3);
+    assert_eq!((far.slots[5].pinger, far.slots[5].sequence), (other, 1));
+    assert_eq!(taken(&mut near).len(), 4);
     // A request of slot 6 whose wire slot names slot 9, with the transport's kind and fragment index set and a
     // place: the answer's header is the responder's own. The probe of the responder's transport holds each
     // answer's wire slot to its raw slot.
@@ -2988,6 +3121,47 @@ fn the_run_flushes_each_part_ahead_of_the_next_part_s_begin_and_ends_at_a_write_
     }
 }
 
+/// A flush that fails ends the run with that error, though the sink took every byte: the header's flush, the
+/// open part's and the first rate part's. The pinger sends no request of a part behind the one whose lines
+/// were not flushed: none, the open part's eight, and those with the first rate part's. A run that passed
+/// over a failed flush would time the next part while the lines before it were not settled.
+#[test]
+fn a_flush_that_fails_ends_the_run_and_the_pinger_sends_no_request_of_a_later_part() {
+    let requests = |probe: &Probe| {
+        let sent = probe.stamps.borrow();
+        let requests = sent
+            .iter()
+            .filter(|sent| matches!(sent.0, HIT | HELD | FILL));
+        requests.count()
+    };
+    let ran = |fails: usize| {
+        let ((mut pinger, responder), probes) = ends_over(64);
+        let responder = RefCell::new(responder);
+        let reads = Cell::new(0_u64);
+        let clock = || {
+            responder.borrow_mut().answer();
+            1000 * reads.replace(reads.get() + 1)
+        };
+        let mut out = Flushed {
+            text: Vec::new(),
+            flushes: Rc::default(),
+            fails,
+        };
+        let rows = reserved(&plan(), &tape()).unwrap();
+        let inputs = (&plan(), &tape(), COMMIT);
+        let ended = run(&mut pinger, inputs, rows, &clock, scripted, &mut out);
+        (ended, requests(&probes[0]))
+    };
+    let (whole, sent) = ran(usize::MAX);
+    assert_eq!(whole, Ok(()));
+    let unflushed = Err("the samples file is not written: the flush fails".to_owned());
+    assert_eq!(ran(0), (unflushed.clone(), 0), "the header's flush");
+    assert_eq!(ran(1), (unflushed.clone(), 8), "the open part's flush");
+    let (ended, first) = ran(2);
+    assert_eq!(ended, unflushed, "the first rate part's flush");
+    assert!(8 < first && first < sent, "{first} of {sent} requests");
+}
+
 /// The samples file is created for its owner alone and only where no entry stands: a second creation and a link
 /// at the path are refused and the link's target keeps its bytes. A commit is 40 lowercase hexadecimal digits.
 #[test]
@@ -3275,6 +3449,47 @@ fn each_hardware_case_keeps_the_order_of_its_body() {
     // a second write of it, ahead of the port's hand-back or behind it, is a second place.
     let named = client.matches("observe: raw-wire samples written").count();
     assert_eq!(named, 1, "the pinger's body names its last line once");
+}
+
+/// The text of the port's hardware cases, whose runner both raw wire cases start their port through.
+const PORT_CASES: &str = include_str!("../ena_hardware_tests.rs");
+
+/// The port cases' runner holds the pools' ops reports to the strict rule: `served` hands `served_under` its
+/// body's port beside `PoolRule::Strict` and names no other rule, so a port case that leaves a buffer with a
+/// pool fails. The raw wire cases alone hand the runner the rule of pressure, with their transport's count.
+#[test]
+fn the_port_cases_runner_holds_the_pools_to_the_strict_rule() {
+    let (_, served) = PORT_CASES.split_once("\npub(super) fn served<C>(").unwrap();
+    let (served, _) = served
+        .split_once("\npub(super) fn served_under<C>(")
+        .unwrap();
+    let handed = "|dataplane, caller| (body(dataplane, caller), PoolRule::Strict),";
+    assert!(served.contains(handed), "{served}");
+    assert_eq!(served.matches("PoolRule::").count(), 1, "one rule is named");
+}
+
+/// The runner under a rule fails a case whose pools the rule refuses, with the rule's refusal, behind the
+/// port's proven stop and ahead of the pools' release: in `served_under` the body's port is stopped, the
+/// pools' reports are read behind that stop, the rule judges them, its refusal is the panic's text, and the
+/// body hands the port back for the release only behind that. A runner that read the reports ahead of the
+/// stop, or that handed the port back with a refused report, fails the case.
+#[test]
+fn the_runner_under_a_rule_panics_with_its_refusal_ahead_of_the_pools_release() {
+    let (_, under) = PORT_CASES
+        .split_once("\npub(super) fn served_under<C>(")
+        .unwrap();
+    let (under, _) = under.split_once("\n}\n").unwrap();
+    ordered(
+        under,
+        &[
+            "let (mut port, rule) = body(dataplane, &mut *stage.0);",
+            "port.stop_once().expect(\"the port's DMA stop is proven\");",
+            "let reports = pools.map(|pool| pool.report());",
+            "if let Err(refusal) = rule.check(reports) {",
+            "panic!(\"{refusal}\");",
+            "(Returned::Port(port), ())",
+        ],
+    );
 }
 
 /// The environment value that makes a child case of this file the child of the case behind it: `ready` for
@@ -4190,8 +4405,9 @@ fn taken(end: &mut End<'static, 'static, Counted<LinkEnd<'static>>>) -> Vec<Stam
 /// EXCHANGE: the responder takes a request only where it is newer than the last one its slot took. A request
 /// the path delivers behind a later one of its slot moves nothing: a hit's run goes on under the later sequence
 /// where it stood, and a fill is acknowledged at its own DATA datagrams with one reply. A request of another
-/// pinger is newer whatever its sequence, so a pinger started against a responder that served another is
-/// answered under its own word, and a datagram under another word moves none of its exchanges.
+/// pinger is newer where the slot keeps no request of that pinger at its sequence or a later one and, for a
+/// pinger the slot does not know, has a free entry, so a pinger started against a responder that served
+/// another is answered under its own word, and a datagram under another word moves none of its exchanges.
 #[test]
 fn the_responder_drops_a_request_older_than_its_slot_s_last_and_serves_a_second_pinger() {
     let ((mut near, mut far), _probes) = ends_over(4);

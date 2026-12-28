@@ -203,10 +203,10 @@ use crate::bind::private_state_dir;
 use crate::native::ArenaRegistration;
 use crate::storage::seeded::SplitMix64;
 use crate::storage::{
-    Buffer, BufferArena, BufferConfig, Classification, CommandToken, Completion, CompletionSink,
-    DeviceGeometry, DeviceRange, Disk, EbsStatistics, EngineBudget, HugepageSize, Native, NodeMask,
-    PoolKind, PoolSpec, RefusalReason, SpdkConfig, SpdkDisk, StatisticsError, StatisticsFailure,
-    StatisticsHandle, StatisticsReceipt, SubmitRefusal, completion_is_durable,
+    AttachFacts, Buffer, BufferArena, BufferConfig, Classification, CommandToken, Completion,
+    CompletionSink, DeviceGeometry, DeviceRange, Disk, EbsStatistics, EngineBudget, HugepageSize,
+    Native, NodeMask, PoolKind, PoolSpec, RefusalReason, SpdkConfig, SpdkDisk, StatisticsError,
+    StatisticsFailure, StatisticsHandle, StatisticsReceipt, SubmitRefusal, completion_is_durable,
 };
 
 /// The unit every command starts at, in bytes.
@@ -2034,13 +2034,13 @@ impl Write for Settled {
 }
 
 /// FLUSH: whether the attached volume's Identify data admits durable completions, by the storage layer's own check
-/// of that data.
+/// of that data. `facts` are what the driver captured of the volume at its attach, and none where it captured
+/// none.
 ///
 /// # Errors
 ///
 /// A driver that captured no facts of the volume, and the first condition of that check the facts fail.
-fn durable(disk: &impl Disk) -> Result<(), String> {
-    let facts = disk.attach_facts();
+fn durable(facts: Option<&AttachFacts>) -> Result<(), String> {
     let facts = facts.ok_or("the driver captured no facts of the volume")?;
     let admitted = completion_is_durable(facts.identify.raw().record(), &facts.identity);
     admitted.map_err(|refusal| {
@@ -2078,7 +2078,7 @@ unsafe fn timed<D: Disk>(
     second: &Path,
     clock: &impl Fn() -> u64,
 ) -> Result<(), String> {
-    durable(disk)?;
+    durable(disk.attach_facts())?;
     let shape = Shape::of(plan, tape, disk.geometry())?;
     arm.fits(&shape, disk.geometry().queue_depth)?;
     let file = created(second);
