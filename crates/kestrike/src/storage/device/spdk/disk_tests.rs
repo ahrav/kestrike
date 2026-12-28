@@ -544,18 +544,20 @@ fn run_admin(callback: sys::spdk_nvme_cmd_cb, arg: *mut c_void, status: u16) {
 }
 
 /// The modeled medium's sector size when the script models one and will accept the next I/O-queue submit: the size
-/// the attach read from the namespace facts, which the driver counts its transfers in.
+/// recorded for the driver that owns the completion context `arg`, or else the size the last attach read from the
+/// namespace facts. The driver counts its transfers in that size.
 ///
 /// # Panics
 ///
-/// When the script models a medium for a driver whose attach read no namespace facts.
-fn modeled(script: &Script) -> Option<usize> {
+/// `modeled` panics if the script models a medium, will accept the next I/O-queue submit, and finds neither a sector
+/// size for `arg` nor a fallback size in `script.attached_sector`.
+fn modeled(script: &Script, arg: *mut c_void) -> Option<usize> {
     if !script.medium || script.submit_rc.front().is_some_and(|&rc| rc != 0) {
         return None;
     }
     Some(
-        script
-            .attached_sector
+        sector_of(arg)
+            .or(script.attached_sector)
             .expect("a modeled medium takes its sector size from the attach's namespace facts"),
     )
 }
@@ -963,7 +965,7 @@ unsafe impl Native for Scripted {
     ) -> i32 {
         SCRIPT.with_borrow(|script| {
             let refused = script.submit_rc.front().is_some_and(|&rc| rc != 0);
-            if let Some(sector) = modeled(script) {
+            if let Some(sector) = modeled(script, arg) {
                 let zeros = vec![0; sector];
                 for at in 0..u64::from(count) {
                     let bytes = script.media.get(&(lba + at)).unwrap_or(&zeros);
@@ -1006,7 +1008,7 @@ unsafe impl Native for Scripted {
         arg: *mut c_void,
     ) -> i32 {
         SCRIPT.with_borrow_mut(|script| {
-            if let Some(sector) = modeled(script) {
+            if let Some(sector) = modeled(script, arg) {
                 for at in 0..u64::from(count) {
                     let offset = usize::try_from(at).unwrap() * sector;
                     let mut bytes = vec![0; sector];
@@ -2475,7 +2477,10 @@ fn a_submit_admits_only_whole_sector_lengths_inside_the_limits() {
     let wide = SpdkDisk::<Scripted>::scripted("scripted:sectors-last", limits);
     let mut drivers = [(disk, 4096), (fine, 512), (wide, 4096)];
     drivers[2].0.mark_verified(memory(4096));
-    for (n, at) in [0, 1, 2, 1, 0].into_iter().enumerate() {
+    for (n, at) in [0, 1, 2, 1, 0, 1, 2, 0].into_iter().enumerate() {
+        // For reads 5 through 7, the modeled medium must zero exactly the selected driver's requested range and leave
+        // the guard bytes unchanged.
+        SCRIPT.with_borrow_mut(|script| script.medium = n >= 5);
         let (driver, len) = &mut drivers[at];
         // SAFETY: no command holds `page`, and the pointer spans it.
         unsafe { backing.as_ptr().write_bytes(0xFF, 3 * 4096) };

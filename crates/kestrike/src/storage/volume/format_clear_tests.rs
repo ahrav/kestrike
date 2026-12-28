@@ -942,10 +942,16 @@ fn a_failed_first_read_of_the_look_holds_a_first_format_back_and_the_next_attach
 #[test]
 fn a_survey_read_that_fails_has_its_units_zeroed_and_the_region_read_again_and_the_next_start_writes_its_roots_alone()
  {
-    let (failed, unmoved) = (DeviceStatus::Kernel(-5), DeviceStatus::Kernel(16_384));
-    for (status, reads) in [(failed, 1), (unmoved, 2)] {
-        a_survey_read_reports(status, reads);
-    }
+    a_survey_read_reports(DeviceStatus::Kernel(-5), 1);
+}
+
+/// The survey retries once when a read reports its full length but leaves the buffer unchanged. When the retry also
+/// leaves the buffer unchanged, the survey zeroes the units of that range. The survey reads a unit that matches the
+/// first read's fill twice and preserves its bytes.
+#[test]
+fn a_survey_read_that_moves_no_byte_twice_has_its_units_zeroed_and_a_unit_that_holds_the_first_fill_is_kept()
+ {
+    a_survey_read_reports(DeviceStatus::Kernel(16_384), 2);
     a_surveyed_unit_that_holds_the_first_read_s_fill_is_kept();
 }
 
