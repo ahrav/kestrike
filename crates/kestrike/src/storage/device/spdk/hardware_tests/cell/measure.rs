@@ -19,6 +19,7 @@ use std::time::Duration;
 use super::super::AbortOnUnwind;
 use super::binding::{self, Binder, Host, Manifest, OwnerLock, Recorded, Resolved, Unbound};
 pub(crate) use super::binding::{cleared, stale_step};
+use super::clocked::{Clocks, Provider};
 use super::device::{
     Bound, Lent, bound, cell_arena, finish, held_dir, no_iommu_allowed, reported, state_of, unbound,
 };
@@ -2841,6 +2842,7 @@ pub(crate) struct Checked {
     pub(crate) shape: Option<serde_json::Value>,
     pub(crate) compare: Compare,
     pub(crate) end: End,
+    pub(crate) clock: Provider,
     pub(crate) cpus: Cpus,
     pub(crate) step: Option<Step>,
     pub(crate) hugepages: Option<serde_json::Value>,
@@ -2957,10 +2959,14 @@ pub(crate) fn checked_over(
     let cpus = cpus()?;
     startable(&cpus)?;
     let inputs = Inputs::read(var)?;
-    let (compare, end) = match arena {
-        Arena::Cell => (Compare::named(var)?, End::named(var)?),
+    let (compare, end, clock) = match arena {
+        Arena::Cell => (
+            Compare::named(var)?,
+            End::named(var)?,
+            Provider::named(var)?,
+        ),
         #[cfg(test)]
-        Arena::Stand => (Compare::Whole, End::Refill),
+        Arena::Stand => (Compare::Whole, End::Refill, Provider::Scripted),
     };
     if inputs.class != "characterization" {
         if compare == Compare::Edges {
@@ -3024,7 +3030,24 @@ pub(crate) fn checked_over(
     Reader::held("BYTES", inputs.bytes, &rule, inputs.bytes == volume)?;
     (plan.shape.prefix()).map_err(|error| format!("KESTRIKE_CELL_WORKLOAD: {error}"))?;
     workload.held(&plan.shape)?;
-    plan.shape.record = (inputs.shape.as_deref()).map(recorded).transpose()?;
+    plan.shape.record = match (inputs.shape.as_deref(), arena) {
+        (Some(path), _) => Some(recorded(path)?),
+        (None, Arena::Cell) => Record::selected(&workload.kind)?,
+        #[cfg(test)]
+        (None, Arena::Stand) => None,
+    };
+    if let (None, Some(selected)) = (&inputs.shape, &plan.shape.record) {
+        let slots = selected.values().read_ops;
+        let sizes = plan.shape.classes.iter().map(super::ops::Class::staged);
+        if let Some(largest) = super::ops::overstaged(slots as usize, sizes) {
+            let rule = format!(
+                "a shape record: the selected shape's {slots} requests in flight stage fills of {largest} bytes above the owner's bound of {}",
+                super::ops::STAGED_LIMIT
+            );
+            return Err(Reader::refused("SHAPE", "", &rule));
+        }
+        plan.shape.concurrency = slots;
+    }
     super::shape::dry_checked(&plan.shape, binding::attach_budget(&workload.kind), arena)?;
     let tools = tools_of(&inputs)?;
     let targets = (inputs.targets.as_deref())
@@ -3046,7 +3069,8 @@ pub(crate) fn checked_over(
     };
     let executable_sha256 =
         built().map_err(|error| format!("the test executable: {:?}", error.kind()))?;
-    let shape = (plan.shape.record.as_ref()).map(Record::json);
+    let read = inputs.shape.as_ref().and(plan.shape.record.as_ref());
+    let shape = read.map(Record::json);
     let step = inputs.step.map(taken).transpose()?;
     let hugepages = hugepaged(inputs.hugepages, arena.pools(&plan.shape), free_pages)?;
     Ok(Checked {
@@ -3058,6 +3082,7 @@ pub(crate) fn checked_over(
         shape,
         compare,
         end,
+        clock,
         cpus,
         step,
         hugepages,
@@ -3319,6 +3344,16 @@ pub(crate) const POOL_REFUSED: &str = "pool: no memory for the bodies of the edg
 
 pub(crate) const POOL_SHORT: &str = "pool: the edges compare takes records of 128 bytes or more, a block of the pool and 64 bytes of its run";
 
+pub(crate) fn clock_held(class: &str, clock: &str, cause: Option<&str>) -> Result<(), String> {
+    if class == "characterization" || clock != "segment-untrusted" {
+        return Ok(());
+    }
+    let cause = cause.unwrap_or("unread");
+    Err(format!(
+        "clock segment-untrusted ({cause}): a run of the class {class} gives a sealed row its values, and a MEASURE line states no clock"
+    ))
+}
+
 pub(crate) fn short_held(mismatched: u64) -> Result<Vec<String>, String> {
     match mismatched {
         0 => Ok(Vec::new()),
@@ -3398,6 +3433,7 @@ unsafe fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<
         shape,
         compare,
         end,
+        clock,
         cpus,
         mut step,
         hugepages,
@@ -3408,6 +3444,7 @@ unsafe fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<
         Ok(checked) => checked,
         Err(reason) => return usage(&reason),
     };
+    let clocks = Clocks::under(clock, Box::new(move || !inside(clock_us(), limit_us)));
     let host = Host::system();
     if let Some(handed) = inputs.step {
         // SAFETY: the caller transfers sole ownership of both descriptors, and `cell_checked` duplicated each while it was open.
@@ -3523,13 +3560,13 @@ unsafe fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<
                 let run = |bench: &mut Bound<'_, '_>| {
                     drop(cycle.take());
                     let ran = gated_pooled(
-                        bench.under(budget),
+                        bench.under(budget).bounded(),
                         &inputs.state,
                         &plan,
                         tape,
                         clock_us,
                         step.as_mut(),
-                        (pool.as_ref(), end),
+                        (pool.as_ref(), end, Some(&clocks)),
                     );
                     let (buffer, seed) = (plan.shape.values().buffer_bytes, tape.header().seed);
                     let clock: Clock<'_> = (&mut clock_us, plan.limit_us);
@@ -3563,7 +3600,9 @@ unsafe fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<
     let mut after = clock_us;
     let judge = || {
         let judge = || {
+            clock_held(&inputs.class, clocks.word(), clocks.cause().as_deref())?;
             if end == End::Saturation {
+                binding::state_held(sealing.as_ref(), &inputs.state)?;
                 return short_held(mismatched);
             }
             let tools = tools.as_ref().map_err(Clone::clone)?;
@@ -3585,6 +3624,11 @@ unsafe fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<
         Attached {
             compare: compare.word(),
             end,
+            clock: clocks.word(),
+            clock_cause: clocks.cause(),
+            shape_selected: clocks.selected(),
+            notes: clocks.notes(),
+            serving: binding::serving_member(),
         },
     );
     let locked = sealing.is_some();

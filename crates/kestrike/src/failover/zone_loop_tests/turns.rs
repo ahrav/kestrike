@@ -2383,6 +2383,64 @@ fn an_attach_step_that_alarms_on_an_unbound_entry_leaves_its_shard_s_repeat_deta
     assert_eq!(turns, vec![(vec![1], 0); 4]);
 }
 
+/// The scene of the case above with an enrolled slot host in the successor's place. The named standby's process
+/// stops, the plan reserves a successor, and the successor enrolls beside the standby it displaces. Its instance
+/// then leaves the volume's listing, so the plan holds its `Attach` step, and the named standby's live entry
+/// binds no instance, so that step alarms on the record's bindings ahead of any request. The step runs in the
+/// fourth band, behind the shard's repeat detach, which keeps its call on each tick. An order that asks the
+/// record of the slot host as of an unnamed, enrolled host reads no alarm, runs the step first, and the step's
+/// alarm stops the detach on every tick.
+#[test]
+fn an_attach_step_of_a_displacing_slot_host_that_alarms_leaves_its_shard_s_repeat_detach_its_call()
+{
+    let mut config = config_of(8);
+    config.detach_settle_us = config.tick_us;
+    let bounds = config.validate_under_settle_floor(0).unwrap();
+    let mut cell = Cell::with(12, 1, true, bounds.with_calls(2));
+    cell.fixture.waiting = true;
+    cell.run_until(400, Cell::designated);
+    (cell.fixture.world.faults.detach).extend([DetachFault::Lingers; 256]);
+    let first = cell.shard(1).standby.unwrap();
+    cell.lose(first.get());
+    cell.run_until(300, |cell| {
+        let named = cell.shard(1).standby;
+        let replaced = named.is_some_and(|named| named != first);
+        replaced && cell.volume(1).ended(first) && !cell.zone.detach_turns.is_empty()
+    });
+    let second = cell.shard(1).standby.unwrap();
+    cell.drops = false;
+    cell.fixture.stopped.insert((second.get(), 1));
+    cell.run_until(60, |cell| {
+        slot_host(cell, 1).is_some_and(|host| host != second)
+    });
+    let third = slot_host(&cell, 1).unwrap();
+    assert!(third != second && third != first, "{third:?}");
+    cell.fixture.stopped.insert((third.get(), 1));
+    cell.run_until(40, |cell| cell.volume(1).enrolled(third).is_some());
+    assert!(cell.volume(1).enrolled(third).is_some());
+    assert_eq!(cell.shard(1).standby, Some(second));
+    let active = cell.shard(1).active;
+    cell.fixture.world.detach(active, instance(third.get()));
+    cell.fixture.stopped.remove(&(third.get(), 1));
+    plant_volume(&cell, 1, |held| {
+        let seq = held.live(second).unwrap();
+        let entry = held.events.iter_mut().find(|event| event.seq == seq);
+        entry.unwrap().instance = None;
+    });
+    let attaches = |step: &Step| matches!(*step, Step::Attach { host, .. } if host == third);
+    let mut turns = Vec::new();
+    for _ in 0..4 {
+        let from = cell.fixture.world.events().len();
+        let (_, outcomes) = cell.tick();
+        let attach = outcomes.iter().find(|outcome| attaches(&outcome.step));
+        let attach = attach.map(|outcome| (outcome.verdict, outcome.reply));
+        assert_eq!(attach, Some((Verdict::Alarm(Reason::Binding), None)));
+        turns.push(calls_since(&cell, from));
+    }
+    assert_eq!(turns, vec![(vec![1], 0); 4]);
+    assert_eq!(cell.shard(1).standby, Some(second));
+}
+
 /// Shard 2's `End` can return `Wait(Unknown)` on a tick when the same shard sends its retry. Shard 3's survey
 /// sees the requested attachment identifier; its detach sees `"bogus"` during actuation.
 #[test]

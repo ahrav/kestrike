@@ -840,7 +840,10 @@ fn alarms(kind: RecoveryKind, check: RecoveryCheck) -> BTreeMap<String, (&'stati
     let row = |name: &str, severity, at| (name.to_owned(), (severity, at));
     let fresh = (kind == RecoveryKind::Fresh).then(|| row("fresh-refused", "ticket", 3));
     let suffix = (check == RecoveryCheck::SuffixOnly).then(|| row("suffix-only", "page", 1));
-    fresh.into_iter().chain(suffix).collect()
+    let parked = matches!(check, RecoveryCheck::Named | RecoveryCheck::Coverage);
+    let record =
+        (kind == RecoveryKind::Restart && parked).then(|| row("record-uncompletable", "page", 1));
+    fresh.into_iter().chain(suffix).chain(record).collect()
 }
 
 fn reads_its_entry(
