@@ -230,7 +230,8 @@ fn with_no_shape_record_a_measure_attaches_the_product_s_shape_for_its_kind() {
     };
     let (nvme, ebs, hdd) = (of("nvme"), of("ebs"), of("hdd"));
     assert!(nvme.is_some() && ebs.is_some(), "{nvme:?} {ebs:?}");
-    assert_eq!(ebs, hdd, "one shape for the two kinds of one transfer");
+    let unjoined = hdd.map(|mut held| (std::mem::take(&mut held.write_join), held));
+    assert_eq!(unjoined, ebs.map(|held| (256 << 10, held)), "`hdd` alone joins");
     assert_ne!(nvme, ebs);
     assert_eq!(of("made"), None);
     for word in ["nvme", "ebs", "hdd"] {
