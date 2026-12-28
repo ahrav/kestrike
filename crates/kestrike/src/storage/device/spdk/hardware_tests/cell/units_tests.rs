@@ -2362,12 +2362,13 @@ fn stop_refuses_a_tenure_took_or_ready_record_above_the_last_start_and_a_tenure_
     );
 }
 
-/// An entered owner alone writes these records of its start, behind that start's tenure record: a gated owner nine
+/// An entered owner alone writes these records of its start, behind that start's tenure record: a gated owner ten
 /// of them, and the fixture owner its hold record. So an entry at such a name above the last start is of a tenure
 /// this history cannot place, empty or ending in a cut line. `none_above` refuses it by name, and stop returns that
 /// refusal whether it ended a unit now or not, in the place of the 0 that the last start's clean end gives where no
 /// such entry stands. The last start's own entry is none above it: beside that start's accepted open and clean
-/// end, `none_above` passes it and stop answers 0, as they do for the staging name of an entry above it.
+/// end, `none_above` passes it and stop answers 0, with its staging name beside it too, as they do for the staging
+/// name of an entry above it.
 #[test]
 fn stop_refuses_an_owner_s_record_above_the_last_start_ahead_of_that_start_s_clean_end() {
     let scratch = Scratch::new();
@@ -2412,6 +2413,14 @@ fn stop_refuses_an_owner_s_record_above_the_last_start_ahead_of_that_start_s_cle
             (Ok(()), Ok(0), Ok(0)),
             "the start 1's own {kind} entry"
         );
+        let staging = dir.join(record_name(kind, 1) + ".tmp");
+        std::fs::write(&staging, cut).unwrap();
+        assert_eq!(
+            read(),
+            (Ok(()), Ok(0), Ok(0)),
+            "the start 1's own {kind} entry beside its staging name"
+        );
+        std::fs::remove_file(staging).unwrap();
         std::fs::remove_file(own).unwrap();
         let staging = dir.join(record_name(kind, 2) + ".tmp");
         std::fs::write(&staging, cut).unwrap();
@@ -2435,8 +2444,9 @@ fn stop_refuses_an_owner_s_record_above_the_last_start_ahead_of_that_start_s_cle
 /// open. One that stands with no open record of its start, at the last start or below it, is what a lost open left:
 /// stop refuses it by name, where the history reads otherwise as one that never opened. Beside its open record it
 /// changes no answer. A loop over the ready records alone answers 0 for each of the other four. The gated owner's other
-/// five are held to no open record: it writes its gated and successor records ahead of the open record, and can write
-/// its instant record there. A loop that took one of the five would refuse the stop of such a start.
+/// six are held to no open record: it writes its gated and successor records ahead of the open record, can write its
+/// instant and status records there, and leaves its tenure record and its status record with no open record where it is
+/// killed ahead of that one. A loop that took one of the six would refuse the stop of such a start.
 #[test]
 fn stop_refuses_a_record_written_behind_an_open_that_its_start_does_not_hold() {
     for kind in ["ready", "pending", "fence", "overwrite", "readback"] {
@@ -2455,7 +2465,14 @@ fn stop_refuses_a_record_written_behind_an_open_that_its_start_does_not_hold() {
             }
             let stop = || stop_exit(dir, &base, false);
             assert_eq!(stop(), Ok(0), "no start opened");
-            for free in ["endings", "instant", "successor", "returned", "gated"] {
+            for free in [
+                "endings",
+                "instant",
+                "successor",
+                "returned",
+                "gated",
+                "status",
+            ] {
                 publish(&scratch.anchored(), free, ordinal, "");
                 assert_eq!(stop(), Ok(0), "{free}: no open record");
             }
