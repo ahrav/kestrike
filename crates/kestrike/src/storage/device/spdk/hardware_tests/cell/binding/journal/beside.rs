@@ -23,6 +23,8 @@ pub(super) struct Pace {
     turns: u64,
     turn_us: u64,
     pass_us: u64,
+    said: u32,
+    say_at: u64,
 }
 
 impl Pace {
@@ -138,15 +140,27 @@ impl Journal {
             .saturating_mul(self.policy.paced_unit_ns().div_ceil(1_000));
         let shared_us = volume.unit_share_span(units.saturating_mul(2), fastest);
         let walks = (self.policy.n_max() as u64).div_ceil(u64::from(self.policy.walk_slots()));
-        let asked_us = walks
-            .saturating_mul(self.pace.turn_us)
-            .saturating_add(paced_us.max(shared_us));
-        let pass_us = u128::from(asked_us.max(self.pace.pass_us));
+        let written_us = paced_us.max(shared_us);
+        let walked_us = walks.saturating_mul(self.pace.turn_us);
+        let before = u128::from(walked_us.saturating_add(written_us).max(self.pace.pass_us));
+        let pass_us = match self.pace.pass_us {
+            0 => before,
+            measured_us => u128::from(measured_us.max(written_us)),
+        };
         self.pace.lets = blocks_let_in(pass_us, seen).saturating_add(self.bounds.margin);
         let Store { possible, .. } = &self.store;
         let record = (true, cut);
         let ahead = possible.spare_slot()
             && publish_ahead_due(&log, record, self.bounds.margin, pass_us, seen);
+        let earlier = possible.spare_slot()
+            && publish_ahead_due(&log, record, self.bounds.margin, before, seen);
+        if (earlier || ahead || self.pace.due) && self.pace.said < 60 && now >= self.pace.say_at {
+            (self.pace.said, self.pace.say_at) = (self.pace.said + 1, now + 1_000_000_000);
+            eprintln!(
+                "pass-due earlier {earlier} ahead {ahead} due {} log {log:?} cut {cut:?} seen {seen:?} turn_us {} walks {walks} written_us {written_us} (paced {paced_us} shared {shared_us}) before {before} measured {}",
+                self.pace.due, self.pace.turn_us, self.pace.pass_us
+            );
+        }
         let asked = self.pace.due || ahead;
         let ceiling = self.policy.due(now, false, false);
         if ceiling && current && !asked {
