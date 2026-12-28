@@ -6403,6 +6403,7 @@ fn a_restart_admitted_ahead_of_its_first_checkpoint_halts_on_a_cold_open_once_a_
             "the planned exit withdrawn",
             |world, action| {
                 let entry = world.entry(1);
+                entry.serving = Some(Serving::Withdrawn);
                 entry.exit = exit(action.id, ExitStatus::Withdrawn);
                 entry.withdrawal = Some(Withdrawal::Planned);
             },
