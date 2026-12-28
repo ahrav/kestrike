@@ -263,7 +263,7 @@ const ENGINE_WORDS: &str = "the engine budget is `engine_bytes`; the charge grow
     unused";
 /// The length of a packet receive buffer, a multiple of the record's chunk length.
 const BUFFER_BYTES: u32 = 16_384;
-const WARM_READS: u64 = 2;
+const WARM_READS: u64 = 4;
 const CHUNK: u32 = 8192;
 /// The plan's own bound on the writes that stand open at once, which it hands the rule: none, so the rule's
 /// count stands.
@@ -512,10 +512,12 @@ fn capture(slots: usize, (paced, pressed): (u64, u64)) -> CaptureConfig {
 /// of one maintenance buffer and keeps a read outstanding for each funded window.
 ///
 /// The arena's maintenance pool holds more buffers than these: one for each of the 16 reads a warm load keeps
-/// outstanding at the most ([`AttachShape::maintenance`]). Sixteen funded windows of 262,144 bytes would charge
-/// 104,857,600 bytes to the start's budget, which a start at the coverage ceiling does not hold, so the plan
-/// funds these windows alone and the pool's other buffers, fourteen of 262,144 bytes, stand free through a
-/// planned owner's warm load.
+/// outstanding at the most ([`AttachShape::maintenance`]). The attach charges the start's budget a window's
+/// bytes and 24 times those for its decode, 6,553,600 bytes for a window of 262,144, and the allowance's terms
+/// grow by less, so each funded window takes of the room the allowance leaves a coverage at its ceiling.
+/// Sixteen funded windows would charge 104,857,600 bytes, which a start at the coverage ceiling does not hold,
+/// so the plan funds four, whose charges that room holds, and the pool's other buffers, twelve of 262,144
+/// bytes, stand free through a planned owner's warm load.
 fn warm_windows(buffer_bytes: u32) -> usize {
     (READ_LEN / u64::from(buffer_bytes)).max(WARM_READS) as usize
 }

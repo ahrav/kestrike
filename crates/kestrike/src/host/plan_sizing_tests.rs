@@ -514,7 +514,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
     let bits = (u64::from(whole.layout.entries).div_ceil(64) + payload.div_ceil(64)) * 8;
     let recovery = planned(&configured(drive, 1024, 253_888, ENGINE_BYTES).unwrap());
     let input = recovery.storage.volume().recovery.input_bytes as u64;
-    assert_eq!(input, bits + 2 * 262_144, "the guard and two windows");
+    assert_eq!(input, bits + 4 * 262_144, "the guard and four windows");
     page.states(&format!(
         "A drive of {} bytes, the whole units of 5,625 GB, plans at 1,024 keys with a guard of {} bytes and \
          an engine charge of {} bytes.",
@@ -1289,11 +1289,11 @@ fn the_sizing_page_states_the_plan_s_figures() {
     let flat = BUDGET as u64;
     let allowed = |keys: u64| sized(64 * GIB, keys, 1024).allowance as u64;
     let most = most_keys(64 * GIB, 1024);
-    assert_eq!([allowed(4_096), allowed(99_000)], [flat; 2]);
+    assert_eq!([allowed(4_096), allowed(90_000)], [flat; 2]);
     let (million, full) = (allowed(1_000_000), allowed(most));
     let sentence = format!(
         "On a volume of 64 GiB with objects of 1,024 bytes the allowance is {} bytes at 4,096 keys and at \
-         99,000, {} at 1,000,000 and {} at {}, the most keys the absent `engine_bytes` admits there.",
+         90,000, {} at 1,000,000 and {} at {}, the most keys the absent `engine_bytes` admits there.",
         grouped(flat),
         grouped(million),
         grouped(full),
@@ -1812,15 +1812,15 @@ fn the_sizing_page_states_the_plan_s_figures() {
     let recovery = plan.storage.volume().recovery;
     let share = recovery.io;
     // The pool holds a buffer for each of the 16 reads a warm load keeps outstanding at the most, and the plan
-    // funds two windows of them, 24 output bytes for each input byte.
+    // funds four windows of them, 24 output bytes for each input byte.
     let funded = recovery.output_bytes / 24 / pool.buffer_len as usize;
     assert_eq!(
         (pool.count, funded, share.interval, share.owners),
-        (16, 2, 1_000_000, 1)
+        (16, 4, 1_000_000, 1)
     );
     page.states(&format!(
         "in commands of the attach shape's length, {} bytes on an EBS volume and a rotating disk and {} \
-         on an NVMe device, two outstanding at the most",
+         on an NVMe device, four outstanding at the most",
         grouped(long),
         grouped(short)
     ));
@@ -1844,21 +1844,21 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(most),
         grouped(large)
     ));
-    assert_eq!((many * 1_000 / 2, many * 10_000 / 2), (350_000, 3_500_000));
+    assert_eq!((many * 1_000 / 4, many * 10_000 / 4), (175_000, 1_750_000));
     page.states(&format!(
-        "for the {many} commands 0.35 s where the device answers {} bytes in 1 ms, and 3.5 s where it takes 10 ms.",
+        "for the {many} commands 0.175 s where the device answers {} bytes in 1 ms, and 1.75 s where it takes 10 ms.",
         grouped(long)
     ));
     assert_eq!(
         (
             large * 1_000 / share.bytes,
-            2 * long * 1_000_000 / share.bytes
+            4 * long * 1_000_000 / share.bytes
         ),
-        (2_731, 7_812)
+        (2_731, 15_625)
     );
     page.states(&format!(
-        "a part of {} MiB a second admits the {} bytes in 2.7 s. Two commands keep up with that part on a \
-         device that answers {} bytes inside 7.8 ms",
+        "a part of {} MiB a second admits the {} bytes in 2.7 s. Four commands keep up with that part on a \
+         device that answers {} bytes inside 15.6 ms",
         share.bytes >> 20,
         grouped(large),
         grouped(long)
@@ -1866,7 +1866,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
     let (journal, commands) = (delta * unit, (delta * unit).div_ceil(long));
     page.states(&format!(
         "A restart behind a tenure that filled {} blocks reads them again, on an EBS volume in {commands} reads of \
-         {} bytes, two outstanding.",
+         {} bytes, four outstanding.",
         grouped(delta),
         grouped(long)
     ));
@@ -1875,7 +1875,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(journal)
     ));
     let ((eight, eight_commands), (twenty, twenty_commands)) = (read(8_000_000), read(20_000_000));
-    let two_ms = |commands: u64, answer_ms: u64| commands * answer_ms / 2;
+    let four_ms = |commands: u64, answer_ms: u64| commands * answer_ms / 4;
     let times = [
         (eight_commands, 1),
         (eight_commands, 10),
@@ -1883,19 +1883,19 @@ fn the_sizing_page_states_the_plan_s_figures() {
         (twenty_commands, 10),
     ];
     assert_eq!(
-        times.map(|(commands, answer_ms)| two_ms(commands, answer_ms)),
-        [1_524, 15_245, 3_811, 38_115]
+        times.map(|(commands, answer_ms)| four_ms(commands, answer_ms)),
+        [762, 7_622, 1_905, 19_057]
     );
     page.states(&format!(
-        "one of 8,000,000 objects is {} bytes in {} commands, 1.5 s where the device answers a command in 1 \
-         ms and 15.2 s where it takes 10 ms, and one of 20,000,000 objects is {} bytes in {} commands, 3.8 s \
-         and 38.1 s.",
+        "one of 8,000,000 objects is {} bytes in {} commands, 0.8 s where the device answers a command in 1 \
+         ms and 7.6 s where it takes 10 ms, and one of 20,000,000 objects is {} bytes in {} commands, 1.9 s \
+         and 19.1 s.",
         grouped(eight),
         grouped(eight_commands),
         grouped(twenty),
         grouped(twenty_commands)
     ));
-    let slow = |objects: u64| two_ms(read(objects).1 + commands, 10) <= 60_000;
+    let slow = |objects: u64| four_ms(read(objects).1 + commands, 10) <= 60_000;
     page.states(&format!(
         "With the {commands} commands of a full delta region behind it, at 10 ms a command the two reads pass \
          the 60 seconds that the agent gives a restart from {} objects on.",
@@ -1936,7 +1936,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
     page.states("The capture ceiling starts a pass once a quarter of the delta blocks stands above the tenure's checkpoint");
     page.states(&format!(
         "**The read of a warm start:** one command for each {} units of the checkpoint slot, at {UNIT_ENTRIES} \
-         residents a unit, and up to {commands} commands more for the delta blocks, two outstanding",
+         residents a unit, and up to {commands} commands more for the delta blocks, four outstanding",
         long / unit
     ));
     page.states(&format!(
@@ -1981,7 +1981,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
         (residents, tenure, read(residents).1)
     };
     let dark = |tenure: u64, commands: u64, answer_us: u64| {
-        let read = commands * answer_us / 2;
+        let read = commands * answer_us / 4;
         (read * 100, tenure + read)
     };
     let line = |workload: (u64, u64), owners: u64| {
@@ -1995,7 +1995,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
             grouped(residents),
             tenths(workload.1, owners),
             tenths(tenure, us),
-            tenths(3_600 * us, tenure + commands * 1_000 / 2),
+            tenths(3_600 * us, tenure + commands * 1_000 / 4),
             hundredths(fast.0, fast.1),
             hundredths(slow.0, slow.1)
         )
@@ -2032,13 +2032,15 @@ fn the_sizing_page_states_the_plan_s_figures() {
         slot < ran && ran <= slot + commands,
         "the slot's commands and the delta blocks'"
     );
+    // The rows ran on a build whose warm start read two commands at a time.
     assert!(
         (94_000..=97_000).contains(&(ran * 250 / 2))
             && (380_000..=390_000).contains(&(ran * 1_000 / 2))
     );
     assert!(357 > ends / least_s && 45_790 < least_s * 1_000);
     page.states(
-        "On a device that holds each command 0.25 ms the session store's owner of 28 ended each tenure at 91.58 s \
+        "The rows ran on a build whose warm start read two commands at a time, so their reads took twice the \
+         rule's time. On a device that holds each command 0.25 ms the session store's owner of 28 ended each tenure at 91.58 s \
          and read 0.094 to 0.097 s at its restart, in 773 commands with the delta blocks' among them, and 0.388 s \
          at 1 ms a command. Its owner of 44 read 0.060 s and its owner of 70 0.039 to 0.042 s. The feature store's \
          owner of 219 ended each tenure at 240.06 s behind 2,193 changes and read 0.089 s, and 0.357 s at 1 ms a \

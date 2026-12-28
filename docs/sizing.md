@@ -196,20 +196,20 @@ start the records of 1,027 blocks a suffix and no coverage, and its
 allowance stood at 1,073,741,824 bytes for every sizing the absent
 `engine_bytes` admits.
 On a volume of 64 GiB with objects of 1,024 bytes the allowance is
-1,073,741,824 bytes at 4,096 keys and at 99,000, 1,408,914,299 at 1,000,000
-and 1,713,256,966 at 1,817,612, the most keys the absent `engine_bytes`
+1,073,741,824 bytes at 4,096 keys and at 90,000, 1,412,217,929 at 1,000,000
+and 1,716,560,596 at 1,817,612, the most keys the absent `engine_bytes`
 admits there.
-An owner of 99,000 keys or fewer asks what it asked under the earlier
+An owner of 90,000 keys or fewer asks what it asked under the earlier
 charge.
-28 owners of 1,000,000 keys ask 9,384,829,300 bytes more for their starts
-than under that charge, and 219 such owners 73,402,772,025.
+28 owners of 1,000,000 keys ask 9,477,330,940 bytes more for their starts
+than under that charge, and 219 such owners 74,126,266,995.
 
 The line `budgets` of the command prints both with their sum, and an owner's
 start ends with status 1 on a host whose available memory is below that sum.
 At 20,000,000 keys of 1,024 bytes on 128 GiB the engine charge is
 3,109,428,496 bytes. Under an `engine_bytes` of 4,294,967,296 the start's
-allowance is about 8,488 MB, the capture's headroom 3,880,034,268 bytes
-and the sum about 16,663 MB.
+allowance is about 8,491 MB, the capture's headroom 3,880,034,268 bytes
+and the sum about 16,666 MB.
 
 The layout follows `keys_max` and no budget, so a start under a changed
 `engine_bytes` opens warm over a volume that the same `keys_max` laid out.
@@ -347,8 +347,8 @@ each takes:
   bound a role's charges at 2,415,919,104 bytes together, and the hugepages
   stand beside that sum. Near the most keys of the first table a warm
   start's charges pass the start budget: at 1,834,944 keys of 1,024 bytes
-  on 1 GiB the start's allowance is 1,713,057,147 bytes and the three
-  budgets hold 3,055,234,427 bytes. A larger owner's three budgets are larger, and so
+  on 1 GiB the start's allowance is 1,716,360,777 bytes and the three
+  budgets hold 3,058,538,057 bytes. A larger owner's three budgets are larger, and so
   is the start budget of an owner whose entries, beside a full delta region
   and the coverage's share, lift a warm start's charges
   past that size ([A larger owner](#a-larger-owner)). An owner's coverage stands beside both: at most
@@ -402,7 +402,7 @@ run of its units, one command at a time at the pass's pace
 bytes a second the owner asks the bodies of its hits and of its fills, one
 unit of 4 KiB for each journal block, and a pass's unit writes and
 read-backs, which the recovery share admits at 64 MiB a second together. A
-warm start asks its read commands two at a time. The counts are those of
+warm start asks its read commands four at a time. The counts are those of
 the commands as the storage issues them, and no device ran them. No program
 of this tree checks a host's owners against its instance's limits:
 `crates/kestrike/src/net/envelope.rs` holds a host budget of `ebs_iops` and
@@ -594,9 +594,9 @@ writes join in commands of up to 262,144 bytes. It holds 8 gets and 32 puts,
 device at once, under the 39 write slots and the metadata slot. Its arena holds 64 read buffers and 96 write buffers of 262,144 bytes,
 16 maintenance buffers and 1,112 receive buffers: 67,108,864 bytes, 32 pages
 of 2 MiB. With one client, 1,024 keys and an `object_bytes` of 253,888 on a
-volume of 1 GiB, an owner on `hdd` charges 82,465,388 bytes inside its
+volume of 1 GiB, an owner on `hdd` charges 95,572,588 bytes inside its
 start's allowance for the arena, a cold attach, the endpoint, the native
-stages and the capture's side list, where one on `ebs` charges 58,759,892;
+stages and the capture's side list, where one on `ebs` charges 71,867,092;
 the charge grows with `keys_max`.
 
 Each of the 32 puts on `hdd` has a waiting place for a free run of units and
@@ -941,7 +941,7 @@ than its step holds grants keeps the others waiting for a publication ahead
 of them.
 
 A restart behind a tenure that filled 16,387 blocks reads them again, on an
-EBS volume in 257 reads of 262,144 bytes, two outstanding. No device was read
+EBS volume in 257 reads of 262,144 bytes, four outstanding. No device was read
 for this page. The agent gives a restart 60 seconds.
 
 So an owner that rolls under a steady load restarts once for each region
@@ -981,7 +981,7 @@ trip.
 One part of that time follows from the plan. A warm start reads its
 checkpoint slot and the delta blocks behind it before it serves, in commands
 of the attach shape's length, 262,144 bytes on an EBS volume and a rotating
-disk and 131,072 on an NVMe device, two outstanding at the most
+disk and 131,072 on an NVMe device, four outstanding at the most
 (`WARM_READS`, `pools` and `recovery` in
 `crates/kestrike/src/host/plan.rs`). The plan's recovery share of 64 MiB a
 second is its one owner's, and these reads run outside a share of one owner
@@ -995,31 +995,31 @@ checkpoint of 131,072 objects is 13,099,008 bytes in 51 commands, and one of
 183,328,768 bytes in 700 commands. A larger `engine_bytes` admits more, and
 the read grows with them.
 
-On a device that serves two commands side by side the read takes the count
-of commands times the answer time, over two: for the 700 commands 0.35 s
-where the device answers 262,144 bytes in 1 ms, and 3.5 s where it takes
+On a device that serves four commands side by side the read takes the count
+of commands times the answer time, over four: for the 700 commands 0.175 s
+where the device answers 262,144 bytes in 1 ms, and 1.75 s where it takes
 10 ms. A share that its host divides over more than one owner charges these
 reads, and a part of 64 MiB a second admits the 183,328,768 bytes in 2.7 s.
-Two commands keep up with that part on a device that answers 262,144 bytes
-inside 7.8 ms, so the charge lengthens the read on such a device and leaves
+Four commands keep up with that part on a device that answers 262,144 bytes
+inside 15.6 ms, so the charge lengthens the read on such a device and leaves
 it as it is on a slower one. The delta blocks add at most 67,121,152 bytes
 in 257 commands of the same kind, and the commands at and behind the
 journal's first unwritten block are issued a second time.
 
 For a larger owner the rule is the same: the read's time is its count of
-commands times the device's answer time, over two. A slot is 4,096 bytes for
+commands times the device's answer time, over four. A slot is 4,096 bytes for
 each 41 objects that rest and one unit more: one of 8,000,000 objects is
-799,223,808 bytes in 3,049 commands, 1.5 s where the device answers a
-command in 1 ms and 15.2 s where it takes 10 ms, and one of 20,000,000
-objects is 1,998,053,376 bytes in 7,623 commands, 3.8 s and 38.1 s. With the
+799,223,808 bytes in 3,049 commands, 0.8 s where the device answers a
+command in 1 ms and 7.6 s where it takes 10 ms, and one of 20,000,000
+objects is 1,998,053,376 bytes in 7,623 commands, 1.9 s and 19.1 s. With the
 257 commands of a full delta region behind it, at 10 ms a command the two
-reads pass the 60 seconds that the agent gives a restart from 30,813,223
+reads pass the 60 seconds that the agent gives a restart from 62,301,223
 objects on. Under a share that its host divides, the same bytes go over the
 part: 11.9 s and 29.8 s at a part of 64 MiB a second, and past the 60
 seconds from 39,632,733 objects on.
 
-`host::plan::tests::a_warm_start_of_the_plan_reads_its_checkpoint_slot_in_commands_of_256_kib_two_at_a_time`
-holds the commands' count and the two outstanding for 131,072 objects on a
+`host::plan::tests::a_warm_start_of_the_plan_reads_its_checkpoint_slot_in_commands_of_256_kib_four_at_a_time`
+holds the commands' count and the four outstanding for 131,072 objects on a
 simulated device that holds each command 1 ms and 10 ms, and
 `host::plan::tests::a_warm_start_of_the_plan_s_one_owner_reads_in_its_commands_time_on_the_device`
 holds that the read ends inside the time its commands take one behind
@@ -1341,8 +1341,8 @@ whose record names a standby.
   ([How a tenure ends](#how-a-tenure-ends)).
 - **The read of a warm start:** one command for each 64 units of the
   checkpoint slot, at 41 residents a unit, and up to 257 commands more for
-  the delta blocks, two outstanding: the count of commands times the
-  device's answer time, over two.
+  the delta blocks, four outstanding: the count of commands times the
+  device's answer time, over four.
 - **The supervisor's wait:** none behind a tenure of 50 seconds or longer,
   and 1 second behind a shorter one, which an owner of more than 325
   changes a second has.
@@ -1369,19 +1369,19 @@ device answers a read command in 1 ms and in 10 ms.
 
 | Owners | Residents an owner | Changes a second an owner | Tenure, s | Restarts an hour | Read commands | At 1 ms | At 10 ms |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| 28 | 1,785,715 | 178.6 | 91.1 | 39.4 | 681 | 0.37 | 3.60 |
-| 44 | 1,136,364 | 113.6 | 143.1 | 25.1 | 434 | 0.15 | 1.49 |
-| 56 | 892,858 | 89.3 | 182.1 | 19.8 | 341 | 0.09 | 0.93 |
-| 70 | 714,286 | 71.4 | 227.6 | 15.8 | 273 | 0.06 | 0.60 |
-| 100 | 500,000 | 50.0 | 325.2 | 11.1 | 191 | 0.03 | 0.29 |
-| 219 | 1,826,485 | 9.1 | 1780.4 | 2.0 | 697 | 0.02 | 0.20 |
-| 300 | 1,333,334 | 6.7 | 2438.9 | 1.5 | 509 | 0.01 | 0.10 |
-| 438 | 913,243 | 4.6 | 3560.7 | 1.0 | 349 | 0.00 | 0.05 |
+| 28 | 1,785,715 | 178.6 | 91.1 | 39.5 | 681 | 0.19 | 1.84 |
+| 44 | 1,136,364 | 113.6 | 143.1 | 25.1 | 434 | 0.08 | 0.75 |
+| 56 | 892,858 | 89.3 | 182.1 | 19.8 | 341 | 0.05 | 0.47 |
+| 70 | 714,286 | 71.4 | 227.6 | 15.8 | 273 | 0.03 | 0.30 |
+| 100 | 500,000 | 50.0 | 325.2 | 11.1 | 191 | 0.01 | 0.15 |
+| 219 | 1,826,485 | 9.1 | 1780.4 | 2.0 | 697 | 0.01 | 0.10 |
+| 300 | 1,333,334 | 6.7 | 2438.9 | 1.5 | 509 | 0.01 | 0.05 |
+| 438 | 913,243 | 4.6 | 3560.7 | 1.0 | 349 | 0.00 | 0.02 |
 
 The first five rows are the session store's and the last three the feature
 store's. Where the device answers in 1 ms the count by keys answers nothing
 for under 1 in 100 of the time on both workloads. Where it takes 10 ms a
-share under 1 in 100 takes 54 owners for the session store and 219 for the
+share under 1 in 100 takes 39 owners for the session store and 219 for the
 feature store. The read commands are the checkpoint slot's, and the
 restarts an hour are those at 1 ms.
 
@@ -1390,7 +1390,9 @@ came due 32 blocks ahead of the last and whose ceiling started a pass behind
 every change, over a
 simulated device and store, with a standby named: one client's PUTs over
 resident keys at an even pace, a GET each millisecond from a second client,
-four whole tenures a row, each row once. On a device that holds each
+four whole tenures a row, each row once. The rows ran on a build whose warm
+start read two commands at a time, so their reads took twice the rule's
+time. On a device that holds each
 command 0.25 ms the session store's owner of 28 ended each tenure at 91.58
 s and read 0.094 to 0.097 s at its restart, in 773 commands with the delta
 blocks' among them, and 0.388 s at 1 ms a command. Its owner of 44 read
@@ -1441,7 +1443,7 @@ each shard, on 23 hosts or more at a `host_roles_max` of 10. 4 volumes of
   hosts in all, or 26 to keep a standby for each shard with one host lost.
   Where they have three colors, 23 hosts and 24 are enough. A host of 10
   roles takes 11 network
-  interfaces, 11 CPUs, 10 volume attachments, 30,554,342,460 bytes of memory
+  interfaces, 11 CPUs, 10 volume attachments, 30,587,378,760 bytes of memory
   and 210 hugepages of 2 MiB, beside what the native environment takes. The
   coverage of 10 owners adds at most 7,633,631,200 bytes where each shard's
   pages stand at the create's ceiling.

@@ -5357,7 +5357,7 @@
             "host::plan::tests::an_owner_of_a_rated_plan_publishes_the_sixteen_puts_each_of_two_clients_sends_at_once",
             "host::plan::tests::a_driver_that_keeps_48_of_192_commands_serves_with_the_counts_of_48_over_the_same_storage",
             "host::plan::tests::the_bring_up_holds_the_volume_s_write_room_to_the_open_writes_of_the_gate_s_shape",
-            "host::plan::tests::each_kind_s_plan_holds_sixteen_maintenance_buffers_and_funds_two_read_windows",
+            "host::plan::tests::each_kind_s_plan_holds_sixteen_maintenance_buffers_and_funds_four_read_windows",
             "failover::reconcile_tests::a_gone_entry_that_the_owed_mark_can_shed_admits_an_attach_to_the_last_free_row",
             "failover::reconcile_tests::a_first_record_beside_a_pending_receipt_leaves_the_marks_their_rows_whichever_live_host_is_exempt",
             "failover::zone_loop::tests::fence_waits::a_listing_that_reads_on_every_second_survey_restarts_no_bound",
