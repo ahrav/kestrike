@@ -3781,7 +3781,10 @@ the two agree under the interpreter's default; under `PYTHONINTMAXSTRDIGITS` the
 that variable's limit, or with none for 0, and the tools read no such variable. A start through the launcher costs its rustup and
 Cargo calls: 0.25 s against the interpreter's 0.01 s on an aarch64 host of 32 CPUs, the median of three warm
 calls each. The first start in a checkout that holds no build of the tools pays that build, 59 s on an
-aarch64 host of 16 CPUs as the median of three builds. The lanes `preflight`, `fuzz` and `fuzz-smoke`
+aarch64 host of 16 CPUs as the median of three builds. Those three builds were taken ahead of
+`opt-level = 2` for the tools crate in the dev profile, which lengthens the build; the entry of 2026-12-27
+on that level under "Tooling" in `docs/DECISIONS.md` gives the cold builds taken with it, none of them on
+a host of 16 CPUs. The lanes `preflight`, `fuzz` and `fuzz-smoke`
 started no tool before these reads, so each pays the build in such a checkout.
 
 The tool `lane-probe` runs `COMMAND` with its standard output at the null device, copies its standard
