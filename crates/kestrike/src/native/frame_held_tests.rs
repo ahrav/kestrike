@@ -53,9 +53,9 @@ pub(super) fn open(host: &Host) {
 
 type Edit = fn(&Host);
 
-struct Scratch(Host, PathBuf);
+struct MadeHost(Host, PathBuf);
 
-impl Scratch {
+impl MadeHost {
     fn closed() -> Self {
         let (host, root) = dataplane_tests::host();
         close(&host);
@@ -63,17 +63,17 @@ impl Scratch {
     }
 }
 
-impl Drop for Scratch {
+impl Drop for MadeHost {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.1);
     }
 }
 
 fn said(edit: impl FnOnce(&Host)) -> Result<(), String> {
-    let scratch = Scratch::closed();
-    edit(&scratch.0);
+    let made = MadeHost::closed();
+    edit(&made.0);
     let fake = Fake::no_iommu();
-    fake.over(&scratch.0);
+    fake.over(&made.0);
     frames_held(&fake, Some(false), Some(true)).map_err(|roads| roads.to_string())
 }
 
@@ -277,17 +277,17 @@ fn a_registration_under_no_iommu_refuses_each_open_road_ahead_of_every_native_ca
         (open, OpenRoads(area, Some(OpenRoad::SoftOffline)), BOTH),
     ];
     for (edit, roads, words) in rows {
-        let scratch = Scratch::closed();
-        edit(&scratch.0);
+        let made = MadeHost::closed();
+        edit(&made.0);
         let fake = Fake::no_iommu();
-        fake.over(&scratch.0);
+        fake.over(&made.0);
         let (env, arena) = (Environment::detached(), new_arena());
         let refused = register(&env, &arena, &fake, ALLOWLISTED).expect_err(words);
         assert_eq!(refused, refused_as(roads));
         assert_eq!(refused.refusal(), format!("Frames: {words}"));
         assert_eq!(fake.calls(), [], "{words}: a native call");
         assert_eq!(release(arena), Ok(Released::Complete));
-        close(&scratch.0);
+        close(&made.0);
         let (env, arena) = (Environment::detached(), new_arena());
         let registered = register(&env, &arena, &fake, ALLOWLISTED);
         let registered = registered.expect("the same host with both roads closed registers");
@@ -298,10 +298,10 @@ fn a_registration_under_no_iommu_refuses_each_open_road_ahead_of_every_native_ca
 
 #[test]
 fn with_an_iommu_a_registration_goes_on_with_both_roads_open_and_reads_neither() {
-    let scratch = Scratch::closed();
-    open(&scratch.0);
+    let made = MadeHost::closed();
+    open(&made.0);
     let fake = Fake::iommu();
-    fake.over(&scratch.0);
+    fake.over(&made.0);
     for policy in [IOMMU, ALLOWLISTED] {
         assert_eq!(DmaObserved::read(&fake).movable, None);
         let (env, arena) = (Environment::detached(), new_arena());
@@ -316,10 +316,10 @@ fn with_an_iommu_a_registration_goes_on_with_both_roads_open_and_reads_neither()
 /// A host that the policy does not list is refused for its mode. No act on the two settings would admit it.
 #[test]
 fn a_policy_that_forbids_the_posture_refuses_the_mode_and_names_no_road() {
-    let scratch = Scratch::closed();
-    open(&scratch.0);
+    let made = MadeHost::closed();
+    open(&made.0);
     let fake = Fake::no_iommu();
-    fake.over(&scratch.0);
+    fake.over(&made.0);
     let (env, arena) = (Environment::detached(), new_arena());
     let refused = register(&env, &arena, &fake, IOMMU).expect_err("an unlisted host");
     assert_eq!(refused.step, RegistrationStep::Mode);

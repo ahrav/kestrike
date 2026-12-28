@@ -1793,7 +1793,7 @@ fn a_start_over_a_record_of_format_5_ends_as_over_the_same_record_of_format_4_an
     assert_eq!(failed(), four, "the same record in format 5");
     fs::write(&mappings, format!("format=5\n{rest}")).unwrap();
     let output = client(&start("start-fail", &state, &mappings));
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stderr = said(&output.stderr);
     assert_ne!(output.status.code(), Some(0), "{stderr}");
     let unmarked = format!(
         "kestrike-client: the mappings: {mappings:?}: the file's `eni.mark` is missing, repeated, unknown \
