@@ -15,15 +15,21 @@ struct Passes {
     /// Turns of the duties, and writes of the metadata area's slot units and delta region that were submitted, while
     /// the device held a unit write's completion.
     held: (u32, u32),
+    /// The last sampled value of `log.turning()`.
+    turning: Option<u64>,
 }
 
-/// What the device does with the first unit write of one pass.
+/// `Unit` selects the write fault or delay for the designated pass.
 #[derive(Clone, Copy)]
 enum Unit {
-    /// Fails it with a kernel error.
+    /// The device returns `DeviceStatus::Kernel(-5)` for slot-unit writes while the selected pass is faulting.
     Failed,
-    /// Holds its completion through this many turns of the duties.
+    /// The device holds the completion of one slot-unit write of the selected pass through this many turns of the
+    /// duties.
     Held(u32),
+    /// The device returns `DeviceStatus::Kernel(-5)` for the first delta-block write submitted after `passes`
+    /// appends a record during the selected pass.
+    Block,
 }
 
 fn slot_unit(start: u64) -> bool {
@@ -41,6 +47,8 @@ fn passes(reach: Reach, failing: Option<(u32, Unit)>, ended: impl Fn(&Passes) ->
         let (mut seen, mut reached) = (Passes::default(), false);
         let (faulting, done) = (Cell::new(false), Cell::new(false));
         let (held, release, behind) = (Cell::new(None), Cell::new(false), Cell::new(0_u32));
+        let (appended, failed) = (Cell::new(false), Cell::new(false));
+        let storage = stage.storage;
         let mut turns = 0_u32;
         let (served, _) = stage.serve_until(
             |rounds, _, stop| {
@@ -55,6 +63,14 @@ fn passes(reach: Reach, failing: Option<(u32, Unit)>, ended: impl Fn(&Passes) ->
                     {
                         behind.set(behind.get() + u32::from(held.get().is_some()));
                         match failing {
+                            Some((_, Unit::Block))
+                                if appended.get()
+                                    && !slot_unit(device.start())
+                                    && !failed.replace(true) =>
+                            {
+                                let status = Fault::Status(DeviceStatus::Kernel(-5));
+                                rounds.control.try_fault(token, status).unwrap();
+                            }
                             Some((_, unit)) if faulting.get() && slot_unit(device.start()) => {
                                 match unit {
                                     Unit::Failed => {
@@ -65,7 +81,7 @@ fn passes(reach: Reach, failing: Option<(u32, Unit)>, ended: impl Fn(&Passes) ->
                                         rounds.control.try_hold(token).unwrap();
                                         held.set(Some(token));
                                     }
-                                    Unit::Held(_) => {}
+                                    Unit::Held(_) | Unit::Block => {}
                                 }
                             }
                             _ => {}
@@ -99,6 +115,10 @@ fn passes(reach: Reach, failing: Option<(u32, Unit)>, ended: impl Fn(&Passes) ->
                 }
                 let counter = pass_stage(&duties).map(|(counter, _)| counter);
                 faulting.set(counter.is_some() && counter == failing.map(|(pass, _)| pass));
+                if faulting.get() && matches!(failing, Some((_, Unit::Block))) && !appended.get() {
+                    appended.set(matches!(storage.probe_append(now * 1_000), Some(Ok(_))));
+                }
+                seen.turning = storage.with_suffix(|log| log.turning()).ok().flatten();
                 seen.held = (seen.held.0 + u32::from(held.get().is_some()), behind.get());
                 if let Some((_, Unit::Held(turns))) = failing {
                     release.set(seen.held.0 >= turns);
@@ -133,6 +153,7 @@ fn a_tenure_of_single_reach_stages_a_slot_it_left_and_one_of_shared_reach_stages
         (8, 0, false),
         "{single:?}"
     );
+    assert!(single.turning.is_some(), "{single:?}");
     let shared = passes(Reach::Shared, None, |seen| seen.roll_due);
     assert_eq!(slots(&shared), [1, 0, 2], "{shared:?}");
     assert_eq!((shared.published, shared.roll_due), (3, true), "{shared:?}");
@@ -156,6 +177,26 @@ fn a_pass_abandoned_behind_a_failed_unit_write_leaves_each_slot_one_stage_for_th
         "{seen:?}"
     );
     assert!(seen.refused >= 1, "{seen:?}");
+}
+
+#[test]
+fn a_delta_block_s_failed_write_leaves_each_slot_one_stage_and_ends_the_log_s_ring_for_the_rest_of_the_tenure()
+ {
+    let seen = passes(Reach::Instance, Some((3, Unit::Block)), |seen| {
+        seen.roll_due
+    });
+    assert_eq!(
+        slots(&seen),
+        [1, 0, 1, 2],
+        "the third pass takes slot 1 again, and behind the block's failed write each pass takes a slot that no \
+         earlier pass of the tenure staged: {seen:?}"
+    );
+    assert_eq!(
+        (seen.turning, seen.roll_due),
+        (None, true),
+        "the log turns no more and the tenure asks its roll: {seen:?}"
+    );
+    assert_eq!(seen.published + seen.abandoned, 4, "{seen:?}");
 }
 
 #[test]
