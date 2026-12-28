@@ -393,6 +393,128 @@ fn the_sizing_page_states_the_plan_s_figures() {
          entries at {STANDBYS_PER_HOST_MAX} by default"
     ));
 
+    // The same owner of two clients over a volume that states its two rates: an io2 volume of 16,000
+    // operations a second, whose bytes a second are those operations of 262,144 bytes.
+    let rated = Config {
+        clients: (2..4).map(client).collect(),
+        volume_iops: Some(16_000),
+        volume_bytes_per_sec: Some(16_000 * 262_144),
+        ..configured(GIB, 1024, 253_888).unwrap()
+    };
+    let (rates, deadline) = (
+        (
+            rated.volume_iops.unwrap(),
+            rated.volume_bytes_per_sec.unwrap(),
+        ),
+        rated.limits.report_timeout(),
+    );
+    let raised = Plan::of(&rated, CpuSet::empty(), None).expect("the stated rates plan");
+    let shaped = raised.shaped();
+    let shape = shaped.shape;
+    page.states(&format!(
+        "For an io2 volume of {} operations and {} bytes a second, under a `report_deadline_us` of {}, the \
+         plan asks its driver for a table of {} commands: {} for reads, {} for writes, {} for the metadata \
+         command and {} for the reservation commands.",
+        grouped(rates.0),
+        grouped(rates.1),
+        grouped(deadline),
+        shape.table_depth,
+        shape.read_commands,
+        shaped.write_commands,
+        shape.metadata_commands,
+        rated.limits.commands()
+    ));
+    let caps = &raised.owner;
+    page.states(&format!(
+        "It holds {} gets and {} puts, {} request slots, and gives each of two clients a share of {} and a \
+         session {} slots.",
+        shaped.gets, shaped.puts, caps.request_slots, caps.peer_requests, caps.caps.slots
+    ));
+    page.states(&format!(
+        "At most {} writes stand open at the device at once, one for each put.",
+        shaped.open_writes
+    ));
+    // The client host page states what such a session takes of a client: its slots, and its gets among them.
+    let client_page = document("../../docs/client-host.md");
+    let session = format!(
+        "{} for an io2 volume on a driver that keeps {} commands, {} of them a client's gets.",
+        caps.caps.slots,
+        shape.table_depth,
+        caps.peer_requests - caps.peer_put_reserve
+    );
+    assert!(
+        flat(&client_page).contains(&session),
+        "the client host page states: {session}"
+    );
+    let pools = raised
+        .dataplane()
+        .arena
+        .validate()
+        .expect("the rated arena validates");
+    let backed = pools.backing_len() as u64;
+    assert_eq!(backed % huge, 0);
+    let count = |kind| pools.pool(kind).count;
+    page.states(&format!(
+        "Its arena holds {} read buffers and {} write buffers of {} bytes, {} maintenance buffers and {} \
+         receive buffers: {} bytes, {} pages of 2 MiB.",
+        count(crate::storage::PoolKind::ReadResponse),
+        count(crate::storage::PoolKind::ReceiveWrite),
+        grouped(u64::from(shape.buffer_bytes)),
+        count(crate::storage::PoolKind::Maintenance),
+        grouped(u64::from(count(crate::storage::PoolKind::PacketReceive))),
+        grouped(backed),
+        backed / huge
+    ));
+    // A driver that keeps 48 of the commands asked: the rule's result under its own queue, as the serving gate
+    // derives it.
+    let small = crate::storage::DriverGrant {
+        queue: 48,
+        transfer: shape.buffer_bytes,
+        report: Some(crate::storage::ReportShare::of(rated.limits)),
+    };
+    let kept =
+        crate::storage::AttachShape::derive(Some(DeviceKind::Ebs), &small, 8192, &raised.grant());
+    let kept = kept.expect("a driver of 48 commands");
+    assert_eq!(
+        (kept.read_buffers, kept.write_buffers),
+        (shaped.read_buffers, shaped.write_buffers),
+        "the same arena"
+    );
+    page.states(&format!(
+        "Where the driver keeps {} of them, the same owner attaches once and serves over the same arena with \
+         a table of {}: {} reads and {} writes, {} gets and {} puts.",
+        small.queue,
+        kept.shape.table_depth,
+        kept.shape.read_commands,
+        kept.write_commands,
+        kept.gets,
+        kept.puts
+    ));
+    let slower = Config {
+        volume_iops: Some(3_000),
+        volume_bytes_per_sec: Some(125 << 20),
+        ..rated.clone()
+    };
+    let bound = Plan::of(&slower, CpuSet::empty(), None).expect("a gp3 volume plans");
+    page.states(&format!(
+        "A volume of {} operations and {} bytes a second ends {} commands of {} bytes in half that deadline, \
+         and its table is {}.",
+        grouped(slower.volume_iops.unwrap()),
+        grouped(slower.volume_bytes_per_sec.unwrap()),
+        bound.depth(),
+        grouped(u64::from(bound.shaped().shape.buffer_bytes)),
+        bound.depth()
+    ));
+    let unstated = configured(GIB, 1024, 253_888).unwrap();
+    let today = Plan::of(&unstated, CpuSet::empty(), None).expect("no rate plans");
+    page.states(&format!(
+        "With neither key the plan is the one this page states above: a table of {} commands, {} gets and \
+         {} puts.",
+        today.depth(),
+        today.shaped().gets,
+        today.shaped().puts
+    ));
+
     let crowd = |clients: u8| Config {
         clients: (2..2 + clients).map(client).collect(),
         ..configured(GIB, 1024, 253_888).unwrap()
