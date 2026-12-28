@@ -977,7 +977,7 @@
   {"case": "a_committed_rollback_of_step_r1_ends_the_hold_of_its_own_run_alone",
    "document": "docs/runbooks/failover/RB-control-plane.md",
    "region": [{"row": "Revision"}],
-   "equals": "81"},
+   "equals": "82"},
   {"case": "a_committed_control_plane_runbook_asks_for_a_second_reconciler_of_the_zone_ahead_of_each_start_it_gives",
    "document": "docs/runbooks/failover/RB-control-plane.md",
    "region": [{"step": "3", "field": "Action"}, {"after": "with the unit's exit status and what was read, and escalate to `{escalation_owner}`."}, {"before": "For every unit not under the hold, by exit status:"}],
@@ -2891,7 +2891,7 @@
   {"case": "a_committed_bind_runbook_states_the_precondition_its_read_and_what_a_miss_costs",
    "document": "docs/runbooks/failover/RB-bind-volume.md",
    "region": [{"row": "Revision"}],
-   "equals": "117"},
+   "equals": "118"},
   {"case": "a_committed_bind_runbook_states_the_precondition_its_read_and_what_a_miss_costs",
    "document": "docs/runbooks/failover/RB-bind-volume.md",
    "region": [{"step": "3", "field": "Rollback or roll-forward"}],
@@ -3124,7 +3124,7 @@
   {"case": "a_committed_bind_runbook_states_the_precondition_its_read_and_what_a_miss_costs",
    "document": "docs/runbooks/failover/RB-bind-volume.md",
    "region": [{"section": "## The soak's inputs, refusals and verdict"}],
-   "in": ["Its command line: `--help` or `-h` as the one word prints the soak's inputs and exit statuses, and `--version` or `-V` at any place among the words prints the build's revision and one line for each format the soak reads or writes. Any other word exits 2 on a line that names it, ahead of either mode.",
+   "in": ["Its command line: `--help` or `-h` as the one word prints the soak's inputs and exit statuses, `clock-reading` as the one word prints one reading of the owner reader's clock, `format-set` as the one word prints the format set the build declares under the SHA-256 of the file the kernel started, which is the program's executable where it is started by its path, and exits 0, or 2 where the executable could not be read, with no set, or the set could not be written, and `--version` or `-V` at any place among the words prints the build's revision and one line for each format the soak reads or writes. Any other word exits 2 on a line that names it, ahead of either mode.",
           "`KESTRIKE_N_REG`, a count of registrants from 1 to 4,094",
           "`KESTRIKE_N_RESV`, exactly 2",
           "`KESTRIKE_T_REPORT`, `KESTRIKE_T_PA`, `KESTRIKE_N_RETRY` and `KESTRIKE_REPORT_PERIOD_US`, 1 or more each",
@@ -7182,5 +7182,9 @@
           "a release with no `--detached` printed `kestrike-bind: Mappings(Boot)` and exited 1 with the record kept, and the release with `--volume` and `--detached` printed `cleared the record of the earlier boot <boot>` on standard output and exited 0, 9 milliseconds behind its start, with `bind.lock` and no `mappings` behind it.",
           "For the refusal: over a record of the boot before, with the recorded address empty and the record's volume on `nvme` at another address, the release with `--detached` printed `kestrike-bind: Mappings(Boot)` and exited 1, its `cause:` line named that other address as the controller that carries the recorded serial, its `remedy:` line named `--earlier-boot`, and the record's SHA-256 and that controller's driver stayed as they were.",
           "One bind with `--earlier-boot` and the record's volume then printed the cleared line and `bound`, exited 0 and left a record of the running boot at that address, and one release with no option printed `released`."],
-   "out": ["and no run on a host shows it", "ran 0 times on a host, and so did its refusal", "so no run shows whether the provider gives the address again under another name"]}
+   "out": ["and no run on a host shows it", "ran 0 times on a host, and so did its refusal", "so no run shows whether the provider gives the address again under another name"]},
+  {"case": "a_committed_control_plane_runbook_states_the_reconciler_s_command_format_set_and_runs_it_in_no_step",
+   "document": "docs/runbooks/failover/RB-control-plane.md",
+   "region": [{"section": "## What the code does"}],
+   "in": ["The command `format-set` is no service and the unit never starts it. It reads no configuration, opens neither the state directory nor the store table and sends no request: it prints on standard output the format set its build declares, under the SHA-256 of the file the kernel started, which is the program's executable where it is started by its path, and in the form `kestrike-inspect format-set` prints its own, and, once the program's startup is done, exits 0, or 2 where it could not read its executable, with no set, where it could not write its set, and for a word behind `format-set`, with no set, except `--version` and `-V`, which answer the version; where the startup cannot set the core limit or the file size signal's action, the program first writes that step's line to standard error, exits 1 once that write returns and prints no set, for this word as for every command. No step of this runbook runs it ([the reconciler guide](../../agents/reconciler.md#commands))."]}
 ]}
