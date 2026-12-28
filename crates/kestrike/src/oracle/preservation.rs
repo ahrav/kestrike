@@ -22,12 +22,16 @@
 //! history that applies such an effect to a member serves the member first.
 //! An entry that leaves the set only through a cancelled or timed-out
 //! publication, replacement or invalidation, which may or may not have
-//! landed, makes the judgment inconclusive, since the history records no
-//! evidence that the entry left. So does an entry outside the set that is
-//! live-only once those rows are taken out, except the publications and
+//! landed, is an unknown exclusion, since the history records no
+//! evidence that the entry left. So is an entry outside the set that is
+//! live-only once candidates and removals are read without those rows, except
+//! the publications and
 //! replacements of a captured key and label, and not in the whole history:
-//! the clock sample of a row taken out can be what rules out the entry's
-//! witnessed publication. A cancelled or timed-out publication or
+//! the clock sample of a row left out can be what rules out the entry's
+//! witnessed publication. The key search orders the whole history in both
+//! views. The judgment is inconclusive for the first unknown exclusion once
+//! `check` passes and every member of each activation is served or excused. A
+//! cancelled or timed-out publication or
 //! replacement of a captured entry's own label is a known effect: the
 //! capture shows that a publication of that label landed, and the
 //! publication's version decides which interval invalidations cover the

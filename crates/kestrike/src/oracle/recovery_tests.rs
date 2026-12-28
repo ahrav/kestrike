@@ -1444,7 +1444,58 @@ fn a_removal_in_the_activated_tenure_shows_a_held_live_only_entry() {
         restore_c(s);
         attempt(s, 3, deadline);
     }
-    let removals: [(&str, Rows, Due); 16] = [
+    let removals: [(&str, Rows, Due); 21] = [
+        (
+            "ended by expiry behind a timed-out cover",
+            |s| {
+                restore_c(s);
+                invalidate_version(s, 1, TIMED_OUT);
+                s.ended(K, A, Expiry);
+            },
+            Due::Passes,
+        ),
+        (
+            "ended by expiry across a cover",
+            |s| {
+                restore_c(s);
+                let end = s.begin_ended(K, A, Expiry);
+                invalidate_version(s, 1, ACK);
+                s.close(end, None);
+            },
+            Due::Passes,
+        ),
+        (
+            "ended by expiry ahead of a timed-out cover",
+            |s| {
+                restore_c(s);
+                s.ended(K, A, Expiry);
+                invalidate_version(s, 1, TIMED_OUT);
+            },
+            Due::LiveOnly(ActionKind::VisibilityEnded),
+        ),
+        (
+            "ended by expiry ahead of a cover that may land in T0",
+            |s| {
+                restore_c(s);
+                s.ended(K, A, Expiry);
+                let mut invalidation = s.begin_invalidate(K);
+                invalidation.set_covers(Cover::Range { lo: 1, hi: 1 });
+                invalidation.set_target(Place::AtLeast(Tenure::INITIAL));
+                s.close_custody(invalidation, TIMED_OUT);
+            },
+            Due::Passes,
+        ),
+        (
+            "ended by expiry behind a cover of a later witnessed attempt",
+            |s| {
+                restore_c(s);
+                invalidate_version(s, 3, ACK);
+                s.ended(K, A, Expiry);
+                s.untrusted_next(K);
+                attempt(s, 3, None);
+            },
+            Due::LiveOnly(ActionKind::VisibilityEnded),
+        ),
         (
             "ended by eviction behind an early eviction",
             |s| {
@@ -1601,7 +1652,28 @@ fn a_removal_in_the_activated_tenure_shows_a_held_live_only_entry() {
         }
     });
     let live_only = "a recovery restored a live-only entry";
-    assert_eq!(assert_violates(&twice, Obligation::Restart), live_only);
+    let first = |history: &History, kind: ActionKind| {
+        let row = history.rows().iter().find(|row| row.kind == kind);
+        Some((Obligation::Restart, live_only, row.expect("the use").op))
+    };
+    let failed = |history: &History| match check(history) {
+        Verdict::Violation(failed) => Some((failed.obligation, failed.rule.text(), failed.op)),
+        _ => None,
+    };
+    assert_eq!(failed(&twice), first(&twice, ActionKind::VisibilityEnded));
+
+    use super::tenure_golden::{CUT, T1};
+    let mut s = Script::new();
+    witnessed_attempt(&mut s, None);
+    s.untrusted_next(J);
+    s.publish(J, C, BODY);
+    s.captured(RECOVERED, (K, A), CUT, (0, 1));
+    s.captured(RECOVERED, (J, C), CUT, (0, 2));
+    s.activate(RECOVERED, Some(T1), Some(CUT));
+    s.expire(J, C, 1);
+    s.expire(K, A, 1);
+    let both = s.finish();
+    assert_eq!(failed(&both), first(&both, ActionKind::Expire));
 }
 
 /// A publication of A in the tenure that activated from the cut is not what
@@ -1630,6 +1702,10 @@ fn a_publication_of_the_activated_tenure_keeps_no_captured_entry_required() {
         retry(s);
         hit_at(s, 1);
     }
+    fn retry_and_miss(s: &mut Script) {
+        retry(s);
+        s.lookup(K, MISSING, None);
+    }
     fn republish(s: &mut Script) {
         let mut publication = s.begin_publish(K, A, BODY, None);
         publication.set_version(2);
@@ -1638,8 +1714,8 @@ fn a_publication_of_the_activated_tenure_keeps_no_captured_entry_required() {
     const COVERS: Rows = |s| invalidate_version(s, 1, ACK);
     const MAY_COVER: Rows = |s| invalidate_version(s, 1, TIMED_OUT);
     let omitted: [(&str, Rows, Rows, Due); 12] = [
-        ("covered, a retry", COVERS, retry, Due::Passes),
-        ("not covered, a retry", OMITS, retry, Due::Lost),
+        ("covered, a retry", COVERS, retry_and_miss, Due::Passes),
+        ("not covered, a retry", OMITS, retry_and_miss, Due::Lost),
         ("covered, republished", COVERS, republish, Due::Passes),
         ("not covered, republished", OMITS, republish, Due::Lost),
         (
@@ -1714,34 +1790,90 @@ fn a_publication_of_the_activated_tenure_keeps_no_captured_entry_required() {
 ///
 /// With no witness, T0's cover of version one excuses the omission of A at
 /// both activations, though T1's attempt at version two may have landed.
-/// Without the cover the omission is a loss. Beside a witnessed publication
-/// in T0, T1's attempt makes the omission at T2 no loss and explains no
-/// restore of A there.
+/// Without the cover T2 owes A, which T1 restored. Beside a witnessed
+/// publication in T0, T1's attempt makes the omission at T2 no loss and
+/// explains no restore of A there. Where T1 captured A into the cut again,
+/// that capture can hold the attempt, and T2 owes A.
 #[test]
 fn a_publication_above_the_tenure_of_the_capture_is_not_the_cuts_member() {
     use super::tenure_golden::{CUT, T1, T2};
-    let twice = |published: Rows, t0: Rows, t2: Rows| {
+    let twice = |published: Rows, t0: Rows, t1: Rows, t2: Rows| {
         let mut s = Script::new();
         published(&mut s);
         s.captured(RECOVERED, (K, A), CUT, (0, 1));
         t0(&mut s);
         s.activate(RECOVERED, Some(T1), Some(CUT));
-        attempt(&mut s, 2, None);
+        t1(&mut s);
         s.activate(RECOVERED, Some(T2), Some(CUT));
         t2(&mut s);
         s.finish()
     };
     const PLAIN: Rows = |s| attempt(s, 1, None);
     const WITNESSED: Rows = |s| witnessed_attempt(s, None);
-    let covered = twice(PLAIN, |s| invalidate_version(s, 1, ACK), OMITS);
-    judges("covered in T0", &covered, Due::Passes);
-    let uncovered = twice(PLAIN, OMITS, OMITS);
-    judges("not covered", &uncovered, Due::Lost);
-    let omitted = twice(WITNESSED, OMITS, OMITS);
-    judges("live-only, omitted", &omitted, Due::Passes);
-    let restored = twice(WITNESSED, OMITS, RESTORES);
-    let due = Due::LiveOnly(ActionKind::Restore);
-    judges("live-only, restored", &restored, due);
+    const RETRIES: Rows = |s| attempt(s, 2, None);
+    const RESTORES_AND_RETRIES: Rows = |s| {
+        RESTORES(s);
+        RETRIES(s);
+    };
+    const RECAPTURES: Rows = |s| {
+        RETRIES(s);
+        s.captured(RECOVERED, (K, A), CUT, (0, 1));
+    };
+    const COVERS: Rows = |s| invalidate_version(s, 1, ACK);
+    let live_only = Due::LiveOnly(ActionKind::Restore);
+    for (case, published, t0, t1, t2, due) in [
+        ("covered", PLAIN, COVERS, RETRIES, OMITS, Due::Passes),
+        (
+            "restored once",
+            PLAIN,
+            OMITS,
+            RESTORES_AND_RETRIES,
+            OMITS,
+            Due::Lost,
+        ),
+        (
+            "restored twice",
+            PLAIN,
+            OMITS,
+            RESTORES_AND_RETRIES,
+            RESTORES,
+            Due::Passes,
+        ),
+        (
+            "live-only, omitted",
+            WITNESSED,
+            OMITS,
+            RETRIES,
+            OMITS,
+            Due::Passes,
+        ),
+        (
+            "live-only, restored",
+            WITNESSED,
+            OMITS,
+            RETRIES,
+            RESTORES,
+            live_only,
+        ),
+        (
+            "recaptured, omitted",
+            WITNESSED,
+            OMITS,
+            RECAPTURES,
+            OMITS,
+            Due::Lost,
+        ),
+        (
+            "recaptured, restored",
+            WITNESSED,
+            OMITS,
+            RECAPTURES,
+            RESTORES,
+            Due::Passes,
+        ),
+    ] {
+        judges(case, &twice(published, t0, t1, t2), due);
+    }
 }
 
 /// A key search that stops at its bound decides no origin. The entry is
@@ -1807,6 +1939,7 @@ fn a_search_that_stops_at_its_bound_leaves_the_entry_undecided() {
     };
     let none_kept = witnessed_beside(&[2, 3], both_removable, OMITS);
     assert_eq!(judged(&none_kept, &[2]), Ok(None));
+    assert_eq!(judged(&none_kept, &[]), Ok(Some(reason)));
 }
 
 /// A cut record is no capture. A cold start after a cut record alone
@@ -2511,23 +2644,70 @@ fn a_witnessed_attempt_that_fits_no_clock_makes_no_entry_live_only() {
     let unknown = Inconclusive::UnknownExclusion { op: captured };
     assert_eq!(exclusion, Err(Verdict::Inconclusive(unknown)));
 
-    let mut s = Script::new();
-    attempt(&mut s, 1, None);
-    let mut other = s.begin_publish(J, C, BODY, None);
-    other.set_clock(ClockSample::Seconds(5));
-    s.close_custody(other, TIMED_OUT);
-    s.untrusted_next(K);
-    let mut witnessed = s.begin_publish(K, A, BODY, None);
-    witnessed.set_version(3);
-    witnessed.set_clock(ClockSample::Seconds(1));
-    witnessed.set_target(Place::AtLeast(Tenure::INITIAL));
-    s.captured(RECOVERED, (K, A), CUT, (0, 1));
-    invalidate_version(&mut s, 1, TIMED_OUT);
-    invalidate_version(&mut s, 3, TIMED_OUT);
-    hit_at(&mut s, 5);
-    s.activate(RECOVERED, Some(T1), Some(CUT));
-    s.close_custody(witnessed, TIMED_OUT);
-    judges("a hit that it cannot explain", &s.finish(), Due::Lost);
+    let beside = |ahead: Rows, behind: Rows, t1: Rows| {
+        let mut s = Script::new();
+        ahead(&mut s);
+        let mut other = s.begin_publish(J, C, BODY, None);
+        other.set_clock(ClockSample::Seconds(8));
+        s.close_custody(other, TIMED_OUT);
+        s.untrusted_next(K);
+        let mut witnessed = s.begin_publish(K, A, BODY, None);
+        witnessed.set_version(3);
+        witnessed.set_clock(ClockSample::Seconds(1));
+        witnessed.set_target(Place::AtLeast(Tenure::INITIAL));
+        s.captured(RECOVERED, (K, A), CUT, (0, 1));
+        behind(&mut s);
+        s.activate(RECOVERED, Some(T1), Some(CUT));
+        t1(&mut s);
+        s.close_custody(witnessed, TIMED_OUT);
+        s.finish()
+    };
+    const PLAIN: Rows = |s| attempt(s, 1, None);
+    const COVERS: Rows = |s| invalidate_version(s, 1, ACK);
+    let both_may_be_covered = beside(
+        PLAIN,
+        |s| {
+            invalidate_version(s, 1, TIMED_OUT);
+            invalidate_version(s, 3, TIMED_OUT);
+            hit_at(s, 8);
+        },
+        OMITS,
+    );
+    judges(
+        "timed-out covers and a hit",
+        &both_may_be_covered,
+        Due::Lost,
+    );
+    let overlapped = beside(
+        |s| {
+            let invalidation = s.begin_invalidate(K);
+            let publication = s.begin_publish(K, A, BODY, None);
+            s.close(invalidation, Some(ACK));
+            s.close_custody(publication, TIMED_OUT);
+        },
+        |s| hit_at(s, 8),
+        OMITS,
+    );
+    judges("an overlapping cover and a hit", &overlapped, Due::Lost);
+    let covered = beside(PLAIN, COVERS, OMITS);
+    judges("the plain one covered", &covered, Due::Passes);
+    let republished = beside(PLAIN, COVERS, |s| {
+        let mut publication = s.begin_publish(K, A, BODY, None);
+        publication.set_version(4);
+        s.close(publication, Some(ACK));
+    });
+    judges("covered and republished", &republished, Due::Passes);
+    let later_sampled = beside(
+        |s| {
+            let mut publication = s.begin_publish(K, A, BODY, None);
+            publication.set_clock(ClockSample::Seconds(7));
+            s.close_custody(publication, TIMED_OUT);
+            s.invalidate(K, ACK);
+        },
+        OMITS,
+        OMITS,
+    );
+    judges("a later sample covered", &later_sampled, Due::Passes);
 }
 
 /// The reduced view of the preservation account takes out timed-out rows
@@ -2611,6 +2791,49 @@ fn a_row_that_the_reduced_view_drops_still_explains_what_rests_on_it() {
         },
     );
     assert_eq!(served, Ok((1, 1)), "a member restored and served");
+}
+
+/// The reduced view of the preservation account can ask a search that the
+/// whole history does not, and a stop of that search is the judgment's. C's
+/// sample keeps the witnessed attempt out of the whole history alone. There
+/// a cover removes the first plain attempt and a timed-out one may have
+/// removed the second. Without those two rows the second keeps A, and to
+/// refuse it as the origin of the hit ahead of it the search walks every
+/// order of 13 misses that overlap.
+#[test]
+fn a_search_that_stops_in_the_reduced_view_is_the_accounts_reason() {
+    use super::bounds::SEARCH_BOUND;
+    use super::preservation::preserved;
+    use super::tenure_golden::{CUT, T1};
+    let mut s = Script::new();
+    let misses: Vec<_> = (0..13)
+        .map(|_| s.begin_lookup(K, ClockSample::Seconds(1)))
+        .collect();
+    for miss in misses {
+        s.end_lookup(miss, MISSING, None);
+    }
+    attempt(&mut s, 1, None);
+    hit(&mut s, K, A);
+    attempt(&mut s, 2, None);
+    let mut other = s.begin_publish(J, C, BODY, None);
+    other.set_clock(ClockSample::Seconds(8));
+    s.close_custody(other, TIMED_OUT);
+    s.untrusted_next(K);
+    let mut witnessed = s.begin_publish(K, A, BODY, None);
+    witnessed.set_version(3);
+    witnessed.set_clock(ClockSample::Seconds(2));
+    witnessed.set_target(Place::AtLeast(Tenure::INITIAL));
+    s.captured(RECOVERED, (K, A), CUT, (0, 1));
+    invalidate_version(&mut s, 1, ACK);
+    invalidate_version(&mut s, 2, TIMED_OUT);
+    s.activate(RECOVERED, Some(T1), Some(CUT));
+    s.close_custody(witnessed, TIMED_OUT);
+    let history = s.finish();
+    judges("the omission", &history, Due::Passes);
+    let stopped = Inconclusive::SearchBound {
+        limit: SEARCH_BOUND,
+    };
+    assert_eq!(preserved(&history), Err(Verdict::Inconclusive(stopped)));
 }
 
 /// The activated tenure's effect on a member after the member's restore
