@@ -24,6 +24,7 @@ struct Wide {
     spells: Vec<u64>,
     kept: Vec<u64>,
     other: u64,
+    marks: (u64, usize, u64),
 }
 
 fn class(body: usize) -> usize {
@@ -82,6 +83,11 @@ fn churned_wide(
             let domain = round.storage.domain_report().expect("a live storage");
             if first.is_none() {
                 first = Some(rounds);
+                counts.marks = (
+                    domain.low_units,
+                    domain.min_free_slots,
+                    domain.retired_limit,
+                );
                 if counted && turn > 0 {
                     counts.kept.push(domain.kept_run);
                 }
@@ -299,7 +305,7 @@ fn outside_the_scene_under_a_slot_table_of_its_own_length() {
          tenures={} rounds={} reads={} hits={} published={} sent={:?} refused={:?} late={:?} most={} \
          used_mean={} used_least={} evicted={} placed={} evicted_units={} short_stages={} \
          short_rounds={} spells={} spell_p50={} spell_p90={} spell_max={} spell_sum={} kept={:?} \
-         seconds={seconds:.1}",
+         marks={:?} seconds={seconds:.1}",
         counts.other,
         counts.tenures,
         counts.rounds,
@@ -323,5 +329,6 @@ fn outside_the_scene_under_a_slot_table_of_its_own_length() {
         spells.last().copied().unwrap_or(0),
         spells.iter().sum::<u64>(),
         &counts.kept[..counts.kept.len().min(4)],
+        counts.marks,
     );
 }

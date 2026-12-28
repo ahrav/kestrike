@@ -16,7 +16,12 @@ const CAP: usize = 253_888;
 const SIZES: [usize; 4] = [8_076, 8_192, 15_743, 241_059];
 const CAUSES: usize = 4;
 
-fn pool(keys: usize, units: usize, (fills, marked): (usize, u32)) -> Storage<TestPlatform> {
+fn pool(
+    keys: usize,
+    units: usize,
+    (fills, marked): (usize, u32),
+    (retired, floor): (Option<u64>, Option<usize>),
+) -> Storage<TestPlatform> {
     let slots = keys + 64;
     let mut volume = crate::storage::test_volume(units * IO_UNIT, slots);
     volume.alloc_search_words = crate::storage::work_bound(units as u64, slots, 63);
@@ -28,9 +33,9 @@ fn pool(keys: usize, units: usize, (fills, marked): (usize, u32)) -> Storage<Tes
         ..storage_config(slots)
     };
     let largest = largest_charge(&config);
-    let retired = 2 * u64::from(marked) * largest + 1;
+    let retired = retired.unwrap_or(2 * u64::from(marked) * largest + 1);
     config.volume.maintenance = Some(VolumeWatermarks {
-        min_free_slots: slots - keys,
+        min_free_slots: floor.unwrap_or(slots - keys),
         ..floor_marks(&config, marked, retired)
     });
     let (limits, records) = ([slots], [fills]);
@@ -139,6 +144,12 @@ fn outside_a_volume_at_its_marks_under_a_drawn_stream_with_fills_open() {
     let wait = parts
         .next()
         .map_or(0, |part| part.parse::<u64>().expect("digits"));
+    let retired = parts
+        .next()
+        .map(|part| part.parse::<u64>().expect("digits"));
+    let floor = parts
+        .next()
+        .map(|part| part.parse::<usize>().expect("digits"));
     let every = mix.strip_prefix("in");
     let every = every.map(|count| count.parse::<u64>().expect("digits"));
     let body = |index: u64| match (mix, every) {
@@ -152,7 +163,7 @@ fn outside_a_volume_at_its_marks_under_a_drawn_stream_with_fills_open() {
         (other, _) => panic!("no mix {other}"),
     };
     let start = Instant::now();
-    let storage = pool(keys, units, (fills, marked));
+    let storage = pool(keys, units, (fills, marked), (retired, floor));
     let marks = storage.domain_report().unwrap();
     let least = storage.maintain_minimum();
     let funded = storage.reserve_minimum().max(1 << 16);
