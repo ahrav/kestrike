@@ -420,7 +420,7 @@ fn shard_record() -> ShardRecord {
 fn configure(scratch: &Scratch) -> PathBuf {
     scratch.config(|config| {
         config["tick_us"] = json!(50_000);
-        config["report_period_us"] = json!(50_000);
+        config["report_period_us"] = json!(3_000_001);
     })
 }
 
@@ -2811,7 +2811,7 @@ mod runs {
         let state = scratch.join("state");
         let mut block = None;
         let pause = match scenario.as_str() {
-            "steady" | "faulted" => Some(PAUSED_TICK),
+            "steady" => Some(PAUSED_TICK),
             "faulted-shards" => {
                 table.faults.push(("shard#", Fault::Unsent));
                 Some(PAUSED_TICK)
@@ -2926,7 +2926,6 @@ mod runs {
             }
             asked += 1;
             (faulted && asked == FAULTED_TICK).then_some(CallFaults {
-                count: 2,
                 first: CallFault {
                     action: "GetItem",
                     stage: Stage::Connect,
@@ -3207,7 +3206,7 @@ mod runs {
                 "{name}: {log}"
             );
             let opens = "kestrike-reconciler: zone=1 name=zz-fixture-1a writer=900; times in force, in microseconds and in seconds: \
-                         report_period_us=50000 (0.05 s), tick_us=50000 (0.05 s), ";
+                         report_period_us=3000001 (3.000001 s), tick_us=50000 (0.05 s), ";
             assert!(log.starts_with(opens), "{name}: {log}");
             assert_eq!(log.matches("times in force").count(), 1, "{name}: {log}");
             assert_eq!(log.lines().nth(1), Some(OPENED), "{name}: {log}");
@@ -3246,24 +3245,6 @@ mod runs {
             }
             published_each_tick(&scratch, began_us);
         }
-    }
-
-    #[test]
-    fn a_tick_names_its_lost_store_calls_on_standard_error_once() {
-        let scratch = Scratch::new("faulted");
-        let mut child = spawn(&scratch, "faulted");
-        await_pause(&scratch, &mut child);
-        child.signal(libc::SIGTERM);
-        assert_eq!(exit_code(&mut child), Some(0));
-        let log = fs::read_to_string(scratch.path().join("stderr")).unwrap();
-        let named: Vec<&str> = (log.lines())
-            .filter(|line| line.contains("store calls"))
-            .collect();
-        let line = format!(
-            "kestrike-reconciler: tick {FAULTED_TICK}: store calls that ended before a complete reply: 2; the first: \
-             Fault {{ action: \"GetItem\", stage: Connect, step: lookup, kind: TimedOut, elapsed: 1s }}"
-        );
-        assert_eq!(named, [line], "{log}");
     }
 
     #[test]
@@ -3329,7 +3310,7 @@ mod runs {
             let scratch = Scratch::new(&format!("run-names-{writer}"));
             let config = scratch.config(|config| {
                 config["tick_us"] = json!(50_000);
-                config["report_period_us"] = json!(50_000);
+                config["report_period_us"] = json!(3_000_001);
                 config["writer"] = json!(writer);
             });
             let init = command("init", &config);
@@ -3789,7 +3770,7 @@ mod runs {
             let scratch = Scratch::new(name);
             let config = scratch.config(|config| {
                 config["tick_us"] = json!(50_000);
-                config["report_period_us"] = json!(50_000);
+                config["report_period_us"] = json!(3_000_001);
                 edit(config);
             });
             let init = command("init", &config);

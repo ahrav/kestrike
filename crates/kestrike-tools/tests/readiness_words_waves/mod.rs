@@ -63,10 +63,11 @@ const BLOCKED: &str =
     "a_committed_activation_lists_each_blocked_read_ahead_of_step_1_and_numbers_step_12_s_checks";
 const PARAMETERS: &str =
     "every_parameter_a_committed_runbook_names_stands_in_the_readmes_table_and_no_other";
+const STEPS: &str = "a_committed_rollout_runbook_holds_its_steps_to_a_bound_of_words";
 
 /// `READ` lists `(table, case, label, keys)` for each hand row read by [`words`], with `keys` the
 /// key set of the row's `words`.
-const READ: [(&str, &str, &str, &[&str]); 29] = [
+const READ: [(&str, &str, &str, &[&str]); 32] = [
     (
         "RB-activation",
         RETIRE,
@@ -195,6 +196,14 @@ const READ: [(&str, &str, &str, &[&str]); 29] = [
         &["document", "region", "holding", "keys"],
     ),
     ("RB-wave", ROLL, "anchor", &["document", "anchor"]),
+    ("RB-wave", STEPS, "RB-wave", &["document", "words"]),
+    ("RB-wave", STEPS, "RB-rollback", &["document", "words"]),
+    (
+        "RB-wave",
+        STEPS,
+        "RB-emergency-stop",
+        &["document", "words"],
+    ),
     ("runbooks", EFFECTS, "effects", &["index", "counts"]),
     (
         "runbooks",
@@ -1569,6 +1578,60 @@ fn a_committed_recovery_guide_gives_no_roll_and_no_publication_to_an_owner_with_
 fn a_committed_wave_runbook_names_the_owner_whose_roll_refusal_does_not_clear_by_itself() {
     roll_fields(&words("RB-wave", ROLL, "roll fields"));
     anchored(&words("RB-wave", ROLL, "anchor"));
+}
+
+fn steps_words(text: &str) -> Result<usize, String> {
+    let (mut inside, mut count) = (false, 0);
+    for (_, line, block) in readiness::blocked(text) {
+        if block.is_none() {
+            if inside && line.starts_with("## ") {
+                break;
+            }
+            inside |= line
+                .strip_prefix("### Step ")
+                .is_some_and(|rest| word_length(rest) > 0);
+        }
+        if inside {
+            count += line.split_whitespace().count();
+        }
+    }
+    if inside {
+        Ok(count)
+    } else {
+        Err("no line opens a step".to_owned())
+    }
+}
+
+#[test]
+fn the_count_of_a_runbook_s_steps_takes_each_line_from_the_first_step_to_the_next_section() {
+    let plain = "# T\n\n## What the code does\n\nx y\n\n### Step 1: a\n\n- **Action:** one two three\n\n\
+                 ### Step 2: b\n\nfour five\n\n## Rehearsal\n\nsix\n";
+    assert_eq!(steps_words(plain), Ok(15));
+    let fenced = plain.replace(
+        "four five",
+        "```sh\n# a comment\n## no section\nrun it\n```",
+    );
+    assert_eq!(steps_words(&fenced), Ok(23));
+    let headed = plain.replace("four five", "four five\n\n### Notes\n\nseven");
+    assert_eq!(steps_words(&headed), Ok(18));
+    assert!(steps_words("# T\n\n## What the code does\n\nx y\n").is_err());
+}
+
+#[test]
+fn a_committed_rollout_runbook_holds_its_steps_to_a_bound_of_words() {
+    for label in ["RB-wave", "RB-rollback", "RB-emergency-stop"] {
+        let row = words("RB-wave", STEPS, label);
+        let path = string(at(&row, "document"));
+        let text = read(path);
+        let count = steps_words(&text).unwrap_or_else(|refused| panic!("{path}: {refused}"));
+        let bound = number(at(&row, "words"));
+        assert!(
+            count <= bound,
+            "{path}: the steps hold {count} words, above the bound of {bound}: a rule for the deploy \
+             controller stands in docs/agents/deploy-controller.md, and a statement of what the code \
+             does stands under the runbook's heading \"The code at step\""
+        );
+    }
 }
 
 /// Each `in` mark of the hand row `written` must occur as a substring of the serialized document;

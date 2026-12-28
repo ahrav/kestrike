@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 58 |
+| Revision | 59 |
 | Status | DRAFT |
 | Outcome | After diagnosis of the zone, either the held replacement is released once and goes on to start the shard cold on a new volume, or the hold stays and no later create, spare naming or flip advances it. Behind a shard row that reads `RetirementRequested` a release ends otherwise: the row stays as it reads and the release shows in the receipt alone, no replacement advances while the request stands (`assess` and `replacements` in `failover/zone_loop/plan.rs`), and step 3 of [RB-retirement](RB-retirement.md) decides by the receipt's phase, so that behind its exit B the flip raises the shard record to the receipt's generation, the released replacement creates no volume and the shard goes on with the spare as its active volume, and behind neither exit the receipt stays released, counts as one of the zone's `replacements_inflight_max` replacements in flight while the request stands, so that another shard's released replacement at `Open` waits behind it, and goes on only once the request ends. A receipt held at `Created` records its volume, which is no orphan. A receipt held at `Issued` records the attempt's token and no volume: a volume its create made carries that token in the tag `kestrike:create-token`, and a repeat under the token returns that volume while EC2 retains the token, for a time EC2 does not state; once EC2 drops the token a repeat makes another volume under it, and once the receipt records one of the token's volumes, each other volume under the token is a candidate of the orphan cleanup ([RB-orphan-cleanup](RB-orphan-cleanup.md)). For a volume lost alone, the operator watches the replacement the loop provisions and acts on nothing; a replacement that has not completed within `{replacement_wait}` is escalated. For a shard of single reach a volume in state `error` by itself is no loss: the shard keeps it, its row reads `Protected`, or `Initial` at `E = 0`, while its owner's host answers, and `LossUnconfirmed` while it does not, the escalation is recorded, and the page stays with the table of the device guide's step G1. With the evidence of a lost tenure, step L1 watches the replacement on a listed disk, and step L2 lists a disk where none fits. For an exhausted generation, the operator confirms the record's generation and escalates; nothing is provisioned. |
 | Applies to / excludes | A replacement receipt held by CORRELATED-HOLD: a volume lost beside another impaired or lost volume of the zone. Its last three sections cover a loss observed alone, which provisions without an operator, a lost disk that one host reaches, and an exhausted generation. |
@@ -70,7 +70,14 @@ refused by the flip and by `Reconciler::replacement` with `SingleReach`. Its rec
 [RB-retirement](RB-retirement.md#a-single-reach-shard) names, and holds the judged tenure as its mark. The hold is
 the same: where that evidence rests on an `Attached` volume in state `error` beside another impaired or lost volume,
 the claim opens the receipt held or latches it, and the release of step 4 lets it go on. Every other form of that
-evidence speaks of one disk alone and takes no hold. A created receipt of a later generation names its
+evidence speaks of one disk alone and takes no hold. A hold that the claim latches on a receipt at `Created`
+counts from the same second write as above: the claim writes the shard record back unchanged behind the receipt's
+hold (HOLD-BARRIER), and the shard write of `Reconciler::supersede` that read the shard record ahead of that
+write-back can commit until it commits. The loop repeats the write-back through `Reconciler::latch` on later ticks
+until it has seen it commit. Where the shard write commits first, the step ends in `Step(HoldLost)` and
+`zones.events.errors.held` counts it once, as for a flip. The write-back ends a start of the shard's owner whose
+bump or label write read the shard record ahead of it, and that owner's next start serves at the same generation.
+A created receipt of a later generation names its
 volume here as beside a record of shared reach. The loop leaves the active
 device of a `Reach::Instance` shard out of the zone's evidence while the provider's volume listing holds no row
 for it, so that absence leaves every other shard's judgement complete; a listed row under its name counts like
