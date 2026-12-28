@@ -4207,3 +4207,326 @@ fn a_later_suffix_of_the_same_session_replays_behind_a_tail_whose_blocks_behind_
     assert_eq!(load.report.behind, [(1, 1)]);
     assert!(load.installable());
 }
+
+/// The entry of serial `number` under the key of `place.0` in slot `place.1`, on `extents` one-unit extents from unit
+/// `start`.
+fn numbered(number: u32, place: (usize, usize), start: u64, extents: usize) -> CaptureEntry {
+    CaptureEntry {
+        key: wide(place.0, 0, 1).key,
+        allocation: (place.1 as u64) << 32 | u64::from(number),
+        ..wide(place.1, start, extents)
+    }
+}
+
+struct Drawn {
+    base: Vec<CaptureEntry>,
+    made: Vec<CaptureEntry>,
+    medium: Medium,
+    ancestry: Vec<Suffix>,
+}
+
+fn drawn(seed: u64, holes: bool) -> Drawn {
+    let mut rng = SplitMix64::new(seed);
+    let mut incarnation = 0_u32;
+    let mut entry = |key: usize, slot: usize, start: u64, extents: usize| {
+        incarnation += 1;
+        numbered(incarnation, (key, slot), start, extents)
+    };
+    let base: Vec<CaptureEntry> = (0..rng.below(4) as usize)
+        .map(|at| entry(at, at, 3 * at as u64, 1 + rng.below(2) as usize))
+        .collect();
+    let mut made = base.clone();
+    let mut medium = Medium::default();
+    let (mut lsn, mut ancestry) = (0_u64, Vec::new());
+    for _ in 0..1 + rng.below(3) {
+        let start = lsn;
+        for _ in 0..1 + rng.below(4) {
+            let kind = if made.is_empty() { 0 } else { rng.below(4) };
+            let old = (kind >= 2).then(|| made[rng.below(made.len() as u64) as usize].clone());
+            let new = (kind != 2).then(|| {
+                let (key, slot) = (rng.below(4) as usize, rng.below(6) as usize);
+                entry(key, slot, rng.below(10), 1 + rng.below(3) as usize)
+            });
+            made.extend(new.clone());
+            let record = match (old, new) {
+                (None, Some(new)) => Record::Insert(new),
+                (Some(old), None) => remove(&old, Cause::Evict),
+                (Some(old), Some(new)) => Record::Replace {
+                    old: identity_of(&old),
+                    cause: Cause::Evict,
+                    new,
+                },
+                (None, None) => unreachable!("kind 2 names an earlier entry"),
+            };
+            if !holes || rng.below(8) != 0 {
+                medium.write(lsn, packed_at(block(lsn), [(lsn, &record)]));
+            }
+            lsn += 1;
+        }
+        let certified = match holes {
+            true => start + rng.below(lsn - start + 1),
+            false => lsn,
+        };
+        ancestry.push(suffix(start, certified, lsn));
+    }
+    Drawn {
+        base,
+        made,
+        medium,
+        ancestry,
+    }
+}
+
+/// Under the two-extent limit, the checkpoint entries `patch` keeps followed by its live entries match `replay`'s
+/// entries, and those entries are a subset of the entries of at most two extents that `replay` returns under a limit
+/// holding every INSERT. The two limits return the same entries of at most two extents and the same report apart
+/// from `wide` and `paired`, also where two standing INSERTs of more than two extents share a unit.
+#[test]
+fn seeded_histories_replay_alike_under_a_two_extent_limit_and_under_one_that_holds_every_insert() {
+    let narrow = LoadLimits {
+        extents: 2,
+        ..limits()
+    };
+    let layout = Layout {
+        units: crate::failover::records::FIRST_SLOT_UNIT + (1 << 20),
+        slots: 0,
+        slot_units: 0,
+        entries: 0,
+    };
+    let reader = (Crc32c::detect(), shard(), SESSION);
+    let (mut skipped, mut lapped) = (0, 0);
+    for seed in 0..4_000 {
+        let history = drawn(seed / 2, seed % 2 == 1);
+        let read = |lsn: u64, unit: &mut [u8; UNIT_LEN]| {
+            *unit = (history.medium.units.get(&lsn)).map_or([0; UNIT_LEN], |unit| **unit);
+            true
+        };
+        let replayed = |limits: &LoadLimits| {
+            let base = history.base.clone();
+            replay(reader, (&layout, limits), base, 0, &history.ancestry, read).unwrap()
+        };
+        let (all, under) = (replayed(&limits()), replayed(&narrow));
+        let past = |entry: &CaptureEntry| entry.extents.len() > 2;
+        let within: Vec<CaptureEntry> = (all.entries.iter())
+            .filter(|entry| !past(entry))
+            .cloned()
+            .collect();
+        assert!(
+            under.entries.iter().all(|entry| within.contains(entry)),
+            "seed {seed}: the two-extent limit keeps an entry the other limit does not"
+        );
+        let write = (crate::storage::device::BlockWrite::Atomic, 1);
+        let (live, _, patch, _) = patch(
+            write,
+            reader,
+            (&layout, &narrow),
+            0,
+            &history.ancestry,
+            read,
+        )
+        .unwrap();
+        let kept = (history.base.iter()).filter(|entry| patch.fate_of(entry) == Fate::Kept);
+        let joined: Vec<CaptureEntry> = kept.chain(&live).cloned().collect();
+        assert_eq!(joined, under.entries, "seed {seed}: patch against replay");
+        let gone = |entry: &&CaptureEntry| {
+            let id = identity_of(entry);
+            all.report.excluded.contains(&id) || all.report.dropped.contains(&id)
+        };
+        let standing: Vec<&CaptureEntry> = (history.made.iter())
+            .filter(|entry| past(entry) && !gone(entry))
+            .collect();
+        skipped += usize::from(under.report.wide > 0);
+        let units = |entry: &CaptureEntry| -> Vec<(u64, u64)> {
+            entry.extents.iter().map(|&bits| span(bits)).collect()
+        };
+        let shares = |a: &CaptureEntry, b: &CaptureEntry| {
+            let (a, b) = (units(a), units(b));
+            a.iter().any(|x| b.iter().any(|y| x.0 < y.1 && y.0 < x.1))
+        };
+        let pairs = || (0..standing.len()).flat_map(|a| (0..a).map(move |b| (a, b)));
+        lapped += usize::from(pairs().any(|(a, b)| shares(standing[a], standing[b])));
+        assert_eq!(under.entries, within, "seed {seed}");
+        let left_out = all.entries.iter().filter(|entry| past(entry)).count();
+        assert_eq!(
+            under.report.wide, left_out as u64,
+            "seed {seed}: `wide` is the count of the entries that only the wider limit keeps"
+        );
+        let counted = SuffixReport {
+            wide: under.report.wide,
+            paired: under.report.paired,
+            ..all.report
+        };
+        assert_eq!(under.report, counted, "seed {seed}");
+    }
+    assert!(
+        skipped >= 1_000 && lapped >= 300,
+        "the draw holds {skipped} histories with an INSERT of three extents and {lapped} where two share a unit"
+    );
+}
+
+/// One written history: its entries by serial from 1 as `(key and slot, first unit, extents)`, the count of them
+/// that the checkpoint holds, its suffixes of records as `(old, new)` serials with 0 for none, and the serials of
+/// the entries a two-extent limit keeps, of those a limit holding every INSERT keeps, and of the superseded ones.
+type Written = (
+    &'static [((usize, usize), u64, usize)],
+    usize,
+    &'static [&'static [(usize, usize)]],
+    [&'static [usize]; 3],
+);
+
+/// In each history an INSERT of three extents stands beside an entry of its suffix in its slot or on one of its
+/// units, and an INSERT of three extents of a later suffix shares a unit with it and neither its key nor its slot.
+const WRITTEN: [Written; 4] = [
+    (
+        &[
+            ((0, 0), 0, 1),
+            ((1, 1), 3, 2),
+            ((1, 5), 0, 3),
+            ((0, 4), 2, 3),
+            ((1, 2), 0, 1),
+            ((3, 0), 4, 2),
+            ((2, 3), 0, 3),
+        ],
+        2,
+        &[&[(0, 3), (2, 0)], &[(0, 4), (2, 5), (0, 6)], &[(0, 7)]],
+        [&[6], &[6, 7], &[1, 3, 4, 5]],
+    ),
+    (
+        &[
+            ((0, 0), 0, 2),
+            ((2, 0), 2, 2),
+            ((2, 1), 0, 3),
+            ((0, 1), 0, 2),
+            ((3, 0), 5, 2),
+            ((3, 4), 2, 3),
+            ((1, 4), 8, 1),
+            ((3, 0), 3, 3),
+        ],
+        1,
+        &[
+            &[(1, 2), (1, 0)],
+            &[(0, 3), (1, 4), (0, 5), (5, 0)],
+            &[(0, 6), (0, 7), (0, 8)],
+        ],
+        [&[4, 7], &[4, 7, 8], &[2, 3, 6]],
+    ),
+    (
+        &[
+            ((0, 0), 0, 1),
+            ((1, 1), 3, 1),
+            ((2, 0), 7, 2),
+            ((3, 4), 7, 1),
+            ((1, 2), 4, 2),
+            ((1, 5), 9, 3),
+            ((2, 0), 1, 3),
+            ((2, 5), 5, 1),
+            ((3, 3), 7, 3),
+        ],
+        2,
+        &[
+            &[(2, 3), (0, 4), (0, 5)],
+            &[(2, 6), (0, 7), (2, 8)],
+            &[(3, 9)],
+        ],
+        [&[8], &[8, 9], &[1, 4, 5, 6, 7]],
+    ),
+    (
+        &[
+            ((0, 0), 0, 1),
+            ((1, 1), 3, 1),
+            ((2, 2), 6, 1),
+            ((2, 1), 5, 2),
+            ((0, 0), 6, 3),
+            ((1, 0), 7, 1),
+            ((3, 2), 4, 3),
+            ((3, 5), 1, 2),
+        ],
+        3,
+        &[&[(0, 4), (3, 5), (1, 6)], &[(0, 7), (0, 8), (3, 0)]],
+        [&[6, 8], &[6, 8], &[2, 4, 5, 7]],
+    ),
+];
+
+/// Under a two-extent limit, the later of two INSERTs of three extents on one unit supersedes the earlier, so the
+/// earlier one withholds no entry of its suffix: each history of [`WRITTEN`] keeps the entries of at most two extents
+/// that a limit holding every INSERT keeps, with the same report apart from `wide` and `paired`.
+#[test]
+fn the_later_of_two_inserts_past_the_reader_s_limit_on_one_unit_supersedes_the_earlier_in_four_histories()
+ {
+    let narrow = LoadLimits {
+        extents: 2,
+        ..limits()
+    };
+    let layout = Layout {
+        units: crate::failover::records::FIRST_SLOT_UNIT + (1 << 20),
+        slots: 0,
+        slot_units: 0,
+        entries: 0,
+    };
+    let reader = (Crc32c::detect(), shard(), SESSION);
+    for (row, (specs, base, levels, [kept, whole, superseded])) in WRITTEN.into_iter().enumerate() {
+        let made = |(number, &(place, start, extents))| numbered(number, place, start, extents);
+        let entries: Vec<CaptureEntry> = (1..).zip(specs).map(made).collect();
+        let of = |serials: &[usize]| -> Vec<CaptureEntry> {
+            serials.iter().map(|&at| entries[at - 1].clone()).collect()
+        };
+        let mut medium = Medium::default();
+        let (mut lsn, mut ancestry) = (0_u64, Vec::new());
+        for level in levels {
+            let start = lsn;
+            for &(old, new) in *level {
+                let record = match (old, new) {
+                    (0, new) => Record::Insert(entries[new - 1].clone()),
+                    (old, 0) => remove(&entries[old - 1], Cause::Evict),
+                    (old, new) => Record::Replace {
+                        old: identity_of(&entries[old - 1]),
+                        cause: Cause::Evict,
+                        new: entries[new - 1].clone(),
+                    },
+                };
+                medium.write(lsn, packed_at(block(lsn), [(lsn, &record)]));
+                lsn += 1;
+            }
+            ancestry.push(suffix(start, lsn, lsn));
+        }
+        let read = |lsn: u64, unit: &mut [u8; UNIT_LEN]| {
+            *unit = medium.units.get(&lsn).map_or([0; UNIT_LEN], |unit| **unit);
+            true
+        };
+        let replayed = |limits: &LoadLimits| {
+            let base = entries[..base].to_vec();
+            replay(reader, (&layout, limits), base, 0, &ancestry, read).unwrap()
+        };
+        let (all, under) = (replayed(&limits()), replayed(&narrow));
+        assert_eq!(all.entries, of(whole), "history {row}: every INSERT held");
+        assert_eq!(under.entries, of(kept), "history {row}");
+        assert_eq!(
+            under.report.superseded,
+            ids(&of(superseded)),
+            "history {row}"
+        );
+        assert!(
+            under.report.withheld.is_empty(),
+            "history {row}: {:?}",
+            under.report
+        );
+        let counted = SuffixReport {
+            wide: under.report.wide,
+            paired: under.report.paired,
+            ..all.report
+        };
+        assert_eq!(under.report, counted, "history {row}");
+        assert_eq!(
+            under.report.wide,
+            (all.entries.len() - under.entries.len()) as u64,
+            "history {row}: `wide` is the count of the entries that only the wider limit keeps"
+        );
+        assert!(under.installable(), "history {row}: {:?}", under.report);
+        let write = (crate::storage::device::BlockWrite::Atomic, 1);
+        let (live, _, patch, _) =
+            patch(write, reader, (&layout, &narrow), 0, &ancestry, read).unwrap();
+        let standing = (entries[..base].iter()).filter(|entry| patch.fate_of(entry) == Fate::Kept);
+        let joined: Vec<CaptureEntry> = standing.chain(&live).cloned().collect();
+        assert_eq!(joined, of(kept), "history {row}: the patch's entries");
+    }
+}
