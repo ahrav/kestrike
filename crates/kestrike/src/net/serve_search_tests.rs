@@ -1575,7 +1575,7 @@ fn a_seeded_search_without_its_witnesses_earns_no_credit() {
 }
 
 /// The pressed search's distinct states, transitions and stack high water.
-const PRESSED_TOTALS: (usize, u64, usize) = (92_379, 235_169, 54);
+const PRESSED_TOTALS: (usize, u64, usize) = (90_537, 232_853, 54);
 
 /// The states the pressed search stores that a poll reached whose batch
 /// replies filled while a request was due.

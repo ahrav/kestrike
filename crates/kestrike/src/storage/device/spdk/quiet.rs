@@ -2,8 +2,6 @@
 //!
 //! A killed owner leaves the volume's NVMe controller enabled with its queues. On a host with no IOMMU that controller writes by physical address, so a start in the same boot could register memory the controller still writes. [`admitted`] walks the steps below against one function and returns `Ok` only behind all of them. Its caller holds the volume's owner lock and the lock of the controller's address, and has started no environment, reserved no hugepage for one and set no bus mastering.
 //!
-//! This module and the route it takes to the controller's registers, `native/device_file.rs`, compile in test builds and in the measure binary's build alone. One composition calls [`admitted`]: the measurement cell's start under a stop mark of the running boot (`hardware_tests/cell/binding/proof.rs`), whose removal of the mark is its `lift`. No product build compiles the proof, and where it refuses, the rule stays the reboot.
-//!
 //! | Step | Read or write | Refused where |
 //! |---|---|---|
 //! | 1 | the function opened by its `config` alone | the open fails |
@@ -12,7 +10,7 @@
 //! | 4 | the command register | all zeroes, all ones, memory decoding clear, bus mastering set, a failed read |
 //! | 5 | the low word of the controller's capabilities, which holds its timeout, and its configuration and status | all ones, a failed read, a capabilities' low word with no queue size |
 //! | 6 | where the enable bit reads set: ready awaited where it reads clear, the bit written clear, the status polled until ready reads clear | a timeout that leaves a wait no read, a wait passes its count of reads, an invalid or failed read, a failed write |
-//! | 7 | the certificate: configuration and status by [`disable_proven`], then the command register | a mismatch, an invalid or failed read |
+//! | 7 | the certificate: configuration and status by [`disable_proven`], then the command register, then Transactions Pending read clear | a mismatch, an invalid or failed read, Transactions Pending set through its wait |
 //! | 8 | every descriptor of the function closed | a close fails |
 //! | 9 | the mark removed by the caller's `lift`, which takes the [`Certificate`] by value | the removal fails |
 //!
@@ -158,6 +156,7 @@ pub(crate) trait Config {
     fn flr(&self) -> io::Result<bool>;
     /// The command register, with `InvalidData` for a register of all zeroes.
     fn command(&self) -> io::Result<u16>;
+    fn no_request_pending(&self) -> io::Result<()>;
     /// Closes the descriptor and returns the close's own result.
     fn close(self) -> io::Result<()>;
 }
@@ -269,6 +268,15 @@ fn certified(
         return Err(Refusal::at(Step::Certificate, why));
     }
     let command = quiet_command(config).map_err(|why| Refusal::at(Step::Certificate, why))?;
+    config.no_request_pending().map_err(|error| {
+        let why = match error.kind() {
+            io::ErrorKind::TimedOut => {
+                "Transactions Pending stayed set through its wait".to_owned()
+            }
+            _ => format!("Transactions Pending: {error}"),
+        };
+        Refusal::at(Step::Certificate, why)
+    })?;
     Ok(Certificate {
         configuration,
         status,
@@ -343,6 +351,10 @@ impl Config for Command {
 
     fn command(&self) -> io::Result<u16> {
         Command::command(self)
+    }
+
+    fn no_request_pending(&self) -> io::Result<()> {
+        Command::no_request_pending(self)
     }
 
     fn close(self) -> io::Result<()> {

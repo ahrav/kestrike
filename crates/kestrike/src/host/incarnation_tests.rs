@@ -3106,7 +3106,7 @@ fn builder(mask: [bool; 4]) -> Serving {
         Box::new(Fixed(composition)) as Box<dyn crate::host::duties::Composes>
     });
     Serving {
-        capture: mask[0].then(|| (capture, EngineBudget::unlimited(), 1)),
+        capture: mask[0].then(|| (capture, EngineBudget::unlimited(), ONE_UNIT)),
         roll: mask[1].then_some((cap, 0)),
         requests: mask[2].then(|| (RequestKey::derive(&[0x42; 32]), cap)),
         status_us: mask[3].then_some(STATUS_US),
@@ -3116,6 +3116,9 @@ fn builder(mask: [bool; 4]) -> Serving {
 }
 
 /// The inputs of the capture builder alone.
+/// A pass of one unit a command and one unit's entries a walk turn.
+const ONE_UNIT: (u32, u32) = (1, crate::failover::records::UNIT_ENTRIES as u32);
+
 fn capturing() -> Serving {
     builder([true, false, false, false])
 }
@@ -3229,7 +3232,7 @@ fn a_refused_capture_policy_leaves_the_engine_budget_at_its_old_figure() {
         let mut engine = EngineBudget::new(1 << 26);
         engine.charge(HELD).expect("the budget holds the charge");
         let serving = Serving {
-            capture: Some((config, headroom, 1)),
+            capture: Some((config, headroom, ONE_UNIT)),
             ..linked()
         };
         let refused = build_on(volume, serving, (&mut engine, 0), |_| ());
@@ -3268,7 +3271,7 @@ fn the_capture_policy_s_time_ceiling_starts_at_the_reading_the_duties_were_built
         ..config
     };
     let serving = Serving {
-        capture: Some((config, headroom, 1)),
+        capture: Some((config, headroom, ONE_UNIT)),
         ..linked()
     };
     let due = build_at(
