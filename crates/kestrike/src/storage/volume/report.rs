@@ -2,6 +2,9 @@
 //!
 //! REPORT-BOUNDED: the report stores counts, byte totals, tick times and typed states in fixed-size fields in the volume.
 
+use std::fmt;
+
+use super::super::checkpoint::SPLIT_WINDOWS;
 use super::super::device::Disk;
 use super::super::os::Platform;
 use super::super::portable::ClockReason;
@@ -84,6 +87,7 @@ pub struct WarmReport {
     pub failed_units: u32,
     /// Slot units the device could not read.
     pub unread_units: u32,
+    pub failed_reads: FailedReads,
     /// The first damage of the slot, which outranks the rest.
     pub first_damage: Option<super::super::recovery::checkpoint::UnitDamage>,
     /// Suffixes whose first hole is damage, and suffixes whose first hole ends their unflushed tail.
@@ -123,6 +127,29 @@ pub struct WarmReport {
     pub reason: Option<ClockReason>,
     /// `cold_root` records the cold attach decision and can be `false` even when the warm root gate passes.
     pub cold_root: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct FailedReads {
+    /// `first_units` names each distinct failed range by its first unit.
+    pub first_units: [Option<u32>; SPLIT_WINDOWS],
+}
+
+impl FailedReads {
+    pub fn count(&self) -> u32 {
+        self.first_units.iter().flatten().count() as u32
+    }
+}
+
+impl fmt::Display for FailedReads {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut named = self.first_units.iter().flatten();
+        match named.next() {
+            Some(first) => write!(f, "{first}")?,
+            None => return f.write_str("-"),
+        }
+        named.try_for_each(|unit| write!(f, ",{unit}"))
+    }
 }
 
 impl RecoveryReport {
@@ -190,6 +217,7 @@ struct Record {
 struct WarmRecord {
     failed_units: u32,
     unread_units: u32,
+    failed_reads: FailedReads,
     first_damage: Option<super::super::recovery::checkpoint::UnitDamage>,
     suffix_damage: u32,
     suffix_tails: u32,
@@ -293,6 +321,13 @@ impl Recorder {
         self.report.suffix_overlong = load.suffix.overlong;
     }
 
+    pub(super) fn warm_read_alone(&mut self, first_units: &[u32]) {
+        let named = &mut self.report.warm.failed_reads.first_units;
+        for (name, unit) in named.iter_mut().zip(first_units) {
+            *name = Some(*unit);
+        }
+    }
+
     pub(super) fn warm_rooted(&mut self, cold: bool) {
         self.report.cold_root = cold;
     }
@@ -300,7 +335,9 @@ impl Recorder {
     pub(super) fn warm_droppable(&self) -> bool {
         let report = &self.report;
         let caused = report.cause.is_some_and(LoadCause::droppable);
-        caused && report.warm.unread_units == 0 && report.suffix_missed == 0
+        let warm = &report.warm;
+        let read = warm.unread_units == 0 && warm.failed_reads.count() == 0;
+        caused && read && report.suffix_missed == 0
     }
 
     pub(super) fn warm_converted(&mut self, omitted: u64, expired: u64) {
@@ -359,6 +396,7 @@ impl Recorder {
             warm: WarmReport {
                 failed_units: warm.failed_units,
                 unread_units: warm.unread_units,
+                failed_reads: warm.failed_reads,
                 first_damage: warm.first_damage,
                 suffix_damage: warm.suffix_damage,
                 suffix_tails: warm.suffix_tails,

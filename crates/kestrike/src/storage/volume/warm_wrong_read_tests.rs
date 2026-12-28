@@ -148,6 +148,7 @@ fn run<'s>(
         outcome,
         cause: report.cause,
         unread_units: report.unread_units,
+        failed_reads: report.failed_reads.count(),
         unread_blocks: report.suffix_missed,
         authority: crate::failover::serving::State::Recovering,
         identity: true,

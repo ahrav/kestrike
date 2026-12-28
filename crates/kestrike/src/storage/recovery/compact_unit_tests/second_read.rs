@@ -166,6 +166,7 @@ fn held_by(load: &SlotLoad) -> bool {
         outcome: MetadataOutcome::Unloadable(refusal),
         cause: load.cause,
         unread_units: damage.unread.len() as u32,
+        failed_reads: 0,
         unread_blocks: 0,
         authority: State::Serving,
         identity: true,

@@ -1410,7 +1410,7 @@ const PHASES: [(&str, RecoveryPhase); RECOVERY_PHASES] = [
 /// ```text
 /// recovery g <g> a <a> <phase> <start>..<end> operations <n> rows <n> ... installed <n> omitted <n>
 /// failed-units <n> unread-units <n> suffix-damage <n> suffix-tails <n> suffix-dropped <n> suffix-unread <n>
-/// slot-superseded <n> slot-withheld <n>
+/// slot-superseded <n> slot-withheld <n> failed-reads <n> failed-read-units <unit>,<unit>...
 /// ```
 ///
 /// on one line. `(g, a)` is the tenure. The phases follow in the order initialization, adoption, replay,
@@ -1460,7 +1460,8 @@ fn line_of<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
     let _ = write!(
         line,
         " installed {} omitted {} expired {} failed-units {} unread-units {} suffix-damage {} suffix-tails {} \
-         suffix-dropped {} suffix-unread {} slot-superseded {} slot-withheld {}",
+         suffix-dropped {} suffix-unread {} slot-superseded {} slot-withheld {} failed-reads {} \
+         failed-read-units {}",
         warm.installed,
         warm.omitted,
         warm.expired,
@@ -1471,7 +1472,9 @@ fn line_of<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
         warm.suffix_dropped,
         warm.suffix_unread,
         warm.slot_superseded,
-        warm.slot_withheld
+        warm.slot_withheld,
+        warm.failed_reads.count(),
+        warm.failed_reads
     );
     line
 }

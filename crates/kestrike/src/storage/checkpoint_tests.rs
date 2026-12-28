@@ -202,6 +202,7 @@ fn lost_tries_add_each_kind_to_its_own_and_saturate() {
 pub(crate) trait Inline {
     fn complete(&mut self, range: DeviceRange, bytes: &[u8]);
     fn fail_read(&mut self, range: DeviceRange);
+    fn unread(&mut self, range: DeviceRange);
     fn load(self) -> SlotLoad;
 }
 
@@ -216,6 +217,14 @@ impl Inline for SlotReader {
 
     fn fail_read(&mut self, range: DeviceRange) {
         let job = self.failed(range).job();
+        settle(self.decode(), job);
+        while let Some(job) = self.resume() {
+            settle(self.decode(), Some(job));
+        }
+    }
+
+    fn unread(&mut self, range: DeviceRange) {
+        let job = self.unreadable(range).job();
         settle(self.decode(), job);
         while let Some(job) = self.resume() {
             settle(self.decode(), Some(job));
@@ -6136,7 +6145,7 @@ fn a_load_that_can_only_hold_splits_no_further_read_and_reads_no_further_unit_al
 }
 
 #[test]
-fn a_second_read_and_every_later_read_that_end_in_an_unrecovered_read_error_end_the_load_held() {
+fn a_confirming_read_of_several_units_that_fails_is_followed_by_no_read_and_holds() {
     let (entries, layout, ck, mut encoded) = two_windows();
     encoded[5][IO_UNIT - 1] ^= 1;
     let bytes = prefix(&layout, 0, &encoded);
@@ -6151,24 +6160,9 @@ fn a_second_read_and_every_later_read_that_end_in_an_unrecovered_read_error_end_
     );
     let at = second.start() as usize;
     reader.complete(second, &bytes[at..at + second.byte_len() as usize]);
-    let job = reader.unreadable(first).job();
-    settle(reader.decode(), job);
-    let mut alone = Vec::new();
-    while let Some(range) = reader.next_read() {
-        alone.push(range);
-        let job = reader.unreadable(range).job();
-        settle(reader.decode(), job);
-    }
-    assert!(
-        reader.done(),
-        "the load ends behind a second read that ended in an unrecovered read error"
-    );
-    let first_unit = DeviceRange::new(first.start(), IO_UNIT as u32).expect("one unit");
-    assert_eq!(
-        alone,
-        [first_unit],
-        "the second read is read unit by unit: its first unit once, whose failed read holds the load"
-    );
+    reader.unread(first);
+    assert_eq!(reader.next_read(), None, "no unit of it is read alone");
+    assert!(reader.done() && reader.read_alone().is_empty());
     let slot = reader.load();
     assert!(!slot.installable() && slot.lost.is_empty());
     let decoded = first.byte_len() / IO_UNIT as u32;
@@ -6177,6 +6171,63 @@ fn a_second_read_and_every_later_read_that_end_in_an_unrecovered_read_error_end_
         (0..decoded).collect::<Vec<_>>(),
         "each unit of the read is unread"
     );
+}
+
+#[test]
+fn an_earlier_checkpoint_s_unit_read_alone_fails_its_identity_and_none_of_its_rows_installs() {
+    let (entries, layout, ck, encoded) = two_windows();
+    let slot_units = encoded.len() as u32;
+    let on = |at: usize| 1 + (at / 41) as u32;
+    for (session, capture) in [(SESSION, 5), (SESSION - 2, 6)] {
+        let checkpoint = Checkpoint {
+            shard: shard(),
+            session,
+            capture,
+        };
+        let earlier = encode(Crc32c::detect(), checkpoint, &entries, slot_units).unwrap();
+        for (unit, reissue_is_right) in (0..8).flat_map(|unit| [(unit, false), (unit, true)]) {
+            let what = format!("session {session} capture {capture} unit {unit}");
+            let mut stale = encoded.clone();
+            stale[unit as usize] = earlier[unit as usize].clone();
+            let (right, stale) = (prefix(&layout, 0, &encoded), prefix(&layout, 0, &stale));
+            let mut reader = two_window_reader(&layout, ck, entries.len()).reading_units(4);
+            let first = reader.next_read().expect("the first window");
+            assert!(first.byte_len() as usize >= 8 * IO_UNIT, "premise");
+            reader.unread(first);
+            while let Some(range) = reader.next_read() {
+                let alone = range.byte_len() as usize == IO_UNIT;
+                let image = if alone || !reissue_is_right {
+                    &stale
+                } else {
+                    &right
+                };
+                let at = range.start() as usize;
+                let bytes = &image[at..at + range.byte_len() as usize];
+                if unit == 0 && range.start() == first.start() && alone {
+                    assert_eq!(reader.stated_in(range, bytes), None, "{what}");
+                }
+                reader.complete(range, bytes);
+            }
+            let slot = reader.load();
+            let damage = slot.damage.as_ref().expect("the earlier image");
+            let (failed, unread) = match reissue_is_right {
+                true => (vec![], vec![unit]),
+                false => (vec![unit], vec![]),
+            };
+            assert_eq!(
+                (&damage.failed, &damage.unread),
+                (&failed, &unread),
+                "{what}"
+            );
+            assert_eq!(slot.installable(), !reissue_is_right, "{what}");
+            if !reissue_is_right {
+                let kept = (entries.iter().enumerate())
+                    .filter(|(at, _)| on(*at) != unit)
+                    .map(|(_, entry)| entry.clone());
+                assert_eq!(slot.load(), GuardedLoad::Warm(kept.collect()), "{what}");
+            }
+        }
+    }
 }
 
 /// `second_window_load` reads the first window in full and returns the slot load, read counts for
@@ -6230,65 +6281,35 @@ fn second_window_load(
 }
 
 #[test]
-fn a_second_read_that_ends_in_an_unrecovered_read_error_is_read_unit_by_unit_and_compared_with_the_first_read()
- {
-    let (entries, _, ck, _) = two_windows();
+fn a_failed_confirming_read_leaves_its_window_unread_and_a_lost_unit_it_returns_is_unread() {
+    let (_, _, ck, _) = two_windows();
     let retries = 2;
-    let kept = |gone: &[u32]| {
-        let on = |at: usize| 1 + (at / 41) as u32;
-        let whole = entries.iter().enumerate();
-        let kept = whole.filter(|(at, _)| !gone.contains(&on(*at)));
-        GuardedLoad::Warm(kept.map(|(_, entry)| entry.clone()).collect())
-    };
-    for (wrong, misread_for_good) in [(1, false), (usize::MAX, true)] {
-        let (load, reads, base) = second_window_load(retries, (2, 0..usize::MAX), (4, wrong));
-        let (lost, misread) = (base + 2, base + 4);
-        assert_eq!(
-            reads,
-            [retries as usize + 3, 4],
-            "the lost unit takes the window's two reads and its budget of reads alone, and the misread one the \
-             window's two reads and a read alone behind each"
-        );
-        assert_eq!(load.lost, [lost], "the unit no read returned is lost");
-        let damage = load.damage.as_ref().expect("the misread unit");
-        let (failed, unread) = match misread_for_good {
-            true => (vec![misread], vec![]),
-            false => (vec![], vec![misread]),
+    let budget = 1 + retries as usize;
+    let rows = [
+        ("a lost unit", 0..usize::MAX, [2 + budget, 3], None),
+        ("a unit the first read returned", 1..2, [2, 2], None),
+        (
+            "a lost unit that reads",
+            0..1 + budget,
+            [2 + budget, 3],
+            Some([4, 2]),
+        ),
+    ];
+    for (row, fails, reads, confirmed) in rows {
+        let (load, counted, base) = second_window_load(retries, (2, fails), (4, usize::MAX));
+        assert_eq!(counted, reads, "{row} beside a unit that fails its check");
+        let (failed, unread) = match confirmed {
+            Some([failed, unread]) => (vec![base + failed], vec![base + unread]),
+            None => (vec![], (base..ck.units).collect()),
         };
-        assert_eq!((&damage.failed, &damage.unread), (&failed, &unread));
+        let damage = load.damage.as_ref().expect("the unread units");
         assert_eq!(
-            (load.disputed_units, load.second_reads, load.installable()),
-            (u32::from(!misread_for_good), 1, misread_for_good),
-            "a unit whose two reads alone differ is unread, and one whose two reads alone agree is failed"
+            (&damage.failed, &damage.unread),
+            (&failed, &unread),
+            "{row}"
         );
-        if misread_for_good {
-            assert_eq!(load.load(), kept(&[lost, misread]));
-        }
+        assert!(load.lost.is_empty() && !load.installable(), "{row}");
     }
-
-    let (load, reads, base) = second_window_load(retries, (2, 1..2), (4, usize::MAX));
-    assert_eq!(
-        reads,
-        [3, 3],
-        "behind a second read that fails, each unit takes one read alone"
-    );
-    let damage = load.damage.as_ref().expect("the misread unit");
-    assert_eq!(
-        (&damage.failed[..], &damage.unread[..]),
-        (&[base + 4][..], &[][..])
-    );
-    assert!(load.lost.is_empty() && load.installable());
-    assert_eq!(load.load(), kept(&[base + 4]));
-
-    let (load, reads, base) = second_window_load(retries, (2, 1..usize::MAX), (4, usize::MAX));
-    assert_eq!(
-        reads,
-        [3, 2],
-        "a unit that the first read returned takes one read alone, and behind its failure no unit is read alone"
-    );
-    let damage = load.damage.as_ref().expect("the unread units");
-    assert_eq!(damage.unread, (base + 2..ck.units).collect::<Vec<_>>());
-    assert!(load.lost.is_empty() && !load.installable());
 }
 
 struct Windowed {

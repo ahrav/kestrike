@@ -2880,13 +2880,12 @@ impl SlotDecode {
             return None;
         }
         let undecoded: Vec<u32> = lost.iter().chain(&unread).copied().collect();
-        let second = self.take_issued(Reread::Units { first, count });
         if !self.settled && first == 0 {
             let unit = (bytes.get(..UNIT_LEN)).filter(|_| !undecoded.contains(&0));
             match unit.map(|unit| self.context.stated(unit)) {
                 Some(Ok(pair)) => self.settle(pair),
-                Some(Err(_)) if !second => {}
-                _ => self.settle(None),
+                Some(Err(_)) => {}
+                None => self.settle(None),
             }
         }
         Some(Work::Window(Box::new(Window {
@@ -2897,7 +2896,7 @@ impl SlotDecode {
             patch: (self.replayed.as_ref()).map(|replayed| Arc::clone(&replayed.patch)),
             room: count as usize * ROWS,
             rest: None,
-            confirms: self.confirming.get(&first).filter(|_| second).cloned(),
+            confirms: None,
             undecoded,
             lost,
         })))
@@ -3166,8 +3165,7 @@ impl SlotDecode {
     /// Removes and returns the first queued reread the caller can issue. A slot reread reuses its first read's
     /// window. A suffix reread takes a window and names a device range, so it stays queued unless `suffix` admits
     /// its first LSN and block count. The caller delivers one completion for the returned range: [`blocks`](Self::blocks)
-    /// or [`window`](Self::window) with empty bytes when its read failed, or [`window_of`](Self::window_of) with the
-    /// units the reader read individually after the slot reread failed.
+    /// or [`window`](Self::window), with empty bytes when its read failed.
     pub(in crate::storage) fn take_reread(
         &mut self,
         suffix: impl Fn(u64, u64) -> bool,

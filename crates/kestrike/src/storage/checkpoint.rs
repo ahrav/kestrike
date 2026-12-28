@@ -1669,6 +1669,7 @@ fn planted_unknown() -> bool {
 pub const WINDOWS: usize = 2 * READ_DEPTH;
 
 const LOST_UNITS: usize = 4;
+pub(in crate::storage) const SPLIT_WINDOWS: usize = LOST_UNITS;
 
 #[derive(Debug)]
 #[must_use]
@@ -1718,13 +1719,14 @@ pub struct SlotReader {
     budget: Option<u32>,
     splits: Vec<Split>,
     lost: Vec<u32>,
+    split_windows: usize,
+    read_alone: Vec<u32>,
 }
 
 struct Split {
     first: u32,
     bytes: Vec<u8>,
     units: Vec<UnitRead>,
-    second: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1913,12 +1915,19 @@ impl SlotReader {
             budget: None,
             splits: Vec::new(),
             lost: Vec::new(),
+            split_windows: 0,
+            read_alone: Vec::new(),
         })
     }
 
     pub(in crate::storage) fn reading_units(mut self, retries: u32) -> Self {
-        self.budget = Some(retries.saturating_add(1));
+        let data_units = (self.end - self.start) / IO_UNIT as u64 - 1;
+        self.budget = (data_units > 1).then(|| retries.saturating_add(1));
         self
+    }
+
+    pub(in crate::storage) fn read_alone(&self) -> &[u32] {
+        &self.read_alone
     }
 
     /// The decode and replay estimate the construction checked against the budget, which the caller holds charged
@@ -2004,21 +2013,24 @@ impl SlotReader {
         Some(range)
     }
 
+    fn admits_split(&mut self, first: u32, count: u32) -> bool {
+        if self.budget.is_none() || self.decode.rereads(first, count) {
+            return false;
+        }
+        self.split_windows += usize::from(count > 1);
+        self.split_windows <= SPLIT_WINDOWS
+    }
+
     fn split(&mut self, first: u32, count: u32) -> Taken {
         let len = count as usize * UNIT_LEN;
         let mut bytes = self.decode.spare();
         bytes.reserve_exact(len);
         bytes.resize(len, 0);
-        let failures = u32::from(count == 1);
-        let class = |unit: u32| match self.lost.contains(&unit) {
-            true => UnitRead::Lost,
-            false => UnitRead::Due(failures),
-        };
+        let due = UnitRead::Due(u32::from(count == 1));
         self.splits.push(Split {
             first,
             bytes,
-            units: (first..first + count).map(class).collect(),
-            second: self.decode.rereads(first, count),
+            units: vec![due; count as usize],
         });
         self.settled(self.splits.len() - 1)
     }
@@ -2042,14 +2054,11 @@ impl SlotReader {
     fn settled(&mut self, at: usize) -> Taken {
         let cap = LOST_UNITS.min(self.read_len as usize / IO_UNIT);
         let split = &mut self.splits[at];
-        // An earlier read returned bytes for each due unit of a second read's split. When `self.budget` is `Some`, the
-        // first failed read of each due unit marks that unit `UnitRead::Unread`.
-        let budget = (self.budget).map(|budget| if split.second { 1 } else { budget });
         for (unit, read) in (split.first..).zip(&mut split.units) {
             let spent =
                 |budget: u32| matches!(read, UnitRead::Due(failures) if *failures >= budget);
-            if budget.is_some_and(spent) {
-                let lost = !split.second && self.lost.len() < cap;
+            if self.budget.is_some_and(spent) {
+                let lost = self.lost.len() < cap;
                 if lost {
                     self.lost.push(unit);
                 }
@@ -2086,6 +2095,9 @@ impl SlotReader {
         };
         let range = (first, units.len() as u32);
         let classes = (of(UnitRead::Lost), of(UnitRead::Unread));
+        if classes.0.is_empty() && classes.1.is_empty() {
+            self.read_alone.push(first);
+        }
         Taken::window(self.decode.window_of(range, bytes, classes))
     }
 
@@ -2167,7 +2179,7 @@ impl SlotReader {
                 }
                 bytes
             }
-            Ended::Unreadable if self.budget.is_some() => {
+            Ended::Unreadable if self.admits_split(first, count) => {
                 return self.split(first, count);
             }
             Ended::Failed | Ended::Unreadable => {

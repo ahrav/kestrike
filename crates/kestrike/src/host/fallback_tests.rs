@@ -46,6 +46,7 @@ fn dropping() -> Account {
         outcome: UNLOADABLE,
         cause: Some(LoadCause::Saved),
         unread_units: 0,
+        failed_reads: 0,
         unread_blocks: 0,
         authority: State::Recovering,
         identity: true,
@@ -89,13 +90,16 @@ fn table() -> Result<usize, String> {
     let mut drops = 0;
     for outcome in outcomes {
         for cause in causes {
-            for (unread_units, unread_blocks) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+            for (unread_units, failed_reads, unread_blocks) in
+                [(0, 0, 0), (1, 0, 0), (0, 1, 0), (0, 0, 1), (1, 1, 1)]
+            {
                 for authority in states {
                     for bits in 0..16_u8 {
                         let account = Account {
                             outcome,
                             cause,
                             unread_units,
+                            failed_reads,
                             unread_blocks,
                             authority,
                             identity: bits & 1 != 0,
@@ -107,7 +111,7 @@ fn table() -> Result<usize, String> {
                             Verdict::Hold(Held::Outcome)
                         } else if !matches!(cause, Some(LoadCause::Saved | LoadCause::Limit)) {
                             Verdict::Hold(Held::Cause)
-                        } else if (unread_units, unread_blocks) != (0, 0) {
+                        } else if (unread_units, failed_reads, unread_blocks) != (0, 0, 0) {
                             Verdict::Hold(Held::Unread)
                         } else if matches!(authority, State::Withdrawn | State::Closed) {
                             Verdict::Hold(Held::Authority)

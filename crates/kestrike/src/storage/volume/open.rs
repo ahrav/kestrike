@@ -56,11 +56,13 @@ pub struct Unread {
     pub disputed_units: u32,
     pub disputed_blocks: u64,
     pub second_reads: u32,
+    pub failed_reads: u32,
 }
 
 impl Unread {
     pub(super) fn of(warm: &super::report::WarmReport) -> Option<Self> {
-        (warm.unread_units > 0 || warm.suffix_missed > 0).then_some(Self {
+        let unread = warm.unread_units > 0 || warm.suffix_missed > 0;
+        (unread || warm.failed_reads.count() > 0).then_some(Self {
             units: warm.unread_units,
             first_unit: warm.first_unread_unit,
             blocks: warm.suffix_missed,
@@ -68,6 +70,7 @@ impl Unread {
             disputed_units: warm.disputed_units,
             disputed_blocks: warm.disputed_blocks,
             second_reads: warm.second_reads,
+            failed_reads: warm.failed_reads.count(),
         })
     }
 }
@@ -86,7 +89,11 @@ impl fmt::Display for Unread {
             self.disputed_units,
             self.disputed_blocks,
             self.second_reads
-        )
+        )?;
+        match self.failed_reads {
+            0 => Ok(()),
+            count => write!(f, " failed_reads={count}"),
+        }
     }
 }
 

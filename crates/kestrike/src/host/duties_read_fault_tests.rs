@@ -91,9 +91,9 @@ struct ReadFault {
     skip: u64,
 }
 
-/// [`Tap::observe`] attempts to inject `DeviceStatus::Kernel(-5)` into submitted reads and writes selected by `reads`
-/// and `writes` whose ranges meet the `span` units from `unit`. The injections that the device accepted share the
-/// limit `times`.
+/// [`Tap::observe`] attempts to inject `bad` into submitted commands of at least `least` units, selected by `reads` and
+/// `writes`, whose ranges overlap the `span` units starting at `unit`. Each device-accepted injection counts toward
+/// `times`.
 #[derive(Debug, Clone, Copy)]
 struct Defect {
     unit: u64,
@@ -101,6 +101,8 @@ struct Defect {
     reads: bool,
     writes: bool,
     times: u64,
+    bad: Bad,
+    least: u64,
 }
 
 #[derive(Default)]
@@ -140,10 +142,10 @@ impl Tap {
                     unit < defect.unit.saturating_add(defect.span) && defect.unit < unit + units
                 })
                 .filter(|defect| if write { defect.writes } else { defect.reads })
+                .filter(|defect| units >= defect.least)
                 .filter(|defect| self.failed[0] + self.failed[1] < defect.times);
-            let failed = Fault::Status(DeviceStatus::Kernel(-5));
-            if hit.is_some() {
-                match control.try_fault(token, failed) {
+            if let Some(defect) = hit {
+                match control.try_fault(token, defect.bad.fault()) {
                     Ok(()) => self.failed[usize::from(write)] += 1,
                     Err(_) => self.missed += 1,
                 }
@@ -1547,6 +1549,8 @@ fn a_unit_two_reads_fail_alike_beside_a_block_that_stays_unread_holds_with_the_c
         reads: true,
         writes: false,
         times: u64::MAX,
+        bad: Bad::Failed,
+        least: 1,
     };
     let mut control = base.world.fork();
     let twice = (base.slot[1], Form::Twice(Bad::Lying));

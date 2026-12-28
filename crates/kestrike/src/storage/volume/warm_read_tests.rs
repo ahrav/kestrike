@@ -4893,6 +4893,7 @@ fn a_stop_or_a_device_loss_with_a_cold_root_read_in_flight_ends_the_refused_load
                 outcome,
                 cause: Some(super::super::super::LoadCause::Saved),
                 unread_units: 0,
+                failed_reads: 0,
                 unread_blocks: 0,
                 authority: Serving::Serving,
                 identity: true,

@@ -3776,6 +3776,7 @@ fn judge_omitted_entry(seen: &OmittedEntry) {
         outcome: seen.third.outcome,
         cause,
         unread_units: seen.third.report.unread_units,
+        failed_reads: seen.third.report.failed_reads.count(),
         unread_blocks: seen.third.report.suffix_missed,
         authority: crate::failover::serving::State::Recovering,
         identity: true,

@@ -19,6 +19,7 @@ pub struct Account {
     pub outcome: MetadataOutcome,
     pub cause: Option<LoadCause>,
     pub unread_units: u32,
+    pub failed_reads: u32,
     pub unread_blocks: u64,
     pub authority: State,
     pub identity: bool,
@@ -49,7 +50,8 @@ pub fn decide(account: &Account) -> Verdict {
     let caused = account.cause.is_some_and(LoadCause::droppable);
     #[cfg(test)]
     let caused = caused || planted() == Some(Plant::ReadsVariant);
-    let unread = account.unread_units != 0 || account.unread_blocks != 0;
+    let unread =
+        account.unread_units != 0 || account.failed_reads != 0 || account.unread_blocks != 0;
     #[cfg(test)]
     let unread = unread && planted() != Some(Plant::IgnoresUnread);
     let root = account.cold_root;
@@ -270,6 +272,7 @@ where
         outcome: owner.volume_metadata_outcome(),
         cause: warm.cause,
         unread_units: warm.unread_units,
+        failed_reads: warm.failed_reads.count(),
         unread_blocks: warm.suffix_missed,
         authority: owner.authority_state(),
         identity: identity(record, owner.volume_format_id()),

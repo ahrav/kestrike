@@ -885,6 +885,7 @@ fn unread() -> super::Unread {
         disputed_units: 1,
         disputed_blocks: 0,
         second_reads: 4,
+        failed_reads: 0,
     }
 }
 
@@ -911,6 +912,14 @@ fn an_unread_reason_prints_its_refusal_code_its_cause_and_the_unread_account() {
         (printed.to_string()).starts_with("LoadRefusal::Units cause=Limit unread_units=2 ")
             && printed.to_string().contains(" first_unread_lsn=7 "),
         "{printed}"
+    );
+    let failed = super::Unread {
+        failed_reads: 2,
+        ..unread()
+    };
+    assert_eq!(
+        OpenReason::Unread(LoadRefusal::Unreadable, None, failed).to_string(),
+        format!("LoadRefusal::Unreadable {account} failed_reads=2")
     );
 }
 

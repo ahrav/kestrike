@@ -3400,6 +3400,7 @@ fn a_load_past_the_unit_capacity_waits_for_the_clock_and_a_trusted_reading_opens
                     outcome,
                     cause: warm.cause,
                     unread_units: warm.unread_units,
+                    failed_reads: warm.failed_reads.count(),
                     unread_blocks: warm.suffix_missed,
                     authority: crate::failover::serving::State::Recovering,
                     identity: true,

@@ -5250,8 +5250,17 @@ struct WarmOpen {
 fn warm_open(
     plan: &Plan,
     arena: &BufferArena<TestPlatform>,
-    (bytes, members): (u64, u32),
+    sized: (u64, u32),
     (hold_us, unreadable): (u64, std::ops::Range<u32>),
+) -> WarmOpen {
+    warm_open_failing(plan, arena, sized, (hold_us, unreadable, 1))
+}
+
+fn warm_open_failing(
+    plan: &Plan,
+    arena: &BufferArena<TestPlatform>,
+    (bytes, members): (u64, u32),
+    (hold_us, unreadable, least): (u64, std::ops::Range<u32>, u32),
 ) -> WarmOpen {
     const STEP_US: u64 = 50;
     let platform = TestPlatform::heap(4096);
@@ -5390,7 +5399,8 @@ fn warm_open(
                     continue;
                 };
                 reads += 1;
-                if device.start() < unreadable.end && unreadable.start < device.end() {
+                let several = device.byte_len() >= least * IO_UNIT as u32;
+                if several && device.start() < unreadable.end && unreadable.start < device.end() {
                     control.fault(token, Fault::Status(UNRECOVERED_READ));
                 }
                 if hold_us > 0 {
@@ -5511,6 +5521,34 @@ fn a_unit_the_device_cannot_read_costs_its_rows_alone_in_a_command_of_64_units()
             "units {above:?}: {held:?}"
         );
     }
+}
+
+#[test]
+fn a_slot_whose_every_command_of_64_units_fails_reads_at_most_four_windows_unit_by_unit() {
+    let config = Config {
+        keys_max: 131_072,
+        object_bytes: 1 << 10,
+        ..configured()
+    };
+    let plan = planned(&config).expect("the sizing plans");
+    let every = |members: u32, units: u32| {
+        let sized = (config.volume_bytes, members);
+        warm_open_failing(&plan, &arena_of(&plan), sized, (1_000, 0..units, 2))
+    };
+    let four = every(8_200, 201);
+    assert_eq!(
+        (four.outcome, four.installed, four.unread),
+        (MetadataOutcome::Open, 8_200, (0, None)),
+        "{four:?}"
+    );
+    assert_eq!(four.reads, 2 + 4 + 201, "{four:?}");
+    let above = every(131_072, 3_198);
+    assert_eq!(
+        (above.outcome, above.installed),
+        (MetadataOutcome::Unloadable(LoadRefusal::Unreadable), 0),
+        "{above:?}"
+    );
+    assert!(above.reads <= 2 + 51 + 4 * 64, "{above:?}");
 }
 
 fn of_keys(keys: u64) -> (Config, Plan) {

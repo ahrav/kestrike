@@ -1709,6 +1709,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             return;
         };
         let Read { reader, source, .. } = *reading;
+        self.recovery.warm_read_alone(reader.read_alone());
         let Some(load) = reader.finish() else {
             return self.end(MetadataOutcome::MetadataFailed);
         };
