@@ -1,0 +1,16 @@
+{
+  "sha256": "31266e30777567bde09d45eeb4880f73f6c9a4baca55031e7a4162e5d156b863",
+  "compiler": "rustc 1.99.0 (b940084d7 2026-09-28)",
+  "commit": "32436a0996852327b874b79018f94cbf0777a145",
+  "programs": [
+    {
+      "program": "kestrike-measure",
+      "command": "kestrike-measure --help",
+      "source": "repository",
+      "host": "r8gb.8xlarge",
+      "drive": "none",
+      "phases": []
+    }
+  ],
+  "targets": []
+}

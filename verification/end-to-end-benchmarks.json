@@ -1,5 +1,6 @@
 {
   "admitted": [
-    {"path": "campaign-perf/bench/", "reason": "The benchmark driver of the performance contract campaign-perf, with the contract's correctness check under campaign-perf/bench/check/ and its unit's workload and shape record: std-only Rust packages and inputs that the campaign binary reads at campaign-perf/bench/ alone and that wrap the measurement cell's committed measure command, as the entry of 2026-12-15 under What is committed in docs/DECISIONS.md states."}
+    {"path": "campaign-perf/bench/", "reason": "The benchmark driver of the performance contract campaign-perf, with the contract's correctness check under campaign-perf/bench/check/ and its unit's workload and shape record: std-only Rust packages and inputs that the campaign binary reads at campaign-perf/bench/ alone and that wrap the measurement cell's committed measure command, as the entry of 2026-12-15 under What is committed in docs/DECISIONS.md states."},
+    {"path": "crates/kestrike/profile/aarch64.profdata", "reason": "The profile that guides the release build on AArch64 through scripts/release-build.sh: the one profiler's output the tree holds, admitted at this path alone and only with the bytes whose SHA-256 its record crates/kestrike/profile/aarch64.json states, as the entry of 2026-12-28 under What is committed in docs/DECISIONS.md states."}
   ]
 }
