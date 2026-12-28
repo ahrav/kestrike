@@ -421,7 +421,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
         ceiling_ns / 1_000_000_000
     ));
     let wide = Sizing::of(64 * GIB, 8_000_000, 1024, 2 * GIB).expect("8,000,000 keys plan");
-    let room = u64::from(wide.delta_blocks);
+    let room = wide.delta_blocks;
     let written = u64::from(wide.layout.entries).div_ceil(unit_entries);
     let pass_ms = written * shared / 1_000_000;
     assert_eq!((room, pass_ms), (16_387, 23_818));
