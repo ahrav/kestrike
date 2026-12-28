@@ -477,7 +477,12 @@ fn a_failed_poll_of_the_second_pair_turns_the_driver_gone_behind_the_first_pair_
 #[test]
 fn a_failed_poll_of_the_pair_polled_first_leaves_the_other_pair_unpolled() {
     let mut pages = vec![0u8; 4 * PAGE];
-    let mut disk = driver("scripted:pairs-failed-first", limits_of(8, 10, 2), 2, &mut pages);
+    let mut disk = driver(
+        "scripted:pairs-failed-first",
+        limits_of(8, 10, 2),
+        2,
+        &mut pages,
+    );
     for token in 0..2 {
         assert_eq!(submit(&mut disk, Kind::Read, token, &mut pages), Ok(()));
     }
