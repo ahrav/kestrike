@@ -2084,12 +2084,8 @@ fn a_marked_refusal_skips_placement() {
         .find(|row| row.case == Some(BASE_CASE))
         .expect("the check's rows hold the base record's row");
     let (record, committed) = check::tests::world(row, Path::new("/"));
-    let index = committed
-        .context
-        .files
-        .iter()
-        .find(|(key, _)| *key == "runbooks_sha256")
-        .and_then(|(_, data)| data.as_deref());
+    let index = rd::record::pinned_bytes(&committed.context.files, "runbooks_sha256")
+        .expect("the context names the runbook index once");
     assert!(
         index.is_some_and(|bytes| !bytes.is_empty()),
         "the context holds the index's bytes"

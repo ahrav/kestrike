@@ -475,7 +475,8 @@ fn judged(
 /// `placed` adds a second line to `refusal` where the runbook index or the inputs check names the
 /// member at fault behind it ([`rd::index_place`], [`rd::inputs_place`]): `readiness: the runbook
 /// index: ` or `readiness: the inputs file: ` and the place. `check` passes no `inputs`. A refusal
-/// of [`Refusal::unfit`] returns as it came, ahead of both lookups.
+/// of [`Refusal::unfit`] returns as it came, ahead of both lookups: it names no member to place, and
+/// a lookup asks the allocator that has just refused.
 fn placed(
     refusal: Refusal,
     record: &Value,
@@ -663,8 +664,8 @@ fn written(stream: &mut dyn Write, text: &str) -> io::Result<()> {
 }
 
 /// `refused` writes the refusal line of `refusal` to `err` and returns 2, or 120 where the write fails.
-/// The line of [`Refusal::unfit`] is fixed text, written with no request of the allocator; every other
-/// line is formatted.
+/// The line of [`Refusal::unfit`] is fixed text, for which `refused` itself asks nothing of the
+/// allocator; every other line is formatted.
 fn refused(err: &mut dyn Write, refusal: &Refusal) -> u8 {
     let wrote = if refusal.is_unfit() {
         written(err, "readiness: refused: \n")

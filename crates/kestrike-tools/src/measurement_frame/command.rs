@@ -529,8 +529,8 @@ fn written(stream: &mut dyn Write, text: &str) -> io::Result<()> {
 }
 
 /// `refused` writes the refusal line of `refusal` to `err` and returns 2, or 120 where the write fails.
-/// The line of [`Refusal::unfit`] is fixed text, written with no request of the allocator; every other
-/// line is formatted.
+/// The line of [`Refusal::unfit`] is fixed text, for which `refused` itself asks nothing of the
+/// allocator; every other line is formatted.
 fn refused(err: &mut dyn Write, refusal: &Refusal) -> u8 {
     let wrote = if refusal.is_unfit() {
         written(err, "measurement-frame: refused: \n")

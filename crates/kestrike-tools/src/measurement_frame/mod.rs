@@ -223,7 +223,8 @@
 //!   the decode of a cell key fails a reservation of memory, `report` writes no receipt and
 //!   refuses as it does where the parse of the campaign's JSON fails one, with an empty sentence:
 //!   for the target's key under a pin above version 6, for a cited cell's key and for a judged
-//!   cell's key. A key that is no JSON fails no reservation; it names no cell. As for every
+//!   cell's key. A key that is no JSON names no cell, unless its parse fails a reservation ahead of
+//!   the syntax error: the failed reservation outranks it, as `identity_values` states. As for every
 //!   refusal of the command, the exit is 2 where the refusal line reaches standard error and 120
 //!   where that write fails.
 //! - `header`: every path checks that a supplied header is an object. Under the records' policy its
