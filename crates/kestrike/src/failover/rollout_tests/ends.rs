@@ -978,8 +978,7 @@ fn control_ends_uncompared_rolls_the_owner_over_a_slot_that_the_first_build_wrot
     assert_eq!(
         held_at(&rolled),
         (State::Admitting, None, vec![(1, 1)]),
-        "two exits that the comparison of written versions admits leave the shard on a build that does not read \
-         the slot's version"
+        "a restart was admitted onto a build that does not read the version of a slot that an earlier tenure wrote"
     );
 }
 

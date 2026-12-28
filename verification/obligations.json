@@ -9343,7 +9343,7 @@
         },
         {
           "test": "failover::rollout::tests::ends::control_ends_uncompared_rolls_the_owner_over_a_slot_that_the_first_build_wrote",
-          "violation": "a restart was admitted onto a build that does not read the checkpoint unit version of a slot that an earlier tenure wrote"
+          "violation": "a restart was admitted onto a build that does not read the version of a slot that an earlier tenure wrote"
         },
         {
           "test": "failover::rollout::tests::own_build::control_own_build_unread_fails_the_own_build_scenario",
