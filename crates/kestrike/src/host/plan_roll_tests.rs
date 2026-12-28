@@ -27,7 +27,7 @@ use crate::host::recover::Role;
 use crate::host::{Exit, Rerun};
 use crate::net::owner_tests::OWNER;
 use crate::net::{Outcome as Fetched, SessionState, UploadOutcome};
-use crate::storage::{AttachError, StartRefusal};
+use crate::storage::{AttachError, CpuSet, NodeMask, StartRefusal};
 
 const KEYS: u64 = 1_000;
 const SLOW_DEVICE_ROUNDS: u64 = 72_000;
@@ -633,6 +633,29 @@ fn the_plan_s_owner_on_a_disk_of_one_host_goes_past_its_journals_end_with_no_rol
     let third = changed(Role::Restart, (1 << 32, 1), Cut::Published(6));
     assert_eq!(third.exit, Exit::Stopped);
     assert_eq!(third.last_published_version.len(), 6);
+}
+
+#[test]
+fn a_seated_plan_s_next_start_places_its_storage_and_its_arena_on_the_seat_s_node() {
+    use crate::host::duties::Composes;
+    use crate::host::plan::Next;
+    let plan = planned(&configured()).expect("the lab configuration plans");
+    let recovery = CpuSet::from_cpus(&[5, 9]).expect("two CPUs inside the set's width");
+    let placed = |plan: &Plan| {
+        let mut next = Next::of(plan, super::hosted(plan, &Rc::default()));
+        let start = next.next_start();
+        let volume = start.storage.volume;
+        let nodes = |mask: NodeMask| mask.nodes().collect::<Vec<usize>>();
+        (
+            nodes(volume.nodes),
+            start.placement.control_home,
+            nodes(start.buffers.nodes),
+            volume.recovery.cpus == recovery,
+        )
+    };
+    assert_eq!(placed(&plan), (vec![0], 0, vec![0], false));
+    let seated = plan.seated(recovery, Some(1)).expect("node 1");
+    assert_eq!(placed(&seated), (vec![1], 1, vec![1], true));
 }
 
 #[test]
