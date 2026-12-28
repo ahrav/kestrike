@@ -1,9 +1,9 @@
 //! Histories of one duties-run tenure over its device, judged by the alarm catalog: a device that answers, under
 //! a tenure that serves nothing, then under INVALIDATEs, and while it withholds one read; a process that stands
-//! still past the number of `owner-report-stale`, behind a tenure that recorded no cause and behind one that
-//! recorded a cause; and a device that stalls in each of two forms, one that ends no command and one that fails
-//! each Report with a status that neither aborts nor deposes, with a block that waits when the stall starts and
-//! with a read sent once the device answers again.
+//! still past the number of `owner-report-stale`, behind a tenure that recorded no cause, behind one that
+//! recorded a cause, and with a suffix block that waits across the stop; and a device that stalls in each of two
+//! forms, one that ends no command and one that fails each Report with a status that neither aborts nor deposes,
+//! with a block that waits when the stall starts and with a read sent once the device answers again.
 //!
 //! C takes the shard over and serves it under the production serving duties with a link, as the parent module's
 //! sixth history does. The tenure's serving window is 10 s, the largest a configuration of the tree holds, its
@@ -400,7 +400,12 @@ fn over_a_stall_and<R>(
 
 /// The number of the shipped `owner-report-stale`, in microseconds.
 fn number() -> u64 {
-    let row = crate::failover::report::alarm_tests::row(&catalog(), STALE);
+    number_of(STALE)
+}
+
+/// The number of the shipped row `id`, in microseconds.
+fn number_of(id: &str) -> u64 {
+    let row = crate::failover::report::alarm_tests::row(&catalog(), id);
     row["condition"]["value"]
         .as_u64()
         .expect("the row's number")
@@ -719,4 +724,41 @@ fn the_late_page_behind_a_stop_names_the_cause_its_tenure_recorded_ahead_of_the_
             );
         }
     }
+}
+
+/// A block that takes its first record as the process stops waits across the stop. The process stands still past
+/// the numbers of both rows over a device that answers, and the first status behind the stop reads the block
+/// pending under a lag above the number of `suffix-flush-lag`: the window closed while the process stood, and a
+/// closed window takes no block for writing. That status fires the ticket beside the late page. The next status
+/// reads every block durable and a lag of 0. A second block of the same tenure then waits past the number under
+/// a silent stall, and neither row fires again: the tenure spent its one firing of each. Rejects a row that fires
+/// anew once its lag has read at or below the number in between.
+#[test]
+fn a_block_that_waits_across_a_stop_tickets_late_and_spends_its_tenure_s_ticket() {
+    let shipped = catalog();
+    let ticket = number_of(LAG);
+    let stop = number().max(ticket) + STATUS_US;
+    let (driver, (stopped, sealed_stopped, resumed, stalled)) = tenure(4, |tenure| {
+        tenure.opened();
+        tenure.invalidate();
+        let stopped = tenure.resumed_behind(stop);
+        let sealed_stopped = tenure.driver.sealed.len();
+        let resumed = tenure.status();
+        (stopped, sealed_stopped, resumed, tenure.waits())
+    });
+    assert_eq!(stopped.suffix.blocks, Gauge::known(1, 8), "{stopped:?}");
+    let lag = stopped.suffix.flush_lag_us;
+    assert!(lag.is_some_and(|lag| lag > ticket), "{lag:?}");
+    assert_eq!(fired_over(&shipped, &driver, sealed_stopped - 1), QUIET);
+    assert_eq!(fired_over(&shipped, &driver, sealed_stopped), [STALE, LAG]);
+    let durable = Backlog {
+        blocks: Gauge::known(0, 8),
+        flush_lag_us: Some(0),
+    };
+    assert_eq!(resumed.suffix, durable, "the block behind the stop");
+    let last = stalled.last().expect("a status of the stall");
+    assert_eq!(last.tenure, stopped.tenure, "one tenure throughout");
+    let lag = last.suffix.flush_lag_us;
+    assert!(lag.is_some_and(|lag| lag > ticket), "{lag:?}");
+    assert_eq!(listed(&driver.fired(&shipped)), [STALE, LAG]);
 }
