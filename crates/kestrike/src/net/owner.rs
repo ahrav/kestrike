@@ -3615,6 +3615,11 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                         let outcome = self
                             .serve
                             .get(&mut self.requests, *session, &header, now_us);
+                        if outcome == GetOutcome::Refused(Status::RequestPressure)
+                            && self.requests.census().draining > 0
+                        {
+                            self.serve.count_refused_draining();
+                        }
                         if let GetOutcome::Read { id, deadline_us } = outcome {
                             self.start_read(
                                 id,

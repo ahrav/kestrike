@@ -838,6 +838,10 @@ impl ServeCore {
         self.gets
     }
 
+    pub(super) fn count_refused_draining(&mut self) {
+        self.report.refused_draining += 1;
+    }
+
     /// Lifts the GET bound, which leaves admission to the namespace alone: the plant of the bound's control.
     #[cfg(test)]
     pub(super) fn lift_get_bound(&mut self) {
@@ -1116,7 +1120,6 @@ impl ServeCore {
                     }
                     Err(_) => self.report.refused_pressure.table += 1,
                 }
-                self.report.refused_draining += u64::from(requests.census().draining > 0);
                 // The refusal settles the identity, so no retransmission starts
                 // a read the refused client never drives. On a free slot a
                 // retransmission replays the refusal. On a slot a request
