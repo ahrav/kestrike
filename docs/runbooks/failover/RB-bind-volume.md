@@ -3508,9 +3508,9 @@ route:
     `{escalation_owner}` with the journal. The release of that record, the bind of the new disk and the file's
     new serial are that escalation's to rule.
   - `mappings failed: <error>` or `Lock(<error>)` beside `ExecMainStatus=75`, with a cause that names a file and
-    no storage space, a quota or a read-only file system: the file system stayed full or read-only through the
-    unit's four runs. Give the file system of that file room, or mount it for writing, and start the unit by
-    hand as below. Beside `ExecMainStatus=1` a `mappings failed` line can stand over a record of this boot: escalate
+    no storage space, a quota or a read-only file system: that file system took no write at the unit's fourth
+    run. Give it room, or mount it for writing, and start the unit by hand as below. Beside
+    `ExecMainStatus=1` a `mappings failed` line can stand over a record of this boot: escalate
     to `{escalation_owner}` with the journal.
   - `identity: in-use device=<name>`: a process held the namespace, and the run wrote no driver attribute.
     Step 3's Deviation states the line, and step 2's read, by an operator, names the holder.
