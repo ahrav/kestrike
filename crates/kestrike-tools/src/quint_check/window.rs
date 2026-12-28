@@ -1,4 +1,4 @@
-//! Window cases bound each reach case at fourteen actions, check seven directed runs and add one
+//! Window cases bound each reach case at sixteen actions, check eleven directed runs and add one
 //! mutant for each listed invariant.
 
 use super::dispatch::Module;
@@ -10,17 +10,21 @@ use crate::fixtures::case::grouped;
 mod tests;
 
 const FAMILY_NAME: &str = "window";
-const BOUND: &str = "14";
+const BOUND: &str = "16";
 
 #[rustfmt::skip]
-const WITNESSES: [&str; 41] = [
+const WITNESSES: [&str; 60] = [
     "witnessGet", "witnessAck", "witnessCancelFrame", "witnessRefused", "witnessNothingDue", "witnessGrantAck",
-    "witnessFinalAck", "witnessFinalAckRefused", "witnessFinalAckAgain", "witnessBound", "witnessBoundAboveBase",
+    "witnessFinalAck", "witnessFinalAckRefused", "witnessFinalAckHeld", "witnessGapWait", "witnessFinalAckAtOnce",
+    "witnessFinalAckAgain", "witnessUnnamed", "witnessOpen", "witnessOpenDropsAck", "witnessOpenDropsRecord",
+    "witnessNextGet", "witnessNextGetRefused", "witnessNextGetHeld", "witnessSuperseded", "witnessLateAck",
+    "witnessOlderAck", "witnessReplayedAck", "witnessResend", "witnessResendLost", "witnessResendUnnamed",
+    "witnessSecondRung", "witnessExpired", "witnessBound", "witnessBoundAboveBase",
     "witnessTooLarge", "witnessHeld", "witnessGap", "witnessDuplicate", "witnessBelowBase", "witnessAtGrant",
     "witnessOtherManifest", "witnessHeldBack", "witnessComplete", "witnessMissing", "witnessPressure",
     "witnessFailed", "witnessIncomplete", "witnessErrorIgnored", "witnessCancelled", "witnessCancelledExposed",
     "witnessTaken", "witnessTakeNone", "witnessTakenAfterComplete", "witnessRelease",
-    "witnessReleaseAfterClose", "witnessClosed", "witnessCloseWaitsForCancel", "witnessCloseWaitsForAck",
+    "witnessReleaseAfterClose", "witnessClosed", "witnessCloseWaitsForCancel", "witnessClosedOwing",
     "witnessRetryGet", "witnessRetryAck", "witnessDeadline", "witnessDeadlineExposed", "witnessSessionEnd",
     "witnessSessionEndKeeps",
 ];
@@ -32,14 +36,23 @@ const WINDOW_A: &[&str] = &["poll(true)", r#"data(0, "A")"#, r#"data(1, "A")"#];
 /// decides `Complete`.
 const LAST_A: &[&str] = &["take", "release(0)", "poll(true)", r#"data(2, "A")"#];
 
+/// The first poll waits out the gap; the link holds the final ACK on the second.
+const ACK_HELD: &[&str] = &["poll(true)", "pollHeld"];
+
+/// The request retires, the slot's next request begins and a poll sends its GET.
+const NEXT_GET: &[&str] = &["close", "open", "poll(true)"];
+
+/// Two polls find nothing due; the link loses the owner's retry frame.
+const RUNG_LOST: &[&str] = &["poll(true)", "poll(true)", "resend(false)"];
+
 /// A recipe is the concatenation of its parts.
 type Parts = &'static [&'static [&'static str]];
 
 #[rustfmt::skip]
-const RUNS: [(&str, Parts, &str); 7] = [
+const RUNS: [(&str, Parts, &str); 11] = [
     ("window-run-complete",
-        &[WINDOW_A, LAST_A, &["take", "take", "release(1)", "release(2)", "poll(true)", "close"]],
-        r#"r.closed and r.outcome == "Complete" and r.handed == 3 and r.granted == 3"#),
+        &[WINDOW_A, LAST_A, &["take", "take", "release(1)", "release(2)", "close", "poll(true)", "poll(true)"]],
+        r#"r.closed and r.outcome == "Complete" and r.handed == 3 and r.granted == 3 and w.record == "ack" and w.age == 2 and w.lost == 0"#),
     ("window-run-boundAboveBase",
         &[&["poll(true)", r#"data(1, "A")"#, r#"data(0, "B")"#, "take", r#"data(0, "A")"#, "take", "take"]],
         r#"r.handed == 2 and r.base == 2 and not(r.foreign) and r.seenTo == 2 and r.manifest == "A""#),
@@ -57,13 +70,25 @@ const RUNS: [(&str, Parts, &str); 7] = [
         &[&["poll(true)", r#"data(1, "A")"#, "retry", "poll(true)", "deadline", "poll(true)", "close"]],
         r#"r.closed and r.outcome == "Failed" and r.ev.res == "true""#),
     ("window-run-finalAckRefused",
-        &[WINDOW_A, LAST_A, &["poll(false)", "close"]],
-        r#"r.ev.res == "false" and r.outcome == "Complete" and r.ackDue and not(r.closed)"#),
+        &[WINDOW_A, LAST_A, &["poll(true)", "poll(false)", "close", "poll(true)"]],
+        r#"r.closed and w.record == "ack" and w.kept == "sent" and w.lost == 1 and w.age == 3"#),
+    ("window-run-nextGet",
+        &[WINDOW_A, LAST_A, NEXT_GET],
+        r#"w.record == "get" and w.kept == "" and w.next == "bound" and w.age == 1 and w.lost == 0"#),
+    ("window-run-ackLost",
+        &[WINDOW_A, LAST_A, ACK_HELD, &["resend(true)", "poll(true)"]],
+        r#"w.record == "ack" and w.rung == 1 and w.lost == 1 and w.age == 3"#),
+    ("window-run-ladder",
+        &[WINDOW_A, LAST_A, ACK_HELD, &["resend(false)"], RUNG_LOST, &["poll(true)", "poll(true)", "resend(true)"]],
+        r#"r.ev.res == "expired" and w.record == "ladder" and w.rung == 2 and w.lost == 3 and w.age == 6"#),
+    ("window-run-olderAck",
+        &[WINDOW_A, LAST_A, ACK_HELD, NEXT_GET, &["arrive"]],
+        r#"r.ev.res == "older" and w.record == "get" and w.next == "bound" and not(w.crossed)"#),
 ];
 
 /// Each mutant's first field is the invariant that rejects it.
 #[rustfmt::skip]
-const MUTANTS: [(&str, Parts, forms::Mutation); 6] = [
+const MUTANTS: [(&str, Parts, forms::Mutation); 10] = [
     ("InWindow", &[&["poll(true)", r#"data(2, "A")"#]],
         ("val fits = undecided(r) and i >= r.base and i < r.granted and",
          "val fits = undecided(r) and i >= r.base and i <= r.granted and")),
@@ -76,8 +101,16 @@ const MUTANTS: [(&str, Parts, forms::Mutation); 6] = [
     ("ExposedIsIncomplete", &[&[r#"data(0, "A")"#, "take", r#"error("Failed")"#]],
         (r#"outcome: if (s.handed > 0) "Incomplete" else outcome, cancelDue: cancel,"#,
          "outcome: outcome, cancelDue: cancel,")),
-    ("ClosedOwesNothing", &[WINDOW_A, LAST_A, &["close"]],
-        (r#"not(undecided(r)) and r.cancelDue == "" and not(r.ackDue)"#, r#"not(undecided(r)) and r.cancelDue == """#)),
+    ("SlotFreeAtOutcome", &[WINDOW_A, LAST_A, &["close"]],
+        (r#"not(undecided(r)) and r.cancelDue == "")"#, r#"not(undecided(r)) and r.cancelDue == "" and not(owes(w)))"#)),
+    ("ClosedOwesOneAck", &[WINDOW_A, LAST_A, &["close", "open"]],
+        (r#"w' = {...w, next: "due", kept: ""}"#, r#"w' = {...w, next: "due"}"#)),
+    ("RecordEndsInBound", &[WINDOW_A, LAST_A, &["poll(true)", "poll(true)"]],
+        (r#"kept: if (t.kept == "waiting") "due" else t.kept"#, "kept: t.kept")),
+    ("RecordEndsInLadder", &[WINDOW_A, LAST_A, ACK_HELD, &["resend(true)", "poll(true)", "poll(true)", "resend(true)"]],
+        (r#"if (k.kept == "") k else {...k, kept: "due"}"#, "k")),
+    ("AckNamesItsGet", &[WINDOW_A, LAST_A, ACK_HELD, NEXT_GET, &["arrive"]],
+        (r#"if (k.next == "bound") k else if (awaits(k))"#, r#"if (k.next == "bound") {...k, crossed: true} else if (awaits(k))"#)),
 ];
 
 fn cases(_: Option<&str>) -> Result<Vec<Case>, Refusal> {

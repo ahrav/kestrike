@@ -7091,44 +7091,69 @@ exactly the schedules these traces record.
 
 [window.qnt](window.qnt) models the client's receive core for one GET, as
 `FetchCore` in `crates/kestrike/src/net/fetch.rs` keeps it under the exchange
-in which a hit is its DATA frames alone: the manifest the first fragment that
-fits binds, the fragments held in the window, handed to the application and
-released, the grant, the request's one outcome and the final ACK behind
-`Complete`. Its family in
-[the case dispatch](../crates/kestrike-tools/src/quint_check/dispatch.rs) is `window`. It restates six rules of that
-core, each of which the code checks with a refusal, and claims nothing
-stronger: a fragment is accepted only at or above the receipt base and below
-the grant; the first fragment that fits binds the manifest its header names,
-nothing is held before it, and a later fragment naming another manifest is
-dropped; only fragments below the base are handed out, in order; success is
-every fragment of one manifest; a request that ends otherwise after a
-fragment was handed out ends `Incomplete`; and a decided request retires once
-its CANCEL or its final ACK went out.
+in which a hit is its DATA frames alone, and the wire slot behind the
+request's `Complete`: the manifest the first fragment that fits binds, the
+fragments held in the window, handed to the application and released, the
+grant, the request's one outcome, the final ACK in the record the client
+keeps of the ended request, the GET of the slot's next request and the
+owner's record of the request with its retries. Its family in
+[the case dispatch](../crates/kestrike-tools/src/quint_check/dispatch.rs) is `window`. It restates five rules of that
+core, each of which the code checks with a refusal, and five rules of the
+slot behind the outcome, and claims nothing stronger. Of the core: a
+fragment is accepted only at or above the receipt base and below the grant;
+the first fragment that fits binds the manifest its header names, nothing is
+held before it, and a later fragment naming another manifest is dropped;
+only fragments below the base are handed out, in order; success is every
+fragment of one manifest; and a request that ends otherwise after a fragment
+was handed out ends `Incomplete`. Of the slot: `close` retires a decided
+request once its CANCEL went out and waits for no ACK; a retired request
+owes the final ACK of its kept record alone, and only until the slot's next
+request begins; with no frame refused, lost or late the owner's record of the
+ended request is gone within two polls behind the outcome; the owner's
+ladder climbs one rung at most for each such frame, and its last rung ends
+the record; and no ACK of the ended request is taken for the request that
+uses the slot next.
 
 The finite instance is one request of three fragments through a window of
 two, under two manifests, `A` and `B`, of three fragments each, and a third,
-`Big`, above the GET's caps. Each step is one call on the core or one owner
-frame, and its event records what the call shows:
+`Big`, above the GET's caps, on one wire slot whose next request is its GET
+alone. Each step is one call on the core, one owner frame or one of the
+owner's timers, and its event records what the call shows:
 
-- `poll` folds the released grant in and sends the one due frame: a CANCEL,
-  a GET until a fragment binds the manifest, or an ACK with the receipt base
-  and the grant, which behind `Complete` is the final one. The transport
-  takes the frame or refuses it, which leaves it due.
+- `poll` folds the released grant in and sends the one due frame: a live
+  request's CANCEL, its GET until a fragment binds the manifest or its ACK
+  with the receipt base and the grant; behind those the final ACK of the kept
+  record once it is due; and behind that the GET of the slot's next request.
+  The transport takes the frame or refuses it, which leaves it due.
+  `pollHeld` is a poll whose frame the transport takes and the link holds
+  back: a final ACK held back may still reach the owner, and a GET held back
+  is due again.
 - `data` and `error` deliver one owner frame. A DATA frame binds the manifest
   it names where none is bound and it fits the window, ends the request where
   that manifest is `Big`, is held under the bound manifest, or is dropped. The
   fragment that brings the receipt base to the fragment count decides
-  `Complete` in its own step and leaves the final ACK due. A fragment that
-  binds above the base leaves the ACK to the base, the credit rule and the
-  retry timer, and a resent fragment below the base makes the ACK due
-  again, behind `Complete` as well. An ERROR is a miss,
-  a pressure refusal or a failure.
+  `Complete` in its own step: the final ACK enters the kept record, where it
+  waits out one gap wait, and the owner awaits it. A fragment that binds
+  above the base leaves the ACK to the base, the credit rule and the retry
+  timer, and a resent fragment below the base makes the ACK due again.
+  Behind `Complete` every DATA frame names the kept record while the client
+  keeps it, and the final ACK is due at once. An ERROR is a miss, a pressure
+  refusal or a failure.
 - `take` hands the application the next fragment in order, `release` drops
-  the application's lease of a fragment, `cancel` ends the request and
-  `close` retires it once it is decided and its CANCEL or its final ACK went
-  out.
-- `retry` is the retry timer, which runs while the request is undecided,
-  `deadline` the request's deadline and `endSession` the end of its session.
+  the application's lease of a fragment and `cancel` ends the request.
+  `close` retires a decided request once its CANCEL went out; behind
+  `Complete` it retires at once, whatever the kept record owes. `open`
+  begins the slot's next request once the request retired: the client drops
+  the kept record, whatever it owes, and the next request's GET is due.
+- `arrive` delivers a final ACK that the link held back. The owner's record
+  takes it while it awaits it, and a slot that binds the next request drops
+  it as an older generation's.
+- `resend` is the owner's retry timer behind a receipt it awaits. It resends
+  one frame, which names the kept record unless the link loses it, and past
+  its last retry it ends the record.
+- `retry` is the client's retry timer, which runs while the request is
+  undecided, `deadline` the request's deadline and `endSession` the end of
+  its session, which forgets the kept record.
 
 The model keeps the credit rule that decides when a grant raised by releases
 goes out by itself: the highest fragment received, the base and the grant
@@ -7139,22 +7164,48 @@ The code also sends that grant once where it reaches the manifest's last
 fragment and the advertised grant does not; at this instance low credit covers
 each such state.
 
+Behind the outcome the model counts the client's polls while the owner
+awaits the final ACK (`age`) and, among them, the frames the transport
+refused and the link lost or held back (`lost`). The gap wait is one poll:
+the first poll behind the outcome ends it, and the next
+sends the ACK. The owner's retry is due `RETRY = 2` polls behind the outcome
+and behind each earlier retry, and its ladder holds `RUNGS = 2` retries.
+
 Abstractions:
 
-- The owner is the environment: any frame may arrive in any state, under
-  any of the three manifests. Frames whose index, offset or length disagree
-  with the manifest they name are not modeled, because the frame parser
-  refuses them before the core.
+- Ahead of the outcome the owner is the environment: any frame may arrive in
+  any state, under any of the three manifests. Frames whose index, offset or
+  length disagree with the manifest they name are not modeled, because the
+  frame parser refuses them before the core.
 - A fragment binds the manifest whether or not a GET of the request stands
   with the transport. The code drops a fragment that arrives while the
   request's first GET is still due and leaves the request as it stands.
-- The model ends at the request's retirement. The record a client keeps of
-  a retired request, and the frames it sends again from that record, are
-  outside it.
-- Time is the three timer actions. The resend budget and its doubling wait,
-  the gap ACK's wait and receipt mask, receive-pool pressure, fragment bytes
-  and lengths, the wire identity and a second request are omitted.
-- `foreign` is history the invariants read; production keeps no such flag.
+- Behind the outcome the owner is its record of the request and its retry
+  ladder. Its retry is one frame that names the request: which fragment it
+  carries, the last sent one on the first retry since progress and the
+  fragments from the base on the second, is the serve core's rule, and the
+  kept record answers either in the same way. The owner's record of a request
+  that ends otherwise is not modeled, and `record` reads `serving` for it.
+- A poll stands for one gap wait of the client's time. The code's gap wait
+  is a time, within which a client may turn many times, and the doubling of
+  the owner's retry wait is omitted.
+- The final ACK and the slot's next GET reach the owner in the poll that
+  sends them unless the link holds the frame back. One held final ACK is
+  kept at most, and a GET held back never arrives: the next poll sends it
+  again, where the code waits for the next request's retry timer.
+- The slot's next request is its GET alone, where the code drops the kept
+  record at the admission of any request on the wire slot. Its fragments,
+  its ACKs, its outcome and a second kept record are omitted, so every ACK
+  of the model is the ended request's.
+- The kept record of a request that ended with a CANCEL, from which the
+  client sends the CANCEL again, is omitted.
+- The owner's record of a request whose session ended is outside the model.
+- Time ahead of the outcome is the three timer actions. The resend budget
+  and its doubling wait, the gap ACK's wait and receipt mask, receive-pool
+  pressure, fragment bytes and lengths and the wire identity's fields are
+  omitted.
+- `foreign` and `crossed` are history the invariants read; production keeps
+  no such flag.
 
 | Property | Guarantee |
 |---|---|
@@ -7163,30 +7214,47 @@ Abstractions:
 | `InOrder` | The fragments handed out are those below the receipt base, in order. |
 | `CompleteNeedsAll` | `Complete` follows a bound manifest and a base at the fragment count. |
 | `ExposedIsIncomplete` | A miss, a pressure refusal or a failure is the outcome only when no fragment was handed out, and `Incomplete` only when one was. |
-| `ClosedOwesNothing` | A retired request has no CANCEL and no ACK due. |
+| `SlotFreeAtOutcome` | `close` leaves a request live only while it is undecided or its CANCEL is due: no final ACK holds the slot. |
+| `ClosedOwesOneAck` | A retired request owes no CANCEL, no GET and no ACK of its own. The kept record stands behind `Complete` alone, and only until the slot's next request begins. |
+| `RecordEndsInBound` | While no frame was refused, lost or held back, the owner awaits the final ACK for fewer than `QUIET = 2` polls behind the outcome. |
+| `RecordEndsInLadder` | The owner's retries number at most the frames refused, lost or held back and at most `RUNGS`, and a record that the ladder ended lost more than `RUNGS` frames. |
+| `AckNamesItsGet` | No ACK of the ended request is taken for the request that uses the slot next. |
 
 [The window family](../crates/kestrike-tools/src/quint_check/window.rs) checks `safety`, the conjunction of the
-six, with the free scheduler at `BOUND = 14` steps. Forty-one reachability
+ten, with the free scheduler at `BOUND = 16` steps. Sixty reachability
 witnesses, each checked as the inverted invariant `not(witness)` at
-`BOUND = 14`, reach every action and every result an action records, among
+`BOUND = 16`, reach every action and every result an action records, among
 them a first fragment that binds the manifest above the base, a fragment
 that names a manifest above the caps, a fragment at the grant, a resent
-fragment below the base, an ACK that carries a raised grant, the final ACK
-sent, refused and due again behind a resent fragment, a `close` that waits
-for it, a fragment handed out after
-`Complete`, and a lease released after close. Seven directed runs are
+fragment below the base, an ACK that carries a raised grant, a fragment
+handed out after `Complete`, a lease released after close, a request that
+retires while its kept record owes the final ACK, the final ACK sent,
+refused and held back, due at once behind a fragment that names the record
+and due again behind one that follows its sending, a next request that
+begins inside the gap wait and drops the final ACK, a held final ACK that
+the next request's slot drops,
+the owner's second retry and the end of its ladder. Eleven directed runs are
 checked with `BOUND` set to the recipe's length, each with its reachability
 case: `window-run-complete`, `window-run-boundAboveBase`,
 `window-run-incomplete`, `window-run-cancel`, `window-run-otherManifest`,
-`window-run-deadline` and `window-run-finalAckRefused`, in which the
-transport refuses the final ACK and `close` leaves the request live. Six
+`window-run-deadline`, `window-run-finalAckRefused`, in which the transport
+refuses the final ACK and the request retires all the same,
+`window-run-nextGet`, `window-run-ackLost`, in which one lost final ACK
+costs the owner one retry, `window-run-ladder`, in which three lost frames
+run the ladder out, and `window-run-olderAck`. Ten
 mutations each break the property that names the
 case: a fragment accepted at the grant (`InWindow`), a fragment of another
 manifest held under the bound one (`BoundManifest`), a `take` whose lease
 names the fragment at the base (`InOrder`), `Complete` decided when the last
 fragment arrives with one below it missing (`CompleteNeedsAll`), an ERROR
-after a handoff that keeps its status's outcome (`ExposedIsIncomplete`) and a
-`close` that retires a request whose final ACK is due (`ClosedOwesNothing`).
+after a handoff that keeps its status's outcome (`ExposedIsIncomplete`), a
+`close` that waits while the kept record owes the final ACK
+(`SlotFreeAtOutcome`), a next request that begins and leaves the kept record
+standing
+(`ClosedOwesOneAck`), a final ACK that no gap wait makes due
+(`RecordEndsInBound`), a frame that names the kept record and draws no ACK
+(`RecordEndsInLadder`) and a final ACK that the next request's record takes
+(`AckNamesItsGet`).
 These are finite checks at the stated bounds; no refinement mapping to the
 implementation is claimed.
 
