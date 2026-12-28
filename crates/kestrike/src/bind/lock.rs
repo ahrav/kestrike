@@ -48,6 +48,19 @@
 //!   a descriptor. That no other process has the lock file open is the
 //!   operator's to show, by the read of the lock file's descriptors in
 //!   `docs/runbooks/failover/RB-bind-volume.md`.
+//! - LOCK-NAME: the directory owner keeps `bind.lock` in place while a
+//!   process may hold the lock. `acquire` leaves `bind.lock` in place
+//!   whether it creates the entry or finds it. Holding the file's lock,
+//!   `acquire` checks whether `bind.lock` in the held directory still
+//!   names the locked file. If the name links another file or no file,
+//!   `acquire` unlocks the file after each mismatch and returns an error
+//!   carrying [`LockNameRefusal`] after `LOCK_TRIES` consecutive
+//!   mismatches. `acquire` then places a read lock on `DIRECTORY_BYTE`
+//!   of the held directory and returns an error carrying
+//!   [`DirectoryLockRefusal`] if another open of the directory holds a
+//!   conflicting lock on that byte. A holder retains its
+//!   `DIRECTORY_BYTE` read lock after removal, renaming, or replacement
+//!   of `bind.lock`.
 //!
 //! Each PCI address has one exclusive device lock, `<bdf>.lock`, named by the
 //! address's canonical sysfs name. Every holder of a
@@ -533,6 +546,16 @@ impl OwnerLock {
     ///   link on a `nosymfollow` mount.
     /// - `PermissionDenied` where the held directory's own descriptor reads a file system type that
     ///   `local_fs::local` refuses, or where that read fails, ahead of any `bind.lock` entry.
+    /// - If the metadata read on the opened directory fails, the caller receives that error.
+    /// - If opening `/proc/sys/kernel/overflowuid` fails, the returned error preserves the open error's kind.
+    ///   If the open succeeds and the read fails with `NotFound`, the caller receives `Other`. If the file
+    ///   holds text other than decimal digits and one line feed, the caller receives `InvalidData`. Each of
+    ///   these errors carries [`OverflowUserRefusal`], and its message names the path.
+    /// - If the directory's owner is the kernel's overflow user ID, the caller receives `PermissionDenied`
+    ///   carrying [`OverflowUserRefusal`] before `acquire` opens the lock entry.
+    /// - When `bind.lock` is absent, `acquire` first reads `/proc/thread-self` and returns the read error if
+    ///   the read fails. If the caller differs from the directory's owner, `acquire` returns
+    ///   `PermissionDenied` before creating `bind.lock`.
     /// - For an entry that stands, the error of its pin, which follows no final link, then the error of the
     ///   pin's metadata read; then, read on the pin with no open for data, `ELOOP` for a symbolic link and
     ///   `PermissionDenied` for every other entry that is no regular file, a FIFO with or without a reader
@@ -1110,6 +1133,9 @@ impl DeviceLock {
     ///   `/proc` or the kernel predates Linux 3.17.
     /// - `InvalidInput` when `bdf` is not a canonical PCI address: `dddd:bb:dd.f` in lowercase hexadecimal with the
     ///   device below 32 and the function below 8.
+    /// - If opening `/proc/sys/kernel/overflowuid` fails, the returned error preserves the open error's kind.
+    ///   If the open succeeds and the read fails with `NotFound`, the caller receives `Other`. Both error
+    ///   messages name the path.
     /// - `InvalidData` when `/proc/sys/kernel/overflowuid` holds text other than decimal digits and one line feed.
     /// - `PermissionDenied` when the expected owner is the kernel's overflow user ID. Every check above runs before
     ///   `dir` is touched.

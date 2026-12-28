@@ -624,7 +624,8 @@ Pull requests and pushes to `main` run, in dependency order:
    60 seconds of the run of the mount cases, the 30 seconds of the probe
    of the suite's hold and the 30 seconds of the six listings of
    `same_features` among them, sum to 317 minutes, 14 minutes above the
-   workflow's 303-minute step. The job holds
+   workflow's 303-minute step. Ten Git reads of the lane's commit, each of up
+   to 60 seconds, stand outside that sum. The job holds
    323. The workflow's file stays as it is while the workflow is switched
    off. So the workflow's `timeout` stands behind every deadline of the
    lane no longer: a run whose every step went to its deadline would be
@@ -5087,8 +5088,10 @@ and a mutant run read the judged commit's targets from Cargo's metadata
 and are exit 2 where the package's library reports its tests under another
 name than the module's declared target. No check holds an exact test to the
 tests that the module declares, so a row can name another test of the
-library. A test whose executable never started reads as a mismatch, as a
-test with no `ok` outcome does: the lane's `run.txt` tells the two apart.
+library. A test whose executable never started reads as a mismatch where
+the run reached its judgment, as a test with no `ok` outcome does; the
+lane's `run.txt` shows whether a `Running` line names the executable. A run
+that cannot build or list it ends ahead of the judgment as a tool failure.
 A credited or a mismatched detail
 states what the run shows of Loom's search, ahead of the records the row
 assumes: `search loom v<version>: no LOOM_ variable in the lane's
@@ -5178,8 +5181,8 @@ hexadecimal digits of each declared digest. A cached tool that differs is
 installed anew under `GH_TOKEN` and compared once more,
 and without the token the lane fails with the tool's path and starts
 nothing of the entry. The comparison covers the files as it read them; a
-process that rewrites the cache behind it is outside it. The run takes the
-lane's whole time, up to 215 minutes. `--mutant` reruns nothing: the lane ran
+process that rewrites the cache behind it is outside it. The lane's step
+takes up to 215 minutes. `--mutant` reruns nothing: the lane ran
 each control of the record on a copy of its model with the control's
 mutation made, and a credited record is one whose controls each ended in
 their declared outcome. Of the record's controls `row` takes the one

@@ -120,7 +120,6 @@
   "no-enabled-shard-refuses-every-keyed-operation-and-changes-nothing",
   "no-more-work-means-clean-coverage",
   "no-recovery-stage-begins-after-the-watchdog-expired",
-  "no-shard-is-created-with-a-page-cap-above-its-store-class-s-limit",
   "node-list-read-fails-closed-and-closes",
   "one-authority-report-at-a-time",
   "owner-report-carries-maintenance-observations",
