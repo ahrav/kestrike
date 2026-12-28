@@ -110,7 +110,7 @@ test_module! { mod notice_tests; }
 #[cfg(test)]
 mod outstanding_tests;
 #[cfg(test)]
-mod pairs_tests;
+test_module! { mod pairs_tests; }
 #[cfg(any(test, feature = "measure"))]
 mod quiet;
 #[cfg(test)]

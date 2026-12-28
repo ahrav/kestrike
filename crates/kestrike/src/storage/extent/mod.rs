@@ -38,7 +38,7 @@ test_module! { mod index_drop_tests; }
 mod index_tests;
 mod locator;
 #[cfg(test)]
-mod ordered_tests;
+test_module! { mod ordered_tests; }
 mod partition;
 #[cfg(test)]
 mod partition_tests;
