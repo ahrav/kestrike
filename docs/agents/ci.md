@@ -5260,15 +5260,21 @@ holds the tree of each pushed tip to
 `bash scripts/tool.sh pre-push-checks REMOTE` and then
 the user-wide hook, each with those bytes on its standard input through a
 pipe. An exit status of either tool other than 0 ends the hook with that status
-before the next reader starts, and the user-wide hook's exit status is the
-hook's. A reader that exits before it has read the lines decides with its
+before the next reader starts, and so does the user-wide hook's. A reader that
+exits before it has read the lines decides with its
 exit status as one that read them. A writer of the lines that fails
 otherwise, or that a signal ends, fails the push where its reader exits 0.
 A reader that leaves a process holding its standard input open and unread
 holds the hook as it would hold Git, once the lines are more than a pipe
 holds. Before it starts the tool, the hook refuses with
 exit 2 an input that holds a NUL byte, which Git writes in none of its ref
-lines, and with exit 1 an input whose read ends before the input does. The tool
+lines, and with exit 1 an input whose read ends before the input does. Behind
+its last reader the hook reads each pushed source again and refuses the push
+with exit 1 where the source names another object than its ref line gave: for
+an HTTPS remote, Git reads the source's name again behind the hook, so a commit
+made while the checks ran would go out unread. A commit made between the hook's
+read and Git's still does; `git push REMOTE ID:refs/heads/NAME`, with the
+commit's id, sends that commit alone. The tool
 `pre-push-checks` runs the checks
 `AGENTS.md` requires before a push, each in a worktree of the pushed tip that
 it adds under `TMPDIR`, or `/tmp` when `TMPDIR` is unset or empty, and removes

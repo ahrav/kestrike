@@ -218,6 +218,8 @@ mod geometry_tests;
 #[cfg(test)]
 mod get_bound_tests;
 #[cfg(test)]
+mod get_deadline_tests;
+#[cfg(test)]
 mod get_retry_wait_tests;
 #[cfg(test)]
 mod held_get_retry_tests;
