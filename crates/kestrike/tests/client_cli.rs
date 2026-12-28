@@ -1329,11 +1329,11 @@ fn stop_runs_its_words_and_reads_the_end_record_they_left() {
 /// output, and `reason` on the error stream.
 fn refused(step: &str, state: &Path, mappings: &Path, reason: &str) -> String {
     let output = client(&start(step, state, mappings));
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stderr = said(&output.stderr);
     assert_eq!(output.status.code(), Some(1), "{step}: {stderr}");
     assert!(stderr.contains(reason), "{step}: {stderr}");
     assert!(output.stdout.is_empty(), "{step}");
-    stderr.into_owned()
+    stderr
 }
 
 /// A start whose state directory holds a whole end record of a held
@@ -1795,6 +1795,30 @@ fn a_start_waits_for_the_state_directory_s_lock_and_goes_on_once_its_holder_lets
     }
 }
 
+/// A start writes this line first when its hard core limit stays at zero.
+const CORE_AT_ZERO: &str = "kestrike-client: the core limit: the hard limit of 0 bytes stays, since this process may \
+                            not raise it: where the core pattern pipes to a collector, the kernel still hands \
+                            it this process's memory\n";
+
+/// When this process's hard core limit is zero, a child inherits that limit, and the text returned begins
+/// after a leading [`CORE_AT_ZERO`].
+fn said(stderr: &[u8]) -> String {
+    let mut held = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: `held` is a valid `rlimit`, which `getrlimit` fills.
+    assert_eq!(
+        unsafe { libc::getrlimit(libc::RLIMIT_CORE, &raw mut held) },
+        0
+    );
+    let text = String::from_utf8_lossy(stderr);
+    match text.strip_prefix(CORE_AT_ZERO) {
+        Some(rest) if held.rlim_max == 0 => rest.to_owned(),
+        _ => text.into_owned(),
+    }
+}
+
 /// Sets this process's soft core limit to the lesser of `soft` and its hard limit, and returns the limit it
 /// replaced.
 fn soft_core_limit(soft: libc::rlim_t) -> libc::rlimit {
@@ -1906,10 +1930,7 @@ fn a_start_says_that_a_hard_core_limit_of_zero_stays_and_goes_on() {
     core_limited(&mut command, 0, 0);
     let output = ran(&mut command);
     let stderr = String::from_utf8_lossy(&output.stderr);
-    let said = "kestrike-client: the core limit: the hard limit of 0 bytes stays, since this process may not \
-                raise it: where the core pattern pipes to a collector, the kernel still hands it this \
-                process's memory";
-    assert_eq!(stderr.lines().next(), Some(said), "{stderr}");
+    assert!(stderr.starts_with(CORE_AT_ZERO), "{stderr}");
     assert_eq!(output.status.code(), Some(1), "{stderr}");
     assert!(stderr.contains("the start failed: "), "{stderr}");
     let end = fs::read_to_string(state.join("end")).unwrap();
@@ -1983,7 +2004,7 @@ fn a_stop_inside_the_wait_for_the_state_directory_s_lock_ends_the_start_by_the_s
         });
         assert_eq!(output.status.signal(), Some(libc::SIGTERM), "{step}");
         assert!(output.stdout.is_empty(), "{step}");
-        assert!(output.stderr.is_empty(), "{step}");
+        assert!(said(&output.stderr).is_empty(), "{step}");
         assert_eq!(files(&client.state), stood, "{step}: the records stand");
         fs::remove_file(client.bound.join("bind.lock")).unwrap();
     }

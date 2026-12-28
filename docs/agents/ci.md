@@ -1302,11 +1302,12 @@ it. The gate's suite runs outside the lane's hold, and
 its output shows the `ok` line of each case of `MOUNT_CASE`, which the
 selection entry requires. The gate sets no `KESTRIKE_REQUIRE_BODY`, so a case
 that takes its `not run` path passes there too, and only the lane's
-`unheld.txt` shows that each case's body ran. The gate's host gives the
-suite a hard core limit (`RLIMIT_CORE`) of at least 1 byte: under a hard
-limit of zero that a test process may not raise, a reconciler's `run` and a
-client's start write one more line on standard error, and the cases of
-`service` and `client_cli` that compare a start's whole standard error fail. A
+`unheld.txt` shows that each case's body ran. The targets `service` and
+`client_cli` pass under a hard core limit (`RLIMIT_CORE`) of zero as under
+one of 1 byte: where a test process may not raise a hard limit of zero, a
+reconciler's `run` and a client's start write one more line on standard
+error first, and the helpers of the two targets that read a start's standard
+error for a whole comparison return the text behind that line. A
 gate command's
 pass is no lane evidence: only a lane's receipt credits a record, as
 [the lane evidence rules](#lane-evidence-and-flaky-tests) state.

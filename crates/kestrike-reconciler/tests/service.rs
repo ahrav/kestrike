@@ -235,7 +235,22 @@ fn command(name: &str, config: &Path) -> Output {
     binary(&[name.as_ref(), "--config".as_ref(), config.as_os_str()])
 }
 
+/// A `run` writes this line first when its hard core limit stays at zero.
+const CORE_AT_ZERO: &str = "kestrike-reconciler: core limit: the hard limit of 0 bytes stays, since this process may \
+                            not raise it: where the core pattern pipes to a collector, the kernel still hands \
+                            it this process's memory\n";
+
+/// When this process's hard core limit is zero, a child inherits that limit, and the text returned begins
+/// after a leading [`CORE_AT_ZERO`].
 fn stderr(output: &Output) -> String {
+    let text = raw_stderr(output);
+    match text.strip_prefix(CORE_AT_ZERO) {
+        Some(rest) if hard_core_limit() == 0 => rest.to_owned(),
+        _ => text,
+    }
+}
+
+fn raw_stderr(output: &Output) -> String {
     String::from_utf8_lossy(&output.stderr).into_owned()
 }
 
@@ -1341,9 +1356,6 @@ mod init {
             println!("skipped: a child of this process may raise a hard core limit of zero");
             return;
         }
-        let said = "kestrike-reconciler: core limit: the hard limit of 0 bytes stays, since this process may not \
-                    raise it: where the core pattern pipes to a collector, the kernel still hands it this \
-                    process's memory\n";
         let scratch = Scratch::new("core-zero-limit");
         let config = scratch.config(|config| config["format"] = json!(1));
         let at_zero = |name: &str| {
@@ -1353,16 +1365,16 @@ mod init {
             command
         };
         let control = command("init", &config);
-        let refusal = stderr(&control);
+        let refusal = raw_stderr(&control);
         assert_eq!(
             (control.status.code(), refusal.lines().count()),
             (Some(2), 1)
         );
         for name in ["init", "run", "verdict"] {
             let output = at_zero(name).output().unwrap();
-            let line = if name == "run" { said } else { "" };
+            let line = if name == "run" { CORE_AT_ZERO } else { "" };
             assert_eq!(
-                (output.status.code(), stderr(&output)),
+                (output.status.code(), raw_stderr(&output)),
                 (Some(2), format!("{line}{refusal}")),
                 "{name}"
             );
