@@ -449,26 +449,25 @@ fn capture(slots: usize) -> CaptureConfig {
     }
 }
 
-/// The maintenance buffers of the plan's arena at the attach shape's `buffer_bytes`: together they hold one
-/// [`READ_LEN`]. A warm load reads its checkpoint and its suffixes in windows of one buffer and keeps one read
-/// outstanding for each, so the shape's length sets the size of its reads and this count their number.
-fn warm_windows(buffer_bytes: u32) -> usize {
-    (READ_LEN / u64::from(buffer_bytes)).max(1) as usize
-}
+/// The input bytes beyond the guard and the output bytes that fund a warm load's read windows: one [`READ_LEN`]
+/// of input, whatever the attach shape's buffer length, and 24 output bytes for each. A warm load reads its
+/// checkpoint and its suffixes in windows of one maintenance buffer, so these fund `READ_LEN / buffer_bytes`
+/// reads outstanding at once, one of 262,144 bytes and two of 131,072.
+///
+/// The arena's maintenance pool holds more buffers than these fund: one for each of the 16 reads a warm load
+/// keeps outstanding at the most ([`AttachShape::maintenance`]). Sixteen funded windows of 262,144 bytes would
+/// charge 104,857,600 bytes to the start's budget, which a start at the coverage ceiling does not hold, so the
+/// plan funds one `READ_LEN` and the pool's other buffers stand free through a planned owner's warm load.
+const FUNDED: (usize, usize) = (READ_LEN as usize, READ_LEN as usize * 24);
 
 /// The recovery limits of a volume of `slots` slots and `payload` payload units, on `cpus`: room for the charges
-/// of the warm load's [`warm_windows`] of `buffer_bytes` each, and for its guard, which holds a bit for each slot and
+/// of the warm load's funded read windows ([`FUNDED`]), and for its guard, which holds a bit for each slot and
 /// each payload unit in words of 64.
 ///
 /// # Errors
 ///
 /// The plan's words for a guard above [`GUARD_LIMIT`], with the two counts and the keys that lower each.
-fn recovery(
-    cpus: CpuSet,
-    slots: usize,
-    payload: usize,
-    buffer_bytes: u32,
-) -> Result<RecoveryLimits, String> {
+fn recovery(cpus: CpuSet, slots: usize, payload: usize) -> Result<RecoveryLimits, String> {
     let guard = (slots.div_ceil(64).checked_add(payload.div_ceil(64)))
         .and_then(|words| words.checked_mul(8))
         .filter(|&guard| guard <= GUARD_LIMIT);
@@ -482,7 +481,7 @@ fn recovery(
         )
     })?;
     let jobs = (WINDOWS + 2) as u32;
-    let (funded, output_bytes) = windows(buffer_bytes);
+    let (funded, output_bytes) = FUNDED;
     Ok(RecoveryLimits {
         cpus,
         helpers: 2,
@@ -496,14 +495,6 @@ fn recovery(
             owners: 1,
         },
     })
-}
-
-/// Returns the input bytes beyond the guard and the output bytes that fund the warm load's [`warm_windows`] of
-/// `buffer_bytes` each.
-fn windows(buffer_bytes: u32) -> (usize, usize) {
-    let window = (buffer_bytes as usize).min(READ_LEN as usize);
-    let funded = warm_windows(buffer_bytes) * window;
-    (funded, funded.saturating_mul(24))
 }
 
 /// The request counts an owner's endpoint takes from a shape's GETs and PUTs.
@@ -877,8 +868,7 @@ impl Plan {
             nodes: node_zero(),
             // `watermarked` sets the watermarks, from figures the validated configuration states.
             maintenance: None,
-            recovery: self::recovery(recovery, slots, payload, shape.buffer_bytes)
-                .map_err(&sizing)?,
+            recovery: self::recovery(recovery, slots, payload).map_err(&sizing)?,
         };
         let storage = StorageConfig {
             page_size: 4096,

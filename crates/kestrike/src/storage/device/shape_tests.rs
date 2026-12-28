@@ -410,6 +410,29 @@ fn the_open_writes_are_the_puts_commands_under_what_the_lending_gives_and_the_ca
     assert_eq!((local(192), local(896)), (Ok(48), Ok(64)));
 }
 
+/// The maintenance buffers of a shape, each worked by hand: a buffer for each of the 16 reads a warm load keeps
+/// outstanding at the most, or for each slot of a table of fewer, and no fewer than the metadata commands. The
+/// `ebs` shape's table of 16 gives 16, the 24 commands of a local drive 16, a table of 192 gives 16, tables of
+/// 8 and of 4 give 8 and 4, and 20 metadata commands give 20. The buffer's length does not enter: a shape of
+/// 16,384-byte buffers and one of 262,144 hold the same count.
+#[test]
+fn a_shape_s_maintenance_buffers_are_the_warm_reads_its_table_holds_and_its_metadata_commands() {
+    let of = |table_depth, metadata_commands, buffer_bytes| {
+        let shape = AttachShape {
+            table_depth,
+            metadata_commands,
+            buffer_bytes,
+            ..EBS
+        };
+        shape.maintenance()
+    };
+    assert_eq!((EBS.maintenance(), NVME.maintenance()), (16, 16));
+    let counts = [192, 24, 16, 8, 4].map(|depth| of(depth, 1, 262_144));
+    assert_eq!(counts, [16, 16, 16, 8, 4]);
+    assert_eq!((of(16, 20, 262_144), of(4, 6, 262_144)), (20, 6));
+    assert_eq!(of(8, 1, 16_384), of(8, 1, 262_144));
+}
+
 /// The read-ahead follows the extents of the largest object the host admits. An object of one extent of
 /// 262,144 bytes is one command on `ebs`, so a read holds none ahead and two buffers back a GET: 128 GETs of
 /// 256 buffers. An object of eight extents is eight commands, so a read holds seven ahead, nine buffers back a

@@ -124,7 +124,7 @@ each takes:
   attach and the endpoint charge; for each tenure a second budget of the
   same size, the capture's headroom, which bounds a checkpoint pass's copy
   of its cut and its stage's units apart from the start budget; and
-  hugepages for an arena of 39,845,888 bytes, 19 pages of 2 MiB at a
+  hugepages for an arena of 44,040,192 bytes, 21 pages of 2 MiB at a
   `registrant_max` of 8. The engine budget and the two budgets of that size
   bound a role's charges at 2,415,919,104 bytes together, and the hugepages
   stand beside that sum. An owner's coverage stands beside both: at most
@@ -132,7 +132,7 @@ each takes:
   grows), which no budget holds
   ([Invalidated keys](#invalidated-keys)).
 
-The 19 pages are the arena's alone. The native environment takes hugepages
+The 21 pages are the arena's alone. The native environment takes hugepages
 beyond them, and no document states their count for an owner's host;
 [Hugepages](client-host.md#hugepages) says the same of a client's host.
 
@@ -446,7 +446,7 @@ each shard, on 23 hosts or more at a `host_roles_max` of 10. 4 volumes of
 - **Hosts.** 23 hosts leave 8 roles free. To keep a standby for each shard
   with one host lost takes 24. A host of 10 roles takes 11 network
   interfaces, 11 CPUs, 10 volume attachments, 24,159,191,040 bytes of memory
-  and 190 hugepages of 2 MiB, beside what the native environment takes. The
+  and 210 hugepages of 2 MiB, beside what the native environment takes. The
   coverage of 10 owners adds at most 7,633,631,200 bytes where each shard's
   pages stand at the create's ceiling.
 - **Volumes.** An `io2` volume is created with a provisioned IOPS count

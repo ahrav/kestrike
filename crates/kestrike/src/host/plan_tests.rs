@@ -1027,8 +1027,7 @@ fn a_sizing_value_its_constructor_refuses_is_refused_with_the_sizing_keys() {
     let slots = "the warm load's guard for 600000064 object slots and ";
     let named = "a smaller `keys_max` lowers the slots";
     assert!(words.starts_with(slots) && words.contains(named), "{words}");
-    let guard =
-        |payload| super::recovery(cpus(), 12, payload, 262_144).map(|limits| limits.input_bytes);
+    let guard = |payload| super::recovery(cpus(), 12, payload).map(|limits| limits.input_bytes);
     assert_eq!(guard((1 << 29) - 64), Ok(67_108_864 + 262_144));
     let past = guard((1 << 29) - 63).expect_err("a word past the limit");
     let words = "the warm load's guard for 12 object slots and 536870849 payload units passes its limit of \
@@ -4171,15 +4170,17 @@ fn a_full_journal_at_the_ceiling_fits_the_starts_budget_beside_the_warm_attachs_
         end: blocks,
     };
     let manifest = (named, 0, &[full][..]);
-    // The estimate reads in windows of the plan's maintenance buffer, which has the attach shape's length.
+    // The estimate reads in windows of the plan's maintenance buffer, which has the attach shape's length. The
+    // pool holds a buffer for each of the 16 reads a warm load keeps outstanding at the most, and the plan funds
+    // one window of them.
     let arena = plan.dataplane().arena.validate();
     let window = arena
         .expect("the arena validates")
         .pool(PoolKind::Maintenance);
-    assert_eq!((window.count, window.buffer_len), (1, 262_144));
+    assert_eq!((window.count, window.buffer_len), (16, 262_144));
     // The plan budgets one input window of 256 KiB at 24 output bytes per input byte, and the warm attach
     // estimates the decode at as many.
-    let funds = super::recovery(cpus(), 12, 0, 262_144).expect("the smallest guard");
+    let funds = super::recovery(cpus(), 12, 0).expect("the smallest guard");
     assert_eq!(
         (funds.input_bytes, funds.output_bytes),
         (262_152, 6_291_456)
@@ -5285,17 +5286,41 @@ fn the_recovery_s_input_holds_the_guard_beside_the_read_windows() {
     let limits = plan.storage.volume().recovery;
     assert_eq!(limits.input_bytes, 32_768 + 262_144);
     assert_eq!(limits.output_bytes, 262_144 * 24);
-    let small = super::recovery(cpus(), 12, 640, 262_144).expect("a guard under the limit");
+    let small = super::recovery(cpus(), 12, 640).expect("a guard under the limit");
     assert_eq!(small.input_bytes, 88 + 262_144);
 }
 
+/// The maintenance pool is the attach shape's own count and the recovery's funds are one read length, on each
+/// kind. A plan of `ebs` and one of `hdd` hold 16 maintenance buffers of 262,144 bytes and fund one window of
+/// that length; a plan of `nvme` holds 16 of 131,072 bytes and funds two. Sixteen is the reads a warm load
+/// keeps outstanding at the most, under each kind's table of 16 and of 24. A pool that held the funded windows
+/// alone would hold 1 and 2, and funds that followed the pool would charge sixteen windows.
 #[test]
-fn the_recovery_s_two_bounds_fund_the_same_read_windows_at_each_window_length() {
-    let rows = [(16_384, 16), (65_536, 4), (131_072, 2), (262_144, 1)];
-    for (buffer_bytes, count) in rows {
-        assert_eq!(super::warm_windows(buffer_bytes), count, "{buffer_bytes}");
-        let funds = (262_144, 262_144 * 24);
-        assert_eq!(super::windows(buffer_bytes), funds, "{buffer_bytes}");
+fn each_kind_s_plan_holds_sixteen_maintenance_buffers_and_funds_one_read_length_of_windows() {
+    let config = configured();
+    for (kind, buffer, windows) in [
+        (DeviceKind::Ebs, 262_144, 1),
+        (DeviceKind::Hdd, 262_144, 1),
+        (DeviceKind::Nvme, 131_072, 2),
+    ] {
+        let plan = planned_on(&config, kind).expect("the kind plans");
+        let arena = plan
+            .dataplane()
+            .arena
+            .validate()
+            .expect("the arena validates");
+        let pool = arena.pool(PoolKind::Maintenance);
+        assert_eq!((pool.count, pool.buffer_len), (16, buffer), "{kind}");
+        assert_eq!(plan.shaped().maintenance_buffers(), 16, "{kind}");
+        let limits = plan.storage.volume().recovery;
+        let guard = limits.input_bytes - 262_144;
+        assert_eq!(guard % 8, 0, "{kind}: the guard's words");
+        assert_eq!(limits.output_bytes, 262_144 * 24, "{kind}");
+        assert_eq!(
+            262_144 / buffer as usize,
+            windows,
+            "{kind}: the funded windows"
+        );
     }
 }
 
@@ -5660,7 +5685,7 @@ fn one_owner_s_plan_admits_the_table_s_keys_at_one_tib_and_no_payload_past_the_g
             assert!(!plans, "{object}: {keys} keys and {more} more plan");
         }
     }
-    let guard = |payload| super::recovery(cpus(), 1, payload, 262_144).is_ok();
+    let guard = |payload| super::recovery(cpus(), 1, payload).is_ok();
     assert!(guard(GUARD_PAYLOAD_UNITS) && !guard(GUARD_PAYLOAD_UNITS + 1));
     assert_eq!((GUARD_PAYLOAD_UNITS * IO_UNIT) as u64, 2 * TIB - 256 * KIB);
     for keys in (3..=4096).chain((13..29).map(|step| 1 << step)) {
@@ -5716,7 +5741,7 @@ fn the_start_s_budget_holds_a_coverage_of_the_stated_entries_beside_a_plan_at_th
         let read =
             SlotReader::estimate(&layout, (named, 0, &[full][..]), (&limits, 1), (262_144, 1));
         let read = read.expect("an estimate inside its type");
-        let guard = super::recovery(cpus(), entries, limits.payload_end as usize, 262_144);
+        let guard = super::recovery(cpus(), entries, limits.payload_end as usize);
         let guard = guard.expect("the plan's own guard").input_bytes;
         let mut side = EngineBudget::new(BUDGET);
         CapturePolicy::new(plan.capture, 0, &mut side).expect("the plan's side list alone");

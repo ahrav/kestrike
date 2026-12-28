@@ -33,7 +33,7 @@
 //! ahead for every GET, each PUT has a write command and a write buffer beside the commands' own, and the PUTs
 //! are at most [`PUTS_MAX`].
 
-use super::super::checkpoint::READ_LEN;
+use super::super::checkpoint::READ_DEPTH;
 use super::super::geometry::EXTENT_CHARGE_LIMIT;
 use super::super::os::Platform;
 use super::super::owner::Storage;
@@ -549,13 +549,14 @@ impl AttachShape {
         }
     }
 
-    /// The maintenance buffers an arena holds for this shape, each of `buffer_bytes`: together they hold one
-    /// [`READ_LEN`]. A warm load reads its checkpoint and its suffixes in windows of one buffer and keeps one read
-    /// outstanding for each.
+    /// The maintenance buffers an arena holds for this shape, each of `buffer_bytes`: one for each read a warm
+    /// load keeps outstanding at the most, [`READ_DEPTH`] of them or the table's slots where those are fewer,
+    /// and no fewer than the metadata commands, each of which holds a buffer. The count is the shape's alone,
+    /// so every arena built for one shape holds one maintenance pool.
     pub fn maintenance(&self) -> u32 {
-        u32::try_from(READ_LEN / u64::from(self.buffer_bytes.max(1)))
-            .unwrap_or(u32::MAX)
-            .max(1)
+        (READ_DEPTH as u32)
+            .min(u32::from(self.table_depth))
+            .max(self.metadata_commands)
     }
 
     /// The shape of a device of `kind` under `driver`'s and `host`'s grants, with the values an owner's start takes
