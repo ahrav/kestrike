@@ -1,5 +1,6 @@
 use super::budget::WorkBudget;
 use super::close_out::{CLOSE_PASSES, CLOSE_STEP, CloseOut, CloseRefusal};
+use super::closing::CloseBlockers;
 use super::finalize::{FinalizeCursor, FinalizeError, Phase};
 use super::owner::Storage;
 use super::placement::PlacementConfig;
@@ -71,4 +72,26 @@ fn a_budget_below_the_slot_service_s_minimum_ends_the_close_unpaid_with_every_ma
     assert_eq!(close.step(&mut storage), Err(CloseRefusal::Unpaid));
     assert_eq!(storage.phase(), Phase::Live);
     assert_eq!(storage.platform.log().live(), 2);
+}
+
+#[test]
+fn a_close_over_a_poisoned_pool_gate_ends_held_with_the_storage_s_bytes_mapped_and_counted() {
+    let mut storage = storage(4);
+    let log = storage.platform.log();
+    std::thread::scope(|scope| {
+        let poisoner = scope.spawn(|| {
+            let _held = storage.live_pool().unwrap().lock().unwrap();
+            panic!("poison the gate");
+        });
+        assert!(poisoner.join().is_err());
+    });
+    let poisoned = CloseBlockers {
+        poisoned_gates: 1,
+        ..CloseBlockers::default()
+    };
+    assert_eq!(storage.close_out(), Err(CloseRefusal::Held(poisoned)));
+    assert_eq!(log.ranges(Op::Unmap), []);
+    let mapped: usize = log.mapped().iter().map(|(_, len)| len).sum();
+    assert!(mapped > 0);
+    assert_eq!(storage.mapped_bytes(), mapped);
 }

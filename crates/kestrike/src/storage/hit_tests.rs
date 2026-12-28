@@ -26,7 +26,7 @@ use super::register::Registration;
 use super::reserve::ReserveError;
 use super::seeded::SplitMix64;
 use super::tables::{SlotIndex, SlotState};
-use super::test_platform::{TestPlatform, finalize};
+use super::test_platform::{Op, TestPlatform, finalize};
 use super::volume_fixture::{
     BUFFER, DEPTH, Device, TICK, ample_io, arena, arena_with, bootstrap, device_with, drive,
     extent, place, record_bytes, settle, step,
@@ -1521,6 +1521,21 @@ fn a_volume_dropped_before_quiescence_frees_nothing() {
                 "dropped {dropped}, closes {closes}: finalization stays blocked on the two slots"
             );
         }
+        let log = storage.platform.log();
+        let open = super::CloseBlockers {
+            held_slots: 2,
+            ..super::CloseBlockers::default()
+        };
+        assert_eq!(
+            storage.close_out(),
+            Err(super::CloseRefusal::Held(open)),
+            "dropped {dropped}, closes {closes}: the close ends on the two operations' slots"
+        );
+        assert_eq!(
+            (storage.mapped_bytes(), log.ranges(Op::Unmap).len()),
+            (log.live_bytes(), 0),
+            "dropped {dropped}, closes {closes}: the refused close keeps and counts every mapping"
+        );
     }
 }
 

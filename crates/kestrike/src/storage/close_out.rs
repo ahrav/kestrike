@@ -21,8 +21,9 @@ use std::fmt;
 use super::budget::WorkBudget;
 use super::closing::{CloseBlockers, CloseError};
 use super::finalize::{Finalization, FinalizeError};
+use super::mapping::Mapping;
 use super::os::Platform;
-use super::owner::Storage;
+use super::owner::{Storage, mappings};
 
 /// The budget of one step, in work steps.
 pub const CLOSE_STEP: usize = 1 << 20;
@@ -142,5 +143,13 @@ impl<P: Platform> Storage<P> {
         let mut close = CloseOut::default();
         while !close.step(self)? {}
         Ok(())
+    }
+
+    pub fn mapped_bytes(&self) -> usize {
+        let index = self.index.as_ref().map(|index| &index.mapping);
+        mappings(&self.root, &self.pool, index)
+            .filter(|mapping| mapping.is_owned() || mapping.retained().is_some())
+            .map(Mapping::len)
+            .sum()
     }
 }
