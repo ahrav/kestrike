@@ -110,3 +110,46 @@ fn the_inspector_s_read_tells_another_function_at_the_address_from_the_one_the_b
         "another volume's function on vfio-pci reads as the bound one:\n{other}"
     );
 }
+
+fn killed_behind_its_second_write(host: &Host, b: bool, kernel: &'static str) {
+    let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        host.act_with(Act::Release(b), |binder| {
+            let write = leaked(format!("{X}/driver_override={kernel}"));
+            let die: Box<dyn FnOnce()> = Box::new(|| std::panic::panic_any("killed"));
+            binder.kernel.after_write.replace(Some((write, die)));
+        })
+    }));
+    assert!(ended.is_err(), "premise: the release is killed");
+    assert_eq!(host.world.driver(X), None, "premise: on no driver");
+}
+
+#[test]
+fn a_release_goes_on_behind_a_killed_one_beside_an_earlier_record_of_an_interface_that_is_away() {
+    let first = first_bound();
+    let records = [first.world.records()[0].clone(), None];
+    for beside in [false, true] {
+        let mut host = Walk {
+            sets: PAIR,
+            records: if beside {
+                records.clone()
+            } else {
+                [None, None]
+            },
+            layout: placed(Device::EniOf(true), X),
+            replaced: false,
+            boot: LATER_BOOT,
+        }
+        .host();
+        host.names = [true, true];
+        let (line, status, _) = host.act(Act::Bind(true));
+        assert_eq!(status, 0, "premise: the second interface binds: {line}");
+        killed_behind_its_second_write(&host, true, "ena");
+        let (line, status, _) = host.act(Act::Release(true));
+        let (other, cleared, _) = host.act(Act::Release(false));
+        assert!(
+            status == 0,
+            "an earlier record beside it: {beside}: the release answers {line} {status}, and the release \
+             of the earlier record answers {other} {cleared}"
+        );
+    }
+}
