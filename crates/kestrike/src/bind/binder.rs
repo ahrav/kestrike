@@ -1317,7 +1317,7 @@ impl<K: Kernel> Binder<K> {
 
     /// `start_ip` overlaps the startup of the `ip` programs a network read
     /// finishes with the work before that read. A failed start leaves the
-    /// read to start its own pair and report any failure from that attempt.
+    /// read to start its own programs and report any failure from that attempt.
     fn start_ip(&self) -> Option<IpShows<'_>> {
         IpShows::start(&self.kernel).ok()
     }
@@ -1871,7 +1871,8 @@ impl<K: Kernel> Binder<K> {
     /// the kernel behind the detach, which refuses it, so that the replay
     /// fails its `network` step with its record kept. The lock orders the
     /// replays and the binds that take it and is no snapshot of the host's
-    /// routes. The capture reads its listings again until two runs in a row
+    /// routes. The capture reads its listings of routes and rules again until
+    /// two runs in a row
     /// agree and hold each line of the runs before them
     /// ([`Kernel::start_settled_listing`]), so no one change of the
     /// route table between two of the kernel's replies hides a route from
