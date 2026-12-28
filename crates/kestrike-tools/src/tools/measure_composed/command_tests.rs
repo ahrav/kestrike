@@ -652,6 +652,50 @@ fn the_words_take_their_flags_and_refuse_a_missing_or_unknown_one() {
         refused(&["record", "--targets", "t"]),
         "unknown argument \"--targets\""
     );
+    let files = ["--workload", "w", "--samples", "s", "--composed", "c"];
+    let line = |more: &[&str]| {
+        let given: Vec<&str> = ["invalidations"].into_iter().chain(files).collect();
+        arguments(&words(&[&given[..], more].concat()))
+    };
+    let taken = |beside: Option<[&str; 3]>| {
+        Ok(Word::Invalidations {
+            workload: "w".into(),
+            samples: "s".into(),
+            composed: "c".into(),
+            record: "r".into(),
+            beside: beside.map(|files| files.map(Into::into)),
+        })
+    };
+    assert_eq!(line(&["--record", "r"]), taken(None));
+    assert_eq!(
+        line(&[]).unwrap_err(),
+        "--record is missing",
+        "the journal's word stands in the run's record alone"
+    );
+    let second = [
+        "--beside",
+        "b",
+        "--beside-composed",
+        "d",
+        "--beside-record",
+        "e",
+    ];
+    let both: Vec<&str> = ["--record", "r"].into_iter().chain(second).collect();
+    assert_eq!(line(&both), taken(Some(["b", "d", "e"])));
+    let apart = "--beside, --beside-composed and --beside-record name the three files of one run and are given together";
+    for cut in [2, 4] {
+        assert_eq!(line(&both[..cut + 2]).unwrap_err(), apart);
+    }
+    let unsampled = ["--record", "r", "--beside-record", "e"];
+    assert_eq!(line(&unsampled).unwrap_err(), apart);
+    assert_eq!(
+        line(&["--targets", "t"]).unwrap_err(),
+        "unknown argument \"--targets\""
+    );
+    assert_eq!(
+        refused(&["invalidations", "--workload", "w", "--composed", "c"]),
+        "--samples is missing"
+    );
 }
 
 #[test]
@@ -2506,5 +2550,110 @@ fn a_row_of_a_word_with_a_share_of_zero_and_a_row_of_another_size_than_its_key_s
         of_a_get.refusal(),
         missized("steady"),
         "a hit's bytes enter hit-throughput"
+    );
+}
+
+const SHORT_REPLAY: &str = "the files hold a restart whose replay ends ahead of the last row that the tape holds for its span, and a refill that begins ahead of the restart's cutoff, restart_span_s from its command: a run leaves a row of the replay unstarted once its clock has reached that cutoff alone";
+
+fn shifted(samples: &str, from: &str, by: u64) -> String {
+    let at = samples.find(from).unwrap_or_else(|| panic!("{from}"));
+    let later = |number: &str| (number.parse::<u64>().unwrap() + by).to_string();
+    let moved = samples[at..].lines().map(|line| {
+        if let Some(row) = line.strip_prefix('[') {
+            let mut fields: Vec<String> = row.split(',').map(str::to_owned).collect();
+            for field in &mut fields[..3] {
+                *field = later(field);
+            }
+            return format!("[{}", fields.join(","));
+        }
+        let mut text = String::new();
+        let mut digits = String::new();
+        for symbol in line.chars().chain([' ']) {
+            match symbol.is_ascii_digit() {
+                true => digits.push(symbol),
+                false => {
+                    if !digits.is_empty() {
+                        text.push_str(&later(&std::mem::take(&mut digits)));
+                    }
+                    text.push(symbol);
+                }
+            }
+        }
+        text.trim_end().to_owned()
+    });
+    let moved: Vec<String> = moved.collect();
+    format!("{}{}\n", &samples[..at], moved.join("\n"))
+}
+
+#[test]
+fn a_restart_whose_replay_ends_a_row_early_is_refused_where_the_refill_begins_ahead_of_the_restart_s_cutoff()
+ {
+    let whole = files();
+    assert_eq!(whole.judged(None).err(), None, "the control");
+    let last = "[10705083,10707000,10709750,\"replace\",1,200000,\"refused\"]\n";
+    let mut composed = changed(&whole.composed, last, "");
+    for (from, to) in [
+        (
+            "\"replace\":{\"acked\":0,\"error\":0,\"hit\":0,\"mismatched\":0,\"miss\":0,\"refused\":5}},\"evicted\":0,\"held\":0,\"history\":9",
+            "\"replace\":{\"acked\":0,\"error\":0,\"hit\":0,\"mismatched\":0,\"miss\":0,\"refused\":4}},\"evicted\":0,\"held\":0,\"history\":8",
+        ),
+        (
+            "\"issued\":{\"fill\":2,\"get\":10,\"invalidate\":3,\"replace\":5}",
+            "\"issued\":{\"fill\":2,\"get\":10,\"invalidate\":3,\"replace\":4}",
+        ),
+        (
+            "\"phase\":\"restart\",\"refused\":{},\"restarted\":0,\"rows\":8,",
+            "\"phase\":\"restart\",\"refused\":{},\"restarted\":0,\"rows\":7,",
+        ),
+        (
+            "{\"absent\":1,\"elapsed_us\":2838500,",
+            "{\"absent\":1,\"elapsed_us\":2672250,",
+        ),
+    ] {
+        composed = changed(&composed, from, to);
+    }
+    let ended = "{\"phase\":\"restart\",\"end_us\":10709750}";
+    let samples = changed(
+        &whole.samples,
+        ended,
+        "{\"phase\":\"restart\",\"end_us\":10543500}",
+    );
+    let short = Files {
+        samples: samples.clone(),
+        composed: composed.clone(),
+        ..files()
+    };
+    assert_eq!(
+        short.refusal(),
+        SHORT_REPLAY,
+        "the restart's command stands at 7,871,750 and its span is 3 seconds, so its cutoff is 10,871,750; the replace due at 10,705,083 is unstarted and the refill begins at 10,713,750"
+    );
+
+    let refill = "{\"phase\":\"refill\",\"begin_us\":10713750,\"command_us\":10714250}";
+    let reached = Files {
+        samples: shifted(&samples, refill, 158_000),
+        composed,
+        ..files()
+    };
+    assert!(
+        reached
+            .samples
+            .contains("{\"phase\":\"refill\",\"begin_us\":10871750,\"command_us\":10872250}"),
+        "{}",
+        reached.samples
+    );
+    assert_eq!(
+        reached.judged(None).err(),
+        None,
+        "the same short replay ahead of a refill that begins at the cutoff: the run's clock reached it"
+    );
+    let ahead = Files {
+        samples: shifted(&samples, refill, 157_999),
+        ..reached
+    };
+    assert_eq!(
+        ahead.refusal(),
+        SHORT_REPLAY,
+        "one microsecond ahead of the cutoff"
     );
 }

@@ -21,9 +21,13 @@ impl From<io::Error> for Refusal {
     }
 }
 
+pub(super) fn scale(member: &Member) -> u64 {
+    member.invalidate_share.1.max(member.replace_share.1)
+}
+
 pub(super) fn mutation(member: &Member, seed: u64, i: u64) -> Option<(&'static str, u64)> {
     let (invalidate, replace) = (member.invalidate_share, member.replace_share);
-    let scale = invalidate.1.max(replace.1);
+    let scale = scale(member);
     let part = |share: Share| share.0 * (scale / share.1);
     let point = draw(seed, 5, i) % scale;
     if point < part(invalidate) {
