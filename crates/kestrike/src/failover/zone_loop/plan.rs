@@ -1088,6 +1088,7 @@ fn service<'v>(
     let gap_us = standby.and_then(|view| view.gap_us).unwrap_or(0);
     Service {
         target: Target::of(record),
+        standby: record.standby,
         read_us: serves.then(|| now_us.saturating_sub(held_us)),
         advanced_us,
         prior_us: advanced_us.map(|at_us| at_us.saturating_sub(gap_us)),

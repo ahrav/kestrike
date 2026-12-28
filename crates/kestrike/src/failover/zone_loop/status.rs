@@ -490,14 +490,16 @@ struct Served {
     /// `since_us` is [`Service::read_us`] of the first survey that read the owner serving at `target`, or the
     /// `since_us` that [`Exposure::dated`] keeps from an earlier tenure of the same owner and generation.
     since_us: u64,
-    /// `held` becomes true when a survey reads the standby's nomination of the owner and the standby's last
-    /// report advance lies at or before `since_us`.
-    held: bool,
+    /// `held` names the standby whose nomination of the owner a survey read while that standby's last report
+    /// advance lay at or before `since_us`.
+    held: Option<Host>,
 }
 
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Service {
     pub target: Target,
+    /// The standby the shard record names.
+    pub standby: Option<Host>,
     /// `Some` where the owner's entry reads serving at `target`: the loop time of the owner's last report
     /// advance, or the loop time of its baseline report where the loop has stamped no advance.
     pub read_us: Option<u64>,
@@ -538,12 +540,14 @@ impl Exposure {
         self.owners.insert(shard, (target, since_us));
     }
 
-    /// Returns the entry whose `since_us` dates `reading.target`: the entry of that target, or the `held` entry
-    /// of an earlier tenure of the same owner and generation where `reading.prior_us <= since_us`.
+    /// Returns the entry whose `since_us` dates `reading.target`: the entry of that target, or the entry of an
+    /// earlier tenure of the same owner and generation whose `held` names `reading.standby`, where
+    /// `reading.prior_us <= since_us`.
     fn dated(&self, shard: Shard, reading: &Service) -> Option<Served> {
         let owner = |target: Target| (target.generation, target.owner);
         let earlier = |kept: &Served| {
-            kept.held
+            kept.held.is_some()
+                && kept.held == reading.standby
                 && owner(kept.target) == owner(reading.target)
                 && reading.prior_us.is_some_and(|at_us| at_us <= kept.since_us)
         };
@@ -568,10 +572,11 @@ impl Exposure {
 
     pub(super) fn serve(&mut self, shard: Shard, reading: &Service) {
         if let Some((kept, since_us, waits)) = self.wait(shard, reading) {
+            let held = (waits && reading.nominated).then_some(reading.standby);
             let served = Served {
                 target: reading.target,
                 since_us,
-                held: kept.is_some_and(|kept| kept.held) || (waits && reading.nominated),
+                held: held.flatten().or(kept.and_then(|kept| kept.held)),
             };
             self.served.insert(shard, served);
         }

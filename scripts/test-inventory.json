@@ -3939,6 +3939,7 @@
             "failover::zone_loop::tests::returned_owner::an_owner_that_starts_a_tenure_in_every_report_is_ended_on_the_second_nomination",
             "failover::zone_loop::tests::returned_owner::a_new_loop_ends_a_serving_owner_on_the_first_tick_behind_its_warm_up",
             "failover::zone_loop::tests::returned_owner::a_second_tenure_takes_the_first_one_s_wait_only_behind_the_report_whose_end_that_wait_held_back",
+            "failover::zone_loop::tests::returned_owner::a_second_tenure_takes_the_first_one_s_wait_only_under_the_standby_whose_nomination_it_held_back",
             "failover::zone_loop::tests::returned_owner::a_new_loop_dates_a_silent_owner_s_service_by_its_report_and_a_reporting_owner_s_by_the_survey",
             "failover::zone_loop::tests::returned_owner::an_end_held_back_on_its_nomination_s_tick_stays_back_once_the_nomination_ends",
             "failover::zone_loop::tests::returned_owner::an_owner_that_stays_silent_is_ended_on_the_nomination_s_tick_and_behind_a_late_report",

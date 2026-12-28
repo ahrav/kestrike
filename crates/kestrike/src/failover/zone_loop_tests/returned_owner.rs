@@ -14,14 +14,15 @@ use crate::net::ownership::ActivatedEpoch;
 use crate::storage::store::sim::Arm;
 use crate::storage::store::{Key, Outcome as Written, Refusal};
 
-use super::actuate::{Cell, plant_volume};
+use super::actuate::{Cell, census_of, plant_volume, shard};
+use super::directory::instance;
 use super::observe::{S, volume};
 use super::takeover_fence::{
     FRESH_US, TICKS, advanced_end, alarmed, detach_calls, fenced_cell, fenced_under, free_host,
     marked, nominated_tick, nomination, owner_step, plans_end, verdict_of,
 };
 use super::takeover_set::{attach, marked_owner};
-use super::world::{Event, Log};
+use super::world::{AttachFault, Event, Log};
 
 const TICK: u64 = 10 * S;
 const WINDOW: u64 = S;
@@ -590,6 +591,54 @@ fn a_second_tenure_takes_the_first_one_s_wait_only_behind_the_report_whose_end_t
     ];
     let ended = rows.map(|(held_back, between, _)| second_tenure_ended_at(held_back, between));
     assert_eq!(ended, rows.map(|(_, _, ended)| ended));
+}
+
+fn second_tenure_ended_under_a_successor() -> Option<usize> {
+    let (mut cell, owner, standby) = cell();
+    let refusals = [AttachFault::Refuse; 512];
+    cell.fixture.world.faults.attach.extend(refusals);
+    let active = cell.shard(1).active;
+    cell.fixture.world.detach(active, instance(standby.get()));
+    let slot_host = |cell: &Cell| {
+        let census = census_of(cell.store()).expect("a census");
+        census.slot(shard(1)).map(|slot| slot.host)
+    };
+    let stuck = cell.bounds.config().attach_stuck_us / TICK;
+    for _ in 0..stuck + 20 {
+        if slot_host(&cell) != Some(standby) {
+            break;
+        }
+        cell.tick();
+    }
+    let successor = slot_host(&cell).expect("the shard's slot");
+    assert!(successor != standby && successor != owner, "{successor:?}");
+    cell.fixture.world.faults.attach.clear();
+    raise(&cell);
+    cell.fixture.owners_serve = false;
+    for _ in 0..8 {
+        if cell.volume(1).enrolled(successor).is_some() {
+            break;
+        }
+        cell.tick();
+    }
+    assert!(cell.volume(1).enrolled(successor).is_some());
+    assert_eq!(cell.shard(1).standby, Some(standby));
+    cell.fixture.owners_serve = true;
+    let (survey, _) = nominated_tick(&mut cell, standby, Some(WINDOW));
+    assert!(!plans_end(&survey, owner), "the first tenure");
+    assert_eq!(cell.shard(1).standby, Some(successor), "the designation");
+    raise(&cell);
+    let ended = ended_at((&mut cell, owner, successor), 3, |_, _| {});
+    cell.clean();
+    ended
+}
+
+#[test]
+fn a_second_tenure_takes_the_first_one_s_wait_only_under_the_standby_whose_nomination_it_held_back()
+{
+    let kept = second_tenure_ended_at(true, Between::Nothing);
+    let replaced = second_tenure_ended_under_a_successor();
+    assert_eq!([kept, replaced], [Some(0), Some(1)]);
 }
 
 fn new_loop_ended_at(silent: bool) -> (usize, Option<usize>) {
