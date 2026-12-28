@@ -349,8 +349,12 @@ fn a_shape_or_a_record_s_place_that_cannot_serve_writes_no_drive() {
     let pipe = pipe.expect("no NUL in the path");
     // SAFETY: `pipe` is a NUL-terminated string that lives until `mkfifo` returns.
     assert_eq!(unsafe { libc::mkfifo(pipe.as_ptr(), 0o600) }, 0);
-    for (parent, cause) in [("pipe", "Not a directory"), ("absent", "No such file")] {
-        let record = cell.at(parent).join("record");
+    for (record, cause) in [
+        ("pipe/record", "Not a directory"),
+        ("absent/record", "No such file"),
+        ("made/", "Not a directory"),
+    ] {
+        let record = cell.at(record);
         let rest = format!(
             "--fio {} --record {}",
             cell.at("fio").display(),

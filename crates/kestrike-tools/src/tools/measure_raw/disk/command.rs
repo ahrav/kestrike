@@ -452,7 +452,7 @@ fn done(host: &Host, word: Word, asked: &Asked, begun: Instant) -> Result<(), St
     let name = name.ok_or_else(|| named(io::ErrorKind::InvalidFilename.into()))?;
     let within = format!("/proc/self/fd/{}", directory.as_raw_fd());
     let mut record = measure_judge::fresh(&Path::new(&within).join(name), false).map_err(named)?;
-    directory.sync_all().map_err(named)?;
+    published(&record, &directory, &asked.record).map_err(named)?;
     let mut log = Log::default();
     let worked = command.worked(&mut log);
     let text = command.text(&head, &log, worked.as_ref().err());
