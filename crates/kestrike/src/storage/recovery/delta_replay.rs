@@ -21,7 +21,7 @@
 //!   entries of one level sharing a unit or slot, neither superseded, are both withheld. Loss stays local to the
 //!   entries a fault names; [`SuffixReport::installable`] states the replay's own condition for installing, and the
 //!   warm install also refuses a load that withheld any entry.
-//!   A later entry that a record excluded supersedes nothing.
+//!   An entry that a record excluded neither supersedes another entry nor counts as superseded itself.
 //!
 //! [`patch`] replays the suffixes alone and returns a [`Patch`] that gives each checkpoint entry its ONE-OWNER fate
 //! separately: checkpoint entries that passed the load guard share no key, slot or unit, so a checkpoint entry is
