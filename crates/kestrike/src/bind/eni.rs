@@ -771,7 +771,7 @@ pub enum EniError {
     /// remove, a multipath route with a next hop on the device, a route of
     /// the complete listing that names no device, a route line of an IPv4
     /// listing with whitespace outside ASCII, a route of the IPv6 listing
-    /// outside its row of [`listing`], one with a string `encap` among
+    /// outside its row of the module `listing`, one with a string `encap` among
     /// them, or an IPv6 route of the device other than
     /// three entries of the kernel's, the main table's `fe80::/64` and the
     /// local table's `local` entry of its one link-local address and the
