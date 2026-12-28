@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-a-marked-step-carries-no-agent-signature",
+  "kind": "contract-change",
+  "changed": "The invariant of a-marked-step-carries-no-agent-signature, in one clause. It read: a pass credits no signature. It reads: the check compares the signers' names with the operator file's lists and verifies no signature, so the line two-person of a strict pass shows two different listed names, one for each role slot, and nothing of who wrote them. No code changes: the tool has printed two-person for a strict pass with two listed signers since it bound the role slots from the operator file, and the clause was written ahead of that line.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "a-marked-step-carries-no-agent-signature",
+    "reason": "The record's invariant states what a pass with signers shows. Its cited case activation_records::each_fixture_of_the_table_ends_with_its_status_and_names_its_step_or_its_signer holds the line two-person for a record that two listed persons signed, one for each role slot, and a refusal for one signer, for one person who signs twice, for two signers of one role slot's list where the other slot's list holds neither, and for a signer that differs from a listed person by a letter's case or a blank."
+  }
+}
