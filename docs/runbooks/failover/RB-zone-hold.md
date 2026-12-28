@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 28 |
+| Revision | 29 |
 | Status | DRAFT |
 | Outcome | The zone's reconciler starts no new attach and runs no replacement step past the correlated hold's write and the mark of a lost disk that one host reaches while the hold is set, and its deploy gate admits no planned restart, handoff or host move; once it is cleared the hold stops none of them. A run that cannot read back its claim on an inherited hold at step 1 leaves the hold set, releases the lock and stops. |
 | Applies to / excludes | The directory's `zone_hold` flag of one zone. Excludes the zone host hold, which the loop computes from host verdicts. |
@@ -64,7 +64,7 @@ of a `Rollback` reads no hold: one
 that the gate installs under the hold restarts nothing until a tick reads the hold clear, so a rollback's restarts
 wait for the clear, which follows step 1's rules: a hold whose reason is unresolved, or on which another run relies,
 stays set. A `Rollback` that the gate decided under the hold is not sent a second time for the clear: the installed wave goes on by itself, the same command under the same order reads its first answer and changes nothing, and a new `Rollback` takes a new order ([RB-wave](RB-wave.md), ORDERED). A hold set
-while the gate holds an unreleased action withholds each copy that the gate has yet to send. An action with no copy out spends none of its progress bound under it; one with a copy out that stays unverified, and that the gate has not read resumed in place, halts the gate once a tick reads its age past the bound, which a tick refused whole does not read ([RB-wave](RB-wave.md) step 4). A first attempt that the gate read resumed in place stands outside that bound: it waits for its one retry, which the gate judges anew once a tick reads the hold clear. A hold is best set while the gate holds no unreleased action. A return decided under an installed wave cannot wait for that: its hold is set at the decision ([RB-rollback](RB-rollback.md) step 2). A clear
+while the gate holds an unreleased action withholds each copy that the gate has yet to send. An action with no copy out spends none of its progress bound under it; one with a copy out that stays unverified, and that the gate has not read resumed in place, halts the gate once a tick reads its age past the bound, which a tick refused whole does not read ([RB-wave](RB-wave.md) step 4). Two such actions spend it all the same: one whose count began ahead of the hold, as where a check of its own withheld its copy first, and one that a gate took from the controller's log with no record, whose count runs from that rebuild. The gate can then halt `progress-unverified` under the hold ([RB-wave](RB-wave.md) step 5). That halt is no ground for a clear, which step 1 decides on the hold's own reason. A first attempt that the gate read resumed in place stands outside that bound: it waits for its one retry, which the gate judges anew once a tick reads the hold clear. A hold is best set while the gate holds no unreleased action. A return decided under an installed wave cannot wait for that: its hold is set at the decision ([RB-rollback](RB-rollback.md) step 2). A clear
 ends no latched halt and renews no authorization. An installed wave or rollback goes on with no further command
 where the authorization the gate holds still stands and no other check of the gate holds it; where that
 authorization lapsed under the hold (its `until_us` passed, or a successor gate took the wave), the wave admits
@@ -423,7 +423,7 @@ escalate to `{escalation_owner}` with the rows.
 - **Timeout:** `{zone_hold_review}` between reviews of the hold.
 - **Deviation:** a shard with a fresh need waits on a step the hold stops, as the action lists them, and so does a
   `Replacing` row that waits for the hold alone: weigh clearing the hold, with step 1's count for such rows. A run of
-  [RB-zone-return](RB-zone-return.md) that has started a host clears it by its own step 5 alone. Weigh it as well for a row in phase `Recorded` under the standby its record names where the owner
+  [RB-zone-return](RB-zone-return.md) that has started a host clears it by its own step 5 alone. A hold that a return set clears by [RB-rollback](RB-rollback.md) step 2 alone, behind the rollback's install or behind the stop that step names: for a shard that waits on such a hold, weigh that stop. Weigh it as well for a row in phase `Recorded` under the standby its record names where the owner
   reads lost (Expected invariant): the hold withholds the attach that standby needs before it can take over,
   unless the row's blocker reads `ControlPlaneUnavailable`, where the volume's health is unread and
   [RB-control-plane](RB-control-plane.md) comes first. A

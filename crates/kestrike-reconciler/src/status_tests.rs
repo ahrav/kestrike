@@ -1409,25 +1409,42 @@ fn the_gate_renders_each_reading_of_its_tick_and_null_without_one() {
 /// surveys and reads only.
 #[test]
 fn the_service_opens_no_deploy_phase_and_calls_no_actuation() {
-    let sources = [
-        include_str!("main.rs"),
-        include_str!("run.rs"),
-        include_str!("lib.rs"),
-        include_str!("cli.rs"),
-        include_str!("sources.rs"),
-        include_str!("status.rs"),
-        include_str!("state.rs"),
-        include_str!("verdict.rs"),
-        include_str!("process.rs"),
-    ];
-    for source in sources {
-        for call in [
-            ".actuate(",
-            ".open_deploy(",
-            ".rebuild_deploy(",
-            ".command(",
-        ] {
-            assert!(!source.contains(call), "{call}");
+    let mut directories = vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("src")];
+    let mut calls = Vec::new();
+    while let Some(directory) = directories.pop() {
+        for entry in fs::read_dir(&directory).unwrap() {
+            let entry = entry.unwrap();
+            let path = entry.path();
+            if entry.file_type().unwrap().is_dir() {
+                directories.push(path);
+                continue;
+            }
+            let name = entry.file_name().into_string().unwrap();
+            if !name.ends_with(".rs") || name == "fixture.rs" || name.ends_with("_tests.rs") {
+                continue;
+            }
+            let text = fs::read_to_string(&path).unwrap();
+            for call in ["actuate", "open_deploy", "rebuild_deploy", "command"] {
+                for form in [format!(".{call}("), format!("::{call}(")] {
+                    if text.contains(&form) {
+                        calls.push((path.clone(), form));
+                    }
+                }
+            }
         }
     }
+    calls.sort();
+    assert!(
+        calls.is_empty(),
+        "{calls:?}: each source of the service that opens or rebuilds a deploy phase, queues a command of the \
+         deploy gate or calls an actuation, with the call. A service that makes one of these calls holds three \
+         parts, which the entry of docs/DECISIONS.md under \"Failover rollout\" on the first shipped service \
+         that opens a deploy phase states, and which docs/agents/deploy-controller.md takes up under its \
+         conditions 1 and 2. First, each admitted action stands in the store ahead of its send, where a \
+         successor reads it (condition 2). Second, the store holds one record for each zone with the start \
+         time of its open deploy phase, each phase reads it ahead of each send, and a phase that reads a later \
+         start than its own sends nothing (condition 1). Third, the fleet harness runs two reconcilers of one \
+         zone and holds two histories as cases that fail without the first two parts: two gates of one zone, \
+         and a successor whose log is short of an action whose copy left."
+    );
 }

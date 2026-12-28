@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 47 |
+| Revision | 48 |
 | Status | DRAFT |
 | Outcome | The operator knows what the deploy alarm means and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `deploy`. |
@@ -43,7 +43,7 @@ An alarm confers no authority. A page never licenses a takeover, a replacement, 
   [reading a host report](README.md#reading-a-host-report)).
 - **Expected invariant:** the field reads the value the row's condition names.
 - **Timeout:** none.
-- **Deviation:** the field no longer reads it: the condition ended; record it. `report-schema` and `report-label`
+- **Deviation:** the field no longer reads it: the condition ended; record it. For `wave-halted` and `wave-held` two readings show no end. A `gate` that reads `null` shows a loop with no open deploy phase, as behind a replaced reconciler, and nothing of the halt or the hold. `Held` with `Rebuilding` beside a reason in `gate.halt` shows the halt still latched. Keep the alarm's record open in both. For the second, go to step G2 with [RB-wave](RB-wave.md#step-5-a-halted-wave) step 5. For the first, read the next document that the reconciler publishes ([reading the reconciler status](README.md#reading-the-reconciler-status)), and where it reads `null` as well, escalate to `{escalation_owner}` with the last document whose `gate` was an object: the open of the phase is the controller's, by the start order of [RB-wave](RB-wave.md) step 3. `report-schema` and `report-label`
   each fire on a rise of their count, and the loop counts a run of equal refused reports once: a count that stands
   still shows no new refused report, not that the refusals ended; go to step G2. A host's refusals ended where the unit's journal holds,
   behind that host's refusal line, the line `report of host <h>: this tick's read of it refused none`
