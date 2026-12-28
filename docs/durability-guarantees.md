@@ -1149,14 +1149,17 @@ assumptions are that row's lists, with what the grid's rules give beside every l
 
 ## The limit of a tenure's captures
 
-A tenure publishes at most as many captures as the volume's recorded layout has checkpoint slots. Refusing a
+A tenure of `Shared` reach publishes at most as many captures as the volume's recorded layout has checkpoint
+slots, and every point of this section speaks of that reach. A tenure whose shard only its own host reaches
+takes a slot again behind its own settled publications (`docs/DECISIONS.md`, the entry of 2026-12-28 on such a
+tenure: "a tenure of `Shared` reach keeps each block and each slot once"). Refusing a
 capture at the limit changes no member and is no loss: the section on losses holds no row for it, and no
 object's absence is accounted to it.
 
 - **The limit.** K is the count of checkpoint slots of the volume's recorded layout
   (`crates/kestrike/src/failover/records.rs`, `Layout`:
   "The volume's prefix layout: `M` metadata units, `K` checkpoint slots of `S` units, and the entry cap `N_max`."),
-  and a tenure of K slots publishes at most K captures (`crates/kestrike/src/storage/checkpoint.rs`, the
+  and a tenure of `Shared` reach over K slots publishes at most K captures (`crates/kestrike/src/storage/checkpoint.rs`, the
   module's invariants, `QuarantineUntilBarrier`: "a tenure of `K` slots publishes at most `K` captures").
   A tenure can publish fewer. A stage is one capture's staged checkpoint. It reserves a slot outside the
   possibly named set and outside the quarantine (`ReservedBeforeWrite`:
@@ -1207,7 +1210,7 @@ object's absence is accounted to it.
   a later own exact-version write of the shard record (`crates/kestrike/src/storage/checkpoint.rs`, `publish`:
   "storage from running between that read and the settlement of this Publish's write: the store's acknowledged"
   "outcome for it, or the acknowledged success of a later own exact-version write, after which it cannot commit. A").
-  K is reached only where each stage that wrote a unit reaches its Publish and that Publish commits
+  On `Shared` reach K is reached only where each stage that wrote a unit reaches its Publish and that Publish commits
   (`QuarantineUntilBarrier`: "Each slot therefore takes at most one" "exposed reservation per tenure"). Under
   the owner's duties, K is reached only where every capture's Publish settles, except the tenure's last, which
   can commit with its reply lost and stay unsettled (`publish`:
@@ -1231,7 +1234,7 @@ object's absence is accounted to it.
   "withdrawn ends the tenure with [`Rerun::Withdrawn`]: the client issues no further request, so the next").
   The rules of the set alone ask less, since a later write's success settles the set over an earlier write,
   in the words of `PossiblyNamed::succeeded` above.
-- **The reason.** A slot that the tenure wrote and that leaves the possibly named set is quarantined for the
+- **The reason.** On `Shared` reach a slot that the tenure wrote and that leaves the possibly named set is quarantined for the
   rest of the tenure, because an earlier attempt may still land on it
   (`crates/kestrike/src/storage/checkpoint.rs`, `QuarantineUntilBarrier`:
   "a slot this tenure wrote that leaves the set" and "an earlier attempt may still land on it,"). The slot
@@ -1245,8 +1248,8 @@ object's absence is accounted to it.
   "on the END premise that the tenure's fence ended every earlier attempt."). The start's slot goes free once.
   The set holds it as the start's slot only while it stays in the set, and once it has left, a capture that
   writes a unit to it makes it a slot that the tenure wrote (`crates/kestrike/src/storage/checkpoint.rs`,
-  `PossiblyNamed`, the field `fenced`: "The slot named at the tenure's start while it stays in the set."). Each
-  slot takes at most one reservation whose stage wrote a unit, so the start's slot counts among the K
+  `PossiblyNamed`, the field `fenced`: "The slot named at the tenure's start while it stays in the set."). On
+  `Shared` reach each slot takes at most one reservation whose stage wrote a unit, so the start's slot counts among the K
   (`QuarantineUntilBarrier`: "Each slot therefore takes at most one" "exposed reservation per tenure";
   `PossiblyNamed::release_stage`: "quarantining its slot when a unit write exposed it.").
 - **At the limit.** A capture start with no free slot is refused before its pass starts, and so before any
