@@ -940,6 +940,20 @@ at once and a step of 256 blocks 51, so an owner whose plan has more PUTs
 than its step holds grants keeps the others waiting for a publication ahead
 of them.
 
+A journal that is closed while its tenure requires it has no room for a
+PUT. A tenure that opens on a volume with no checkpoint requires its closed
+journal from the first unit write of its first checkpoint pass until the
+journal opens behind that pass's publication. A PUT that arrives in that
+span waits the same 60 ms: it is granted where the journal opens inside its
+wait, and it ends failed with none of its bytes sent where the wait ends
+first. A PUT of several extents ends failed at its PREPARE there. The span
+lasts the pass's unit writes and the store's calls for its publication and
+for the open. On the plan's simulated device a PUT that arrived at the
+span's start was published at a store call of 5 ms and ended failed at one
+of 10 ms
+(`host::plan::tests::a_put_behind_a_fresh_tenure_s_first_unit_write_waits_for_the_open_ahead_of_its_grant`).
+No device and no store ran for that case.
+
 A restart behind a tenure that filled 16,387 blocks reads them again, on an
 EBS volume in 257 reads of 262,144 bytes, two outstanding. No device was read
 for this page. The agent gives a restart 60 seconds.

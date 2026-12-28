@@ -527,9 +527,11 @@ impl SuffixLog {
     /// Whether an open log has room, ahead of its capacity and its reserved end, for the records of `puts` PUTs that
     /// hold a place: a record of the widest body for each ([`widest_left`](Self::widest_left)), which holds a
     /// publication's record of any shape and, in the blocks it leaves of that span, the removals that an eviction
-    /// for the PUT's units appends. The answer is of those ends alone: a log whose admission is closed reads `true`,
-    /// and refuses or leaves unrecorded each publication at the publication itself.
+    /// for the PUT's units appends. A required log gates PUT admission until it opens.
     pub fn admits_puts(&mut self, puts: u64) -> bool {
+        if self.open.is_none() && self.required {
+            return false;
+        }
         let Some((limits, _)) = self.open else {
             return true;
         };

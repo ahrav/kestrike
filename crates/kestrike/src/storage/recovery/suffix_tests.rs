@@ -2276,16 +2276,24 @@ fn the_log_admits_each_widest_record_it_counts_as_left_below_its_reserved_end_an
             "{uncertified} blocks: a refused record leaves no counted one"
         );
     }
-    // The answer for PUTs is the count's for an open log: eleven blocks hold the records of two PUTs and not of
-    // three. A log whose admission is closed gives no answer of its ends, and refuses at the record itself.
+    // An open log needs five blocks per PUT plus one extra block, so eleven blocks admit at most two PUTs. A
+    // required closed log refuses PUTs.
     let mut log = opened((limits, 1_027), (0, 11), 0);
     assert_eq!((log.admits_puts(2), log.admits_puts(3)), (true, false));
     log.close();
-    assert!(log.admits_puts(3), "a closed log");
+    assert!(!log.admits_puts(1), "a closed log that its open required");
     assert_eq!(log.append(1, &widest()), Err(SuffixRefusal::Closed));
     let mut unopened = SuffixLog::default();
+    assert!(
+        unopened.admits_puts(1),
+        "an unrequired log that never opened"
+    );
+    unopened.hold(true);
+    assert!(!unopened.admits_puts(1), "a log that a pass holds required");
+    unopened.hold(false);
+    assert!(unopened.admits_puts(1), "a log whose hold ended");
     unopened.require();
-    assert!(unopened.admits_puts(1), "a required log that never opened");
+    assert!(!unopened.admits_puts(1), "a required log that never opened");
 }
 
 /// The step's rule reads what a PUT asked. The wrong form leaves the step to the margin alone: twelve PUTs that

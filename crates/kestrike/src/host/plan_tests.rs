@@ -3334,50 +3334,61 @@ fn a_power_cut_behind_an_acknowledged_put_on_a_fresh_volume_restarts_warm_on_the
 }
 
 #[test]
-fn under_a_store_of_ten_milliseconds_a_put_behind_a_fresh_tenure_s_first_unit_write_is_refused_and_the_log_opens_inside_a_second()
- {
-    const OFFERED: u64 = 750;
+fn a_put_behind_a_fresh_tenure_s_first_unit_write_waits_for_the_open_ahead_of_its_grant() {
     const SECOND: u64 = 1_000_000 / ROUND_US;
     let config = six_keys();
     let plan = planned(&config).expect("the configuration plans");
-    let volume = Volume::fresh(&plan, config.volume_bytes);
     let (key, object) = (object_key(1), vec![0x5A_u8; 8192]);
-    let (mut upload, mut first, mut second) = (None, None, None);
-    let (mut rounds, mut opened_at) = (0_u64, None);
-    let script = &mut |round: &mut Round<'_, '_>| {
-        rounds += 1;
-        let open = round.storage.with_suffix(|log| log.is_open()) == Ok(true);
-        if open {
-            opened_at.get_or_insert(rounds);
-        }
-        let client = &mut round.clients[0];
-        if rounds >= OFFERED && first.is_none() {
-            (first, _) = put(client, &mut upload, (key, 0), &object, round.now);
-        } else if open && first.is_some() && second.is_none() {
-            (second, _) = put(client, &mut upload, (key, 1), &object, round.now);
-        }
-        if second.is_some() || rounds == 10 * SECOND {
-            round.stop.store(true, Ordering::Relaxed);
-        }
-    };
-    let stepping = Stepping {
-        store_us: 10_000,
-        ..LAB
-    };
-    let fresh = (Role::Fresh, &volume);
-    let serving = (1, Some(stepping));
-    let (exit, warm) = tenure_under(&plan, config.volume_bytes, fresh, serving, script);
-    assert_eq!((exit, warm), (Exit::Stopped, false));
-    assert_eq!(
-        first,
-        Some(UploadOutcome::Failed(Status::ObjectPressure)),
-        "the PUT offered at round {OFFERED}, behind the first pass's unit write, is refused"
-    );
-    assert!(
-        opened_at.is_some_and(|at| at < SECOND),
-        "the log opens inside a second of the fixture's clock, where the time ceiling is sixty: {opened_at:?}"
-    );
-    assert_eq!(second, Some(UploadOutcome::Published));
+    let published = Some(UploadOutcome::Published);
+    let refused = Some(UploadOutcome::Failed(Status::ObjectPressure));
+    for (store_us, outcome, ahead) in [(5_000, published, 0), (10_000, refused, 1)] {
+        let volume = Volume::fresh(&plan, config.volume_bytes);
+        let (mut upload, mut first, mut second) = (None, None, None);
+        let (mut rounds, mut held_at, mut opened_at) = (0_u64, None, None);
+        let script = &mut |round: &mut Round<'_, '_>| {
+            rounds += 1;
+            let log = (round.storage).with_suffix(|log| (log.required(), log.is_open()));
+            let (required, open) = log.unwrap_or((false, false));
+            if open {
+                opened_at.get_or_insert(rounds);
+            } else if required {
+                held_at.get_or_insert(rounds);
+            }
+            let client = &mut round.clients[0];
+            if held_at.is_some() && first.is_none() {
+                (first, _) = put(client, &mut upload, (key, 0), &object, round.now);
+            } else if open && first.is_some() && second.is_none() {
+                (second, _) = put(client, &mut upload, (key, 1), &object, round.now);
+            }
+            if second.is_some() || rounds == 10 * SECOND {
+                round.stop.store(true, Ordering::Relaxed);
+            }
+        };
+        let stepping = Stepping { store_us, ..LAB };
+        let fresh = (Role::Fresh, &volume);
+        let serving = (1, Some(stepping));
+        let (exit, warm) = tenure_under(&plan, config.volume_bytes, fresh, serving, script);
+        assert_eq!((exit, warm), (Exit::Stopped, false));
+        let puts = PUTS.take().expect("the tenure's owner reported its PUTs");
+        let closed = held_at.zip(opened_at).map(|(held, opened)| opened - held);
+        assert_eq!(
+            (
+                first,
+                puts.failed_publish,
+                puts.refused_journal,
+                puts.journal_waits
+            ),
+            (outcome, 0, ahead, 1),
+            "a store call of {store_us} us: the PUT offered at round {held_at:?}, behind the first pass's unit \
+             write, waits for the open, which comes {closed:?} rounds later: {puts:?}"
+        );
+        assert!(
+            opened_at.is_some_and(|at| at < SECOND),
+            "a store call of {store_us} us: the log opens inside a second of the fixture's clock, where the time \
+             ceiling is sixty: {opened_at:?}"
+        );
+        assert_eq!(second, published, "a store call of {store_us} us");
+    }
 }
 
 #[test]
