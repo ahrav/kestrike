@@ -1,7 +1,8 @@
 /// One PUT whose pieces go to the drive ahead of their bodies' check (I1, I4). A DATA frame carries two tags: H over
 /// the header and the second tag, and T over the header and the body. The owner checks H, claims the piece's place
-/// and sends the piece; it checks T beside the write, and only behind T does the piece count for an acknowledgment,
-/// the record's first page and the entry.
+/// and sends the piece; it checks T beside the write, and only behind T does the piece count for an acknowledgment
+/// and the entry. By default the record's first page leaves behind every T as well; with `BESIDE` it leaves in the
+/// last piece's command.
 ///
 /// The instance is a drive of three to six pages that the object `OLD` holds or shares at the start, one or two
 /// uploads that take pages one after the other, two pieces an upload and one first page a record. Its steps:
@@ -53,8 +54,7 @@ module payload {
   /// `stage` is "none", "open", "ended", "published", "lost" behind a crash and "gone" once nothing is left of it.
   /// `moved` is what an open upload lost: "none", "key" or "record". The key stands for the session and its key
   /// together. `ahead` is the answer that the fill's first piece read: whether its pieces go ahead of their checks.
-  /// `refuted` remembers a check that did not pass, apart from the piece's place.
-  type Upload = {stage: str, moved: str, ahead: bool, refuted: bool, shift: int, pieces: int -> Piece}
+  type Upload = {stage: str, moved: str, ahead: bool, shift: int, pieces: int -> Piece}
   /// A pass over a body, which holds the packet until its result is read: whether T is true, and the body it read.
   type Pass = {id: int, frag: int, ok: bool, sum: int}
   /// A page of the drive: a body, or a first page that names a record and the bodies its checksums are of.
@@ -77,13 +77,14 @@ module payload {
   ///
   /// Ghosts: `pooled` are the packets that went back while the write or the check held them, `omitted` the objects that
   /// a start took for present or absent by a block or a row it read as damaged, `marked` the objects of which every
-  /// body's check passed, every checksum agreed and every write ended with success, and `broken` the rules that a step
+  /// body's check passed, every checksum agreed and every write ended with success, `refuted` the numbers of the uploads
+  /// of which a check did not pass, which outlive the upload's slot and its owner, and `broken` the rules that a step
   /// broke.
   type State = {
     phase: str, tenure: int, owned: bool, uploads: int -> Upload, passes: Set[Pass], pooled: Set[(int, int)],
     commands: int -> int -> Command, holders: Set[int], index: Set[int], log: List[Block], starts: int -> int,
     written: int, flushed: int, freed: int, record: Record, asked: Record, omitted: Set[int], marked: Set[int],
-    broken: Set[str], pages: int -> Page, medium: int -> Page
+    refuted: Set[int], broken: Set[str], pages: int -> Page, medium: int -> Page
   }
   var st: State
   var turn: int
@@ -136,7 +137,7 @@ module payload {
   pure val NO_BLOCK: Block = {insert: NONE, remove: NONE}
   pure val NO_RECORD: Record = {by: NONE, rows: Set(), cut: 0, suffixes: Set(), ends: OWNERS.mapBy(_ => 0)}
   pure def blank(stage: str, shift: int): Upload =
-    {stage: stage, moved: "none", ahead: false, refuted: false, shift: shift, pieces: FRAGS.mapBy(_ => NO_PIECE)}
+    {stage: stage, moved: "none", ahead: false, shift: shift, pieces: FRAGS.mapBy(_ => NO_PIECE)}
   pure def larger(a: int, b: int): int = if (a > b) a else b
 
   def upload(u: int): Upload = st.uploads.get(u)
@@ -161,6 +162,9 @@ module payload {
   /// Records that a step broke `rule` where `held` is false.
   pure def noted(s: State, rule: str, held: bool): State =
     if (held) s else {...s, broken: s.broken.union(Set(rule))}
+  /// Keeps a check of the upload `u` that did not pass.
+  pure def judged(s: State, u: int, passed: bool): State =
+    if (passed) s else {...s, refuted: s.refuted.union(Set(u))}
   /// The two hands on a piece's packet: a write to submit or under way, and the pass over the body.
   pure def writing(s: State, k: (int, int)): bool =
     s.uploads.get(k._1).pieces.get(k._2).due > 0 or pending(s.commands.get(k._1).get(k._2))
@@ -196,7 +200,7 @@ module payload {
         pooled: Set(), commands: UPLOADS.mapBy(_ => NO_COMMANDS), holders: Set(OLD), index: Set(OLD), log: List(),
         starts: OWNERS.mapBy(_ => 0), written: 0, flushed: 0, freed: 0,
         record: {by: 1, rows: Set(OLD), cut: 0, suffixes: Set(1), ends: OWNERS.mapBy(_ => 0)}, asked: NO_RECORD,
-        omitted: Set(), marked: Set(OLD), broken: Set(), pages: pages, medium: pages}
+        omitted: Set(), marked: Set(OLD), refuted: Set(), broken: Set(), pages: pages, medium: pages}
     },
     turn' = 0
   }
@@ -237,9 +241,10 @@ module payload {
           {...g, claimed: true, due: g.due + 1, body: m.body, word: m.word, whole: m.whole})
         all {
           same, unclaimed,
-          st' = {...withUpload(taken, t, {...taken.uploads.get(t), ahead: if (first) early else upload(t).ahead}),
+          st' = noted({...withUpload(taken, t, {...taken.uploads.get(t), ahead: if (first) early else upload(t).ahead}),
             passes: st.passes.union(Set({id: t, frag: m.frag, sum: m.body,
-              ok: m.whole and UPLOADS.exists(o => m.body == bodyOf(o, m.frag))}))}
+              ok: m.whole and UPLOADS.exists(o => m.body == bodyOf(o, m.frag))}))},
+            "take", not(st.refuted.contains(t)))
         }
       }
     }
@@ -307,13 +312,14 @@ module payload {
   }
   /// The result of the pass over a body, at any step behind the claim and on another thread as well. The pass reads
   /// bytes that stay as they are, so its own moment makes no difference; over a packet that went back it finds either.
-  /// The owner reads the upload's authority again and compares the header's word with the checksum of the pass. A check
-  /// that does not pass ends the upload.
+  /// The owner reads the upload's authority again and compares the header's word with the checksum of the pass. A false
+  /// T, read behind the upload's end as well, and a word that differs are checks that did not pass, and either ends an
+  /// open upload.
   action settle(u: int, f: int, tag: bool): bool = {
     val t = current
     val back = st.pooled.contains((u, f))
     val own = st.passes.filter(p => p.id == u and p.frag == f)
-    val left = {...st, passes: st.passes.exclude(own)}
+    val left = judged({...st, passes: st.passes.exclude(own)}, u, tag)
     all {
       tick, serving, own.exists(p => p.ok == tag or back),
       st' = if (t == NONE) tidy(left) else {
@@ -324,11 +330,12 @@ module payload {
         val unrevoked = upload(t).moved != "record"
         val held = st.owned
         val equal = g.word == sum
+        val read = judged(left, t, u != t or g.word == sum)
         val proved = u == t and not(back) and tag and g.whole and g.body == bodyOf(t, f) and g.word == g.body
         if (not(same and g.claimed)) tidy(left)
         else if (tag and equal and keyed and unrevoked and held)
-          tidy(noted(withPiece(left, t, f, {...g, passed: true, sum: sum, proved: proved}), "settle", stands(t)))
-        else ended(withUpload(left, t, {...upload(t), refuted: true}), t)
+          tidy(noted(withPiece(read, t, f, {...g, passed: true, sum: sum, proved: proved}), "settle", stands(t)))
+        else ended(read, t)
       }
     }
   }
@@ -496,7 +503,8 @@ module payload {
   }
   /// A start loads what the shard record names and reads no page of a record. It reads the rows of `damaged` as damaged
   /// and ends the first two tenures' suffixes at `one` and `two`; a later start can read all of it whole. It refuses
-  /// two entries over one place, and it writes the suffix of its own tenure into the record ahead of its first step.
+  /// a tail that `tailsOf` leaves out and two entries over one place, and it writes the suffix of its own tenure into
+  /// the record ahead of its first step.
   action recover(damaged: Set[int], one: int, two: int): bool = {
     val index = loaded(damaged, Map(1 -> one, 2 -> two, 3 -> 0))
     val complete = loaded(Set(), OWNERS.mapBy(s => endOf(s)))
@@ -504,7 +512,7 @@ module payload {
     val later = st.tenure + 1
     val end = st.log.length()
     all {
-      tick, st.phase == "ceased",
+      tick, st.phase == "ceased", tailsOf(1).contains(one), tailsOf(2).contains(two),
       index.forall(o => index.forall(v => v == o or placesOf(v).intersect(placesOf(o)) == Set())),
       st' = {...st, phase: "serving", tenure: later, owned: true, index: index, holders: index,
         starts: st.starts.set(later, end), omitted: st.omitted.union(misread).filter(o => rowed(st.record, o)),
@@ -532,9 +540,10 @@ module payload {
   val AuthorityAtSubmit = unbroken("submit")
   val MovedSessionEndsUpload = unbroken("settle")
   val AuthorityAtListing = unbroken("list")
-  /// Every live entry, row and INSERT is of an object whose checks, words and writes all ended well.
-  val ListedIsProven =
-    st.index.union(OBJECTS.filter(o => records.exists(r => rowed(r, o)))).subseteq(st.marked)
+  /// The live entries, and the objects of each row and INSERT that a later load can find.
+  def listings: Set[int] = st.index.union(OBJECTS.filter(o => records.exists(r => rowed(r, o))))
+  /// Every listed object is one whose checks, words and writes all ended well.
+  val ListedIsProven = listings.subseteq(st.marked)
   /// Every live entry has a row or an INSERT in the metadata.
   val EntryIsNamed = st.index.forall(o => records.exists(r => rowed(r, o)))
   /// The entries whose metadata every start read whole hold their own first page and their senders' bytes.
@@ -551,7 +560,8 @@ module payload {
   val UncheckedOverNoNamed = UPLOADS.forall(u => PARTS.forall(p =>
     (pending(command(u, p)) and command(u, p).owed) implies
       OBJECTS.forall(o => o == u or not(nameable(o)) or not(placesOf(o).contains(at(u, p))))))
-  val FailedCheckEndsUpload = UPLOADS.forall(u => isOpen(u) implies not(upload(u).refuted))
+  /// No upload of which a check did not pass is ever listed, and none takes a piece behind that check.
+  val FailedCheckEndsUpload = unbroken("take") and st.refuted.intersect(listings) == Set()
   val safety = AckBehindBodyTag and FirstPageInOrder and AuthorityAtSubmit and MovedSessionEndsUpload
     and AuthorityAtListing and ListedIsProven and EntryIsNamed and EntryHoldsCheckedBytes and HitReturnsItsOwnBytes
     and OneCommandAClaim and PlaceWaitsForTerminals and PacketWaitsForBothHands and UncheckedOverNoNamed
@@ -574,9 +584,6 @@ module payload {
   val witnessMovedBeforeRepeat = piece(1, 0).tried and not(stands(1))
   /// A fill sends its first page over the places of an eviction that a later start can still miss.
   val witnessHeadedUncertified = isOpen(1) and st.freed > certain and pending(command(1, FIRST))
-  /// A first page sent behind every check lands behind a cancel, and no name lists it.
-  val witnessPageBehindCancel =
-    upload(1).stage == "ended" and st.pages.get(at(1, FIRST)).id == 1 and not(nameable(1))
   /// The first page is in the last piece's command with a T unread.
   val witnessBesideUnchecked = command(1, FIRST).beside == 1 and command(1, FIRST).owed
   /// With `BESIDE`, a fill that checks first sends its first page in a command of its own.

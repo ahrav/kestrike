@@ -45,7 +45,7 @@ const INHERITED_BESIDE: Settings = &[("TENURES", "3"), ("BESIDE", "true"), WHOLE
 const BROAD: Settings = &[("TENURES", "3"), ("FILLS", "2"), WHOLE];
 const REPLACED: Settings = &[("FILLS", "2"), ("LAYOUT", "\"replace\"")];
 
-const WITNESSES: [(&str, Settings); 17] = [
+const WITNESSES: [(&str, Settings); 16] = [
     ("witnessPublished", &[]),
     ("witnessRecovered", &[]),
     ("witnessLandedUnchecked", &[]),
@@ -56,7 +56,6 @@ const WITNESSES: [(&str, Settings); 17] = [
     ("witnessCancelledBetweenTags", &[]),
     ("witnessMovedBeforeRepeat", &[]),
     ("witnessHeadedUncertified", &[]),
-    ("witnessPageBehindCancel", &[]),
     ("witnessBesideUnchecked", BESIDE),
     ("witnessBesideFellBack", BESIDE),
     ("witnessPassOutlivesUpload", REUSED),
@@ -99,6 +98,7 @@ const ACK: &str = "AckBehindBodyTag";
 const ONCE: &str = "OneCommandAClaim";
 const PLACE: &str = "PlaceWaitsForTerminals";
 const PACKET: &str = "PacketWaitsForBothHands";
+const FAILED: &str = "FailedCheckEndsUpload";
 const ENTRY: &str = "EntryHoldsCheckedBytes";
 const PAGE: &str = "FirstPageInOrder";
 const LISTED: &str = "ListedIsProven";
@@ -158,12 +158,16 @@ const REPLACED_AND_REUSED: Parts = &[
 ];
 
 #[rustfmt::skip]
-const RUNS: [(&str, Settings, &[Parts], &str); 11] = [
+const RUNS: [(&str, Settings, &[Parts], &str); 12] = [
     ("fill-ends-well", &[], &[&[CERTIFIED], FILLED, &[LOGGED]],
         "st.index == Set(1) and st.flushed == 2 and hit(1)"),
     ("fill-recovered", &[],
         &[&[CERTIFIED], FILLED, &[LOGGED, &["crash", "cease(2, false, Set())", "recover(Set(), 2, 0)"]]],
         "st.tenure == 2 and st.index == Set(1) and hit(1)"),
+    ("first-page-lands-behind-a-cancel", &[],
+        &[&[CERTIFIED, ONE, SENT, written!("1", "0"), SENT_LAST, written!("1", "1"),
+            &["firstPage(1)", "end(1)", "land(1, FIRST, false)"]]],
+        "upload(1).stage == \"ended\" and st.pages.get(at(1, FIRST)).id == 1 and not(listings.contains(1))"),
     ("altered-body-landed", &[], &[REFUSED],
         "st.holders == Set() and upload(1).stage == \"gone\" and st.pages.get(at(1, 0)).body == MADE"),
     ("places-of-a-refused-upload-filled", REUSED, &[REFUSED, REFILLED], "st.index == Set(2) and hit(2)"),
@@ -237,7 +241,7 @@ const ENDED_ALONE: forms::Mutation = (
 );
 
 #[rustfmt::skip]
-const CONTROLS: [Control; 48] = [
+const CONTROLS: [Control; 50] = [
     ("acknowledged-behind-the-header-alone", ACK, &[],
         &[CERTIFIED, ONE, ALTERED, &["acknowledge(1, 0)"]],
         &[("val checked = piece(u, f).passed", "val checked = piece(u, f).claimed")]),
@@ -265,10 +269,12 @@ const CONTROLS: [Control; 48] = [
         &[CERTIFIED, ONE, ALTERED, &["end(1)"]],
         &[("val back = written and checked",
             "val back = written and checked or s.uploads.get(k._1).stage == \"ended\"")]),
-    ("failed-check-leaves-the-upload-open", "FailedCheckEndsUpload", &[],
-        &[CERTIFIED, ONE, ALTERED, &["submit(1, 0)", "settle(1, 0, false)"]],
-        &[("else ended(withUpload(left, t, {...upload(t), refuted: true}), t)",
-            "else tidy(withUpload(left, t, {...upload(t), refuted: true}))")]),
+    ("failed-check-leaves-the-upload-open", FAILED, &[],
+        &[CERTIFIED, ONE, ALTERED, &["submit(1, 0)", "settle(1, 0, false)"], SENT_LAST],
+        &[("else ended(read, t)", "else tidy(read)")]),
+    ("failed-upload-begins-again", FAILED, &[],
+        &[CERTIFIED, ONE, ALTERED, &["settle(1, 0, false)", "giveBack(1)"], ONE, SENT],
+        &[("upload(u).stage == \"none\", current", "Set(\"none\", \"gone\").contains(upload(u).stage), current")]),
     ("header-s-tag-unread", ONCE, &[],
         &[CERTIFIED, ONE, &["receive(alteredHeader(1, 0))", "submit(1, 1)"]],
         &[("val tagged = m.whole and upload(m.id).moved != \"key\"", "val tagged = upload(m.id).moved != \"key\"")]),
@@ -360,6 +366,10 @@ const CONTROLS: [Control; 48] = [
         &[SCANNED]),
     ("start-serves-a-made-first-page-by-a-scan", HIT, SHARED,
         &[CERTIFIED, ONE_APART, ALTERED, landed!("0"), ALTERED_LAST, landed!("1"), KEPT, READ], &[SCANNED]),
+    ("beside-failed-upload-listed-by-a-scan", FAILED, BESIDE,
+        &[CERTIFIED, ONE, ALTERED, landed!("0"), SENT_LAST, landed!("1"),
+            &["land(1, FIRST, false)", "settle(1, 0, false)"], KEPT, READ],
+        &[SCANNED]),
     ("beside-published-by-the-terminals-alone", LISTED, BESIDE,
         &[CERTIFIED, ONE, SENT, landed!("0"), &["terminal(1, 0)"], SENT_LAST, landed!("1"), PAGE_ENDED, PUBLISHED],
         &[ENDED_ALONE]),

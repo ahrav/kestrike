@@ -63,7 +63,7 @@ fn the_tool_lists_the_family_s_cases_last_with_the_outcomes_the_registry_pins() 
     listed_as_registered("payload", &CASES, "starting-", None);
 }
 
-const CASES: [(&str, &str); 97] = [
+const CASES: [(&str, &str); 100] = [
     ("payload-typecheck", "ok"),
     ("payload-small-safety", "ok safety"),
     ("payload-small-beside-safety", "ok safety"),
@@ -112,10 +112,6 @@ const CASES: [(&str, &str); 97] = [
         "violation unreached",
     ),
     (
-        "payload-reach-witnessPageBehindCancel",
-        "violation unreached",
-    ),
-    (
         "payload-reach-witnessBesideUnchecked",
         "violation unreached",
     ),
@@ -140,6 +136,14 @@ const CASES: [(&str, &str); 97] = [
     ("payload-run-fill-ends-well-reached", "violation runWitness"),
     ("payload-run-fill-recovered", "ok runSafety"),
     ("payload-run-fill-recovered-reached", "violation runWitness"),
+    (
+        "payload-run-first-page-lands-behind-a-cancel",
+        "ok runSafety",
+    ),
+    (
+        "payload-run-first-page-lands-behind-a-cancel-reached",
+        "violation runWitness",
+    ),
     ("payload-run-altered-body-landed", "ok runSafety"),
     (
         "payload-run-altered-body-landed-reached",
@@ -228,6 +232,10 @@ const CASES: [(&str, &str); 97] = [
     ),
     (
         "payload-control-failed-check-leaves-the-upload-open",
+        "violation FailedCheckEndsUpload",
+    ),
+    (
+        "payload-control-failed-upload-begins-again",
         "violation FailedCheckEndsUpload",
     ),
     (
@@ -353,6 +361,10 @@ const CASES: [(&str, &str); 97] = [
     (
         "payload-control-start-serves-a-made-first-page-by-a-scan",
         "violation HitReturnsItsOwnBytes",
+    ),
+    (
+        "payload-control-beside-failed-upload-listed-by-a-scan",
+        "violation FailedCheckEndsUpload",
     ),
     (
         "payload-control-beside-published-by-the-terminals-alone",

@@ -12520,10 +12520,11 @@ no device.
 their bodies' check. A DATA frame of this form carries two tags: H over the
 header and the second tag, and T over the header and the body. The owner checks
 H, claims the piece's place, sends the piece, and checks T beside the write.
-Only behind T does the piece count for an acknowledgment, the record's first
-page and the entry. The model states the order that this form needs. The PUT of
-`crates/kestrike/src/net/put.rs` checks each frame whole ahead of its claim, so
-no byte it sends to a drive is unchecked.
+Only behind T does the piece count for an acknowledgment and the entry. By
+default the record's first page leaves behind T of every piece as well, and with
+the constant `BESIDE` it leaves in the last piece's command. The model states the
+order that this form needs. The PUT of `crates/kestrike/src/net/put.rs` checks
+each frame whole ahead of its claim, so no byte it sends to a drive is unchecked.
 
 An instance is a drive of three to six pages, an object `OLD` that is on it at
 the start, and one or two uploads that take pages one after the other, two
@@ -12568,8 +12569,14 @@ by that one.
 **The packet of a piece is held by two hands**, the write and the check. It goes
 back to the receive pool once both let go, also behind a cancel and behind a
 failed write. An ended upload holds no piece, so a pass that outlives it finds
-no place, and the packet waits for it all the same. A check that does not pass is
-remembered on the upload and not on the piece's place.
+no place, and the packet waits for it all the same.
+
+**A failed check stays by the upload's own number.** A check fails by a false T,
+also where it is read behind the upload's end, or by a word that differs from the
+checksum of the pass. It ends an open upload, and that end clears the upload's
+slot. The number keeps the failure through the end, the return of the places, a
+crash and each later start. No upload with a failed check is ever listed, and
+none takes another piece.
 
 **The first page has two orders.** By default it leaves in a command of its own
 behind every piece's submit and every body's check. With `BESIDE` it leaves in
@@ -12579,7 +12586,7 @@ the default order with `BESIDE` as well. In both orders `settle` compares a
 header's word with its pass, whether the first page or the pass comes first, so
 a true T over another word lists nothing. A first page that left behind every
 check can still land behind a cancel. The model allows it, since no name lists
-that page (`witnessPageBehindCancel`).
+that page (`payload-run-first-page-lands-behind-a-cancel`).
 
 **A piece goes ahead of its check** only over places that no later load can name
 for another object. The owner's condition is the one of
@@ -12653,9 +12660,9 @@ fill. Two cases stand outside that sentence:
 | `PlaceWaitsForTerminals` | While an owner serves, a place with a write to come belongs to that write's upload. |
 | `PacketWaitsForBothHands` | No packet goes back while its write or its check holds it. |
 | `UncheckedOverNoNamed` | No page sent with a T unread goes to a place that a later load can name for another object. |
-| `FailedCheckEndsUpload` | No upload is open behind a check of its own that did not pass. |
+| `FailedCheckEndsUpload` | No upload of which a check failed is a live entry or has a row or an INSERT, and none takes a piece behind that check. |
 
-Eight of them read marks that a step leaves: what the step had to ask is computed
+Nine of them read marks that a step leaves: what the step had to ask is computed
 at the step from the state's parts, beside the condition that the step itself
 reads. So a control that changes the condition is seen at that step, whether or
 not a later read is harmed.
@@ -12663,27 +12670,27 @@ not a later read is harmed.
 ### The payload cases
 
 [The payload family](../crates/kestrike-tools/src/quint_check/payload.rs)
-declares 97 cases. A case with no recipe binds `BOUND` to 0, where the model
+declares 100 cases. A case with no recipe binds `BOUND` to 0, where the model
 counts no step, so a search that passes held its property in every state of the
 instance and not up to a depth. The last tenure of an instance serves reads
 alone.
 
 | Case | Instance | Outcome |
 |---|---|---|
-| `payload-small-safety` | `partial`, one upload, one crash, one start. | `safety`, the conjunction of the 14 properties, holds in 38,256 distinct states. |
-| `payload-small-beside-safety` | The same with `BESIDE`. | `safety` holds in 86,648. |
-| `payload-inherited-safety` | `whole`, one upload, three tenures. | `safety` holds in 265,766. |
-| `payload-inherited-beside-safety` | The same with `BESIDE`. | `safety` holds in 474,150. |
-| `payload-replace-safety` | `replace`, two uploads, two tenures. | `safety` holds in 268,926. |
-| `payload-safety` | `whole`, two uploads, three tenures. | `safety` holds in 6,629,078. |
-| `payload-beside-safety` | `whole` with `BESIDE`, two uploads, two tenures. | `safety` holds in 4,168,858. |
-| `payload-exclusion-alone` | `whole`, two uploads, two tenures. A read asks neither the first page's name nor a checksum, and every start reads each row and block whole. | `HitReturnsItsOwnBytes` holds in 979,544. |
-| `payload-identity-and-checksum-alone` | The same instance. The places of an evicted object come back at once, every piece goes ahead, and no altered body is made to match. A read asks the first page's name and each checksum. | `HitReturnsItsOwnBytes` holds in 4,455,711. |
+| `payload-small-safety` | `partial`, one upload, one crash, one start. | `safety`, the conjunction of the 14 properties, holds in 41,014 distinct states. |
+| `payload-small-beside-safety` | The same with `BESIDE`. | `safety` holds in 102,950. |
+| `payload-inherited-safety` | `whole`, one upload, three tenures. | `safety` holds in 283,951. |
+| `payload-inherited-beside-safety` | The same with `BESIDE`. | `safety` holds in 552,441. |
+| `payload-replace-safety` | `replace`, two uploads, two tenures. | `safety` holds in 287,896. |
+| `payload-safety` | `whole`, two uploads, three tenures. | `safety` holds in 9,039,731. |
+| `payload-beside-safety` | `whole` with `BESIDE`, two uploads, two tenures. | `safety` holds in 6,917,100. |
+| `payload-exclusion-alone` | `whole`, two uploads, two tenures. A read asks neither the first page's name nor a checksum, and every start reads each row and block whole. | `HitReturnsItsOwnBytes` holds in 1,404,435. |
+| `payload-identity-and-checksum-alone` | The same instance. The places of an evicted object come back at once, every piece goes ahead, and no altered body is made to match. A read asks the first page's name and each checksum. | `HitReturnsItsOwnBytes` holds in 6,030,073. |
 
-Run the first five searches, which took 77 seconds together at eight workers,
+Run the first five searches, which took 81 seconds together at eight workers,
 with the reach cases, the directed runs and the controls on every change of the
-model or of the family. The four broad searches below them took 778 of the
-family's 1,463 seconds, and the scheduled lane runs them with the rest.
+model or of the family. The four broad searches below them took 1,077 of
+the family's 1,793 seconds, and the scheduled lane runs them with the rest.
 
 A hit never returns an earlier object's first page over new bytes on either of
 the last two grounds. The second one rests on an altered body that nobody makes
@@ -12691,23 +12698,26 @@ to match: the control `eviction-queued-under-a-body-made-to-match` keeps both
 questions and serves such a body. The exclusion carries the rule against a made
 body, and the checksum carries it where a start misread the metadata.
 
-Seventeen witnesses, each checked as the inverted invariant `not(witness)`, reach
+Sixteen witnesses, each checked as the inverted invariant `not(witness)`, reach
 a fill that ends well and the same entry behind a crash; a piece written with T
 unread, and places that came back with an altered body on them; a new key, a
 revocation, a loss of ownership and a cancel between H and T, and a loss while a
 submit waits for its repeat; a first page over an eviction that is not certified,
-one behind a cancel, one in the last piece's command with a T unread, and one of
-a fill that checks first with `BESIDE`; a pass that outlives its upload while the
+one in the last piece's command with a T unread, and one of a fill that checks
+first with `BESIDE`; a pass that outlives its upload while the
 next one holds the place; a first page in a tenure whose shard record names
 another tenure; an entry that one start left out and a later one installed over
 other bytes; and a read that hands out one piece and refuses the next.
 
-Eleven directed runs, each with its `-reached` case, end where their names say:
-`fill-ends-well`, `fill-recovered`, `altered-body-landed`,
+Twelve directed runs, each with its `-reached` case, end where their names say:
+`fill-ends-well`, `fill-recovered`, `first-page-lands-behind-a-cancel`,
+`altered-body-landed`,
 `places-of-a-refused-upload-filled`, `failed-fill-keeps-the-debt`,
 `altered-body-landed-at-a-crash`, `one-place-of-two-used-again`,
 `both-halves-of-a-REPLACE-lost`, `certified-end-taken-without-an-answer`,
 `omitted-entry-read` and `beside-first-page-landed-at-a-crash`. In
+`first-page-lands-behind-a-cancel` the first page is sent behind every check, the
+upload is cancelled, and then the page lands. In
 `failed-fill-keeps-the-debt` a removal is not certified, a fill over its places
 checks first and fails, and the next fill of the same places checks first as
 well. In `both-halves-of-a-REPLACE-lost` the tail of the journal takes the new
@@ -12726,16 +12736,21 @@ A control changes one place of the model. Six do not:
   alone would refuse the other upload's pass; a client that sends the same body
   again needs no second fault;
 - `completed-write-lost-from-the-drive-s-cache` changes nothing and lands one
-  page in the drive's cache alone.
+  page in the drive's cache alone, which no search does.
+
+Every other recipe calls each step with values that a search can choose, and ends
+in no violation once its control's change is taken out.
 
 A recipe ends at the first state that breaks the property the table names, and
 its case checks that property alone. A search with no recipe on the control's
-instance also ended in the same violation for each of the 47 controls that
+instance also ended in the same violation for each of the 49 controls that
 change the model, so the search can break each of these rules by itself. Every
-control was also run against each of the other 13 properties. Four break another
-one at an earlier step:
-`header-s-word-uncompared` breaks `FirstPageInOrder` at the first page's submit,
-since the page then stands over a piece without its proof, and
+control was also run against each of the other 13 properties. Six break another
+one at an earlier step. `checksum-taken-from-the-frame`,
+`header-s-word-uncompared` and `beside-word-uncompared-behind-its-check` break
+`FailedCheckEndsUpload` where the upload takes a piece behind its wrong word, and
+the second of them breaks `FirstPageInOrder` at the first page's submit as well,
+since the page then stands over a piece without its proof.
 `eviction-queued-under-a-body-made-to-match`,
 `uncertified-eviction-s-object-served` and
 `omitted-entry-served-over-a-piece-ahead` break `UncheckedOverNoNamed` at the
@@ -12752,7 +12767,8 @@ step. A control's name stands behind `payload-control-`.
 | `packet-back-at-the-body-s-check` | The packet returns while its write holds it. | `PacketWaitsForBothHands` | |
 | `packet-back-at-the-terminal-alone` | The packet returns while its check holds it. | `PacketWaitsForBothHands` | |
 | `packet-back-at-a-cancel` | A cancel returns the packets at once. | `PacketWaitsForBothHands` | |
-| `failed-check-leaves-the-upload-open` | A failed check leaves the upload as it was. | `FailedCheckEndsUpload` | |
+| `failed-check-leaves-the-upload-open` | A failed check leaves the upload as it was, and the upload takes its next piece. | `FailedCheckEndsUpload` | |
+| `failed-upload-begins-again` | A failed check ends its upload, the places come back, and the upload begins again under its number and takes a piece. | `FailedCheckEndsUpload` | |
 | `header-s-tag-unread` | A frame is claimed with H unread. | `OneCommandAClaim` | |
 | `repeat-admitted-on-a-claimed-place` | The claim does not ask whether the place is claimed. | `OneCommandAClaim` | |
 | `place-claimed-behind-the-submit` | The write goes out ahead of the claim. | `OneCommandAClaim` | |
@@ -12782,6 +12798,7 @@ step. A control's name stands behind `payload-control-`.
 | `omitted-entry-read-with-checksum-unasked` | The read asks no checksum. | `HitReturnsItsOwnBytes` | |
 | `start-finds-records-by-a-scan` | A start also takes each page that reads as a first page, behind the replay's own removals. Every byte is genuine, and the fill was not published. | `EntryIsNamed` | `ListedIsProven` |
 | `start-serves-a-made-first-page-by-a-scan` | The same over a body made to read as a first page. | `HitReturnsItsOwnBytes` | `ListedIsProven`, `EntryIsNamed`, `EntryHoldsCheckedBytes` |
+| `beside-failed-upload-listed-by-a-scan` | With `BESIDE`, a failed check ends its upload behind the landing of its first page, and a start that also takes each page that reads as a first page lists it. | `FailedCheckEndsUpload` | `ListedIsProven`, `EntryIsNamed`, `EntryHoldsCheckedBytes`, `HitReturnsItsOwnBytes` |
 | `beside-published-by-the-terminals-alone` | With `BESIDE`, the entry waits for the terminals and for no check. Every byte is genuine. | `ListedIsProven` | |
 | `beside-altered-body-served-by-the-terminals-alone` | The same with an altered body. | `HitReturnsItsOwnBytes` | `ListedIsProven`, `EntryHoldsCheckedBytes` |
 | `beside-Publish-names-a-written-record` | With `BESIDE`, a Publish names a record whose writes all ended. Every byte is genuine. | `ListedIsProven` | |
