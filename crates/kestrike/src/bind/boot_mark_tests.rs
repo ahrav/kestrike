@@ -699,15 +699,18 @@ fn a_name_that_is_no_process_s_aside_name_refuses_no_start() {
     assert_eq!(state.entries(), before);
 }
 
-/// REFUSED-BY-BOOT reads a process's aside name in any ASCII case: a directory that folds case resolves each
-/// such spelling to the entry a removal's name reaches, and a directory can hold an entry under another case
-/// than a removal wrote. Under the name in upper case the running boot's id refuses the start in the entry's
+/// REFUSED-BY-BOOT reads a process's aside name in any ASCII case: a directory that folds ASCII case resolves
+/// each such spelling to the entry a removal's name reaches, and a directory can hold an entry under another
+/// case than a removal wrote. Under the name in upper case the running boot's id refuses the start in the entry's
 /// own spelling, and so do bytes of no id under the name in mixed case, each with the entry as it stood;
 /// another boot's id under the upper-case name admits the start and stays. A name that differs from the form
 /// by more than ASCII case is none: in upper case the id 0, the record writer's staging name, another
-/// record's aside name and the aside name with a period behind it refuse no start. A matcher that compares
-/// the listed spelling byte for byte admits beside the first two entries and fails it, and so does one that
-/// drops a trailing period ahead of its match.
+/// record's aside name and the aside name with a period behind it refuse no start, and neither do two
+/// spellings with a character outside ASCII, a long s in the mark's name and a joiner inside the suffix.
+/// Those two rows hold the matcher's bound and show nothing of how a directory that folds names resolves
+/// such a spelling. A matcher that compares the listed spelling byte for byte admits beside the first two
+/// entries and fails it, and so do one that drops a trailing period ahead of its match, one that folds
+/// beyond ASCII and one that passes over bytes outside ASCII.
 #[test]
 fn an_aside_name_stored_in_another_ascii_case_is_judged_as_the_mark_is() {
     let state = State::new();
@@ -728,6 +731,8 @@ fn an_aside_name_stored_in_another_ascii_case_is_judged_as_the_mark_is() {
         ("CELL-UNSTOPPED.TMP", BOOT, "ok".to_owned()),
         ("CELL-IDENTITY.4242.ASIDE", BOOT, "ok".to_owned()),
         ("CELL-UNSTOPPED.4242.ASIDE.", BOOT, "ok".to_owned()),
+        ("cell-un\u{17f}topped.4242.aside", BOOT, "ok".to_owned()),
+        ("cell-unstopped.4242.asi\u{200d}de", BOOT, "ok".to_owned()),
     ];
     let (mut seen, mut expected) = (Vec::new(), Vec::new());
     for (name, held, answer) in rows {

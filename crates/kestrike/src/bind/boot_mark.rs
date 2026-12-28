@@ -221,7 +221,10 @@ fn aside() -> OsString {
 /// Whether `name` has the form of a name that a removal renames the mark's entry to: the form of [`aside`]
 /// with a `u32` above 0 in the id's place, spelled as a process writes its own. The form is read in any
 /// ASCII case: a name is an aside name where it reads `cell-unstopped.<pid>.aside` in any ASCII case, as a
-/// directory that folds case resolves it, and a name that differs from that by more than ASCII case is none.
+/// directory that folds ASCII case resolves it, and a name that differs from that by more than ASCII case is
+/// none. A directory that equates names by a further rule, a Unicode case fold among them, can resolve a
+/// removal's name to an entry under another spelling: the matcher passes over that entry, and the admission
+/// does not judge it.
 /// The name alone is read: no process is asked for, since the process that left an entry may have ended.
 fn set_aside(name: &[u8]) -> bool {
     let name = name.to_ascii_lowercase();
