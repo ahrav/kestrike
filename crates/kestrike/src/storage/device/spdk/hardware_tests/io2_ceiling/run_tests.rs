@@ -489,6 +489,17 @@ fn the_line_of_a_refused_print_waits_in_the_caller_s_queue() {
     ended_at_once(id, refused, "characterize: standard output: BrokenPipe\n");
 }
 
+/// A print's thread that unwinds out of a write sends no result. A driver that reads its silence as a print not yet taken pauses under both locks up to the bound's hour, and here it pauses and says the bound's line. The write unwinds past the panic hook, whose own line would stand beside the command's.
+#[test]
+fn a_print_whose_thread_leaves_no_result_is_waited_for_no_further() {
+    let id = concat!(
+        "storage::device::spdk::hardware_tests::io2_ceiling::run_tests::",
+        "a_print_whose_thread_leaves_no_result_is_waited_for_no_further",
+    );
+    let line = "characterize: the print's thread ended ahead of the whole print, so what standard output took is no result\n";
+    ended_at_once(id, || std::panic::resume_unwind(Box::new(())), line);
+}
+
 /// A table that no run can print is refused with exit 2 ahead of every read of a variable, so no volume is written for it: one of no row, one with an id that is not made of small letters, digits and hyphens or that stands twice, and one that names a figure the judge does not print. Each figure of the judge's recorded lines passes, under two ids as well, and a run over the stand-in prints each of them.
 #[test]
 fn a_table_that_no_run_can_print_is_refused_ahead_of_the_admission() {

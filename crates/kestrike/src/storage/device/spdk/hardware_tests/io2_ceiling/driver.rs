@@ -2,7 +2,7 @@
 
 use std::ffi::OsString;
 use std::io::Write;
-use std::sync::mpsc;
+use std::sync::mpsc::{self, TryRecvError};
 
 use super::super::cell::inputs::USAGE;
 use super::super::cell::measure::{MARK_PAUSE, clock_us, inside, tagged};
@@ -37,7 +37,7 @@ pub(super) fn lines_written(ended: &Ended, out: &mut impl Write) -> std::io::Res
     tagged(out, "RECORD", &ended.record.to_string())
 }
 
-/// Prints `ended` on `out` beside `hold`, which writes the mark of an unproven end until it stands, and gives the exit: the end's own, or 1 where a write fails, where no thread starts for the print, and where the print is not whole [`PRINT_WAIT_US`] behind the hold's end by `clock`, which is read ahead of each look with a `pause` between two. Of each of the three it says one line on the caller's thread, whose queue keeps it until the locks are free. The hold has no bound. A print that is not taken keeps its thread, which ends with the process and holds no lock.
+/// Prints `ended` on `out` beside `hold`, which writes the mark of an unproven end until it stands, and gives the exit: the end's own, or 1 where a write fails, where no thread starts for the print, where that thread ends with no result, which ends the wait at once, and where the print is not whole [`PRINT_WAIT_US`] behind the hold's end by `clock`, which is read ahead of each look with a `pause` between two. Of each of the four it says one line on the caller's thread, whose queue keeps it until the locks are free. The hold has no bound. A print that is not taken keeps its thread, which ends with the process and holds no lock.
 pub(super) fn reported(
     ended: Ended,
     mut out: impl Write + Send + 'static,
@@ -60,6 +60,9 @@ pub(super) fn reported(
             let late = !inside(clock(), bound);
             match taken.try_recv() {
                 Ok(wrote) => break wrote.or_else(refused),
+                Err(TryRecvError::Disconnected) => {
+                    break Err("the print's thread ended ahead of the whole print, so what standard output took is no result".to_owned());
+                }
                 Err(_) if late => {
                     let seconds = PRINT_WAIT_US / 1_000_000;
                     break Err(format!(
