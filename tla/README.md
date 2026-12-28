@@ -667,23 +667,24 @@ configurations; `recovery-replacement`, `recovery-fence`, `NoVisibleSuccessor`,
 `successor-before-exclusion`, `ack-before-exclusion`, `NoReleasedProtection`
 and `reuse-protected-extent` run as checked cases
 without catalog credit, since they rest on the replacement and
-exclusion decisions and the qualified persistence profile. `XBeforeV` has
-an instance under the replacement configuration alone; the default, the
-two-invalidation and the fence configurations check it vacuously (no bound
-label with a different published root is reachable there, as a probe
-showed); the positive run `recovery-replacement` reaches the conjunct and
-passes `Safety`; the witness `NoVisibleSuccessor` fails its own witness
+exclusion decisions and the qualified persistence profile. In the unmutated
+model, `XBeforeV` has an instance under the replacement configuration alone;
+the default, the two-invalidation and the fence configurations check it
+vacuously (no bound label with a different published root is reachable there,
+as a probe showed); the positive run `recovery-replacement` reaches the
+conjunct and passes `Safety`; the witness `NoVisibleSuccessor` fails its own witness
 property while `Safety` is checked. These two and `successor-before-exclusion`
 run without catalog credit until the replacement decision is accepted. Two
 mutations are checked against `XBeforeV`: `successor-before-exclusion` under
 the replacement configuration and `recover-unpublished-successor` under the
 default one, which the catalog credits. The second makes the change of
-`recover-unpublished`, a `Recover` that binds any unexcluded durable record.
-Its counterexample ends at `Recover`: two records of one label land, the first
-publishes and is invalidated live, the replay past that invalidation skips the
-first, and recovery binds the second, unpublished one while the first's root
-is published and not excluded. So a credited case shows that `XBeforeV` can
-fail, and no credited positive run reaches a state that it constrains.
+`recover-unpublished`: it removes the publication filter of `Recover` and keeps
+the floor, replay and uniqueness checks. Its counterexample ends at `Recover`:
+two records of one label land, the first publishes and is invalidated live, and
+`Replay` moves the cursor to 1. `Recover` then skips the first record and binds
+the second, unpublished one, the sole eligible record of the label, while the
+first's root is published and not excluded. So a credited case shows that
+`XBeforeV` can fail, and no credited positive run reaches a state that it constrains.
 Exhausting the generations halts the owner with its queued writes still queued.
 
 Three abstractions bound what the freshness, issue and reuse checks claim.
@@ -751,9 +752,13 @@ record, and the ghost cursor catches it where the feed cannot.
 `AdmitAuthorized` has a second mutation, `recover-late-landing`, in which
 `Recover` takes every unexcluded durable record for published once a write of
 the dead incarnation landed behind the crash: its counterexample holds
-`OldLand` ahead of `Recover`, which binds an unpublished record. While the
-first incarnation runs, `old.q` is empty, so no write of an earlier process
-lands ahead of the crash. The model holds no attempt counter `E`.
+`OldLand` ahead of `Recover`, which binds an unpublished record. The model has
+one initial state and no attempt counter `E`, so this case is its one analogue
+of an outside write ahead of a decision: the write is `OldLand` and the
+decision `Recover`. The case excludes a run with no old landing before
+recovery: there the changed `Recover` binds what the model's binds. No old
+landing before the crash is a separate condition, which every run meets, since
+`old.q` is empty until `Crash`.
 `ExcludedStayOut` has a second mutation, `exclude-keeps-binding`, in which
 `Exclude` keeps the excluded root's binding: it breaks the first part, that
 a bound root is not excluded, while `crash-clears-exclusions` breaks the
