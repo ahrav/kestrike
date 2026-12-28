@@ -20,6 +20,11 @@ use super::geometry::DeviceGeometry;
 use super::identify::AttachFacts;
 use super::table::{TableError, check_geometry};
 use crate::bind::DeviceKind;
+use crate::failover::records::UNIT_ENTRIES;
+
+/// The most slots one walk turn of a capture pass visits, whatever the device kind.
+pub(crate) const WALK_SLOTS_MOST: u32 = 10 * UNIT_ENTRIES as u32;
+const _: () = assert!(WALK_SLOTS_MOST == 410);
 
 /// The bounds [`Volume::attach`](crate::storage::Volume::attach) takes from its storage, its arena and its table
 /// depth.
@@ -257,6 +262,15 @@ impl AttachShape {
         match kind {
             DeviceKind::Nvme => 256,
             DeviceKind::Ebs | DeviceKind::Hdd => 64,
+        }
+    }
+
+    /// The slots one walk turn of a capture pass visits on a device of `kind`: the entries of ten checkpoint units
+    /// on an instance NVMe drive and of one unit on a volume and on a rotating disk.
+    pub(crate) const fn walk_slots(kind: DeviceKind) -> u32 {
+        match kind {
+            DeviceKind::Nvme => WALK_SLOTS_MOST,
+            DeviceKind::Ebs | DeviceKind::Hdd => UNIT_ENTRIES as u32,
         }
     }
 

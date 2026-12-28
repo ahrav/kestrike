@@ -9,13 +9,13 @@ use std::sync::atomic::Ordering;
 use super::{
     ALLOWANCE, JUDGE, LAB, LINES, Plan, READS, READS_FROM, REFUSED, Round, Stepping, Volume, WORDS,
     configured, cpus, get, journal_at_rest, media, nvme_facts, planned, planned_on, put,
-    single_reach_served, six_keys, tenure_by_margin, tenure_under,
+    single_reach_served, six_keys, tenure, tenure_by_margin, tenure_under,
 };
 use crate::bind::DeviceKind;
 use crate::failover::fresh::tests as fresh_tests;
 use crate::failover::fresh::tests::volume_record;
 use crate::failover::planned::ExitKind;
-use crate::failover::records::{Reach, VolumeRecord};
+use crate::failover::records::{Reach, VolumeRecord, delta_blocks};
 use crate::failover::single_reach::tests::{created, first_generation, single};
 use crate::failover::takeover::tests::{d_host, designate};
 use crate::host::config::Config;
@@ -574,7 +574,8 @@ fn a_roll_waits_for_the_reader_s_judgment_and_a_reader_that_ended_holds_it() {
     );
 }
 #[test]
-fn the_plan_s_owner_on_a_disk_of_one_host_rolls_at_its_journals_end_and_takes_changes_behind_it() {
+fn the_plan_s_owner_on_a_disk_of_one_host_goes_past_its_journals_end_with_no_roll_and_restarts_warm()
+ {
     let config = Config {
         volume_bytes: 1 << 24,
         object_bytes: 253_888,
@@ -591,25 +592,47 @@ fn the_plan_s_owner_on_a_disk_of_one_host_rolls_at_its_journals_end_and_takes_ch
         media: media(config.volume_bytes),
         registry: shared_table(Vec::new()),
     };
-    let served = |role: Role, paced: (u64, u64), cut: Cut| {
+    let served = |role: Role, script: &mut dyn for<'r, 'm> FnMut(&mut Round<'r, 'm>)| {
         let device = (DeviceKind::Nvme, nvme_facts(config.volume_bytes));
-        let run = |script: &mut dyn for<'r, 'm> FnMut(&mut Round<'r, 'm>)| {
-            let held = (role, &volume);
-            single_reach_served(device, &plan, config.volume_bytes, held, Some(LAB), script)
-        };
+        let (held, serving) = ((role, &volume), (2, Some(LAB)));
+        single_reach_served(device, &plan, config.volume_bytes, held, serving, script)
+    };
+    let changed = |role: Role, paced: (u64, u64), cut: Cut| {
+        let run = |script: &mut dyn for<'r, 'm> FnMut(&mut Round<'r, 'm>)| served(role, script);
         stream_of(config.keys_max, &volume, paced, (cut, 1), run)
     };
-    let first = served(Role::Fresh, (0, 1), Cut::Never);
-    assert_eq!(first.exit, Exit::Rerun(Rerun::Planned));
-    let started = first.first_start_us.expect("the roll started");
-    assert!(
-        (LEAST_US..LEAST_US + 2_000_000).contains(&started),
-        "the roll starts a least period behind the open, and within two seconds of it: {started}"
+    let first = changed(Role::Fresh, (0, 1), Cut::At(LEAST_US + 5_000_000));
+    assert_eq!(first.exit, Exit::Stopped);
+    assert_eq!(
+        (first.started.len(), first.first_start_us),
+        (0, None),
+        "no roll starts through the least period and five seconds behind it"
     );
-    assert_eq!(volume.shard().standby, None);
-    let second = served(Role::Restart, (1_000, 1), Cut::Published(6));
-    assert_eq!(second.exit, Exit::Stopped);
-    assert_eq!(second.last_published_version.len(), 6);
+    let (record, region) = (volume.shard(), delta_blocks(&plan.layout()));
+    assert!(
+        record.cut > 2 * region,
+        "premise: the tenure took its {region} delta blocks again: {}",
+        record.cut
+    );
+    assert_eq!(record.standby, None);
+    let wanted: Vec<(u64, u64)> = first.last_published_version.into_iter().collect();
+    assert_eq!(wanted.len(), 6);
+    let (mut fetch, mut read) = (None, Vec::new());
+    let script = &mut |round: &mut Round<'_, '_>| {
+        let Some(&(n, _)) = wanted.get(read.len()) else {
+            round.stop.store(true, Ordering::Relaxed);
+            return;
+        };
+        read.extend(get(&mut round.clients[0], &mut fetch, key(n), round.now));
+    };
+    assert_eq!(served(Role::Restart, script), Exit::Stopped);
+    let expected: Vec<_> = (wanted.iter())
+        .map(|&(n, version)| (Fetched::Complete, object(n, version)))
+        .collect();
+    assert!(read == expected, "a published object is not served");
+    let third = changed(Role::Restart, (1 << 32, 1), Cut::Published(6));
+    assert_eq!(third.exit, Exit::Stopped);
+    assert_eq!(third.last_published_version.len(), 6);
 }
 
 #[test]
@@ -633,6 +656,39 @@ fn the_plan_s_next_start_states_the_owner_s_bytes_the_duties_stated_last_and_its
     let single = planned_on(&six_keys(), DeviceKind::Nvme).expect("the configuration plans");
     let mut next = Next::of(&single, super::hosted(&single, &std::rc::Rc::default()));
     assert_eq!(next.next_start().reservation, None);
+}
+
+#[test]
+fn a_tenure_whose_records_fill_their_bytes_behind_its_last_slot_rolls_and_no_sooner() {
+    const ROOM: u64 = 4_087_460 / 73;
+    roll_tests::reset();
+    let config = Config {
+        endpoint: OWNER.endpoint,
+        keys_max: 4096,
+        ..configured()
+    };
+    let plan = planned(&config).expect("the sizing plans");
+    let volume = Volume::fresh(&plan, config.volume_bytes);
+    designate(&volume.store, Some(d_host()));
+    let (mut taken, mut rounds, mut open) = (0_u64, 0_u64, false);
+    let script = &mut |round: &mut Round<'_, '_>| {
+        rounds += 1;
+        if !open {
+            open = rounds % 50 == 0 && super::opened(&volume);
+            return;
+        }
+        for _ in 0..8 {
+            let appended = round.storage.probe_append(round.now * 1_000);
+            taken += u64::from(matches!(appended, Some(Ok(_))));
+        }
+    };
+    let fresh = (Role::Fresh, &volume);
+    let (exit, _) = tenure(&plan, config.volume_bytes, fresh, (1, true), script);
+    assert_eq!(exit, Exit::Rerun(Rerun::Planned));
+    assert!(
+        (3 * ROOM..=4 * ROOM).contains(&taken),
+        "{taken} REMOVEs of 73 bytes: four checkpoint slots give four rooms of {ROOM} at the most"
+    );
 }
 
 const MARGIN: u64 = 32;
