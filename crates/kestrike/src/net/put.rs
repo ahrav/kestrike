@@ -2861,7 +2861,7 @@ fn receive_status(error: ReceiveError) -> Status {
     match error {
         ReceiveError::Closed => Status::Closed,
         ReceiveError::Revoked | ReceiveError::Bootstrapping => Status::Contended,
-        ReceiveError::Refused(_) => Status::DeviceError,
+        ReceiveError::Refused(_) | ReceiveError::Refuted => Status::DeviceError,
         ReceiveError::Budget(_) | ReceiveError::PoolExhausted | ReceiveError::TableFull => {
             Status::StoragePressure
         }

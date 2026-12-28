@@ -3408,3 +3408,52 @@ fn a_refused_write_list_returns_its_buffer_and_leaves_every_reference_with_the_c
     assert!(arena.release().is_ok());
     assert!(other.release().is_ok());
 }
+
+#[test]
+fn a_write_list_refused_for_the_reservation_share_keeps_the_share_s_slots() {
+    use crate::storage::gate_fixture;
+    use crate::storage::volume_fixture::{attached, config_for};
+    let arena = gate_fixture::arena();
+    let (disk, control) = attached(config_for(7));
+    let (disk, _registry) = gate_fixture::reserving(disk);
+    let mut table = CommandTable::new(disk, &arena, 4, &mut EngineBudget::new(usize::MAX))
+        .map_err(|(error, _)| error)
+        .unwrap();
+    table.admit_medium(&crate::storage::Fenced::assumed_for(gate_fixture::own()));
+    for at in 0..2 {
+        let buffer = arena.acquire(PoolKind::ReadResponse).unwrap();
+        let range = DeviceRange::new(at * 4096, 4096).unwrap();
+        assert!(table.submit_read(buffer, range).is_ok());
+    }
+    assert_eq!(
+        table.report().free_slots,
+        2,
+        "premise: the free slots are the two of the reservation share"
+    );
+    let packet = arena.acquire(PoolKind::ReadResponse).unwrap();
+    let mut holds = vec![packet.source(4096..8192).unwrap().hold().unwrap()];
+    let two = DeviceRange::new(0, 2 * 4096).unwrap();
+    let mut lead = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+    for round in 0..2 {
+        let calls = control.driver_calls();
+        let (buffer, refusal) = refused(table.submit_write_list(lead, 4096, &mut holds, 0..0, two));
+        lead = buffer;
+        assert_eq!(refusal, Refusal::TableFull { abandoned: 0 }, "{round}");
+        let report = table.report();
+        assert_eq!(
+            (report.free_slots, report.pending, holds.len()),
+            (2, 2, 1),
+            "round {round}: the refused list takes no slot and keeps its reference"
+        );
+        assert_eq!(control.driver_calls(), calls, "round {round}");
+    }
+    let report = super::ReservationCommand::Report { not_before: 0 };
+    assert!(
+        table.submit_reservation(report, 0).is_ok() && table.submit_reservation(report, 1).is_ok(),
+        "the share's two commands find their slots"
+    );
+    control.tick(64);
+    let mut out = Vec::with_capacity(4);
+    table.poll(&mut out);
+    drop((out, holds, lead, table, packet));
+}

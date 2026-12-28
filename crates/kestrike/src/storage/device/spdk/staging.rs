@@ -29,7 +29,7 @@ use super::certify::{self, Record};
 
 const NO_READ: (u64, u64) = (u64::MAX, u64::MAX);
 
-pub(crate) const LIST_PIECES: usize = 32;
+pub(crate) const LIST_PIECES: usize = crate::storage::device::LIST_HOLDS + 2;
 
 /// The staging state. Native callbacks reach it through the pointers in the
 /// per-record contexts while the driver is inside a native call, so the

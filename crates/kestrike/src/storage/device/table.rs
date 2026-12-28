@@ -961,7 +961,7 @@ impl<'a, D: Disk> CommandTable<'a, D> {
             return Err(Rejected { buffer, refusal });
         }
         let full = self.free.len() as u32 + self.reservation_pending <= self.reservation_share;
-        let Some(slot) = self.free.pop().filter(|_| !full) else {
+        let Some(slot) = (!full).then(|| self.free.pop()).flatten() else {
             let refusal = Refusal::TableFull {
                 abandoned: self.abandoned,
             };

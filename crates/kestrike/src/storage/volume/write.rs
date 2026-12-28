@@ -647,7 +647,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
 
     pub(crate) fn unlend(&mut self, set: WriteSet, run: usize, buffer: &mut Buffer<'a>, at: usize) {
         let Some(pair) = self.lending.pair(set) else {
-            return;
+            unreachable!("a segment with a lent run belongs to a write set that holds a pair")
         };
         let mut at = at;
         let run = &mut self.lending.pairs[pair].runs[run];
@@ -660,13 +660,15 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     }
 
     pub(super) fn return_ended_lent(&mut self) {
-        if self.lending.live == 0 {
-            return;
-        }
+        let mut held = self.lending.live;
         for pair in 0..self.lending.pairs.len() {
+            if held == 0 {
+                break;
+            }
             let Some(set) = self.lending.pairs[pair].set else {
                 continue;
             };
+            held -= 1;
             let live = (self.writes.get(set.slot, set.generation)).is_some_and(|record| {
                 !fill::ended(record.attempt.load(Ordering::Relaxed), record.serial)
             });
