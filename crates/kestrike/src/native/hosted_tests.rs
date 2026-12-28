@@ -665,7 +665,10 @@ fn a_start_s_words_give_the_configuration_and_each_malformed_word_is_refused() {
         assert!(refused.starts_with(name), "{name} {value}: {refused}");
     }
     let named = with("--pool", "packets:8x16384").unwrap_err();
-    assert_eq!(named, "--pool does not take \"packets:8x16384\"");
+    assert_eq!(
+        named,
+        "--pool takes <kind>:<count>x<bytes> with a kind the usage names, not \"packets:8x16384\""
+    );
     let line = |words: &[&str]| parse(words.iter().map(OsString::from));
     for refused in [
         &[][..],
@@ -716,7 +719,9 @@ fn each_deadline_word_takes_one_second_to_one_day_and_refuses_a_value_outside_th
         for outside in ["0", "1", "999", "86400001", "18446744073709551615"] {
             assert_eq!(
                 parsed_with(name, outside),
-                Err(format!("{name} does not take \"{outside}\""))
+                Err(format!(
+                    "{name} takes 1000 to 86400000 in decimal digits with no sign and no leading zero, not \"{outside}\""
+                ))
             );
         }
         for (inside, millis) in [("1000", 1_000), ("86400000", 86_400_000)] {
@@ -734,29 +739,38 @@ fn each_deadline_word_takes_one_second_to_one_day_and_refuses_a_value_outside_th
 
 #[test]
 fn each_number_of_the_client_s_words_is_read_in_its_one_decimal_spelling() {
+    // Each number word with a value it takes and the range its refusal states, written here by hand: the range's two ends are read as values, and the number above its top is refused, so a sentence that states another range than the word's reader takes fails the case.
     let numbers = [
-        ("--shard", "7"),
-        ("--principal", "3089"),
-        ("--endpoint", "14745601"),
-        ("--slots", "1"),
-        ("--idle-sleep-us", "50000"),
-        ("--node", "0"),
-        ("--reserve", "2"),
-        ("--descriptors", "6"),
-        ("--batch", "4"),
-        ("--port", "7000"),
-        ("--engine-bytes", "16777216"),
-        ("--recovery-ms", "60000"),
-        ("--teardown-ms", "45000"),
+        ("--shard", "7", "0 to 4294967295"),
+        ("--principal", "3089", "0 to 4294967295"),
+        ("--endpoint", "14745601", "0 to 4294967295"),
+        ("--slots", "1", "0 to 4294967295"),
+        ("--idle-sleep-us", "50000", "0 to 18446744073709551615"),
+        ("--node", "0", "0 to 1023"),
+        ("--reserve", "2", "0 to 4294967295"),
+        ("--descriptors", "6", "0 to 4294967295"),
+        ("--batch", "4", "0 to 65535"),
+        ("--port", "7000", "0 to 65535"),
+        ("--engine-bytes", "16777216", "0 to 18446744073709551615"),
+        ("--recovery-ms", "60000", "1000 to 86400000"),
+        ("--teardown-ms", "45000", "1000 to 86400000"),
     ];
-    for (name, canonical) in numbers {
+    for (name, canonical, range) in numbers {
+        let refused = |other: &str| {
+            Err(format!(
+                "{name} takes {range} in decimal digits with no sign and no leading zero, not \"{other}\""
+            ))
+        };
         assert!(parsed_with(name, canonical).is_ok(), "{name} {canonical}");
         for other in [format!("+{canonical}"), format!("0{canonical}")] {
-            assert_eq!(
-                parsed_with(name, &other),
-                Err(format!("{name} does not take \"{other}\""))
-            );
+            assert_eq!(parsed_with(name, &other), refused(&other));
         }
+        let (bottom, top) = range.split_once(" to ").unwrap();
+        for end in [bottom, top] {
+            assert!(parsed_with(name, end).is_ok(), "{name} {end}");
+        }
+        let above = (top.parse::<u128>().unwrap() + 1).to_string();
+        assert_eq!(parsed_with(name, &above), refused(&above));
     }
     let Ok(Step::Start(_, start)) = parsed_with("--idle-sleep-us", "0") else {
         panic!("--idle-sleep-us takes 0");
@@ -773,9 +787,13 @@ fn each_number_of_the_client_s_words_is_read_in_its_one_decimal_spelling() {
         ("--peer", "010.0.2.7:9000"),
     ];
     for (name, other) in parts {
+        let form = match name {
+            "--pool" => "<kind>:<count>x<bytes> with a kind the usage names",
+            _ => "<IPv4>:<port>",
+        };
         assert_eq!(
             parsed_with(name, other),
-            Err(format!("{name} does not take \"{other}\""))
+            Err(format!("{name} takes {form}, not \"{other}\""))
         );
     }
     let request = |seed: &str, limit: &str| {
@@ -784,13 +802,126 @@ fn each_number_of_the_client_s_words_is_read_in_its_one_decimal_spelling() {
     };
     assert!(matches!(request("7", "1000"), Ok(Step::Ask { .. })));
     for (seed, limit, named) in [
-        ("+7", "1000", "--seed does not take \"+7\""),
-        ("07", "1000", "--seed does not take \"07\""),
-        ("7", "+1000", "--limit-ms does not take \"+1000\""),
-        ("7", "01000", "--limit-ms does not take \"01000\""),
+        (
+            "+7",
+            "1000",
+            "--seed takes 0 to 4294967295 in decimal digits with no sign and no leading zero, not \"+7\"",
+        ),
+        (
+            "07",
+            "1000",
+            "--seed takes 0 to 4294967295 in decimal digits with no sign and no leading zero, not \"07\"",
+        ),
+        (
+            "7",
+            "+1000",
+            "--limit-ms takes 1 to 18446744073709551615 in decimal digits with no sign and no leading zero, not \"+1000\"",
+        ),
+        (
+            "7",
+            "01000",
+            "--limit-ms takes 1 to 18446744073709551615 in decimal digits with no sign and no leading zero, not \"01000\"",
+        ),
     ] {
         assert_eq!(request(seed, limit), Err(named.to_owned()));
     }
+}
+
+/// A line that leaves out words of its step is refused once, by one sentence that names each of them in the usage's order, and a word whose value was left out is named itself: the word behind it is a word of the step and no value. A reader that named the first absent word alone would ask for one run a word, and one that took the next word for the value would name a value as the word at fault.
+#[test]
+fn a_refused_line_names_every_word_it_leaves_out_and_the_word_that_lacks_its_value() {
+    let good = words("serve", Path::new("/var/lib/kestrike/client/state"), ROUTED);
+    let without = |names: &[&str]| {
+        let mut words = good.clone();
+        for name in names {
+            let at = words.iter().position(|word| word == name).unwrap();
+            words.drain(at..at + 2);
+        }
+        parse(words)
+    };
+    assert_eq!(without(&["--shard"]), Err("--shard is required".to_owned()));
+    assert_eq!(
+        without(&["--no-iommu", "--shard", "--page", "--node", "--slots"]),
+        Err("--shard, --slots, --page, --node and --no-iommu are required".to_owned())
+    );
+    let line = |words: &[&str]| parse(words.iter().map(OsString::from));
+    assert_eq!(
+        line(&["put", "--state", "/s", "--cycle", "0"]),
+        Err("--seed, --place and --limit-ms are required".to_owned())
+    );
+    assert_eq!(
+        line(&["check", "requests", "--seed", "7"]),
+        Err("--state, --cycle, --threads and --gets are required".to_owned())
+    );
+    assert_eq!(
+        line(&["stop", "--", "true"]),
+        Err("--state is required".to_owned())
+    );
+    let mut forgotten = good.clone();
+    let shard = forgotten.iter().position(|word| word == "--shard").unwrap();
+    forgotten.remove(shard + 1);
+    assert_eq!(parse(forgotten), Err("--shard takes a value".to_owned()));
+    assert_eq!(
+        line(&["fill", "--state", "/s", "--seed", "--limit-ms", "1000"]),
+        Err("--seed takes a value".to_owned())
+    );
+}
+
+/// The sentence that refuses a request word's value states the range the word takes, each written here by hand, and the value at each end of that range is read.
+#[test]
+fn a_request_word_s_refusal_states_the_range_it_takes() {
+    let line = |words: &[&str]| parse(words.iter().map(OsString::from));
+    let digits = "in decimal digits with no sign and no leading zero";
+    let put = |place: &str| {
+        let limit = ["--limit-ms", "1000"];
+        let head = ["put", "--state", "/s", "--seed", "7", "--cycle", "0"];
+        line(&[&head[..], &["--place", place][..], &limit[..]].concat())
+    };
+    assert!(put("0").is_ok() && put("154").is_ok());
+    assert_eq!(
+        put("155"),
+        Err(format!("--place takes 0 to 154 {digits}, not \"155\""))
+    );
+    let threaded = |threads: &str, gets: &str| {
+        let head = ["concurrent-gets", "--state", "/s", "--seed", "7"];
+        let shape = ["--threads", threads, "--gets", gets, "--limit-ms", "1000"];
+        line(&[&head[..], &shape[..]].concat())
+    };
+    assert!(threaded("1", "1").is_ok() && threaded("8", "8").is_ok());
+    assert!(threaded("8", "4294967295").is_ok());
+    for threads in ["0", "9"] {
+        assert_eq!(
+            threaded(threads, "9"),
+            Err(format!(
+                "--threads takes 1 to 8 {digits}, not \"{threads}\""
+            ))
+        );
+    }
+    assert_eq!(
+        threaded("4", "3"),
+        Err(format!(
+            "--gets takes the count of --threads or more, up to 4294967295, {digits}, not \"3\""
+        ))
+    );
+    let loaded = |gets: &str| {
+        let head = ["loaded-stop", "--state", "/s", "--seed", "7"];
+        line(&[&head[..], &["--gets", gets, "--limit-ms", "1000"][..]].concat())
+    };
+    assert!(loaded("1").is_ok() && loaded("7").is_ok());
+    for gets in ["0", "8"] {
+        assert_eq!(
+            loaded(gets),
+            Err(format!("--gets takes 1 to 7 {digits}, not \"{gets}\""))
+        );
+    }
+    let fill = |limit: &str| line(&["fill", "--state", "/s", "--seed", "7", "--limit-ms", limit]);
+    assert!(fill("1").is_ok() && fill("18446744073709551615").is_ok());
+    assert_eq!(
+        fill("0"),
+        Err(format!(
+            "--limit-ms takes 1 to 18446744073709551615 {digits}, not \"0\""
+        ))
+    );
 }
 
 #[test]

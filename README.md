@@ -26,10 +26,12 @@ is the file of `kestrike-owner`. Of these programs, `kestrike-bind`,
 `kestrike-record` and `kestrike-soak` answer `--help` and exit 0, with the text
 of `crates/kestrike/help/kestrike-bind.md`, of
 `crates/kestrike/help/kestrike-record.txt` and of
-`crates/kestrike/help/kestrike-soak.txt`. `kestrike-soak` takes a run's inputs
+`crates/kestrike/help/kestrike-soak.txt`. `kestrike-client` answers `--help`
+with its usage, which names the words of each step, and exits 0 as well.
+`kestrike-soak` takes a run's inputs
 from environment variables and reads its command line ahead of them, so with
 `--help` as its only argument it starts no run, whichever variables are set.
-Run the same way, `kestrike-client`, `kestrike-inspect`, `kestrike-measure` and
+Run the same way, `kestrike-inspect`, `kestrike-measure` and
 `kestrike-owner` each print one line or their usage and exit 2. The header
 `crates/kestrike-c/include/kestrike.h` states the C interface's calls, and
 [docs/agents/c-interface.md](docs/agents/c-interface.md) states what else a

@@ -200,10 +200,11 @@ impl Ask {
         if words.rest.is_some() {
             return Err(format!("{step} takes no words behind --"));
         }
-        let seed = || words.parsed("--seed", number::<u32>);
+        let seed = || words.parsed("--seed", digits!("0 to 4294967295"), number::<u32>);
         let limit = || {
             let millis = |text: &str| number::<u64>(text).filter(|millis| *millis > 0);
-            (words.parsed("--limit-ms", millis)).map(Duration::from_millis)
+            let form = digits!("1 to 18446744073709551615");
+            (words.parsed("--limit-ms", form, millis)).map(Duration::from_millis)
         };
         Ok(match step {
             "fill" => Self::Fill {
@@ -212,8 +213,8 @@ impl Ask {
             },
             "put" => Self::Put {
                 seed: seed()?,
-                cycle: words.parsed("--cycle", number)?,
-                place: words.parsed("--place", |place| {
+                cycle: words.parsed("--cycle", digits!("0 to 4294967295"), number)?,
+                place: words.parsed("--place", digits!("0 to 154"), |place| {
                     number(place).filter(|place| *place <= PUT_LAST - PUT_FIRST)
                 })?,
                 limit: limit()?,
@@ -238,7 +239,7 @@ impl Ask {
             }
             "loaded-stop" => Self::LoadedStop {
                 seed: seed()?,
-                gets: words.parsed("--gets", |gets| {
+                gets: words.parsed("--gets", digits!("1 to 7"), |gets| {
                     number(gets).filter(|gets| (1..ENTRIES).contains(gets))
                 })?,
                 limit: limit()?,
@@ -277,10 +278,11 @@ impl Ask {
 ///
 /// The word that is missing, repeated or outside that range, as a sentence.
 pub(super) fn shape(words: &Words) -> Result<(u32, u32), String> {
-    let threads = words.parsed("--threads", |threads| {
+    let threads = words.parsed("--threads", digits!("1 to 8"), |threads| {
         number(threads).filter(|threads| (1..=ENTRIES).contains(threads))
     })?;
-    let gets = words.parsed("--gets", |gets| {
+    let form = digits!("the count of --threads or more, up to 4294967295,");
+    let gets = words.parsed("--gets", form, |gets| {
         number(gets).filter(|gets| *gets >= threads)
     })?;
     Ok((threads, gets))

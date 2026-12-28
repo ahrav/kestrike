@@ -66,7 +66,17 @@ fn version_answers_with_the_build_s_revision_and_the_client_s_formats_ahead_of_e
         let args: Vec<&OsStr> = words.iter().map(OsStr::new).collect();
         version::assert_answer("kestrike-client", &formats, &client(&args), &args);
     }
-    for words in [&["check", "version"][..], &["--Version"], &["-v"]] {
+    for (words, reason) in [
+        (&["check", "version"][..], "version is no word of this step"),
+        (
+            &["--Version"],
+            "the first word is serve, stop, start-fail, check, fill, put, get, miss, concurrent-gets, status or loaded-stop",
+        ),
+        (
+            &["-v"],
+            "the first word is serve, stop, start-fail, check, fill, put, get, miss, concurrent-gets, status or loaded-stop",
+        ),
+    ] {
         let args: Vec<&OsStr> = words.iter().map(OsStr::new).collect();
         let refused = client(&args);
         assert_eq!(refused.status.code(), Some(2), "{words:?}");
@@ -80,12 +90,11 @@ fn version_answers_with_the_build_s_revision_and_the_client_s_formats_ahead_of_e
             stderr.contains("\n       kestrike-client --version\n"),
             "{words:?}: {stderr}"
         );
-        assert!(
-            stderr.ends_with(
-                "; --version or -V ahead of -- prints the build's revision and formats, and a word behind -- belongs to the stop's command\n"
-            ),
-            "{words:?}: {stderr}"
+        // The usage's last sentence stands ahead of the reason, which is the last line.
+        let ended = format!(
+            "; --version or -V ahead of -- prints the build's revision and formats, --help or -h as the first word prints this text on standard output, and a word behind -- belongs to the stop's command\nkestrike-client: {reason}\n"
         );
+        assert!(stderr.ends_with(&ended), "{words:?}: {stderr}");
     }
     // `stop` passes `--version` and `-V` after `--` to the child command and evaluates the records after the child exits.
     let root = scratch("version");
@@ -116,6 +125,61 @@ fn version_answers_with_the_build_s_revision_and_the_client_s_formats_ahead_of_e
         fs::remove_file(&marker).unwrap();
     }
     let _ = fs::remove_dir_all(&root);
+}
+
+/// `--help` and `-h` as the first word print the usage on standard output and exit 0 with nothing on the
+/// error stream, whatever words follow, so a pager or a search behind a pipe is given the text. A help that
+/// standard output refuses, as `/dev/full` does, exits 1 with a line on the error stream and never 0. As a
+/// word behind a step, `--help` is refused at 2 as any word the step does not know.
+#[test]
+fn help_prints_the_usage_on_standard_output_and_exits_zero() {
+    for words in [
+        &["--help"][..],
+        &["-h"],
+        &["--help", "serve"],
+        &["-h", "--state"],
+    ] {
+        let args: Vec<&OsStr> = words.iter().map(OsStr::new).collect();
+        let helped = client(&args);
+        let stderr = String::from_utf8_lossy(&helped.stderr);
+        assert_eq!(helped.status.code(), Some(0), "{words:?}: {stderr}");
+        assert!(helped.stderr.is_empty(), "{words:?}: {stderr}");
+        let stdout = String::from_utf8(helped.stdout).unwrap();
+        assert!(
+            stdout.starts_with("usage: kestrike-client serve|start-fail --state <dir> "),
+            "{words:?}: {stdout}"
+        );
+        for line in [
+            "\n       kestrike-client check --state <dir>\n",
+            "\n       kestrike-client --help\n",
+        ] {
+            assert!(stdout.contains(line), "{words:?}: {line:?}: {stdout}");
+        }
+        assert!(
+            stdout.ends_with("and a word behind -- belongs to the stop's command\n"),
+            "{words:?}: {stdout}"
+        );
+    }
+    let full = fs::OpenOptions::new().write(true).open("/dev/full");
+    let mut help = Command::new(env!("CARGO_BIN_EXE_kestrike-client"));
+    help.env_clear()
+        .arg("--help")
+        .stdin(Stdio::null())
+        .stdout(full.unwrap());
+    let refused = ran(&mut help);
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert_eq!(refused.status.code(), Some(1), "{stderr}");
+    assert!(stderr.starts_with("kestrike-client: "), "{stderr}");
+    for step in ["serve", "check"] {
+        let behind = client(&[step.as_ref(), "--help".as_ref()]);
+        let stderr = String::from_utf8_lossy(&behind.stderr);
+        assert_eq!(behind.status.code(), Some(2), "{step}: {stderr}");
+        assert!(behind.stdout.is_empty(), "{step}");
+        assert!(
+            stderr.ends_with("\nkestrike-client: --help is no word of this step\n"),
+            "{step}: {stderr}"
+        );
+    }
 }
 
 /// A fresh 0700 directory under a private parent of this user's home: the
@@ -754,20 +818,26 @@ fn every_refused_command_line_exits_two_with_the_usage_before_any_effect() {
         assert_eq!(files(&dir), stood, "{line:?}");
     }
     // `--recovery-ms` and `--teardown-ms` accept 1000 through 86400000 milliseconds inclusive. A leading `+`
-    // or a leading zero makes `--port` invalid; a leading `+` also makes the port in `--peer` invalid.
+    // or a leading zero makes `--port` invalid; a leading `+` also makes the port in `--peer` invalid. Each
+    // refusal's last line names the word, what the word takes, written here by hand, and the value, behind
+    // the usage: the usage passes the height of a terminal, and the line a reader acts on is the last.
+    let digits = "in decimal digits with no sign and no leading zero";
+    let deadline = format!("1000 to 86400000 {digits}");
+    let port = format!("0 to 65535 {digits}");
+    let (deadline, port) = (deadline.as_str(), port.as_str());
     let outside = [
-        ("--recovery-ms", "0"),
-        ("--recovery-ms", "999"),
-        ("--recovery-ms", "86400001"),
-        ("--teardown-ms", "0"),
-        ("--teardown-ms", "999"),
-        ("--teardown-ms", "86400001"),
-        ("--port", "+9000"),
-        ("--port", "09000"),
-        ("--peer", "10.0.2.7:+9000"),
+        ("--recovery-ms", "0", deadline),
+        ("--recovery-ms", "999", deadline),
+        ("--recovery-ms", "86400001", deadline),
+        ("--teardown-ms", "0", deadline),
+        ("--teardown-ms", "999", deadline),
+        ("--teardown-ms", "86400001", deadline),
+        ("--port", "+9000", port),
+        ("--port", "09000", port),
+        ("--peer", "10.0.2.7:+9000", "<IPv4>:<port>"),
     ];
     for step in ["serve", "start-fail"] {
-        for (name, value) in outside {
+        for (name, value, form) in outside {
             let mut line = start(step, &dir, &mappings);
             let at = line.iter().position(|word| *word == name).unwrap();
             line[at + 1] = value.as_ref();
@@ -775,10 +845,10 @@ fn every_refused_command_line_exits_two_with_the_usage_before_any_effect() {
             let stderr = String::from_utf8_lossy(&output.stderr);
             let row = format!("{step} {name} {value}: {stderr}");
             assert_eq!(output.status.code(), Some(2), "{row}");
-            let named = format!(
-                "kestrike-client: {name} does not take \"{value}\"\nusage: kestrike-client serve|start-fail"
-            );
-            assert!(stderr.starts_with(&named), "{row}");
+            let usage = "kestrike-client: usage: kestrike-client serve|start-fail";
+            assert!(stderr.starts_with(usage), "{row}");
+            let named = format!("\nkestrike-client: {name} takes {form}, not \"{value}\"\n");
+            assert!(stderr.ends_with(&named), "{row}");
             assert!(output.stdout.is_empty(), "{row}");
             assert_eq!(entries(&dir), ["end", "ready"], "{row}");
             assert_eq!(files(&dir), stood, "{row}");

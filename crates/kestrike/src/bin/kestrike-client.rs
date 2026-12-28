@@ -19,13 +19,15 @@
 //!     --peer <IPv4 with no recorded next hop>:<port> --shard <number> <identity words> <size words>
 //! kestrike-client check --state <dir>
 //! kestrike-client --version
+//! kestrike-client --help
 //! ```
 //!
 //! `docs/client-host.md` gives a client host's unit, its size words, its hugepages and its stop timeout.
 //!
 //! `main` answers through `version::answer` and returns its status where `--version` or `-V` stands among
 //! the words ahead of a `--`, or the first word is `version`. The words behind a `--` are the command a
-//! `stop` runs.
+//! `stop` runs. `--help` or `-h` as the first word prints the usage, which names each step's words, on
+//! standard output and exits 0, whatever words follow, and 1 where standard output refuses the text.
 //!
 //! `<dir>`, the state directory, is an existing directory of this client's
 //! own and, like the mappings file, an absolute path: a unit runs in
@@ -505,7 +507,11 @@
 //!
 //! Every step exits 2 for words it refuses, a start's deadline word of zero
 //! among them, with the usage line, before any
-//! effect. The usage line is a best effort: the step waits at most two
+//! effect. The reason is the last line, behind the usage: one sentence
+//! that names every word of the step that the line leaves out, or the
+//! first word it refuses, with what that word takes and the value it was
+//! given, or the word whose value is missing, where the next word of the
+//! step or nothing stands in its place. The usage line is a best effort: the step waits at most two
 //! seconds on an error stream that does not take the line, and exits 2
 //! whether or not the line went out. A start, a stop and a check exit 1 where the step could not run
 //! or ended otherwise than its rule for 0 asks, with the reason on the

@@ -459,6 +459,16 @@ use crate::storage::{
     BufferConfig, HugepageSize, LinuxPlatform, NodeMask, Platform, PoolKind, PoolSpec,
 };
 
+/// What a number word takes, for the sentence that refuses another value: `$range`, and the one spelling `number` reads.
+macro_rules! digits {
+    ($range:literal) => {
+        concat!(
+            $range,
+            " in decimal digits with no sign and no leading zero"
+        )
+    };
+}
+
 pub mod boundary;
 mod config;
 #[cfg(all(test, not(loom)))]
@@ -493,8 +503,8 @@ use trust::{
     client_inventory, elsewhere, held_by, outside_proc, owned, pinned, private, trust, two_mounts,
 };
 
-/// The usage line of every refused command line.
-pub(crate) const USAGE: &str = "usage: kestrike-client serve|start-fail --state <dir> --mappings <bind dir>/mappings --peer <IPv4>:<port> --shard <number> --principal <n> --endpoint <n> --key-file <file> --slots <n> --idle-sleep-us <n> --pool <kind>:<count>x<bytes>... --page 2M|1G --node <n> --reserve <buffers> --descriptors <count> --batch <datagrams> --port <UDP port> --hugepage-dir <dir> --engine-bytes <bytes> --recovery-ms <n> --teardown-ms <n> --no-iommu allowed|refused\n       kestrike-client stop --state <dir> -- <words>\n       kestrike-client check --state <dir>\n       kestrike-client fill|get|miss --state <dir> --seed <n> --limit-ms <n>\n       kestrike-client put --state <dir> --seed <n> --cycle <n> --place <n> --limit-ms <n>\n       kestrike-client concurrent-gets --state <dir> --seed <n> --threads <n> --gets <n> --limit-ms <n>\n       kestrike-client loaded-stop --state <dir> --seed <n> --gets <n> --limit-ms <n>\n       kestrike-client status --state <dir>\n       kestrike-client check requests --state <dir> --seed <n> --cycle <n> --threads <n> --gets <n>\n       kestrike-client --version\n       --state and --mappings take absolute paths that read no entry of a proc file system, and --key-file an absolute path in a directory that reads none; <bind dir> is the directory kestrike-bind wrote; <file> holds the one line <principal>=<64 hexadecimal digits>; <kind> is packet-receive, packet-header, read-response, receive-write, maintenance or reservation; --slots caps the client's requests in flight and declares no slot of the driver's table, which --shard alone names; --batch takes at most 65535, and --recovery-ms and --teardown-ms each 1000 to 86400000; a number is decimal digits with no sign and no leading zero, and 0 for zero; --threads takes 1 to 8, --gets of concurrent-gets and of check requests no fewer than --threads, --gets of loaded-stop 1 to 7 and, with its put, no more than the session's slot cap, and --place 0 to 154; --version or -V ahead of -- prints the build's revision and formats, and a word behind -- belongs to the stop's command";
+/// The usage of every refused command line, and the text `--help` prints.
+pub(crate) const USAGE: &str = "usage: kestrike-client serve|start-fail --state <dir> --mappings <bind dir>/mappings --peer <IPv4>:<port> --shard <number> --principal <n> --endpoint <n> --key-file <file> --slots <n> --idle-sleep-us <n> --pool <kind>:<count>x<bytes>... --page 2M|1G --node <n> --reserve <buffers> --descriptors <count> --batch <datagrams> --port <UDP port> --hugepage-dir <dir> --engine-bytes <bytes> --recovery-ms <n> --teardown-ms <n> --no-iommu allowed|refused\n       kestrike-client stop --state <dir> -- <words>\n       kestrike-client check --state <dir>\n       kestrike-client fill|get|miss --state <dir> --seed <n> --limit-ms <n>\n       kestrike-client put --state <dir> --seed <n> --cycle <n> --place <n> --limit-ms <n>\n       kestrike-client concurrent-gets --state <dir> --seed <n> --threads <n> --gets <n> --limit-ms <n>\n       kestrike-client loaded-stop --state <dir> --seed <n> --gets <n> --limit-ms <n>\n       kestrike-client status --state <dir>\n       kestrike-client check requests --state <dir> --seed <n> --cycle <n> --threads <n> --gets <n>\n       kestrike-client --version\n       kestrike-client --help\n       --state and --mappings take absolute paths that read no entry of a proc file system, and --key-file an absolute path in a directory that reads none; <bind dir> is the directory kestrike-bind wrote; <file> holds the one line <principal>=<64 hexadecimal digits>; <kind> is packet-receive, packet-header, read-response, receive-write, maintenance or reservation; --slots caps the client's requests in flight and declares no slot of the driver's table, which --shard alone names; --batch takes at most 65535, and --recovery-ms and --teardown-ms each 1000 to 86400000; a number is decimal digits with no sign and no leading zero, and 0 for zero; --threads takes 1 to 8, --gets of concurrent-gets and of check requests no fewer than --threads, --gets of loaded-stop 1 to 7 and, with its put, no more than the session's slot cap, and --place 0 to 154; --version or -V ahead of -- prints the build's revision and formats, --help or -h as the first word prints this text on standard output, and a word behind -- belongs to the stop's command";
 
 /// The refusal of a first word that names no step.
 const STEPS: &str = "the first word is serve, stop, start-fail, check, fill, put, get, miss, concurrent-gets, status or loaded-stop";
@@ -656,6 +666,8 @@ impl Kind {
     reason = "a process parses one step and moves it once"
 )]
 pub(crate) enum Step {
+    /// `--help` or `-h` as the first word: the usage on standard output.
+    Help,
     Start(Kind, Start),
     /// The service manager's stop of the unit, as `program` with
     /// `arguments`, for the client `state` addresses.
@@ -900,22 +912,34 @@ struct Words {
 
 impl Words {
     /// Reads `args` as options of `known` names, each with one value, up to an optional `--`.
+    ///
+    /// # Errors
+    ///
+    /// The first word that is no name of `known`, or that has no value behind it: none stands there, or a name of `known` does, which is the next word and no value. Behind those, every name of `known` that the words leave out, in one sentence: each step takes every word it knows, so a line that lacks five of them is refused once and names the five.
     fn read(mut args: impl Iterator<Item = OsString>, known: &[&str]) -> Result<Self, String> {
         let mut options = Vec::new();
+        let mut rest = None;
         while let Some(name) = args.next() {
             if name == "--" {
-                let rest = Some(args.collect());
-                return Ok(Self { options, rest });
+                rest = Some(args.by_ref().collect());
+                break;
             }
             let name = name.into_string().map_err(|_| "a word is not UTF-8")?;
             if !known.contains(&name.as_str()) {
                 return Err(format!("{name} is no word of this step"));
             }
-            let value = args.next().ok_or_else(|| format!("{name} takes a value"))?;
+            let value = args.next();
+            let value = value.filter(|value| known.iter().all(|word| value != word));
+            let value = value.ok_or_else(|| format!("{name} takes a value"))?;
             options.push((name, value));
         }
-        let rest = None;
-        Ok(Self { options, rest })
+        let given = |name: &&str| options.iter().any(|(option, _)| option == name);
+        let absent: Vec<&str> = known.iter().copied().filter(|name| !given(name)).collect();
+        match absent.split_last() {
+            None => Ok(Self { options, rest }),
+            Some((last, [])) => Err(format!("{last} is required")),
+            Some((last, others)) => Err(format!("{} and {last} are required", others.join(", "))),
+        }
     }
 
     fn all<'w>(&'w self, name: &'w str) -> impl Iterator<Item = &'w OsString> {
@@ -942,14 +966,25 @@ impl Words {
         Ok(path)
     }
 
-    /// The one value of `name`, read by `read`.
-    fn parsed<T>(&self, name: &str, read: impl Fn(&str) -> Option<T>) -> Result<T, String> {
-        Self::value(name, self.one(name)?, read)
+    /// The one value of `name`, read by `read`; `form` says what the word takes.
+    fn parsed<T>(
+        &self,
+        name: &str,
+        form: &str,
+        read: impl Fn(&str) -> Option<T>,
+    ) -> Result<T, String> {
+        Self::value(name, form, self.one(name)?, read)
     }
 
-    /// Every value of `name`, each read by `read`; at least one.
-    fn each<T>(&self, name: &str, read: impl Fn(&str) -> Option<T>) -> Result<Vec<T>, String> {
-        let values = self.all(name).map(|value| Self::value(name, value, &read));
+    /// Every value of `name`, each read by `read`; at least one. `form` says what the word takes.
+    fn each<T>(
+        &self,
+        name: &str,
+        form: &str,
+        read: impl Fn(&str) -> Option<T>,
+    ) -> Result<Vec<T>, String> {
+        let values = self.all(name);
+        let values = values.map(|value| Self::value(name, form, value, &read));
         let values = values.collect::<Result<Vec<T>, String>>()?;
         if values.is_empty() {
             return Err(format!("{name} is required"));
@@ -957,10 +992,15 @@ impl Words {
         Ok(values)
     }
 
-    /// `value` of the word `name`, read by `read`, or the refusal that names both.
-    fn value<T>(name: &str, value: &OsStr, read: impl Fn(&str) -> Option<T>) -> Result<T, String> {
+    /// `value` of the word `name`, read by `read`, or the refusal that names the word, what it takes by `form`, and the value.
+    fn value<T>(
+        name: &str,
+        form: &str,
+        value: &OsStr,
+        read: impl Fn(&str) -> Option<T>,
+    ) -> Result<T, String> {
         let read = value.to_str().and_then(read);
-        read.ok_or_else(|| format!("{name} does not take {value:?}"))
+        read.ok_or_else(|| format!("{name} takes {form}, not {value:?}"))
     }
 }
 
@@ -1001,12 +1041,18 @@ fn peer(word: &str) -> Option<(Ipv4Addr, u16)> {
 ///
 /// # Errors
 ///
-/// The first word that is no step, missing, repeated, unknown to its step
-/// or outside its grammar, as a sentence for the program's error stream.
+/// One sentence for the program's error stream: a first word that names no
+/// step; else the first word that its step does not know or that lacks its
+/// value; else every word of the step that the line leaves out; else the
+/// first word that is repeated or outside its grammar, with what that word
+/// takes.
 pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Step, String> {
     let mut args = args.into_iter();
     let step = args.next().ok_or("the first word names the step")?;
     let step = step.to_str().unwrap_or_default();
+    if step == "--help" || step == "-h" {
+        return Ok(Step::Help);
+    }
     if let Some(kind) = Kind::of(step) {
         let words = Words::read(args, &START_WORDS)?;
         if words.rest.is_some() {
@@ -1026,35 +1072,55 @@ pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Step, St
         let start = Start {
             state: words.path("--state")?,
             mappings,
-            peers: words.each("--peer", peer)?,
-            shard: words.parsed("--shard", number)?,
-            principal: words.parsed("--principal", number)?,
-            endpoint: words.parsed("--endpoint", number)?,
+            peers: words.each("--peer", "<IPv4>:<port>", peer)?,
+            shard: words.parsed("--shard", digits!("0 to 4294967295"), number)?,
+            principal: words.parsed("--principal", digits!("0 to 4294967295"), number)?,
+            endpoint: words.parsed("--endpoint", digits!("0 to 4294967295"), number)?,
             key_file: words.path("--key-file")?,
-            slots: words.parsed("--slots", number)?,
-            idle_sleep_us: words.parsed("--idle-sleep-us", number)?,
-            pools: words.each("--pool", pool)?,
-            page: words.parsed("--page", |size| match size {
+            slots: words.parsed("--slots", digits!("0 to 4294967295"), number)?,
+            idle_sleep_us: words.parsed(
+                "--idle-sleep-us",
+                digits!("0 to 18446744073709551615"),
+                number,
+            )?,
+            pools: words.each(
+                "--pool",
+                "<kind>:<count>x<bytes> with a kind the usage names",
+                pool,
+            )?,
+            page: words.parsed("--page", "2M or 1G", |size| match size {
                 "2M" => Some(HugepageSize::TwoMiB),
                 "1G" => Some(HugepageSize::OneGiB),
                 _ => None,
             })?,
-            nodes: words.parsed("--node", |node| NodeMask::from_nodes(&[number(node)?]))?,
-            reserve: words.parsed("--reserve", number)?,
-            descriptors: words.parsed("--descriptors", number)?,
+            nodes: words.parsed("--node", digits!("0 to 1023"), |node| {
+                NodeMask::from_nodes(&[number(node)?])
+            })?,
+            reserve: words.parsed("--reserve", digits!("0 to 4294967295"), number)?,
+            descriptors: words.parsed("--descriptors", digits!("0 to 4294967295"), number)?,
             // One burst carries at most what the port takes in one call.
-            batch: words.parsed("--batch", |batch| number::<u16>(batch).map(usize::from))?,
-            port: words.parsed("--port", number)?,
+            batch: words.parsed("--batch", digits!("0 to 65535"), |batch| {
+                number::<u16>(batch).map(usize::from)
+            })?,
+            port: words.parsed("--port", digits!("0 to 65535"), number)?,
             hugepage_dir: PathBuf::from(words.one("--hugepage-dir")?),
-            budget: words.parsed("--engine-bytes", number)?,
-            recovery: words.parsed("--recovery-ms", deadline)?,
-            teardown: words.parsed("--teardown-ms", deadline)?,
+            budget: words.parsed(
+                "--engine-bytes",
+                digits!("0 to 18446744073709551615"),
+                number,
+            )?,
+            recovery: words.parsed("--recovery-ms", digits!("1000 to 86400000"), deadline)?,
+            teardown: words.parsed("--teardown-ms", digits!("1000 to 86400000"), deadline)?,
             dma: words
-                .parsed("--no-iommu", |posture| match posture {
-                    "allowed" => Some(true),
-                    "refused" => Some(false),
-                    _ => None,
-                })
+                .parsed(
+                    "--no-iommu",
+                    "allowed or refused",
+                    |posture| match posture {
+                        "allowed" => Some(true),
+                        "refused" => Some(false),
+                        _ => None,
+                    },
+                )
                 .map(|allow_no_iommu| DmaPolicy { allow_no_iommu })?,
         };
         return Ok(Step::Start(kind, start));
@@ -1077,8 +1143,9 @@ pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Step, St
         if words.rest.is_some() {
             return Err("check takes no words behind --".to_owned());
         }
-        let (state, seed) = (words.path("--state")?, words.parsed("--seed", number)?);
-        let cycle = words.parsed("--cycle", number)?;
+        let state = words.path("--state")?;
+        let seed = words.parsed("--seed", digits!("0 to 4294967295"), number)?;
+        let cycle = words.parsed("--cycle", digits!("0 to 4294967295"), number)?;
         // The check takes the threaded step's two counts by that step's own reader, so it checks no shape the step refuses.
         let (threads, gets) = words::shape(&words)?;
         return Ok(Step::CheckRequests {
@@ -3520,13 +3587,24 @@ pub fn run_client(args: impl IntoIterator<Item = OsString>, notify: Option<OsStr
         Err(error) => {
             // SIGNAL: the usage goes out on a helper thread that blocks SIGXFSZ, SIGPIPE and SIGTTOU on itself ahead of its write (`within`), behind the block of SIGXFSZ on this thread: a line that meets the file size limit, or a pipe whose reader closed, fails as a write, a line of a background job goes to its terminal, and the refused words end at 2. A thread whose mask the kernel did not change writes no line, and neither does a helper that could not block the three.
             // STATUS: the line is a best effort, as a start's last lines are. The helper writes it through a duplicate of the error stream, its handle goes to `HELPERS`, and this thread waits on it for at most `SAID`, so a stream whose reader takes no byte keeps the line and never the status.
+            // THE REASON STANDS LAST: the usage holds every step and passes the height of a terminal, so the sentence that names the refused word goes out behind it, where a reader's eye rests when the command has ended. The two go out in one write.
             if file_size_signal_blocked() {
-                complained(vec![format!("{error}\n{USAGE}")]);
+                complained(vec![format!("{USAGE}\n{PROGRAM}: {error}")]);
             }
             return 2;
         }
     };
     match step {
+        Step::Help => {
+            // SIGNAL and STATUS, as for `check`: the text goes out with SIGXFSZ blocked on this thread, through a duplicate of standard output, so a help that the descriptor refuses ends at 1 and never at 0.
+            if !file_size_signal_blocked() {
+                return 1;
+            }
+            match said(&format!("{USAGE}\n")) {
+                Ok(()) => 0,
+                Err(refused) => failed(refused),
+            }
+        }
         Step::Start(kind, words) => {
             // SIGNAL: a write at the process's file size limit comes back to the start as that write's error, so the start ends by its record and status. Set ahead of the streams and of every lock.
             if let Err(error) = crate::soak::limits_as_errors() {
