@@ -596,11 +596,10 @@ impl Command<'_> {
             used.copied().collect::<BTreeSet<u64>>()
         };
         let most = self.cpus(0).len() as u64;
-        let all = used(most).len();
         let whole = |from: u64, to: u64| {
-            let (held, tried) = (used(from).len(), used(to));
+            let tried = used(to);
             let both = [0, 1].map(|half| tried.iter().any(|queue| queue % 2 == half));
-            both == [true; 2] && (tried.len() > held || held == all)
+            both == [true; 2] && tried.len() > used(from).len()
         };
         let bound = climbed(most, whole, |depth, queues| {
             self.again(climb, (depth, queues))
