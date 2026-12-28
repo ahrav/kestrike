@@ -56,29 +56,33 @@
 //! A captured entry is live-only at an activation when a publication of its
 //! key and label that carries the script's provider witness
 //! ([`UntrustedReading`](super::ids::UntrustedReading)) may take hold below
-//! the activated tenure and the cut can have captured none without it. The
+//! the activated tenure, by the filter below and its own clock sample
+//! ([`sampled_in`]), and none without the witness there explains the key's
+//! history. The
 //! witness says that the provider the script gave the publishing tenure read
 //! untrusted there, so the publication stored no portable expiry and no load
 //! can honor its deadline. Such an entry is outside that activation's
 //! retained set, so its omission passes, and a restore of it in the
 //! activated tenure from the activated cut fails.
 //!
-//! The key search decides which publication without the witness the cut can
-//! have captured: one below the activated tenure that some legal order of
-//! the key's operations lands with every other publication of the label
-//! refused ([`lands_alone`]). The order holds every row of the key, so that
-//! publication must also explain each use of the label that the history
+//! The key search decides which publication without the witness explains it:
+//! one below the activated tenure that some legal order of the key's live
+//! operations lands with every other publication of the label refused
+//! ([`lands_alone`]). The search orders the key's operations of every tenure
+//! and no capture, so one invoked behind the capture counts as well. That
+//! publication must explain each use of the label that the history
 //! records: a restore, a hit, an expired lookup, an expiry or an eviction. A
 //! use it cannot explain shows that another publication landed, since a
 //! label publishes once. A clock sample that fits no segment of the
 //! publication rules it out, as does an invalidation that covers it ahead of
 //! a use or revokes its fill, whichever row shows that the invalidation took
-//! hold (`Retained::WitnessOnTheUncoveredLanding`). The search is asked only
-//! for an entry beside a witnessed publication below the activated tenure.
-//! Where it stops without an answer, the entry is neither required nor
-//! live-only, and its reason is the verdict unless a judgment fails.
+//! hold (`Retained::WitnessOnTheUncoveredLanding`). The class asks the
+//! search only for an entry beside such a witnessed publication. Where it
+//! stops without an answer and no other publication's search settles the
+//! class, the entry is neither required nor live-only, and its reason is the
+//! verdict unless a judgment fails.
 //!
-//! A publication without the witness that the cut can have captured keeps
+//! A publication without the witness that explains the history keeps
 //! the entry under the rules above, which require it unless an effect
 //! removes it. The removal is read with that publication landed
 //! ([`landing`]), so a use of the label behind a timed-out invalidation of
@@ -89,22 +93,25 @@
 //! A use of a live-only entry's key and label in the activated tenure shows
 //! that the tenure held the member, and fails as a restore of it whether or
 //! not a restore row records it (`Retained::LiveOnlyRead`): a hit, an
-//! expired lookup, a recorded expiry, or a logical eviction behind the
-//! tenure's first restore from the cut. The use stands where a publication
+//! expired lookup, a recorded expiry, or a logical eviction invoked behind
+//! the tenure's first restore from the cut. A visibility end by expiry or by
+//! eviction counts as the removal does, unless it may report an earlier
+//! refusal or cover ([`judge_live_only`]). The use stands where a publication
 //! that takes hold in the activated tenure, with the witness or without it,
 //! lands alone in the same search and so explains it. A publication that
 //! takes hold above the activated tenure explains no use of that tenure. An
-//! eviction ahead of the tenure's first restore from the cut, or in a tenure
-//! that restores nothing from it, is a refusal at recovery, as it is for a
-//! required entry, and records the omission the class asks for.
+//! eviction invoked ahead of that first restore, or in a tenure
+//! that restores nothing from the cut, is a refusal at recovery, as it is for
+//! a required entry, and records the omission the class asks for.
 //!
 //! A publication that takes hold in the activated tenure or above it is not
 //! the one that cut captured, so it counts on neither side: its witness
 //! makes no entry live-only, it keeps no entry required, and it lets no
-//! restore of a live-only one stand. Three shapes follow. An entry that an
-//! acknowledged invalidation removes below the activated tenure is owed
-//! nothing, though that tenure publishes its key and label again in an
-//! attempt that may take hold. A witnessed publication that takes hold in the
+//! restore of a live-only one stand. Three shapes follow. An entry with no
+//! witness that an acknowledged invalidation removes below the activated
+//! tenure is owed nothing, though that tenure publishes its key and label
+//! again, timed out or acknowledged. A witnessed publication that takes hold
+//! in the
 //! activated tenure excuses no entry the cut captured from an unwitnessed
 //! publication below it; the retained-set table registers this shape as
 //! `Retained::WitnessOnALaterPublication`. A cancelled or timed-out
@@ -131,9 +138,32 @@
 //! one in the activated tenure or above it, a cancelled or timed-out
 //! publication below it may not take hold, so the entry is judged by the
 //! rules above alone, whether or not the publication below carries the
-//! witness. An entry none of whose publications below the activated tenure
-//! carries the witness is judged by the rules above alone, over its
-//! publications below that tenure.
+//! witness. An entry with no witnessed publication of the class below the
+//! activated tenure is judged by the rules above alone, over its
+//! publications below that tenure with the later ones refused
+//! ([`without_later`]), and by its own row where none is left.
+//!
+//! What the check leaves:
+//!
+//! - It reads a removal by the rules above and not by the search, so an
+//!   effect that no legal order joins with the landed publication can still
+//!   excuse an omission: a retry of another label that a hit proves refused,
+//!   an invalidation that the clock alone orders ahead of a hit, or one that
+//!   overlaps the entry's restore.
+//! - With no witnessed publication it asks no search. A retry behind a hit
+//!   that proves another landing still keeps the entry required, and two
+//!   attempts can each explain the hit that rules out a timed-out
+//!   invalidation of the other.
+//! - A cut can be activated twice. A publication of the first activated
+//!   tenure then lies below the second one and counts there as one the cut
+//!   can have captured.
+//! - Each live-only label of a key is explained by a search of its own,
+//!   which no one legal order need join.
+//! - A visibility end by collision collateral or by the end of a grace is
+//!   read as no use.
+//! - The tenure's first restore is read from the rows of the judged history.
+//!   A harness that judges a history by groups of keys can place it later
+//!   than the whole history does, or miss it.
 //!
 //! [`dropped_by`] counts a `Dropped` row that records its event as the drop of an activation's cut when the row carries that activation's tenure and cut, a `load_cause` of `LoadCause::Saved` or `LoadCause::Limit`, and a response ordinal after that activation and before the next activation, if there is one.
 //! [`dropped_by`] returns `None` for an activation whose tenure used its cut ([`uses_cut`]) by a row that carries information: a restore from the activation's cut, a live lookup, eviction, expiry, visibility end, publication, replacement or invalidation, or an acknowledged live fill.
@@ -166,7 +196,7 @@ use super::ids::{ClockSample, CutId, KeyId, OpId, Ordinal, Tenure};
 use super::key_model::expired;
 use super::ledger::EXCLUSION_REVIVED;
 use super::obligation::Obligation;
-use super::outcome::{LoadCause, Outcome, VisibilityCause};
+use super::outcome::{LoadCause, NoInformation, Outcome, VisibilityCause};
 use super::row::Row;
 use super::search::linearize;
 use super::tenure::{Activation, ActivationLog, Place};
@@ -440,7 +470,10 @@ fn records_expiry(row: &Row) -> bool {
 
 /// Whether some legal order removes captured `entry` from the retained set
 /// of `activation` when `published` is the publication its cut captured, or
-/// `entry` itself where no publication of its label may take hold.
+/// `entry` itself where no publication of its label may take hold below the
+/// activated tenure. A timed-out invalidation is read with the label's later
+/// publications refused ([`without_later`]): `published` landed, so a use of
+/// the label read it and none of those.
 fn removed(
     live: &[&Row],
     log: &ActivationLog,
@@ -484,76 +517,95 @@ fn removed(
             }
         }
     }
-    live.iter().copied().any(|row| {
-        row.kind == ActionKind::Invalidate
-            && row.key() == key
-            && invalidated(live, row, published, tenure, first_restore, log)
+    without_later(live, log, tenure, entry, |refused| {
+        live.iter().copied().any(|row| {
+            let certain = row.outcome == Some(Outcome::Acknowledged);
+            let rows = if certain { live } else { refused };
+            row.kind == ActionKind::Invalidate
+                && row.key() == key
+                && invalidated(rows, row, published, tenure, first_restore, log)
+        })
     })
 }
 
 /// What the activated tenure owes captured `entry`. `live` holds the
-/// history's live rows and the visibility ends its slot releases imply, the
-/// evidence the key search reads. The publications of the entry's label that
-/// may take hold below the activated tenure are the ones the cut can have
-/// captured. One that takes hold in that tenure or above it is not, and
-/// counts on neither side.
+/// history's live rows and the visibility ends its slot releases imply. The
+/// publications of the entry's label that may take hold below the activated
+/// tenure are the ones the cut can have captured. One that takes hold in
+/// that tenure or above it is not, and counts on neither side.
 ///
-/// Where none of them carries the provider witness, the tenure must restore
-/// the entry while one of them keeps it, and the key search is not asked.
+/// The entry's class turns on the ones with the provider witness whose own
+/// clock sample fits their tenure. Where there is none, the tenure must
+/// restore the entry while one of the publications below it keeps it, read
+/// with the later ones refused ([`without_later`]), or the entry itself
+/// where none is left. The key search is not asked.
 ///
-/// Where one does, [`lands_alone`] says which of those without the witness
-/// the cut can have captured in a history that
-/// goes on as this one does. The tenure must restore the entry while no
-/// effect removes it under one of them, read with that one landed
-/// ([`landing`]). The entry is live-only when the cut can have captured none
-/// of them. The tenure owes the entry nothing in every other case: an
-/// effect that may have removed it excuses its omission, and the
-/// publication that explains the history lets a restore stand.
+/// Where there is one, [`lands_alone`] says over `whole` which of the
+/// publications without the witness explains the key's history. The tenure
+/// must restore the entry where one of them does and no effect removes the
+/// entry once it has landed ([`landing`]). The entry is live-only where none
+/// of them does. The tenure owes the entry nothing in every other case: an
+/// effect that may have removed it excuses its omission, and the publication
+/// that explains the history lets a restore stand.
 ///
-/// A search that stops without an answer keeps its reason in `bound`, and
-/// the entry is then neither required nor live-only.
+/// `whole` is `live`, but for a reduced view of the history
+/// ([`excluded_by_unknown`]), whose rows left out still explain others.
+///
+/// A search that stops without an answer leaves the entry neither required
+/// nor live-only and its reason in `bound`, unless another publication
+/// settles the class: one that lands and keeps the entry requires it, and
+/// one that lands beside none that would keep it owes it nothing.
 fn owed(
     live: &[&Row],
+    whole: &[&Row],
     log: &ActivationLog,
     activation: &Activation,
     entry: &Row,
     search: KeySearch<'_>,
     bound: &std::cell::Cell<Option<Inconclusive>>,
 ) -> Owed {
+    let tenure = activation.tenure;
+    let below = |&(_, segment): &(&Row, Tenure)| segment < tenure;
     let mut candidates = publications(live, log, entry);
-    candidates.retain(|&(_, segment)| segment < activation.tenure);
-    let captured_from = |witnessed: bool| {
-        let published = candidates.iter().map(|&(published, _)| published);
-        published.filter(move |published| published.provider.is_some() == witnessed)
-    };
-    if captured_from(true).next().is_none() {
+    candidates.retain(below);
+    let witnessed = (candidates.iter()).any(|&(published, segment)| {
+        published.provider.is_some() && sampled_in(live, log, published, segment)
+    });
+    if !witnessed {
         let keeps = |published: &Row| !removed(live, log, activation, entry, published);
-        let kept = if candidates.is_empty() {
-            keeps(entry)
-        } else {
-            captured_from(false).any(keeps)
-        };
+        let kept = without_later(live, log, tenure, entry, |rows| {
+            let mut candidates = publications(rows, log, entry);
+            candidates.retain(below);
+            if candidates.is_empty() {
+                keeps(entry)
+            } else {
+                candidates.iter().any(|&(published, _)| keeps(published))
+            }
+        });
         return if kept { Owed::Restore } else { Owed::Nothing };
     }
-    let origins: Vec<(bool, Result<bool, Inconclusive>)> = captured_from(false)
-        .map(|published| {
-            let kept = landing(live, log, published, |rows, landed| {
-                !removed(rows, log, activation, entry, landed)
-            });
-            let lands = lands_alone(live, log, published, &mut *search);
-            (kept.unwrap_or(false), lands)
-        })
-        .collect();
-    let required = any_held(origins.iter().filter(|(kept, _)| *kept).map(|o| o.1));
-    let explained = any_held(origins.iter().map(|o| o.1));
-    match (required, explained) {
-        (Ok(true), _) => Owed::Restore,
-        (Err(reason), _) | (_, Err(reason)) => {
+    candidates.retain(|(published, _)| published.provider.is_none());
+    let mut explained = false;
+    let (mut keeping_stopped, mut other_stopped) = (None, None);
+    for (published, _) in candidates {
+        let kept = landing(live, log, published, |rows, landed| {
+            !removed(rows, log, activation, entry, landed)
+        });
+        let kept = kept.unwrap_or(false);
+        match lands_alone(whole, log, published, &mut *search) {
+            Ok(true) if kept => return Owed::Restore,
+            Ok(lands) => explained |= lands,
+            Err(reason) if kept => keeping_stopped = keeping_stopped.or(Some(reason)),
+            Err(reason) => other_stopped = other_stopped.or(Some(reason)),
+        }
+    }
+    match keeping_stopped.or(other_stopped.filter(|_| !explained)) {
+        Some(reason) => {
             bound.set(Some(reason));
             Owed::Nothing
         }
-        (Ok(false), Ok(true)) => Owed::Nothing,
-        (Ok(false), Ok(false)) => Owed::Omission,
+        None if explained => Owed::Nothing,
+        None => Owed::Omission,
     }
 }
 
@@ -1827,16 +1879,26 @@ fn sampled_in(live: &[&Row], log: &ActivationLog, row: &Row, tenure: Tenure) -> 
         })
 }
 
+/// A copy of `publication` decided as `outcome` in `segment` at the end of
+/// its landing window, with its invocation and its clock sample.
+fn decided(publication: &Row, segment: Tenure, outcome: Outcome) -> Row {
+    let mut decided = publication.clone();
+    decided.outcome = Some(outcome);
+    decided.tenure = Some(segment);
+    decided.responded = Some(Ordinal(publication.interval().1));
+    decided.custody_end = None;
+    decided
+}
+
 /// `read` over `live` with `publication` landed, or `None` where
 /// [`segments`] or the publication's own clock sample ([`sampled_in`]) rules
 /// the landing out.
 ///
-/// The landed copy stands in the publication's place: acknowledged, in the
-/// segment of its fill, which is the one segment the key model lands it in,
-/// with the invocation, the sample and the end of the landing window that
-/// the publication has. An acknowledged publication refuses every cancelled
-/// or timed-out one of its label, so `read` sees no other publication of the
-/// label that may take hold.
+/// The landed copy ([`decided`]) stands in the publication's place:
+/// acknowledged, in the segment of its fill, which is the one segment the
+/// key model lands it in. An acknowledged publication refuses every
+/// cancelled or timed-out one of its label, so `read` sees no other
+/// publication of the label that may take hold.
 fn landing<T>(
     live: &[&Row],
     log: &ActivationLog,
@@ -1847,11 +1909,7 @@ fn landing<T>(
     if !sampled_in(live, log, publication, segment) {
         return None;
     }
-    let mut landed = publication.clone();
-    landed.outcome = Some(Outcome::Acknowledged);
-    landed.tenure = Some(segment);
-    landed.responded = Some(Ordinal(publication.interval().1));
-    landed.custody_end = None;
+    let landed = decided(publication, segment, Outcome::Acknowledged);
     let rows: Vec<&Row> = (live.iter())
         .map(|&row| {
             if std::ptr::eq(row, publication) {
@@ -1864,8 +1922,39 @@ fn landing<T>(
     Some(read(&rows, &landed))
 }
 
+/// `read` over `live` with each publication of `entry`'s key and label that
+/// takes hold in `tenure` or above it refused ([`decided`]). Such a
+/// publication is not the one a cut below `tenure` captured, and no row
+/// loses its clock sample or its place in real time.
+fn without_later<T>(
+    live: &[&Row],
+    log: &ActivationLog,
+    tenure: Tenure,
+    entry: &Row,
+    read: impl FnOnce(&[&Row]) -> T,
+) -> T {
+    let refused: Vec<(&Row, Row)> = (publications(live, log, entry).into_iter())
+        .filter(|&(_, segment)| segment >= tenure)
+        .map(|(row, segment)| {
+            let refused = Outcome::NoInformation(NoInformation::Refused);
+            (row, decided(row, segment, refused))
+        })
+        .collect();
+    let rows: Vec<&Row> = (live.iter())
+        .map(|&row| {
+            let later = refused.iter().find(|(later, _)| std::ptr::eq(*later, row));
+            later.map_or(row, |(_, copy)| copy)
+        })
+        .collect();
+    read(&rows)
+}
+
 /// Whether some legal order of the key's operations lands `publication` and
 /// refuses every other cancelled or timed-out publication of its label.
+///
+/// The landed copy refuses each rival by itself, since a label publishes
+/// once. The rivals' landings are cleared to spare the search the branches
+/// in which one of them lands first, none of which ends in a legal order.
 fn lands_alone(
     live: &[&Row],
     log: &ActivationLog,
@@ -1988,40 +2077,35 @@ fn judge_revived(
 /// before it that its tenure must restore ([`Owed::Restore`]). An activation
 /// naming no cut retains nothing, and none retains a live-only entry.
 /// A drop that [`dropped_by`] identifies within the activation's span releases the activating tenure from restoring the cut's entries.
-/// A search that stops without an answer keeps its reason in `bound` ([`owed`]).
+/// Each search runs under the standing budget of one key ([`per_key_search`]), and one that leaves an entry's class open keeps its reason in `bound` ([`owed`]).
 pub(super) fn retained_set<'r>(
     rows: &[&'r Row],
     log: &ActivationLog,
     activation: &Activation,
     bound: &std::cell::Cell<Option<Inconclusive>>,
 ) -> Vec<&'r Row> {
-    owed_entries(rows, log, activation, bound)
-        .into_iter()
-        .filter_map(|(entry, owed)| (owed == Owed::Restore).then_some(entry))
-        .collect()
-}
-
-/// [`classes`] of `activation`, with each search under the standing budget
-/// of one key, or nothing where the activation names no cut or its tenure
-/// dropped it ([`dropped_by`]).
-fn owed_entries<'r>(
-    rows: &[&'r Row],
-    log: &ActivationLog,
-    activation: &Activation,
-    bound: &std::cell::Cell<Option<Inconclusive>>,
-) -> Vec<(&'r Row, Owed)> {
     let Some(cut) = activation.cut else {
         return Vec::new();
     };
     if dropped_by(rows, log, activation).is_some() {
         return Vec::new();
     }
+    classes(rows, log, activation, cut, &mut per_key_search(), bound)
+        .into_iter()
+        .filter_map(|(entry, owed)| (owed == Owed::Restore).then_some(entry))
+        .collect()
+}
+
+/// A [`KeySearch`] that spends the standing budget of one key on each call,
+/// as the whole check does.
+fn per_key_search()
+-> impl FnMut(KeyId, &[&Row], ConstraintsOf<'_>, Start) -> Result<Result<(), Violation>, Inconclusive>
+{
     let mut budget = SearchBudget::per_key();
-    let mut search = |_: KeyId, ops: &[&Row], constrain: ConstraintsOf<'_>, _: Start| {
+    move |_, ops, constrain, _| {
         budget.start_key();
         linearize(ops, &constrain(ops), &mut budget)
-    };
-    classes(rows, log, activation, cut, &mut search, bound)
+    }
 }
 
 /// The number of entries `activation`'s cut captured before it, where the activation's own tenure dropped that cut ([`dropped_by`]): the entries the drop gave up at the activation, which [`retained_set`] leaves out whole. 0 for an activation that names no cut and for one whose tenure did not drop its cut.
@@ -2059,7 +2143,7 @@ fn classes<'r>(
         .into_iter()
         .map(|entry| {
             let owed = if entry.label.is_some() {
-                owed(&live, log, activation, entry, &mut *search, bound)
+                owed(&live, &live, log, activation, entry, &mut *search, bound)
             } else {
                 Owed::Nothing
             };
@@ -2070,16 +2154,19 @@ fn classes<'r>(
 
 /// The first labelled entry `activation`'s cut captured whose exclusion from
 /// `retained`, the retained set of `activation` over `rows`, rests on a
-/// publication, replacement or invalidation whose outcome is unknown. With
-/// every such cancelled or timed-out row removed, the set keeps the entry,
-/// or the entry is live-only while the whole history does not make it so: a
-/// removed row's clock sample can be what rules out the witnessed
-/// publication. A history that holds no such row has no such entry.
-/// A cancelled or timed-out publication or replacement of a captured entry's
-/// own label stays among the rows: the capture shows that a publication of
-/// that label landed, and the publication's version decides which interval
-/// invalidations cover the entry.
-/// A search that stops without an answer keeps its reason in `bound` ([`owed`]).
+/// publication, replacement or invalidation whose outcome is unknown. The
+/// reduced rows leave out each such cancelled or timed-out row, except the
+/// publications and replacements of a captured key and label. On them the
+/// set keeps the entry, or the entry is live-only while the whole history
+/// does not make it so: the clock sample of a row left out can be what rules
+/// out the witnessed publication. A history that holds no such row has no
+/// such entry.
+/// A captured entry's own publications stay: the capture shows that a
+/// publication of that label landed, and the publication's version decides
+/// which interval invalidations cover the entry.
+/// The key search still orders the whole history in both views ([`owed`]): a
+/// row left out can be what explains a hit, ends a fill or carries a sample.
+/// A search that leaves an entry's class open keeps its reason in `bound`.
 pub(super) fn excluded_by_unknown<'r>(
     rows: &[&'r Row],
     log: &ActivationLog,
@@ -2087,7 +2174,7 @@ pub(super) fn excluded_by_unknown<'r>(
     retained: &[&'r Row],
     bound: &std::cell::Cell<Option<Inconclusive>>,
 ) -> Option<&'r Row> {
-    if !rows.iter().any(|row| row.pending_effect()) {
+    if !rows.iter().any(|row| row.pending_effect()) || dropped_by(rows, log, activation).is_some() {
         return None;
     }
     let captured = captured_in(rows, activation, activation.cut?);
@@ -2097,27 +2184,29 @@ pub(super) fn excluded_by_unknown<'r>(
                 .iter()
                 .any(|entry| entry.key() == row.key() && entry.label == row.label)
     };
-    let known: Vec<&Row> = rows
+    let live: Vec<&Row> = rows
+        .iter()
+        .copied()
+        .filter(|row| !row.evidence.is_recovery())
+        .collect();
+    let known: Vec<&Row> = live
         .iter()
         .copied()
         .filter(|row| !row.pending_effect() || own(row))
         .collect();
-    let live_only = |entry: &Row| {
-        owed_entries(rows, log, activation, bound)
-            .iter()
-            .any(|&(other, owed)| std::ptr::eq(other, entry) && owed == Owed::Omission)
-    };
-    owed_entries(&known, log, activation, bound)
-        .into_iter()
-        .filter(|(entry, _)| !retained.iter().any(|kept| std::ptr::eq(*kept, *entry)))
-        .find_map(|(entry, owed)| {
-            let unknown = match owed {
+    let mut search = per_key_search();
+    let mut read =
+        |view: &[&Row], entry: &Row| owed(view, &live, log, activation, entry, &mut search, bound);
+    captured.iter().copied().find(|entry| {
+        let excluded =
+            entry.label.is_some() && !retained.iter().any(|kept| std::ptr::eq(*kept, *entry));
+        excluded
+            && match read(&known, entry) {
                 Owed::Restore => true,
-                Owed::Omission => !live_only(entry),
+                Owed::Omission => read(&live, entry) != Owed::Omission,
                 Owed::Nothing => false,
-            };
-            unknown.then_some(entry)
-        })
+            }
+    })
 }
 
 pub(crate) fn judge_retention(
@@ -2204,17 +2293,9 @@ fn judge_cold_start(
 /// Judges `owed`, what `activation`'s tenure owes each entry its cut
 /// captured ([`classes`]), against the tenure's rows. Each entry of the
 /// retained set is restored from the cut, or its loss is accounted to damage
-/// ([`damages`]), and no restore names an entry the cut never captured or a
-/// live-only one ([`Owed::Omission`]).
-///
-/// A use in the tenure of a live-only entry's key and label shows that the
-/// tenure held the entry, and fails as a restore of it does: a hit, an
-/// expired lookup, a recorded expiry, or a logical eviction behind the
-/// tenure's first restore from the cut. An eviction ahead of that restore
-/// stands for the recovery's refusal of the entry. The use stands where a
-/// publication of the key and label that takes hold in the tenure can
-/// explain it ([`lands_alone`]), or where that search stops without an
-/// answer, which `bound` then keeps.
+/// ([`damages`]), and no restore names an entry the cut never captured. No
+/// row of the tenure shows a live-only entry ([`Owed::Omission`],
+/// [`judge_live_only`]).
 fn judge_cut(
     rows: &[&Row],
     log: &ActivationLog,
@@ -2278,36 +2359,88 @@ fn judge_cut(
         .copied()
         .filter(|row| !row.evidence.is_recovery())
         .collect();
-    let names =
-        |row: &Row, entry: &Row| row.acquired_key() == entry.key() && row.label == entry.label;
-    let restored = (restores.iter().copied())
-        .find(|restore| of_class(Owed::Omission).any(|entry| names(restore, entry)));
-    let uses_member = |row: &Row| match row.kind {
-        ActionKind::Lookup => matches!(row.outcome, Some(Outcome::Hit | Outcome::Expired)),
-        _ if !row.records_event() => false,
-        _ if row.is_logical_eviction() => {
-            first_restore.is_some_and(|first| row.responded > Some(first))
-        }
-        _ => records_expiry(row),
+    let live_only: Vec<&Row> = of_class(Owed::Omission).collect();
+    judge_live_only(&live, log, activation, &live_only, &restores, search, bound)
+}
+
+/// Fails the first row that shows a member of `live_only`, the live-only
+/// entries of `activation`'s cut: a restore of one among `restores`, the
+/// tenure's restores from the cut, then a use of one in the tenure.
+///
+/// A use of an entry's key and label shows that the tenure held the entry: a
+/// hit, an expired lookup, a recorded expiry, or a logical eviction invoked
+/// behind the tenure's first restore from the cut. An eviction invoked ahead
+/// of that restore's response stands for the recovery's refusal of the
+/// entry. A visibility end by expiry or by eviction is a use as the removal
+/// it stands for is, unless it may report an earlier one: a refusal, or an
+/// invalidation that may cover the witnessed publication ahead of it.
+///
+/// The use stands where a publication of the key and label that takes hold
+/// in the tenure can explain it ([`lands_alone`]), or where no such one is
+/// found and a search stops without an answer, whose reason `bound` keeps.
+fn judge_live_only(
+    live: &[&Row],
+    log: &ActivationLog,
+    activation: &Activation,
+    live_only: &[&Row],
+    restores: &[&Row],
+    search: KeySearch<'_>,
+    bound: &std::cell::Cell<Option<Inconclusive>>,
+) -> Result<(), Violation> {
+    let tenure = activation.tenure;
+    let shown = |row: &Row| fail(row.op, rule!("a recovery restored a live-only entry"));
+    let names = |row: &Row, entry: &Row| {
+        row.acquired_key() == entry.key() && row.label == entry.label && log.tag(row) == tenure
+    };
+    let restored = |restore: &&&Row| live_only.iter().any(|entry| names(restore, entry));
+    if let Some(restore) = restores.iter().find(restored) {
+        return Err(shown(restore));
+    }
+    let first_restore = restores.iter().filter_map(|row| row.responded).min();
+    let refusal = |row: &Row| {
+        row.is_logical_eviction() && first_restore.is_none_or(|first| row.interval().0 <= first.0)
+    };
+    let covers = |invalidation: &Row, entry: &Row| {
+        publications(live, log, entry).iter().any(|(published, _)| {
+            let covered = landing(live, log, published, |rows, landed| {
+                invalidated(rows, invalidation, landed, tenure, None, log)
+            });
+            published.provider.is_some() && covered == Some(true)
+        })
+    };
+    let reports = |end: &Row, entry: &Row| {
+        live.iter().copied().any(|row| {
+            let ahead = log.domain(row) < tenure || !precedes(live, end, row, tenure, log);
+            ahead
+                && !std::ptr::eq(row, end)
+                && match row.kind {
+                    ActionKind::Invalidate => row.key() == entry.key() && covers(row, entry),
+                    _ => names(row, entry) && row.records_event() && refusal(row),
+                }
+        })
+    };
+    let uses = |row: &Row, entry: &Row| {
+        let removal = row.is_logical_eviction() || records_expiry(row);
+        names(row, entry)
+            && match row.kind {
+                ActionKind::Lookup => matches!(row.outcome, Some(Outcome::Hit | Outcome::Expired)),
+                _ if !removal || !row.records_event() || refusal(row) => false,
+                ActionKind::VisibilityEnded => !reports(row, entry),
+                _ => true,
+            }
     };
     let mut supplied = |entry: &Row| {
-        let lands = (publications(&live, log, entry).into_iter())
+        let lands = (publications(live, log, entry).into_iter())
             .filter(|&(_, segment)| segment == tenure)
-            .map(|(row, _)| lands_alone(&live, log, row, &mut *search));
+            .map(|(row, _)| lands_alone(live, log, row, &mut *search));
         any_held(lands).unwrap_or_else(|reason| {
             bound.set(Some(reason));
             true
         })
     };
-    let held = || {
-        live.iter().copied().find(|row| {
-            log.tag(row) == tenure
-                && uses_member(row)
-                && of_class(Owed::Omission).any(|entry| names(row, entry) && !supplied(entry))
-        })
-    };
-    if let Some(row) = restored.or_else(held) {
-        return Err(fail(row.op, rule!("a recovery restored a live-only entry")));
-    }
-    Ok(())
+    let unexplained = live_only.iter().filter_map(|entry| {
+        let used = live.iter().position(|row| uses(row, entry))?;
+        (!supplied(entry)).then_some(used)
+    });
+    unexplained.min().map_or(Ok(()), |at| Err(shown(live[at])))
 }

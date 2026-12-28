@@ -768,16 +768,10 @@ fn invalidate_version(s: &mut Script, version: u64, outcome: Outcome) {
 /// behind its activation from the cut.
 fn witnessed_beside(plain: &[u64], t0: impl Fn(&mut Script), t1: impl Fn(&mut Script)) -> History {
     use super::tenure_golden::{CUT, T1};
-    let timed_out = Outcome::NoInformation(NoInformation::TimedOut);
     let mut s = Script::new();
-    s.untrusted_next(K);
-    let mut witnessed = s.begin_publish(K, A, BODY, None);
-    witnessed.set_version(1);
-    s.close_custody(witnessed, timed_out);
+    witnessed_attempt(&mut s, None);
     for &version in plain {
-        let mut publication = s.begin_publish(K, A, BODY, None);
-        publication.set_version(version);
-        s.close_custody(publication, timed_out);
+        attempt(&mut s, version, None);
     }
     s.captured(RECOVERED, (K, A), CUT, (0, 1));
     t0(&mut s);
@@ -806,8 +800,8 @@ fn witnessed_beside(plain: &[u64], t0: impl Fn(&mut Script), t1: impl Fn(&mut Sc
 /// A hit with no restore. It fails where the label's one publication of the
 /// activated tenure was invoked behind the hit's response, with a complete
 /// delivery as with a bare lookup, and an expired lookup fails as a hit
-/// does. It passes where a publication of the activated tenure invoked
-/// before its response may supply it, one invoked inside the lookup's
+/// does. It passes where a publication of the activated tenure can supply
+/// it, one invoked inside the lookup's
 /// interval among them, and where the publishing tenure answered it. A
 /// hit of another label of the key, which the activated tenure published,
 /// is no hit of the entry and passes. A history that records both a
@@ -822,7 +816,6 @@ fn witnessed_beside(plain: &[u64], t0: impl Fn(&mut Script), t1: impl Fn(&mut Sc
 fn a_live_only_restore_or_hit_fails_only_where_no_other_origin_explains_it() {
     use super::tenure_golden::{C1, CUT, T1, T2};
     let live_only = "a recovery restored a live-only entry";
-    let timed_out = Outcome::NoInformation(NoInformation::TimedOut);
     let passes = |history: History| {
         let verdict = check(&history);
         assert!(matches!(verdict, Verdict::Pass(_)), "{verdict:?}");
@@ -831,35 +824,31 @@ fn a_live_only_restore_or_hit_fails_only_where_no_other_origin_explains_it() {
         assert_eq!(assert_violates(&history, Obligation::Restart), live_only);
     };
 
-    let omits = |_: &mut Script| {};
-    let restores = |s: &mut Script| {
-        s.restore(K, A, CUT);
-    };
-    let pending = |s: &mut Script| invalidate_version(s, 2, timed_out);
+    let pending = |s: &mut Script| invalidate_version(s, 2, TIMED_OUT);
     let covered = |s: &mut Script| invalidate_version(s, 2, ACK);
-    passes(witnessed_beside(&[2], pending, omits));
-    passes(witnessed_beside(&[2], pending, restores));
-    passes(witnessed_beside(&[2], covered, omits));
-    fails(witnessed_beside(&[2], covered, restores));
+    passes(witnessed_beside(&[2], pending, OMITS));
+    passes(witnessed_beside(&[2], pending, RESTORES));
+    passes(witnessed_beside(&[2], covered, OMITS));
+    fails(witnessed_beside(&[2], covered, RESTORES));
     let covered_then_evicted = |s: &mut Script| {
         covered(s);
         s.evict(K, A);
     };
-    passes(witnessed_beside(&[2], covered_then_evicted, omits));
-    fails(witnessed_beside(&[2], covered_then_evicted, restores));
+    passes(witnessed_beside(&[2], covered_then_evicted, OMITS));
+    fails(witnessed_beside(&[2], covered_then_evicted, RESTORES));
     let covered_beside_a_pending_invalidation_of_the_witnessed = |s: &mut Script| {
         covered(s);
-        invalidate_version(s, 1, timed_out);
+        invalidate_version(s, 1, TIMED_OUT);
     };
     passes(witnessed_beside(
         &[2],
         covered_beside_a_pending_invalidation_of_the_witnessed,
-        omits,
+        OMITS,
     ));
     fails(witnessed_beside(
         &[2],
         covered_beside_a_pending_invalidation_of_the_witnessed,
-        restores,
+        RESTORES,
     ));
     fails(witnessed_beside(&[2], covered, |s| {
         hit(s, K, A);
@@ -870,7 +859,7 @@ fn a_live_only_restore_or_hit_fails_only_where_no_other_origin_explains_it() {
         let mut s = Script::new();
         let early = ahead_of_the_fill.then(|| s.begin_invalidate(K));
         let trusted = s.begin_publish(K, A, BODY, None);
-        s.close_custody(trusted, timed_out);
+        s.close_custody(trusted, TIMED_OUT);
         match early {
             Some(invalidation) => {
                 s.close(invalidation, Some(ACK));
@@ -881,7 +870,7 @@ fn a_live_only_restore_or_hit_fails_only_where_no_other_origin_explains_it() {
         }
         s.untrusted_next(K);
         let witnessed = s.begin_publish(K, A, BODY, None);
-        s.close_custody(witnessed, timed_out);
+        s.close_custody(witnessed, TIMED_OUT);
         s.captured(RECOVERED, (K, A), CUT, (0, 1));
         s.activate(RECOVERED, Some(T1), Some(CUT));
         s.restore(K, A, CUT);
@@ -892,40 +881,40 @@ fn a_live_only_restore_or_hit_fails_only_where_no_other_origin_explains_it() {
 
     // The hit's shapes: what T1 does behind its activation from the cut that
     // captured A from one timed-out, witnessed publication.
-    let read = |successor: fn(&mut Script, Outcome)| {
+    let read = |successor: Rows| {
         let mut s = Script::new();
         s.untrusted_next(K);
         let witnessed = s.begin_publish(K, A, BODY, None);
-        s.close_custody(witnessed, timed_out);
+        s.close_custody(witnessed, TIMED_OUT);
         s.captured(RECOVERED, (K, A), CUT, (0, 1));
         s.activate(RECOVERED, Some(T1), Some(CUT));
-        successor(&mut s, timed_out);
+        successor(&mut s);
         s.finish()
     };
-    fails(read(|s, timed_out| {
+    fails(read(|s| {
         hit(s, K, A);
         let later = s.begin_publish(K, A, BODY, None);
-        s.close_custody(later, timed_out);
+        s.close_custody(later, TIMED_OUT);
     }));
-    fails(read(|s, _| {
+    fails(read(|s| {
         s.lookup(K, Outcome::Expired, Some(A));
     }));
-    passes(read(|s, timed_out| {
+    passes(read(|s| {
         let fresh = s.begin_publish(K, A, BODY, None);
-        s.close_custody(fresh, timed_out);
+        s.close_custody(fresh, TIMED_OUT);
         hit(s, K, A);
     }));
-    passes(read(|s, _| {
+    passes(read(|s| {
         s.publish(K, B, BODY);
         hit(s, K, B);
     }));
-    passes(read(|s, timed_out| {
+    passes(read(|s| {
         let lookup = s.begin_lookup(K, ClockSample::Seconds(1));
         let fresh = s.begin_publish(K, A, BODY, None);
         s.end_lookup(lookup, HIT, Some(A));
-        s.close_custody(fresh, timed_out);
+        s.close_custody(fresh, TIMED_OUT);
     }));
-    let restored_and_read = read(|s, _| {
+    let restored_and_read = read(|s| {
         s.restore(K, A, CUT);
         hit(s, K, A);
     });
@@ -941,10 +930,10 @@ fn a_live_only_restore_or_hit_fails_only_where_no_other_origin_explains_it() {
         Some((live_only, restore)),
         "the restore row is judged ahead of the hit"
     );
-    fails(read(|s, timed_out| {
+    fails(read(|s| {
         s.activate(RECOVERED, Some(T2), Some(CUT));
         let above = s.begin_publish(K, A, BODY, None);
-        s.close_custody(above, timed_out);
+        s.close_custody(above, TIMED_OUT);
         s.in_tenure(Some(T1));
         s.by_client(Some(C1));
         hit(s, K, A);
@@ -960,9 +949,10 @@ fn a_live_only_restore_or_hit_fails_only_where_no_other_origin_explains_it() {
     passes(s.finish());
 }
 
-/// The certain cover is read on each publication without the witness, an
-/// invalidation covers by its own interval, and one that the activated
-/// tenure acknowledges behind its restore of the entry covers nothing.
+/// An acknowledged invalidation rules out as the origin each publication
+/// without the witness that its interval holds, read one by one, and rules
+/// out none where the activated tenure acknowledges it behind its restore of
+/// the entry.
 ///
 /// A's publication at version one carries the witness and those at
 /// versions two and three carry none. With version two under an
@@ -981,45 +971,40 @@ fn a_live_only_restore_or_hit_fails_only_where_no_other_origin_explains_it() {
 fn a_restore_stands_while_a_publication_without_the_witness_is_not_covered_for_certain() {
     use super::tenure_golden::CUT;
     let live_only = "a recovery restored a live-only entry";
-    let timed_out = Outcome::NoInformation(NoInformation::TimedOut);
     let passes = |history: History| {
         let verdict = check(&history);
         assert!(matches!(verdict, Verdict::Pass(_)), "{verdict:?}");
-    };
-    let omits = |_: &mut Script| {};
-    let restores = |s: &mut Script| {
-        s.restore(K, A, CUT);
     };
 
     let one_of_two_kept = |s: &mut Script| invalidate_version(s, 2, ACK);
     assert_eq!(
         assert_violates(
-            &witnessed_beside(&[2, 3], one_of_two_kept, omits),
+            &witnessed_beside(&[2, 3], one_of_two_kept, OMITS),
             Obligation::Restart
         ),
         "a retained entry outside every damage set was lost on host loss"
     );
-    passes(witnessed_beside(&[2, 3], one_of_two_kept, restores));
+    passes(witnessed_beside(&[2, 3], one_of_two_kept, RESTORES));
     let one_of_two_covered = |s: &mut Script| {
         invalidate_version(s, 2, ACK);
-        invalidate_version(s, 3, timed_out);
+        invalidate_version(s, 3, TIMED_OUT);
     };
-    passes(witnessed_beside(&[2, 3], one_of_two_covered, omits));
-    passes(witnessed_beside(&[2, 3], one_of_two_covered, restores));
+    passes(witnessed_beside(&[2, 3], one_of_two_covered, OMITS));
+    passes(witnessed_beside(&[2, 3], one_of_two_covered, RESTORES));
     let each_covered = |s: &mut Script| {
         invalidate_version(s, 2, ACK);
         invalidate_version(s, 3, ACK);
     };
-    passes(witnessed_beside(&[2, 3], each_covered, omits));
+    passes(witnessed_beside(&[2, 3], each_covered, OMITS));
     assert_eq!(
         assert_violates(
-            &witnessed_beside(&[2, 3], each_covered, restores),
+            &witnessed_beside(&[2, 3], each_covered, RESTORES),
             Obligation::Restart
         ),
         live_only
     );
 
-    let pending = |s: &mut Script| invalidate_version(s, 2, timed_out);
+    let pending = |s: &mut Script| invalidate_version(s, 2, TIMED_OUT);
     let beside_an_interval_of_no_version = |s: &mut Script| {
         pending(s);
         invalidate_version(s, 3, ACK);
@@ -1027,7 +1012,7 @@ fn a_restore_stands_while_a_publication_without_the_witness_is_not_covered_for_c
     passes(witnessed_beside(
         &[2],
         beside_an_interval_of_no_version,
-        restores,
+        RESTORES,
     ));
     passes(witnessed_beside(&[2], pending, |s| {
         s.restore(K, A, CUT);
@@ -1074,8 +1059,8 @@ type Rows = fn(&mut Script);
 
 const TIMED_OUT: Outcome = Outcome::NoInformation(NoInformation::TimedOut);
 
-/// A publication of A at `version` from a fill of its own, timed out, with
-/// no witness.
+/// A publication of A at `version` from a fill of its own, timed out. It
+/// carries the provider witness where the script holds one for K.
 fn attempt(s: &mut Script, version: u64, deadline: Option<u64>) {
     let mut publication = s.begin_publish(K, A, BODY, deadline);
     publication.set_version(version);
@@ -1093,7 +1078,7 @@ fn hit_at(s: &mut Script, seconds: u64) {
     s.end_lookup(lookup, HIT, Some(A));
 }
 
-/// What T1, activated from the cut of A, does about A.
+/// What a tenure does about A: nothing, or a restore from the cut.
 const OMITS: Rows = |_| {};
 const RESTORES: Rows = |s| {
     s.restore(K, A, super::tenure_golden::CUT);
@@ -1110,6 +1095,15 @@ const RESTORES: Rows = |s| {
 /// fits no clock of T0, and T1 revoked its fill, so it lands nowhere; at
 /// second five it may land in T0. A miss of either key bounds the retry's
 /// sample, since one tenure's keys share its clock.
+///
+/// In the third a timed-out invalidation revoked the retry's fill, which the
+/// early end of B by expiry proves, and nothing reads A. Without that end
+/// the invalidation may have been refused, and the retry keeps A owed.
+///
+/// In the last, one of two attempts without the witness explains a hit of A
+/// and a timed-out invalidation may have removed it, and the other would
+/// keep A and cannot explain the hit. No one publication both landed and
+/// keeps A, so its omission passes.
 #[test]
 fn a_retry_that_no_legal_order_lands_is_no_origin_of_a_captured_entry() {
     use super::tenure_golden::{CUT, T1};
@@ -1154,6 +1148,47 @@ fn a_retry_that_no_legal_order_lands_is_no_origin_of_a_captured_entry() {
             judges(&case, &sampled(missed, seconds, successor), due);
         }
     }
+
+    let revoked = |proved: bool, successor: Rows| {
+        let mut s = Script::new();
+        let other = s.begin_publish(K, B, BODY, Some(100));
+        s.close(other, Some(ACK));
+        let retried = s.fill(K, A, BODY);
+        let invalidation = s.begin_invalidate(K);
+        s.close_custody(invalidation, TIMED_OUT);
+        if proved {
+            s.ended(K, B, super::outcome::VisibilityCause::Expiry);
+        }
+        let retry = s.open(retried, ActionKind::Publish, K, Some(A));
+        s.close_custody(retry, TIMED_OUT);
+        witnessed_attempt(&mut s, None);
+        s.captured(RECOVERED, (K, A), CUT, (0, 1));
+        s.activate(RECOVERED, Some(T1), Some(CUT));
+        successor(&mut s);
+        s.finish()
+    };
+    let proved = revoked(true, OMITS);
+    judges("a revoked fill, omitted", &proved, Due::Passes);
+    let restored = revoked(true, RESTORES);
+    judges("a revoked fill, restored", &restored, restored_live_only);
+    let unproved = revoked(false, OMITS);
+    judges("no proof of the revocation", &unproved, Due::Lost);
+
+    let split = |removable: bool| {
+        let mut s = Script::new();
+        witnessed_attempt(&mut s, None);
+        attempt(&mut s, 2, None);
+        hit(&mut s, K, A);
+        attempt(&mut s, 3, None);
+        s.captured(RECOVERED, (K, A), CUT, (0, 1));
+        if removable {
+            invalidate_version(&mut s, 2, TIMED_OUT);
+        }
+        s.activate(RECOVERED, Some(T1), Some(CUT));
+        s.finish()
+    };
+    judges("two attempts, one removable", &split(true), Due::Passes);
+    judges("two attempts, none removable", &split(false), Due::Lost);
 }
 
 /// A publication of A without the witness that an invalidation takes out in
@@ -1396,6 +1431,12 @@ fn a_publication_that_cannot_supply_a_hit_does_not_explain_it() {
 /// that only the live-only entry explains, whether the row is the removal or
 /// the visibility end it leaves. A publication of A in T1 that may be the
 /// member explains each.
+///
+/// A visibility end that may report an earlier removal shows no member: one
+/// behind an eviction that was a refusal, or behind a cover of the witnessed
+/// publication. An eviction invoked ahead of the first restore may have
+/// taken effect ahead of it, as it must where it waits for B's fill, which
+/// stays current behind it.
 #[test]
 fn a_removal_in_the_activated_tenure_shows_a_held_live_only_entry() {
     use super::outcome::VisibilityCause::{Eviction, Expiry};
@@ -1403,7 +1444,71 @@ fn a_removal_in_the_activated_tenure_shows_a_held_live_only_entry() {
         restore_c(s);
         attempt(s, 3, deadline);
     }
-    let removals: [(&str, Rows, Due); 9] = [
+    let removals: [(&str, Rows, Due); 16] = [
+        (
+            "ended by eviction behind an early eviction",
+            |s| {
+                s.evict(K, A);
+                restore_c(s);
+                s.ended(K, A, Eviction);
+            },
+            Due::Passes,
+        ),
+        (
+            "ended by expiry behind an early eviction",
+            |s| {
+                s.evict(K, A);
+                restore_c(s);
+                s.ended(K, A, Expiry);
+            },
+            Due::Passes,
+        ),
+        (
+            "ended by eviction behind a cover",
+            |s| {
+                restore_c(s);
+                invalidate_version(s, 1, ACK);
+                s.ended(K, A, Eviction);
+            },
+            Due::Passes,
+        ),
+        (
+            "ended by expiry behind a cover",
+            |s| {
+                restore_c(s);
+                invalidate_version(s, 1, ACK);
+                s.ended(K, A, Expiry);
+            },
+            Due::Passes,
+        ),
+        (
+            "ended by expiry ahead of a cover",
+            |s| {
+                restore_c(s);
+                s.ended(K, A, Expiry);
+                invalidate_version(s, 1, ACK);
+            },
+            Due::LiveOnly(ActionKind::VisibilityEnded),
+        ),
+        (
+            "evicted across the first restore",
+            |s| {
+                let eviction = s.begin_evict(K, A);
+                s.fill(K, B, BODY);
+                restore_c(s);
+                s.close(eviction, None);
+            },
+            Due::Passes,
+        ),
+        (
+            "an eviction invoked behind the first restore",
+            |s| {
+                restore_c(s);
+                let eviction = s.begin_evict(K, A);
+                s.close(eviction, None);
+            },
+            Due::LiveOnly(ActionKind::Evict),
+        ),
         (
             "evicted ahead of the first restore",
             |s| {
@@ -1485,49 +1590,171 @@ fn a_removal_in_the_activated_tenure_shows_a_held_live_only_entry() {
     let expired = witnessed_beside(&[], OMITS, |s| s.expire(K, A, 5));
     let due = Due::LiveOnly(ActionKind::Expire);
     judges("expired with no restore", &expired, due);
+    let covered = |s: &mut Script| invalidate_version(s, 1, ACK);
+    let ended = witnessed_beside(&[], covered, |s| s.ended(K, A, Expiry));
+    judges("ended behind a cover of T0", &ended, Due::Passes);
+    let twice = live_only_beside_c(OMITS, |s| {
+        restore_c(s);
+        let ends = [Eviction, Expiry].map(|cause| s.begin_ended(K, A, cause));
+        for end in ends {
+            s.close(end, None);
+        }
+    });
+    let live_only = "a recovery restored a live-only entry";
+    assert_eq!(assert_violates(&twice, Obligation::Restart), live_only);
 }
 
 /// A publication of A in the tenure that activated from the cut is not what
 /// the cut captured, here with no witness on any row. T0's one publication
-/// of A, at version one, timed out ahead of the capture, and T0 acknowledged
-/// an invalidation of version one behind it. T1 then owes A nothing, though
-/// its own publication of A, at version two, timed out and may have landed.
-/// Without the invalidation T1 lost A.
+/// of A, at version one, timed out ahead of the capture. T1 omits A and
+/// publishes A again at version two.
+///
+/// What removes version one below T1 excuses the omission, whether T1's
+/// publication timed out or was acknowledged. A cover of version two alone
+/// removes nothing that the cut captured. A timed-out cover of version one
+/// may have taken hold where nothing reads A behind it. A hit of A in T1
+/// shows that it did not, and T1's timed-out publication is no other reading
+/// of that hit, so the entry stays owed. Beside an acknowledged cover the
+/// hit reads T1's publication.
 #[test]
 fn a_publication_of_the_activated_tenure_keeps_no_captured_entry_required() {
     use super::tenure_golden::{CUT, T1};
-    let omitted = |covered: bool| {
+    fn retry(s: &mut Script) {
+        attempt(s, 2, None);
+    }
+    fn retry_and_hit(s: &mut Script) {
+        retry(s);
+        hit_at(s, 1);
+    }
+    fn republish(s: &mut Script) {
+        let mut publication = s.begin_publish(K, A, BODY, None);
+        publication.set_version(2);
+        s.close(publication, Some(ACK));
+    }
+    const COVERS: Rows = |s| invalidate_version(s, 1, ACK);
+    const MAY_COVER: Rows = |s| invalidate_version(s, 1, TIMED_OUT);
+    let omitted: [(&str, Rows, Rows, Due); 11] = [
+        ("covered, a retry", COVERS, retry, Due::Passes),
+        ("not covered, a retry", OMITS, retry, Due::Lost),
+        ("covered, republished", COVERS, republish, Due::Passes),
+        ("not covered, republished", OMITS, republish, Due::Lost),
+        (
+            "both versions covered",
+            |s| {
+                let mut invalidation = s.begin_invalidate(K);
+                invalidation.set_covers(Cover::Range { lo: 1, hi: 2 });
+                s.close(invalidation, Some(ACK));
+            },
+            republish,
+            Due::Passes,
+        ),
+        (
+            "version two covered in T1",
+            OMITS,
+            |s| {
+                republish(s);
+                invalidate_version(s, 2, ACK);
+            },
+            Due::Lost,
+        ),
+        (
+            "an unversioned cover",
+            |s| {
+                s.invalidate(K, ACK);
+            },
+            republish,
+            Due::Passes,
+        ),
+        ("may be covered", MAY_COVER, retry, Due::Passes),
+        ("may be covered, a hit", MAY_COVER, retry_and_hit, Due::Lost),
+        (
+            "may be covered, a hit and no retry",
+            MAY_COVER,
+            |s| hit_at(s, 1),
+            Due::Lost,
+        ),
+        ("covered, a hit", COVERS, retry_and_hit, Due::Passes),
+    ];
+    for (case, t0, t1, due) in omitted {
         let mut s = Script::new();
         attempt(&mut s, 1, None);
         s.captured(RECOVERED, (K, A), CUT, (0, 1));
-        if covered {
-            invalidate_version(&mut s, 1, ACK);
-        }
+        t0(&mut s);
+        s.activate(RECOVERED, Some(T1), Some(CUT));
+        t1(&mut s);
+        judges(case, &s.finish(), due);
+    }
+}
+
+/// A cut that two tenures activate from in turn. T1 dies ahead of a cut of
+/// its own, and T2 loads the cut that T0 captured. What T1 published takes
+/// hold above the tenure of the capture, so that cut holds none of it.
+///
+/// With no witness, T0's cover of version one excuses the omission of A at
+/// both activations, though T1's attempt at version two may have landed.
+/// Without the cover the omission is a loss. Beside a witnessed publication
+/// in T0, T1's attempt makes the omission at T2 no loss and explains no
+/// restore of A there.
+#[test]
+fn a_publication_above_the_tenure_of_the_capture_is_not_the_cuts_member() {
+    use super::tenure_golden::{CUT, T1, T2};
+    let twice = |published: Rows, t0: Rows, t2: Rows| {
+        let mut s = Script::new();
+        published(&mut s);
+        s.captured(RECOVERED, (K, A), CUT, (0, 1));
+        t0(&mut s);
         s.activate(RECOVERED, Some(T1), Some(CUT));
         attempt(&mut s, 2, None);
-        s.lookup(K, MISSING, None);
+        s.activate(RECOVERED, Some(T2), Some(CUT));
+        t2(&mut s);
         s.finish()
     };
-    judges("covered below T1", &omitted(true), Due::Passes);
-    judges("not covered", &omitted(false), Due::Lost);
+    const PLAIN: Rows = |s| attempt(s, 1, None);
+    const WITNESSED: Rows = |s| witnessed_attempt(s, None);
+    let covered = twice(PLAIN, |s| invalidate_version(s, 1, ACK), OMITS);
+    judges("covered in T0", &covered, Due::Lost);
+    let uncovered = twice(PLAIN, OMITS, OMITS);
+    judges("not covered", &uncovered, Due::Lost);
+    let omitted = twice(WITNESSED, OMITS, OMITS);
+    judges("live-only, omitted", &omitted, Due::Lost);
+    let restored = twice(WITNESSED, OMITS, RESTORES);
+    judges("live-only, restored", &restored, Due::Passes);
 }
 
 /// A key search that stops at its bound decides no origin. The entry is
 /// then neither lost nor live-only, no use of it fails, and the search's
 /// reason is what the retention judgment leaves. A restore beside witnessed
 /// publications alone asks no search and fails.
+///
+/// A search that answers settles what a stopped one leaves open: a
+/// publication that lands and keeps the entry makes its omission a loss. One
+/// that lands and may be removed settles nothing for another that would keep
+/// the entry, and settles the class beside another that may be removed too.
 #[test]
 fn a_search_that_stops_at_its_bound_leaves_the_entry_undecided() {
+    use super::bounds::SearchBudget;
+    use super::candidates::ConstraintsOf;
     use super::retention::judge_retention;
+    use super::row::Row;
+    use super::search::linearize;
     use super::tenure::ActivationLog;
     use super::verdict::Activations;
     let reason = Inconclusive::SearchBound { limit: 0 };
-    let judged = |history: &History| {
+    let judged = |history: &History, answered: &[u64]| {
         let rows: Vec<_> = history.rows().iter().collect();
         let log = ActivationLog::of(&rows).expect("the activations");
-        let mut stopped =
-            |_, _: &[&super::row::Row], _: super::candidates::ConstraintsOf<'_>, _| Err(reason);
-        judge_retention(&rows, &log, &mut Activations::default(), &mut stopped)
+        let mut search = |_, ops: &[&Row], constrain: ConstraintsOf<'_>, _| {
+            let landed = ops.iter().find(|op| {
+                op.kind == ActionKind::Publish && op.label == Some(A) && op.outcome == Some(ACK)
+            });
+            let version = landed.and_then(|publication| publication.version);
+            if version.is_some_and(|version| answered.contains(&version)) {
+                linearize(ops, &constrain(ops), &mut SearchBudget::per_key())
+            } else {
+                Err(reason)
+            }
+        };
+        judge_retention(&rows, &log, &mut Activations::default(), &mut search)
             .map_err(|failed| failed.rule.text())
     };
     let omitted = witnessed_beside(&[2], OMITS, OMITS);
@@ -1538,11 +1765,25 @@ fn a_search_that_stops_at_its_bound_leaves_the_entry_undecided() {
         hit_at(s, 1);
     });
     for (case, history) in [("omitted", omitted), ("restored", restored), ("read", read)] {
-        assert_eq!(judged(&history), Ok(Some(reason)), "{case}");
+        assert_eq!(judged(&history, &[]), Ok(Some(reason)), "{case}");
     }
     let unsearched = witnessed_beside(&[], OMITS, RESTORES);
     let live_only = "a recovery restored a live-only entry";
-    assert_eq!(judged(&unsearched), Err(live_only));
+    assert_eq!(judged(&unsearched, &[]), Err(live_only));
+
+    let lost = "a retained entry outside every damage set was lost on host loss";
+    let kept = witnessed_beside(&[2, 3], OMITS, OMITS);
+    assert_eq!(judged(&kept, &[2]), Err(lost));
+    assert_eq!(judged(&kept, &[3]), Err(lost));
+    let first_removable = |s: &mut Script| invalidate_version(s, 2, TIMED_OUT);
+    let one_kept = witnessed_beside(&[2, 3], first_removable, OMITS);
+    assert_eq!(judged(&one_kept, &[2]), Ok(Some(reason)));
+    let both_removable = |s: &mut Script| {
+        first_removable(s);
+        invalidate_version(s, 3, TIMED_OUT);
+    };
+    let none_kept = witnessed_beside(&[2, 3], both_removable, OMITS);
+    assert_eq!(judged(&none_kept, &[2]), Ok(None));
 }
 
 /// A cut record is no capture. A cold start after a cut record alone
@@ -2087,13 +2328,12 @@ fn a_rejected_delivery_serves_no_retained_entry() {
 fn an_exclusion_by_an_unknown_outcome_is_inconclusive() {
     use super::preservation::preserved;
     let (cut, t1) = (CutId(1), Tenure { g: 1, a: 0 });
-    let timed_out = Outcome::NoInformation(NoInformation::TimedOut);
     for invalidation in [true, false] {
         for known in [false, true] {
             let mut s = Script::new();
             s.publish(K, A, BODY);
             s.captured(RECOVERED, (K, A), cut, (0, 1));
-            let outcome = if known { ACK } else { timed_out };
+            let outcome = if known { ACK } else { TIMED_OUT };
             if invalidation {
                 let open = s.begin_invalidate(K);
                 s.close(open, Some(outcome));
@@ -2129,11 +2369,11 @@ fn an_exclusion_by_an_unknown_outcome_is_inconclusive() {
         let mut s = Script::new();
         let mut publication = s.begin_publish(K, A, BODY, None);
         publication.set_version(7);
-        s.close(publication, Some(timed_out));
+        s.close(publication, Some(TIMED_OUT));
         s.captured(RECOVERED, (K, A), cut, (0, 1));
         let mut invalidation = s.begin_invalidate(K);
         invalidation.set_covers(Cover::Range { lo: 7, hi: 7 });
-        s.close(invalidation, Some(if known { ACK } else { timed_out }));
+        s.close(invalidation, Some(if known { ACK } else { TIMED_OUT }));
         s.activate(RECOVERED, Some(t1), Some(cut));
         s.in_tenure(Some(t1));
         s.lookup(K, MISSING, None);
@@ -2155,7 +2395,7 @@ fn an_exclusion_by_an_unknown_outcome_is_inconclusive() {
     s.captured(RECOVERED, (K, A), cut, (0, 1));
     s.captured(RECOVERED, (J, C), cut, (0, 2));
     let open = s.begin_invalidate(K);
-    s.close(open, Some(timed_out));
+    s.close(open, Some(TIMED_OUT));
     s.activate(RECOVERED, Some(t1), Some(cut));
     s.in_tenure(Some(t1));
     s.restore(J, C, cut);
@@ -2199,6 +2439,136 @@ fn an_exclusion_read_without_a_dropped_clock_sample_is_unknown() {
     let unknown = Inconclusive::UnknownExclusion { op: captured };
     assert_eq!(exclusion, Err(Verdict::Inconclusive(unknown)));
     assert_eq!(judged(false).0, Ok(0));
+}
+
+/// A witnessed attempt whose own clock sample fits no clock of its tenure
+/// landed nowhere, so it makes no entry live-only. A timed-out publication
+/// of C read second five ahead of it, and its landing window ends in T1,
+/// which revoked its fill. At second five the attempt may have landed in T0
+/// and A is live-only. At second one A is held to the rules of every other
+/// entry: its omission is a loss, or an unknown exclusion where a timed-out
+/// invalidation behind the capture may have removed A.
+#[test]
+fn a_witnessed_attempt_that_fits_no_clock_makes_no_entry_live_only() {
+    use super::preservation::preserved;
+    use super::tenure_golden::{CUT, T1};
+    let omitted = |seconds: u64, removable: bool| {
+        let mut s = Script::new();
+        let mut other = s.begin_publish(J, C, BODY, None);
+        other.set_clock(ClockSample::Seconds(5));
+        s.close_custody(other, TIMED_OUT);
+        s.untrusted_next(K);
+        let mut witnessed = s.begin_publish(K, A, BODY, None);
+        witnessed.set_clock(ClockSample::Seconds(seconds));
+        witnessed.set_target(Place::AtLeast(Tenure::INITIAL));
+        let captured = s.captured(RECOVERED, (K, A), CUT, (0, 1));
+        if removable {
+            let invalidation = s.begin_invalidate(K);
+            s.close_custody(invalidation, TIMED_OUT);
+        }
+        s.activate(RECOVERED, Some(T1), Some(CUT));
+        s.close_custody(witnessed, TIMED_OUT);
+        (s.finish(), captured)
+    };
+    judges("a sample that fits", &omitted(5, false).0, Due::Passes);
+    judges(
+        "a sample that fits no clock",
+        &omitted(1, false).0,
+        Due::Lost,
+    );
+    let account = |seconds: u64| {
+        let (history, captured) = omitted(seconds, true);
+        judges("may be removed", &history, Due::Passes);
+        let members = preserved(&history).map(|accounts| accounts[0].members);
+        (members, captured)
+    };
+    assert_eq!(account(5).0, Ok(0));
+    let (exclusion, captured) = account(1);
+    let unknown = Inconclusive::UnknownExclusion { op: captured };
+    assert_eq!(exclusion, Err(Verdict::Inconclusive(unknown)));
+}
+
+/// The reduced view of the preservation account takes out timed-out rows
+/// that other rows rest on, and each history here is judged as the whole
+/// history has it.
+///
+/// C's sample is all that rules out the plain publication of A, so A is
+/// live-only for certain. The hit of B, and the eviction that waits for B's
+/// fill to end, need B's timed-out publication, and a recorded effect
+/// removes A. In the last history the same hit stands behind 13 misses that
+/// overlap, and A is a member that T1 restores and serves.
+#[test]
+fn a_row_that_the_reduced_view_drops_still_explains_what_rests_on_it() {
+    use super::preservation::preserved;
+    use super::tenure_golden::{CUT, T1};
+    fn attempts(s: &mut Script) {
+        witnessed_attempt(s, None);
+        attempt(s, 2, None);
+    }
+    fn attempt_b(s: &mut Script) {
+        let mut other = s.begin_publish(K, B, BODY, None);
+        other.set_version(9);
+        s.close_custody(other, TIMED_OUT);
+    }
+    let account = |ahead: Rows, behind: Rows, t1: Rows| {
+        let mut s = Script::new();
+        ahead(&mut s);
+        s.captured(RECOVERED, (K, A), CUT, (0, 1));
+        behind(&mut s);
+        s.activate(RECOVERED, Some(T1), Some(CUT));
+        t1(&mut s);
+        preserved(&s.finish()).map(|accounts| (accounts[0].members, accounts[0].served))
+    };
+    let lapsed = account(
+        |s| {
+            let mut other = s.begin_publish(J, C, BODY, None);
+            other.set_clock(ClockSample::Seconds(5));
+            s.close_custody(other, TIMED_OUT);
+            attempt(s, 2, Some(5));
+            witnessed_attempt(s, None);
+        },
+        OMITS,
+        OMITS,
+    );
+    assert_eq!(lapsed, Ok((0, 0)), "a plain publication past its deadline");
+    let read = account(
+        |s| {
+            attempts(s);
+            attempt_b(s);
+            hit(s, K, B);
+        },
+        |s| invalidate_version(s, 2, ACK),
+        OMITS,
+    );
+    assert_eq!(read, Ok((0, 0)), "a hit of B");
+    let evicted = account(
+        |s| {
+            attempts(s);
+            attempt_b(s);
+        },
+        |s| s.evict(K, A),
+        OMITS,
+    );
+    assert_eq!(evicted, Ok((0, 0)), "an eviction behind B's fill");
+    let served = account(
+        |s| {
+            let misses: Vec<_> = (0..13)
+                .map(|_| s.begin_lookup(K, ClockSample::Seconds(1)))
+                .collect();
+            for miss in misses {
+                s.end_lookup(miss, MISSING, None);
+            }
+            attempt_b(s);
+            hit(s, K, B);
+            attempts(s);
+        },
+        OMITS,
+        |s| {
+            RESTORES(s);
+            hit(s, K, A);
+        },
+    );
+    assert_eq!(served, Ok((1, 1)), "a member restored and served");
 }
 
 /// The activated tenure's effect on a member after the member's restore

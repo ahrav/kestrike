@@ -23,10 +23,11 @@
 //! An entry that leaves the set only through a cancelled or timed-out
 //! publication, replacement or invalidation, which may or may not have
 //! landed, makes the judgment inconclusive, since the history records no
-//! evidence that the entry left. So does an entry that is live-only once
-//! every such row is taken out, and not in the whole history: the clock
-//! sample of a row taken out can be what rules out the entry's witnessed
-//! publication. A cancelled or timed-out publication or
+//! evidence that the entry left. So does an entry outside the set that is
+//! live-only once those rows are taken out, except the publications and
+//! replacements of a captured key and label, and not in the whole history:
+//! the clock sample of a row taken out can be what rules out the entry's
+//! witnessed publication. A cancelled or timed-out publication or
 //! replacement of a captured entry's own label is a known effect: the
 //! capture shows that a publication of that label landed, and the
 //! publication's version decides which interval invalidations cover the
@@ -151,9 +152,9 @@ pub(crate) fn preserved(history: &History) -> Result<Vec<Preserved>, Verdict> {
     let bound = std::cell::Cell::new(None);
     for activation in log.activations().iter().filter(|a| a.cut.is_some()) {
         let retained = retained_set(&rows, &log, activation, &bound);
-        if let Some(entry) = excluded_by_unknown(&rows, &log, activation, &retained, &bound) {
-            let op = entry.op;
-            unknown = unknown.or(Some(Inconclusive::UnknownExclusion { op }));
+        if unknown.is_none() {
+            let excluded = excluded_by_unknown(&rows, &log, activation, &retained, &bound);
+            unknown = excluded.map(|entry| Inconclusive::UnknownExclusion { op: entry.op });
         }
         let mut account = Preserved {
             tenure: activation.tenure,
