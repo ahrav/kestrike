@@ -338,6 +338,33 @@ fn a_read_the_native_layer_refused_is_no_neighbour_and_its_retry_goes_beside_the
 }
 
 #[test]
+fn a_read_that_has_ended_is_no_neighbour() {
+    use Kind::{Read, Write};
+    let mut pages = vec![0u8; 6 * PAGE];
+    let mut disk = driver("scripted:pairs-ended", limits_of(8, 10, 2), 2, &mut pages);
+    assert_eq!(submit_at(&mut disk, Read, (0, 0), &mut pages), Ok(()));
+    assert_eq!(submit_at(&mut disk, Read, (1, 20), &mut pages), Ok(()));
+    SCRIPT.with_borrow_mut(|script| script.finished.extend([1, 0]));
+    assert_eq!(
+        pick(&mut disk, 8),
+        [0],
+        "the first pair's read ends, and the second pair's stays out"
+    );
+    for (token, unit) in [(2, 30), (3, 31)] {
+        assert_eq!(
+            submit_at(&mut disk, Write, (token, unit), &mut pages),
+            Ok(())
+        );
+    }
+    assert_eq!(submit_at(&mut disk, Read, (4, 1), &mut pages), Ok(()));
+    assert_eq!(
+        placed(),
+        [0, 1, 0, 0, 1],
+        "the last read begins where the ended read ended: it goes by the count, 2 beside 1"
+    );
+}
+
+#[test]
 fn a_write_leaves_the_first_pair_only_once_it_is_full_and_the_depth_is_both_pairs_commands() {
     let mut pages = vec![0u8; 13 * PAGE];
     let limits = limits_of(8, 100, 2);
