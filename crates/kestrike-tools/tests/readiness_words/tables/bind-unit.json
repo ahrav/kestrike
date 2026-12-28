@@ -33,7 +33,8 @@
     "Of the tool's exit statuses that one alone starts the unit again,\n# inside the start limit, 60 seconds behind the end of the run.",
     "A run that ends at another nonzero exit status, or\n# that the service manager kills at TimeoutStartSec=, takes a restart as well.",
     "for a name it lacks, the command takes the value that the service\n# manager's own environment holds for that name",
-    "A run that exits 0 inside TimeoutStopSec= leaves its bind\n# beside a unit that reads failed"
+    "A run that exits 0 inside TimeoutStopSec= leaves its bind\n# beside a unit that reads failed",
+    "A run that\n# exits 1, 2 or 126 inside TimeoutStopSec= takes no restart."
    ]
   },
   {
@@ -102,6 +103,12 @@
     "A volume that is attached while a run makes its check can end that run at `unverifiable what=loops` or at `in-use device=<name>`, and the unit ends `failed` at that run.",
     "A file that names a volume which is never attached ends each run at `identity: not-found`, so the unit runs its four starts and ends `failed`.",
     "Every other refusal of a bind exits 1, one that an operator has to rule on among them, and the unit makes no further start behind it.",
+    "`Lock(Kind(WouldBlock))` or `Lock(Custom { kind: WouldBlock, error: DirectoryLockRefusal })`, where another holder has a lock the tool takes,",
+    "each boot of `{bind_host}` behind the boot of the install in which this unit makes no further start and has not reached `ActiveState=active`: it reads `failed`, behind its first run as behind its fourth, or `inactive` with no job of the unit listed, as a unit that a failed mount left,",
+    "In the boot of the install the unit reads `inactive` with no job listed, as item 5 leaves it, and that boot takes no report.",
+    "Behind a killed run the unit starts again, inside its four starts, as behind a run that exited 75, and so it does behind a run that exited 75 by itself inside those 90 seconds.",
+    "A run that ended by itself inside those 90 seconds at exit 1, 2 or 126 takes no further start (`RestartPreventExitStatus=1 2 126`): the unit reads `failed`, the item below on a run that exited 1 routes it by its refusal line, and the items above on 2 and on 126 give those two ends their remedy.",
+    "That end is read from the unit's directives, and no run of it is recorded below.",
     "So write no `\"`, no `'` and no backslash into a value, no space into a path of `KESTRIKE_BIND_OPTIONS`, and no comment behind a value",
     "an approved module file or a directory that `KESTRIKE_BIND_OPTIONS` names as `--other-state-dir` stands under another mount",
     "this bound ends a run by a kill, so `{bind_wait}` is the bound's floor and not its size",

@@ -43,7 +43,7 @@
 //!   over). Such a status names no tenure, and its entry names none and holds the role `Owner` beside the fields its
 //!   end observed (NO-INVENTED-VALUES). Its phase is never `Held`, which a reader of the report takes for a device
 //!   hold and classes blocked, and never `Parked`, which states a process that still runs ([`Status::parked`]). What
-//!   the agent seals of it and credits for it is the agent's rule (REPORT-PER-PERIOD in [`agent`](super::agent)),
+//!   the agent seals of it and credits for it is the agent's rule (`Agent::seal` in [`agent`](super::agent)),
 //!   and the label it keeps where the custody's release unwinds behind its hand-over is stated with
 //!   `Announce::ended` in `incarnation`.
 //!   When the volume guard holds back the first format before `Live`, `serve::ended_short` hands over an
@@ -72,11 +72,12 @@ use crate::failover::fresh::resume::Hold;
 use crate::failover::fresh::{self, Refusals};
 use crate::failover::identity::Key as ReservationKey;
 use crate::failover::poll::Holder;
-use crate::failover::reconcile::{StandbyGate, enroll_standby, records_admit_standby};
+use crate::failover::reconcile::{Enrolling, StandbyGate, enroll_standby, records_admit_standby};
 use crate::failover::record::LocalRecord;
 use crate::failover::records::Host;
 use crate::failover::records::{
-    Execution, Label, LabelState, Reach, ShardRecord, VolumeId, VolumeRecord, VolumeState,
+    Execution, Label, LabelState, Reach, ShardRecord, StatedLimits, VolumeId, VolumeRecord,
+    VolumeState,
 };
 use crate::failover::report::{
     Barrier, Ended as Exited, HeldShape, Metadata, Phase, RecordedRole, Recovery as RecoveryPart,
@@ -1168,10 +1169,22 @@ where
                 {
                     return Some(Err(exit));
                 }
+                // When `inputs.stated()` supplies limits, `enroll_standby` records them with `admitted: true` in the
+                // pair it adds.
+                let enrolling = match inputs.stated() {
+                    Some(limits) => {
+                        let admitted = StatedLimits {
+                            admitted: true,
+                            ..limits
+                        };
+                        Enrolling::from((&holder, admitted))
+                    }
+                    None => Enrolling::from(&holder),
+                };
                 let enrolled = enroll_standby(
                     standby,
                     inputs.shard(),
-                    &holder,
+                    enrolling,
                     &inputs.bounds(),
                     client,
                     &mut persist,

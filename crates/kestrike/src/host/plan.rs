@@ -144,7 +144,9 @@
 //!   `P` counts payload units,
 //!   the floor is the low-unit mark, and `c` is the units of the largest object's first extent, which is that
 //!   object: each resident of `c` units lowers the free units by `c`, and maintenance looks for
-//!   a victim while the sum of free units and units from evictions in flight is below the low-unit mark. The lab
+//!   a victim while the sum of free units and units from evictions in flight is below the low-unit mark.
+//!   Maintenance also evicts while the longest free run and the units from evictions in flight are below the
+//!   storage's kept run, so maintenance can evict even when free units meet the low-unit mark. The lab
 //!   configuration keeps its 1,024 keys, and a volume whose units bind first keeps fewer than its
 //!   keys: `object_bytes` is one object's cap and `keys_max` the configured key count, which sizes the layout's
 //!   entries, its delta region and the free-slot floor, and the plan holds no volume to the product of the two.
@@ -233,11 +235,13 @@ const CLIENTS: [&str; 1] = ["client"];
 const METADATA_CAP: usize = 64;
 /// An owner caches each object in one extent, so the body must leave room for `METADATA_CAP` bytes of metadata.
 const OBJECT_LIMIT: u64 = EXTENT_PAYLOAD - METADATA_CAP as u64;
-/// The fewest delta blocks a layout asks, ahead of the three by which the root's unit rounds every prefix up: the
-/// margins of the suffix bounds a tenure runs under ([`SUFFIX`]), twice a reservation's step and the margin ahead
-/// of its end, and the blocks a tenure keeps above its certified end. The duties open a tenure's suffix only
-/// where one step fits the region.
-const JOURNAL_MIN: u64 = 2 * (SUFFIX.step + SUFFIX.margin) + SUFFIX.limits.uncertified;
+const EXTENTS: usize = (OBJECT_LIMIT + METADATA_CAP as u64).div_ceil(EXTENT_PAYLOAD) as usize;
+const _: () = assert!(EXTENTS == 1);
+/// The minimum delta layout uses [`SUFFIX_SMALL`].
+const JOURNAL_MIN: u64 =
+    2 * (SUFFIX_SMALL.step + SUFFIX_SMALL.margin) + SUFFIX_SMALL.limits.uncertified;
+/// The minimum delta region size in blocks for [`SUFFIX`].
+const SUFFIX_REGION: u64 = 2 * (SUFFIX.step + SUFFIX.margin) + SUFFIX.limits.uncertified;
 /// The changes of one tenure that the delta region is sized for, for each key of the configuration. Under [`SUFFIX`] a
 /// block is sealed at the poll behind its first record, so one client's changes behind the suffix's opening take
 /// a block each.
@@ -289,16 +293,24 @@ const RECEIVE: (u32, u32) = (1024, 600);
 const SLOTS: u64 = 4;
 /// The capture policy's time ceiling, in nanoseconds of the turn clock.
 const CAPTURE_CEILING_NS: u64 = 60_000_000_000;
-/// The interval between the unit writes of a capture pass, in nanoseconds.
-const CAPTURE_UNIT_NS: u64 = 100_000;
+/// Each checkpoint unit in a capture pass consumes two I/O units of the recovery I/O share.
+const UNIT_SHARE: u64 = 2 * IO_UNIT as u64;
+
+/// `unit_ns` returns the interval between capture unit writes, rounded up to whole nanoseconds. It treats `bytes`
+/// as a rate in bytes per second, with a minimum of 1.
+const fn unit_ns(bytes: u64) -> u64 {
+    let bytes = if bytes == 0 { 1 } else { bytes };
+    (UNIT_SHARE * 1_000_000_000).div_ceil(bytes)
+}
 /// The cap of a roll at the tenure's bound, in microseconds of the turn clock. A roll that has not withdrawn the
 /// tenure inside it resumes the tenure in place.
 const ROLL_US: u64 = 10_000_000;
 // A cap of zero is the one value the cap's constructor refuses, and with it a start would hold no roll cap.
 const _: () = assert!(ROLL_US > 0);
 /// A capture pass can write at most this many entries within the roll cap.
-const ROLL_PASS_ENTRIES: u64 = ROLL_US * 1_000 / CAPTURE_UNIT_NS * UNIT_ENTRIES;
-const _: () = assert!(ROLL_PASS_ENTRIES == 4_100_000);
+const ROLL_PASS_ENTRIES: u64 = ROLL_US * 1_000 / unit_ns(AttachShape::SHARED_PASS.0) * UNIT_ENTRIES;
+const _: () =
+    assert!(unit_ns(AttachShape::SHARED_PASS.0) == 122_071 && ROLL_PASS_ENTRIES == 3_358_679);
 /// When `record.standby` is `None`, `roll_starts` requires the tenure to have been open for at least `roll.least_us`
 /// microseconds. `ROLL_LEAST_US` is 50 seconds; `CAPTURE_CEILING_NS` is 60 seconds.
 pub(super) const ROLL_LEAST_US: u64 = 50_000_000;
@@ -336,12 +348,7 @@ fn tick_of(shaped: &Shaped, today: AttachShape) -> TickConfig {
 /// calls it with the lower shape of a driver that keeps fewer commands than the plan asked, whose table the
 /// plan's bursts would pass.
 pub(crate) fn lowered_tick(tick: TickConfig, shaped: &Shaped) -> TickConfig {
-    let depth = u32::from(shaped.shape.table_depth);
-    TickConfig {
-        submit_burst: tick.submit_burst.min(depth),
-        terminal_burst: tick.terminal_burst.min(depth),
-        ..tick
-    }
+    tick.held_to(shaped.shape.table_depth)
 }
 const BUDGET: usize = 1 << 30;
 const COVERAGE_SHARE: usize = 5;
@@ -353,35 +360,39 @@ pub const fn coverage_ceiling() -> u64 {
 }
 /// The intervals of one key a coverage page keeps.
 pub const INTERVALS: usize = 4;
-const PLACEMENT: PlacementConfig = PlacementConfig { control_home: 0 };
-/// The bounds a tenure's mutation suffix runs under on a shared volume.
+/// These bounds apply to delta regions of at least [`SUFFIX_REGION`] blocks. A mapped device's kind determines
+/// `flush_ns`; otherwise the plan uses `SUFFIX.limits.flush_ns`.
 pub const SUFFIX: SuffixBounds = SuffixBounds {
     limits: SuffixLimits {
         flush_ns: 1,
         queue_blocks: 8,
         oldest_ns: 1 << 40,
+        uncertified: 256,
+    },
+    step: 256,
+    margin: 128,
+};
+/// These bounds apply to delta regions of fewer than [`SUFFIX_REGION`] blocks.
+pub(super) const SUFFIX_SMALL: SuffixBounds = SuffixBounds {
+    limits: SuffixLimits {
         uncertified: 64,
+        ..SUFFIX.limits
     },
     step: 64,
     margin: 32,
 };
 
-fn suffix_bounds(flush_ns: u64, uncertified: u64, region: u64) -> SuffixBounds {
-    let (step, margin) = (uncertified, uncertified / 2);
-    let held = (step.saturating_add(margin).saturating_mul(2)).saturating_add(uncertified);
-    let (uncertified, step, margin) = match held <= region {
-        true => (uncertified, step, margin),
-        false => (SUFFIX.limits.uncertified, SUFFIX.step, SUFFIX.margin),
-    };
-    let limits = SuffixLimits {
-        flush_ns,
-        uncertified,
-        ..SUFFIX.limits
+fn suffix_bounds(flush_ns: u64, region: u64) -> SuffixBounds {
+    let bounds = match SUFFIX_REGION <= region {
+        true => SUFFIX,
+        false => SUFFIX_SMALL,
     };
     SuffixBounds {
-        limits,
-        step,
-        margin,
+        limits: SuffixLimits {
+            flush_ns,
+            ..bounds.limits
+        },
+        ..bounds
     }
 }
 
@@ -423,18 +434,23 @@ fn refused(keys: &'static [&'static str]) -> impl Fn(String) -> Refused {
     move |refusal| Refused { keys, refusal }
 }
 
-/// The calling thread's permitted CPUs other than the one it runs on, and that CPU, from one read of each: the
-/// set is the one an owner's recovery helpers and its store lane run on, and the CPU is the owner's. The
-/// dataplane's start pins the owner's thread to the CPU it reads the thread on, so a start binds its thread to
-/// the returned CPU ahead of the dataplane's start: the thread is then pinned to no CPU of the set.
+/// Returns the calling thread's permitted CPUs other than the returned CPU, and that CPU. The returned CPU is the
+/// one the thread runs on where its number is below the native environment's core limit, and the thread's lowest
+/// permitted CPU below the limit otherwise.
 ///
 /// # Errors
 ///
-/// The words of a read that failed, and of a thread that is permitted no second CPU.
+/// The words of a read that failed, of a thread that runs at or above the limit and is permitted no CPU below
+/// it, and of a thread that is permitted no second CPU.
 pub fn recovery_cpus() -> Result<(CpuSet, u32), String> {
+    recovery_cpus_below(spdk_sys::RTE_MAX_LCORE)
+}
+
+/// [`recovery_cpus`] with `limit` as the native environment's bound on a core's number.
+pub(crate) fn recovery_cpus_below(limit: u32) -> Result<(CpuSet, u32), String> {
     let mut cpus = CpuSet::current().map_err(|error| format!("recovery CPUs: {error}"))?;
     let owner =
-        crate::soak::current_cpu().ok_or("recovery CPUs: the thread's CPU does not read")?;
+        crate::soak::core_below(limit).map_err(|words| format!("recovery CPUs: {words}"))?;
     cpus.remove(owner as usize);
     if cpus.is_empty() {
         return Err(format!(
@@ -476,17 +492,15 @@ fn layout(keys: u64, largest: u64, spare: u32) -> Result<Layout, String> {
 /// pass's cursor overflows it. A pass is due on the time ceiling, for a publication the suffix asks or a cold
 /// open owes, which the duties count as the byte trigger, and where a roll asks its start. The duties feed the
 /// byte trigger no changed
-/// bytes, so it stands at its type's bound. The side list covers a pass, so no pass is boosted, and the three
-/// values that size the boost's reserve bind nothing: the decision delay and the removal rate stand at the least
-/// the policy's constructor admits, and the fast interval at the paced one.
-fn capture(slots: usize) -> CaptureConfig {
+/// bytes, so it stands at its type's bound.
+fn capture(slots: usize, (paced, pressed): (u64, u64)) -> CaptureConfig {
     CaptureConfig {
         n_max: slots,
         slot_bound: slots,
         byte_trigger: u64::MAX,
         time_ceiling_ns: CAPTURE_CEILING_NS,
-        paced_unit_ns: CAPTURE_UNIT_NS,
-        fast_unit_ns: CAPTURE_UNIT_NS,
+        paced_unit_ns: unit_ns(paced),
+        fast_unit_ns: unit_ns(pressed),
         decision_ns: 1,
         max_removals_per_second: 1,
         q_cap: slots,
@@ -514,7 +528,7 @@ fn recovery(
     cpus: CpuSet,
     slots: usize,
     payload: usize,
-    buffer_bytes: u32,
+    (buffer_bytes, share): (u32, u64),
 ) -> Result<RecoveryLimits, String> {
     let guard = (slots.div_ceil(64).checked_add(payload.div_ceil(64)))
         .and_then(|words| words.checked_mul(8));
@@ -533,7 +547,7 @@ fn recovery(
         output_bytes,
         adopt: jobs,
         io: HostShare {
-            bytes: 64 << 20,
+            bytes: share,
             interval: 1_000_000,
             owners: 1,
         },
@@ -563,6 +577,7 @@ fn warm_terms(
         slot_count: entries,
         n_max: entries,
         record_chunk_len: CHUNK,
+        extents: EXTENTS,
     };
     let named = NamedCheckpoint {
         units: layout.slot_units,
@@ -593,7 +608,8 @@ fn warm_terms(
         .and_then(|sum| sum.checked_add(guard.checked_mul(2)?))
         .and_then(|sum| sum.checked_add(side))
         .and_then(|sum| sum.checked_add(backing))
-        .and_then(|sum| sum.checked_add(place))?;
+        .and_then(|sum| sum.checked_add(place))
+        .and_then(|sum| sum.checked_add(BUDGET / COVERAGE_SHARE))?;
     terms.checked_add(terms / TERMS_MARGIN)
 }
 
@@ -937,7 +953,6 @@ impl Plan {
     ) -> Result<Self, Refused> {
         let kind = mapped.map_or(AttachShape::UNMAPPED, |entry| entry.kind);
         let flush_ns = AttachShape::suffix_flush_ns(kind);
-        let uncertified = AttachShape::suffix_uncertified(kind);
         let reach = mapped.map_or(Reach::Shared, |entry| identity_reach(entry.kind, entry.pci));
         let queue_pairs = mapped.map_or(1, |entry| AttachShape::queue_pairs(entry.kind));
         // A shard of shared reach is fenced by reservations, whose commands hold table slots and whose Report
@@ -961,6 +976,7 @@ impl Plan {
         let shape = shaped.shape;
         let requests = Requests::of(&shaped, config.clients.len());
         let walk_slots = AttachShape::walk_slots(kind);
+        let pass = AttachShape::pass_share(kind);
         let sizing = refused(&SIZING);
         let typed = |keys: &'static [&'static str], words: &str| refused(keys)(words.to_owned());
         let body = (usize::try_from(config.object_bytes).ok())
@@ -978,7 +994,7 @@ impl Plan {
         let caps = owner(config.endpoint, &requests, AttachShape::batch(kind));
         let layout = layout(config.keys_max, largest as u64, SPARE).map_err(refused(&ENTRIES))?;
         let region = crate::failover::records::delta_blocks(&layout);
-        let suffix = suffix_bounds(flush_ns, uncertified, region);
+        let suffix = suffix_bounds(flush_ns, region);
         let keys = usize::try_from(config.keys_max)
             .map_err(|_| typed(&KEYS, "the key count passes its type"))?;
         // The storage's object slots are the layout's entry cap, and the index admits an entry for each slot, so
@@ -1021,7 +1037,7 @@ impl Plan {
             nodes: node_zero(),
             // `watermarked` sets the watermarks, from figures the validated configuration states.
             maintenance: None,
-            recovery: self::recovery(recovery, slots, payload, shape.buffer_bytes)
+            recovery: self::recovery(recovery, slots, payload, (shape.buffer_bytes, pass.0))
                 .map_err(&sizing)?,
         };
         let storage = StorageConfig {
@@ -1043,7 +1059,7 @@ impl Plan {
             (charges.total()).ok_or_else(|| sizing("storage: the engine charge".to_owned()))?;
         let charged = storage.engine_budget().charge(total);
         charged.map_err(|error| refused(&ENGINE)(format!("storage: {error:?}; {ENGINE_WORDS}")))?;
-        let capture = capture(slots);
+        let capture = capture(slots, pass);
         let mut side = EngineBudget::new(usize::MAX);
         let sized = CapturePolicy::new(capture, 0, &mut side);
         sized.map_err(|error| sizing(format!("capture policy: {error:?}")))?;
@@ -1278,6 +1294,13 @@ impl Plan {
         self.budgets
     }
 
+    /// `backing` returns the backing length in bytes of the plan's validated arena configuration.
+    pub fn backing(&self) -> Result<u64, String> {
+        let arena = self.arena().validate();
+        let arena = arena.map_err(|error| format!("arena config: {error:?}"))?;
+        u64::try_from(arena.backing_len()).map_err(|error| format!("arena config: {error}"))
+    }
+
     /// Returns the start's allowance in bytes.
     pub fn allowance(&self) -> usize {
         self.allowance
@@ -1286,6 +1309,20 @@ impl Plan {
     /// Returns the capture's headroom in bytes.
     pub fn headroom(&self) -> usize {
         self.headroom
+    }
+
+    /// Recovery runs on the CPUs in `recovery`. For `Some(n)`, the plan places storage and the arena on node `n`.
+    pub fn seated(mut self, recovery: CpuSet, node: Option<u32>) -> Result<Self, String> {
+        let nodes = match node {
+            Some(node) => NodeMask::from_nodes(&[node as usize])
+                .ok_or_else(|| format!("node {node} lies beyond the node mask"))?,
+            None => node_zero(),
+        };
+        let placed = self.storage.placed(nodes, recovery);
+        self.storage = placed.map_err(|error| format!("storage config: {error:?}"))?;
+        self.configured.volume.nodes = nodes;
+        self.configured.volume.recovery.cpus = recovery;
+        Ok(self)
     }
 
     pub fn spdk(&self) -> SpdkConfig {
@@ -1299,10 +1336,8 @@ impl Plan {
     }
 
     pub fn serving(&self, plane: Plane, periods: Periods, hosted: Hosted) -> Serving {
-        let pass = (
-            self.shaped.shape.buffer_bytes / IO_UNIT as u32,
-            self.walk_slots,
-        );
+        let run = self.shaped.shape.buffer_bytes / IO_UNIT as u32;
+        let pass = (run, self.walk_slots, delta_blocks(&self.layout) / SLOTS);
         Serving {
             plane: Some(plane),
             bounds: self.suffix,
@@ -1340,14 +1375,20 @@ impl Plan {
         }
     }
 
+    fn placement(&self) -> PlacementConfig {
+        let control_home = self.storage.volume().nodes.nodes().next().unwrap_or(0);
+        PlacementConfig { control_home }
+    }
+
     /// The plan's storage, initialized on `platform` with its index.
     ///
     /// # Errors
     ///
     /// The words of the initialization's failure, with the mappings a rollback retained.
     pub fn storage<P: Platform>(&self, platform: P) -> Result<Storage<P>, String> {
+        let placement = self.placement();
         let index = self.index.clone();
-        let initialized = Storage::initialize_indexed(&self.storage, index, &PLACEMENT, platform);
+        let initialized = Storage::initialize_indexed(&self.storage, index, &placement, platform);
         initialized.map_err(|failure| match failure.cleanup {
             Cleanup::Complete => format!("storage: {:?}", failure.error),
             Cleanup::Incomplete(retained) => format!(
@@ -1458,7 +1499,6 @@ impl Plan {
     }
 }
 
-/// The mask of node 0, on which the plan places the volume's memory and the arena.
 fn node_zero() -> NodeMask {
     let mut nodes = NodeMask::default();
     // Node 0 lies inside every mask, so the insert's answer carries nothing.
@@ -1484,25 +1524,39 @@ pub fn judged(path: &Path, recovery: CpuSet, mapped: Option<&NvmeBinding>) -> Re
     (Plan::starting(&config, recovery, mapped).map(drop)).map_err(|refused| refused.to_string())
 }
 
+/// The reader's end of a composition's asks: each ask carries its number, and the answer carries it back.
 pub struct Reader {
-    asks: Receiver<()>,
-    told: SyncSender<Result<(), String>>,
+    asks: Receiver<u64>,
+    told: SyncSender<(u64, Result<(), String>)>,
 }
 
 impl Reader {
+    const UNWOUND: &str = "the judgment of the configuration unwound";
+
+    /// Answers each ask with `judge`'s judgment until the composition is dropped. A judgment that unwinds is
+    /// answered as a refusal, and the reader takes the next ask.
     pub fn run(self, mut judge: impl FnMut() -> Result<(), String>) {
-        while self.asks.recv().is_ok() && self.told.send(judge()).is_ok() {}
+        while let Ok(ask) = self.asks.recv() {
+            let judged = crate::storage::contain(&mut judge);
+            let judged = judged.unwrap_or_else(|_| Err(Self::UNWOUND.to_owned()));
+            if self.told.send((ask, judged)).is_err() {
+                return;
+            }
+        }
     }
 
     #[cfg(test)]
     pub(crate) fn answer(&self, judge: impl FnOnce() -> Result<(), String>) -> bool {
-        self.asks.try_recv().is_ok() && self.told.try_send(judge()).is_ok()
+        (self.asks.try_recv()).is_ok_and(|ask| self.told.try_send((ask, judge())).is_ok())
     }
 }
 
 struct Asking {
-    asks: SyncSender<()>,
-    told: Receiver<Result<(), String>>,
+    asks: SyncSender<u64>,
+    told: Receiver<(u64, Result<(), String>)>,
+    /// The number of the ask that stands. [`Asking::dropped`] raises it, and an answer to another number is no
+    /// judgment of the ask that stands.
+    ask: u64,
     outstanding: bool,
     taken: bool,
     last: Option<Result<(), String>>,
@@ -1514,7 +1568,7 @@ impl Asking {
 
     fn filed(&mut self, again: bool) -> Filed {
         let arrived = match self.told.try_recv() {
-            Ok(judged) => Some(judged),
+            Ok((ask, judged)) => (ask == self.ask).then_some(judged),
             Err(TryRecvError::Empty) => None,
             Err(TryRecvError::Disconnected) => Some(Err(Self::ENDED.to_owned())),
         };
@@ -1523,9 +1577,11 @@ impl Asking {
         }
         if again && !self.taken {
             if !self.outstanding {
-                match self.asks.try_send(()) {
-                    Ok(()) | Err(TrySendError::Full(())) => self.outstanding = true,
-                    Err(TrySendError::Disconnected(())) => {
+                match self.asks.try_send(self.ask) {
+                    Ok(()) => self.outstanding = true,
+                    // The reader has not taken an earlier ask: a later call sends this one.
+                    Err(TrySendError::Full(_)) => {}
+                    Err(TrySendError::Disconnected(_)) => {
                         return Filed::Refused(Self::ENDED.to_owned());
                     }
                 }
@@ -1538,6 +1594,13 @@ impl Asking {
             Some(Err(words)) => Filed::Refused(words.clone()),
             None => Filed::Refused(Self::UNREAD.to_owned()),
         }
+    }
+
+    /// Drops the ask that stands and the judgment held for it: the next ask takes the next number, so the
+    /// reader's answer to the dropped one is taken by no later call.
+    fn dropped(&mut self) {
+        self.ask = self.ask.wrapping_add(1);
+        (self.outstanding, self.taken, self.last) = (false, false, None);
     }
 }
 
@@ -1570,6 +1633,7 @@ impl Hosted {
         self.file = Some(Asking {
             asks,
             told: tells,
+            ask: 0,
             outstanding: false,
             taken: false,
             last: None,
@@ -1613,7 +1677,7 @@ impl Composes for Next {
         let plan = &self.plan;
         NextStart {
             storage: plan.configured,
-            placement: PLACEMENT,
+            placement: plan.placement(),
             index: Some(shard_config(&self.limits, &self.fills)),
             buffers: plan.arena(),
             depth: plan.depth(),
@@ -1645,6 +1709,12 @@ impl Composes for Next {
 
     fn filed(&mut self, again: bool) -> Filed {
         (self.hosted.file.as_mut()).map_or(Filed::Admitted, |file| file.filed(again))
+    }
+
+    fn unasked(&mut self) {
+        if let Some(file) = self.hosted.file.as_mut() {
+            file.dropped();
+        }
     }
 }
 
