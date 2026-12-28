@@ -24,6 +24,12 @@
 //!   both slots of the cell reach the agent in one turn, a status of an incarnation ahead of the final
 //!   status that follows it. The shell is the cell's one taker, and a status reaches the agent by this take
 //!   alone, so the agent's order of incarnations orders every status of the supervised volume.
+//! - DUE-TURN: a call of [`Sealer::turn`] gives the agent a turn where its takes gave a status, or where
+//!   the time has come that the agent's last turn named for its next work, a due seal among it
+//!   (`Outputs::deadline` of `host::agent`), or where that turn named no time. Every other call returns
+//!   behind its first take: the agent has nothing to read and nothing due. So a status is given to the agent
+//!   in the call that took it and waits for no later turn, and the shell's turns between two of the agent's
+//!   cost one take and one comparison.
 //! - LATEST-INSTALLED: a turn that sealed a report installs its bytes as the report file of the state
 //!   directory the supervisor's record holds (`report::install`). The period is the status period, one
 //!   second, a lab host's working value. The file holds the latest seal alone: an entry stands in it only
@@ -112,6 +118,9 @@ fn wall_us() -> u64 {
 /// The supervisor's host agent with its report writer (ONE-AGENT).
 pub(super) struct Sealer {
     agent: Agent,
+    /// The time the agent's last turn named for its next work, and `None` ahead of its first turn and where
+    /// that turn named none (DUE-TURN).
+    due_us: Option<u64>,
 }
 
 impl Sealer {
@@ -141,15 +150,19 @@ impl Sealer {
             (writer, BuildIdentity::running(), instance),
         );
         match built {
-            Ok(agent) => Ok(Self { agent }),
+            Ok(agent) => Ok(Self {
+                agent,
+                due_us: None,
+            }),
             Err(Unbuilt::TimeNamespace(_)) => Err(Refused::TimeNamespace),
             Err(Unbuilt::Watch(_)) => Err(Refused::Watch),
         }
     }
 
-    /// One turn of the agent at `now_us`, a reading of the boot clock: the two takes of `cell` (TWO-TAKES),
-    /// the agent's turn over what they gave, and the install of a report the turn sealed as the report file
-    /// of `state` (LATEST-INSTALLED).
+    /// One turn of the shell for its agent at `now_us`, a reading of the boot clock: the two takes of `cell`
+    /// (TWO-TAKES) and, where they gave a status or the agent has work due (DUE-TURN), the agent's turn over
+    /// what they gave and the install of a report the turn sealed as the report file of `state`
+    /// (LATEST-INSTALLED).
     ///
     /// # Errors
     ///
@@ -162,6 +175,9 @@ impl Sealer {
         now_us: u64,
     ) -> Result<(), Unsealed> {
         let first = cell.take();
+        if first.is_none() && self.due_us.is_some_and(|due_us| now_us < due_us) {
+            return Ok(());
+        }
         let second = first.and_then(|_| cell.take());
         let taken: Vec<Status> = first.into_iter().chain(second).collect();
         let inputs = Inputs {
@@ -170,6 +186,7 @@ impl Sealer {
             ..Inputs::NONE
         };
         let turned = self.agent.turn(now_us, inputs);
+        self.due_us = turned.deadline;
         if let Some(refused) = turned.seal_refused {
             return Err(Unsealed::Seal(refused));
         }
