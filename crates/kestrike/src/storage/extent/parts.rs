@@ -2,28 +2,25 @@
 //!
 //! Part `b >= 1` starts at `b * stride - shift`, where `shift` is the device address of the payload's first unit modulo one step, so the device address of each such start is a whole number of steps. Part 0 starts at payload unit 0 and is `shift` units shorter. The last part holds the remaining units: more than one period, and fewer than `count` units more than a stride.
 //!
-//! `count` is the largest of 64, 32, 16 and 8, at most the configured count, for which `1 / count` of the payload holds three periods. A smaller payload takes one part.
+//! `count` is [`PARTS`], eight, where the configuration asks for it and an eighth of the payload holds three periods. A smaller payload takes one part.
 //!
 //! The entry on the payload's parts under "Payload extents" in `docs/DECISIONS.md` gives the reason for the period and its measurements.
 
 use super::super::device::IO_UNIT;
 
-pub(crate) const PARTS_LIMIT: u64 = 64;
-
-/// A payload takes one part or at least `PARTS_LEAST` parts.
-pub(crate) const PARTS_LEAST: u64 = 8;
+/// A payload takes one part or `PARTS` parts.
+pub(crate) const PARTS: u64 = 8;
 
 /// Units of one period of device addresses, 2 GiB.
 pub(crate) const PERIOD_UNITS: u64 = (2 << 30) / IO_UNIT as u64;
 
-/// The part count of a payload of `payload_units` units whose configuration asks for `asked` parts: a power of two from [`PARTS_LEAST`] to [`PARTS_LIMIT`], or 1.
+/// The part count of a payload of `payload_units` units whose configuration asks for `asked` parts: [`PARTS`] where `asked` is at least that and an eighth of the payload holds three periods, else 1.
 pub(crate) fn part_count(payload_units: u64, asked: u64) -> u64 {
-    let asked = asked.clamp(1, PARTS_LIMIT);
-    let mut count = 1 << asked.ilog2();
-    while count >= PARTS_LEAST && payload_units / count < 3 * PERIOD_UNITS {
-        count /= 2;
+    if asked >= PARTS && payload_units / PARTS >= 3 * PERIOD_UNITS {
+        PARTS
+    } else {
+        1
     }
-    if count < PARTS_LEAST { 1 } else { count }
 }
 
 /// The stride of a payload of `payload_units` units in `count` parts, a count from [`part_count`] above 1.

@@ -1,4 +1,4 @@
-//! These tests cover a storage whose configuration asks for 64 payload parts.
+//! These tests cover a storage whose configuration asks for eight payload parts.
 //!
 //! A payload of 48 GiB behind the fixture's prefix of 16 units takes eight parts: a share is 6 GiB, three periods of 2 GiB, the stride is one step of 256 MiB more, and part `b` starts at `b` strides less 16 units. Parts 0 to 6 hold 1,638,384 and six times 1,638,400 units, and part 7 the remaining 1,114,128.
 
@@ -201,7 +201,7 @@ fn warm_load(
 /// behind it go on by the rule: parts 3, 2 and 1, then the seven long parts in turn.
 #[test]
 fn new_records_go_round_the_parts_behind_a_load_and_behind_a_warm_load() {
-    let (first, second) = (storage(UNITS, 64), storage(UNITS, 64));
+    let (first, second) = (storage(UNITS, 8), storage(UNITS, 8));
     let mut rule = Rule::new();
     let filled: Vec<_> = (0..3).map(|number| fill(&first, number)).collect();
     let parts: Vec<usize> = filled.iter().map(|&(_, part)| part).collect();
@@ -218,31 +218,23 @@ fn new_records_go_round_the_parts_behind_a_load_and_behind_a_warm_load() {
     assert_eq!(taken.len(), 7, "seven records take seven parts: {parts:?}");
 }
 
-/// A payload of 48 GiB takes eight parts and one of 384 GiB takes 64. One unit under 48 GiB, and a configuration
+/// A payload of 48 GiB takes eight parts, and so does one of 384 GiB. One unit under 48 GiB, and a configuration
 /// that asks for one part, give one part of the whole payload.
 #[test]
 fn the_configured_parts_reach_the_allocator_from_a_payload_of_48_gib() {
     let (units, last) = (UNITS as u64, UNITS as u64 - 1);
-    assert_eq!(part_of(&storage(UNITS, 64), 0), (0, STRIDE - 16));
-    assert_eq!(part_of(&storage(UNITS, 64), last), (7 * STRIDE - 16, units));
+    assert_eq!(part_of(&storage(UNITS, 8), 0), (0, STRIDE - 16));
+    assert_eq!(part_of(&storage(UNITS, 8), last), (7 * STRIDE - 16, units));
     assert_eq!(part_of(&storage(UNITS, 1), last), (0, units));
-    assert_eq!(part_of(&storage(UNITS - 1, 64), 0), (0, last));
-    // A share of 6 GiB and one step of 32 MiB, less the prefix's 16 units.
-    let wide = part_of(&storage(8 * UNITS, 64), 0);
-    assert_eq!(wide, (0, 1_572_864 + 8192 - 16));
+    assert_eq!(part_of(&storage(UNITS - 1, 8), 0), (0, last));
+    // A share of 48 GiB and one step of 256 MiB, less the prefix's 16 units.
+    let wide = part_of(&storage(8 * UNITS, 8), 0);
+    assert_eq!(wide, (0, 12_582_912 + 65_536 - 16));
 }
 
 #[test]
-fn validation_admits_one_part_or_a_power_of_two_from_8_to_64_and_one_part_on_a_volume_that_joins() {
-    for (parts, write_join) in [
-        (0, 0),
-        (2, 0),
-        (4, 0),
-        (12, 0),
-        (65, 0),
-        (128, 0),
-        (8, 4096),
-    ] {
+fn validation_admits_one_part_or_eight_and_one_part_on_a_volume_that_joins() {
+    for (parts, write_join) in [(0, 0), (2, 0), (4, 0), (12, 0), (16, 0), (64, 0), (8, 4096)] {
         let mut config = config(UNITS, parts);
         config.volume.write_join = write_join;
         let refused = ConfigError::PayloadParts {
@@ -250,7 +242,7 @@ fn validation_admits_one_part_or_a_power_of_two_from_8_to_64_and_one_part_on_a_v
         };
         assert_eq!(config.validate().err(), Some(refused), "{parts} parts");
     }
-    for (parts, write_join) in [(1, 0), (8, 0), (16, 0), (32, 0), (64, 0), (1, 262_144)] {
+    for (parts, write_join) in [(1, 0), (8, 0), (1, 262_144)] {
         let mut config = config(UNITS, parts);
         config.volume.write_join = write_join;
         assert!(
@@ -266,17 +258,17 @@ fn validation_admits_one_part_or_a_power_of_two_from_8_to_64_and_one_part_on_a_v
 fn the_low_mark_s_ceiling_is_the_placeable_units_of_the_empty_parts() {
     let ceiling = |parts| config(UNITS, parts).validate().unwrap().placeable_ceiling();
     let eight = (7 * 27_769 + 18_883) * 59;
-    assert_eq!((ceiling(1), ceiling(64)), (213_269 * 59, eight));
+    assert_eq!((ceiling(1), ceiling(8)), (213_269 * 59, eight));
     let marked = |parts, low_units| {
         let mut config = config(UNITS, parts);
         let marks = super::owner_fixture::floor_marks(&config, 2, 2 * 59 + 1);
         config.volume.maintenance = Some(super::VolumeWatermarks { low_units, ..marks });
         config.validate().map(|_| ())
     };
-    assert_eq!(marked(64, eight), Ok(()));
+    assert_eq!(marked(8, eight), Ok(()));
     assert_eq!(marked(1, eight + 1), Ok(()));
     let refused = ConfigError::LowUnitsOutOfRange {
         low_units: eight + 1,
     };
-    assert_eq!(marked(64, eight + 1), Err(refused));
+    assert_eq!(marked(8, eight + 1), Err(refused));
 }

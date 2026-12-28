@@ -583,7 +583,7 @@ impl AttachShape {
     /// `kind` determines `VolumeConfig::payload_parts`.
     pub(crate) const fn payload_parts(kind: DeviceKind) -> u32 {
         match kind {
-            DeviceKind::Nvme => 64,
+            DeviceKind::Nvme => 8,
             DeviceKind::Ebs | DeviceKind::Hdd => 1,
         }
     }
@@ -981,9 +981,9 @@ mod tests {
     }
 
     #[test]
-    fn the_row_of_nvme_asks_64_payload_parts_and_the_rows_of_ebs_and_hdd_one() {
+    fn the_row_of_nvme_asks_eight_payload_parts_and_the_rows_of_ebs_and_hdd_one() {
         let rows = [
-            (DeviceKind::Nvme, 64),
+            (DeviceKind::Nvme, 8),
             (DeviceKind::Ebs, 1),
             (DeviceKind::Hdd, 1),
         ];
