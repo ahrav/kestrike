@@ -697,6 +697,17 @@ fn the_two_words_reach_an_attach_of_192_commands_and_128_reads_through_the_input
     assert_eq!(rates, (Some(256_000), Some(4_194_304_000)));
     let report = ReportShare::of(rated.limits);
     assert_eq!((report.commands, report.deadline_us), (2, 1_000_000), "the bounded draw's");
+    let unrated = binding::puts("ebs", None).unwrap().expect("the plan of no rate");
+    assert_eq!(binding::puts("ebs", Some(&rated)), Ok(Some(32)), "the rule's most PUTs");
+    assert!(unrated < 32, "premise: {unrated} PUTs with no rate");
+    let word = (unrated + 1).to_string();
+    let tuned = given(&stated, &[("CLASS", "characterization"), ("FILLS_IN_FLIGHT", &word)]);
+    let tuned = on_low_cpus(|| {
+        let var = |name: &str| tuned.get(name).cloned().map(Into::into);
+        checked_over(&var, Arena::Cell, sets, planning)
+    });
+    let fills = tuned.unwrap_or_else(|refused| panic!("{refused}")).plan.fills;
+    assert_eq!(fills, Some(unrated + 1), "a count inside the rated plan's PUTs");
 
     fn granting(capacity: u64) -> Option<AttachFacts> {
         let (kind, _) = crate::host::plan::planned_shape("ebs");
