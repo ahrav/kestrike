@@ -22615,6 +22615,10 @@
           "violation": "XBeforeV"
         },
         {
+          "test": "recover-late-landing",
+          "violation": "AdmitAuthorized"
+        },
+        {
           "test": "recover-invalidated",
           "violation": "ServeFresh"
         },
@@ -22627,7 +22631,7 @@
           "violation": "ServeFresh"
         }
       ],
-      "reference": "tla/Recovery.tla at the bounds tla/Recovery.cfg; the controls let Recover bind an unpublished record, checked against AdmitAuthorized and, beside the label's published and unexcluded root, against XBeforeV, a record a replayed invalidation names and a record whose replayed invalidation stands above the floor, and let FreshAck trim the acknowledged entries from the feed; a client observes an acknowledgment only while the incarnation that sent it lives, so the floor stands fixed at the crash"
+      "reference": "tla/Recovery.tla at the bounds tla/Recovery.cfg; the controls let Recover bind an unpublished record, checked against AdmitAuthorized and, beside the label's published and unexcluded root, against XBeforeV, an unpublished record behind a late landing of the dead incarnation's write, a record a replayed invalidation names and a record whose replayed invalidation stands above the floor, and let FreshAck trim the acknowledged entries from the feed; a client observes an acknowledgment only while the incarnation that sent it lives, so the floor stands fixed at the crash"
     },
     {
       "id": "recovered-binding-names-durable-evidence",

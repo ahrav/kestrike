@@ -748,6 +748,12 @@ there (`crash-clears-exclusions` also breaks `AckAfterX`). `ServeFresh` has a
 second mutation, `feed-trims-acknowledged`, in which `FreshAck` drops the
 acknowledged entries from the feed: recovery then binds the invalidated
 record, and the ghost cursor catches it where the feed cannot.
+`AdmitAuthorized` has a second mutation, `recover-late-landing`, in which
+`Recover` takes every unexcluded durable record for published once a write of
+the dead incarnation landed behind the crash: its counterexample holds
+`OldLand` ahead of `Recover`, which binds an unpublished record. While the
+first incarnation runs, `old.q` is empty, so no write of an earlier process
+lands ahead of the crash. The model holds no attempt counter `E`.
 `ExcludedStayOut` has a second mutation, `exclude-keeps-binding`, in which
 `Exclude` keeps the excluded root's binding: it breaks the first part, that
 a bound root is not excluded, while `crash-clears-exclusions` breaks the
@@ -788,14 +794,14 @@ mutation of the invariant it serves:
 | `LiveInvalidate` | `recovery` | `NoLiveInvalidation` | `live-invalidation-excludes`, `live-invalidation-clears-other`, `feed-trims-acknowledged` |
 | `FreshAck` | `recovery` | `NoRecoveryPastFloor` | `recover-below-floor`, `feed-trims-acknowledged` |
 | `Crash` | `recovery` | `NoExclusionAcrossCrash` | `crash-clears-exclusions`, `issuer-forgets-at-crash` |
-| `OldLand` | `recovery` | `NoLateLanding` | `late-write-relabelled` |
+| `OldLand` | `recovery` | `NoLateLanding` | `late-write-relabelled`, `recover-late-landing` |
 | `OldDrop` | `recovery` | `NoReuseBesideOldWork` | `reuse-beside-old-work` |
 | `Replay` | `recovery` | `NoWithheldBelowFloor`, `NoInvalidationWithheld`, `NoReplayAboveFloor` | `recover-invalidated`, `recover-unobserved-invalidated` |
-| `Recover` | `recovery` | `NoRecovered`, `NoWithheld` | `recover-unpublished`, `recover-unpublished-successor`, `recover-below-floor` |
+| `Recover` | `recovery` | `NoRecovered`, `NoWithheld` | `recover-unpublished`, `recover-unpublished-successor`, `recover-late-landing`, `recover-below-floor` |
 | `Reuse` | `recovery` | `NoReuse` | `reuse-beside-old-work` |
 | `Finished` | `recovery` | `NoWithheld`, `NoExhausted` | none |
 
-Every case runs in the `pr` tier: the 44 cases take about a minute together
+Every case runs in the `pr` tier: the 45 cases take about a minute together
 with eight workers, the positive cases about 6 to 10 seconds each, far inside
 the lane's allowance.
 
