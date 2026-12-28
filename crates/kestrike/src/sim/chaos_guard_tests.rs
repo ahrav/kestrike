@@ -2882,6 +2882,95 @@ fn each_attempt_fixture_fails_its_own_rule() {
         |source| format!("{source}#[path = \"x.rs\"]\nmod probe;\n"),
     );
     assert_eq!(guarded(&beside), [unnamed("storage/x.rs")]);
+    // Below an inline module the compiler resolves a `path` against the
+    // directory the file owns where the outermost inline module stands at
+    // the file's top level or in a macro's input that the macro passes on
+    // there, and against the file's own directory where that module stands
+    // in a block. The two differ in a file that does not own its directory,
+    // as `storage/gate.rs`, and the tokens do not tell a block from a
+    // macro's input. So there a `path` below an inline module inside a
+    // brace is a finding, wherever its text leads. In each row the attempt
+    // stands in the file the compiler reads, and the file of the other
+    // reading, where the row holds one, is empty.
+    let unplaced = "storage/gate.rs: module `x` names a `path` below an inline module inside a \
+                    brace, which the walk does not place";
+    let block = "fn f() { mod m { #[path = \"x.rs\"] mod x; } }\n";
+    // The findings over the small crate with `text` added to `file` and the
+    // `extra` files standing.
+    let planted = |file: &str, text: &str, extra: &[(&str, &str)]| {
+        guarded(&edited(attempt_crate("", extra), file, |source| {
+            format!("{source}{text}")
+        }))
+    };
+    let placed = [
+        // The compiler reads `storage/m/x.rs`. A walk that resolved the path
+        // below the owned directory reads the empty `storage/gate/m/x.rs`
+        // and passes the tree.
+        (
+            planted(
+                "storage/gate.rs",
+                block,
+                &[("storage/m/x.rs", PROBE), ("storage/gate/m/x.rs", "")],
+            ),
+            [unplaced.to_owned()],
+        ),
+        // With the compiler's file alone, that walk reports a module that
+        // resolves to no file, which names another fault than the tree's.
+        (
+            planted("storage/gate.rs", block, &[("storage/m/x.rs", PROBE)]),
+            [unplaced.to_owned()],
+        ),
+        // In a function that a test build alone compiles, the compiler's
+        // path leaves `src` for `../out.rs`, which the catalog guard does
+        // not read. From the owned directory the same text names `out.rs`
+        // under `src`, and a walk that resolved it there records nothing
+        // for a test-only path that stays.
+        (
+            planted(
+                "storage/gate.rs",
+                "#[cfg(test)]\nfn f() { mod m { #[path = \"../../../out.rs\"] mod x; } }\n",
+                &[("../out.rs", PROBE), ("out.rs", "")],
+            ),
+            [unplaced.to_owned()],
+        ),
+        // A macro that passes its input on at the file's top level: the
+        // compiler reads `storage/gate/m/x.rs`. The finding stands here as
+        // well, since the tokens do not say what a macro makes of its input.
+        // A walk that took every brace for a block reads the empty
+        // `storage/m/x.rs` and passes the tree.
+        (
+            planted(
+                "storage/gate.rs",
+                "wrap! { mod m { #[path = \"x.rs\"] mod x; } }\n",
+                &[("storage/gate/m/x.rs", PROBE), ("storage/m/x.rs", "")],
+            ),
+            [unplaced.to_owned()],
+        ),
+        // `storage/mod.rs` owns its directory, so both readings resolve
+        // below `storage/m` and the path is read. A walk that refused the
+        // shape in every file fails this row.
+        (
+            planted("storage/mod.rs", block, &[("storage/m/x.rs", PROBE)]),
+            [unnamed("storage/m/x.rs")],
+        ),
+        // An inline module at the file's top level takes the owned directory
+        // ahead of the block, so both readings resolve below
+        // `storage/gate/outer/m`. A walk that refused a `path` below any
+        // brace fails this row.
+        (
+            planted(
+                "storage/gate.rs",
+                "mod outer { fn f() { mod m { #[path = \"x.rs\"] mod x; } } }\n",
+                &[
+                    ("storage/gate/outer/m/x.rs", PROBE),
+                    ("storage/outer/m/x.rs", ""),
+                ],
+            ),
+            [unnamed("storage/gate/outer/m/x.rs")],
+        ),
+    ];
+    let (found, expected): (Vec<_>, Vec<_>) = placed.into_iter().unzip();
+    assert_eq!(found, expected);
     // A skipped last field ends before the brace that closes its literal,
     // so the inline module around it closes where it does.
     let last = attempt_crate(
