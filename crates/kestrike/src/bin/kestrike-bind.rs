@@ -1015,15 +1015,16 @@ fn unverifiable(what: &str) -> Option<String> {
         "deprecated" => "an IPv4 address of the interface is deprecated",
         "ipv6" => "the interface holds an IPv6 address other than one link-local address",
         "text" => {
-            "a line behind the routes of an ip listing opens with no index, as the words behind \
-             a newline in the device name of a rule print, or an alternative name of the \
-             interface holds a line feed"
+            "a line behind the routes of the IPv4 ip listing opens with no index, as the words \
+             behind a newline in the device name of an IPv4 rule print, or an alternative name \
+             of the interface holds a line feed"
         }
         "tables" => {
-            "the IPv4 route listings, or the IPv6 ones in a network namespace that holds an \
-             IPv6 address, or that holds none while the kernel's own listing of its IPv6 \
-             routes holds a route or could not be read, show no route with no encapsulation \
-             that lists a table, as where the host's table names file names a table all"
+            "the IPv4 route listings show no route with no encapsulation that lists a table, or \
+             the IPv6 route listing holds a route with no table, or, in a network namespace \
+             that holds an IPv6 address, or that holds none while the kernel's own listing of \
+             its IPv6 routes holds a route or could not be read, no route outside the main \
+             table, as where the host's table names file names a table all"
         }
         "network" => {
             "the tool could not show, from the mount table and the namespace files of /proc, \
@@ -1078,16 +1079,21 @@ fn eni_slip(error: &EniError, arguments: &Arguments, classes: &EniClasses) -> Op
             &format!(
                 "a route of the interface of --eni {eni} lies outside what a release restores, \
                  a route of the host stands beside one of its routes or could leave with the \
-                 interface or its addresses, the listing of every table holds a route under \
-                 the interface's name that the listing by device does not, or a route line \
-                 could not be read; kestrike-bind --help states the routes a bind admits"
+                 interface or its addresses, the IPv4 listing of every table holds a route \
+                 under the interface's name that the IPv4 listing by device does not, or a \
+                 route of a listing could not be read; kestrike-bind --help states the routes a \
+                 bind admits"
             ),
             classes,
         ),
         EniError::Unverifiable("rules") => classes_slip(
             &format!(
-                "a word of a line that the capture read as an IPv4 or IPv6 rule is the name \
-                 of the interface of --eni {eni}, one of its altnames or one of its addresses"
+                "a word behind the priority of an IPv4 rule that the capture read is the name of \
+                 the interface of --eni {eni}, a word of one of its altnames or one of its \
+                 addresses, as a table's or a protocol's name can be, or the iif or oif of an \
+                 IPv6 rule is, whole, that name or one of its altnames, or its src or dst the \
+                 interface's link-local address, or a rule of the IPv6 listing stands outside \
+                 the form the tool takes"
             ),
             classes,
         ),
@@ -6192,16 +6198,19 @@ mod tests {
                 "kestrike-bind: Eni(Unverifiable(\"routes\"))",
                 "a route of the interface of --eni eni-0123456789abcdef0 lies outside what a \
                  release restores, a route of the host stands beside one of its routes or could \
-                 leave with the interface or its addresses, the listing of every table holds a \
-                 route under the interface's name that the listing by device does not, or a \
-                 route line could not be read",
+                 leave with the interface or its addresses, the IPv4 listing of every table \
+                 holds a route under the interface's name that the IPv4 listing by device does \
+                 not, or a route of a listing could not be read",
             ),
             (
                 EniError::Unverifiable("rules"),
                 "kestrike-bind: Eni(Unverifiable(\"rules\"))",
-                "a word of a line that the capture read as an IPv4 or IPv6 rule is the name of \
-                 the interface of --eni eni-0123456789abcdef0, one of its altnames or one of its \
-                 addresses; of that interface",
+                "a word behind the priority of an IPv4 rule that the capture read is the name of \
+                 the interface of --eni eni-0123456789abcdef0, a word of one of its altnames or \
+                 one of its addresses, as a table's or a protocol's name can be, or the iif or \
+                 oif of an IPv6 rule is, whole, that name or one of its altnames, or its src or \
+                 dst the interface's link-local address, or a rule of the IPv6 listing stands \
+                 outside the form the tool takes; of that interface",
             ),
         ];
         let empty = EniClasses {
@@ -6423,7 +6432,7 @@ mod tests {
             (
                 "tables",
                 "or that holds none while the kernel's own listing of its IPv6 routes holds a route or \
-                 could not be read, show no route with no encapsulation that lists a table",
+                 could not be read, no route outside the main table",
             ),
             (
                 "network",
