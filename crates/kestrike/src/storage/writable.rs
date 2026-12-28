@@ -1029,6 +1029,9 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
         if self.next_fragment(volume) != Some(len) {
             return Err((piece, ReceiveError::LengthExceeded));
         }
+        if !volume.serves(self.storage) {
+            return Err((piece, ReceiveError::ForeignVolume));
+        }
         let ahead = *self.ahead.get_or_insert_with(|| volume.sends_ahead());
         let unit = IO_UNIT as u32;
         let (offset, span) = piece.span();
@@ -1119,7 +1122,7 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
         Ok(())
     }
 
-    /// `verified` returns `false` without changing the fill if the fill is refuted, all lent pieces are checked, or `place` differs from the oldest owed piece's starting payload offset. At that offset, a `checksum` matching the piece's stored CRC32C makes `verified` count the piece and return `true`. A mismatch marks the fill as refuted and returns `false`.
+    /// `verified` returns `false` without changing the fill if the fill is refuted, all lent pieces are checked, or `place` differs from the oldest owed piece's starting payload offset. At that offset, a `checksum` matching the piece's stored CRC32C makes `verified` count the piece and return `true`. A mismatch marks the fill as refuted and returns `false`. A `false` for a `place` past the oldest owed piece records nothing, so callers must call `verified` for that place again.
     #[must_use]
     pub fn verified(&mut self, place: u64, checksum: u32) -> bool {
         if self.refuted || self.stated == self.checked {
@@ -1161,6 +1164,12 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
             self.receive_piece(volume, &[], None, budget)?;
             self.admitted = true;
             return Ok(());
+        }
+        if self.storage.closed().load(Ordering::Relaxed) {
+            return Err(ReceiveError::Closed);
+        }
+        if fill::revoked(self.record.state.load(Ordering::Relaxed)) {
+            return Err(ReceiveError::Revoked);
         }
         self.submit_refused = false;
         let owed = self.stated != self.checked;
