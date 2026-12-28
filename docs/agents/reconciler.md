@@ -1035,14 +1035,24 @@ takeover fence. The spacing of two tick starts is the difference of
 that sum on every tick shows this state ([a late
 status](../runbooks/failover/RB-control-plane.md#a-late-status)). A shorter
 `<d>`, or no such line, does not rule it out: `<d>` leaves out the publish,
-the print and the wait for the next start. No field of the status names that
-state, and the shard's row reads `Protected`. Where the loop acts and the
+the print and the wait for the next start. The state's alarm is the row
+`status-late`, and the status takes no field for it. Each tick publishes
+one status at or after its start and before the next tick starts, so two
+consecutive spacings of publishes together are longer than one spacing of
+tick starts: while a zone's ticks start more than that sum apart, at least
+one of each two consecutive statuses is published more than half the sum
+behind the one before. `status-late` fires on that status where its window
+is at most half the sum: the shipped 20 s against 80 s at the defaults,
+and a window of twice the zone's `tick_us`, as
+the entry of the row below deploys it, in every
+configuration that validates, whose sum is at least five tick periods. A
+later status whose collection delay falls short of the earlier one's by
+the excess over the window reads on time. The row also fires far below
+that spacing, so its firing shows a late status, and the difference of
+`observed_us` in the two documents, held against the sum, shows the state.
+The shard's row reads `Protected`. Where the loop acts and the
 standby's nomination stands, the End it awaits alarms `Fence` once it has
-waited `ZoneBounds::fence_us`, and `fence-overdue` fires. `status-late`
-fires once for each spacing of accepted statuses above its window, which
-such a zone opens on every status where that sum is at least the window, as
-at the default `tick_us`; the row also fires far below that spacing, so it
-shows a late status and no cutoff. A loop that acts meets an earlier limit:
+waited `ZoneBounds::fence_us`, and `fence-overdue` fires. A loop that acts meets an earlier limit:
 TICK-ORDER refuses an actuation one tick period or more behind its survey's
 time, so a survey whose own reads take that long plans a step and acts on
 none.
@@ -1075,12 +1085,19 @@ the standby silent in this way
 (`displaced` in `crates/kestrike/src/failover/zone_loop/plan.rs`), so a
 doubt of the report source behind the reservation pauses them until the
 bound has passed again; a standby that reads live again is displaced by
-the older rule, which asks no such proof. The census entry stays, and on
+the older rule, which asks no such proof. The census entry stays. Each
+survey of the pause decides two things for the slot from what it reads
+itself: on a survey that reads the record the slot holds no unit of
+`enroll_inflight_max`, also where its host holds an enrolled pair, and on
 every survey of the pause, one that reads no directory or leaves the
 shard's record unread among them, the clock of a slot whose host holds no
-enrolled pair and the clock of that host's attach request stand, and on
-one that reads the record the slot holds no unit of
-`enroll_inflight_max`. One older road takes the
+enrolled pair and the clocks of that host's attach request stand. The
+pause stands on each survey that keeps the run
+of the silence short of its proof, and a survey that reads the owner other
+than live beside a whole instance listing ends that run and the pause with
+it. Two readings take a slot out of the pause for the survey that makes
+them: its host reads lost, or the directory lists it draining or retired,
+and the older road below goes on, as the plan reads it on that survey. One older road takes the
 role of a standby that reads unknown with no such proof: the attach bound
 of a named standby whose instance a whole listing of the active volume
 omits (LISTED-STANDBY in the same file). The report source
@@ -1090,8 +1107,11 @@ bytes again, or no report for a host of which the loop holds none, and on
 which every other host of the zone holds a fresh report or reads lost
 beside a read instance listing (REPORTS-WHOLE, `Reports` in
 `crates/kestrike/src/failover/zone_loop/observe.rs`). A host that the
-directory lists `retired` stands outside this reading by that state
-alone, whatever its report read returns. One unanswered read,
+directory lists `retired` stands outside the refused, the missing and the
+unheard of this reading by that state alone. A read of its report that
+goes unanswered still puts the source in doubt, and the loop counts the
+first reply of bytes older than the report it holds of a host as such a
+read, a retired host's among them. One unanswered read,
 one refused reply, a read that returns no report for a host whose report
 the loop holds, a second silent host and a new run each start the bound
 anew, and the shard's row reads `StandbyUnknown` with `LossUnconfirmed`
@@ -1154,7 +1174,13 @@ on the evaluator's receive clock and read a zone's status itself:
   form that takes the zone's own. For a zone whose `tick_us` is above
   10 s, deploy the evaluator with this row's window raised to twice that
   `tick_us`: under the shipped window a zone whose `tick_us` is above 20 s
-  reads late on every status of a healthy loop.
+  reads late on every status of a healthy loop. For a zone whose
+  `silent_us + report_period_us + tick_us` is below 40 s, twice the
+  shipped window, deploy the evaluator with this row's window lowered to
+  twice that zone's `tick_us`: the row is the alarm of a zone whose ticks
+  start more than that sum apart, which reads no nomination, and it fires
+  on at least one of each two statuses of such a zone only where its
+  window is at most half the sum.
 - `status-absent` fires after 60 s. Each of the two rows fires at the
   evaluator's first evaluation past its own window, so at the shipped
   windows one long silence passes the window of `status-late` 40 s ahead
@@ -1908,9 +1934,21 @@ file of a higher `version` whose `layout` of the shard is the `layout:` line
 that `kestrike-record` prints for the lost volume. The same count rises, with
 the same row, where the adapter's volume spec refuses the layout
 (`Provider::admits`): the step asks the adapter ahead of its write credit and
-of the receipt, and starts the replacement on the first tick the adapter
-admits the layout. Beside another impaired volume the step writes the
-receipt held under the record's layout ahead of both stops, so the shard
+of the receipt, and starts the replacement once the adapter
+admits the layout. A shard that stands at either stop holds no receipt, and
+the loop keeps its refusal: from the survey behind the first alarm on, the
+shard's step takes no unit of `replacements_inflight_max`, so another shard's
+replacement starts beside it, and the step raises the alarm on each tick, a
+tick whose budgets are spent included. The step that finds its stop ended
+clears it and starts no unheld receipt, since it holds no unit: the start
+takes a unit on the next survey. A layout that can be created for no volume
+is a third stop of the same kind, with the refusal of
+`Layout::check_created`: the record's own layout and the directory's both
+hold fewer than six delta blocks, and the edit that ends it is the
+directory's. Beside another impaired volume the step writes the
+receipt held under the layout it takes, the record's or, for a record whose
+own layout can be created for no volume, the directory's, ahead of both
+stops and whatever the adapter answers for it, so the shard
 reads `ReplacementHeld` and no create leaves ahead of the operator's
 release ([RB-correlated-hold](../runbooks/failover/RB-correlated-hold.md)).
 The load holds each layout to the
@@ -2314,8 +2352,10 @@ reserved on it keeps its host and parks its first record in
 `Plan::mismatched`, so each tick reads `Alarm(RowMismatch)` on its
 `RecordAttach` while the shard's row reads `NoEligibleHost`, the blocker
 that the published status carries (`Zone::enroll`). The slot keeps that
-host until its clock passes `attach_stuck_us`, when the slot moves to
-another host (`ZoneLoop::slots`), which the shard then names its standby. The slot's earlier
+host until its clock passes `attach_stuck_us`, when the plan passes that host
+over for the shard (`ZoneLoop::slots`) and gives the slot to another host that
+passes its checks, where the zone holds one, which the shard then names its
+standby. The slot's earlier
 checks stand first: a slot host whose instance the listing shows, or whose
 report's era is below `MIN_ERA`, reads `NoEligibleHost` with no line
 (`Zone::vacant`), and a record that the listing refuses as well reads
@@ -2362,7 +2402,8 @@ older than the fresh window.
 What the rule leaves: a host whose reports stop is judged by the listing
 alone once its statement has expired, so the two wrong facts above bind
 again once every host that could refuse them is silent, while its last
-statement still holds each detach of the instance it named. The loop reads the
+statement still holds each detach of the instance it named and still gives
+the loss fence its sighting of that instance. The loop reads the
 reports of its own zone's hosts alone, so a row of a host that the
 directory places in another zone is judged by the listing alone. A report
 states what its writer read, so a key on another machine refuses a true
@@ -2380,7 +2421,11 @@ with no write, which the step reads as an alarm (`ZoneLoop::end`). The
 mark (`Reconciler::mark_deposed`) asks the same second question of each of
 its two listings and of the newest one it reads, and refuses `RowMismatch` with no write: the release step
 alarms `RowMismatch`, returns its write to the tick, drops its kept listing and starts its pair of
-listings again. This costs the true state that the two other writers pay
+listings again. The plan asks the listing's question a third time for a host
+outside the owner and standby roles whose end or mark the fence waits for:
+while the listing omits the instance of that host's ended entry and
+`fence_misstated` holds, its `ReleaseAttach` stands in `Plan::mismatched` and
+reads `Alarm(RowMismatch)` (`Zone::unwinds`). This costs the true state that the two other writers pay
 for: an older row that is true for a listed attachment whose host has
 since moved holds the fence until that attachment detaches or the
 statement expires. While the refusal holds the end, each tick outside
@@ -2399,8 +2444,8 @@ standby's own fresh report states, and with no such report the instance of
 its row where no report of another host states that instance. A row that
 a report contradicts proves nothing. Where the standby states an instance
 that the listing shows, the end asks nothing of the row. It still refuses
-`Conflict` there where an entry of another host binds that instance,
-ended or behind its mark (`set_barred` in
+`Conflict` there where a host's latest entry binds that instance and stands
+ended behind its mark (`set_barred` in
 `crates/kestrike/src/failover/reconcile.rs`), since the listed attachment
 can be that host's. Where the row
 alone would prove the standby attached, `Reconciler::end_deposed` refuses
@@ -2439,13 +2484,72 @@ that neither the witness binds nor a contradicted row names alarms
 the instance that each host of a contradicted row states
 (`Displacement::stated`): a sighting of it writes the barrier as a
 sighting of the witness's own instances does, so a flip parked at its
-commit fails its condition, and no detach takes it. The loop counts a
+commit fails its condition. No detach takes that instance by the
+statement alone; where another entry of the displaced record binds it,
+the fence's detach of that entry takes it. The loop counts a
 third sighting from the survey's own statements (`reclaim::sights`): a
-listed instance that a fresh report gives to any host with an entry in
-the displaced record, whatever that entry binds. It writes the barrier
-for it as for the two others, alarms `Foreign` and sends no detach of it,
-also on a tick that reads no record of the shard and so asks the fence's
-kept witness (`ZoneLoop::unread_bar`). So the instance that a displaced
+listed instance that a report gives to a host with an attach, ended or
+gone entry in the displaced record, whatever that entry binds. The
+statement is the host's fresh one or, behind the fresh window, its last
+one, so a host that went silent with its volume still gives the sighting,
+and a host that left a detach marker alone gives none. The loop writes the
+barrier for it as for the two others, also on a tick that reads no record
+of the shard and so asks the fence's kept witness
+(`ZoneLoop::unread_bar`). A loop that keeps no witness and whose survey
+read the census reads the shard
+record, the receipt and the displaced record there, with no read of the
+spare's record, and writes the shard record back where the tick sights
+that witness (`Reconciler::pending_witness`). Where the tick lists nothing
+on the shard's active volume, that loop reads the shard record and, where
+it names a spare, the receipt, and no further record. Where the receipt
+reads held with that spare recorded as created, the loop writes the hold's
+barrier once for the receipt's attempt (`Reconciler::latch`), listing or
+none: the hold stops a detach and a flip and leaves the shard record's
+write-back to run. The fence also keeps the
+instances that an earlier witness of the same shard version bound, so a
+relisting by an instance whose gone entry a flip's mark shed from a full
+record still writes the barrier while that flip's commit can land
+(`ZoneLoop::fence_sights`). It keeps the hosts of that earlier witness as
+well, so the statement of a host whose only entry such a mark shed still
+gives the sighting. Both count for the shard version they were kept for
+and for no later one. The loop keeps them in memory: a loop that starts
+behind such a mark reads its first witness there and holds no binding
+that the mark shed, so that instance's relisting gives it no sighting. The
+write-back behind a refused barrier writes
+nothing where the shard record names another active volume than the
+displaced one (`Reconciler::hold_barrier`). One barrier stands for one
+sighting. A barrier that no detach follows, one for a statement, for an
+earlier witness's instance, for a contradicted row, on a wait, behind the
+tick's steps or from a loop with no witness, is written where the shard
+record holds another version than the one this loop's last barrier left,
+or the tick lists other entries on the displaced volume than that barrier's
+tick did, or a survey between the two listed other entries or none, or
+stood `detach_settle_us` or more behind the survey ahead of it, or that
+barrier's own write lies `detach_settle_us` less three times `tick_us` or
+more behind the clock's reading at the decision (`ZoneLoop::bar_stands`,
+`ZoneLoop::bar_left`). While the same entries stand listed on each
+survey, the version stands and the write lies inside that span, the loop
+writes neither record again: a flip parked ahead of that barrier has lost
+its condition, and a flip made behind it needs two clean listings of its
+own. The span counts from the write and no sighting renews it. The loop
+judges the span by its clock at the decision to reuse the barrier, for a
+listing of the survey and for a fresh one alike, and a clock that reads no
+value or reads past the tick's end reuses no barrier. A listing
+that changed and came back between two surveys reads as the same entries,
+and a flip's first clean listing can fall into that gap. While the loop
+surveys once a tick, the barrier that the next sighting behind the span
+writes falls between that listing and one `detach_settle_us` behind it:
+two writes over one standing sighting lie at most the span and one tick
+apart, which leaves two ticks for a late survey. A loop whose surveys fall
+further apart than that writes on its next sighting, which can lie behind
+the second listing, and an instance that the loop lists on no survey takes
+no barrier from it. The barrier of a fence step
+whose listing shows instances that the witness binds and none beside them,
+and the one owed behind a detach's return, are written on each such step.
+Where no entry of the displaced record accounts
+for the instance, the step alarms `Foreign` and sends no detach of it;
+where an entry binds it, the step goes the listed instance's road, with its
+detach. So the instance that a displaced
 host states stands in no listing of the displaced volume when the flip
 commits. The refusal ends when the host's report states its row's
 instance, when the listed instance of a contradicted row detaches, when a
@@ -4307,8 +4411,19 @@ again.
    holds an `ExecStart=` line. One whose `argv[]` names the program
    `kestrike-reconciler` with its word `run`, or ends with
    `run --config <file>` under another program's name, is a service that
-   can start a run, and its zone is read from the file its `--config`
-   names, as a process's of row 6 is. A service that row 4 printed whose
+   can start a run. Its zone is read from the file its `--config` names,
+   as a process's of row 6 is, only where the service is shown to start
+   the reconciler itself. A name shows no program: the file that the
+   line's `path=` names is a reconciler executable only where `sha256sum`
+   of it prints the digest of a reconciler build that the site's record of
+   its installations holds, the installed build's or a kept one's,
+   whatever the file is called. A service whose `path=` names any other
+   file, one called `kestrike-reconciler` among them, counts as one that
+   can start a run, has no zone shown and holds the takeover: a wrapper
+   chooses the configuration that it starts the program with, and the
+   file that its own arguments name shows nothing of that. A service whose
+   `path=` or whose `--config` file cannot be read as stated has no zone
+   shown either. A service that row 4 printed whose
    `argv[]` is neither has no zone shown and holds the takeover:
    its `ExecStart=` can run a wrapper, and another of its `Exec` lines can
    start the program. A reply with no `ExecStart=` line shows nothing
@@ -4322,7 +4437,13 @@ again.
    with its units, its
    start time and its command line. A row of another program that holds
    further words behind the file, as each incarnation of `kestrike-owner`
-   holds `--incarnation`, is a process of that program and no run.
+   holds `--incarnation`, is a process of that program and no run. A run
+   has its zone shown, by the rule below, only where
+   `sha256sum /proc/<pid>/exe` prints the digest of a reconciler build
+   that the site's record of its installations holds, under the name
+   `kestrike-reconciler` as under another: every other run is a run whose
+   zone is not shown, a wrapper of that name and one that waits between
+   two starts of the program among them.
 
 The jobs stand ahead of the services, and the processes last, so that a
 start which leaves the queue behind row 2 shows in row 3 or in row 6.

@@ -458,10 +458,22 @@ fn a_refused_tick_latches_a_takeover_that_a_restart_s_report_alone_shows() {
 #[test]
 fn a_refused_tick_under_another_halt_notes_a_takeover_that_a_restart_s_report_alone_shows() {
     let standing = (State::Halted, Some(Reason::StoreRegression));
-    for (ended, later) in [(false, false), (true, false), (true, true)] {
-        let row = format!("ended {ended}, later {later}");
+    let rows = [
+        (false, false, false),
+        (true, false, false),
+        (true, true, false),
+        (true, false, true),
+    ];
+    for (ended, later, in_place) in rows {
+        let row = format!("ended {ended}, later {later}, resumed in place {in_place}");
         let (mut gate, mut world, extra) = crowded();
         let canary = gate.unreleased().next().copied().unwrap();
+        if in_place {
+            world.later(1);
+            world.entry(1).exit = exit(canary.id, resumed());
+            let held = tick(&mut gate, &mut world, Vec::new());
+            assert_eq!(read(&held), (State::Held, Some(Reason::Resumed)), "{row}");
+        }
         world.later(1);
         world.inputs.store_alarm = true;
         let alarmed = tick(&mut gate, &mut world, Vec::new());
@@ -531,16 +543,28 @@ fn a_refused_tick_under_another_halt_notes_a_takeover_that_a_restart_s_report_al
 
 #[test]
 fn a_takeover_that_a_fitting_tick_latched_halts_once_behind_a_rebuild_and_a_refused_tick() {
+    halts_once_behind_a_rebuild_and_a_refused_tick(false);
+}
+
+#[test]
+fn a_takeover_that_a_refused_tick_latched_halts_once_behind_a_rebuild_and_a_refused_tick() {
+    halts_once_behind_a_rebuild_and_a_refused_tick(true);
+}
+
+fn halts_once_behind_a_rebuild_and_a_refused_tick(first_refused: bool) {
     let (mut gate, mut world, extra) = crowded();
     let canary = gate.unreleased().next().copied().unwrap();
     world.later(20);
     world.complete(&canary);
     world.entry(1).recovery.kind = Some(RecoveryKind::Takeover);
+    if first_refused {
+        world.omitted.clone_from(&extra);
+    }
     let shown = tick(&mut gate, &mut world, Vec::new());
     assert_eq!(
         read(&shown),
         TAKEOVER,
-        "a fitting tick latches the takeover"
+        "the first tick, refused at the bound {first_refused}, latches the takeover"
     );
     let mut reopened = Gate::succeeding(bounds(), &gate);
     assert_eq!(reopened.rebuild([], [], None, world.now_us), Ok(()));
