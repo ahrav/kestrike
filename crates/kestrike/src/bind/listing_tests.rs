@@ -83,12 +83,17 @@ fn the_help_and_the_tool_s_explanation_state_the_floor_s_numbers() {
 /// The line of `ip -V` is taken in its one form, alone or with the libbpf
 /// version, at or above 6.2.0 as three numbers: 10.0.0 stands above the
 /// floor, where a comparison of the texts puts it below, and 6.10.0 above
-/// 6.9.0. A lower version is refused by its numbers, 6.1.0 and each later
+/// 6.9.0. The libbpf version is one, two or three numbers: the tool
+/// prints behind `libbpf` what stands behind `libbpf.so.` in the name of
+/// the library file it has mapped, so a library laid under its soname
+/// alone prints `libbpf 1`, and that part decides nothing of the floor. A
+/// lower version is refused by its numbers, 6.1.0 and each later
 /// 6.1 among them, alone and with the libbpf version, and every other text
 /// by its form: the form of iproute2 before its releases took the
 /// kernel's numbers, two numbers, four, a leading zero, a sign, a space,
 /// a second line, a carriage return, no newline, and a libbpf version of
-/// another form.
+/// no number, of four, with a dot at either end or two in a row, with a
+/// leading zero, a sign or a number past 32 bits, or with text behind it.
 #[test]
 fn the_version_line_is_taken_in_its_one_form_at_or_above_the_floor() {
     assert_eq!(FLOOR, Version(6, 2, 0));
@@ -102,6 +107,9 @@ fn the_version_line_is_taken_in_its_one_form_at_or_above_the_floor() {
             "ip utility, iproute2-6.9.0, libbpf 0.8.1\n",
             Version(6, 9, 0),
         ),
+        ("ip utility, iproute2-6.10.0, libbpf 1\n", Version(6, 10, 0)),
+        ("ip utility, iproute2-6.2.0, libbpf 1.6\n", Version(6, 2, 0)),
+        ("ip utility, iproute2-6.2.0, libbpf 0\n", Version(6, 2, 0)),
         ("ip utility, iproute2-10.0.0\n", Version(10, 0, 0)),
         ("ip utility, iproute2-6.2.1\n", Version(6, 2, 1)),
     ];
@@ -122,6 +130,8 @@ fn the_version_line_is_taken_in_its_one_form_at_or_above_the_floor() {
             "ip utility, iproute2-6.0.9, libbpf 1.0.0\n",
             Version(6, 0, 9),
         ),
+        ("ip utility, iproute2-6.1.0, libbpf 1\n", Version(6, 1, 0)),
+        ("ip utility, iproute2-6.1.0, libbpf 1.3\n", Version(6, 1, 0)),
         ("ip utility, iproute2-5.19.0\n", Version(5, 19, 0)),
         ("ip utility, iproute2-5.5.0\n", Version(5, 5, 0)),
     ];
@@ -141,9 +151,21 @@ fn the_version_line_is_taken_in_its_one_form_at_or_above_the_floor() {
         "ip utility, iproute2-6.2.0\r\n",
         "ip utility, iproute2-6.2.0\nip utility, iproute2-6.2.0\n",
         " ip utility, iproute2-6.2.0\n",
-        "ip utility, iproute2-6.2.0, libbpf 1.6\n",
         "ip utility, iproute2-6.2.0, libbpf 1.6.1, extra\n",
+        "ip utility, iproute2-6.2.0, libbpf 1, extra\n",
         "ip utility, iproute2-6.2.0, libbpf \n",
+        "ip utility, iproute2-6.2.0, libbpf\n",
+        "ip utility, iproute2-6.2.0, libbpf 1.6.1.0\n",
+        "ip utility, iproute2-6.2.0, libbpf .1\n",
+        "ip utility, iproute2-6.2.0, libbpf 1.\n",
+        "ip utility, iproute2-6.2.0, libbpf 1..6\n",
+        "ip utility, iproute2-6.2.0, libbpf 01\n",
+        "ip utility, iproute2-6.2.0, libbpf 1.06\n",
+        "ip utility, iproute2-6.2.0, libbpf +1\n",
+        "ip utility, iproute2-6.2.0, libbpf -1\n",
+        "ip utility, iproute2-6.2.0, libbpf 1 \n",
+        "ip utility, iproute2-6.2.0, libbpf 4294967296\n",
+        "ip utility, iproute2-6.2.0, libbpf 1.6.1\n, libbpf 1\n",
         "ip utility, iproute2-4294967296.0.0\n",
     ];
     for line in outside {
