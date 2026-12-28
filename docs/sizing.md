@@ -103,6 +103,16 @@ percent of the units or more at every publication behind the fill.
   leaves room for the 64 bytes of the metadata cap. The plan refuses a
   larger `object_bytes`, and its refusal names the limit. The command prints
   the size the storage places as `placed_bytes`.
+- **A volume is full by its slots as well as by its bytes.** Each object
+  that rests takes one object slot and the units of its bytes, and the owner
+  evicts once either runs out. Size a volume by both: `keys_max` for the
+  count of its objects and `volume_bytes` for their bytes. A volume sized by
+  its bytes alone runs out of slots where its objects are smaller than that
+  sizing took them to be, and the units past the last slot stay empty. A
+  restart reads by the slots as well, in both of its parts: the checkpoint
+  grows with the objects that rest and the delta blocks with `keys_max`, up
+  to 16,387 blocks, whatever the volume's bytes
+  ([How a tenure ends](#how-a-tenure-ends)).
 
 A workload of more objects than one owner rests takes more owners, whatever
 the volume size. No count of owners lifts the largest object.

@@ -616,6 +616,11 @@ fn the_sizing_page_states_the_plan_s_figures() {
          {wait_s} second that doubles to {cap_s} over ends in a row",
         ROLL_LEAST_US / 1_000_000
     ));
+    page.states(&format!(
+        "the checkpoint grows with the objects that rest and the delta blocks with `keys_max`, up to {} blocks, \
+         whatever the volume's bytes",
+        grouped(delta)
+    ));
 
     page.states(&format!("an entry of {ENTRY_LEN} bytes (`ENTRY_LEN`"));
     page.states(&format!("`B x C_page / {ENTRY_LEN}`"));
