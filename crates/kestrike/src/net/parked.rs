@@ -82,8 +82,9 @@
 //!   [`answers_shared`](ParkedReport::answers_shared) when it found one
 //!   queued, or in [`answers_dropped`](ParkedReport::answers_dropped).
 //! - The reply ring bounds that rule by its width and by its drain. Start
-//!   checks the width against `peer_followers` alone and nothing of the
-//!   drain. The width: a peer's ring holds at least the
+//!   checks the width against `peer_followers` and against the floor of
+//!   [`OwnerError::ReplyRing`](super::OwnerError::ReplyRing), and nothing
+//!   of the drain. The width: a peer's ring holds at least the
 //!   answers of the GETs one peer may park beside the refusals, replays and
 //!   PUT replies that peer's frames in one receive step can draw
 //!   (`ServeConfig::replies` against `peer_followers`). With joins on,
@@ -96,8 +97,11 @@
 //!   that one peer holds parked. An entry that a wake, an end or a CANCEL
 //!   emptied keeps its place until the ring's head passes it, so a GET
 //!   parked while it stands can find the ring full. Start leaves that
-//!   unchecked, and with it the wider relation, the room for the other
-//!   replies beside those answers. A peer's parked
+//!   unchecked. Of the wider relation, the room for the other replies
+//!   beside those answers, it checks a part: the floor adds to those
+//!   answers one reply for each PUT the peer may hold and answers of
+//!   its GETs that wait on reads, and nothing for a refusal or a
+//!   replay. A peer's parked
 //!   GETs whose first GET frames the reader handed to its transport in one
 //!   turn resend in one turn. While the
 //!   reader's poll and the owner's receive step cover them and the reader
@@ -227,9 +231,10 @@ pub struct FollowConfig {
     /// refuses first: the answers of that many parked GETs alone overfill
     /// such a ring. The refusal holds also where another bound, the
     /// owner's `followers` or the peer's request share, keeps a peer's
-    /// parked GETs below this cap. Start checks neither the room for those
-    /// other replies, nor the entries that emptied answers keep until the
-    /// ring's head passes them, nor the ring's drain.
+    /// parked GETs below this cap. Of those other replies start checks the
+    /// room for one reply of each PUT the peer may hold, by
+    /// `OwnerError::ReplyRing`; it checks neither the entries that emptied
+    /// answers keep until the ring's head passes them nor the ring's drain.
     pub peer_followers: u32,
     /// Visits to parked entries and observations of checked fills one
     /// turn's wake and detach pass makes.
