@@ -157,10 +157,8 @@ fn assumed(lock: &crate::bind::OwnerLock, mapped: NvmeBinding, depth: u16) -> Si
         let record = LocalSource::local(lock)
             .map_err(|_| SpdkAttachError::Authority(AdmissionError::Record))?;
         let authority = crate::bind::AttachAuthority::of(record, entry.clone());
-        Ok(FreshAdmission::of(
-            authority,
-            asked_of(depth, Some(entry.kind)),
-        ))
+        let pairs = crate::storage::AttachShape::queue_pairs(entry.kind);
+        Ok(FreshAdmission::of(authority, asked_of(depth, Some(pairs))))
     });
     Single { mapped, admit }
 }

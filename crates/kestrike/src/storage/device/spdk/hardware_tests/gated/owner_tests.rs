@@ -1620,7 +1620,8 @@ fn the_gated_connect_starts_the_device_rig_s_driver_under_the_medium_gate_ahead_
                      letmapped=mappings.nvme.filter(alone);\
                      Ok(mapped.map(|mapped|admitting(mapped,local,rig.depth)))";
     assert_eq!(direct.matches(admission).count(), 1, "{direct}");
-    let entry = "let(limits,config)=(self.limits,asked_of(rig.depth,Some(held.2.kind)));";
+    let entry = "letpairs=AttachShape::queue_pairs(held.2.kind);\
+                 let(limits,config)=(self.limits,asked_of(rig.depth,Some(pairs)));";
     assert_eq!(direct.matches(entry).count(), 1, "{direct}");
     let fresh = "letstarted=connected(rig,FRESH_REFUSED,|host,lock,registration|{\
                  connect_single_fresh(host,lock,metadata,registration,admitted,reach,limits)});\
@@ -1633,7 +1634,7 @@ fn the_gated_connect_starts_the_device_rig_s_driver_under_the_medium_gate_ahead_
     let admitting = body(owner, "\npub(crate) fn admitting<'s>(\n", "\n}\n");
     let admit = "letadmit=Box::new(move|reach|{admit_fresh(host,lock,metadata,config,reach)";
     assert_eq!(admitting.matches(admit).count(), 1, "{admitting}");
-    let kind = "letconfig=asked_of(depth,Some(mapped.kind));";
+    let kind = "letconfig=asked_of(depth,Some(AttachShape::queue_pairs(mapped.kind)));";
     assert_eq!(admitting.matches(kind).count(), 1, "{admitting}");
     let connected = body(owner, "\nfn connected<'a, 'l>(\n", "\n}\n");
     let steps = [

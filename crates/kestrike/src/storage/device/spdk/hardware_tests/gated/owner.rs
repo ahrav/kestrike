@@ -379,7 +379,8 @@ impl<'a, 'l> Inside<'a, Spdk<'a, 'l>> for Direct {
         held: Restarting<'_>,
         storage: &Stored,
     ) -> Result<(Capped<SpdkDisk<'l>>, Attacher), Refused> {
-        let (limits, config) = (self.limits, asked_of(rig.depth, Some(held.2.kind)));
+        let pairs = AttachShape::queue_pairs(held.2.kind);
+        let (limits, config) = (self.limits, asked_of(rig.depth, Some(pairs)));
         let started = connected(rig, RESTART_REFUSED, |host, lock, registration| {
             connect_single_restart(host, lock, registration, config, held, limits)
         });
@@ -393,7 +394,7 @@ pub(crate) fn admitting<'s>(
     depth: u16,
 ) -> Single<'s> {
     let (host, lock, metadata) = (local.host, local.lock, local.metadata);
-    let config = asked_of(depth, Some(mapped.kind));
+    let config = asked_of(depth, Some(AttachShape::queue_pairs(mapped.kind)));
     let admit = Box::new(move |reach| {
         admit_fresh(host, lock, metadata, config, reach)
             .inspect_err(|refusal| noted("admission", refusal))

@@ -183,17 +183,18 @@ pub(crate) fn queue_depth(depth: u16) -> u32 {
     CONFIG.queue_depth.max(u32::from(depth))
 }
 
-pub(crate) fn asked_of(depth: u16, kind: Option<crate::bind::DeviceKind>) -> SpdkConfig {
+pub(crate) fn asked_of(depth: u16, pairs: Option<u32>) -> SpdkConfig {
     SpdkConfig {
         queue_depth: queue_depth(depth),
-        queue_pairs: kind.map_or(CONFIG.queue_pairs, AttachShape::queue_pairs),
+        queue_pairs: pairs.unwrap_or(CONFIG.queue_pairs),
         ..CONFIG
     }
 }
 
 pub(crate) fn asked(depth: u16, lock: &OwnerLock) -> SpdkConfig {
     let entry = (lock.0.mappings().ok()).and_then(|mappings| mappings.nvme);
-    asked_of(depth, entry.map(|entry| entry.kind))
+    let pairs = entry.map(|entry| AttachShape::queue_pairs(entry.kind));
+    asked_of(depth, pairs)
 }
 
 pub(crate) const QUEUE_SHORT: &str = "queue-pairs";
