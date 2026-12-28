@@ -441,7 +441,7 @@ fn roots_vary_the_topology_inside_its_ranges() {
 /// passing terminal.
 #[test]
 fn a_cluster_bundle_replays_to_its_digest() {
-    let manifest = manifest("cluster-broad", 5);
+    let manifest = manifest("cluster-broad", 4);
     replays_to_its_digest(admit(&manifest).unwrap());
 }
 
@@ -970,7 +970,11 @@ fn a_version_counter_at_its_end_refuses_without_wrapping() {
 
 /// A run that its turn limit ends after the first healthy phase has rested
 /// less than the first rest's gap: the rest is credited as the clock passes
-/// through it, so the rested time never exceeds the clock's advance.
+/// through it, so the rested time never exceeds the clock's advance. The
+/// four-slot owner admits the upload of cell 0's first client beside that
+/// client's two GETs, so root 7 publishes it and reaches its first healthy
+/// phase in its 270th turn; the turn behind it moves the clock through the
+/// whole rest, so a limit of 270 ends the run inside the first rest.
 #[test]
 fn rest_is_credited_as_virtual_time_passes() {
     let shape = shape("cluster-long").unwrap();
@@ -1984,7 +1988,7 @@ fn a_detected_leak_names_its_unsuccessful_check_in_its_bundle() {
             .count();
         assert_eq!(observed, 1, "{profile}");
     }
-    let passing_bytes = traced(admit(&manifest("cluster-broad", 5)).unwrap(), Vec::new()).sink;
+    let passing_bytes = traced(admit(&manifest("cluster-broad", 4)).unwrap(), Vec::new()).sink;
     assert_eq!(
         unsuccessful_rule(&load(&passing_bytes, u64::MAX).unwrap()),
         None

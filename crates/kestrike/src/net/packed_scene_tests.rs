@@ -16,11 +16,15 @@ use super::datagram::HEADER_LEN;
 use super::fetch::{FetchReport, Outcome};
 use super::frame::{Header, Kind, Status, parse};
 use super::link::{LinkEnd, Net};
-use super::owner_tests::{PRINCIPALS, key, payload};
-use super::put_tests::{Scene, scene};
+use super::owner_tests::{FOUR_SLOTS, PRINCIPALS, key, payload};
+use super::put_tests::{Scene, scene_four_slots};
 use super::requests::RequestId;
 use super::rules::{Chain, Effect, MANIFEST, Rule, Selector};
 use super::window_tests::submitted;
+
+fn scene(put: &[u32], body: impl FnOnce(Scene<'_, '_>)) {
+    scene_four_slots(FOUR_SLOTS, put, body);
+}
 
 /// What the owner shows of its requests: the serve report, the census, the lookups, the read commands the device
 /// accepted and the datagrams the owner sent. A copy of a handled datagram leaves all of it unchanged.

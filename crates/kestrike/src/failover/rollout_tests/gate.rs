@@ -398,7 +398,7 @@ fn the_format_table_reads_from_the_codecs_and_admits_itself() {
     );
     assert_eq!(compatible(&current, &current, false), Ok(()));
     let volume = current.versions(Family::VolumeRecord);
-    assert_eq!((volume.reads, volume.writes), ((2, 4), (2, 4)));
+    assert_eq!((volume.reads, volume.writes), ((2, 5), (2, 4)));
     let shard = current.versions(Family::ShardRecord);
     assert_eq!((shard.reads, shard.writes), ((2, 7), (2, 7)));
     assert_eq!(
@@ -438,7 +438,7 @@ fn the_format_table_reads_from_the_codecs_and_admits_itself() {
     assert_eq!(one(Family::Probe), (probe, probe));
     let request = u32::from(crate::failover::planned::SCHEMA);
     assert_eq!(one(Family::Request), (request, request));
-    let ahead = with_volume(current, (2, 5), (5, 5));
+    let ahead = with_volume(current, (2, 6), (6, 6));
     assert_eq!(
         compatible(&current, &ahead, false),
         Err(FormatRefusal::PresentReads(Family::VolumeRecord))
@@ -521,6 +521,36 @@ fn a_reader_of_volume_format_4_is_admitted_beside_the_build_before_it_and_beside
     let reader = with_volume(current, (2, 4), (2, 3));
     let before = with_volume(current, (2, 3), (2, 3));
     let writer = with_volume(current, (2, 4), (2, 4));
+    let unread = Family::VolumeRecord;
+    for (what, present, target, expected) in [
+        ("the reader as the target", before, reader, Ok(())),
+        ("the reader rolled back", reader, before, Ok(())),
+        ("the writer as the target", reader, writer, Ok(())),
+        ("the writer rolled back", writer, reader, Ok(())),
+        (
+            "the writer over the build before the reader",
+            before,
+            writer,
+            Err(FormatRefusal::PresentReads(unread)),
+        ),
+        (
+            "the writer rolled back past the reader",
+            writer,
+            before,
+            Err(FormatRefusal::TargetReads(unread)),
+        ),
+    ] {
+        assert_eq!(compatible(&present, &target, false), expected, "{what}");
+    }
+}
+
+#[test]
+fn a_reader_of_volume_format_5_is_admitted_beside_the_build_before_it_and_beside_a_writer() {
+    let current = FormatSet::current();
+    let reader = with_volume(current, (2, 5), (2, 4));
+    assert_eq!(current, reader, "this build reads format 5 and writes to 4");
+    let before = with_volume(current, (2, 4), (2, 4));
+    let writer = with_volume(current, (2, 5), (2, 5));
     let unread = Family::VolumeRecord;
     for (what, present, target, expected) in [
         ("the reader as the target", before, reader, Ok(())),
@@ -1638,7 +1668,7 @@ fn a_build_of_today_that_reports_behind_the_start_of_this_build_halts_the_wave_w
 fn each_row_of_the_format_table_holds_its_codec_s_version() {
     use crate::failover::{detect, planned, records, report};
     let one = |version: u32| (version, version);
-    let expected: [(Family, (u32, u32)); Family::COUNT - 4] = [
+    let expected: [(Family, (u32, u32)); Family::COUNT - 5] = [
         (
             Family::ShardRecord,
             (
@@ -1714,6 +1744,7 @@ fn each_row_of_the_format_table_holds_its_codec_s_version() {
             Family::Watermark => wide(crate::storage::store::WATERMARK_READS),
             Family::Link => wide(crate::host::link::READS),
             Family::Report => wide(report::READS),
+            Family::VolumeRecord => (range.0, records::LIMITS_VERSION.into()),
             _ => range,
         };
         let range = match family {
@@ -1930,7 +1961,7 @@ fn an_owner_s_bump_of_a_stored_format_4_shard_writes_format_4_inside_the_declare
 fn a_target_whose_attachment_era_floor_lies_above_a_present_build_s_era_is_incompatible() {
     use crate::failover::records::{ERA, MIN_ERA};
     let current = FormatSet::current();
-    assert_eq!(Family::ALL[Family::COUNT - 4], Family::AttachmentEra);
+    assert_eq!(Family::ALL[Family::COUNT - 5], Family::AttachmentEra);
     let era = current.versions(Family::AttachmentEra);
     assert_eq!((era.reads, era.writes), ((MIN_ERA, u32::MAX), (ERA, ERA)));
     let with_era = |floor: u32, era: u32| {

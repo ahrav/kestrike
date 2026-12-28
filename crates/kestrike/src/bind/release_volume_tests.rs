@@ -203,6 +203,11 @@ fn a_release_that_names_its_volume_consults_the_other_owners_it_was_given() {
     fs::create_dir_all(&other).expect("premise: another owner's directory");
     fs::copy(&record, mappings_path(&other)).expect("premise: its record of the same address");
     let binder = new_binder(&fixture);
+    let peer = Binder {
+        state_dir: other.clone(),
+        ..new_binder(&fixture)
+    };
+    rewritten(&peer, |copy| copy.boot = LATER_BOOT.to_owned());
     let others = [other.clone()];
     let before = left(&fixture, &binder, &record, BDF);
     assert_eq!(

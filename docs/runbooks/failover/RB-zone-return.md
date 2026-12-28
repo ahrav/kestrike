@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 54 |
+| Revision | 55 |
 | Status | DRAFT |
 | Outcome | A return stopped before a batch or before the hold clears (a deviation of step 2) or at an unverified batch (a deviation of step 3 or step 4): the verified batches run, the hosts not yet started stay stopped, `holds.operator` is recorded as the run last read it, and what stopped it is recorded with the runbook, the escalation or the pending read it stands at: a shard row, a count, a record, a listed volume or a receipt, by step 2's Deviation; a shard that held or parked, in [RB-blocker](RB-blocker.md); an owner entry that serves with a withhold or a refusal label, pending by step 4's Deviation; and an owner entry that serves without a warm load, a host that does not run or report, or an origin rate past its budget, at its escalation. A return that cannot read back its claim on an inherited hold at step 1 leaves the hold set, releases the lock and stops; no further batch starts. On a completed return, every host of the zone runs again, and each shard of the zone serves on the host its record names: its recorded owner by a same-host restart, or a host that returned earlier and took the shard over while its owner was still down. Each fences its coverage before its first admission and serves warm at an unchanged generation; no volume was created. A shard whose `Replacing` row waits for the operator hold alone, a named row of step 2, is the exception: its volume is lost, it serves nothing, and in a build whose gate is open the shard's replacement goes on once step 5 has cleared the hold. A host whose instance reads `terminated` stays down. |
 | Applies to / excludes | The return of one zone's hosts after they stopped together. Excludes the loss of one host ([RB-blocker](RB-blocker.md)), a volume loss ([RB-correlated-hold](RB-correlated-hold.md)), an impaired volume ([RB-hold-device](RB-hold-device.md)) and a retirement request ([RB-retirement](RB-retirement.md)). |
@@ -533,7 +533,16 @@ ends the tenure short of `live`, so its entry never reads `serving`.
 - **Deviation:** no rate from before the outage can be read: the budget cannot be judged; start no batch and
   escalate to `{escalation_owner}`. An owner's restart holds or parks on another shard than a named row's: the batch
   is not verified (step 4); start
-  no further batch, keep the operator hold, and open [RB-blocker](RB-blocker.md) for the shard. The return is then
+  no further batch, keep the operator hold, and open [RB-blocker](RB-blocker.md) for the shard. The start itself
+  can bring that park to a shard of shared reach whose owner's instance had stopped: on the kernel's driver a
+  stopped holder's registration was gone at that host's next start, and on the cache's own driver a stop and a
+  start of the instance are unread
+  ([the row REGISTRATION-END](../../storage-assumptions.md#the-assumptions)), so the owner's restart can read
+  nobody holding, refuse `unheld` and park (`admit` in `failover/restart.rs`, `restart_exit` in
+  `host/recover.rs`); a report of the host that carries the shard's entry then reads
+  `entries.recovery.outcome` `refused` and `entries.recovery.check` `unheld`, and the way on is
+  [RB-blocker's section on that restart](RB-blocker.md#a-restart-that-finds-nobody-holding), which ends at the
+  escalation of its step U2. The return is then
   stopped: the verified batches keep running, the later hosts stay down, and the record names the shard, its
   blocker and the batches started. While the return is stopped, read `holds.operator` at each review of it, as
   step 2 of RB-zone-hold reviews a hold, and record it as read; where it reads false, step 1's Action applies.

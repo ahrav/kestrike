@@ -458,9 +458,9 @@ fn a_take_or_drain_refused_by_a_held_lock_leaves_the_value_for_the_next_call() {
         assert_eq!(link.status.take(), None);
         assert_eq!(*held, Some(status));
     }
-    assert!(link.status.full.load(Relaxed));
+    assert!(link.status.0.full.load(Relaxed));
     assert_eq!(link.status.take(), Some(status));
-    assert!(!link.status.full.load(Relaxed));
+    assert!(!link.status.0.full.load(Relaxed));
     let peers: Vec<_> = (0..2)
         .map(|at| Inbound::Peer { read_at: Some(at) })
         .collect();

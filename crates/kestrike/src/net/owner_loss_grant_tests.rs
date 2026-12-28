@@ -1829,6 +1829,9 @@ fn settled(trial: Trial<'_>) -> Result<Settled, String> {
                 readings: Rc::clone(&readings),
             }));
             let failed = scene.owner.report.failed;
+            if trial.gone_at == 0 {
+                scene.control.set_gone();
+            }
             let ended = scene.owner.sessions.report().exhausted_sessions;
             let mut transport = Scripted {
                 crc: scene.owner.crc,
@@ -1908,6 +1911,7 @@ fn a_round_settles_a_spent_session_with_its_consumed_prefix() {
     let regained = [unencodable, on(Parked), other];
     let withdrawn = [Data, Parked, Error].map(on);
     let holed = [on(Parked), on(Parked), other, other];
+    let ahead = [Parked, Error, Error].map(on);
     let dense = [on(Error); SEND_ROUND + 1];
     let whole_round = (1..=SEND_ROUND as u64)
         .map(|request| (request, FIRST + request - 1))
@@ -2123,6 +2127,30 @@ fn a_round_settles_a_spent_session_with_its_consumed_prefix() {
                 readings: 3,
                 other: Ok(OTHER + 2),
                 ..ended()
+            },
+        ),
+        (
+            "a PARKED and two ERRORs of a peer with two sequences left, the loss latched ahead of the round, \
+             a failed datagram and the retry's admission denied: the PARKED is withheld for the loss \
+             and takes no sequence, the call offers the two ERRORs under the last two and its failure is \
+             charged to the first of them, and the frames through that ERROR are settled, the PARKED ahead of \
+             it among them; a frame withheld for the loss alone ends no session, so the session stands at its \
+             spent cursor, and the second ERROR stays with the caller under the sequence its offer took",
+            Trial {
+                specs: &ahead,
+                script: &[Step::Fail],
+                send: LAST - 1,
+                gone_at: 0,
+                within: 1,
+                ..QUIET
+            },
+            Settled {
+                consumed: 2,
+                offered: vec![vec![(2, LAST - 1), (3, LAST)]],
+                failed: 1,
+                readings: 2,
+                next: Err(SessionReject::Exhausted),
+                ..UNTOUCHED
             },
         ),
         (
@@ -2543,14 +2571,6 @@ fn polled(sent: &Sent) -> Polled {
     )
 }
 
-/// The send round's rule for a call the transport refuses as recovery due, over the scripted transport, with the
-/// session two sequences from its end and an ERROR, a COMPLETE and a second ERROR to send, of which the third
-/// finds no sequence. A first call so refused is the one offer made of its frames: their sequences go back, and
-/// the next poll offers both frames under the same two sequences. Behind a failed call the frames that call
-/// offered keep their sequences, as behind any offer: a retry refused as recovery due gives none back, and the
-/// next poll's staging finds none and ends the session. The first row rejects a round that leaves the sequences
-/// of a refused first call spent, and the second a round that gives back a sequence an earlier call of the
-/// round offered.
 #[test]
 fn a_first_call_refused_as_recovery_due_gives_its_sequences_back_and_a_retry_so_refused_gives_none()
 {
