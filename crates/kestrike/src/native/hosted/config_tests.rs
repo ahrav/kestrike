@@ -21,7 +21,7 @@ use crate::net::driver::INVALIDATED_INBOX;
 use crate::net::driver::table::RECORD_BYTES;
 use crate::net::{
     CONFIRM_REPEATS, Caps, ClientConfig, EndpointConfigError, FRAGMENT_LEN, FetchConfig,
-    FetchLadderError, MAX_WINDOW, PacketPool, PacketPoolError, UploadConfig,
+    FetchLadderError, MAX_WINDOW, PacketPool, PacketPoolError, SourceSlot, UploadConfig,
 };
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::{
@@ -1035,6 +1035,36 @@ fn a_payload_pool_of_no_descriptor_is_counted_at_no_byte_and_passes_the_checks()
         config.validate().is_ok(),
         "the stage refuses, not the checks"
     );
+}
+
+/// THE SOURCE SLOTS STOP AT 65,536: the sum counts one source slot for each `ReadResponse` buffer up to the 65,536 a frame's slot index names and none past it, while the arena and the burst keep growing with the pool. The case sizes values alone, at the fixture's count and at 65,535, 65,536 and 65,537 buffers: it takes the arena's own charge and the burst's own charge at the pool's count off each public sum, and holds what is left to the fixture's by the case's own count of slots times one slot's size. A sum that sized the slots by the pool's raw count grows by a slot at 65,537, and a sum with another cap, or none, misses a figure. No arena is built and nothing is started.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn the_sum_counts_a_source_slot_for_each_read_response_buffer_up_to_65536_and_none_past_it() {
+    let slot = size_of::<SourceSlot<'_>>();
+    let sources = |pool: &&mut PoolSpec| pool.kind == PoolKind::ReadResponse;
+    // The sum of a value of `count` read-response buffers, less the two parts that grow with the pool's raw count.
+    let rest = |count: u32| {
+        let mut config = config();
+        let pool = config.dataplane.pools.iter_mut().find(sources);
+        pool.expect("a read-response pool").count = count;
+        let arena = config.dataplane.config().arena.validate();
+        let arena = arena.expect("a valid arena").charge();
+        let (peers, batch) = (config.dataplane.peers.len(), config.dataplane.batch);
+        let burst = Burst::<EnaPort<'_>>::charge(count as usize, peers, batch);
+        whole(&config) - arena - burst.expect("a burst the checks size")
+    };
+    let mut fixture = config();
+    let fixture = fixture.dataplane.pools.iter_mut().find(sources);
+    let fixture = fixture.expect("a read-response pool").count;
+    let base = rest(fixture);
+    let more = |count: usize| base + (count - fixture as usize) * slot;
+    assert_eq!(rest(65_535), more(65_535));
+    assert_eq!(rest(65_536), more(65_536));
+    assert_eq!(rest(65_537), more(65_536), "no slot past 65,536");
 }
 
 /// THE TWO OVERFLOWS, the second: entries whose bytes can be formed and are the largest count exactly leave no room for the next part, so the sum of the start's parts passes `usize` at the arena's backing. Under the largest limit the refusal names `dataplane.engine_bytes` and that part, with the entries' bytes as the bytes ahead of it and a request that cannot be counted, through the checks and through the public sum alike. Under a stated limit the entries already pass, the checks name the entries, the first part past the limit, with no byte ahead of them, and the public sum still names the arena's backing. The entries' own overflow, of their product or of their sum with the fixed bytes, names `entries`, as `a_product_that_overflows_names_entries_under_the_largest_limit` and `a_debit_whose_sum_overflows_names_entries_though_its_product_can_be_formed` hold.
