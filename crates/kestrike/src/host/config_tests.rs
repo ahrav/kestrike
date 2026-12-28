@@ -495,6 +495,13 @@ fn refuses_each_row(load: impl Fn(&Path) -> Result<Config, ConfigError>) {
             row.name,
             row.planted
         );
+        let said = row.error.to_string();
+        assert!(
+            row.planted.is_empty() || !said.contains(row.planted),
+            "{}: the sentence {said:?} holds the file's text {:?}",
+            row.name,
+            row.planted
+        );
         assert_eq!(scratch.entries(), written, "{}", row.name);
         fs::remove_file(&path).unwrap();
     }
@@ -503,6 +510,87 @@ fn refuses_each_row(load: impl Fn(&Path) -> Result<Config, ConfigError>) {
 #[test]
 fn each_refusal_names_its_key_or_line_holds_no_file_text_and_writes_nothing() {
     refuses_each_row(Config::load);
+}
+
+/// The sentence an operator reads for each refusal, written out: it names the rule on the file, the line or
+/// the key, and for a constructor's refusal the keys the loader handed it ahead of the constructor's own
+/// words. A printer that gave the variant's name in the place of its sentence, as `File(Open)`, fails each
+/// row.
+#[test]
+fn each_refusal_reads_as_a_sentence_that_names_the_file_rule_the_line_or_the_key() {
+    let (field, file) = (Key::Field, ConfigError::File);
+    let above = "the file's directory is refused at \"/srv/owner\": another user than root and this one can \
+                 write or retarget that path, it cannot be read, or it stands on a file system the directory \
+                 rule does not take";
+    let owner = "the file belongs to neither root nor this user, or this user cannot be told from an unmapped \
+                 one";
+    let rows: [(ConfigError, &str); 18] = [
+        (file(FileError::Relative), "the path is not absolute"),
+        (file(FileError::Above(PathBuf::from("/srv/owner"))), above),
+        (
+            file(FileError::Link),
+            "the path ends in a symbolic link, which is not followed",
+        ),
+        (file(FileError::Open), "the file cannot be opened"),
+        (file(FileError::Kind), "the path names no regular file"),
+        (file(FileError::Owner), owner),
+        (
+            file(FileError::Mode),
+            "the file's mode grants access to its group or to others",
+        ),
+        (
+            file(FileError::Size),
+            "the file holds more than 65536 bytes",
+        ),
+        (
+            file(FileError::Read),
+            "the read failed or gave another length than the opened file held",
+        ),
+        (
+            ConfigError::Format,
+            "the first line names another format than 1, the one this build reads",
+        ),
+        (ConfigError::Line(26), "line 26 holds no `=`"),
+        (
+            ConfigError::Unknown(3),
+            "line 3 names a key outside the format",
+        ),
+        (
+            ConfigError::Clients(Key::Client(862)),
+            "client.862 names a client at or past 862, the most a configuration names",
+        ),
+        (
+            ConfigError::Repeated(field("port")),
+            "port has more than one line",
+        ),
+        (
+            ConfigError::Missing(field("format")),
+            "the first line is no `format` line",
+        ),
+        (ConfigError::Missing(field("state")), "state has no line"),
+        (
+            ConfigError::Value(Key::Client(7)),
+            "the value of client.7 is outside its type",
+        ),
+        (
+            ConfigError::Disagree([field("registrant_max"), field("report_deadline_us")]),
+            "the reservation limits and the bounds disagree on registrant_max, report_deadline_us",
+        ),
+    ];
+    for (refusal, sentence) in rows {
+        assert_eq!(refusal.to_string(), sentence, "{refusal:?}");
+    }
+    const KEYS: [Key; 2] = [Key::Field("registrant_max"), Key::Client(3)];
+    let handed = "the values of registrant_max, client.3 are refused: ";
+    let constructors = [
+        ConfigError::Limits(&KEYS, ReservationLimitsError::Registrants),
+        ConfigError::Bounds(&KEYS, BoundsError::Zero(Parameter::RetryMax)),
+    ];
+    for refusal in constructors {
+        let said = refusal.to_string();
+        assert!(said.starts_with(handed), "{said}");
+        assert!(said.len() > handed.len(), "{said}");
+    }
 }
 
 /// Control for `each_refusal_names_its_key_or_line_holds_no_file_text_and_writes_nothing`. The planted loader
