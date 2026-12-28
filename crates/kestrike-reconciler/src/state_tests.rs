@@ -1148,7 +1148,9 @@ fn a_marked_stage_beside_a_watermark_under_a_mount_is_kept_for_the_placement_wit
         State::create(path).unwrap().init().unwrap();
     }
     let marked = include_bytes!("../../kestrike/src/storage/store/fixtures/watermark-v2.marks");
-    fs::write(state.join("watermark.tmp"), marked).unwrap();
+    let staged = state.join("watermark.tmp");
+    fs::write(&staged, marked).unwrap();
+    fs::set_permissions(&staged, fs::Permissions::from_mode(0o600)).unwrap();
     let Some(_bound) = bound(&other.join(WATERMARK), &state.join(WATERMARK)) else {
         return;
     };

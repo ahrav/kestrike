@@ -440,11 +440,14 @@ fn a_raise_that_replaces_the_log_file_whole_leaves_a_second_name_its_file_and_by
 #[test]
 fn a_log_s_sweep_removes_its_own_whole_staging_file_and_leaves_another_log_s() {
     use std::os::fd::AsFd;
+    use std::os::unix::fs::PermissionsExt;
 
     let directory = crate::scratch::own_dir(&temp_base(), "watermark-swept", 0o700);
     let whole = Watermark::default().encode().unwrap();
     for name in ["mark.tmp", "watermark.tmp"] {
-        std::fs::write(directory.join(name), &whole).unwrap();
+        let stage = directory.join(name);
+        std::fs::write(&stage, &whole).unwrap();
+        std::fs::set_permissions(&stage, std::fs::Permissions::from_mode(0o600)).unwrap();
     }
     let held = std::fs::File::open(&directory).unwrap();
     let mut log = FileLog::new(directory.join("mark")).unwrap();
@@ -538,6 +541,41 @@ fn a_log_s_sweep_keeps_a_staged_watermark_with_marks_unless_the_log_beside_it_lo
                 assert_eq!(left.as_deref(), Some(staged), "{case:?}");
             }
         }
+    }
+}
+
+#[test]
+fn a_log_s_sweep_keeps_a_marked_stage_of_mode_0666_and_removes_one_of_mode_0600() {
+    use std::os::fd::AsFd;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+
+    let marks = marked(Key::Page(Shard::new(1).unwrap(), 0), 3)
+        .encode()
+        .unwrap();
+    let put = |path: &std::path::Path| {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(path)
+            .and_then(|mut file| std::io::Write::write_all(&mut file, &marks))
+            .unwrap();
+    };
+    for (mode, stands) in [(0o600, false), (0o666, true)] {
+        let directory = crate::scratch::own_dir(&temp_base(), "watermark-stage-mode", 0o700);
+        let (log_path, staging) = (directory.join("watermark"), directory.join("watermark.tmp"));
+        put(&log_path);
+        put(&staging);
+        std::fs::set_permissions(&staging, std::fs::Permissions::from_mode(mode)).unwrap();
+        let held = std::fs::File::open(&directory).unwrap();
+        let kept = FileLog::new(log_path).unwrap().swept(held.as_fd()).1.len();
+        let left = staging.exists();
+        std::fs::remove_dir_all(&directory).unwrap();
+        assert_eq!(
+            (kept, left),
+            (usize::from(stands), stands),
+            "(the entries the sweep kept; the stage stands), for a stage of mode {mode:o}"
+        );
     }
 }
 
