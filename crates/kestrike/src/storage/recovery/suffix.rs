@@ -87,9 +87,23 @@ impl SuffixLimits {
     }
 }
 
+/// The blocks past its first that the widest record spans under either block write, computed once for the process:
+/// the search visits every fill of an open block.
 pub fn widest_span() -> u64 {
-    Packer::widest(BlockWrite::Atomic).max(Packer::widest(BlockWrite::Sealed)) as u64
+    static SPAN: std::sync::LazyLock<u64> = std::sync::LazyLock::new(|| {
+        Packer::widest(BlockWrite::Atomic).max(Packer::widest(BlockWrite::Sealed)) as u64
+    });
+    *SPAN
 }
+
+/// `BOUND_VERSION` identifies the suffix bound.
+pub const BOUND_VERSION: u32 = 2;
+
+const SPARE: u64 = 4;
+
+/// `REST_MOST_NS` caps the pacing deadline relative to the first record, in nanoseconds on the clock shared by
+/// `record` and `flush_due`.
+pub const REST_MOST_NS: u64 = 50_000_000;
 
 /// A tenure's suffix blocks not yet durable, of the queue bound, and the age in nanoseconds of the oldest one's first
 /// record on the clock the log's appends read: 0 when every block is durable, `None` when the clock sample failed or
@@ -202,7 +216,12 @@ pub struct SuffixLog {
     durable: u64,
     /// The end the store records as certified for this tenure's suffix.
     certified: u64,
+    /// `asked` holds the most blocks past the head that an [`admits_puts`](Self::admits_puts) call found short
+    /// since the last [`extend`](Self::extend), which clears it.
+    asked: u32,
     ring: Ring,
+    pace: (u64, u64),
+    paid_to: u64,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -377,6 +396,7 @@ impl SuffixLog {
     /// Raises the reserved end to `end`, bounded by the capacity, after the store recorded it.
     pub fn extend(&mut self, end: u64) {
         self.reserved = self.reserved.max(end.min(self.capacity));
+        self.asked = 0;
     }
 
     /// The LSN of the open block: the next block sealed takes it.
@@ -474,7 +494,27 @@ impl SuffixLog {
             return Some(0);
         }
         self.opened
-            .map(|opened| opened.saturating_add(self.flush_ns()))
+            .map(|opened| (opened.saturating_add(self.flush_ns())).max(self.paced(opened)))
+    }
+
+    pub fn paces(&mut self, pass_ns: u64, margin: u64) {
+        let blocks = u128::from(self.region.0.saturating_sub(margin)) * u128::from(SPARE - 1);
+        let charged = u128::from(pass_ns) * u128::from(2 * SPARE);
+        self.pace = match charged.checked_div(blocks) {
+            Some(cost) => (u64::try_from(cost).unwrap_or(u64::MAX), pass_ns / SPARE),
+            None => (0, 0),
+        };
+    }
+
+    fn paced(&self, opened: u64) -> u64 {
+        let (cost, lead) = self.pace;
+        match self.ring == Ring::Turns && cost > 0 {
+            true => {
+                let rested = opened.saturating_add(cost.min(REST_MOST_NS));
+                (self.paid_to.saturating_sub(lead)).min(rested)
+            }
+            false => 0,
+        }
     }
 
     /// A checkpoint is due when advancing the floor could raise the capacity: the reserved end has reached the
@@ -504,6 +544,37 @@ impl SuffixLog {
             self.head.saturating_add(margin) >= bound
                 || (self.capacity.saturating_add(margin) >= bound && self.publication_due(margin))
         })
+    }
+
+    /// `widest_left()` counts widest records whose last block lies strictly below both the reserved end and the
+    /// certified end plus `uncertified`. A record moves the head by at most [`widest_span`] blocks, so `k` records
+    /// fit when `k * widest_span()` is strictly less than the distance from `head` to the smaller end.
+    pub fn widest_left(&self) -> u64 {
+        let uncertified = self.open.map_or(0, |(limits, _)| limits.uncertified);
+        let end = (self.reserved).min(self.certified.saturating_add(uncertified));
+        end.saturating_sub(self.head).saturating_sub(1) / widest_span()
+    }
+
+    /// Whether an open log has room, ahead of its capacity and its reserved end, for the records of `puts` PUTs that
+    /// hold a place: a record of the widest body for each ([`widest_left`](Self::widest_left)), which holds a
+    /// publication's record of any shape and, in the blocks it leaves of that span, the removals that an eviction
+    /// for the PUT's units appends. A required log gates PUT admission until it opens.
+    pub fn admits_puts(&mut self, puts: u64) -> bool {
+        if self.open.is_none() && self.required {
+            return false;
+        }
+        let Some((limits, _)) = self.open else {
+            return true;
+        };
+        if self.widest_left() >= puts {
+            return true;
+        }
+        let blocks = puts.saturating_mul(widest_span()).saturating_add(1);
+        if self.reserved < self.capacity && blocks <= limits.uncertified {
+            let blocks = u32::try_from(blocks).unwrap_or(u32::MAX);
+            self.asked = self.asked.max(blocks);
+        }
+        false
     }
 
     /// The tenure's bound: `J` blocks from its start, at most `LSN_LIMIT + 1`.
@@ -550,9 +621,11 @@ impl SuffixLog {
 
     pub fn extension_at(&self, (head, durable): (u64, u64), step: u64, margin: u64) -> Option<u64> {
         let end = head.saturating_add(step).min(self.capacity);
+        let asked = head.saturating_add(u64::from(self.asked));
+        let asked = self.reserved < asked && asked <= end;
         let near = self.open.is_some()
             && self.reserved < self.capacity
-            && head.saturating_add(margin) >= self.reserved;
+            && (asked || head.saturating_add(margin) >= self.reserved);
         let due = near || self.certification_due_at((head, durable), margin);
         (due && end > self.reserved).then_some(end)
     }
@@ -568,10 +641,15 @@ impl SuffixLog {
         })
     }
 
-    /// Different stamps imply that `head`, `durable`, `certified`, `reserved`, or `capacity` changed between reads.
     pub fn ends_stamp(&self) -> u64 {
-        [self.durable, self.certified, self.reserved, self.capacity]
-            .iter()
+        let ends = [
+            self.durable,
+            self.certified,
+            self.reserved,
+            self.capacity,
+            u64::from(self.asked) << 32,
+        ];
+        ends.iter()
             .fold(self.head, |sum, end| sum.wrapping_add(*end))
     }
 
@@ -652,6 +730,11 @@ impl SuffixLog {
                 payload,
             });
             self.head += 1;
+            let (cost, lead) = self.pace;
+            let most = since
+                .saturating_add(lead)
+                .saturating_add(cost.saturating_mul(2));
+            self.paid_to = (self.paid_to.max(since).saturating_add(cost)).min(most);
         }
         self.opened = self.opened.filter(|_| !self.packer.open.is_empty());
     }
@@ -675,6 +758,7 @@ impl SuffixLog {
         if let (Some((limits, _)), Some(opened)) = (self.open, self.opened)
             && self.sealed.is_empty()
             && now.saturating_sub(opened) >= limits.flush_ns
+            && now >= self.paced(opened)
         {
             self.seal();
         }
