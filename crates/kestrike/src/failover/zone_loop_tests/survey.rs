@@ -10578,8 +10578,12 @@ fn a_standby_start_a_hold_stops_at_the_in_flight_limit_reads_no_census_full() {
 fn a_start_the_tick_s_census_refuses_reads_census_full_at_each_in_flight_limit() {
     let refused = (ShardState::NoCandidate, Some(Blocker::CensusFull));
     for held in [true, false] {
-        let mut scene = fresh_scene();
-        scene.census = Census::empty(ZONE);
+        let mut scene = Scene::new(vec![
+            records(1, OWNER, None, volume_record()),
+            records(2, 13, None, volume_record()),
+            records(3, 13, None, volume_record()),
+        ]);
+        scene.verdicts.insert(13, HostEvidence::Lost);
         let live = (scene.shards[1].active).push(EventKind::Attach, host(12), ERA);
         live.unwrap();
         bind(&mut scene.shards[1].active, 12);
@@ -10594,11 +10598,110 @@ fn a_start_the_tick_s_census_refuses_reads_census_full_at_each_in_flight_limit()
             let holds = plan.holds;
             assert!(holds.zone_host == held && !holds.operator, "{holds:?}");
             assert_eq!(reserves(&plan), [(2, 12)], "held {held}, units {units}");
-            assert_eq!(state_of(&plan, 1), refused, "held {held}, units {units}");
-            let row = plan.shards.iter().find(|row| row.shard == shard(1));
-            assert_eq!(row.unwrap().limit, None, "held {held}, units {units}");
+            // Shard 1 needs a standby and shard 3 a fresh host: the census is asked ahead of the limit for each need.
+            for number in [1, 3] {
+                let at = format!("shard {number}, held {held}, units {units}");
+                assert_eq!(state_of(&plan, number), refused, "{at}");
+                let row = plan.shards.iter().find(|row| row.shard == shard(number));
+                assert_eq!(row.unwrap().limit, None, "{at}");
+            }
         }
     }
+}
+
+/// SILENT-STANDBY beside a census that an earlier reservation of the tick filled. Shard 1's fresh start takes the
+/// census's one place. Shard 2's named standby reads silent, and the start of its successor holds no census entry,
+/// so the census refuses it at one unit as at two. The row keeps what `Zone::name_silent` gives a start that the
+/// admission left with no host: the state and the blocker `StandbySilent`, with no limit. The control is the same
+/// scene under a cap of two, where the successor's start reserves and the row reads `Enrolling` with that blocker.
+#[test]
+fn a_silent_standby_s_row_reads_standby_silent_beside_a_census_the_tick_filled() {
+    let mut scene = Scene::new(vec![
+        records(1, 14, None, volume_record()),
+        records(2, OWNER, Some(13), volume_record()),
+    ]);
+    scene.verdicts.insert(14, HostEvidence::Lost);
+    let silent = BTreeSet::from([shard(2)]);
+    let under = |cap: usize, units: u32| {
+        let bounds = bounds_with(|config| {
+            config.population_cap = cap;
+            config.enroll_inflight_max = units;
+        });
+        plan_silent_under(&scene, &bounds, &silent, &[])
+    };
+    let room = under(2, 2);
+    let reserved: Vec<u32> = reserves(&room).iter().map(|&(at, _)| at).collect();
+    assert_eq!(reserved, [1, 2], "control: a census with room");
+    let (state, blocker) = state_of(&room, 2);
+    assert!(
+        matches!(state, ShardState::Enrolling { .. }),
+        "control: {state:?}"
+    );
+    assert_eq!(blocker, Some(Blocker::StandbySilent), "control");
+    for units in [1, 2] {
+        let plan = under(1, units);
+        let reserved: Vec<u32> = reserves(&plan).iter().map(|&(at, _)| at).collect();
+        assert_eq!(reserved, [1], "units {units}");
+        let named = (ShardState::StandbySilent, Some(Blocker::StandbySilent));
+        assert_eq!(state_of(&plan, 2), named, "units {units}");
+        let row = plan.shards.iter().find(|row| row.shard == shard(2));
+        assert_eq!(row.unwrap().limit, None, "units {units}");
+    }
+}
+
+/// UNFORMATTED-HOLD under a row that the census names. Shard 1's fresh start takes the census's one place, and at
+/// one unit the tick's one in-flight unit. Shard 2's owner reads live with its attach ended and its named standby
+/// reads lost, so the shard needs a fresh host; the loop remembers the owner's first-format hold, and the owner's
+/// newest report holds no entry of the shard. Shard 2 holds no census entry, so its row reads `NoCandidate` with
+/// `CensusFull` at one unit as at two, and `plan::owner_hold`, the deploy gate's read of the records (OWNER-HOLD in
+/// `zone_loop::deploy`), still reads the remembered hold. The control is the same scene under a cap of two, where
+/// the row itself names the hold.
+#[test]
+fn a_remembered_first_format_hold_reads_from_the_records_under_a_row_the_full_census_names() {
+    use crate::failover::zone_loop::plan::owner_hold;
+    let mut scene = Scene::new(vec![
+        records(1, 13, None, volume_record()),
+        records(2, OWNER, Some(14), volume_record()),
+    ]);
+    for lost in [13, 14] {
+        scene.verdicts.insert(lost, HostEvidence::Lost);
+    }
+    let active = &mut scene.shards[1].active;
+    let seq = active.live(host(OWNER)).expect("the owner's live attach");
+    let entry = active.events.iter_mut().find(|event| event.seq == seq);
+    entry.expect("the owner's entry").kind = EventKind::Ended;
+    scene.shards[1].entries.clear();
+    scene.shards[1].unformatted = true;
+    let hold = Some(Blocker::DeviceFailureHold);
+    let under = |cap: usize, units: u32| {
+        scene.plan_under(&bounds_with(|config| {
+            config.population_cap = cap;
+            config.enroll_inflight_max = units;
+        }))
+    };
+    let room = under(2, 2);
+    let (state, blocker) = state_of(&room, 2);
+    let fresh = matches!(
+        state,
+        ShardState::Enrolling {
+            need: Need::Fresh,
+            phase: EnrollPhase::Unreserved,
+            ..
+        }
+    );
+    assert!(fresh, "control: {state:?}");
+    assert_eq!(blocker, hold, "control: the row names the hold");
+    for units in [1, 2] {
+        let plan = under(1, units);
+        let reserved: Vec<u32> = reserves(&plan).iter().map(|&(at, _)| at).collect();
+        assert_eq!(reserved, [1], "units {units}");
+        let refused = (ShardState::NoCandidate, Some(Blocker::CensusFull));
+        assert_eq!(state_of(&plan, 2), refused, "units {units}");
+    }
+    assert_eq!(owner_hold(&scene.shards[1]), hold);
+    scene.shards[1].held = true;
+    let restart = Some(Blocker::RestartHeld);
+    assert_eq!(owner_hold(&scene.shards[1]), restart, "a held restart");
 }
 
 /// FRESH-FIRST: a standby start the in-flight limit leaves out after a charge is judged by the start window that

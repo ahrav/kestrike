@@ -61,10 +61,12 @@
 //!   report and a restart by a fresh report of its host, so the view's blocker is its one reading of a held restart
 //!   of a transfer's outgoing owner. The phase therefore gives a shard on which the gate can watch an action this
 //!   tick ([`Gate::watchable`]) and whose records show the owner's hold (`plan::owner_hold`: a
-//!   HELD-RESTART-MATCH, or the owner entry's recorded-holder or device hold) that hold as its blocker
+//!   HELD-RESTART-MATCH, the owner entry's recorded-holder or device hold, or the first-format hold that the loop
+//!   remembers for the owner, UNFORMATTED-HOLD in `zone_loop::plan`) that hold as its blocker
 //!   (`name_owner_holds`), ahead of every label of the survey but the correlated hold, and the gate halts
 //!   [`Reason::RestartRefused`] for a watched action of that shard whatever other label the survey named it. A
-//!   HELD-RESTART-MATCH needs an owner that reads live. The owner's entry comes from the last report the loop holds
+//!   HELD-RESTART-MATCH and a remembered first-format hold each need an owner that reads live. The owner's entry
+//!   comes from the last report the loop holds
 //!   for the owner, whatever that host reads, so under `OwnerNotReady` and under QUORUM-PREMISE, where the owner
 //!   reads other than live, the hold is the recorded-holder or device hold that host reported last.
 //!   `plan::owner_hold` reads `ShardRecords::unsent`, the owner's restart held on an unsent bump, as `RestartHeld`.

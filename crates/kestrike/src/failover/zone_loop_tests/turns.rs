@@ -14,7 +14,7 @@ use crate::failover::zone_loop::actuate::{Outcome, Reason, Reclaim, Verdict};
 use crate::failover::zone_loop::config::{ZoneBounds, ZoneConfig};
 use crate::failover::zone_loop::plan::{Step, Survey, Unit};
 use crate::failover::zone_loop::replace::Replaced;
-use crate::failover::zone_loop::status::ShardState;
+use crate::failover::zone_loop::status::{Blocker, ShardState};
 use crate::net::ownership::ShardGeneration;
 use crate::storage::store::Key;
 use crate::storage::store::sim::Arm;
@@ -25,6 +25,7 @@ use super::directory::instance;
 use super::observe::{S, ZONE, error, in_use, unvalued, volume};
 use super::reclaim::{record_entry, record_on, release_named, spread_partitions};
 use super::replace::{issued_at, open_at, open_with, peer, receipt, record_of, warning};
+use super::survey::state_of;
 use super::units::{empty_census, slot_host};
 use super::world::{AttachFault, DetachFault, Event};
 
@@ -3004,4 +3005,72 @@ fn two_requests_of_one_actuation_rank_by_plan_order_whichever_returned_first() {
         .collect();
     assert_eq!(order, [volume(2), volume(1)]);
     assert_eq!(turn(&mut cell, &one), [1, 0]);
+}
+
+/// WRITE-YIELD beside a fresh need that the census refuses, at `writes_per_tick = 1`, a census of one place and
+/// `enroll_inflight_max` 1 and 2. Both owners read lost, so each shard needs a fresh host. Shard 1's start takes
+/// the census's one place, and at one unit the tick's one in-flight unit. Shard 2 holds no census entry and reads
+/// `NoCandidate` with `CensusFull` at each limit, so it enrolls for no fresh need. Shard 2's plan ends a lost
+/// host's attach of its volume, and a failing read of that volume's record makes the end wait `Store` on each
+/// tick it runs. The end stands ahead of the reservation in the plan and takes the first tick's write. Shard 2
+/// yields from that tried step on, so the reservation takes the next tick's write, and shard 1 names its standby
+/// while the end still fails. A shard that kept its places there, as one that enrolls for a fresh need does,
+/// would give every tick's write to the failing end.
+#[test]
+fn a_fresh_need_the_census_refuses_yields_its_failing_write_to_the_shard_that_enrolls() {
+    let refused = (ShardState::NoCandidate, Some(Blocker::CensusFull));
+    let reserving =
+        |step: &Step| matches!(step, Step::Reserve { shard: at, .. } if *at == shard(1));
+    let verdict = |outcomes: &[Outcome], wanted: &dyn Fn(&Step) -> bool| {
+        let ran = outcomes.iter().find(|outcome| wanted(&outcome.step));
+        ran.map(|outcome| outcome.verdict)
+    };
+    let failing = |cell: &mut Cell| {
+        let survey = cell.survey();
+        let ends = survey.plan().steps.iter().any(ending);
+        cell.faults.borrow_mut().unread = ends.then_some(Key::Volume(volume(2)));
+        let outcomes = cell.actuate(&survey);
+        cell.faults.borrow_mut().unread = None;
+        cell.after_actuate();
+        (survey, outcomes)
+    };
+    for units in [1, 2] {
+        let mut config = config_of(8);
+        config.population_cap = 1;
+        config.enroll_inflight_max = units;
+        config.writes_per_tick = 1;
+        let mut cell = Cell::with(8, 2, true, config.validate().unwrap());
+        cell.fixture.waiting = true;
+        let third = record_on(&cell, 2, crate::failover::sim::host(8));
+        cell.lose(third.get());
+        for number in [1, 2] {
+            cell.lose(cell.shard(number).owner.get());
+        }
+        let planned = (0..40).find_map(|_| {
+            let (survey, outcomes) = failing(&mut cell);
+            let reserves = survey.plan().steps.iter().any(reserving);
+            reserves.then_some((survey, outcomes))
+        });
+        let (survey, outcomes) = planned.expect("shard 1's reservation is planned");
+        assert_eq!(state_of(survey.plan(), 2), refused, "units {units}");
+        let first = (verdict(&outcomes, &ending), verdict(&outcomes, &reserving));
+        let tried = (
+            Some(Verdict::Wait(Reason::Store)),
+            Some(Verdict::Wait(Reason::Budget)),
+        );
+        assert_eq!(first, tried, "units {units}: the end takes the first write");
+        let (survey, outcomes) = failing(&mut cell);
+        assert_eq!(state_of(survey.plan(), 2), refused, "units {units}");
+        let second = (verdict(&outcomes, &ending), verdict(&outcomes, &reserving));
+        let yielded = (Some(Verdict::Wait(Reason::Budget)), Some(Verdict::Advance));
+        assert_eq!(second, yielded, "units {units}: the end yields its turn");
+        for _ in 0..12 {
+            if cell.shard(1).standby.is_some() {
+                break;
+            }
+            failing(&mut cell);
+        }
+        assert!(cell.shard(1).standby.is_some(), "units {units}");
+        assert!(!cell.volume(2).ended(third), "units {units}: the end fails");
+    }
 }

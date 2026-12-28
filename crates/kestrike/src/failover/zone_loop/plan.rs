@@ -932,14 +932,17 @@ fn holds_at_device(entry: &VolumeEntry) -> bool {
 }
 
 /// The owner's hold on `records`' shard, given the owner's entry: `RestartHeld` for a HELD-RESTART-MATCH, then the
-/// hold of that entry ([`entry_hold`]). [`owner_hold`] and `Zone::host_side` both name the hold here, so the
-/// survey row and the gate view use `owner_side`'s result; [`owner_hold`] adds `ShardRecords::unsent` to the gate view only.
+/// hold of that entry ([`entry_hold`]), then `DeviceFailureHold` for the first-format hold that the loop remembers
+/// for the owner (`ShardRecords::unformatted`, UNFORMATTED-HOLD), which outlasts the entry in the owner's reports.
+/// [`owner_hold`] and `Zone::host_side` both name the hold here, so the survey row and the gate view use
+/// `owner_side`'s result; [`owner_hold`] adds `ShardRecords::unsent` to the gate view only.
 #[inline]
 fn owner_side(records: &ShardRecords, owner: Option<&VolumeEntry>) -> Option<Blocker> {
     if records.held {
         return Some(Blocker::RestartHeld);
     }
-    owner.and_then(entry_hold)
+    (owner.and_then(entry_hold))
+        .or_else(|| (records.unformatted).then_some(Blocker::DeviceFailureHold))
 }
 
 /// `owner_hold` returns `RestartHeld` for `ShardRecords::unsent`, else [`owner_side`]'s result for the owner's entry.
@@ -2000,9 +2003,7 @@ impl<'a> Zone<'a> {
     }
 
     fn host_side(&self, records: &ShardRecords, owner: Option<&VolumeEntry>) -> Option<Blocker> {
-        owner_side(records, owner)
-            .or_else(|| (records.unformatted).then_some(Blocker::DeviceFailureHold))
-            .or_else(|| self.standby_side(records))
+        owner_side(records, owner).or_else(|| self.standby_side(records))
     }
 
     /// The named standby's host-side blocker: `SelfSuspect` while its fresh report shows a self-suspicion dwell and

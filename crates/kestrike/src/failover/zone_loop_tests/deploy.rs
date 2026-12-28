@@ -3352,6 +3352,14 @@ fn surveyed_over(cell: &mut Actuated, exit: Option<(u32, Exit)>) -> Survey {
 /// serving entry at the record's tenure for each shard it owns, a standby entry for each shard that names it
 /// standby, and no other entry. Each owner entry passes through `edit` before its host publishes it.
 pub(super) fn surveyed_as(cell: &mut Actuated, edit: impl Fn(&mut VolumeEntry)) -> Survey {
+    surveyed_keeping(cell, |owned| {
+        edit(owned);
+        true
+    })
+}
+
+/// [`surveyed_as`] over reports that hold an owner entry only where `keep` returns true for it.
+fn surveyed_keeping(cell: &mut Actuated, keep: impl Fn(&mut VolumeEntry) -> bool) -> Survey {
     let records: Vec<ShardRecord> = (1..=cell.fixture.shards)
         .map(|number| cell.shard(number))
         .collect();
@@ -3376,8 +3384,9 @@ pub(super) fn surveyed_as(cell: &mut Actuated, edit: impl Fn(&mut VolumeEntry)) 
                         record.attempts,
                     )
                 };
-                edit(&mut owned);
-                entries.push(owned);
+                if keep(&mut owned) {
+                    entries.push(owned);
+                }
             } else if record.standby == Some(host(number)) {
                 entries.push(VolumeEntry {
                     shard: record.shard,
@@ -7421,6 +7430,53 @@ fn a_device_hold_of_a_restart_s_owner_short_of_full_evidence_halts_the_gate_unde
         assert_eq!(tick, OwnerTick { row, held, gate }, "{row:?}");
         assert_eq!(unreleased_of(&cell), 0, "{row:?}");
     }
+}
+
+/// OWNER-HOLD for the first-format hold that the loop remembers (UNFORMATTED-HOLD in `zone_loop::plan`). Shard 1's
+/// restart holds basic evidence, so the gate watches it with no action unreleased. The owner's host reads live and
+/// its report leaves shard 1 out, so the survey's records of the shard hold no entry of the owner. The tick's
+/// survey is then given the history of
+/// `survey::a_remembered_first_format_hold_reads_from_the_records_under_a_row_the_full_census_names`: the owner's
+/// attach of the active volume ended, the hold remembered, and the row that the plan gives there, `NoCandidate`
+/// with `CensusFull`. The gate halts `RestartRefused` on that tick. The control is the same tick with no hold
+/// remembered, which halts nothing.
+#[test]
+fn a_remembered_first_format_hold_of_a_watched_restart_s_owner_halts_the_gate_under_a_census_full_row()
+ {
+    use crate::failover::records::EventKind;
+    let row = (ShardState::NoCandidate, Some(Blocker::CensusFull));
+    let tick = |remembered: bool| {
+        let (mut cell, _) = restart_under(UNPLACED);
+        let owner = cell.shard(1).owner;
+        cell.fixture.owners_serve = false;
+        let mut survey = surveyed_keeping(&mut cell, |owned| owned.shard.get() != 1);
+        let edit = survey.edit();
+        let view = edit.observation.zone.as_mut().unwrap();
+        let live = crate::failover::zone_loop::evidence::HostEvidence::Live;
+        let seen = view.hosts.iter().find(|seen| seen.entry.host == owner);
+        assert_eq!(
+            seen.map(|seen| seen.verdict),
+            Some(live),
+            "the owner's host"
+        );
+        let records = view.shards[0].records.as_mut().unwrap().as_mut().unwrap();
+        assert_eq!(records.record.shard.get(), 1);
+        assert!(records.entries.is_empty(), "{:?}", records.entries);
+        assert!(!records.unformatted && !records.held && !records.unsent);
+        let seq = records.active.live(owner).expect("the owner's live attach");
+        let ended = records.active.events.iter_mut().find(|e| e.seq == seq);
+        ended.expect("the owner's entry").kind = EventKind::Ended;
+        records.unformatted = remembered;
+        let status = &mut edit.status.shards[0];
+        (status.state, status.blocker) = row;
+        (owner_acted(&mut cell, &survey), unreleased_of(&cell))
+    };
+    let (control, unreleased) = tick(false);
+    assert_eq!((control.row, control.held, unreleased), (row, false, 0));
+    assert_ne!(control.gate.0, State::Halted, "control: {control:?}");
+    let gate = (State::Halted, Some(Reason::RestartRefused));
+    let held = false;
+    assert_eq!(tick(true), (OwnerTick { row, held, gate }, 0));
 }
 
 /// The survey's blocker still reaches the gate where the owner's records show no hold. Host 1, the transfer's
