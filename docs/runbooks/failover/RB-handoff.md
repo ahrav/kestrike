@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 95 |
+| Revision | 96 |
 | Status | DRAFT |
 | Outcome | Each shard of the plan moved to its recorded standby on the same volume and serves warm there, or it resumed in place on its owner before the withdrawal, or, after a withdrawal whose transfer write did not move the record, its owner restarted once on its own tenure and serves there, or a confirmed non-enqueue (`Closed` or `Full`) stopped the procedure at step 2 with no action admitted for that submission, or the gate refused the handoff at step 2 and the procedure stopped there: the gate admitted no action for it and this procedure wrote nothing, a read of the shard record issued after the refusal names the owner at step 1's `(g, E)` or a tenure that another writer recorded since step 1's read, from which a handoff starts again at step 1, and the escalation stays open where the reason reads `receipts`; a drained host takes no new role, and a drain in which a designation gave it a standby role is not complete: it stays open at step 5's escalation. |
 | Applies to / excludes | A planned transfer of one shard to the standby its record names, and a drain of one host (every shard it owns, one handoff at a time). Excludes a deploy wave's restarts in place ([RB-wave](RB-wave.md)) and the replacement of a host ([RB-host-replacement](RB-host-replacement.md)). |
@@ -1162,10 +1162,12 @@ volume whose record names another shard:
 The zone counts `need-fresh` and `owner-attach-ended`
 fire for the shard: a third host, attached fresh to the retained volume, recovers it by takeover. Its cost is the
 host's health bit: once the loop names a standby for the shard, the agent reads the parked owner silent
-once the last status that renewed its silence clock is older than `RESTART_GRACE_US`, and the bit turns false
-(HOST-HEALTH in `host/agent.rs`). That is the `Starting` status until a third or later start of the volume has come more than that grace behind its first start since it last served; from then on the clock counts from that first start. Where the agent
-holds no status of the role, the same grace counts from the start of the role's wait for one: the first sync in
-its current run of mentions, or the receipt that a row replaced by another shard's status counted from. The standbys of
+once the role's silence clock is more than `RESTART_GRACE_US` old, or unreported where it holds no status of
+the role, and the bit turns false (HOST-HEALTH in `host/agent.rs`; [the health bit of a host](RB-blocker.md#the-health-bit-of-a-host) states
+both states and the time each counts from). One target stands outside that cost. A target that had sent a nomination
+of the transferred tenure ahead of the transfer's commit carries the agent's takeover mark, since the transfer
+leaves the record that a takeover leaves: its park leaves the bit true, and the bit opens no takeover of the
+shard until the mark ends as that rule states. The standbys of
 the host's other shards keep each one whose tenure the host's unhealthy heartbeat lists on an active volume. The guides of the recovery and
 standby-capacity routes read the two rows. Behind a gated handoff this shard alone does not fire `need-fresh` where the loop
 designates a taker within two statuses: the row counts three statuses in a row with a positive zone count, which
