@@ -4038,6 +4038,46 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             cancelled: false,
         });
         self.by_op[op.slot as usize] = Some(id.slot());
+        if self.volume.byte_worker()
+            && let Some((peer, epoch)) = self.serve.session_of(&self.requests, id)
+            && let Some(active) =
+                (self.sessions.active(peer)).filter(|active| active.epoch == epoch)
+            && let Some(nonces) = self.sessions.nonces(active.peer)
+            && let Some(key) = self.ring.data_key(peer, self.config.endpoint, nonces)
+        {
+            self.volume
+                .set_read_digest(op, key, super::geometry::FRAGMENT_LEN);
+        }
+    }
+
+    pub fn start_byte_worker(
+        &mut self,
+        placed: (Option<usize>, bool),
+        least: usize,
+    ) -> std::io::Result<()> {
+        let mut kept: [Option<([u8; 16], super::data_hash::DataHash)>; 4] =
+            [None, None, None, None];
+        let mut next = 0;
+        let digest = move |key: &[u8; 16], bytes: &[u8]| {
+            let at = match kept
+                .iter()
+                .position(|slot| matches!(slot, Some((held, _)) if held == key))
+            {
+                Some(at) => at,
+                None => {
+                    let at = next;
+                    next = (next + 1) % kept.len();
+                    kept[at] = Some((*key, super::data_hash::DataHash::new(*key)));
+                    at
+                }
+            };
+            match &kept[at] {
+                Some((_, hash)) => hash.digest([bytes, &[]]),
+                None => [0; 16],
+            }
+        };
+        self.volume
+            .start_byte_worker(Box::new(digest), placed, least)
     }
 
     /// The turn's wake and detach pass: at most `follow.wake` visits to a check's fills or to owed entries from the persistent cursor. The pass runs only while a GET is parked and a PUT fill departed, an entry is owed a visit, a check is under way or due, or the read admission changed. Each visit detaches an ended request's follower; ends a request the owner no longer admits reads for, or whose deadline passed, with that cause; or acquires the version the producer published under the read credit and starts the read under the request's deadline. The read checks the manifest against the GET's caps at its first chunk. The producer's terminal, or the observation's, acquisition's or read's refusal, ends the request with that cause. Pending, contended and budget-short followers stay parked; contended and budget-short ones are owed another visit.
@@ -4312,6 +4352,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 } => match request_of(by_op, bound, op) {
                     Some(id) if *admission != Admission::Closed && !requests.get_is_ended(id) => {
                         let window_crcs = volume.chunk_crcs(&chunk);
+                        let worked = volume.chunk_work(&chunk);
+                        let base = chunk.bytes().as_ptr() as usize;
                         let manifest = Manifest::from(&info);
                         // The digests are cached under the request's session when it is the peer's active one; a frame of that request later travels under that session or none.
                         let session = serve.session_of(requests, id).and_then(|(peer, epoch)| {
@@ -4322,8 +4364,19 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                             Some((peer, nonces))
                         });
                         let mut digest = session.map(|(peer, nonces)| {
+                            let worked = worked.filter(|worked| {
+                                ring.data_key(peer, endpoint, nonces).as_ref() == Some(worked.key())
+                            });
                             move |bytes: &[u8]| {
-                                ring.data_digest(peer, endpoint, nonces, [bytes, &[]])
+                                let taken = worked.as_ref().and_then(|worked| {
+                                    worked.fragment(bytes.as_ptr() as usize - base)
+                                });
+                                match taken {
+                                    Some((crc, digest)) => Some((digest, Some(crc))),
+                                    None => ring
+                                        .data_digest(peer, endpoint, nonces, [bytes, &[]])
+                                        .map(|digest| (digest, None)),
+                                }
                             }
                         });
                         serve.chunk_with_digests(

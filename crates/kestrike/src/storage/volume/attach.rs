@@ -386,6 +386,7 @@ pub struct Volume<'s, 'a, P: Platform, D: Disk> {
     pub(super) crcs: Box<[u32]>,
     /// Each read-response buffer's row of the verified checksums of the windows its chunk spans, `read_windows` entries per buffer, written when the chunk is handed off and read through [`chunk_crcs`](Self::chunk_crcs) while the chunk lives.
     pub(super) window_crcs: Box<[u32]>,
+    pub(super) bytes: Option<super::bytes::ByteWork<'a>>,
     pub(super) writes: Records<WriteRecord<'s>>,
     pub(super) write_join: u32,
     pub(super) runs: Box<[super::write::Run<'a>]>,
@@ -670,6 +671,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             refusal_saved: false,
             ready: SlotSet::new(read_ops),
             waiting: WaitingSet::new(read_ops),
+            bytes: None,
             crcs: vec![0; read_ops as usize * max_chunks as usize].into_boxed_slice(),
             window_crcs: vec![
                 0;
@@ -1588,8 +1590,10 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 .generation_of(slot)
                 .and_then(|generation| self.reads.get(slot, generation))
                 .is_some_and(|record| {
-                    matches!(record.stage, Stage::Reading | Stage::Verifying(_))
-                        && !record.unmapped
+                    matches!(
+                        record.stage,
+                        Stage::Reading | Stage::Verifying(_) | Stage::Lent
+                    ) && !record.unmapped
                         && record.ahead.len() < self.read_ahead
                         && record.plans_ahead()
                 })
@@ -2040,6 +2044,38 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// The verified checksums of the windows `chunk`, a chunk this volume handed off, spans, in window order; they stay valid while the chunk lives, since its buffer returns to the pool only when it drops.
     pub fn chunk_crcs(&self, chunk: &ValidatedChunk<'a>) -> &[u32] {
         &self.window_crcs[chunk.buffer_index() * self.read_windows as usize..][..chunk.windows()]
+    }
+
+    pub fn chunk_work(&self, chunk: &ValidatedChunk<'a>) -> Option<super::bytes::Worked<'_>> {
+        let bytes = self.bytes.as_ref().filter(|_| chunk.worked())?;
+        Some(bytes.worked(chunk.buffer_index()))
+    }
+
+    pub fn start_byte_worker(
+        &mut self,
+        digest: super::bytes::Digester,
+        placed: (Option<usize>, bool),
+        least: usize,
+    ) -> std::io::Result<()> {
+        if self.bytes.is_some() || self.read_windows as usize > super::bytes::WINDOWS {
+            return Err(std::io::Error::other("the volume takes one byte worker"));
+        }
+        let buffers = self.arena.config().pool(PoolKind::ReadResponse).count as usize;
+        let sizes = (buffers, self.reads.len() as usize);
+        self.bytes = Some(super::bytes::ByteWork::start(
+            sizes, self.crc, digest, placed, least,
+        )?);
+        Ok(())
+    }
+
+    pub fn byte_worker(&self) -> bool {
+        self.bytes.is_some()
+    }
+
+    pub fn set_read_digest(&mut self, op: ReadOp, key: [u8; 16], fragment: u32) {
+        if let Some(bytes) = self.bytes.as_mut() {
+            bytes.set_key(op.slot, op.generation, key, fragment);
+        }
     }
 
     /// The storage this volume serves.

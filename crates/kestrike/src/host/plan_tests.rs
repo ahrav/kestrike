@@ -1591,6 +1591,8 @@ struct Acquired<'a, 'r, 'c, D: Disk> {
     renewal: Option<&'r mut Renewal<'c>>,
 }
 
+const BYTE_WORK_LEAST: usize = 4096;
+
 thread_local! {
     static KEPT: Cell<Option<u32>> = const { Cell::new(None) };
     static SLOTS: Cell<Option<u32>> = const { Cell::new(None) };
@@ -1730,7 +1732,7 @@ fn served<D: Disk, S: Store, L: WatermarkLog>(
     };
     let link = crate::host::link::Link::default();
     let unread = unread(&link);
-    let owner = inline(|| {
+    let mut owner = inline(|| {
         bring_up(
             (&gate, &Source::INITIAL),
             recovered,
@@ -1748,6 +1750,14 @@ fn served<D: Disk, S: Store, L: WatermarkLog>(
             unbrought.exit, unbrought.cause
         )
     });
+    if plan.byte_workers() > 0 {
+        let placed = (
+            crate::probe::byte_worker_cpu(),
+            crate::probe::byte_worker_inline(),
+        );
+        let least = crate::probe::byte_worker_least_or(BYTE_WORK_LEAST);
+        (owner.start_byte_worker(placed, least)).expect("the plan's byte worker starts");
+    }
     let live = turn.get();
     assert_eq!(owner.readiness(), Readiness::Live);
     let write_room = owner.volume_write_room();
@@ -6166,3 +6176,6 @@ fn four_gets_of_one_client_wait_behind_two_fills_and_read_their_objects() {
 }
 #[path = "hit_beside_tests.rs"]
 mod hit_beside;
+
+#[path = "byte_worker_tests.rs"]
+mod byte_worker;

@@ -33,6 +33,7 @@ use super::super::os::Platform;
 use super::super::prefetch::{LINE, hint_read};
 use super::super::record::{Crc32c, HeaderMismatch, ValidRecordConfig, check_header, feed_header};
 use super::attach::{Owner, TickReport, Volume, VolumeReport};
+use super::bytes::{ByteWork, Cuts, Lent};
 use super::read::{
     ChunkTables, Place, ReadEvent, ReadOp, ReadRecord, ReadStatus, Stage, VerifiedReadInfo,
     Verifying,
@@ -243,7 +244,37 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         picked.limit > 0 && picked.delivered + picked.stale == 0 && picked.drained
     }
 
+    fn adopt_bytes(&mut self) {
+        let Some(bytes) = self.bytes.as_mut() else {
+            return;
+        };
+        if bytes.out() == 0 {
+            return;
+        }
+        let _p = crate::probe::scope(crate::probe::BW_ADOPT);
+        while let Some((lent, unwound)) = bytes.adopt() {
+            let Lent {
+                slot,
+                generation,
+                mut verifying,
+            } = lent;
+            let Some(record) = (self.reads.get_mut(slot, generation))
+                .filter(|record| matches!(record.stage, Stage::Lent))
+            else {
+                continue;
+            };
+            record.stage = if unwound {
+                Stage::Ending(ReadStatus::DeviceError)
+            } else {
+                verifying.worked = true;
+                Stage::Verifying(verifying)
+            };
+            self.ready.set(slot, true);
+        }
+    }
+
     fn tick(&mut self, now: u64, out: &mut Vec<ReadEvent<'a>>) -> TickReport {
+        self.adopt_bytes();
         let (flushed, full) = self.flush_runs();
         self.mark_waiting_at_full_share();
         let room = spare(out) >= 2;
@@ -411,6 +442,10 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
             };
             unvisited -= 1;
             let deadline = record.deadline;
+            if matches!(record.stage, Stage::Lent) && deadline > now {
+                bound = bound.min(deadline);
+                continue;
+            }
             if matches!(record.stage, Stage::Reading) && deadline > now {
                 debug_assert!(
                     record.token.is_some(),
@@ -447,22 +482,65 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
                 Stage::Verifying(_) if !authorized => {
                     record.stage = Stage::Ending(ReadStatus::Quiesced);
                 }
-                Stage::Verifying(_) => {
+                Stage::Verifying(ref verifying) => {
+                    let pre = match &self.bytes {
+                        Some(bytes) if verifying.worked => {
+                            Some(bytes.windows(verifying.done.buffer_index()))
+                        }
+                        _ => None,
+                    };
+                    let lends = self.bytes.as_ref().filter(|_| !verifying.worked);
                     let mut tables = ChunkTables {
                         crcs: &mut self.crcs[slot as usize * per_read..][..per_read],
                         window_crcs: &mut self.window_crcs,
                         windows: self.read_windows as usize,
                     };
-                    let _p = crate::probe::scope(crate::probe::CHECK);
-                    verify(
+                    let check = crate::probe::scope(crate::probe::CHECK);
+                    let cuts = verify(
                         record,
                         &mut tables,
-                        &self.record,
-                        self.crc,
+                        (&self.record, self.crc),
                         &mut budget,
                         op,
                         out,
+                        (pre, lends),
                     );
+                    drop(check);
+                    if let Some(cuts) = cuts
+                        && let Some(bytes) = self.bytes.as_mut()
+                    {
+                        if bytes.walks() {
+                            let _p = crate::probe::scope(crate::probe::CHECK);
+                            let row = match &mut record.stage {
+                                Stage::Verifying(verifying) => {
+                                    bytes.walk(cuts, (slot, generation), verifying);
+                                    Some(verifying.done.buffer_index())
+                                }
+                                _ => None,
+                            };
+                            if let Some(row) = row {
+                                verify(
+                                    record,
+                                    &mut tables,
+                                    (&self.record, self.crc),
+                                    &mut budget,
+                                    op,
+                                    out,
+                                    (Some(bytes.windows(row)), None),
+                                );
+                            }
+                        } else if let Stage::Verifying(verifying) =
+                            mem::replace(&mut record.stage, Stage::Lent)
+                        {
+                            let _p = crate::probe::scope(crate::probe::BW_PUSH);
+                            let lent = Lent {
+                                slot,
+                                generation,
+                                verifying,
+                            };
+                            bytes.lend(cuts, lent);
+                        }
+                    }
                 }
                 _ => {}
             }
@@ -478,6 +556,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
                         cursor: ahead.command.first,
                         fed: 0,
                         running: self.crc.start(),
+                        worked: false,
                     }),
                     Some(Err(status)) => Stage::Ending(status),
                     None => Stage::Reading,
@@ -812,6 +891,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
                     cursor: record.command.first,
                     fed: 0,
                     running: self.crc.start(),
+                    worked: false,
                 });
                 self.ready.set(slot, true);
             }
@@ -1008,12 +1088,12 @@ enum Verdict {
 fn verify<'a>(
     record: &mut ReadRecord<'a>,
     tables: &mut ChunkTables<'_>,
-    config: &ValidRecordConfig,
-    crc: Crc32c,
+    (config, crc): (&ValidRecordConfig, Crc32c),
     budget: &mut usize,
     op: ReadOp,
     out: &mut Vec<ReadEvent<'a>>,
-) {
+    (pre, lends): (Option<&[u32]>, Option<&ByteWork<'a>>),
+) -> Option<Cuts> {
     let follows = record.extent_follows();
     let extents = record
         .sequence
@@ -1029,15 +1109,17 @@ fn verify<'a>(
         ..
     } = &mut *record;
     let Stage::Verifying(verifying) = stage else {
-        return;
+        return None;
     };
     let Verifying {
         done,
         cursor,
         fed,
         running,
+        ..
     } = verifying;
     let bytes = done.bytes();
+    let fresh = *fed == 0;
     // Folds up to `budget` more bytes of `range` of the arrived bytes into the running crc, reading the header crc field as zero when `header`; yields the finished crc once the whole range is folded.
     let mut fold = |range: Range<usize>, header: bool| {
         let take = (range.len() - *fed).min(*budget);
@@ -1108,13 +1190,40 @@ fn verify<'a>(
                 claimed
             }
         };
+        if let Some(lends) = lends
+            && *cursor == command.first
+            && fresh
+            && command.first < command.end
+        {
+            let payload = verified.chunks(command.first, command.end);
+            let span = command.in_buffer(&verified, &payload);
+            if lends.takes(span.len(), (command.end - command.first) as usize) {
+                let window = verified.chunk_len();
+                let at = command.offset + span.start as u64;
+                let total = u64::from(verified.metadata_len()) + u64::from(verified.body_len());
+                let start = expected.position.offset + payload.start;
+                return Some(Cuts {
+                    window,
+                    window_cut: window - (at % u64::from(window)) as u32,
+                    payload: start,
+                    ends: start + span.len() as u64 == total,
+                    span,
+                });
+            }
+        }
         while *cursor < command.end {
             let index = *cursor;
-            let range = command.in_buffer(&verified, &verified.chunks(index, index + 1));
-            let Some(computed) = fold(range, false) else {
-                break 'verdict Verdict::Suspended;
+            let computed = match pre {
+                Some(pre) => pre.get((index - command.first) as usize).copied(),
+                None => {
+                    let range = command.in_buffer(&verified, &verified.chunks(index, index + 1));
+                    let Some(computed) = fold(range, false) else {
+                        break 'verdict Verdict::Suspended;
+                    };
+                    Some(computed)
+                }
             };
-            if computed != tables.crcs[index as usize] {
+            if computed != Some(tables.crcs[index as usize]) {
                 break 'verdict Verdict::Mismatch { index };
             }
             *cursor = index + 1;
@@ -1122,10 +1231,10 @@ fn verify<'a>(
         Verdict::Verified
     };
     let (upto, failed) = match verdict {
-        Verdict::Suspended => return,
+        Verdict::Suspended => return None,
         Verdict::Header(mismatch) => {
             *stage = Stage::Ending(ReadStatus::HeaderMismatch(mismatch));
-            return;
+            return None;
         }
         Verdict::Mismatch { index } => (index, Some(ReadStatus::ChunkMismatch { index })),
         Verdict::Verified => (command.end, None),
@@ -1153,6 +1262,7 @@ fn verify<'a>(
     if failed.is_none() && last && follows {
         record.advance(&verified);
     }
+    None
 }
 
 /// Cancels `token`'s command in `table`, which quarantines its buffer until its terminal, and counts the quarantine in `report`.

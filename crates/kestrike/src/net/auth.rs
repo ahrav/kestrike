@@ -163,6 +163,7 @@ struct DataKey {
     endpoint: u32,
     nonces: ([u8; 16], [u8; 16]),
     hash: DataHash,
+    key: [u8; 16],
 }
 
 impl PeerKey {
@@ -230,6 +231,7 @@ impl PeerKey {
             endpoint: derived.endpoint,
             nonces: derived.nonces,
             hash: DataHash::new(derived.key),
+            key: derived.key,
         });
     }
 
@@ -460,6 +462,27 @@ impl KeyRing {
         let mut digest = key.digest(endpoint, nonces, body);
         key.keep(&mut digest);
         Some(digest.bytes)
+    }
+
+    pub(super) fn data_key(
+        &self,
+        peer: PeerId,
+        endpoint: u32,
+        nonces: ([u8; 16], [u8; 16]),
+    ) -> Option<[u8; 16]> {
+        let key = self.keyed.get(usize::from(peer.0))?;
+        if let Some(data) = key.data.borrow().as_ref()
+            && (data.endpoint, data.nonces) == (endpoint, nonces)
+        {
+            return Some(data.key);
+        }
+        let bytes = key.data_key(endpoint, nonces);
+        key.install(Derived {
+            endpoint,
+            nonces,
+            key: bytes,
+        });
+        Some(bytes)
     }
 
     /// When [`digest_direction`] returns `None` for the frame kind, this method returns [`mac_input_for`]'s result. When [`digest_direction`] returns `Some(travels)`, the method returns `None` if `direction != travels`, `peer` is outside the ring, or the combined payload length differs from the header's datagram body length. On success, the method writes the header session's [`data_digest`](Self::data_digest) of `payload` to `digest` and returns an input that holds `encoded[..176]` with `digest` as its covered body.

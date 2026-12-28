@@ -3,7 +3,7 @@
 
 use core::cell::Cell;
 
-pub const N: usize = 42;
+pub const N: usize = 44;
 
 pub const OUT: u8 = 0;
 pub const TURN: u8 = 1;
@@ -47,6 +47,8 @@ pub const CL_LINK: u8 = 38;
 pub const RX_PREP: u8 = 39;
 pub const RX_STAGE: u8 = 40;
 pub const RX_AUTH: u8 = 41;
+pub const BW_PUSH: u8 = 42;
+pub const BW_ADOPT: u8 = 43;
 
 pub const NAMES: [&str; N] = [
     "out",
@@ -91,6 +93,8 @@ pub const NAMES: [&str; N] = [
     "rx_prep",
     "rx_stage",
     "rx_auth",
+    "bw_push",
+    "bw_adopt",
 ];
 
 struct State {
@@ -1720,4 +1724,71 @@ pub fn bind_at_data() -> bool {
 pub fn terminal_ack() -> bool {
     static SET: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     flag(&SET, "HB_TERMINAL_ACK")
+}
+
+pub fn byte_workers_or(own: u32) -> u32 {
+    static SET: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    env_or(&SET, "HB_WORKERS", u64::from(own)) as u32
+}
+
+pub fn byte_worker_cpu() -> Option<usize> {
+    static SET: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    match env_or(&SET, "HB_WORKER_CPU", u64::MAX) {
+        u64::MAX => None,
+        cpu => Some(cpu as usize),
+    }
+}
+
+pub fn byte_worker_least_or(own: usize) -> usize {
+    static SET: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    env_or(&SET, "HB_WORKER_LEAST", own as u64) as usize
+}
+
+pub fn response_buffers_or(own: u32) -> u32 {
+    static SET: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    env_or(&SET, "HB_RESPONSE_BUFFERS", u64::from(own)) as u32
+}
+
+static BYTE_WORKED: [core::sync::atomic::AtomicU64; 3] = [
+    core::sync::atomic::AtomicU64::new(0),
+    core::sync::atomic::AtomicU64::new(0),
+    core::sync::atomic::AtomicU64::new(0),
+];
+
+pub fn byte_worked(ticks: u64, bytes: u64) {
+    use core::sync::atomic::Ordering::Relaxed;
+    BYTE_WORKED[0].fetch_add(ticks, Relaxed);
+    BYTE_WORKED[1].fetch_add(1, Relaxed);
+    BYTE_WORKED[2].fetch_add(bytes, Relaxed);
+}
+
+pub fn byte_worker_tally() -> [u64; 3] {
+    use core::sync::atomic::Ordering::Relaxed;
+    [
+        BYTE_WORKED[0].load(Relaxed),
+        BYTE_WORKED[1].load(Relaxed),
+        BYTE_WORKED[2].load(Relaxed),
+    ]
+}
+
+thread_local! {
+    static BYTE_SPANS: core::cell::RefCell<Vec<[u32; 3]>> = const { core::cell::RefCell::new(Vec::new()) };
+}
+
+pub fn byte_span(turns: u64, out: u64, ran: u64) {
+    let clamp = |value: u64| value.min(u64::from(u32::MAX)) as u32;
+    BYTE_SPANS.with(|spans| {
+        spans
+            .borrow_mut()
+            .push([clamp(turns), clamp(out), clamp(ran)])
+    });
+}
+
+pub fn take_byte_spans() -> Vec<[u32; 3]> {
+    BYTE_SPANS.with(|spans| std::mem::take(&mut *spans.borrow_mut()))
+}
+
+pub fn byte_worker_inline() -> bool {
+    static SET: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    flag(&SET, "HB_WORKER_INLINE")
 }

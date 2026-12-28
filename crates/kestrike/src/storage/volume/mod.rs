@@ -42,6 +42,8 @@ mod attach_claim_order_tests;
 #[cfg(test)]
 mod attach_gate_tests;
 mod authority;
+mod bytes;
+pub use bytes::{Digester, Worked};
 #[cfg(test)]
 mod authority_tests;
 #[cfg(test)]

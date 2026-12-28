@@ -251,6 +251,7 @@ pub struct ValidatedChunk<'a> {
     range: Range<usize>,
     /// The record window length; windows start at multiples of it from the buffer's first byte.
     window_len: u32,
+    worked: bool,
 }
 
 impl<'a> ValidatedChunk<'a> {
@@ -298,6 +299,10 @@ impl<'a> ValidatedChunk<'a> {
     /// Whether a device holds a reference to the chunk's buffer.
     pub fn device_held(&self) -> bool {
         self.buffer.device_held()
+    }
+
+    pub(super) fn worked(&self) -> bool {
+        self.worked
     }
 
     /// The verified bytes `range` (relative to [`bytes`](Self::bytes)) as a
@@ -517,6 +522,7 @@ pub(super) enum Stage<'a> {
     Reading,
     /// A command's bytes arrived and are being verified.
     Verifying(Verifying<'a>),
+    Lent,
     /// The outcome is decided and its `Done` is not yet delivered.
     Ending(ReadStatus),
     /// `Done` was delivered; the record frees when its commands' terminals arrived.
@@ -659,7 +665,7 @@ impl ReadRecord<'_> {
             Stage::Next if self.unmapped => Place::Outside,
             Stage::Next if closed => Place::Ready,
             Stage::Next if self.granted => Place::Waiting,
-            Stage::Next | Stage::Reading | Stage::Ended => Place::Outside,
+            Stage::Next | Stage::Reading | Stage::Lent | Stage::Ended => Place::Outside,
         }
     }
 
@@ -702,6 +708,7 @@ pub(super) struct Verifying<'a> {
     /// Bytes of the item in progress already folded into `running`.
     pub(super) fed: usize,
     pub(super) running: RunningCrc,
+    pub(super) worked: bool,
 }
 
 impl Command {
@@ -844,6 +851,7 @@ impl<'a> Verifying<'a> {
             range: bytes,
             buffer: self.done.into_buffer(),
             window_len: layout.chunk_len(),
+            worked: self.worked,
         };
         let verified = &tables.crcs[first as usize..upto as usize];
         debug_assert_eq!(verified.len(), chunk.windows());

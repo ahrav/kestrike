@@ -3235,7 +3235,7 @@ fn a_delivered_chunk_caches_the_digests_of_its_whole_fragments() {
     for split in [None, Some(12_288u64)] {
         let mut core = core();
         let id = started(&mut core, &get(1, 0, 8), 8);
-        let mut digest = |bytes: &[u8]| Some(stand_in_digest(bytes));
+        let mut digest = |bytes: &[u8]| Some((stand_in_digest(bytes), None));
         let chunks: Vec<std::ops::Range<u64>> = match split {
             None => std::iter::once(0..body as u64).collect(),
             Some(at) => vec![0..at, at..body as u64],

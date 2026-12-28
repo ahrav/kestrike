@@ -493,7 +493,7 @@ fn owner(endpoint: u32, clients: usize) -> OwnerConfig {
     OwnerConfig {
         endpoint,
         caps: Caps {
-            slots: crate::probe::session_slots_or(SESSION_GETS + PEER_PUTS),
+            slots: crate::probe::session_slots_or(SESSION_GETS) + PEER_PUTS,
             window: crate::probe::session_window_or(16),
         },
         serve: ServeConfig {
@@ -502,7 +502,7 @@ fn owner(endpoint: u32, clients: usize) -> OwnerConfig {
             linger_us: 50_000,
             rate_per_sec: 10_000_000,
             burst: 64,
-            slots: crate::probe::session_slots_or(SESSION_GETS + PEER_PUTS),
+            slots: crate::probe::session_slots_or(SESSION_GETS) + PEER_PUTS,
             replies: crate::probe::replies_or(12),
             max_wait_us: 30_000_000,
         },
@@ -510,7 +510,7 @@ fn owner(endpoint: u32, clients: usize) -> OwnerConfig {
         lookup_retries: 3,
         lookup_work: 1024,
         request_slots: crate::probe::requests_or(REQUESTS),
-        peer_requests: crate::probe::session_slots_or(peer_gets + PEER_PUTS),
+        peer_requests: crate::probe::session_slots_or(peer_gets) + PEER_PUTS,
         get_reserve: 1,
         peer_get_reserve: 1,
         peer_put_reserve: PEER_PUTS,
@@ -655,6 +655,7 @@ pub struct Plan {
     /// The capture policy's configuration, which the policy's constructor judged on an unspent budget of the
     /// start's size.
     capture: CaptureConfig,
+    byte_workers: u32,
 }
 
 impl Plan {
@@ -823,6 +824,7 @@ impl Plan {
             no_iommu: config.no_iommu,
             owner: caps,
             capture,
+            byte_workers: crate::probe::byte_workers_or(0),
         };
         let arena = (planned.arena().validate())
             .map_err(|error| reservations(format!("arena config: {error:?}")))?;
@@ -901,6 +903,15 @@ impl Plan {
     /// The volume record's layout this plan's storage is sized for.
     pub fn layout(&self) -> Layout {
         self.layout
+    }
+
+    pub fn byte_workers(&self) -> u32 {
+        self.byte_workers
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_byte_workers(&mut self, workers: u32) {
+        self.byte_workers = workers;
     }
 
     pub fn depth(&self) -> u16 {
@@ -1072,7 +1083,11 @@ fn pools(commands: u32, report: u32, buffer_bytes: u32) -> Vec<PoolSpec> {
     };
     let report = (report.max(4096)).next_power_of_two();
     vec![
-        pool(PoolKind::ReadResponse, 64, buffer_bytes),
+        pool(
+            PoolKind::ReadResponse,
+            crate::probe::response_buffers_or(64),
+            buffer_bytes,
+        ),
         pool(PoolKind::ReceiveWrite, 8, buffer_bytes),
         pool(
             PoolKind::Maintenance,

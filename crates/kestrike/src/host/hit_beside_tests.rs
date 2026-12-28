@@ -57,7 +57,7 @@ fn body(size: usize, slot: usize) -> Vec<u8> {
         .map(|at| {
             (at as u8)
                 .wrapping_mul(31)
-                .wrapping_add(slot as u8 * 17 + size as u8)
+                .wrapping_add((slot as u8).wrapping_mul(17).wrapping_add(size as u8))
         })
         .collect()
 }
@@ -96,6 +96,8 @@ struct Mark {
     turns: u64,
     reads: u64,
     writes: u64,
+    worker: [u64; 3],
+    wall: u64,
 }
 
 fn mark(control: &SimControl) -> Mark {
@@ -109,6 +111,8 @@ fn mark(control: &SimControl) -> Mark {
         turns,
         reads: control.accepted(crate::storage::Operation::Read) as u64,
         writes: control.accepted(crate::storage::Operation::Write) as u64,
+        worker: probe::byte_worker_tally(),
+        wall: probe::ticks(),
     }
 }
 
@@ -370,6 +374,9 @@ struct Script {
     span_own: u64,
     span_hits: u64,
     span_reads: u64,
+    span_worker: [u64; 3],
+    span_wall: u64,
+    byte_spans: Vec<[u32; 3]>,
     span_writes: u64,
     classes: Vec<Class>,
     hits: [Hits; 3],
@@ -602,6 +609,9 @@ impl Script {
             span_own: 0,
             span_hits: 0,
             span_reads: 0,
+            span_worker: [0; 3],
+            span_wall: 0,
+            byte_spans: Vec::new(),
             span_writes: 0,
             classes: (0..CLASSES).map(|_| Class::new()).collect(),
             hits: [Hits::default(), Hits::default(), Hits::default()],
@@ -910,6 +920,11 @@ impl Script {
             self.span_turns += to.turns - from.turns;
             self.span_own += self.cum_own - own;
             self.span_reads += to.reads - from.reads;
+            for at in 0..3 {
+                self.span_worker[at] += to.worker[at] - from.worker[at];
+            }
+            self.span_wall += to.wall - from.wall;
+            self.byte_spans = probe::take_byte_spans();
             self.span_writes += to.writes - from.writes;
             self.peak_validated = self.peak_validated.max(probe::take_peak_validated());
             self.span_v = self.v_round - self.span_v;
@@ -1386,6 +1401,7 @@ impl Script {
         if !self.measured && self.done >= self.warm {
             self.measured = true;
             self.from = Some((here, self.cum_own));
+            drop(probe::take_byte_spans());
             self.pmu_from = probe::pmu_read();
             self.hints_from = crate::storage::prefetch::READ_HINTS.with(std::cell::Cell::get);
             probe::client_clear();
@@ -1816,6 +1832,23 @@ impl Script {
             self.span_reads as f64 / hits,
             self.span_writes,
         );
+        println!(
+            "HD3 {head} metric=worker jobs={} bytes={} busy_ns={} busy_per_hit={:.1} wall_ns={} wall_per_hit={:.1} owner_share={:.4} worker_share={:.4} worker_per_owner={:.4}",
+            self.span_worker[1],
+            self.span_worker[2],
+            self.span_worker[0],
+            self.span_worker[0] as f64 / hits,
+            self.span_wall,
+            self.span_wall as f64 / hits,
+            self.span_own as f64 / self.span_wall.max(1) as f64,
+            self.span_worker[0] as f64 / self.span_wall.max(1) as f64,
+            self.span_worker[0] as f64 / self.span_own.max(1) as f64,
+        );
+        let spans = &self.byte_spans;
+        for (at, name) in ["out_turns", "out_ns", "job_ns"].into_iter().enumerate() {
+            let values: Vec<u64> = spans.iter().map(|span| u64::from(span[at])).collect();
+            dist(&head, name, &values);
+        }
         if self.probes {
             for cat in 1..probe::N {
                 println!(

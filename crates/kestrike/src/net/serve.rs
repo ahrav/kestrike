@@ -213,7 +213,7 @@ pub struct Out<'c, 'a> {
 }
 
 /// A caller's body digest over one fragment's bytes under the request's session; `None` when the caller cannot digest under that session.
-pub type FragmentDigest<'d> = dyn FnMut(&[u8]) -> Option<[u8; DATA_DIGEST_LEN]> + 'd;
+pub type FragmentDigest<'d> = dyn FnMut(&[u8]) -> Option<([u8; DATA_DIGEST_LEN], Option<u32>)> + 'd;
 
 /// A verified read delivery binds a chunk's payload range to its window checksums.
 pub struct ChunkInput<'w, C> {
@@ -659,6 +659,8 @@ pub struct ServeCore {
     digests: Box<[[u8; DATA_DIGEST_LEN]]>,
     /// One word per row: bit `i` is set while entry `i` of the row holds the digest of the retained chunk's fragment.
     digest_valid: Box<[u64]>,
+    fragment_crcs: Box<[u32]>,
+    crc_valid: Box<[u64]>,
     /// `fragments` is the digest-row width computed by [`digest_row`](Self::digest_row) from `windows`. The row covers the fragment indices a chunk can touch when each window is at most one fragment long, starting with the fragment containing the chunk's first payload byte. `fragments` is zero when a row would require more than 64 validity bits, disabling digest caching.
     fragments: usize,
 }
@@ -815,6 +817,8 @@ impl ServeCore {
             windows: windows as usize,
             digests: vec![[0; DATA_DIGEST_LEN]; rows * fragments].into_boxed_slice(),
             digest_valid: vec![0; rows].into_boxed_slice(),
+            fragment_crcs: vec![0; rows * fragments].into_boxed_slice(),
+            crc_valid: vec![0; rows].into_boxed_slice(),
             fragments,
         })
     }
@@ -1477,6 +1481,7 @@ impl ServeCore {
                 self.window_crcs[at * self.windows..][..window_crcs.len()]
                     .copy_from_slice(window_crcs);
                 let mut valid = 0;
+                let mut crc_valid = 0;
                 if let Some(digest) = digest
                     && self.fragments > 0
                 {
@@ -1494,13 +1499,18 @@ impl ServeCore {
                         }
                         let within = (fragment.start - range.start) as usize
                             ..(fragment.end - range.start) as usize;
-                        if let Some(computed) = digest(&bytes[within]) {
+                        if let Some((computed, body_crc)) = digest(&bytes[within]) {
                             *entry = computed;
                             valid |= 1 << i;
+                            if let Some(body_crc) = body_crc {
+                                self.fragment_crcs[at * self.fragments + i] = body_crc;
+                                crc_valid |= 1 << i;
+                            }
                         }
                     }
                 }
                 self.digest_valid[at] = valid;
+                self.crc_valid[at] = crc_valid;
                 *free = Some(Held { range, chunk, row });
                 serve.held += 1;
             }
@@ -2500,6 +2510,24 @@ impl ServeCore {
         (self.digest_valid[at] & (1 << i) != 0).then(|| self.digests[at * self.fragments + i])
     }
 
+    #[inline(always)]
+    fn cached_crc<C>(
+        &self,
+        index: u32,
+        pieces: &[Piece<'_, C>; MAX_PAYLOAD_SLICES],
+    ) -> Option<u32> {
+        let [Some((held, _)), None] = pieces else {
+            return None;
+        };
+        let first = (held.range.start / u64::from(FRAGMENT_LEN)) as u32;
+        let i = index.checked_sub(first)? as usize;
+        if i >= self.fragments {
+            return None;
+        }
+        let at = held.row as usize;
+        (self.crc_valid[at] & (1 << i) != 0).then(|| self.fragment_crcs[at * self.fragments + i])
+    }
+
     /// Stages the next frame of the request in table slot `slot`, if it has one and its peer's pacing admits it, advancing the request as its send would.
     #[inline]
     fn stage_one<C: Chunk, F>(
@@ -2569,13 +2597,16 @@ impl ServeCore {
             } => {
                 let (body_crc, digest) = match pieces {
                     Some(pieces) => (
-                        body_crc(
-                            self.crc,
-                            &mut serve.runs,
-                            &self.window_crcs,
-                            self.windows,
-                            &pieces,
-                        ),
+                        match self.cached_crc(index, &pieces) {
+                            Some(cached) => cached,
+                            None => body_crc(
+                                self.crc,
+                                &mut serve.runs,
+                                &self.window_crcs,
+                                self.windows,
+                                &pieces,
+                            ),
+                        },
                         self.cached_digest(index, &pieces),
                     ),
                     None => (0, None),
@@ -2709,6 +2740,8 @@ impl Clone for ServeCore {
             windows,
             digests,
             digest_valid,
+            fragment_crcs,
+            crc_valid,
             fragments,
             long,
             ahead,
@@ -2755,6 +2788,8 @@ impl Clone for ServeCore {
             windows: *windows,
             digests: digests.clone(),
             digest_valid: digest_valid.clone(),
+            fragment_crcs: fragment_crcs.clone(),
+            crc_valid: crc_valid.clone(),
             fragments: *fragments,
         }
     }
@@ -2801,6 +2836,8 @@ impl std::fmt::Debug for ServeCore {
             windows,
             digests,
             digest_valid,
+            fragment_crcs: _,
+            crc_valid: _,
             fragments,
             long,
             ahead,

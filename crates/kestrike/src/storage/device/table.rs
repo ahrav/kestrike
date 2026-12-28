@@ -114,6 +114,10 @@ impl<'a> ReadDone<'a> {
         self.len
     }
 
+    pub(crate) fn buffer_index(&self) -> usize {
+        self.buffer.index()
+    }
+
     /// The buffer, no longer presented as a read result.
     pub fn into_buffer(self) -> Buffer<'a> {
         self.buffer
