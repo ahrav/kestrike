@@ -3253,6 +3253,51 @@ fn the_brake_holds_through_a_declared_owners_empty_window_and_ends_at_its_health
     );
 }
 
+#[test]
+fn three_owners_that_declare_in_turn_are_each_nominated_with_one_declared_reading_behind_each_tick()
+{
+    let records = [record(1, 11, 2), record(2, 12, 2), record(3, 23, 2)];
+    let mut w = watch(&records);
+    let unhealthy = |owner: u64, n: u64| match owner {
+        11 => (1..=4).contains(&n),
+        12 => (3..=6).contains(&n),
+        _ => (5..=8).contains(&n),
+    };
+    let (mut published, mut declared) = (Vec::new(), Vec::new());
+    for n in 1..=8 {
+        let t = n * H;
+        for owner in [11, 12, 23] {
+            let bytes = match unhealthy(owner, n) {
+                true => held(owner, n),
+                false => beat(owner, 7, n, &[]),
+            };
+            w.heartbeat(&bytes, key, t - 5).unwrap();
+        }
+        answer_one_class(&mut w, t - H, &|_| DECLARED);
+        assert_eq!(tick(&mut w, t), None, "{t}: no repair demand");
+        published.extend(w.published().iter().map(|n| (t, n.shard.get())));
+        let reads_declared = |h: &u64| match w.liveness(host(*h)) {
+            Some(Liveness::Dead(s)) => s.failure == Failure::Declared,
+            _ => false,
+        };
+        let owners: Vec<u64> = [11, 12, 23].into_iter().filter(reads_declared).collect();
+        declared.push(owners);
+    }
+    assert_eq!(published, [(40, 1), (60, 2), (80, 3)]);
+    let none = Vec::new;
+    let one_in_turn = [
+        none(),
+        none(),
+        vec![11],
+        vec![11],
+        vec![12],
+        vec![12],
+        vec![23],
+        vec![23],
+    ];
+    assert_eq!(declared, one_in_turn, "the owners that read declared");
+}
+
 /// A probe cycle that spends every round on UNKNOWN answers reads UNKNOWN at its judging close, and the declaration
 /// under it stays fresh: three declaring owners at a threshold of 3 stay out of the self-suspicion count and keep
 /// the brake through every spent cycle.
