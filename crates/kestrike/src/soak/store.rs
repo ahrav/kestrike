@@ -2142,8 +2142,7 @@ type Named = (Shard, Host, Namespace);
 /// In order, each as the text its caller prints to its operator, since no incarnation has begun and no open
 /// line names it:
 ///
-/// 1. A mapping whose reach is not `Shared`, by the comparison the bound soak makes before it opens its store
-///    (`policy::admitted`), since a lab owner fences through
+/// 1. A mapping of reach `Instance` or `Attached`, since a lab owner fences through
 ///    reservations alone. The reach is the one the mapping's device kind and PCI identity state: the single
 ///    reach of a kind that has one, and `Shared` for every other. A `Shared` reach does not say that the
 ///    driver attaches the mapping.
