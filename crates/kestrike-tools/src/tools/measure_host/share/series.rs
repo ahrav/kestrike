@@ -42,12 +42,22 @@ pub(in super::super) fn words(metric: Metric, load: Load) -> (&'static str, &'st
 }
 
 pub(in super::super) struct Doc {
-    pub(in super::super) name: String,
-    pub(in super::super) sha256: String,
-    pub(in super::super) value: Value,
+    pub(super) name: String,
+    pub(super) sha256: String,
+    pub(super) value: Value,
 }
 
 impl Doc {
+    pub(in super::super) fn read(name: String, bytes: &[u8]) -> Result<Doc, String> {
+        let value = reader::parse(bytes).map_err(|fault| format!("{name}: {fault}"))?;
+        let sha256 = sha256::hex(bytes);
+        Ok(Doc {
+            name,
+            sha256,
+            value,
+        })
+    }
+
     pub(super) fn at(&self, path: &str) -> Result<&Value, String> {
         fn step<'v>(value: &'v Value, key: &str) -> Option<&'v Value> {
             match value {
@@ -183,13 +193,7 @@ impl Reader<'_> {
 
     fn record(&self, path: &str, word: Option<&str>) -> Result<Doc, String> {
         let (name, bytes) = self.bytes(path)?;
-        let value = reader::parse(&bytes).map_err(|fault| format!("{name}: {fault}"))?;
-        let sha256 = sha256::hex(&bytes);
-        let record = Doc {
-            name,
-            sha256,
-            value,
-        };
+        let record = Doc::read(name, &bytes)?;
         let form = record.number("form")?;
         if form != FORM {
             return Err(format!("{} is of the unknown form {form}", record.name));
@@ -242,13 +246,7 @@ impl Reader<'_> {
             let place = format!("{lines}.{at}");
             let object = self.doc.text(&place)?.strip_prefix(word);
             let object = object.ok_or(format!("{place} is no line {}", word.trim_end()))?;
-            let value = reader::parse(object.as_bytes());
-            let value = value.map_err(|fault| format!("{place}: {fault}"))?;
-            let line = Doc {
-                name: place,
-                sha256: String::new(),
-                value,
-            };
+            let line = Doc::read(place, object.as_bytes())?;
             match line.text("phase")? == phase {
                 true => Ok(line),
                 false => Err(format!("{} is not of the phase {phase}", line.name)),
@@ -284,12 +282,7 @@ impl Series {
     }
 
     fn of(path: &Path, name: &str, bytes: &[u8]) -> Result<Series, String> {
-        let value = reader::parse(bytes).map_err(|fault| fault.to_string())?;
-        let doc = Doc {
-            name: "the series".to_owned(),
-            sha256: sha256::hex(bytes),
-            value,
-        };
+        let doc = Doc::read("the series".to_owned(), bytes)?;
         let keys = [
             "form",
             "metric",
