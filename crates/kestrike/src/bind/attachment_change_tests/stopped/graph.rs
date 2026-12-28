@@ -429,6 +429,8 @@ fn walked_until(sets: [Holds; 2], names: [bool; 2], one: bool, cuts: bool, leave
         )
     };
     let by_himself = settles(states.len(), &edges, &first, his);
+    let with_his = |event: Event| his(event) || matches!(event, Event::Detached(true));
+    let with_his_word = settles(states.len(), &edges, &first, with_his);
     let kinds: [(&str, OfAState); 4] = [
         ("directory gone", |key| key.2),
         ("volume away, record stands", |key| {
@@ -445,6 +447,11 @@ fn walked_until(sets: [Holds; 2], names: [bool; 2], one: bool, cuts: bool, leave
         println!(
             "ALONE | {head} | second's {what} | the first, by his own commands, not bound {} of {}",
             stuck.len(),
+            all.len()
+        );
+        let barred = (all.iter()).filter(|&&i| !with_his_word[i]).count();
+        println!(
+            "DETACHED | {head} | second's {what} | beside the second's --detached, not bound {barred} of {}",
             all.len()
         );
         for i in stuck.iter().take(400) {
