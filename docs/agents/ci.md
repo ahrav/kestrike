@@ -7513,7 +7513,7 @@ pull request that cites a mutation report, follow
   Each lane that `rust-lane.sh summary` prints, less `rust-lane.sh tlc` and
   `rust-lane.sh quint`, which refuse such a path by checks and lines of
   their own,
-  `rust-lane.sh kani-compare`, the two tag comparison lanes,
+  `rust-lane.sh kani-compare`, `rust-lane.sh barriers`, the two tag comparison lanes,
   `rust-lane.sh toolchains` and `rust-lane.sh herdtools`, which a job runs
   ahead of its lane in the same `EVIDENCE`, and `rust-lane.sh summary` with any
   word or none behind it end with exit 2 and one line on
@@ -7533,6 +7533,9 @@ pull request that cites a mutation report, follow
   filled. A run under the guard that cannot unlink them ends with exit 1 and
   one sentence, ahead of its lock digest; the QEMU lane, which unlinks them
   in its own function, ends at the error trap's line.
+  The barrier scan and the tag comparison lanes, whose report the lane itself
+  prints, unlink `report.json`, `receipt.json` and `failure.txt` there as
+  well, so an inspection that ends ahead of its report prints none.
   `failure.txt`, `unheld.txt` and the Miri lanes' `miri-env.txt` are
   published by `ln -LT` of a descriptor the lane holds, so `EVIDENCE` stands
   on a filesystem that supports hard links. Each is created at a staging name

@@ -147,7 +147,7 @@ RECORD=${RECORD#*:}
 # path. The guard runs before the default summary path and `mkdir -p`. `%q` keeps the refusal on one line.
 guarded=
 case ${1:-} in
-  toolchains | herdtools | kani-compare | tag-compare-x86-64 | tag-compare-aarch64) guarded=$1 ;;
+  toolchains | herdtools | kani-compare | barriers | tag-compare-x86-64 | tag-compare-aarch64) guarded=$1 ;;
   quint) ;;
   summary)
     case ${2:-} in
@@ -637,7 +637,7 @@ case ${1:-} in
       || EARLIER=("$RECORD" receipt.json selection.json
         {commit,exit,failure,run,pins,list,ignored,loom-env,contract,unheld,peak-rss}.txt)
     ;;
-  tag-compare-x86-64 | tag-compare-aarch64) EARLIER=(report.json receipt.json failure.txt) ;;
+  barriers | tag-compare-x86-64 | tag-compare-aarch64) EARLIER=(report.json receipt.json failure.txt) ;;
   *) [ -z "$RECORD" ] || EARLIER=("$RECORD" failure.txt) ;;
 esac
 if [ "${#EARLIER[@]}" -gt 0 ]; then

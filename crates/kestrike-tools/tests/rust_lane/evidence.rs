@@ -59,7 +59,7 @@ const TLC: [&str; 15] = [
     "tlc/results.json",
 ];
 
-fn lanes() -> [(&'static [&'static str], &'static [&'static str]); 8] {
+fn lanes() -> [(&'static [&'static str], &'static [&'static str]); 9] {
     [
         (&["workspace"], &SUITE),
         (&["loom", "a_module"], &SUITE),
@@ -69,6 +69,7 @@ fn lanes() -> [(&'static [&'static str], &'static [&'static str]); 8] {
         (&["kani-compare", "a_harness"], &CHECKER[..4]),
         (&["tag-compare-x86-64"], &CHECKER[..3]),
         (&["tag-compare-aarch64"], &CHECKER[..3]),
+        (&["barriers"], &CHECKER[..3]),
     ]
 }
 
