@@ -3610,6 +3610,73 @@ fn the_regeneration_reads_libdpdk_s_libraries_by_their_bytes_under_an_inherited_
     }
 }
 
+/// The regeneration joins the install's flags into the record's target line, and Bash joins by
+/// the first byte of `IFS`. A start-up file can set that variable in the script's shell, where
+/// one of the environment is reset; the file of this case sets it where `$0` names the
+/// regeneration alone, since each stand-in is a Bash script that reads `BASH_ENV` too. The
+/// script unsets `IFS` at its start: under a line feed and a tab, a tab, a comma and the empty
+/// value, each run leaves the record and the output of a plain run. A script that joined by the
+/// inherited value wrote a target line over several lines, or one parted by tabs, by commas or
+/// by nothing, at status 0, which no build selects.
+#[test]
+fn the_regeneration_joins_the_flags_of_a_target_line_by_single_spaces_under_an_inherited_ifs() {
+    let tree = Tree::new("regenerate-ifs");
+    let root = &tree.0;
+    let stub = regeneration_tree(root, &["own"]);
+    let own = root.join("own");
+    let krate = own.join("crates/spdk-sys");
+    regenerated(&own, &stub, &[]);
+    let plain = generated(&krate);
+    let (records, outputs) = &plain;
+    assert!(records.len() == 1 && outputs.len() == 1, "{plain:?}");
+    let target = std::format!(
+        "Target: {}-unknown-linux-gnu. Flags: -I{} -include rte_config.h -mcpu=stand-in -Inative\n",
+        std::env::consts::ARCH,
+        root.join("include").display()
+    );
+    let record = records.values().next().unwrap();
+    assert!(record.starts_with(&target), "{record}");
+    let startup = root.join("startup.sh");
+    for ifs in ["$'\\n\\t'", "$'\\t'", ",", ""] {
+        let sets = std::format!("[[ $0 != */regenerate.sh ]] || IFS={ifs}\n");
+        std::fs::write(&startup, sets).unwrap();
+        regenerated(&own, &stub, &[("BASH_ENV", startup.as_os_str())]);
+        assert_eq!(generated(&krate), plain, "IFS={ifs}");
+    }
+}
+
+/// The include root's flag stands first among the install's flags and once, as the build, the
+/// install script's `record` and the lane hold it. A `pkg-config` that answers the flags with
+/// the root's flag a second time behind a valid first flag and core ends the regeneration at
+/// that count, with the record and the output of the run ahead as they were; a script that
+/// held the first flag alone wrote a record that each of the three refuses. With the stand-in
+/// as it stands the same tree regenerates to the same record.
+#[test]
+fn the_regeneration_stops_at_flags_that_name_the_include_root_twice() {
+    let tree = Tree::new("regenerate-root-twice");
+    let root = &tree.0;
+    let stub = regeneration_tree(root, &["own"]);
+    let own = root.join("own");
+    let krate = own.join("crates/spdk-sys");
+    regenerated(&own, &stub, &[]);
+    let plain = generated(&krate);
+    let twice = "include=$(cd \"${0%/*}/../include\" && pwd) || exit\n\
+                 echo \"-I$include -include rte_config.h -mcpu=stand-in -I$include\"; exit";
+    regeneration_answering(&stub, "--cflags libdpdk spdk_nvme spdk_env_dpdk", twice);
+    let refused = regeneration(&own, &stub, &[]);
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    let line = std::format!(
+        "regenerate.sh: the install's flags name its include root -I{} 2 times\n",
+        root.join("include").display()
+    );
+    assert_eq!(refused.status.code(), Some(1), "{stderr}");
+    assert!(stderr.ends_with(&line), "{stderr}");
+    assert_eq!(generated(&krate), plain);
+    regeneration_answering(&stub, "no query", "exit");
+    regenerated(&own, &stub, &[]);
+    assert_eq!(generated(&krate), plain);
+}
+
 /// `own` and `decoy` hold the same relative paths, which makes directory selection through `CDPATH`
 /// observable in where the record and the output land.
 #[test]

@@ -11,12 +11,17 @@
 # name with other contents fails the run, and an output no record names is
 # removed.
 # Usage: crates/spdk-sys/regenerate.sh
-# Requires bindgen-cli 0.73.2, clang 15.0.7 (libclang), rustfmt 1.10.0 and rustc, and
+# Requires bindgen-cli 0.73.2, clang 15.0.7 (libclang), rustfmt 1.10.0 and rustc, and GCC as the
+# `cc` that PATH names, whose form of a listing alone native/header-digest.sh reads. It
 # reads the install through SPDK_PKG_CONFIG_PATH (default
 # /usr/local/lib/pkgconfig). It asks pkg-config through the word `answer` of the
 # tool `native-install`, which scripts/tool.sh starts, so it needs `rustup` with
 # the pinned stable toolchain. To check that the checked-in files are current:
 #   crates/spdk-sys/regenerate.sh && git diff --exit-code -- crates/spdk-sys
+# The script writes a record without the lineage lines of a controlled build. For a
+# record that held them the check shows their removal, and `native/install.sh record
+# PREFIX` over that install writes them again. Over an install at another include root
+# than the record's, the record's target line and its header digest differ as well.
 # `regenerate.sh` requires `flock` from util-linux.
 # Each output's bindings record the generator digest of this script and of the
 # native files listed in native/generator-digest.sh. After a change to any of
@@ -28,6 +33,9 @@ unset CDPATH
 # A GLOBIGNORE that the caller's BASH_ENV file set removes each matching name from the globs over the install
 # records and the outputs.
 unset GLOBIGNORE
+# An IFS that the caller's BASH_ENV file set parts the flags of a record's target line by its first byte
+# where the script joins them, and by nothing where it is empty. Unset, Bash joins them by single spaces.
+unset IFS
 shopt -u nocasematch
 # A relative TMPDIR resolves against the caller's working directory.
 [[ ${TMPDIR:-/} == /* ]] || export TMPDIR=$PWD/$TMPDIR
@@ -66,6 +74,12 @@ core=$(printf '%s\n' "${cflags[@]}" | sed -n 's/^-m\(cpu\|arch\)=//p' | head -n 
 includedir=$("${asked[@]}" --variable=includedir libdpdk) || exit
 [[ ${cflags[0]} == "-I$includedir" ]] \
   || { echo "regenerate.sh: the install's flags open with ${cflags[0]}, not its include root -I$includedir" >&2; exit 1; }
+# The include root's flag stands once, as the crate's build (native/select.rs), `install.sh record` and the
+# lane hold it: each refuses an install whose flags name the root a second time. The first flag is the root's,
+# so the count is 1 or more and grep exits 0.
+roots=$(printf '%s\n' "${cflags[@]}" | grep -cxF -- "-I$includedir")
+[[ $roots -eq 1 ]] \
+  || { echo "regenerate.sh: the install's flags name its include root -I$includedir $roots times" >&2; exit 1; }
 # The -lasan rule native/select.rs (sanitizer) reads an ASan install by: the word is one of libdpdk's static
 # libraries, a whole line of the answer.
 answer=$("${asked[@]}" --static --libs libdpdk) || exit
