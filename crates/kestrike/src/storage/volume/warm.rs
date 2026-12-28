@@ -9,8 +9,9 @@
 //! allocator's hold, the slot installs, the index publication, and the commit. The collision check and the marks run
 //! on at most one scoped worker per lane, which takes the destinations dealt to it and its band, the installs split
 //! over one scoped worker for each lane that has an entry to install, and a publication tick runs one worker for each
-//! destination it takes, at most one per lane; the hold and the commit run on the owner. A lane owns a slot range for the installs and a unit band
-//! for the marks, and a publication worker owns one destination's pairs.
+//! destination it takes, at most one per lane; of two or more such shares of one stage the owner runs the last in a
+//! worker's place ([`spread`]); the hold and the commit run on the owner. A lane owns a slot range for the installs
+//! and a unit band for the marks, and a publication worker owns one destination's pairs.
 //!
 //! Invariants owned by this module:
 //!
@@ -1054,10 +1055,14 @@ fn spawn<'scope, T: Send + 'scope>(
 }
 
 /// Runs `work(k, input)` for the `k`th of `inputs` and returns the results in input order. A share that holds work
-/// (`busy(k)`) runs on its own scoped worker placed on `cpus`; every other share runs on the calling thread, under
-/// that thread's affinity, when the call reaches it. A result is `None` for a share that panicked or whose worker the
-/// OS refused to start. A share's panic payload is dropped under [`contain`](super::contain), on the calling thread
-/// or from its worker's join, so a payload whose destructor panics ends inside `spread`.
+/// (`busy(k)`) runs on its own scoped worker placed on `cpus`, but for the last of two or more such shares: the
+/// calling thread runs that one, under its own affinity, once the other shares' workers are started. The calling
+/// thread waits for those workers in any case, so the shares that hold work take one thread fewer of `cpus`, and two
+/// of them run side by side where `cpus` is one CPU. A lone share that holds work runs on a worker. Every other share
+/// runs on the calling thread, under that thread's affinity, when the call reaches it. A result is `None` for a share
+/// that panicked or whose worker the OS refused to start. A share's panic payload is dropped under
+/// [`contain`](super::contain), on the calling thread or from its worker's join, so a payload whose destructor panics
+/// ends inside `spread`.
 #[expect(
     clippy::disallowed_methods,
     reason = "a warm load with a busy share attempts a scoped worker; whether thread scheduling affects a simulated result is unverified"
@@ -1072,23 +1077,35 @@ fn spread<I: Send, T: Send>(
         let work = &work;
         let mut results: Vec<Option<T>> = Vec::with_capacity(inputs.len());
         let mut workers = Vec::with_capacity(inputs.len());
+        // A share on the calling thread, its panic contained.
+        let here = |k: usize, input: I| -> Option<T> {
+            #[cfg(test)]
+            if BARE_PAYLOAD.with(std::cell::Cell::get) {
+                let run = std::panic::AssertUnwindSafe(|| work(k, input));
+                return std::panic::catch_unwind(run).ok();
+            }
+            super::contain(|| work(k, input)).ok()
+        };
+        // The latest share that holds work: a later one sends it to a worker.
+        let mut kept = None;
         for (k, input) in inputs.into_iter().enumerate() {
             results.push(None);
             #[cfg(test)]
             if k == 0 && SPAWN_REFUSED.with(std::cell::Cell::get) {
                 continue;
             }
-            if busy(k) {
-                workers.push((k, spawn(scope, cpus, move || work(k, input))));
-            } else {
-                #[cfg(test)]
-                if BARE_PAYLOAD.with(std::cell::Cell::get) {
-                    let run = std::panic::AssertUnwindSafe(|| work(k, input));
-                    results[k] = std::panic::catch_unwind(run).ok();
-                    continue;
-                }
-                results[k] = super::contain(|| work(k, input)).ok();
+            if !busy(k) {
+                results[k] = here(k, input);
+            } else if let Some((earlier, input)) = kept.replace((k, input)) {
+                workers.push((earlier, spawn(scope, cpus, move || work(earlier, input))));
             }
+        }
+        match kept {
+            Some((k, input)) if workers.is_empty() => {
+                workers.push((k, spawn(scope, cpus, move || work(k, input))));
+            }
+            Some((k, input)) => results[k] = here(k, input),
+            None => {}
         }
         for (k, worker) in workers {
             results[k] = worker.and_then(|worker| match worker.join() {
@@ -1944,8 +1961,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// collision check and the marks in one [`spread`] of a share per lane: share `k` groups the pairs of destinations
     /// `k`, `k + lanes` and so on ([`destination_pairs`]) and marks the restored extents of band `k` in the held
     /// bitmap, writing only its band's words and spilling the bits an extent sets past them, which the holder then
-    /// marks ([`overlapped`]). A lane with a destination or an extent gets a scoped worker, and the owner runs every
-    /// other lane's share. The attempt ends with the first of these that holds: `MetadataFailed` when a share panicked
+    /// marks ([`overlapped`]). A lane with a destination or an extent gets a scoped worker, but for the last of two or
+    /// more such lanes, whose share the owner runs, and the owner runs every other lane's share. The attempt ends
+    /// with the first of these that holds: `MetadataFailed` when a share panicked
     /// or the OS refused to start its worker, `Collided` when two restored keys of one destination share a fingerprint,
     /// and `Overlap` when two extents share a unit, each before any table write. Otherwise the stage hands the marked
     /// bitmap to the allocator's hold and keeps each destination's grouped pairs for the
@@ -2077,7 +2095,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     }
 
     /// One hold that installs at most [`INSTALL_RUN`] restored entries per lane, each lane that has an entry to
-    /// install on its own worker over its slot range, merging its pieces' runs by slot ([`install_merged`]), with the
+    /// install on its own worker over its slot range, but for the last of two or more such lanes, which the holder
+    /// installs itself, merging its pieces' runs by slot ([`install_merged`]), with the
     /// capture lock held, then folds the lanes' shared effects and publishes the deadline bound before it releases the
     /// gate. When a share panics or the OS refuses to start a worker, the holder poisons the gate and the attempt ends
     /// `MetadataFailed`; each capture visit takes the pool gate, so the poisoned gate keeps every one from reading the
@@ -2186,7 +2205,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     }
 
     /// Publishes at most [`INSTALL_RUN`] pairs of each destination into the index, one worker a destination for at
-    /// most as many destinations as lanes a tick, each pair under the shard gate its fingerprint routes to; a gate
+    /// most as many destinations as lanes a tick, the last of two or more on the owner's thread in a worker's place,
+    /// each pair under the shard gate its fingerprint routes to; a gate
     /// another holder keeps is tried again within the tick, then left to a later one. Each tick starts one destination
     /// later than the tick before, so a destination waiting on a gate keeps no other from a worker. A worker reads
     /// the readiness word before every [`PUBLISH_RUN`] pairs.

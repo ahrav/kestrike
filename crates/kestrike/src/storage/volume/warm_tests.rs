@@ -4138,7 +4138,7 @@ fn a_conversion_peak_fits_the_warm_bytes_estimate() {
 }
 
 /// A scoped warm worker runs on the CPU set `spread` gives it, apart from the owner's CPU, whatever set the owner
-/// thread runs on.
+/// thread runs on, and of three shares that hold work the last runs on the owner's thread, on the owner's CPU.
 #[test]
 #[cfg(not(loom))]
 fn scoped_workers_of_a_pinned_owner_run_on_the_given_cpus() {
@@ -4148,26 +4148,75 @@ fn scoped_workers_of_a_pinned_owner_run_on_the_given_cpus() {
     let (Some(owner), Some(_)) = (cpus.next(), cpus.next()) else {
         panic!("the test needs two allowed CPUs, found {allowed:?}");
     };
-    let mut apart = allowed;
+    let (mut apart, pinned) = (allowed, CpuSet::from_cpus(&[owner]).unwrap());
     apart.remove(owner);
     // SAFETY: `pthread_self` reads the calling thread's handle.
     let this = unsafe { libc::pthread_self() };
     // SAFETY: `this` names the calling thread, which stays live for each call.
-    unsafe { CpuSet::from_cpus(&[owner]).unwrap().apply(this) }.unwrap();
+    unsafe { pinned.apply(this) }.unwrap();
+    let caller = std::thread::current().id();
     let placed = super::spread(
-        vec![(), ()],
+        vec![(), (), ()],
         |_| true,
         &apart,
-        |_, ()| CpuSet::current().unwrap(),
+        |_, ()| {
+            (
+                std::thread::current().id() == caller,
+                CpuSet::current().unwrap(),
+            )
+        },
     );
     // SAFETY: as above.
     unsafe { allowed.apply(this) }.unwrap();
-    assert!(placed.iter().all(|set| *set == Some(apart)), "{placed:?}");
+    assert_eq!(
+        placed,
+        [
+            Some((false, apart)),
+            Some((false, apart)),
+            Some((true, pinned))
+        ]
+    );
 }
 
-/// A share that holds no work runs on the thread that called `spread`, on that thread's CPU, while a share that holds
-/// work runs on a scoped worker on the given CPU set; a share with no work that panics yields `None` beside the other
-/// shares' results, as a worker's panic does.
+/// The share the calling thread keeps runs while the worker of the share before it runs. Each of two shares that
+/// hold work tells the other that it started and waits up to 30 seconds for the other's word, so both hear it only
+/// where they run at one time: a `spread` that ran the kept share ahead of the worker's start, or behind its join,
+/// would leave the share that ran first unanswered. A kept share that panics yields `None` beside the worker's
+/// result.
+#[test]
+#[cfg(not(loom))]
+fn the_share_the_calling_thread_keeps_runs_beside_the_worker_and_its_panic_is_contained() {
+    use std::sync::mpsc::channel;
+    let cpus = super::super::CpuSet::current().unwrap();
+    let caller = std::thread::current().id();
+    let (first, second) = (channel::<()>(), channel::<()>());
+    let ends = vec![(first.0, second.1), (second.0, first.1)];
+    let met = super::spread(
+        ends,
+        |_| true,
+        &cpus,
+        |_, (tell, hear)| {
+            tell.send(()).unwrap();
+            let heard = hear.recv_timeout(std::time::Duration::from_secs(30));
+            (std::thread::current().id() == caller, heard.is_ok())
+        },
+    );
+    assert_eq!(met, [Some((false, true)), Some((true, true))]);
+    let contained = super::spread(
+        vec![0, 1],
+        |_| true,
+        &cpus,
+        |_, share| {
+            assert_ne!(share, 1, "a planted panic in the kept share");
+            share
+        },
+    );
+    assert_eq!(contained, [Some(0), None]);
+}
+
+/// A share that holds no work runs on the thread that called `spread`, on that thread's CPU, while the one share that
+/// holds work runs on a scoped worker on the given CPU set; a share with no work that panics yields `None` beside the
+/// other shares' results, as a worker's panic does.
 #[test]
 #[cfg(not(loom))]
 fn a_share_with_no_work_runs_on_the_calling_thread_and_its_panic_is_contained() {

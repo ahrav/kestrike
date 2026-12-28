@@ -291,11 +291,12 @@ pub struct Storage<P: Platform> {
 // table exists only inside a `Tables<'_>` borrowed from a live `PoolAccess`,
 // whose `GateGuard` took the pool's `Gate` with an acquire compare-exchange
 // and releases it with a release store on drop. A range-split restore hands
-// disjoint `&mut` lane slices of that `Tables<'_>` to scoped workers, which
-// write the shared records and per-slot atomics only for their own lane's
-// slots; the holder joins every worker before it folds or releases the gate,
-// so the workers' writes reach the next holder through the join and the
-// release.
+// disjoint `&mut` lane slices of that `Tables<'_>` to scoped workers, and
+// keeps the last of two or more for the holder's own thread; each lane's
+// thread writes the shared records and per-slot atomics only for its own
+// lane's slots, and the holder joins every worker before it folds or
+// releases the gate, so the workers' writes reach the next holder through
+// the join and the release.
 // The index mapping adds two plain groups: each shard's free stack, read and
 // written only through the `&mut [usize]` its shard `GateGuard` holder forms
 // for the hold, and the candidate scratch, whose run for one registration is

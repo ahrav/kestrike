@@ -1641,7 +1641,8 @@ pub(crate) struct LoadClock {
 
 /// Attaches `storage`'s volume over `media` warm under the fixture authority of `session`, from the checkpoint
 /// `record` names under `layout`, and drives at most 1024 bootstrap ticks, whose helper-pool jobs run inline on the
-/// calling thread; busy mark, install and publication shares run on scoped workers, and a refused worker start can end
+/// calling thread; busy mark, install and publication shares run on scoped workers, the last of two or more of one
+/// stage on the calling thread, and a refused worker start can end
 /// the load `MetadataFailed`. A load that
 /// ends `Open` is brought to `Live` and its control rebased; a load with any other outcome, or one still initializing
 /// after the bound, returns its device as the load left it, short of `Live`. Under `clock` the load samples its two
