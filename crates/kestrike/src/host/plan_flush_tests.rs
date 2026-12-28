@@ -67,7 +67,7 @@ fn an_hdd_plan_queues_144_blocks_and_holds_256_uncertified_over_a_region_of_1024
     };
     assert_eq!(SUFFIX.limits.queue_blocks, 8);
     assert_eq!(sized(256), (1027, wide));
-    assert_eq!(sized(255), (1023, SUFFIX));
+    assert_eq!(sized(255), (1023, SUFFIX_SMALL));
     assert_eq!(wide.admitted(), Ok(()));
 }
 
