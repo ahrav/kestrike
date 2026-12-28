@@ -21,7 +21,7 @@ pub(super) fn command_at(dir: &Path) -> Option<u16> {
 }
 
 /// Sets or clears Transactions Pending of the scripted function in `dir`, one that [`function_files`] wrote with a capability list, as a function does that has, or no longer has, a request of its own unanswered. The bit is the one of value 0x20 in Device Status, and the register's other bits are written clear.
-pub(super) fn set_pending(dir: &Path, pending: bool) {
+pub(crate) fn set_pending(dir: &Path, pending: bool) {
     set_device_status(dir, if pending { 0x0020 } else { 0 });
 }
 

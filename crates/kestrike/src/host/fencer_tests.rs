@@ -2157,7 +2157,14 @@ fn a_second_table_over_a_released_driver_sees_no_terminal_of_the_first() {
 #[test]
 fn connect_and_submit_failures_hold() {
     type Connect = Box<dyn FnOnce(Reserving) -> Connected<Reserving>>;
-    let cases: [(&str, Connect, Check, bool); 4] = [
+    let unready = |refused: SpdkAttachError| -> Connect {
+        Box::new(move |disk| {
+            let reason = crate::storage::device::connect::Unready::Install(refused);
+            Err(ConnectError::Unready(Box::new(disk), reason))
+        })
+    };
+    let timeout = SpdkAttachError::HostIdUnconfirmed(crate::storage::HostIdFailure::Timeout);
+    let cases: [(&str, Connect, Check, bool); 7] = [
         (
             "kernel binding",
             Box::new(|_| Err(ConnectError::Attach(SpdkAttachError::KernelBinding))),
@@ -2184,6 +2191,24 @@ fn connect_and_submit_failures_hold() {
             "host ID",
             Box::new(|disk| Ok((disk, c_pair()))),
             Check::HostId(Failed(None)),
+            true,
+        ),
+        (
+            "host ID command past its limit",
+            unready(timeout),
+            Check::HostId(Failed(None)),
+            true,
+        ),
+        (
+            "host ID read back as another",
+            unready(SpdkAttachError::HostIdMismatch),
+            Check::HostId(Failed(None)),
+            true,
+        ),
+        (
+            "install refused on its geometry",
+            unready(SpdkAttachError::Geometry),
+            Check::Ready(Failed(None)),
             true,
         ),
     ];

@@ -57,6 +57,7 @@ pub struct CapturePolicy {
     in_flight: bool,
     boosted: bool,
     run_units: u32,
+    walk_slots: u32,
 }
 impl CaptureConfig {
     /// Whether the side list has an entry for every member of one pass's snapshot: `q_cap >= min(n_max, slot_bound)`. Members of several extents can exhaust `extent_words` first.
@@ -136,6 +137,7 @@ impl CapturePolicy {
             in_flight: false,
             boosted: false,
             run_units: 1,
+            walk_slots: UNIT_ENTRIES as u32,
         })
     }
     /// `in_runs` sets `run_units`, the most units one checkpoint-unit command of a pass carries. A policy from `new` holds 1.
@@ -144,6 +146,14 @@ impl CapturePolicy {
             return Err(CaptureError::InvalidConfig);
         }
         self.run_units = run_units;
+        Ok(self)
+    }
+    /// `walking` sets `walk_slots`, the slots one walk turn of a pass visits, empty slots included. A policy from `new` holds `UNIT_ENTRIES`.
+    pub fn walking(mut self, walk_slots: u32) -> Result<Self, CaptureError> {
+        if walk_slots == 0 {
+            return Err(CaptureError::InvalidConfig);
+        }
+        self.walk_slots = walk_slots;
         Ok(self)
     }
     /// Adds `bytes` toward `byte_trigger`, saturating. Bytes changed during a pass count toward the next one.
@@ -242,6 +252,9 @@ impl CapturePolicy {
     }
     pub fn run_units(&self) -> u32 {
         self.run_units
+    }
+    pub fn walk_slots(&self) -> u32 {
+        self.walk_slots
     }
     pub fn covers_snapshot(&self) -> bool {
         self.config.covers_snapshot()

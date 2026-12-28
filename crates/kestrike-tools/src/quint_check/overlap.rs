@@ -95,7 +95,7 @@ const MUTANT_CASES: &[(&str, &str, &str, Expected)] = &[
     ("D", "lateEnd", "H2", HIT), ("U", "lateEnd", "end", HIT),
     ("D", "lapsed", "H3", PASS), ("U", "lapsed", "H3", PASS), ("D", "unrenewed", "H3", PASS),
     ("U", "unrenewed", "H3", PASS), ("W", "noHold", "H3", HIT), ("W", "noHold", "H4", HIT),
-    ("W", "shortHold", "H3", HIT), ("W", "failedReadReplaces", "H3", HIT),
+    ("W", "shortHold", "H3", HIT), ("W", "failedReadReplaces", "H3", HIT), ("W", "anyRecord", "H3", HIT),
 ];
 const LOCK_OUTCOME: &[(&str, Expected)] = &[("L", PASS), ("D", PASS), ("U", HIT), ("W", HIT)];
 const LONGEST: &[(&str, u64)] = &[("L", 26), ("D", 26), ("U", 23), ("W", 23)];

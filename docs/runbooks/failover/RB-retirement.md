@@ -648,6 +648,12 @@ later record that closed either. With no such record, or where one of the reads 
     of a shard, in `failover/reconcile.rs`, refuses a record that names one), a flip leaves it unset, and every
     spare enters through the reconciler's write of a spare, which the zone loop calls for the replacement of a
     volume it judged lost.
+    Two shards can meet such a refusal: a new one, and one that has flipped, whose first acquisition runs on the
+    spare of that flip. While neither its volume nor its owner's host reads lost, neither gets a further spare on
+    this tree. No one makes the records of a shard again that has served, on this volume or on another, and a new
+    shard's records stand as they are until the tree holds the road that
+    [RB-activation step 5](RB-activation.md#step-5-operator-commands-exist-for-the-gated-steps) asks of the
+    change that opens the gate.
     So read `spare` in the current shard record. Where it names none, the request stands with the volume
     retained, and the operator escalates to `{escalation_owner}`. Where it names one, as behind such a
     replacement, the retained refusal is a ground for exit B beside the evidence that a volume cannot serve, and
