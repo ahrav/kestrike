@@ -239,6 +239,8 @@ LAB_CASES=(lab_tests::a_qualification_names_the_instance_and_the_volume_of_its_v
   run::tests::the_usage_text_and_the_statuses_are_one_table
   run::tests::the_one_command_line_reads_into_its_words_and_every_other_reads_as_none
   run::tests::a_command_line_of_another_form_ends_with_the_usage_and_status_2
+  run::tests::the_status_descriptor_s_words_read_behind_the_one_form_alone
+  run::tests::a_status_descriptor_that_is_no_status_pipe_s_write_end_ends_the_run_with_status_2
   run::tests::a_refused_configuration_key_file_or_port_ends_with_status_2_ahead_of_the_owner_lock
   run::tests::a_run_behind_its_plan_binds_its_thread_to_one_cpu_it_was_permitted
   run::tests::a_run_holds_its_host_s_available_memory_to_the_plan_s_budgets_ahead_of_its_handoffs
@@ -267,6 +269,7 @@ LAB_CASES=(lab_tests::a_qualification_names_the_instance_and_the_volume_of_its_v
   run::tests::a_lab_word_answered_under_a_file_size_limit_ends_with_its_status_and_not_on_a_signal
   supervise_tests::each_status_of_run_names_its_label_and_a_refusal_and_a_cycle_s_end_alone_start_no_child
   supervise_tests::the_supervisor_s_command_line_is_the_one_run_reads_back
+  supervise_tests::the_supervisor_s_command_line_names_the_status_descriptor_as_run_reads_it
   supervise_tests::a_supervision_s_end_names_the_word_s_status
   supervise_tests::a_refused_command_line_or_configuration_ends_both_words_with_status_2_ahead_of_the_record
   supervise_tests::status_prints_the_record_s_newest_start_and_end_and_fails_where_no_record_stands
@@ -690,8 +693,8 @@ lock_check() {
 
 commit_changes() {
   local status marks
-  status=$(git -C "$1" -c core.fsmonitor=false -c core.fileMode=true --no-optional-locks status --porcelain --untracked-files=no 2> /dev/null) \
-    && marks=$(git -C "$1" ls-files -v 2> /dev/null) || return 1
+  status=$(deadline 60s git -C "$1" -c core.fsmonitor=false -c core.fileMode=true --no-optional-locks status --porcelain --untracked-files=no 2> /dev/null) \
+    && marks=$(deadline 60s git -C "$1" ls-files -v 2> /dev/null) || return 1
   marks=$(grep -v '^H ' <<< "$marks" || true)
   if [ -n "$status" ]; then
     printf 'git status shows %s' "${status%%$'\n'*}"
@@ -704,11 +707,11 @@ commit_record() {
   local top=${LAUNCHER%/scripts/tool.sh} found changed why=
   local -x GIT_NO_REPLACE_OBJECTS=1
   LANE_COMMIT=
-  if ! found=$(git -C "$top" rev-parse --show-toplevel 2> /dev/null); then
+  if ! found=$(deadline 60s git -C "$top" rev-parse --show-toplevel 2> /dev/null); then
     why="Git reads no repository at the lane's start"
   elif [ ! "$found" -ef "$top" ]; then
     why="the lane starts below the top of its repository"
-  elif ! found=$(git -C "$top" rev-parse --verify --quiet 'HEAD^{commit}' 2> /dev/null) \
+  elif ! found=$(deadline 60s git -C "$top" rev-parse --verify --quiet 'HEAD^{commit}' 2> /dev/null) \
     || [[ ! $found =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]; then
     why="HEAD names no commit"
   elif ! changed=$(commit_changes "$top"); then
@@ -728,7 +731,7 @@ commit_check() {
   local top=${LAUNCHER%/scripts/tool.sh} found changed
   local -x GIT_NO_REPLACE_OBJECTS=1
   [ -n "$LANE_COMMIT" ] || return 0
-  found=$(git -C "$top" rev-parse --verify --quiet 'HEAD^{commit}' 2> /dev/null) || found=
+  found=$(deadline 60s git -C "$top" rev-parse --verify --quiet 'HEAD^{commit}' 2> /dev/null) || found=
   changed=$(commit_changes "$top") || changed="Git cannot read the checkout's status or index"
   [ "$found" != "$LANE_COMMIT" ] || [ -n "$changed" ] || return 0
   rm -f -- "$EVIDENCE/commit.txt" || true
