@@ -122,11 +122,21 @@ pub(super) struct Runner<'r, C> {
 
 /// What the record states of the order that `fills-back` laid the population in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Laid {
+pub(super) struct Laid {
     /// The keys of the population that no row behind the phase names.
-    unnamed: u64,
+    pub(super) unnamed: u64,
     /// The evictions of the phases behind it on the same device.
-    evicted: u64,
+    pub(super) evicted: u64,
+}
+
+impl Laid {
+    /// The record's word for the order: `held` where the keys that no later row names are more than the evictions behind the phase, and `could not hold` at equal counts and below.
+    pub(super) fn holds(self) -> &'static str {
+        match self.unnamed > self.evicted {
+            true => "held",
+            false => "could not hold",
+        }
+    }
 }
 
 /// The record's word for the order of `fills-back`.
@@ -843,10 +853,7 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
                 "order": LAID_ORDER,
                 "keys_no_later_row_names": laid.unnamed,
                 "evicted_behind": laid.evicted,
-                "holds": match laid.unnamed > laid.evicted {
-                    true => "held",
-                    false => "could not hold",
-                },
+                "holds": laid.holds(),
             })
         });
         Some(serde_json::json!({

@@ -722,7 +722,11 @@ fn the_two_words_reach_an_attach_of_192_commands_and_128_reads_through_the_input
     let rates = (rated.host.operations, rated.host.bytes);
     assert_eq!(rates, (Some(256_000), Some(4_194_304_000)));
     let report = ReportShare::of(rated.limits);
-    assert_eq!((report.commands, report.deadline_us), (2, 1_000_000), "the bounded draw's");
+    assert_eq!(
+        (report.commands, report.deadline_us),
+        (2, 100_000),
+        "the bounded draw's commands and the shipped configuration's Report deadline"
+    );
     let unrated = binding::puts("ebs", None).unwrap().expect("the plan of no rate");
     assert_eq!(binding::puts("ebs", Some(&rated)), Ok(Some(32)), "the rule's most PUTs");
     assert!(unrated < 32, "premise: {unrated} PUTs with no rate");

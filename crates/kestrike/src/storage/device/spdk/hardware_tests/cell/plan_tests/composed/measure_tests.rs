@@ -385,7 +385,7 @@ fn planned(
         changes.push(("VOLUME_BYTES_PER_SEC", bytes));
     }
     let stated = rates.map(|rates| rates.map(|rate| rate.parse::<u64>().unwrap()));
-    let limits = binding::bounded_limits();
+    let limits = super::cell::measure::planning(binding::bounded_limits())?;
     let rated = binding::granted_of(
         word,
         stated.map(|[operations, bytes]| (operations, bytes)),
@@ -498,6 +498,51 @@ fn at_stated_rates_the_composed_input_check_and_attach_run_the_rated_plan_s_tabl
     }
 }
 
+/// A cell that states the rates of its volume asks the plan under the Report deadline of the sizing's configuration, 100,000 us, where its tenancy's driver serves under 1,000,000. The plan bounds the command table by the Report deadline: at 1,000 operations a second the limits that the cell asks under give the table that `Plan::of` gives an owner under the sizing's own limits (8 registrants, 2 commands, 100,000 us and 200,000 us), which is a smaller table than the tenancy's deadline plans, and the composed input check holds the grant of those limits.
+#[test]
+fn a_rated_cell_plans_under_the_report_deadline_of_the_shipped_configuration() {
+    use super::cell::measure::{PLAN_REPORT_US, planning};
+    use super::cell::shape::Record;
+    use crate::storage::ReservationLimits;
+    let rates = Some((1_000, 262_144_000));
+    let table = |limits: ReservationLimits| {
+        let rated = binding::granted_of("ebs", rates, limits).unwrap();
+        let record = Record::selected("ebs", rated.as_ref()).unwrap();
+        record.expect("the product's shape at the rates").values().table_depth
+    };
+    assert_eq!(PLAN_REPORT_US, crate::host::plan::sizing::REPORT_DEADLINE_US);
+    let shipped = ReservationLimits::new(8, 2, 100_000, 200_000).unwrap();
+    let tenancy = binding::bounded_limits();
+    assert_eq!((tenancy.registrants(), tenancy.report_timeout()), (2, 1_000_000));
+    assert!(
+        table(shipped) < table(tenancy),
+        "{} commands under the shipped deadline, {} under the tenancy's",
+        table(shipped),
+        table(tenancy)
+    );
+    let asked = planning(tenancy).unwrap();
+    let held = (asked.registrants(), asked.commands(), asked.report_timeout());
+    assert_eq!(held, (2, 2, 100_000));
+    assert_eq!(asked.preempt_timeout(), tenancy.preempt_timeout());
+    assert_eq!(table(asked), table(shipped));
+
+    let scratch = Scratch::new();
+    let whole = composed_inputs(&scratch);
+    let kind = "\"kind\": \"made-composed\"";
+    let workload = scratch.path().join("ebs-rated.json");
+    std::fs::write(&workload, WORKLOAD.replace(kind, "\"kind\": \"ebs\"")).unwrap();
+    let changes = [
+        ("WORKLOAD", workload.to_str().unwrap()),
+        ("VOLUME_IOPS", "1000"),
+        ("VOLUME_BYTES_PER_SEC", "262144000"),
+    ];
+    let changed = given(&whole, &changes);
+    let read = on_low_cpus(|| checked(&|name| changed.get(name).cloned().map(Into::into)));
+    let expected = binding::granted_of("ebs", rates, asked).unwrap();
+    assert!(expected.is_some());
+    assert_eq!(read.map(|read| read.rated), Ok(expected));
+}
+
 /// The command's own input check gives a stated rate of `ebs` to `Plan::of`, which plans the table of a rate, and names that constructor for the record; for `nvme` and `hdd` it gives the pair to an owner's start and hands on the start's answer, its refusal behind the two variables' names or the grant. A check that asked a start for `ebs` refuses the pair in this tree, and one that dropped the pair holds no grant. The pair is judged behind the state path, at the shape's selection.
 #[test]
 fn the_input_check_gives_a_rate_of_ebs_to_the_plan_s_constructor_and_of_another_kind_to_an_owner_s_start()
@@ -508,7 +553,7 @@ fn the_input_check_gives_a_rate_of_ebs_to_the_plan_s_constructor_and_of_another_
     let kind = "\"kind\": \"made-composed\"";
     assert_eq!(WORKLOAD.matches(kind).count(), 1);
     let rates = (256_000, 4_194_304_000);
-    let limits = binding::bounded_limits();
+    let limits = super::cell::measure::planning(binding::bounded_limits()).unwrap();
     let rated = |word: &str| {
         let workload = scratch.path().join(format!("{word}-rated.json"));
         let text = WORKLOAD.replace(kind, &format!("\"kind\": \"{word}\""));

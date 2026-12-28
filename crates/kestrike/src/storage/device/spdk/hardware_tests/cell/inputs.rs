@@ -335,9 +335,12 @@ of 1 or more: the volume_bytes_per_sec of an owner's configuration. One of the t
 by both names, and so is one of another form, a value that is not UTF-8, a 0 and a count past
 18446744073709551615 among them, with the rule its value breaks. Where both are set, the input check asks the
 host's plan for an owner's start on the workload's
-kind at these rates, under the reservation limits the command's owner serves under, and refuses, ahead of the
+kind at these rates, under the registrants and the reservation commands that the command's owner serves
+under and the Report deadline of the shipped configuration, 100000 us, and refuses, ahead of the
 state directory and in the plan's words, a rate that an owner's start refuses and a table that the rates and
-the Report deadline do not hold. A plan that stands gives the run its attach: where KESTRIKE_CELL_SHAPE is unset
+the Report deadline do not hold. The plan bounds its command table by that deadline, so the table is the one
+an owner of the shipped configuration is given at these rates; the command's own driver serves under the
+deadline of its tenancy, stated below. A plan that stands gives the run its attach: where KESTRIKE_CELL_SHAPE is unset
 the tenure attaches with the shape, the storage poll, the buffers and the bound on open writes that plan derives
 from the rates, and under either shape_selected, shape_run and shape_product are judged against that plan. A kind
 the product plans no start for takes no rate. RECORD states the two under volume_rates, as operations and

@@ -2952,6 +2952,23 @@ pub(crate) fn cell_checked(
     checked_over(var, Arena::Cell, binding::patch_sets(), binding::granted)
 }
 
+/// The Report deadline that a cell asks the host's plan under for a stated rate, in microseconds: the shipped configuration's.
+pub(crate) const PLAN_REPORT_US: u64 = 100_000;
+
+/// The reservation limits that a cell asks the host's plan under for a stated rate: `tenancy`'s registrants and reservation commands, which the cell's driver serves under, with [`PLAN_REPORT_US`] in the place of the tenancy's Report deadline. The plan bounds its command table by the Report deadline, so the table is the one that an owner of the shipped configuration is given at the rate. The measure command and the composed measure both ask their grant under it.
+///
+/// # Errors
+///
+/// The refusal of the limits' constructor, which takes every value that `tenancy` held.
+pub(crate) fn planning(
+    tenancy: crate::storage::ReservationLimits,
+) -> Result<crate::storage::ReservationLimits, String> {
+    let (registrants, commands) = (tenancy.registrants(), tenancy.commands());
+    let preempt = tenancy.preempt_timeout();
+    crate::storage::ReservationLimits::new(registrants, commands, PLAN_REPORT_US, preempt)
+        .map_err(|refusal| format!("reservation limits: {refusal:?}"))
+}
+
 /// `journaled` puts `plan` under the journal of `journal`. Under `plan` its shape record is journaled, so each tenure's layout holds the plan's checkpoint slots and journal region and its recovery share is the plan's. The measure command and the composed measure both call it at their input check.
 ///
 /// # Errors
@@ -3093,7 +3110,7 @@ pub(crate) fn checked_over(
     // command's owner serves under: the plan's refusal of the rate, or of the table it derives, ends the run
     // ahead of the state directory.
     let limits = match arena {
-        Arena::Cell => binding::bounded_limits(),
+        Arena::Cell => planning(binding::bounded_limits())?,
         #[cfg(test)]
         Arena::Stand => super::device::limits().map_err(|limits| limits.code)?,
     };

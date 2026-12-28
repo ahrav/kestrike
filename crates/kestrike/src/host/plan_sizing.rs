@@ -69,13 +69,16 @@ fn rest(storage: &ValidatedConfig) -> Option<u64> {
     Some(u64::try_from(slots).map_or(charges, |slots| slots.min(charges)))
 }
 
+/// The Report deadline of the sizing's configuration, in microseconds: the one the shipped configuration states.
+pub(crate) const REPORT_DEADLINE_US: u64 = 100_000;
+
 fn configured(
     volume_bytes: u64,
     keys_max: u64,
     object_bytes: u64,
     engine_bytes: u64,
 ) -> Result<Config, String> {
-    let limits = ReservationLimits::new(8, RESERVATION_COMMANDS, 100_000, 200_000)
+    let limits = ReservationLimits::new(8, RESERVATION_COMMANDS, REPORT_DEADLINE_US, 200_000)
         .map_err(|refusal| format!("reservation limits: {refusal:?}"))?;
     let bounds = Bounds::new(8, 3, 10_000_000, 100_000, 90_000, 1_000)
         .map_err(|refusal| format!("bounds: {refusal:?}"))?;

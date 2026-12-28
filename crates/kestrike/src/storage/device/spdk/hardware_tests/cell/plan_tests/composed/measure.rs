@@ -16,7 +16,7 @@ use super::cell::measure::{
     Admitted, Claim, Concluded, Device, Granted, MARK_PAUSE, SEALED_FIVE, SEALED_WHOLE, Standing,
     Tenures, Untenured, admitted_alone, approved, begun, bind, clock_held, clock_us, collides,
     concluded, device_of, finished_held, free_pages_of, generator, generator_timed, guarded,
-    hugepaged, inside, journaled, kind_gate, load_of, mark_written, parted, pooled,
+    hugepaged, inside, journaled, kind_gate, load_of, mark_written, parted, planning, pooled,
     published_pinned, queued, regular, release, runnable, sealing_inputs, settled, shaped, shed,
     short_held, stopped_in, tenures, timely, unwound,
 };
@@ -68,7 +68,8 @@ does, with the reading of a phase of fills under the phase's own name. A tenure 
 at its clean stop and at no turn between, so a run whose fills spend the journal's region ends with the cut
 journal-full, as that command's does. It reads KESTRIKE_CELL_VOLUME_IOPS and
 KESTRIKE_CELL_VOLUME_BYTES_PER_SEC as that command does and asks the host's plan for the pair, under the
-reservation limits of the bounded tenancy: a pair the plan refuses is refused in the plan's words behind both
+registrants and the reservation commands of the bounded tenancy and the Report deadline of the shipped
+configuration, 100000 us: a pair the plan refuses is refused in the plan's words behind both
 names, and a pair it plans gives the run the plan of those rates. For the kind ebs the constructor Plan::of
 answers, which plans the table of a stated rate where an owner's start refuses every stated rate; for nvme and
 hdd an owner's start answers. RECORD names the constructor under volume_rates_by beside
@@ -429,7 +430,11 @@ pub(super) fn checked_over(var: Var<'_>, granted: Granted) -> Result<Checked, St
     }
     (plan.shape.prefix()).map_err(|error| format!("KESTRIKE_CELL_WORKLOAD: {error}"))?;
     let kind = composed.workload.kind.as_str();
-    let rated = granted(kind, inputs.volume_rates, binding::bounded_limits())?;
+    let rated = granted(
+        kind,
+        inputs.volume_rates,
+        planning(binding::bounded_limits())?,
+    )?;
     plan.shape.record = shaped(inputs.shape.as_deref(), kind, rated.as_ref())?;
     let turn = turn::named(var, (kind, &inputs.class), rated.as_ref())?;
     if let Some(turn) = &turn {
