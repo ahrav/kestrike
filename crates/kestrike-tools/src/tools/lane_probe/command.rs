@@ -123,8 +123,10 @@ fn line(found: Found, prefix: &OsStr, wanted: Wanted<'_>) -> Option<String> {
 /// the given status, a first line other than the expected one, a failed read of the command's
 /// standard error and a failed write of its copy. A command whose exit cannot be read is a
 /// refusal of its own. Where the copy ends inside a line, each of the two refusals opens with a
-/// line feed, so the one write that states it puts it on a line of its own; the usage and the
-/// refusal of a command that does not start stand ahead of any copy.
+/// line feed, so its one text puts it on a line of its own behind the copy. [`finish`] hands that
+/// text to the stream as it hands every refusal: the stream may take it in more than one write,
+/// and nothing here keeps another writer of the stream from standing between its bytes. The usage
+/// and the refusal of a command that does not start stand ahead of any copy.
 fn probe(args: &[OsString]) -> Result<String, Stop> {
     let (pair, args) = match args.split_first() {
         Some((word, rest)) if word == "pair" => (true, rest),
