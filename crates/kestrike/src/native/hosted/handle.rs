@@ -43,7 +43,7 @@ pub(crate) struct PortRead {
     pub(crate) read_us: Option<u64>,
 }
 
-/// The recoveries of the client's port as one copy of the native transport's report counts them, over the runtime's life: what the snapshot's `port_resets` and `port_recoveries` hold. The record is sixteen bytes, which a call passes in two registers, and the look hands the port's link beside it: as a third member the link would have the loan's word keep the record on its stack at every turn.
+/// The recoveries of the client's port as one copy of the native transport's report counts them, over the runtime's life: what the snapshot's `port_resets` and `port_recoveries` hold. The record is two words, sixteen bytes, and the look hands the port's link beside it and not as a third member: the release build for AArch64 passes the record of two words in two registers and a record of three members through memory, which the loan's word would write at every turn. Rust fixes no calling convention, so that is a reading of that build and no rule of the language.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Recoveries {
     /// The recoveries begun.
@@ -58,13 +58,13 @@ const _: () = assert!(size_of::<Option<(Recoveries, Link)>>() == size_of::<Optio
 
 /// What the polling thread's finished turns left.
 ///
-/// THE MEMBERS STAND AS DECLARED: the structure has the C representation, so its members stand in the order of their declarations: the members aligned to eight bytes first and, in the cases' build, the two narrower ones last, with no padding between two of them. The order fixes the offsets of the members a turn's report writes, `engine` and `refused_reports` in every pass and `peers` where the turn gives rows. Under the default representation the compiler may order a structure's members by their niches, and a member's niche can change with what the member holds, as the link's spare values serve the option of the look's pair for its absent form. Declared so, a member's niche moves no member. A new member aligned to eight bytes goes behind the last such member, and a narrower one goes last. The shell that holds this structure is aligned to 128 bytes, so eight bytes added here can add 128 to the shell.
+/// THE MEMBERS STAND AS DECLARED: the structure has the C representation, so its members stand in the order of their declarations, each at the first offset of its alignment behind the member ahead of it. The order holds whatever the members hold; a member's offset holds while the sizes and the alignments of the members ahead of it do. The members aligned to eight bytes are declared first and, in the cases' build, the two narrower ones last, so that no padding stands between two of them. A turn's report writes `engine` and `refused_reports` in every pass and `peers` where the turn gives rows. Under the default representation the compiler orders a structure's members as it chooses, and its choice can follow the members' niches, which change with what a member holds: the option of the look's pair takes the link's spare values for its absent form, as the assertion beside [`Recoveries`] holds. Declared so, a member's niche moves no member. A new member aligned to eight bytes goes behind the last such member, and a narrower one goes last. The shell that holds this structure is aligned to 128 bytes, so eight bytes added here can add 128 to the shell.
 #[derive(Default)]
 #[repr(C)]
 struct Turns {
     /// The client port's counts and their instant, as the last look that wrote them left them.
     port: PortRead,
-    /// The client port's recoveries and its link as the last look that wrote them found them, one pair of one write; absent until a look has written them, and for the runtime's life over a transport with no port. The snapshot reads the link of an absent pair as up. The link stands in the pair and is no member of its own, which would make this structure eight bytes longer.
+    /// The client port's recoveries and its link as the last look that wrote them found them, one pair of one write; absent until a look has written them, and for the runtime's life over a transport with no port. The snapshot reads the link of an absent pair as up. The link stands in the pair and is no member of its own: a member of its own takes eight bytes of this structure, and in the pair the link takes none, which the assertion beside [`Recoveries`] holds.
     looked: Option<(Recoveries, Link)>,
     /// One row for each endpoint, in endpoint order, as the last finished turn left them: written with the counters of the last turn that could have changed one, and kept by every turn since; no row until a turn has recorded them. NO ROW IS ALLOCATED BEHIND THE START: the capacity is the count of endpoints the shell was made for, and a report writes within it.
     peers: Vec<PeerRow>,
