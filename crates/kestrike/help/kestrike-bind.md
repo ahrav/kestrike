@@ -1263,8 +1263,18 @@ text, as in `Lock(Kind(WouldBlock)): operation would block`:
   that carries each serial or ENI ID it names, wherever that device
   stands, and a bind or a release that names another serial and another
   ENI ID passes at an address it names. One release is held to such an
-  address as well: a release of a record of the running boot whose own
-  device there is on another driver than `vfio-pci` or on none. Every
+  address as well: a release of a record of the running boot that does
+  not hold what stands there to its own record. It holds a function on
+  `vfio-pci`, a controller on `nvme` that the host shows under the
+  recorded volume's serial, and a function on `ena`, where it restores
+  only under the recorded MAC; and with `--volume` and `--detached` it
+  writes nothing at the controller's address. It refuses at an empty
+  address, for a function on no driver or on any other driver, and for a
+  controller on `nvme` that the host does not show under that serial. A
+  release that clears a record of an earlier boot passes each record of
+  an earlier boot, and is compared by serial and ENI ID with a record of
+  the running boot: it refuses for one that names its own serial or ENI
+  ID and passes one that names its address for another device. Every
   other record, as one of another instance, holds the device at each
   address it names. The `cause:` line names the record, its boot and
   what it names, and the `remedy:` line names what opens the way. Where

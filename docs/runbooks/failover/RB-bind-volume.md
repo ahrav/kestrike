@@ -3606,7 +3606,22 @@ route:
     name one device, `{escalation_owner}` rules which one binds it, and that owner's operator then binds
     over that record or releases it. A record that is neither, as one of another instance, names the
     address, and a release in its directory refuses it: escalate. A record of an earlier boot that names
-    the address for another device refuses no bind. Keep every
+    the address for another device refuses no bind.
+    It refuses a release of a record of the running boot only where that release does not hold what
+    stands at the address to its own record: the address is empty, or its function is on no driver, on a
+    driver that is neither `vfio-pci` nor the kernel driver of its kind, or a controller on `nvme` that
+    the host does not show under the recorded volume's serial.
+    That release's `remedy:` line names what ends the refusal: the other owner's bind with
+    `--earlier-boot` where its volume or ENI stands at another address, the same release with `--volume`
+    and `--detached` where its own volume was detached and the controller's address is empty, and
+    otherwise `{escalation_owner}`, who rules on a reboot of the instance.
+    A release that clears a record of an earlier boot passes every other record of an earlier boot,
+    so where two such records name one device `{escalation_owner}` can order the clear of one of them.
+    Such a release is compared by serial and ENI ID with a record of the running boot: one that names
+    its address for another device refuses no clear, and the
+    clear's own check keeps the record while a function on `vfio-pci` stands at that address.
+    So the record of a disk that is gone is cleared ahead of the other owner's bind at its address, or
+    behind that owner's next planned release, and no serving owner is stopped for it. Keep every
     `--other-state-dir` in the file, and behind the other owner's act start the unit by hand as below.
     Where that owner cannot be reached or its command refuses as well,
     escalate to `{escalation_owner}` with the journal.
@@ -4526,9 +4541,10 @@ statements, and what does not:
   recorded address. Behind the second reboot the second owner bound its volume at the address that the
   first owner's record of the earlier boot named and released it with that directory listed, each at exit
   0 with the first owner's record as it was, and the first owner then bound over its record at another
-  address. No run on a host shows the refusal of a release whose own device stands on another driver than
-  `vfio-pci` beside such a record, a swap that a stop with a start made under this build, an ENI or a
-  record of another instance; a case of `bind/attachment_change_tests.rs` holds the first of them on the
+  address. No run on a host shows a release that the address of such a record refuses, a release that
+  passes such a record with its device back on its kernel driver, a clear beside a record of the running
+  boot, a swap that a stop with a start made under this build, an ENI or a
+  record of another instance; cases of `bind/attachment_change_tests.rs` hold the first three on the
   bind module's fixture. In that
   day's runs each of 20 attaches to the running instance took the first free of two addresses, whatever
   its device name: 14 took `0000:23:00.0` with no other spare volume attached, and

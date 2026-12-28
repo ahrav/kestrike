@@ -1300,6 +1300,7 @@ fn other_owner_slip(
     let kept = "keep every --other-state-dir of this command, and where that owner cannot be \
                 reached or its command refuses as well, escalate with this output to the owner \
                 of the host's bindings";
+    let own = arguments.record();
     let (cause, remedy) = match record {
         OtherRecord::Running => (
             format!(
@@ -1314,6 +1315,20 @@ fn other_owner_slip(
                  on it; {kept}"
             ),
         ),
+        OtherRecord::Bound { at } => (
+            format!(
+                "{other} is of the running boot of this instance and names, at {at}, the serial \
+                 of the controller or the ID of the ENI that the record {own} of this release \
+                 names at {bdf}: its owner bound that device in this boot, and this release's \
+                 record is of an earlier boot and owes no restore"
+            ),
+            format!(
+                "leave the record {own} in place and stop no serving owner for it: that \
+                 owner's next release ends its binding and removes its record, behind which \
+                 this release clears; where the device belongs to this directory, that owner's \
+                 operator rules on its record; {kept}"
+            ),
+        ),
         OtherRecord::Named { boot, at } => {
             let binds = matches!(arguments.action, Action::Bind(_));
             let names = match (binds, &arguments.volume, &arguments.eni) {
@@ -1321,10 +1336,17 @@ fn other_owner_slip(
                 (true, None, Some(_)) => "the ID of this command's ENI",
                 _ => "the serial of this command's controller or the ID of its ENI",
             };
+            let placed = match binds {
+                true => format!("the device at {bdf}, which that record names at {at}"),
+                false => format!(
+                    "which the record {own} of this release places at {bdf} and that record at \
+                     {at}"
+                ),
+            };
             (
                 format!(
                     "{other} is of the earlier boot {boot} of this instance and names {names}, \
-                     the device at {bdf}, which that record names at {at}: a record of an \
+                     {placed}: a record of an \
                      earlier boot holds the device that carries its serial or its ENI ID, at \
                      whatever address that device stands"
                 ),
@@ -1337,14 +1359,20 @@ fn other_owner_slip(
         OtherRecord::Unheld { boot } => (
             format!(
                 "{other} is of the earlier boot {boot} of this instance and names the PCI \
-                 address {bdf} of a device that this release restores, and the device there \
-                 is on another driver than vfio-pci or on none, where the release does not \
-                 hold it to the serial or the ENI ID of its own record {}",
-                arguments.record()
+                 address {bdf}, which the record {own} of this release names for another \
+                 device, and this release does not hold what stands there to its record: the \
+                 address is empty, or its function is on no driver, on a driver that is \
+                 neither vfio-pci nor the kernel driver of its kind, or a controller on nvme \
+                 that the host does not show under the recorded volume's serial"
             ),
             format!(
-                "the device at that address can be the one that record names, so restore \
-                 nothing by hand: {rules}, behind which this release passes; {kept}"
+                "a function at that address can be the device that record names, so restore \
+                 nothing by hand; where that record's volume or ENI stands at another address, \
+                 that owner's bind with --earlier-boot replaces that record, behind which this \
+                 release passes; where this release's volume was detached and the controller's \
+                 address is empty, run this release with --volume and --detached; {kept}, who \
+                 rules on a reboot of the instance, behind which each of the two records is of \
+                 an earlier boot and holds its device by serial and ENI ID alone"
             ),
         ),
         OtherRecord::Other => (
@@ -6435,32 +6463,61 @@ mod tests {
         let lines = bind_lines(&refused(named()), &freeing, None);
         assert!(
             lines[1].contains(
-                "and names the serial of this command's controller or the ID of its ENI, the \
-                 device at"
+                "and names the serial of this command's controller or the ID of its ENI, which \
+                 the record /run/kb/mappings of this release places at 0000:00:1f.0 and that \
+                 record at 0000:00:1d.0: a record of an earlier boot"
             ),
             "{lines:#?}"
         );
         let release = release_request(&["--other-state-dir", "/run/b"]);
+        let at = "0000:00:1d.0".to_owned();
         assert_slip(
-            &bind_lines(
-                &refused(OtherRecord::Unheld { boot: boot() }),
-                &release,
-                None,
-            ),
+            &bind_lines(&refused(OtherRecord::Bound { at }), &release, None),
+            first,
+            &[
+                other,
+                "is of the running boot of this instance and names, at 0000:00:1d.0, the serial \
+                 of the controller or the ID of the ENI that the record /run/kb/mappings of \
+                 this release names at 0000:00:1f.0: its owner bound that device in this boot, \
+                 and this release's record is of an earlier boot and owes no restore",
+            ],
+            &[
+                "leave the record /run/kb/mappings in place and stop no serving owner for it: \
+                 that owner's next release ends its binding and removes its record, behind \
+                 which this release clears",
+                kept,
+            ],
+        );
+        let lines = bind_lines(
+            &refused(OtherRecord::Unheld { boot: boot() }),
+            &release,
+            None,
+        );
+        assert_slip(
+            &lines,
             first,
             &[
                 other,
                 "is of the earlier boot 6f2a9a1c-0000-4000-8000-000000000001 of this instance \
-                 and names the PCI address 0000:00:1f.0 of a device that this release \
-                 restores, and the device there is on another driver than vfio-pci or on none",
-                "its own record /run/kb/mappings",
+                 and names the PCI address 0000:00:1f.0, which the record /run/kb/mappings of \
+                 this release names for another device, and this release does not hold what \
+                 stands there to its record: the address is empty, or its function is on no \
+                 driver, on a driver that is neither vfio-pci nor the kernel driver of its \
+                 kind, or a controller on nvme that the host does not show under the recorded \
+                 volume's serial",
             ],
             &[
-                "restore nothing by hand",
-                rules,
-                "behind which this release passes",
+                "restore nothing by hand; where that record's volume or ENI stands at another \
+                 address, that owner's bind with --earlier-boot replaces that record, behind \
+                 which this release passes; where this release's volume was detached and the \
+                 controller's address is empty, run this release with --volume and --detached",
                 kept,
+                "who rules on a reboot of the instance",
             ],
+        );
+        assert!(
+            !lines[2].contains("a release in that directory"),
+            "the remedy names no release in the other owner's directory: {lines:#?}"
         );
         assert_slip(
             &bind_lines(&refused(OtherRecord::Other), &bind, None),

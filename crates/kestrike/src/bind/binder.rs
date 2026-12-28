@@ -227,11 +227,19 @@ pub enum EarlierBoot {
 pub enum OtherRecord {
     /// The record belongs to the running boot and names a caller device's PCI address.
     Running,
+    Bound {
+        at: String,
+    },
     /// The record belongs to earlier boot `boot` and names the caller controller's serial or the caller ENI's ID.
-    Named { boot: String, at: String },
-    /// The record belongs to earlier boot `boot` and names the PCI address of a release's device that is bound
-    /// to a driver other than `vfio-pci` or unbound.
-    Unheld { boot: String },
+    Named {
+        boot: String,
+        at: String,
+    },
+    /// The record belongs to earlier boot `boot` and names the PCI address of a release's device whose `held` is
+    /// `false`.
+    Unheld {
+        boot: String,
+    },
     /// The record has another instance's ID, or the record's or the host's boot ID is malformed; the record
     /// names a caller device's PCI address.
     Other,
@@ -1767,7 +1775,7 @@ impl<K: Kernel> Binder<K> {
             })
             .collect();
         checkpoint::step("consultRecords", "", || {
-            self.check_unrecorded(lock, &consulted, request.others)
+            self.check_unrecorded(lock, &consulted, request.others, false)
         })?;
         // Resolving the next hops can remove and refresh neighbor entries,
         // a change to the ENI's network state, so it runs once the ownership
@@ -2035,6 +2043,7 @@ impl<K: Kernel> Binder<K> {
         lock: &OwnerLock,
         devices: &[Consulted<'_>],
         others: &[PathBuf],
+        clear: bool,
     ) -> Result<(), BindError> {
         let io = |error| BindError::Mappings(MappingsError::Io(error));
         let replaced = || BindError::Mappings(MappingsError::Format("state directory"));
@@ -2096,7 +2105,7 @@ impl<K: Kernel> Binder<K> {
                 let there = |device: &&Consulted<'_>| device.bdf == bdf.as_str();
                 let named = |device: &&Consulted<'_>| device.name == name.as_str();
                 let held = match earlier {
-                    true => (devices.iter().find(named))
+                    true => (devices.iter().find(|device| !clear && named(device)))
                         .map(|device| {
                             let (boot, at) = (boot(), at());
                             (device, OtherRecord::Named { boot, at })
@@ -2105,10 +2114,15 @@ impl<K: Kernel> Binder<K> {
                             (devices.iter().find(|device| !device.held && there(device)))
                                 .map(|device| (device, OtherRecord::Unheld { boot: boot() }))
                         }),
-                    false => devices.iter().find(there).map(|device| match current {
-                        Ok(()) => (device, OtherRecord::Running),
-                        Err(_) => (device, OtherRecord::Other),
-                    }),
+                    false => match (&current, clear) {
+                        (Ok(()), true) => (devices.iter().find(named))
+                            .map(|device| (device, OtherRecord::Bound { at: at() })),
+                        (Ok(()), false) => (devices.iter().find(there))
+                            .map(|device| (device, OtherRecord::Running)),
+                        (Err(_), _) => {
+                            (devices.iter().find(there)).map(|device| (device, OtherRecord::Other))
+                        }
+                    },
                 };
                 if let Some((device, record)) = held {
                     return Err(BindError::OtherOwner {
@@ -2898,20 +2912,26 @@ impl<K: Kernel> Binder<K> {
             .iter()
             .map(|bdf| checkpoint::step("deviceLock", bdf, || self.lock_device(bdf)))
             .collect::<Result<Vec<_>, _>>()?;
-        let on_vfio = |bdf: &str| self.host.driver(bdf).as_deref() == Some(VFIO);
-        let consulted: Vec<Consulted<'_>> = (mappings.nvme.iter())
-            .map(|n| (n.bdf.as_str(), n.serial.as_str()))
-            .chain((mappings.eni.iter()).map(|e| (e.eni.bdf.as_str(), e.eni.id.as_str())))
-            .map(|(bdf, name)| Consulted {
-                bdf,
-                name,
-                held: earlier || on_vfio(bdf),
-            })
-            .collect();
-        checkpoint::step("releaseConsult", "", || {
-            self.check_unrecorded(&lock, &consulted, others)
-        })?;
         let detached = volume.is_some_and(|(_, detached)| detached);
+        let on = |bdf: &str, driver: &str| self.host.driver(bdf).as_deref() == Some(driver);
+        let carried = |n: &NvmeBinding| {
+            let found = self.carrier(n).and_then(Result::ok);
+            found.is_some_and(|found| found.bdf == n.bdf && found.serial == n.serial)
+        };
+        let nvme = (mappings.nvme.iter()).map(|n| Consulted {
+            bdf: &n.bdf,
+            name: &n.serial,
+            held: earlier || detached || on(&n.bdf, VFIO) || carried(n),
+        });
+        let eni = (mappings.eni.iter()).map(|e| Consulted {
+            bdf: &e.eni.bdf,
+            name: &e.eni.id,
+            held: earlier || on(&e.eni.bdf, VFIO) || on(&e.eni.bdf, ENA_DRIVER),
+        });
+        let consulted: Vec<Consulted<'_>> = nvme.chain(eni).collect();
+        checkpoint::step("releaseConsult", "", || {
+            self.check_unrecorded(&lock, &consulted, others, earlier)
+        })?;
         let released = match earlier {
             true => {
                 self.check_clear(&devices, mappings.nvme.as_ref().filter(|_| detached))?;
