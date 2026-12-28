@@ -582,7 +582,8 @@ impl<'a> Builder<'a> {
         count_one(&mut self.part.volumes[health_at(health)]);
         if health == Some(Health::Lost) {
             let judged = records.judgement.health == Some(Health::Lost);
-            self.exhausted(status, record.active, judged);
+            let served = judged && self.serves(status.shard, record);
+            self.exhausted(status, record.active, served);
         }
         self.attaches(&records.active);
         if records.active.volume == record.active && records.active.ended(record.owner) {
@@ -633,23 +634,30 @@ impl<'a> Builder<'a> {
 
     /// EXHAUSTED-CARRIED for one shard whose active `volume` this tick counts lost. [`Builder::shard`] counts the
     /// row's own blocker. For a kept shard, `exhausted` adds the `ReplacementExhausted` count when `status.blocker`
-    /// is `None` or names a different blocker. `judged` is true where the tick's own judgement reads `volume` lost:
-    /// a row that reads `Protected` or `Initial` on such a tick ends the shard's kept count.
-    fn exhausted(&mut self, status: &ShardStatus, volume: VolumeId, judged: bool) {
+    /// is `None` or names a different blocker. `served` is true where the tick's own judgement reads `volume` lost
+    /// and [`Builder::serves`] holds for the shard's record: a row that reads `Protected` on such a tick ends the
+    /// shard's kept count.
+    fn exhausted(&mut self, status: &ShardStatus, volume: VolumeId, served: bool) {
         let shard = status.shard;
         let read = status.blocker == Some(Blocker::ReplacementExhausted);
-        let retained =
-            judged && matches!(status.state, ShardState::Protected | ShardState::Initial);
+        let ended = served && status.state == ShardState::Protected;
         let kept = self.memory.exhausted.contains(&shard)
             && self.memory.lost.get(&shard) == Some(&volume)
             && !status.state.retires_or_replaces()
-            && !retained;
+            && !ended;
         if kept && !read {
             count_one(&mut self.part.blockers[Blocker::ReplacementExhausted.position()]);
         }
         if kept || read {
             self.exhausted.insert(shard);
         }
+    }
+
+    /// `serves` requires a serving claim for `shard` in [`Builder::serving`] that matches both `record.owner` and
+    /// the record's tenure.
+    fn serves(&self, shard: Shard, record: &ShardRecord) -> bool {
+        let claims = self.serving.get(&shard).map_or(&[][..], Vec::as_slice);
+        tenure(record).is_some_and(|held| claims.contains(&(record.owner, held)))
     }
 
     /// ENROLLING-PAST for one shard. A shard that reads `enrolling` with its exposure clock open (`exposed`) keeps the

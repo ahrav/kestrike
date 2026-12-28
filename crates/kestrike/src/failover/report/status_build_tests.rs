@@ -2877,6 +2877,7 @@ fn a_shard_counted_exhausted_stays_counted_while_its_volume_counts_lost_and_no_r
     use crate::failover::records::VolumeId;
     type Row = (ShardState, Option<Blocker>);
     type Step = (Row, (bool, bool), Option<Option<Health>>, u32);
+    type Seen<'a> = (u64, HostEvidence, bool, &'a VolumeEntry);
     let exhausted: Row = (
         ShardState::ReplacementExhausted,
         Some(Blocker::ReplacementExhausted),
@@ -2906,7 +2907,7 @@ fn a_shard_counted_exhausted_stays_counted_while_its_volume_counts_lost_and_no_r
     let available = Some(Some(Health::Available));
     let unjudged = Some(None);
     let (failed, error, other) = ((false, false), (true, true), (true, false));
-    let histories: [&[Step]; 11] = [
+    let histories: [&[Step]; 10] = [
         &[
             (exhausted, error, lost, 1),
             (unread, error, None, 1),
@@ -2959,20 +2960,66 @@ fn a_shard_counted_exhausted_stays_counted_while_its_volume_counts_lost_and_no_r
         &[
             (exhausted, error, lost, 1),
             (protected, failed, unjudged, 1),
-            (protected, error, lost, 0),
-            (unconfirmed, error, lost, 0),
+            (protected, error, lost, 1),
+            (initial, error, lost, 1),
             (exhausted, error, lost, 1),
         ],
+    ];
+    let parked = owner_entry(1, |e| (e.serving, e.phase) = (None, Some(Phase::Parked))).1;
+    let recovering = owner_entry(1, |e| {
+        (e.serving, e.phase) = (Some(State::Recovering), Some(Phase::Recovering));
+    })
+    .1;
+    let serving = owner_entry(1, |_| {}).1;
+    let earlier = owner_entry(1, |e| {
+        e.tenure = Some((record().generation, ActivatedEpoch::new(0).unwrap()));
+    })
+    .1;
+    let (live, unknown_host) = (HostEvidence::Live, HostEvidence::Unknown);
+    let owned: [&[(Step, Seen)]; 5] = [
         &[
-            (exhausted, error, lost, 1),
-            (initial, error, lost, 0),
-            (exhausted, error, lost, 1),
+            ((exhausted, error, lost, 1), (11, live, false, &parked)),
+            (
+                (protected, error, lost, 1),
+                (11, unknown_host, false, &parked),
+            ),
+            ((exhausted, error, lost, 1), (11, live, false, &parked)),
+        ],
+        &[
+            ((exhausted, error, lost, 1), (11, live, false, &parked)),
+            ((unread, error, None, 1), (11, live, false, &parked)),
+            ((protected, error, lost, 1), (11, live, false, &parked)),
+            ((exhausted, error, lost, 1), (11, live, false, &parked)),
+        ],
+        &[
+            ((exhausted, error, lost, 1), (11, live, false, &parked)),
+            ((protected, error, lost, 1), (11, live, false, &recovering)),
+            ((exhausted, error, lost, 1), (11, live, false, &parked)),
+        ],
+        &[
+            ((exhausted, error, lost, 1), (11, live, false, &parked)),
+            (
+                (protected, failed, unjudged, 1),
+                (11, live, false, &serving),
+            ),
+            ((protected, error, lost, 0), (11, live, false, &serving)),
+            ((unconfirmed, error, lost, 0), (11, live, false, &serving)),
+            ((exhausted, error, lost, 1), (11, live, false, &parked)),
+        ],
+        &[
+            ((exhausted, error, lost, 1), (11, live, false, &parked)),
+            ((protected, error, lost, 1), (11, live, true, &serving)),
+            ((protected, error, lost, 1), (12, live, false, &serving)),
+            ((protected, error, lost, 1), (11, live, false, &earlier)),
+            ((unconfirmed, error, lost, 1), (11, live, false, &serving)),
+            ((initial, error, lost, 1), (11, live, false, &serving)),
+            ((protected, error, lost, 0), (11, live, false, &serving)),
         ],
     ];
     let tally = Tally::default();
     let bounds = wide();
     let kept = records(1, v3(), Vec::new()).record.active;
-    let count = |memory: &mut Memory, step: &Step, active: VolumeId| {
+    let count = |memory: &mut Memory, step: &Step, active: VolumeId, seen: Option<Seen>| {
         let &((state, blocker), (listed, errored), read, _) = step;
         let fed = read.map(|health| {
             let mut fed = records(1, v3(), Vec::new());
@@ -2989,7 +3036,11 @@ fn a_shard_counted_exhausted_stays_counted_while_its_volume_counts_lost_and_no_r
             fresh_us: FRESH_US,
             stuck_us: STUCK_US,
         };
-        let hosts: [(&HostView, bool); 0] = [];
+        let view = seen.map(|(number, verdict, silent, entry)| {
+            let report = reported(number, vec![*entry]);
+            (host_view(number, verdict, Some(report)), silent)
+        });
+        let hosts = view.iter().map(|(view, silent)| (view, *silent));
         let store = (Alarm::Clear, &tally);
         let mut builder = Builder::new((Zone(1), &status), hosts, memory, &bounds, store, clock);
         builder.errored(errored.then_some(active));
@@ -3005,7 +3056,7 @@ fn a_shard_counted_exhausted_stays_counted_while_its_volume_counts_lost_and_no_r
     for (history, steps) in histories.into_iter().enumerate() {
         let mut memory = Memory::default();
         for (step, fed) in steps.iter().enumerate() {
-            let (counted, beside) = count(&mut memory, fed, kept);
+            let (counted, beside) = count(&mut memory, fed, kept, None);
             assert_eq!(counted, fed.3, "history {history} step {step}");
             assert!(
                 beside.is_none_or(|own| own == 1),
@@ -3013,10 +3064,26 @@ fn a_shard_counted_exhausted_stays_counted_while_its_volume_counts_lost_and_no_r
             );
         }
     }
+    for (history, steps) in owned.into_iter().enumerate() {
+        let mut memory = Memory::default();
+        for (step, (fed, seen)) in steps.iter().enumerate() {
+            let (counted, beside) = count(&mut memory, fed, kept, Some(*seen));
+            assert_eq!(counted, fed.3, "owned history {history} step {step}");
+            assert!(
+                beside.is_none_or(|own| own == 1),
+                "owned history {history} step {step}"
+            );
+        }
+    }
     let mut memory = Memory::default();
     let other_volume = VolumeId::new("vol-0b").unwrap();
-    let first = count(&mut memory, &(exhausted, error, lost, 1), kept);
-    let second = count(&mut memory, &(unconfirmed, error, lost, 0), other_volume);
+    let first = count(&mut memory, &(exhausted, error, lost, 1), kept, None);
+    let second = count(
+        &mut memory,
+        &(unconfirmed, error, lost, 0),
+        other_volume,
+        None,
+    );
     assert_eq!(
         (first.0, second.0),
         (1, 0),

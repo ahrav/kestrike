@@ -1421,9 +1421,11 @@ loss the count stands beside a row with another blocker and
 that shard (EXHAUSTED-CARRIED in
 `crates/kestrike/src/failover/report/status/build.rs`): take the shard
 from an earlier or later document whose row reads the blocker. A tick
-whose own judgement reads the volume lost and whose row reads `Protected`
-or `Initial`, as for a shard of single reach whose owner serves again, ends
-that count, and a later loss of the same tenure fires the row again.
+whose own judgement reads the volume lost, whose row reads `Protected` and
+on which the owner's fresh report holds a serving entry for the shard at
+the record's tenure, as for a shard of single reach whose owner serves
+again, ends that count, and a later loss of the same tenure fires the row
+again.
 
 The store table has to give a tick's reads inside each tick period: for
 1,000 shards at the default `tick_us`, 3,001 reads every 10 s, 300 a second.
