@@ -12,9 +12,19 @@
 //! run the lane's release role, then change the receipt alone, the log alone or one of the two
 //! transcripts alone, or run the role twice under one episode and give the second run's receipt the
 //! first run's two events, then its start event and then its exit event too.
+//!
+//! The judge credits a role only where the lane ended it with the status 0: the lane appends the
+//! role's `end` event, with the code it ends the role by, behind the last case, and the judge holds
+//! the receipt to that event in the log. The last two cases end a role on a signal behind its last
+//! case and rewrite the receipt's two summary lines, and cut or change the `end` event of a
+//! credited run.
 
 use std::fs;
+use std::io::Read;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use kestrike_tools::json::{self, Object, Value};
 use kestrike_tools::text::Text;
@@ -642,5 +652,189 @@ fn a_case_that_releases_nothing_keeps_its_credit_over_a_log_with_no_observation(
         state.judge(profile, &[&receipt]),
         (0, format!("{profile}: credited on platform row {ROW}\n")),
         "the log holds no observation"
+    );
+}
+
+/// The judge's line for the owner's receipt of `profile` refused by `reason` over its run's files.
+fn refused_by_its_files(profile: &str, reason: &str) -> (u8, String) {
+    let line =
+        format!("{profile}: not credited: role owner uncredited by its run's files: {reason}\n");
+    (1, line)
+}
+
+/// `interrupt_behind_the_case` waits until the observer's log `log` holds a case's exit event,
+/// sends SIGTERM to the lane the stand-in named in the file `lane` under `root`, moves the FIFO
+/// the stand-in laid at `receipt.json` of the run directory to `root`, and opens it for reading
+/// and writing, which lets a save that waits on it go on. It reads what the lane wrote into the
+/// FIFO until the role has written its exit code, so a receipt longer than a pipe holds does not
+/// stall the lane. Each wait ends, with a panic, two minutes after the call.
+fn interrupt_behind_the_case(root: &Path, log: &Path) {
+    let deadline = Instant::now() + Duration::from_secs(120);
+    let pause = |what: &str| {
+        assert!(Instant::now() < deadline, "{what}");
+        thread::sleep(Duration::from_millis(2));
+    };
+    let exited = || {
+        let events = fs::read_to_string(log);
+        events.is_ok_and(|events| events.contains(r#""kind": "exit""#))
+    };
+    while !exited() {
+        pause("the log holds the case's exit event");
+    }
+    let lane = fs::read_to_string(root.join("lane")).expect("the stand-in named the lane");
+    let (pid, run) = lane
+        .trim_end()
+        .split_once('\n')
+        .expect("the lane's process and its run directory");
+    let pid: libc::pid_t = pid.parse().expect("a process id");
+    assert_ne!(
+        pid.cast_unsigned(),
+        std::process::id(),
+        "the lane is a child"
+    );
+    // SAFETY: `kill` takes two integers and reads no memory.
+    let sent = unsafe { libc::kill(pid, libc::SIGTERM) };
+    assert_eq!(sent, 0, "the lane takes the signal");
+    let aside = root.join("receipt.fifo");
+    fs::rename(Path::new(run).join("receipt.json"), &aside).expect("the FIFO moves away");
+    let mut fifo = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(&aside)
+        .expect("the FIFO opens");
+    let mut written = [0_u8; 4096];
+    while !root.join("code").exists() {
+        let _ = fifo.read(&mut written);
+        pause("the role ends");
+    }
+}
+
+/// The lane ends a role uncredited for a cause that leaves nothing in a case's entry: a signal
+/// behind the last case. The stand-in case lays a FIFO at `receipt.json` of its run directory and
+/// names the lane's process, so the lane's save of the receipt behind the case waits, and a thread
+/// of this case sends the lane SIGTERM once the log holds the case's exit event and then lets the
+/// save go on. The lane exits 5 with the signal as the role's first failure, and the last line
+/// of the log is the role's `end` event with the
+/// status 5. The judge refuses the receipt as the lane left it by the pass's sentence. The
+/// receipt's `credited` line and its `first_failure` line are then rewritten as text, and no other
+/// line: the pass over the receipt's own values leaves no reason, and the judge refuses by the
+/// role's `end` event. A judge that reads no `end` event credits the rewritten receipt, and so
+/// does one that asks only that an `end` event of the role stands.
+#[test]
+fn a_role_the_lane_ended_on_a_signal_behind_its_last_case_stays_refused_with_its_summary_rewritten()
+{
+    let (mut state, profile) = runnable();
+    let observer = state.observer();
+    let root = state.path.clone();
+    let then = format!(
+        "run=$(/usr/bin/dirname \"$(/usr/bin/readlink /proc/$$/fd/1)\")\n\
+         /usr/bin/mkfifo \"$run/receipt.json\" || exit 9\n\
+         printf '%s\\n%s\\n' \"$PPID\" \"$run\" > '{}/lane'\n",
+        root.to_str().expect("UTF-8")
+    );
+    fs::write(state.at("plan.then"), then).expect("the stand-in's FIFO is planned");
+    let log = PathBuf::from(&observer).join("e7.jsonl");
+    let ran = thread::scope(|scope| {
+        let interrupter = scope.spawn(|| interrupt_behind_the_case(&root, &log));
+        let ran = state.lane(profile, &["--observer", &observer]);
+        interrupter.join().expect("the lane is interrupted");
+        ran
+    });
+    let interrupted = "interrupted by signal 15";
+    let verdict = format!("{profile}/owner: not credited: {interrupted}\n");
+    assert_eq!(
+        (ran.code, ran.out.as_str()),
+        (5, verdict.as_str()),
+        "{}",
+        ran.err
+    );
+    let receipt = ran.receipt_path();
+    let left = fs::read_to_string(&receipt).expect("the receipt reads");
+    let events = fs::read_to_string(&log).expect("the observer's log reads");
+    let end = parsed(events.lines().last().expect("the log holds a line"));
+    assert_eq!(
+        (member(&end, "kind"), member(&end, "status")),
+        (text("end"), integer(5)),
+        "the log ends with the role's end event: {events}"
+    );
+    let by_the_pass = format!("{profile}: not credited: role owner uncredited: {interrupted}\n");
+    assert_eq!(
+        state.judge(profile, &[&receipt]),
+        (1, by_the_pass),
+        "the receipt as the lane left it"
+    );
+    let rewritten = left
+        .replacen(r#""credited": false"#, r#""credited": true"#, 1)
+        .replacen(
+            &format!(r#""first_failure": "{interrupted}""#),
+            r#""first_failure": null"#,
+            1,
+        );
+    let differing = left.lines().zip(rewritten.lines());
+    let differing = differing.filter(|(left, rewritten)| left != rewritten);
+    assert_eq!(
+        (differing.count(), rewritten.lines().count()),
+        (2, left.lines().count()),
+        "two lines are rewritten and no other"
+    );
+    fs::write(&receipt, rewritten).expect("the receipt is written");
+    let at = Text::from_os(log_of(&receipt).as_os_str()).repr();
+    let reason = format!(
+        "the role ended with the status 5, not 0, by its end event in the observer's log {at}"
+    );
+    assert_eq!(
+        state.judge(profile, &[&receipt]),
+        refused_by_its_files(profile, &reason),
+        "the two summary lines are rewritten behind a role the lane ended with the status 5"
+    );
+}
+
+/// A credited run's log holds the role's one `end` event, with the status 0, as its last line.
+/// With that line cut from the log the judge refuses the receipt, which the lane wrote as
+/// credited, by a reason that names the log; with the line's status changed to 1 it refuses by
+/// that status; and with the log put back as the run left it the receipt credits again. A judge
+/// that reads no `end` event credits both changed logs, one that takes a log without the event
+/// credits the first, and one that asks only that the event stands credits the second.
+#[test]
+fn a_receipt_whose_role_s_end_event_was_cut_from_the_observer_s_log_or_changed_there_is_refused() {
+    let (mut state, profile, _, receipt) = credited();
+    let log = log_of(&receipt);
+    let events = fs::read_to_string(&log).expect("the observer's log reads");
+    let mut ends = events
+        .lines()
+        .filter(|line| line.contains(r#""kind": "end""#));
+    let (Some(end), None) = (ends.next(), ends.next()) else {
+        panic!("the log holds the role's one end event: {events}")
+    };
+    let cut = events
+        .strip_suffix(&format!("{end}\n"))
+        .expect("the end event is the log's last line");
+    let at = Text::from_os(log.as_os_str()).repr();
+    fs::write(&log, cut).expect("the log is written");
+    let reason = format!(
+        "the observer's log {at} holds no end event of the role behind its last case's exit event"
+    );
+    assert_eq!(
+        state.judge(profile, &[&receipt]),
+        refused_by_its_files(profile, &reason),
+        "the role's end event is cut from the observer's log"
+    );
+    let changed = end.replacen(r#""status": 0"#, r#""status": 1"#, 1);
+    assert_ne!(changed, end, "the end event recorded the status 0");
+    fs::write(&log, format!("{cut}{changed}\n")).expect("the log is written");
+    let reason = format!(
+        "the role ended with the status 1, not 0, by its end event in the observer's log {at}"
+    );
+    assert_eq!(
+        state.judge(profile, &[&receipt]),
+        refused_by_its_files(profile, &reason),
+        "the end event's status is changed in the observer's log"
+    );
+    fs::write(&log, &events).expect("the log is written");
+    assert_eq!(
+        state.judge(profile, &[&receipt]),
+        (0, format!("{profile}: credited on platform row {ROW}\n")),
+        "the log as the run left it"
     );
 }
