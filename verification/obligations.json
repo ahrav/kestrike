@@ -19102,6 +19102,14 @@
           "violation": "violation endBounded"
         },
         {
+          "test": "overlap-U-mutant-answerTime-end",
+          "violation": "violation endBounded"
+        },
+        {
+          "test": "overlap-U-mutant-lateEnd-end",
+          "violation": "violation endBounded"
+        },
+        {
           "test": "overlap-U-lock",
           "violation": "violation lockExcludes"
         },

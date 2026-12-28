@@ -178,6 +178,8 @@
 {"family": "tenure", "name": "tenure-run-resumeAcquireRefusesBehindHolder-acquires", "after": "tenure-run-resumeRerunRegisterIssuesNothing-registers"},
 {"family": "tenure", "name": "tenure-takeover-TakeoverSentBehindMarks", "after": "tenure-run-resumeAcquireRefusesBehindHolder-acquires"},
 {"family": "tenure", "name": "tenure-mutant-reclaim-fenced-without-mark", "after": "tenure-takeover-TakeoverSentBehindMarks"},
+{"family": "overlap", "name": "overlap-U-mutant-answerTime-end", "after": "overlap-U-mutant-answerTime-H1"},
+{"family": "overlap", "name": "overlap-U-mutant-lateEnd-end", "after": "overlap-D-mutant-lateEnd-H2"},
 {"family": "overlap", "name": "overlap-W-H3", "after": "overlap-U-bound"},
 {"family": "overlap", "name": "overlap-W-H4", "after": "overlap-W-H3"},
 {"family": "overlap", "name": "overlap-W-end", "after": "overlap-W-H4"},
