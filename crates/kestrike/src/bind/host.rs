@@ -1463,7 +1463,8 @@ impl Host {
     }
 
     /// As [`driver_link`](Self::driver_link), judged by `mounts`, the mount
-    /// table the caller's check holds.
+    /// table the caller's check holds. The link's directory is held under a
+    /// table read behind its lookup.
     pub(super) fn driver_link_in(&self, mounts: &Mounts<'_>, bdf: &str) -> Option<Option<String>> {
         let link = self.pci(bdf).join("driver");
         match self.shown_target(mounts, &link) {
