@@ -7210,6 +7210,57 @@ fn the_gated_fill_reuse_and_check_hold_an_nvme_cycle_to_the_one_reading_of_the_k
     assert_eq!(asked.get(), 1, "the lookups of the kind's word");
 }
 
+#[test]
+fn the_gated_fill_reuse_and_check_hand_their_command_the_directory_whose_records_they_read() {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+
+    use super::super::super::super::gated::crash::StateDir;
+    let nvme = [(VOLUME, CACHE_NAME), (SERIAL, LOCAL_SERIAL), (KIND, "nvme")];
+    let cycle = Cycle::of("nvme", &nvme, LOCAL_SERIAL);
+    Record::local().write(&cycle.held());
+    if !cycle.guarded {
+        return;
+    }
+    let given = |name: &str| cycle.vars.get(name).map(std::ffi::OsString::from);
+    let identity = |meta: std::fs::Metadata| (meta.dev(), meta.ino());
+    let stood = identity(std::fs::metadata(&cycle.state).unwrap());
+    let (aside, kind) = (cycle.state.with_extension("aside"), Reader::name(KIND));
+    let exchanging = |name: &str| {
+        if name == kind && !aside.exists() {
+            std::fs::rename(&cycle.state, &aside).unwrap();
+            let mut private = std::fs::DirBuilder::new();
+            private.mode(0o700).create(&cycle.state).unwrap();
+        }
+        given(name)
+    };
+    let caller = (euid(), (0, &Host::system()));
+    let handed = std::cell::Cell::new(None);
+    let exit = super::gated::held_by(&exchanging, caller, cycle.host.clone(), |_, state| {
+        let StateDir::Held(held) = state else {
+            panic!("the gate hands its command no descriptor");
+        };
+        handed.set(Some(identity(held.metadata().unwrap())));
+        7
+    });
+    let planted = std::fs::read_dir(&cycle.state).unwrap().count();
+    let at_path = identity(std::fs::metadata(&cycle.state).unwrap());
+    std::fs::remove_dir(&cycle.state).unwrap();
+    std::fs::rename(&aside, &cycle.state).unwrap();
+    assert_eq!(
+        exit, 7,
+        "the gate passes on the records of the directory it opened, behind another at the state path"
+    );
+    assert_eq!(
+        (handed.get(), planted),
+        (Some(stood), 0),
+        "the command takes the directory the gate read, and the one at the state path stays empty"
+    );
+    assert_ne!(
+        at_path, stood,
+        "premise: another directory stood at the path"
+    );
+}
+
 /// The gated cases' `fill`, `reuse` and `check` hold the stated kind, serial and volume to the cycle's identity
 /// record and to the record its start wrote, ahead of their first request. A wrong implementation that reads
 /// the words for the label alone passes each refused row here.

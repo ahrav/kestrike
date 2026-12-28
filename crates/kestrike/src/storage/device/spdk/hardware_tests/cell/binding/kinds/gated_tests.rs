@@ -556,19 +556,24 @@ fn each_entry_runs_under_the_kind_s_label_and_the_shared_commands() {
     );
     for command in ["fill", "reuse", "check"] {
         let body = format!(
-            "pub(super) fn {command}_command(var: Var<'_>) -> i32 {{\n    held_first(var, crash::{command}_command)\n}}"
+            "pub(super) fn {command}_command(var: Var<'_>) -> i32 {{\n    held_first(var, crash::{command}_in)\n}}"
         );
         assert_eq!(source.matches(&body).count(), 1, "{body}");
     }
-    let (_, first) = source.split_once("\nfn held_first(").unwrap();
+    let (_, first) = source.split_once("\npub(super) fn held_by(").unwrap();
     let (first, _) = first.split_once("\n}\n").unwrap();
-    let steps = ["held_to_cycle(var, ", "Ok(()) => command(var),"];
+    let steps = [
+        "commands::state_held(&exercise.base.state, owner)?;",
+        "held_to_cycle(var, ",
+        "Ok(held) => command(var, StateDir::Held(held)),",
+    ];
     let places = steps.map(|step| first.find(step).unwrap_or_else(|| panic!("{step}")));
     assert!(
         places.is_sorted(),
         "the words are held ahead of the command: {places:?}"
     );
-    assert_eq!(source.matches("command(var)").count(), 1);
+    assert_eq!(source.matches("=> command(var").count(), 1);
+    assert_eq!(source.matches("held_by(").count(), 2, "one caller");
     assert_eq!(
         source
             .matches("self.ran(\"systemctl\", &words, (true, limit_us))")

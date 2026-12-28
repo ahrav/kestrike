@@ -11,7 +11,7 @@ use super::super::super::super::gated::authority::{based, prepare_single_command
 use super::super::super::super::gated::commands::{
     Cased, Cast, crash_alone, once, owner_of, start_with, usage, worded,
 };
-use super::super::super::super::gated::crash::{self, Signals, kill_by, released_into};
+use super::super::super::super::gated::crash::{self, Signals, StateDir, kill_by, released_into};
 use super::super::super::super::gated::instants::{Given, line, recorded};
 use super::super::super::super::gated::owner::RESTART_PLAYED;
 use super::super::super::super::gated::root::{Node, Nodes, Step, stepped_by};
@@ -551,28 +551,44 @@ fn handed_back(dir: &Path, base: &Base) -> Result<(), String> {
     Err("the state directory holds no mappings record, which this cycle's start writes".to_owned())
 }
 
-fn held_first(var: Var<'_>, command: fn(Var<'_>) -> i32) -> i32 {
+fn held_first(var: Var<'_>, command: fn(Var<'_>, StateDir) -> i32) -> i32 {
     let host = Host::system();
-    let held = commands::stated_as(var, (0, (own_euid(), &host))).and_then(|exercise| {
-        let binder = Binder::new(Host::system(), exercise.base.state.clone());
-        held_to_cycle(var, &exercise.base, binder)
+    held_by(var, (0, (own_euid(), &host)), Host::system(), command)
+}
+
+pub(super) fn held_by(
+    var: Var<'_>,
+    (owner, caller): (u32, (u32, &Host)),
+    host: Host,
+    command: impl FnOnce(Var<'_>, StateDir) -> i32,
+) -> i32 {
+    let held = commands::stated_as(var, (owner, caller)).and_then(|exercise| {
+        let held = commands::state_held(&exercise.base.state, owner)?;
+        let state = commands::pinned(&held);
+        let binder = Binder::new(host, state.clone());
+        let base = Base {
+            state,
+            ..exercise.base
+        };
+        held_to_cycle(var, &base, binder)?;
+        Ok(held)
     });
     match held {
-        Ok(()) => command(var),
+        Ok(held) => command(var, StateDir::Held(held)),
         Err(why) => usage(&why),
     }
 }
 
 pub(super) fn fill_command(var: Var<'_>) -> i32 {
-    held_first(var, crash::fill_command)
+    held_first(var, crash::fill_in)
 }
 
 pub(super) fn reuse_command(var: Var<'_>) -> i32 {
-    held_first(var, crash::reuse_command)
+    held_first(var, crash::reuse_in)
 }
 
 pub(super) fn check_command(var: Var<'_>) -> i32 {
-    held_first(var, crash::check_command)
+    held_first(var, crash::check_in)
 }
 
 fn on_disk(var: Var<'_>, act: impl FnOnce(Var<'_>, &Disks<'_>) -> i32) -> i32 {
