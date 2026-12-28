@@ -683,6 +683,56 @@ fn a_start_loads_a_mark_whose_adopted_checkpoint_lies_above_its_generation_in_bo
     );
 }
 
+#[test]
+fn a_flip_s_record_over_a_mark_adopted_above_its_generation_is_refused_at_each_start_s_read() {
+    use crate::failover::records::ShardRecord;
+    use crate::storage::store::{Client, Regression, StoreError};
+    use crate::storage::store_tests::{client, seeded, stored};
+
+    let directory = crate::scratch::own_dir(&temp_base(), "watermark-adopted-flip", 0o700);
+    let named = NamedCheckpoint {
+        slot: 1,
+        session: (4 << 32) | 2,
+        capture: 1,
+        units: 4,
+    };
+    let held = crate::storage::store_tests::shard();
+    // The seeded record stands at generation 3, and the flip commits generation 4 at `E = 0` with no checkpoint.
+    let store = seeded();
+    let mut reconciler = client(&store);
+    let read = reconciler.read::<ShardRecord>(Key::Shard(held)).unwrap();
+    reconciler.flip(&read).unwrap();
+    let flipped = stored(&store).1;
+    let [marked, unadopted] = ["marked", "unadopted"].map(|name| directory.join(name));
+    for (path, adopted) in [(&marked, Some((4, named))), (&unadopted, None)] {
+        let marks = [(Entry::Shard(held), mark(1, (3, 0), adopted), Observed::No)];
+        put(path, &watermark(&marks).encode().unwrap());
+    }
+    let start = |path: &Path| {
+        let log = FileLog::new(path.to_path_buf()).unwrap();
+        let mut client = Client::open(store.clone(), log).expect("the log loads");
+        let read = client.read::<ShardRecord>(Key::Shard(held));
+        read.map(|read| *read.value())
+    };
+    let starts = [start(&marked), start(&marked), start(&unadopted)];
+    std::fs::remove_dir_all(&directory).unwrap();
+    assert_eq!(
+        (
+            flipped.generation.get(),
+            flipped.attempts,
+            flipped.checkpoint
+        ),
+        (4, 0, None),
+        "the flip's record: the adopted generation, `E = 0`, no checkpoint"
+    );
+    let refused = || Err(StoreError::Regression(Regression::Checkpoint(held)));
+    assert_eq!(
+        starts,
+        [refused(), refused(), Ok(flipped)],
+        "two starts over the mark that adopted at generation 4, and one over the mark with no adoption"
+    );
+}
+
 /// The file a reload records over a format 3 file reads mode 0600 under a umask that takes the owner's write bit
 /// from the mode a create asks for, so the next load and reload admit it, and so does the file of a whole record.
 /// Each record's staging file reads that mode where the record's rename step finds it, so a stop behind the
