@@ -1,8 +1,7 @@
 //! The lab build's words `supervise` and `status`: the supervisor of one volume's owner, and the read of its
 //! record. Each is a thin caller of the supervisor's shell and of its reader (`kestrike::bind::supervise`).
 //! `supervise` opens no device and starts `run` as its child; `status` reads the supervisor's record and
-//! opens no device. `status` takes no lock. `supervise` takes the owner lock through the shell alone, once
-//! and ahead of its first child, for the shell's one read of the host key and the assignment.
+//! opens no device. Neither takes the owner lock.
 //!
 //! - `supervise --config FILE`, the command of one unit a volume (`kestrike-owner@.service`): it loads the
 //!   configuration through the admission the lab's other words pass (`lab_provision`), which holds the
@@ -14,8 +13,7 @@
 //!   and the number under which the shell leaves the write end of that child's status pipe open, and reads
 //!   each end against the table of the statuses of `run` (`run::exited`). The volume's status cell is this
 //!   process's own: the shell publishes each status of the running child to it and hands a final status
-//!   over to it, and the shell's own host agent takes from it where the shell built one. Every end is
-//!   followed by the next start,
+//!   over to it, and no host agent of this tree takes from it. Every end is followed by the next start,
 //!   behind the policy's backoff, but two: a
 //!   refusal of the child's command line, configuration, key file or a value of its start, and the end of
 //!   its store cycle. Behind either the supervision ends with the child's status, and the next start is an
