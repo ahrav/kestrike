@@ -239,7 +239,8 @@ Pull requests and pushes to `main` run, in dependency order:
    Kestrike's unit tests build as five test targets from one module
    tree: the library's; `net_unit`, which holds the tests of `net` but
    those of the test modules `crates/kestrike/src/net/mod.rs` declares
-   above its `unit_test!` and those of `client` and `owner`, which define
+   above its `unit_test!` and those of `client`, `owner` and
+   `takeover_history_tests::preserve_replay`, which define
    their own; and `failover_unit`, which holds the
    tests of `failover` but
    those of the seven test modules that define their own `unit_test!`, the
@@ -1352,7 +1353,12 @@ it. The gate's suite runs outside the lane's hold, and
 its output shows the `ok` line of each case of `MOUNT_CASE`, which the
 selection entry requires. The gate sets no `KESTRIKE_REQUIRE_BODY`, so a case
 that takes its `not run` path passes there too, and only the lane's
-`unheld.txt` shows that each case's body ran. A
+`unheld.txt` shows that each case's body ran. The targets `service` and
+`client_cli` pass under a hard core limit (`RLIMIT_CORE`) of zero as under
+one of 1 byte: where a test process may not raise a hard limit of zero, a
+reconciler's `run` and a client's start write one more line on standard
+error first, and the helpers of the two targets that read a start's standard
+error for a whole comparison return the text behind that line. A
 gate command's
 pass is no lane evidence: only a lane's receipt credits a record, as
 [the lane evidence rules](#lane-evidence-and-flaky-tests) state.

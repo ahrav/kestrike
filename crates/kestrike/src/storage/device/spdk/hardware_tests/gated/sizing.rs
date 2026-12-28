@@ -75,16 +75,7 @@ pub(crate) fn kinded(shape: Shape) -> Result<Shape, String> {
     let Some(kind) = selected() else {
         return Ok(shape);
     };
-    let granted = AttachShape::expected(kind, CHUNK_LEN);
-    let members = serde_json::json!({
-        "read_ops": granted.read_ops,
-        "read_commands": granted.read_commands,
-        "read_ahead": granted.read_ahead,
-        "buffer_bytes": granted.buffer_bytes,
-        "table_depth": granted.table_depth,
-        "metadata_commands": granted.metadata_commands,
-        "write_join": granted.write_join,
-    });
+    let members = super::super::cell::binding::shape_of(kind);
     let record = Record::parse(members.to_string().as_bytes())?;
     Ok(Shape {
         record: Some(record),

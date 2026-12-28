@@ -1980,7 +1980,7 @@
             "failover::serving::tests::nothing_admitted_before_boundary",
             "failover::serving::tests::one_sided_partition_withholds",
             "failover::serving::tests::peer_reads_that_stay_current_withhold_every_get_to_the_end_of_ten_minutes",
-            "failover::serving::tests::report_timeout_admits_nothing",
+            "failover::serving::tests::serving_expiry_admits_nothing",
             "failover::serving::tests::stale_token_sends_and_writes_nothing",
             "failover::serving::tests::store_timeout_moves_no_state",
             "failover::serving::tests::store_wide_outage_never_withholds",
@@ -5511,7 +5511,6 @@
             "bind::tool_tests::a_tool_in_a_trace_stop_is_killed_through_its_descriptor_and_reaped",
             "bind::tool_tests::a_run_begun_eight_seconds_after_new_ends_inside_the_deadline_and_the_cleanup_bound_from_new",
             "bind::tool_tests::a_run_begun_eight_seconds_after_new_ends_its_capture_at_the_deadline_from_new",
-            "bind::tool_tests::each_raw_call_reaches_the_kernel_with_its_number_and_six_words_unused_ones_zero",
             "bind::uptime_tests::boot_ticks_read_the_procfs_uptime",
             "bind::uptime_tests::ib_uptime_arithmetic_converts_ordinary_hundredths",
             "bind::uptime_tests::ib_uptime_arithmetic_matches_the_widened_floor_at_every_edge",
@@ -6062,7 +6061,7 @@
             "net::put_newest_member_tests::a_put_at_a_storage_at_rest_whose_members_were_each_read_is_read_back",
             "net::put_newest_member_tests::a_put_at_a_storage_at_rest_with_no_member_read_again_is_read_back",
             "net::put_newest_member_tests::a_put_under_the_least_maintenance_work_is_read_back_two_hundred_turns_later",
-            "net::put_resend_key_tests::a_refused_data_lease_releases_every_lane_s_copied_fragments_and_their_resends_compare_by_digest",
+            "net::put_resend_key_tests::a_refused_data_lease_releases_one_copied_fragment_and_its_resend_compares_by_digest",
             "net::put_resend_key_tests::a_resend_of_a_fragment_the_lane_holds_is_compared_by_its_bytes_and_takes_no_digest",
             "net::put_resend_key_tests::a_resend_of_a_fragment_the_lane_released_is_compared_by_the_digest_taken_then",
             "net::put_resend_key_tests::a_second_body_of_one_session_digest_and_crc_ends_the_upload_and_the_key_reads_missing",
@@ -8862,7 +8861,7 @@
             "storage::volume::authority_tests::a_root_read_dated_before_a_recorded_clock_fault_stays_refused_on_later_passes_of_the_report_basis",
             "storage::volume::authority_tests::a_root_read_dated_inside_the_window_a_clock_fault_closed_is_refused_on_the_report_basis",
             "storage::volume::authority_tests::a_root_read_stamped_before_a_report_basis_expiry_recorded_ahead_of_the_own_sample_is_refused",
-            "storage::volume::authority_tests::a_root_read_stamped_inside_a_window_a_report_timeout_or_an_unreadable_report_closed_is_refused",
+            "storage::volume::authority_tests::a_root_read_stamped_inside_a_window_an_unreadable_report_closed_is_refused",
             "storage::volume::authority_tests::a_root_read_stamped_inside_the_window_is_refused_once_the_own_sample_stands_at_its_natural_end",
             "storage::volume::authority_tests::a_running_bootstrap_whose_machine_withdrew_or_closed_ends_held_behind_its_outstanding_command",
             "storage::volume::authority_tests::a_serving_volume_submits_no_report_while_one_is_pending",
@@ -8889,7 +8888,7 @@
             "storage::volume::authority_tests::negative_control_a_write_terminal_with_no_withdrawal_fails_the_withdrawn_judgment",
             "storage::volume::authority_tests::nobody_holding_beside_recorded_registrants_withdraws_with_no_flip",
             "storage::volume::authority_tests::the_dispatcher_refuses_an_own_holder_report_that_the_judged_terminal_alone_applies",
-            "storage::volume::bootstrap_deadline_tests::a_command_held_while_a_report_timeout_closes_the_staging_window_still_expires",
+            "storage::volume::bootstrap_deadline_tests::a_command_held_while_an_unreadable_report_closes_the_staging_window_still_expires",
             "storage::volume::bootstrap_deadline_tests::a_command_staged_past_the_bound_counts_from_the_first_drained_check_behind_its_accepted_submit",
             "storage::volume::bootstrap_deadline_tests::a_command_whose_completion_never_arrives_ends_the_open_held_and_stays_in_the_tables_custody",
             "storage::volume::bootstrap_deadline_tests::a_command_with_no_completion_behind_the_overdue_reading_ends_held_in_that_tick",
@@ -9117,6 +9116,10 @@
             "storage::volume::label_tests::positions::under_a_committed_label_another_position_s_root_ends_other_device_and_a_blank_area_blank_device",
             "storage::volume::label_tests::positions::under_the_shared_label_the_open_issues_the_two_nominal_reads_and_formats_over_either_image",
             "storage::volume::label_tests::the_own_device_under_a_pending_or_committed_label_resets_over_its_roots",
+            "storage::volume::late_report_tests::a_report_answered_262_late_leaves_the_window_open_and_renews_nothing",
+            "storage::volume::late_report_tests::a_report_answered_behind_the_window_finds_it_ended_at_its_own_end",
+            "storage::volume::late_report_tests::a_report_never_answered_ends_admission_at_the_window_s_end_and_keeps_the_tenure",
+            "storage::volume::late_report_tests::two_late_answers_naming_another_holder_leave_admission_to_end_at_the_window_s_end",
             "storage::volume::loss_grant_tests::a_fill_behind_a_latched_loss_takes_the_bytes_through_the_latched_segment_alone",
             "storage::volume::loss_grant_tests::a_gate_or_a_publication_behind_a_latched_loss_is_refused",
             "storage::volume::loss_grant_tests::a_window_or_readiness_grant_behind_a_latched_loss_is_refused",
@@ -13654,6 +13657,18 @@
           ],
           "witnesses": [
             "^isa: polyval-pmull ran [1-9][0-9]* times; aarch64 neon=true aes=true sha3=true$"
+          ]
+        },
+        {
+          "id": "aarch64-polyval-crc",
+          "kind": "isa",
+          "tests": [
+            "net::data_hash_tests::the_joined_kernel_runs_and_matches_the_references",
+            "net::data_hash_tests::a_changed_body_bit_changes_the_digest_and_the_checksum_of_digest_with_crc",
+            "net::data_hash_tests::digest_with_crc_loads_no_byte_of_a_page_next_to_the_body"
+          ],
+          "witnesses": [
+            "^isa: polyval-crc ran [1-9][0-9]* times; aarch64 neon=true aes=true sha3=true crc=true$"
           ]
         },
         {
