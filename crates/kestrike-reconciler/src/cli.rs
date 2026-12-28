@@ -110,8 +110,8 @@ fn digest(text: &str) -> Option<String> {
 
 /// The words `check` and `install` take behind their leading options, in any order, or the first departure
 /// among them: a word that is none of the four, an option with no value behind it, a value of another form
-/// than its option takes, a word given twice, or a `--prior` that stands without its digest, without its file
-/// or beside `--uncompared`. A departure names its option and quotes no value.
+/// than its option takes, a word or a retired host given twice, or a `--prior` that stands without its digest,
+/// without its file or beside `--uncompared`. A departure names its option and quotes no value.
 fn words(mut args: &[String]) -> Result<Words, String> {
     let mut words = Words::default();
     let (mut prior, mut sha256) = (None, None);
@@ -142,9 +142,11 @@ fn words(mut args: &[String]) -> Result<Words, String> {
                 let host = host
                     .flatten()
                     .ok_or("`--retire` takes a host's number in decimal digits, 1 or more")?;
-                let held = words.retire.contains(&host);
+                if words.retire.contains(&host) {
+                    return Err("`--retire` names one host twice".to_owned());
+                }
                 words.retire.push(host);
-                held
+                false
             }
         };
         if held {

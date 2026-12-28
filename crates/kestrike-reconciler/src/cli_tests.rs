@@ -294,7 +294,7 @@ fn a_refused_check_or_install_opens_with_the_first_word_that_departs_from_its_fo
         (
             &check,
             &["--retire", "13", "--retire", "13"],
-            "`--retire` is given twice",
+            "`--retire` names one host twice",
         ),
         (
             &check,
