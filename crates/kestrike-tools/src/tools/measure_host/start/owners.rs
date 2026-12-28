@@ -11,7 +11,9 @@ use std::time::Duration;
 
 use super::gate::{Act, Gate, Heard};
 use crate::environ::{self, Environ};
+use crate::measure::sha256;
 use crate::process::{self, INTERRUPT, Overlong};
+use crate::text::escaped;
 
 pub(super) const CPUS_BELOW: u32 = 128;
 const WORD_MAX_BYTES: u64 = 64;
@@ -23,6 +25,10 @@ pub(super) const OWN: [&str; 5] = [
     "KESTRIKE_CELL_STEP",
     "KESTRIKE_CELL_HUGEPAGES",
 ];
+pub(super) const LOCAL: [&str; 2] = ["KESTRIKE_CELL_VOLUME", "KESTRIKE_CELL_SERIAL"];
+pub(super) const KIND: &str = "KESTRIKE_CELL_KIND";
+const VOLUME_DIGITS: usize = 17;
+const SAID_MAX_BYTES: u64 = 1024;
 
 #[derive(Clone)]
 pub(in super::super) struct Owner {
@@ -109,6 +115,25 @@ fn heard(at: usize, ready: io::PipeReader, said: &Sender<(usize, Heard)>) {
     }
 }
 
+fn local(kind: &str, serial: &str) -> [Option<String>; 2] {
+    let digits = serial.strip_prefix("vol").unwrap_or_default();
+    let volume = !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_hexdigit());
+    if kind == "hdd" && volume {
+        return [Some(serial.to_owned()), None];
+    }
+    let digest = sha256::hex(serial.as_bytes());
+    let name = format!("vol-{}", &digest[..VOLUME_DIGITS]);
+    [Some(name), Some(serial.to_owned())]
+}
+
+fn first_line(path: &Path) -> Option<String> {
+    let mut held = Vec::new();
+    let read = File::open(path).and_then(|file| file.take(SAID_MAX_BYTES).read_to_end(&mut held));
+    let text = String::from_utf8_lossy(&held);
+    let line = text.lines().find(|line| !line.trim().is_empty())?;
+    read.is_ok().then(|| escaped(line))
+}
+
 fn output(dir: &Path, name: String) -> io::Result<File> {
     let mut options = OpenOptions::new();
     options.write(true).create_new(true).mode(0o600);
@@ -138,6 +163,13 @@ impl Asked {
         ];
         for (name, value) in OWN.into_iter().zip(own) {
             environ::set(&mut environ, name, value);
+        }
+        let kind = environ::get(&environ, KIND).and_then(|kind| kind.to_str());
+        let local = kind.map(|kind| local(kind, &owner.serial));
+        for (name, value) in LOCAL.into_iter().zip(local.into_iter().flatten()) {
+            if let Some(value) = value {
+                environ::set(&mut environ, name, value.into());
+            }
         }
         let mut streams = Some((out, err));
         let mut set = |command: &mut Command| {
@@ -243,6 +275,12 @@ impl Asked {
                 }
             }
             owners.push(ended);
+        }
+        let failed = |ended: &Ended| ended.pid.is_some() && ended.exit != Some(0);
+        let said = |at: usize| Some((at, first_line(&self.dir.join(format!("owner-{at}.err")))?));
+        let failed = (0..owners.len()).filter(|at| failed(&owners[*at]));
+        if let (Some(why), Some((at, line))) = (&mut refusal, failed.filter_map(said).next()) {
+            *why = format!("{why}; the first line of owner {at}'s error is: {line}");
         }
         Ok(Ran {
             owners,
