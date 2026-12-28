@@ -193,7 +193,7 @@ pub struct Terminal {
     pub outcome: Outcome,
     /// The status the engine's outcome carries: of a `Pressure` or `Failed` get as the engine decided it, or the integrity status of a get the driver failed for a fragment's manifest that names allocation zero, and of a `Failed` put as the owner gave it. `None` says the driver observed no status, never that the owner gave none: a `Missing` get carries none whichever status the owner's reply gave, and an `Unknown` put none also where the owner's own PUT ERROR said it could not tell.
     pub status: Option<Status>,
-    /// The index of the endpoint whose reply decided the operation, where the engine's outcome names one. `None` says the driver observed no deciding reply, never that the owner sent none: it stands where the deadline, a cancel, a stop, an admission refusal, the activating READY of a later session, which ends a sent invalidate `Failed`, or the engine itself decided the operation, by its own wait, a session's end, a route that stopped admitting the session or its refusal of an object above the get's caps, and for an `Unknown` put also where the owner's own PUT ERROR said it could not tell.
+    /// The index of the endpoint whose reply decided the operation, where the engine's outcome names one. `None` says the driver observed no deciding reply, never that the owner sent none: it stands where the deadline, a cancel, a stop, a containment, an admission refusal, the activating READY of a later session, which ends a sent invalidate `Failed`, or the engine itself decided the operation, by its own wait, a session's end, a route that stopped admitting the session or its refusal of an object above the get's caps, and for an `Unknown` put also where the owner's own PUT ERROR said it could not tell.
     pub endpoint: Option<u32>,
     /// The object of a `Complete` get; `None` under every other outcome in a terminal the driver writes or the completion table builds.
     pub object: Option<Object>,
@@ -201,9 +201,9 @@ pub struct Terminal {
     buffer: Box<[u8]>,
     pub intended_us: u64,
     pub attempted_us: u64,
-    /// The time of the turn whose engine call admitted the operation, for an invalidate the turn in which the transport took its INVALIDATE; `None` for one the engine never admitted. In a terminal the completion table of a hosted handle builds itself, at a deadline or a stop, `None` says that the admission is not known, never that there was none.
+    /// The time of the turn whose engine call admitted the operation, for an invalidate the turn in which the transport took its INVALIDATE; `None` for one the engine never admitted. In a terminal the completion table of a hosted handle builds itself, at a deadline, a stop or a containment, `None` says that the admission is not known, never that there was none.
     pub admitted_us: Option<u64>,
-    /// The time of the turn that wrote this terminal; in one the completion table builds itself, the clock read its take, its turn or its stop passed.
+    /// The time of the turn that wrote this terminal; in one the completion table builds itself, the clock read its take, its turn, its stop or its containment passed.
     pub decided_us: u64,
 }
 

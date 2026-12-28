@@ -286,7 +286,7 @@ pub(super) enum Plant {
     /// A loan that comes back is not held to the place its buffer left from.
     #[cfg(test)]
     LoanUnplaced,
-    /// An admission reads as applied and is stamped only while its request is driven, so a start whose admission was reported behind a cancel, a take at the deadline or the stop goes back.
+    /// An admission reads as applied and is stamped only while its request is driven, so a start whose admission was reported behind a cancel, a take at the deadline, the stop or a containment goes back.
     #[cfg(test)]
     StampDrivenAlone,
 }
@@ -538,7 +538,7 @@ impl Table {
         Ok(())
     }
 
-    /// Cancels `ticket`'s request and returns whether this call did: true for a request whose terminal no take removed and no earlier call cancelled. A queued request never starts; a driven one ends with the polling side, unread: [`next`](Self::next) hands its cancel on, unless the request's retirement, the return of its start, the stop or a [`discharge`](Self::discharge) comes first and drops the notice; an unread terminal is discarded, and the buffer it carries goes home.
+    /// Cancels `ticket`'s request and returns whether this call did: true for a request whose terminal no take removed and no earlier call cancelled. A queued request never starts; a driven one ends with the polling side, unread: [`next`](Self::next) hands its cancel on, unless the request's retirement, the return of its start, the stop, a containment or a [`discharge`](Self::discharge) comes first and drops the notice; an unread terminal is discarded, and the buffer it carries goes home.
     pub fn cancel(&mut self, ticket: Ticket) -> bool {
         let Some(entry) = self.named(ticket) else {
             return false;
@@ -569,7 +569,7 @@ impl Table {
         self.closed.is_some() || !self.cancels.is_empty() || !self.inbox.is_empty()
     }
 
-    /// The next piece of work for the polling side's turn at `now_us`, one a call: each cancel, then the queued requests, each one that [`unstarted`](Self::unstarted) returned ahead of the others, the last returned first, and then each other in submit order. A queued request that a call reaches at or after its deadline never starts: the call builds its terminal, stamped `now_us`, `Expired`, or `NotStarted` for a put, and hands its entry on as [`Work::Expired`]. Once admission is closed it hands out cancels alone and builds no terminal: a queued request starts no more and ends at a take at or after its deadline, or at the stop. Each start bears the next dispatch number, by a checked addition; a table that handed out the last one starts no further request, and a queued one then ends at its deadline, here or at a take, or at the stop.
+    /// The next piece of work for the polling side's turn at `now_us`, one a call: each cancel, then the queued requests, each one that [`unstarted`](Self::unstarted) returned ahead of the others, the last returned first, and then each other in submit order. A queued request that a call reaches at or after its deadline never starts: the call builds its terminal, stamped `now_us`, `Expired`, or `NotStarted` for a put, and hands its entry on as [`Work::Expired`]. Once admission is closed it hands out cancels alone and builds no terminal: a queued request starts no more and ends at a take at or after its deadline, or at the stop or a containment. Each start bears the next dispatch number, by a checked addition; a table that handed out the last one starts no further request, and a queued one then ends at its deadline, here or at a take, or at the stop or a containment.
     #[must_use = "a start that is dropped keeps its entry and its buffer for the table's life"]
     pub fn next(&mut self, now_us: u64) -> Option<Work> {
         if let Some(at) = self.cancels.pop(&mut self.entries) {
@@ -621,7 +621,7 @@ impl Table {
         Some(Work::Start { started, submit })
     }
 
-    /// Records `admitted_us`, the time of the turn whose engine call admitted the request the polling side holds under `started`, while the entry owes that request's terminal: a terminal the table builds behind the report carries it, and the start is the driver's and goes back through [`unstarted`](Self::unstarted) no more. A terminal the polling side publishes carries the admission the polling side gave it, whatever was reported here. A take at the deadline, a cancel or the stop can come ahead of the report, which is recorded behind each of them as well; a terminal the table built ahead of the report stays as built. Returns whether it applied: false, with no stamp written, for a key that names no start its entry holds and for an entry that owes no terminal.
+    /// Records `admitted_us`, the time of the turn whose engine call admitted the request the polling side holds under `started`, while the entry owes that request's terminal: a terminal the table builds behind the report carries it, and the start is the driver's and goes back through [`unstarted`](Self::unstarted) no more. A terminal the polling side publishes carries the admission the polling side gave it, whatever was reported here. A take at the deadline, a cancel, the stop or a containment can come ahead of the report, which is recorded behind each of them as well; a terminal the table built ahead of the report stays as built. Returns whether it applied: false, with no stamp written, for a key that names no start its entry holds and for an entry that owes no terminal.
     pub fn admitted(&mut self, started: Started, admitted_us: u64) -> bool {
         #[cfg(test)]
         let driven_alone = self.plant == Some(Plant::StampDrivenAlone);
@@ -741,7 +741,7 @@ impl Table {
         Ok(())
     }
 
-    /// Closes admission: every later lend, put and submit is refused `Stopped`, or `Contained` where the table is contained. A request the polling side holds goes on; a queued one starts no more and ends at a take at or after its deadline, or at the stop.
+    /// Closes admission: every later lend, put and submit is refused `Stopped`, or `Contained` where the table is contained. A request the polling side holds goes on; a queued one starts no more and ends at a take at or after its deadline, or at the stop or a containment.
     pub fn close(&mut self) {
         self.closed.get_or_insert(Refusal::Stopped);
     }

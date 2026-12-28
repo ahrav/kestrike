@@ -93,7 +93,7 @@ fn cancel(handle: HandleToken, ticket: Ticket, ended: *mut u32) -> i32 {
     unsafe { requests::cancel(handle, ticket, ended) }
 }
 
-/// The polling side of a case's runtime: each request a turn starts is handed to `answer` with the turn's time, and the terminal `answer` gives is published and the request retired in that turn. A request `answer` gives no terminal for is never answered: it ends at its deadline, at a cancel or at the stop.
+/// The polling side of a case's runtime: each request a turn starts is handed to `answer` with the turn's time, and the terminal `answer` gives is published and the request retired in that turn. A request `answer` gives no terminal for is never answered: it ends at its deadline, at a cancel, at the stop or at a containment.
 fn serving(
     mut answer: impl FnMut(&Shell, Submit, u64) -> Option<Terminal> + Send + 'static,
 ) -> impl FnMut(&Shell, &mut Vec<Work>, u64) + Send + 'static {
@@ -108,7 +108,7 @@ fn serving(
                 reports.push(Report::Retired { started });
             }
         }
-        // A report of a request that a cancel or the stop ended first is refused, and is dropped here.
+        // A report of a request that a cancel, the stop or a containment ended first is refused, and is dropped here.
         shell.lock.publish(&mut reports);
         reports.clear();
     }
