@@ -530,17 +530,17 @@
   principal lost an action. A listing that ran past
   `pages` in one of its describe actions, or past its deadline, rests on the setting or the provider's pace: EC2
   may return fewer items a page than it is asked for, and slow pages spend the listing's one deadline, so the
-  loop can fail where the CLI's listing and its counts pass. Compare the counts with what `pages` covers, name no
-  cause they do not show, and escalate to `{escalation_owner}` with the counts and the status lines. A `pages`
-  stop ends with a higher `pages` in `{config}` and a new start of the unit, and no step of this runbook makes
-  either: name the stop in the escalation. The owner of the unit's configuration raises `pages` and starts the
-  unit again, by the road of every other key of `{config}`: an edit of the file, which the service reads at its
-  next start ([the reconciler guide](../../agents/reconciler.md#configuration-file)). While `complete.volumes`
-  reads false the loop judges no volume,
+  loop can fail where the CLI's listing and its counts pass. Compare the counts with what `pages` covers and name
+  no cause they do not show. While `complete.volumes` reads false the loop judges no volume,
   and no alarm row tells of one that fails, whatever ended the listing: make
-  [the joined volume listings](README.md#joining-the-zones-two-volume-listings) under `{ec2_read_profile}`,
-  and put each row that reads state `error`, or status `impaired` or `warning`, into the escalation with its
-  volume ID. A run of
+  [the joined volume listings](README.md#joining-the-zones-two-volume-listings) under `{ec2_read_profile}`
+  first. Then escalate to `{escalation_owner}` with the counts, the status lines and each row of those listings
+  that reads state `error`, or status `impaired` or `warning`, with its volume ID. A `pages`
+  stop ends with a higher `pages` in `{config}` and a new start of the unit, and no step of this runbook makes
+  either: name the stop in the escalation. The owner of the unit's configuration raises `pages` by the copy, the
+  proposed file, the locks and the rename of [RB-census step 3](RB-census.md#step-3-raise-the-cap), and starts
+  the unit again: the service reads `{config}` at its
+  next start ([the reconciler guide](../../agents/reconciler.md#configuration-file)). A run of
   `verdict` that exits 5 shows one read of the volume listing that was incomplete, and its line of standard
   error names the first failure that read met. The line is the run's: it shows what a process of
   `{reconciler_user}` met on this host at the run, and the unit's own listing can have failed for another
