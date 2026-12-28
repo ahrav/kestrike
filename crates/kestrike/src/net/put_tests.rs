@@ -6711,9 +6711,9 @@ fn a_put_data_frame_sealed_over_a_wrong_body_crc_is_dropped_in_each_position_of_
     }
 }
 
-/// The 3,000-byte PUT DATA body leaves a remainder modulo `FOLD_STEP`, so the checksum kernel computes its CRC32C in a separate pass.
+/// On little-endian AArch64 with NEON, AES, SHA3, and CRC, the digest pass computes the body's CRC32C, including the final partial step. On AArch64 with CRC and AES outside that configuration, `Kernel::CrcPmull` reads the body once.
 #[test]
-fn a_short_put_data_frame_sealed_over_a_wrong_body_crc_is_dropped_by_the_checksum_kernel() {
+fn a_short_put_data_frame_sealed_over_a_wrong_body_crc_is_dropped_with_one_read_of_its_body() {
     use crate::isa_witness::{Kernel, detected, runs};
     let crc = Crc32c::detect();
     scene(&PRINCIPALS, |mut scene| {
@@ -6739,7 +6739,11 @@ fn a_short_put_data_frame_sealed_over_a_wrong_body_crc_is_dropped_by_the_checksu
         let scans = runs(Kernel::CrcPmull);
         scene.polls(1);
         let scans = runs(Kernel::CrcPmull) - scans;
-        if detected!(aarch64: "crc", "aes").present {
+        if cfg!(target_endian = "little")
+            && detected!(aarch64: "neon", "aes", "sha3", "crc").present
+        {
+            assert_eq!(scans, 0, "the folded checksum refused the short frame");
+        } else if detected!(aarch64: "crc", "aes").present {
             assert_eq!(scans, 1, "the checksum kernel read the short body once");
         }
         assert_eq!(
