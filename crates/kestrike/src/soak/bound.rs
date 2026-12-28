@@ -705,12 +705,13 @@ pub(super) fn storage_indexed<P: Platform>(
 /// releasing an acquired arena first; the retained mapping of an arena
 /// rollback is part of the initiating error, ahead of the storage's cleanup
 /// report. Once the controller attached, `drive` drains the storage once its
-/// stop succeeded. A registration that refuses behind that check, as at its
-/// mode step for the address mode the environment chose or at its capacity
-/// step, an instance-metadata or attach refusal, and a stop that failed at
-/// the device-stopped record, the watchdog, unregistration or detach, return
-/// their error directly and drop the storage unfinalized, so the storage's
-/// mappings stay mapped until the process exits.
+/// stop succeeded. A registration that refuses behind the check of the DMA
+/// policy (as at its mode step, for the address mode the environment chose,
+/// or at its capacity step), an instance-metadata or attach refusal, and a
+/// stop that failed at the device-stopped record, the watchdog,
+/// unregistration or detach, return their error directly and drop the
+/// storage unfinalized, so the storage's mappings stay mapped until the
+/// process exits.
 ///
 /// The run first blocks `SIGXFSZ` on the calling thread and leaves it blocked, so a write past the file size limit
 /// on that thread fails with `EFBIG`. A thread the run starts afterwards inherits the block while the process's
