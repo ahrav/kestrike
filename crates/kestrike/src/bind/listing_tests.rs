@@ -47,6 +47,38 @@ fn named(output: &str, index: u32) -> Result<(String, Vec<String>), Refusal> {
     Ok((own.name.to_owned(), altnames))
 }
 
+/// The operator's texts state the floor in the numbers of [`FLOOR`]: the
+/// help in its three statements of it, and the tool's explanation of the
+/// word `version`, read in the function that gives it and not in the
+/// table of the case that pins it. A change of the constant alone fails
+/// this case for each text that still states the numbers before it. The
+/// help's mentions of 6.1.0 name a release and stand apart from the floor.
+#[test]
+fn the_help_and_the_tool_s_explanation_state_the_floor_s_numbers() {
+    let Version(major, minor, patch) = FLOOR;
+    let floor = format!("{major}.{minor}.{patch}");
+    let joined = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let help = joined(include_str!("../../help/kestrike-bind.md"));
+    for statement in [
+        format!("need the `ip` of iproute2 {floor} or newer"),
+        format!("so 6.10.0 stands above {floor}"),
+        format!("binds an ENI only with an `ip` of {floor} or newer"),
+    ] {
+        assert!(help.contains(&statement), "the help lacks: {statement}");
+    }
+    let tool = include_str!("../bin/kestrike-bind.rs");
+    let explained = tool
+        .split_once("\nfn unverifiable(")
+        .and_then(|(_, behind)| behind.split_once("\nfn "))
+        .map(|(body, _)| joined(&body.replace("\\\n", " ")))
+        .expect("premise: the tool's source holds the function that explains a refusal's word");
+    let statement = format!("the host's ip is no iproute2 {floor} or newer");
+    assert!(
+        explained.contains(&statement),
+        "the tool's explanation lacks: {statement}"
+    );
+}
+
 /// The line of `ip -V` is taken in its one form, alone or with the libbpf
 /// version, at or above 6.2.0 as three numbers: 10.0.0 stands above the
 /// floor, where a comparison of the texts puts it below, and 6.10.0 above

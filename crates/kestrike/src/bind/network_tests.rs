@@ -885,12 +885,8 @@ fn guest_campaign(binder_ip: &dyn Fn() -> io::Result<String>) {
         "the guest's ip is one the binder refuses: {admitted:?} for {version:?}"
     );
     println!("guest-binder: ip version {}", version.trim_end());
-    for (program, args) in [
-        ("unshare", &["--version"][..]),
-        ("mount", &["--version"][..]),
-        ("umount", &["--version"][..]),
-    ] {
-        run(program, args);
+    for program in ["unshare", "mount", "umount"] {
+        run(program, &["--version"]);
     }
     let on_path = run("ip", &["-V"]);
     assert_eq!(
@@ -998,10 +994,11 @@ struct ToolsRow {
 /// runner, so the two readings are the row's own and none is the test
 /// host's `ip`: one of the four tools missing; a line of iproute2 6.1.0
 /// from both, and from the binder's runner alone beside an admitted `ip`
-/// on `PATH`, each refused by its number; a failed run of the binder's
-/// runner; and two admitted lines that differ. The campaign reports the
-/// line the binder's runner read, whole, exactly where the binder admits
-/// it, and no line otherwise. The two rows with every tool present and
+/// on `PATH`, each refused by its number, with a libbpf version and
+/// without one; a failed run of the binder's runner; and two admitted
+/// lines that differ. The campaign reports the line the binder's runner
+/// read, whole, exactly where the binder admits it, and no line
+/// otherwise. The two rows with every tool present and
 /// one admitted line, at the floor and above it with a libbpf version,
 /// report the tools ready and then fail at the first namespace case,
 /// which the stub `unshare` does not run: they show readiness alone.
@@ -1019,6 +1016,7 @@ fn the_guest_campaign_requires_each_namespace_tool() {
     const AT_THE_FLOOR: &str = "ip utility, iproute2-6.2.0";
     const ABOVE: &str = "ip utility, iproute2-6.10.0, libbpf 1.3.0";
     const BELOW: &str = "ip utility, iproute2-6.1.0, libbpf 1.3.0";
+    const BELOW_BARE: &str = "ip utility, iproute2-6.1.0";
     const REPORT: &str = "guest-binder: ip version ";
     let tools = ["ip", "unshare", "mount", "umount"];
     // The child resolves guest tool names through the stub directory in its `PATH`.
@@ -1046,6 +1044,7 @@ fn the_guest_campaign_requires_each_namespace_tool() {
         row(Some(AT_THE_FLOOR), AT_THE_FLOOR, true, None),
         row(Some(ABOVE), ABOVE, true, None),
         row(Some(BELOW), BELOW, false, below),
+        row(Some(BELOW_BARE), BELOW_BARE, false, below),
         row(Some(BELOW), AT_THE_FLOOR, false, below),
         row(None, AT_THE_FLOOR, false, Some("read no version")),
         row(
@@ -1069,7 +1068,10 @@ fn the_guest_campaign_requires_each_namespace_tool() {
                 let _ = fs::remove_file(path);
             } else {
                 let stub = match tool {
-                    "ip" => format!("#!/bin/sh\necho '{on_path}'\n"),
+                    // The stub answers the one call the campaign makes of it, `ip -V`, alone.
+                    "ip" => format!(
+                        "#!/bin/sh\n[ \"$#\" -eq 1 ] && [ \"$1\" = -V ] || exit 2\necho '{on_path}'\n"
+                    ),
                     _ => "#!/bin/sh\nexit 0\n".to_owned(),
                 };
                 fs::write(&path, stub).unwrap();
@@ -1092,7 +1094,9 @@ fn the_guest_campaign_requires_each_namespace_tool() {
         let reports: Vec<&str> = (stdout.iter())
             .filter_map(|line| line.split_once(REPORT).map(|(_, reported)| reported))
             .collect();
-        let admitted: Vec<&str> = (binder.into_iter()).filter(|line| *line != BELOW).collect();
+        let admitted: Vec<&str> = (binder.into_iter())
+            .filter(|line| ![BELOW, BELOW_BARE].contains(line))
+            .collect();
         assert_eq!(
             reports, admitted,
             "the campaign reports the line of an ip the binder admits, whole and once: {named}: \
