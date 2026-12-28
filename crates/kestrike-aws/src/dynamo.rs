@@ -60,12 +60,12 @@ use base64::engine::general_purpose::STANDARD;
 use kestrike::failover::records::Namespace;
 use kestrike::net::{EntropyError, boot_nonce};
 use kestrike::storage::store::dynamo::{Exchange, Fault};
-use kestrike::storage::store::{AT_ONCE, ITEM_LIMIT, Item, Version, Write};
+use kestrike::storage::store::{ITEM_LIMIT, Item, Version, Write};
 use serde_json::{Map, Value, json};
 
 use crate::client::{Call, Client, Fault as CallFault, Stage};
 use crate::clock::{Clock, SystemClock};
-use crate::wire::{Reply, Wire};
+use crate::wire::{IDLE_CONNECTIONS, Reply, Wire};
 
 const CONTENT_TYPE: &str = "application/x-amz-json-1.0";
 
@@ -284,7 +284,7 @@ impl<W: Wire, C: Clock> Exchange for Table<W, C> {
 
     fn get_all(&mut self, keys: &[String]) -> Vec<Result<Option<Item>, Fault>> {
         let mut read = Vec::with_capacity(keys.len());
-        for group in keys.chunks(AT_ONCE) {
+        for group in keys.chunks(IDLE_CONNECTIONS) {
             let bodies: Vec<_> = group.iter().map(|key| self.key_body(key)).collect();
             let calls: Vec<Call<'_>> = bodies.iter().map(|body| get_call(body)).collect();
             let mut sent = self.client.send_all(&calls).into_iter();
@@ -306,7 +306,7 @@ impl<W: Wire, C: Clock> Exchange for Table<W, C> {
 
     fn write_all(&mut self, writes: &[(String, &Write)]) -> Vec<Result<Version, Fault>> {
         let mut written = Vec::with_capacity(writes.len());
-        for group in writes.chunks(AT_ONCE) {
+        for group in writes.chunks(IDLE_CONNECTIONS) {
             written.extend(self.write_group(group));
         }
         written
@@ -323,6 +323,10 @@ impl<W: Wire, C: Clock> Exchange for Table<W, C> {
     fn pause(&mut self, us: u64) -> Option<u64> {
         std::thread::sleep(Duration::from_micros(us));
         Some(u64::try_from(self.opened.elapsed().as_micros()).unwrap_or(u64::MAX))
+    }
+
+    fn at_once(&self) -> usize {
+        IDLE_CONNECTIONS
     }
 }
 
