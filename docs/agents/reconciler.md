@@ -2968,6 +2968,14 @@ reads the table that stands. This guide therefore gives no act for a table
 made again: keep the unit stopped and take the zone to the escalation that
 step W1 names.
 
+The table is the zone. A loop that starts over a table that holds records
+takes them for its own zone's, whatever its directory lists and over an
+empty watermark too: the key of a shard record holds the shard's number and
+no zone, and a record made in the table that the loop opened passes the
+client's `Namespace` check
+([Store restore](../runbooks/failover/RB-store-degraded.md#store-restore)).
+A zone that shall begin empty needs a table of its own.
+
 Nothing binds the watermark's marks to a table. The client holds a shard
 record to the opened table's `TableId` and each marked record to its mark.
 A `table` or `region` word that names another fleet's table, whose shard
