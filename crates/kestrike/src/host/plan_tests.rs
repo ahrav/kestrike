@@ -5135,7 +5135,8 @@ fn a_full_journal_at_the_ceiling_fits_the_starts_budget_beside_the_warm_attachs_
         .pool(PoolKind::Maintenance);
     assert_eq!((window.count, window.buffer_len), (16, 262_144));
     // The plan budgets two 256 KiB input windows at 24 output bytes per input byte.
-    let funds = super::recovery(cpus(), 12, 0, 262_144).expect("the smallest guard");
+    let funds =
+        super::recovery(cpus(), 12, 0, (262_144, super::WARM_READS)).expect("the smallest guard");
     assert_eq!(
         (funds.input_bytes, funds.output_bytes),
         (524_296, 12_582_912)
@@ -5199,6 +5200,27 @@ fn a_shard_created_at_the_coverage_ceiling_loads_every_page_full_inside_a_warm_s
     let (_, words) = refusal(&sized(1_834_945));
     assert!(words.contains("EngineBudgetExceeded"), "{words}");
     let plan = planned(&sized(1_834_944)).expect("the largest sizing plans");
+    assert_eq!(warm_reads(&plan), 2);
+    let (full, beside) = ceiling_start(&plan);
+    let other = full + beside;
+    assert!(other <= BUDGET - BUDGET / COVERAGE_SHARE, "{other}");
+}
+
+/// The reads a warm load of `plan` keeps outstanding: the windows of one maintenance buffer that the plan's
+/// recovery limits fund.
+fn warm_reads(plan: &Plan) -> usize {
+    let arena = plan.dataplane().arena.validate();
+    let window = arena
+        .expect("the arena validates")
+        .pool(PoolKind::Maintenance);
+    plan.storage.volume().recovery.output_bytes / 24 / window.buffer_len as usize
+}
+
+/// Starts `plan` warm over a full journal behind a shard created at the coverage ceiling, and returns the
+/// attach's charge with the charges that stand beside it in the start's budget: the arena's, the endpoint's and
+/// the side list's.
+fn ceiling_start(plan: &Plan) -> (usize, usize) {
+    let ceiling = coverage_ceiling();
     let storage = plan.storage(TestPlatform::heap(4096));
     let storage = storage.expect("the storage initializes");
     let pools = plan.dataplane().arena.validate();
@@ -5373,8 +5395,56 @@ fn a_shard_created_at_the_coverage_ceiling_loads_every_page_full_inside_a_warm_s
     let start = start.map(drop).map_err(|(error, _)| error);
     assert_eq!((start, left.used()), (Ok(()), past), "the warm plan");
     assert!(cold.is_ok_and(|cold| cold < past), "{cold:?} < {past}");
-    let other = full + beside;
-    assert!(other <= BUDGET - BUDGET / COVERAGE_SHARE, "{other}");
+    (full, beside)
+}
+
+/// A plan funds sixteen reads for a small sizing and two for the largest, at the allowance of the plan of two,
+/// and the start of the largest sizing that funds each count above two holds those reads beside a coverage at
+/// the ceiling: its attach's charge over a full journal and the charges beside it stay inside the four fifths
+/// of the budget that the coverage share leaves. A plan that funded sixteen reads wherever its warm start's
+/// charges stay under the budget's floor would fund them for 1,700,000 keys, where the attach's charge of
+/// sixteen windows passes those four fifths; this plan funds two there, and that start holds.
+#[test]
+fn a_plan_s_start_holds_the_reads_it_funds_beside_a_coverage_at_the_ceiling() {
+    let config = |keys_max| Config {
+        keys_max,
+        ..configured()
+    };
+    let plan_of = |keys_max| planned(&config(keys_max)).expect("the sizing plans");
+    let room = BUDGET - BUDGET / COVERAGE_SHARE;
+    let funded = (warm_reads(&plan_of(1_024)), warm_reads(&plan_of(1_834_944)));
+    assert_eq!(funded, (16, 2));
+    let mut largest = vec![1_700_000];
+    for reads in [16, 8, 4] {
+        let (mut low, mut high) = (1_024_u64, 1_834_944_u64);
+        while low < high {
+            let middle = (low + high).div_ceil(2);
+            if warm_reads(&plan_of(middle)) >= reads {
+                low = middle;
+            } else {
+                high = middle - 1;
+            }
+        }
+        assert_eq!(warm_reads(&plan_of(low)), reads, "{low} keys");
+        largest.push(low);
+    }
+    assert!(
+        largest[1] < largest[2] && largest[2] < largest[3],
+        "{largest:?}"
+    );
+    for keys_max in largest {
+        let plan = plan_of(keys_max);
+        let two = Plan::reading(&config(keys_max), cpus(), None, super::WARM_READS);
+        let (two, _) = two.expect("the sizing plans with two reads");
+        assert_eq!(plan.allowance(), two.allowance(), "{keys_max} keys");
+        let (full, beside) = ceiling_start(&plan);
+        let reads = warm_reads(&plan);
+        assert!(
+            full + beside <= room,
+            "{keys_max} keys at {reads} reads: {full} + {beside}"
+        );
+    }
+    assert_eq!(warm_reads(&plan_of(1_700_000)), 2);
 }
 
 #[test]
@@ -6436,12 +6506,13 @@ fn two_clients_puts_of_each_cap_s_size_through_a_warm_tenure_s_journal_are_refus
 }
 
 #[test]
-fn the_recovery_s_input_holds_the_guard_beside_two_read_windows_of_the_attach_shape_s_length() {
+fn the_recovery_s_input_holds_the_guard_beside_the_read_windows_of_the_attach_shape_s_length() {
     let plan = planned(&configured()).expect("the lab configuration plans");
     let limits = plan.storage.volume().recovery;
-    assert_eq!(limits.input_bytes, 32_384 + 2 * 262_144);
-    assert_eq!(limits.output_bytes, 2 * 262_144 * 24);
-    let small = super::recovery(cpus(), 12, 640, 262_144).expect("a small guard");
+    assert_eq!(limits.input_bytes, 32_384 + 16 * 262_144);
+    assert_eq!(limits.output_bytes, 16 * 262_144 * 24);
+    let small =
+        super::recovery(cpus(), 12, 640, (262_144, super::WARM_READS)).expect("a small guard");
     assert_eq!(small.input_bytes, 88 + 2 * 262_144);
     let pools = plan
         .dataplane()
@@ -6453,14 +6524,18 @@ fn the_recovery_s_input_holds_the_guard_beside_two_read_windows_of_the_attach_sh
     assert_eq!(pools.backing_len(), 21 << 21);
 }
 
-/// The maintenance pool is the attach shape's own count and the recovery funds two read windows, on each kind.
-/// A plan of `ebs` and one of `hdd` hold 16 maintenance buffers of 262,144 bytes and fund two windows of that
-/// length; a plan of `nvme` holds 16 of 131,072 bytes and funds two of that length. Sixteen is the reads a warm
-/// load keeps outstanding at the most, under each kind's table of 16 and of 24. A pool that held the funded
-/// windows alone would hold 2, and funds that followed the pool would charge sixteen windows.
+/// The maintenance pool is the attach shape's own count and the recovery of the largest sizing funds two read
+/// windows, on each kind. A plan of `ebs` and one of `hdd` hold 16 maintenance buffers of 262,144 bytes and fund
+/// two windows of that length; a plan of `nvme` holds 16 of 131,072 bytes and funds two of that length. Sixteen
+/// is the reads a warm load keeps outstanding at the most, under each kind's table of 16 and of 24. A pool that
+/// held the funded windows alone would hold 2, and funds that followed the pool would charge sixteen windows,
+/// which the start of this sizing does not hold beside its coverage.
 #[test]
 fn each_kind_s_plan_holds_sixteen_maintenance_buffers_and_funds_two_read_windows() {
-    let config = configured();
+    let config = Config {
+        keys_max: 1_834_944,
+        ..configured()
+    };
     for (kind, buffer) in [
         (DeviceKind::Ebs, 262_144),
         (DeviceKind::Hdd, 262_144),
@@ -6492,9 +6567,17 @@ fn the_recovery_s_two_bounds_fund_the_same_read_windows_at_each_window_length() 
         (262_144, 2, 524_288),
     ];
     for (buffer_bytes, count, funded) in rows {
-        assert_eq!(super::warm_windows(buffer_bytes), count, "{buffer_bytes}");
+        assert_eq!(
+            super::warm_windows(buffer_bytes, super::WARM_READS),
+            count,
+            "{buffer_bytes}"
+        );
         let funds = (funded, funded * 24);
-        assert_eq!(super::windows(buffer_bytes), funds, "{buffer_bytes}");
+        assert_eq!(
+            super::windows(buffer_bytes, super::WARM_READS),
+            funds,
+            "{buffer_bytes}"
+        );
     }
 }
 
@@ -6674,8 +6757,13 @@ fn warm_open(
     })
 }
 
+/// A sizing whose start holds the windows beside its coverage reads sixteen commands at a time, and the largest
+/// sizing two. The slot of 131,072 objects takes 51 commands behind the two reads of the root pair, which stand
+/// one behind the other: on a device that holds each command 10 ms that is two rounds and four of sixteen
+/// commands, 60 ms, where eight at a time take seven rounds behind the two, 90 ms, and two at a time 26, 280 ms.
+/// The slot of 32,800 objects takes 13 commands, seven rounds of two behind the two reads, 90 ms.
 #[test]
-fn a_warm_start_of_the_plan_reads_its_checkpoint_slot_in_commands_of_256_kib_two_at_a_time() {
+fn a_warm_start_of_the_plan_reads_its_checkpoint_slot_in_commands_of_256_kib_sixteen_at_a_time() {
     let config = Config {
         keys_max: 131_072,
         object_bytes: 1 << 10,
@@ -6689,15 +6777,33 @@ fn a_warm_start_of_the_plan_reads_its_checkpoint_slot_in_commands_of_256_kib_two
         (MetadataOutcome::Open, 53, 131_072),
         "{open:?}"
     );
-    assert!(open.micros <= 300_000, "{open:?}");
+    assert!(open.micros <= 7_000, "{open:?}");
     let slow = warm_open(&plan, &arena_of(&plan), sized, (10_000, 0..0));
     assert_eq!(
         (slow.outcome, slow.reads, slow.installed),
         (MetadataOutcome::Open, 53, 131_072),
         "{slow:?}"
     );
-    assert_eq!(slow.held, (2, 2), "{slow:?}");
-    assert!(slow.micros <= 300_000, "{slow:?}");
+    assert_eq!(slow.held, (16, 16), "{slow:?}");
+    assert!((60_000..=65_000).contains(&slow.micros), "{slow:?}");
+    let largest = Config {
+        keys_max: 1_834_944,
+        ..config.clone()
+    };
+    let least = planned(&largest).expect("the largest sizing plans");
+    let two = warm_open(
+        &least,
+        &arena_of(&least),
+        (config.volume_bytes, 32_800),
+        (10_000, 0..0),
+    );
+    assert_eq!(
+        (two.outcome, two.reads, two.installed),
+        (MetadataOutcome::Open, 15, 32_800),
+        "{two:?}"
+    );
+    assert_eq!(two.held, (2, 2), "{two:?}");
+    assert!((90_000..=95_000).contains(&two.micros), "{two:?}");
     let one = warm_open(&plan, &one_maintenance_buffer(&plan), sized, (10_000, 0..0));
     assert_eq!(
         (one.outcome, one.reads, one.installed),
@@ -6752,7 +6858,7 @@ fn a_unit_the_device_cannot_read_costs_its_rows_alone_in_a_command_of_64_units()
     let plan = planned(&config).expect("the sizing plans");
     let sized = (config.volume_bytes, 8_200);
     let lost = warm_open(&plan, &arena_of(&plan), sized, (1_000, 100..101));
-    assert_eq!(lost.held, (2, 2), "{lost:?}");
+    assert_eq!(lost.held, (16, 16), "{lost:?}");
     assert_eq!(lost.reads, 2 + 4 + 64 + 4, "{lost:?}");
     assert_eq!(lost.installed, 8_200 - 41, "{lost:?}");
     assert_eq!(lost.outcome, MetadataOutcome::Open, "{lost:?}");
@@ -7149,8 +7255,10 @@ fn one_owner_s_plan_admits_the_table_s_keys_at_one_tib_and_a_payload_past_two_ti
             assert!(!plans, "{object}: {keys} keys and {more} more plan");
         }
     }
-    let guard =
-        |payload| super::recovery(cpus(), 1, payload, 262_144).map(|limits| limits.input_bytes);
+    let guard = |payload| {
+        super::recovery(cpus(), 1, payload, (262_144, super::WARM_READS))
+            .map(|limits| limits.input_bytes)
+    };
     assert_eq!(guard(GUARD_PAYLOAD_UNITS), Ok((1 << 26) + 2 * 262_144));
     assert_eq!(
         guard(GUARD_PAYLOAD_UNITS + 1),
@@ -7521,7 +7629,8 @@ fn the_start_s_allowance_is_the_warm_terms_over_the_arena_s_own_charge_and_grows
         assert!(backing >= 19 * (2 << 20), "{backing}");
         let terms = |backing| {
             let fixed = (side.used(), backing, plan.place_bytes());
-            super::warm_terms(&layout, payload, guard, 262_144, fixed).expect("the terms")
+            super::warm_terms(&layout, payload, guard, (262_144, super::WARM_READS), fixed)
+                .expect("the terms")
         };
         assert_eq!(plan.allowance(), terms(backing).max(BUDGET), "{keys}");
         assert_eq!(BUDGET < terms(backing), past, "{keys}");
@@ -7582,7 +7691,12 @@ fn the_start_s_budget_holds_a_coverage_of_the_stated_entries_beside_a_plan_at_th
         let chained =
             SlotReader::estimate(&layout, (named, 0, &chain[..]), (&limits, 1), (262_144, 2));
         let chained = chained.expect("an estimate inside its type");
-        let guard = super::recovery(cpus(), entries, limits.payload_end as usize, 262_144);
+        let guard = super::recovery(
+            cpus(),
+            entries,
+            limits.payload_end as usize,
+            (262_144, super::WARM_READS),
+        );
         let guard = guard.expect("the plan's own guard").input_bytes;
         let mut side = EngineBudget::new(BUDGET);
         CapturePolicy::new(plan.capture, 0, &mut side).expect("the plan's side list alone");
@@ -8676,7 +8790,8 @@ fn the_start_s_allowance_holds_the_pool_s_lists_by_place_and_a_thirty_second_of_
     let backing = arena.expect("the arena validates").charge();
     let terms = |place| {
         let fixed = (side.used(), backing, place);
-        super::warm_terms(&layout, payload, guard, 262_144, fixed).expect("the terms")
+        super::warm_terms(&layout, payload, guard, (262_144, super::WARM_READS), fixed)
+            .expect("the terms")
     };
     assert_eq!(plan.allowance(), terms(place));
     assert!(

@@ -189,7 +189,8 @@ use crate::net::{
 };
 
 use crate::storage::checkpoint::{
-    PER_UNIT, READ_LEN, SlotReader, SuffixBounds, SuffixLimits, WINDOWS, removes_a_block,
+    PER_UNIT, READ_DEPTH, READ_LEN, SlotReader, SuffixBounds, SuffixLimits, WINDOWS,
+    removes_a_block,
 };
 use crate::storage::device::MAX_COMMAND;
 use crate::storage::page_coverage::loaded_within;
@@ -259,7 +260,11 @@ const ENGINE_WORDS: &str = "the engine budget is `engine_bytes`; the charge grow
     unused";
 /// The length of a packet receive buffer, a multiple of the record's chunk length.
 const BUFFER_BYTES: u32 = 16_384;
+/// The fewest reads a warm load keeps outstanding, which every plan funds.
 const WARM_READS: u64 = 2;
+/// The read counts [`Plan::of`] tries above [`WARM_READS`], most first. The first is the most reads a warm load
+/// keeps outstanding, for each of which the arena's maintenance pool holds a buffer.
+const WARM_READS_ABOVE: [u64; 3] = [READ_DEPTH as u64, 8, 4];
 const CHUNK: u32 = 8192;
 /// The plan's own bound on the writes that stand open at once, which it hands the rule: none, so the rule's
 /// count stands.
@@ -493,27 +498,28 @@ fn capture(slots: usize) -> CaptureConfig {
     }
 }
 
-/// The read windows the plan funds for a warm load at the attach shape's `buffer_bytes`: those of one
-/// [`READ_LEN`], and no fewer than [`WARM_READS`]. A warm load reads its checkpoint and its suffixes in windows
+/// The read windows the plan funds for a warm load of `reads` reads at the attach shape's `buffer_bytes`: those
+/// of one [`READ_LEN`], and no fewer than `reads`. A warm load reads its checkpoint and its suffixes in windows
 /// of one maintenance buffer and keeps a read outstanding for each funded window.
 ///
-/// The arena's maintenance pool holds more buffers than these: one for each of the 16 reads a warm load keeps
-/// outstanding at the most ([`AttachShape::maintenance`]). Sixteen funded windows of 262,144 bytes would charge
-/// 104,857,600 bytes to the start's budget, which a start at the coverage ceiling does not hold, so the plan
-/// funds these windows alone and the pool's other buffers, fourteen of 262,144 bytes, stand free through a
-/// planned owner's warm load.
-fn warm_windows(buffer_bytes: u32) -> usize {
-    (READ_LEN / u64::from(buffer_bytes)).max(WARM_READS) as usize
+/// The arena's maintenance pool holds a buffer for each of the 16 reads a warm load keeps outstanding at the
+/// most ([`AttachShape::maintenance`]). Sixteen funded windows of 262,144 bytes charge 104,857,600 bytes to the
+/// start's budget, which a start of the largest sizing at the coverage ceiling does not hold, so [`Plan::of`]
+/// funds the most reads of [`WARM_READS_ABOVE`] that the start's budget holds beside its coverage, and
+/// [`WARM_READS`] where it holds none of them. The pool's other buffers stand free through a planned owner's
+/// warm load.
+fn warm_windows(buffer_bytes: u32, reads: u64) -> usize {
+    (READ_LEN / u64::from(buffer_bytes)).max(reads) as usize
 }
 
 /// The recovery limits of a volume of `slots` slots and `payload` payload units, on `cpus`: room for the charges
-/// of the warm load's [`warm_windows`] of `buffer_bytes` each, and for its guard, which holds a bit for each slot and
-/// each payload unit in words of 64.
+/// of the [`warm_windows`] of `buffer_bytes` each that a warm load of `reads` reads takes, and for its guard,
+/// which holds a bit for each slot and each payload unit in words of 64.
 fn recovery(
     cpus: CpuSet,
     slots: usize,
     payload: usize,
-    buffer_bytes: u32,
+    (buffer_bytes, reads): (u32, u64),
 ) -> Result<RecoveryLimits, String> {
     let guard = (slots.div_ceil(64).checked_add(payload.div_ceil(64)))
         .and_then(|words| words.checked_mul(8));
@@ -523,7 +529,7 @@ fn recovery(
         )
     })?;
     let jobs = (WINDOWS + 2) as u32;
-    let (funded, output_bytes) = windows(buffer_bytes);
+    let (funded, output_bytes) = windows(buffer_bytes, reads);
     Ok(RecoveryLimits {
         cpus,
         helpers: 2,
@@ -539,11 +545,11 @@ fn recovery(
     })
 }
 
-/// Returns the input bytes beyond the guard and the output bytes that fund the warm load's [`warm_windows`] of
-/// `buffer_bytes` each.
-fn windows(buffer_bytes: u32) -> (usize, usize) {
+/// Returns the input bytes beyond the guard and the output bytes that fund the [`warm_windows`] of
+/// `buffer_bytes` each that a warm load of `reads` reads takes.
+fn windows(buffer_bytes: u32, reads: u64) -> (usize, usize) {
     let window = (buffer_bytes as usize).min(READ_LEN as usize);
-    let funded = warm_windows(buffer_bytes) * window;
+    let funded = warm_windows(buffer_bytes, reads) * window;
     (funded, funded.saturating_mul(24))
 }
 
@@ -551,7 +557,7 @@ fn warm_terms(
     layout: &Layout,
     payload: usize,
     guard: usize,
-    buffer_bytes: u32,
+    (buffer_bytes, reads): (u32, u64),
     (side, backing, place): (usize, usize, usize),
 ) -> Option<usize> {
     let entries = layout.entries as usize;
@@ -584,7 +590,7 @@ fn warm_terms(
     });
     let held = (
         u64::from(buffer_bytes).min(READ_LEN),
-        warm_windows(buffer_bytes),
+        warm_windows(buffer_bytes, reads),
     );
     let read = SlotReader::estimate(layout, (named, 0, &chain), (&limits, SHARDS), held).ok()?;
     let terms = (entries.checked_mul(WARM_AN_ENTRY))
@@ -926,11 +932,36 @@ impl Plan {
     ///   that passes the write share the command table leaves beside its read, metadata and reservation
     ///   commands, in the plan's words.
     /// - The wire's keys for a port or a client address [`Wire::new`] refuses.
+    ///
+    /// A plan funds the most reads of [`WARM_READS_ABOVE`] whose warm start's charges, as the plan counts them
+    /// for its allowance, leave the start's budget its coverage share, a part in [`COVERAGE_SHARE`], and
+    /// [`WARM_READS`] where none of them does (FUNDED-BESIDE-THE-COVERAGE). Those charges stay under the
+    /// budget's floor, so a plan of more reads has the allowance of the plan of [`WARM_READS`]. The plan counts
+    /// a window at about a quarter of the 25 bytes a byte that the attach charges for it, so the rule is the
+    /// plan's estimate, and a case holds the attach's own charge to that share at the largest sizing of each
+    /// count. A refusal is that of the plan of [`WARM_READS`].
     pub fn of(
         config: &Config,
         recovery: CpuSet,
         mapped: Option<&NvmeBinding>,
     ) -> Result<Self, Refused> {
+        let (least, _) = Self::reading(config, recovery, mapped, WARM_READS)?;
+        let room = BUDGET - BUDGET / COVERAGE_SHARE;
+        let funded = WARM_READS_ABOVE.into_iter().find_map(|reads| {
+            let (plan, charges) = Self::reading(config, recovery, mapped, reads).ok()?;
+            (charges <= room).then_some(plan)
+        });
+        Ok(funded.unwrap_or(least))
+    }
+
+    /// The plan [`Plan::of`] states, for a warm load that keeps `warm` reads outstanding, with the warm
+    /// start's charges that its allowance holds.
+    fn reading(
+        config: &Config,
+        recovery: CpuSet,
+        mapped: Option<&NvmeBinding>,
+        warm: u64,
+    ) -> Result<(Self, usize), Refused> {
         let kind = mapped.map_or(AttachShape::UNMAPPED, |entry| entry.kind);
         let flush_ns = AttachShape::suffix_flush_ns(kind);
         let uncertified = AttachShape::suffix_uncertified(kind);
@@ -1017,7 +1048,7 @@ impl Plan {
             nodes: node_zero(),
             // `watermarked` sets the watermarks, from figures the validated configuration states.
             maintenance: None,
-            recovery: self::recovery(recovery, slots, payload, shape.buffer_bytes)
+            recovery: self::recovery(recovery, slots, payload, (shape.buffer_bytes, warm))
                 .map_err(&sizing)?,
         };
         let storage = StorageConfig {
@@ -1076,16 +1107,14 @@ impl Plan {
         // `warm_terms` includes the charge measured by the first `CapturePolicy::new` call when sizing the
         // warm-start allowance.
         let fixed = (side.used(), backing, storage.place_bytes());
-        let terms = warm_terms(&layout, payload, guard, shape.buffer_bytes, fixed);
+        let terms = warm_terms(&layout, payload, guard, (shape.buffer_bytes, warm), fixed);
         let passes = pass_bytes(&layout);
-        let (Some(allowance), Some(headroom)) = (
-            terms.map(|terms| terms.max(BUDGET)),
-            passes.map(|pass| pass.max(BUDGET)),
-        ) else {
+        let (Some(charges), Some(headroom)) = (terms, passes.map(|pass| pass.max(BUDGET))) else {
             return Err(sizing(format!(
                 "a warm start's charges or a capture pass's for {slots} entries pass their type"
             )));
         };
+        let allowance = charges.max(BUDGET);
         let judged = CapturePolicy::new(capture, 0, &mut EngineBudget::new(allowance));
         judged.map_err(|error| sizing(format!("capture policy: {error:?}")))?;
         let budgets = (u64::try_from(allowance).ok())
@@ -1138,7 +1167,7 @@ impl Plan {
             )));
         }
         planned.wired().map_err(refused(&WIRE))?;
-        Ok(planned)
+        Ok((planned, charges))
     }
 
     /// Judges the endpoint's fixed memory against `arena` by the endpoint's own constructor: a peer for each

@@ -716,7 +716,7 @@ So the delta blocks bound what an owner takes in the long run:
   beside fills at a drive's pace is not in them.
 
 A restart behind a tenure that filled 16,387 blocks reads them again, on an
-EBS volume in 257 reads of 262,144 bytes, two outstanding. No device was read
+EBS volume in 257 reads of 262,144 bytes, two outstanding at the most keys. No device was read
 for this page. The agent gives a restart 60 seconds.
 
 So an owner that rolls under a steady load restarts about every 5 minutes,
@@ -754,8 +754,9 @@ trip.
 One part of that time follows from the plan. A warm start reads its
 checkpoint slot and the delta blocks behind it before it serves, in commands
 of the attach shape's length, 262,144 bytes on an EBS volume and a rotating
-disk and 131,072 on an NVMe device, two outstanding at the most
-(`WARM_READS`, `pools` and `recovery` in
+disk and 131,072 on an NVMe device, 16 outstanding at the most where the
+start budget holds their windows beside its coverage, and 2 at the most keys
+(`WARM_READS`, `WARM_READS_ABOVE`, `pools` and `recovery` in
 `crates/kestrike/src/host/plan.rs`). The plan's recovery share of 64 MiB a
 second is its one owner's, and these reads run outside a share of one owner
 (`IoShare::charges_load` in
@@ -771,15 +772,17 @@ the read grows with them.
 On a device that serves two commands side by side the read takes the count
 of commands times the answer time, over two: for the 700 commands 0.35 s
 where the device answers 262,144 bytes in 1 ms, and 3.5 s where it takes
-10 ms. A share that its host divides over more than one owner charges these
+10 ms. A sizing whose plan funds 16 reads takes a sixteenth of its count's
+time on a device that serves 16 side by side. A share that its host divides over more than one owner charges these
 reads, and a part of 64 MiB a second admits the 183,328,768 bytes in 2.7 s.
 Two commands keep up with that part on a device that answers 262,144 bytes
 inside 7.8 ms, so the charge lengthens the read on such a device and leaves
 it as it is on a slower one. The delta blocks add at most 67,121,152 bytes
 in 257 commands of the same kind, and the commands at and behind the
 journal's first unwritten block are issued a second time.
-`host::plan::tests::a_warm_start_of_the_plan_reads_its_checkpoint_slot_in_commands_of_256_kib_two_at_a_time`
-holds the commands' count and the two outstanding for 131,072 objects on a
+`host::plan::tests::a_warm_start_of_the_plan_reads_its_checkpoint_slot_in_commands_of_256_kib_sixteen_at_a_time`
+holds the commands' count and the 16 outstanding for 131,072 objects, with
+the 2 of the largest sizing, on a
 simulated device that holds each command 1 ms and 10 ms, and
 `host::plan::tests::a_warm_start_of_the_plan_s_one_owner_reads_in_its_commands_time_on_the_device`
 holds that the read ends inside the time its commands take one behind
@@ -1096,7 +1099,8 @@ whose record names a standby.
   on a pass at its open, and 300 s behind a warm start that spends none.
 - **The read of a warm start:** one command for each 64 units of the
   checkpoint slot, at 41 residents a unit, and up to 257 commands more for
-  the delta blocks, two outstanding: the count of commands times the
+  the delta blocks, two outstanding on an owner whose `keys_max` is the
+  most, as each row's is: the count of commands times the
   device's answer time, over two.
 - **The supervisor's wait:** none behind a tenure of 50 seconds or longer,
   and 1 second behind a shorter one, which an owner of more than 327

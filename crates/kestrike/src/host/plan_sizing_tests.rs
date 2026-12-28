@@ -1489,16 +1489,20 @@ fn the_sizing_page_states_the_plan_s_figures() {
     let (long, short, unit) = (u64::from(pool.buffer_len), u64::from(nvme), IO_UNIT as u64);
     let recovery = plan.storage.volume().recovery;
     let share = recovery.io;
-    // The pool holds a buffer for each of the 16 reads a warm load keeps outstanding at the most, and the plan
-    // funds two windows of them, 24 output bytes for each input byte.
+    // The pool holds a buffer for each of the 16 reads a warm load keeps outstanding at the most. The plan funds
+    // a window for each of them where its start holds the windows beside its coverage, as this sizing's does,
+    // and two at the most keys, 24 output bytes for each input byte.
     let funded = recovery.output_bytes / 24 / pool.buffer_len as usize;
+    let widest = planned(&configured(volumes[0].0, keys[0], 4096, ENGINE_BYTES).unwrap());
+    let least = widest.storage.volume().recovery.output_bytes / 24 / pool.buffer_len as usize;
     assert_eq!(
-        (pool.count, funded, share.interval, share.owners),
-        (16, 2, 1_000_000, 1)
+        (pool.count, funded, least, share.interval, share.owners),
+        (16, 16, 2, 1_000_000, 1)
     );
     page.states(&format!(
         "in commands of the attach shape's length, {} bytes on an EBS volume and a rotating disk and {} \
-         on an NVMe device, two outstanding at the most",
+         on an NVMe device, {funded} outstanding at the most where the start budget holds their windows beside \
+         its coverage, and {least} at the most keys",
         grouped(long),
         grouped(short)
     ));
@@ -1544,7 +1548,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
     let (journal, commands) = (delta * unit, (delta * unit).div_ceil(long));
     page.states(&format!(
         "A restart behind a tenure that filled {} blocks reads them again, on an EBS volume in {commands} reads of \
-         {} bytes, two outstanding.",
+         {} bytes, two outstanding at the most keys.",
         grouped(delta),
         grouped(long)
     ));
