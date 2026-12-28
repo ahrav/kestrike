@@ -2716,6 +2716,393 @@ fn commands_of(len: usize) -> usize {
     record.next_multiple_of(IO_UNIT).div_ceil(BUFFER as usize)
 }
 
+const AROUND: u8 = 0xEE;
+
+/// `in_place` specifies whether the fill retains the packet reference after `lend` succeeds.
+fn lend_edged<'s, 'a>(
+    dev: &mut Device<'s, 'a>,
+    fill: &mut WritableFill<'s, 'a, TestPlatform>,
+    packet: &super::device::Buffer<'a>,
+    (at, fragment): (usize, &[u8]),
+    (front, in_place): (usize, bool),
+) {
+    let place = fill.received();
+    let checksum = Crc32c::detect().checksum(fragment);
+    let source = packet.source(at..at + fragment.len()).unwrap();
+    // SAFETY: the case reads the packet through references it makes after the fill's calls returned.
+    let mut piece = unsafe { source.hold_edged(front as u32) }.unwrap();
+    let mut out = Vec::with_capacity(16);
+    for round in 0.. {
+        assert!(round < 64, "the fill takes the fragment");
+        match fill.lend(&mut dev.volume, piece, checksum, &mut ample_io()) {
+            Ok(()) => break,
+            Err((held, ReceiveError::TableFull | ReceiveError::PoolExhausted)) => piece = held,
+            Err((_, error)) => panic!("lend refused {error:?}"),
+        }
+        step(&mut dev.volume, &dev.control, &mut out);
+        out.clear();
+    }
+    assert_eq!(
+        packet.device_held(),
+        in_place,
+        "the piece at {place}: the fill keeps the reference of a packet it reads in place"
+    );
+    assert!(fill.verified(place, checksum), "the piece at {place}");
+}
+
+fn lend_framed<'s, 'a>(
+    dev: &mut Device<'s, 'a>,
+    buffers: &'a super::device::BufferArena<TestPlatform>,
+    fill: &mut WritableFill<'s, 'a, TestPlatform>,
+    fragment: &[u8],
+    (front, around, in_place): (usize, u8, bool),
+) -> super::device::Buffer<'a> {
+    let mut packet = buffers
+        .acquire(super::device::PoolKind::ReadResponse)
+        .unwrap();
+    let at = IO_UNIT + front;
+    packet.bytes_mut().fill(around);
+    packet.bytes_mut()[at..at + fragment.len()].copy_from_slice(fragment);
+    lend_edged(dev, fill, &packet, (at, fragment), (front, in_place));
+    packet
+}
+
+/// Lends `payload` as its PUT DATA frames lay it: the first fragment of several behind a pad of the record's header length, every other from its packet's second unit on.
+fn lend_frames<'s, 'a>(
+    dev: &mut Device<'s, 'a>,
+    buffers: &'a super::device::BufferArena<TestPlatform>,
+    fill: &mut WritableFill<'s, 'a, TestPlatform>,
+    payload: &[u8],
+    around: u8,
+) -> Vec<super::device::Buffer<'a>> {
+    let fragments = cut(payload.len(), fill.lends(&dev.volume).unwrap());
+    let several = fragments.len() > 1;
+    let header = header_bytes(payload.len() as u64, CHUNK) as usize;
+    let mut packets = Vec::new();
+    for (n, range) in fragments.into_iter().enumerate() {
+        let front = if n == 0 && several { header } else { 0 };
+        let laid = (front, around, several);
+        packets.push(lend_framed(dev, buffers, fill, &payload[range], laid));
+    }
+    super::volume_fixture::receive_all(fill, &mut dev.volume, &dev.control, &[], 1);
+    packets
+}
+
+#[test]
+fn a_fill_lent_as_its_frames_lie_stores_the_copying_road_s_bytes_and_reads_each_packet_in_place() {
+    frames_store_the_copying_road_s_bytes(false);
+}
+
+#[test]
+fn a_fill_lent_as_its_frames_lie_sends_no_header_s_unit_apart_where_the_driver_has_such_a_queue() {
+    frames_store_the_copying_road_s_bytes(true);
+}
+
+fn frames_store_the_copying_road_s_bytes(apart: bool) {
+    let lengths = [
+        8_192, 15_743, 241_011, 8_076, 16_264, 16_265, 20_355, 20_356, 32_639, 32_640, 32_641,
+    ];
+    let last = |len: usize| {
+        cut(len, first_chunk_end(len))
+            .last()
+            .map(|range| range.len())
+    };
+    assert_eq!(
+        (
+            [16_264, 32_640].map(|len| header_bytes(len as u64, CHUNK) as usize + len),
+            [16_265, 20_355, 20_356, 32_640].map(last),
+        ),
+        (
+            [BUFFER as usize, 2 * BUFFER as usize],
+            [
+                Some(1),
+                Some(IO_UNIT - 1),
+                Some(IO_UNIT),
+                Some(CHUNK as usize)
+            ],
+        ),
+        "premise: two records end at a command's end, and last fragments hold one byte, a unit less one, one unit and two"
+    );
+    let fixed = header_bytes(0, CHUNK) as usize - 4;
+    {
+        let config = StorageConfig {
+            body_cap: 241_011,
+            ..wide_config(8, 512)
+        };
+        let storage = wide_from(2, &config);
+        let buffers = arena_with(32, 4);
+        let mut dev = Device::new(&storage, &buffers);
+        dev.control.set_apart(apart);
+        for (n, len) in lengths.into_iter().enumerate() {
+            let (copied, lent) = (key(2 * n as u8 + 1), key(2 * n as u8 + 2));
+            let payload = bytes(len, 140 + n as u64);
+            let mut fill = reserve(&storage, &copied, 0, len).unwrap();
+            super::volume_fixture::receive_all(
+                &mut fill,
+                &mut dev.volume,
+                &dev.control,
+                &payload,
+                1 << 20,
+            );
+            settle(&mut dev.volume, &dev.control);
+            assert_eq!(
+                first_difference_from_the_encoded_record(&storage, &dev, &fill, copied, &payload),
+                None,
+                "len {len}, apart {apart}: the copying road"
+            );
+            let by_copy = extent(&storage, &dev.control, locator_of(&storage, &fill));
+            fill.abort();
+            let commands = super::volume_fixture::writes(&dev.control);
+            let before = dev.volume.report();
+            let mut fill = reserve(&storage, &lent, 0, len).unwrap();
+            let packets = lend_frames(&mut dev, &buffers, &mut fill, &payload, AROUND);
+            let several = packets.len() > 1;
+            let sent = super::volume_fixture::writes(&dev.control) - commands;
+            settle(&mut dev.volume, &dev.control);
+            assert_eq!(
+                first_difference_from_the_encoded_record(&storage, &dev, &fill, lent, &payload),
+                None,
+                "len {len}, apart {apart}: the frames"
+            );
+            let by_lend = extent(&storage, &dev.control, locator_of(&storage, &fill));
+            assert!(
+                by_copy[fixed..] == by_lend[fixed..],
+                "len {len}, apart {apart}: the chunk table, the payload and the padding"
+            );
+            let after = dev.volume.report();
+            let lists = if several { commands_of(len) as u64 } else { 0 };
+            assert_eq!(
+                (
+                    sent,
+                    after.write_lists - before.write_lists,
+                    after.write_lists_copied - before.write_lists_copied
+                ),
+                (commands_of(len), lists, 0),
+                "len {len}, apart {apart}: one command a segment, the header's unit in the first segment's, each a list of packets and none copied"
+            );
+            if several {
+                let header = header_bytes(len as u64, CHUNK) as usize;
+                assert!(
+                    packets[0].bytes()[IO_UNIT..IO_UNIT + header] == by_lend[..header],
+                    "len {len}, apart {apart}: the first packet's pad holds the record's header"
+                );
+                let body = last(len).unwrap();
+                let (end, unit) = (IO_UNIT + body, (IO_UNIT + body).next_multiple_of(IO_UNIT));
+                let packet = packets[packets.len() - 1].bytes();
+                assert!(
+                    packet[IO_UNIT..end] == payload[len - body..]
+                        && packet[end..unit].iter().all(|&byte| byte == 0)
+                        && packet[unit..].iter().all(|&byte| byte == AROUND),
+                    "len {len}, apart {apart}: the last body as it came, zeros to its unit's end, and the packet's rest as it lay"
+                );
+            }
+            assert!(
+                packets.iter().all(|packet| !packet.device_held()),
+                "len {len}, apart {apart}: every reference returned at its write's terminal"
+            );
+            let lease = fill
+                .publish(&mut dev.volume, u64::MAX, TRIES, &mut budget())
+                .unwrap();
+            assert!(dev.read(&lease) == payload, "len {len}, apart {apart}");
+            drop((lease, packets));
+            retire_all(&storage, &[copied, lent]);
+        }
+    }
+}
+
+#[test]
+fn a_first_packet_s_pad_reaches_no_stored_byte() {
+    let storage = wide(2, 8);
+    let buffers = arena_with(8, 4);
+    let mut dev = Device::new(&storage, &buffers);
+    let len = 2 * BUFFER as usize + 6000;
+    let payload = bytes(len, 151);
+    let fixed = header_bytes(0, CHUNK) as usize - 4;
+    let mut stored: Vec<Vec<u8>> = Vec::new();
+    for (n, around) in [0x00, 0x5A, 0xFF].into_iter().enumerate() {
+        let k = key(n as u8 + 1);
+        let mut fill = reserve(&storage, &k, 0, len).unwrap();
+        let packets = lend_frames(&mut dev, &buffers, &mut fill, &payload, around);
+        settle(&mut dev.volume, &dev.control);
+        assert_eq!(
+            first_difference_from_the_encoded_record(&storage, &dev, &fill, k, &payload),
+            None,
+            "a pad of {around:#04x}"
+        );
+        stored.push(extent(&storage, &dev.control, locator_of(&storage, &fill)));
+        let lease = fill
+            .publish(&mut dev.volume, u64::MAX, TRIES, &mut budget())
+            .unwrap();
+        assert!(dev.read(&lease) == payload, "a pad of {around:#04x}");
+        drop((lease, packets));
+        retire_all(&storage, &[k]);
+    }
+    assert!(
+        stored
+            .iter()
+            .all(|record| record[fixed..] == stored[0][fixed..]),
+        "the chunk table, the payload and the padding are the same under each pad"
+    );
+}
+
+#[test]
+fn a_second_reference_on_an_edged_packet_sends_its_fragment_by_the_copy_and_writes_no_edge() {
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Second {
+        AtTheFirstLend,
+        AheadOfTheSeal,
+        AtTheLastLend,
+    }
+    let storage = wide(2, 8);
+    let buffers = arena_with(8, 4);
+    let mut dev = Device::new(&storage, &buffers);
+    let len = 2 * BUFFER as usize + 6000;
+    let header = header_bytes(len as u64, CHUNK) as usize;
+    let arms = [
+        Second::AtTheFirstLend,
+        Second::AheadOfTheSeal,
+        Second::AtTheLastLend,
+    ];
+    for (n, second) in arms.into_iter().enumerate() {
+        let k = key(n as u8 + 1);
+        let payload = bytes(len, 160 + n as u64);
+        let before = dev.volume.report();
+        let mut fill = reserve(&storage, &k, 0, len).unwrap();
+        let fragments = cut(len, fill.lends(&dev.volume).unwrap());
+        let (count, body) = (fragments.len(), fragments[fragments.len() - 1].len());
+        let mut packets = Vec::new();
+        let mut other = None;
+        for (i, range) in fragments.into_iter().enumerate() {
+            let fragment = &payload[range];
+            let front = if i == 0 { header } else { 0 };
+            let at = IO_UNIT + front;
+            let mut packet = buffers
+                .acquire(super::device::PoolKind::ReadResponse)
+                .unwrap();
+            packet.bytes_mut().fill(AROUND);
+            packet.bytes_mut()[at..at + fragment.len()].copy_from_slice(fragment);
+            let refused = match second {
+                Second::AtTheFirstLend => i == 0,
+                Second::AheadOfTheSeal => false,
+                Second::AtTheLastLend => i == count - 1,
+            };
+            if refused {
+                other = Some(packet.source(0..16).unwrap().hold().unwrap());
+            }
+            lend_edged(&mut dev, &mut fill, &packet, (at, fragment), (front, true));
+            if second == Second::AheadOfTheSeal && i == 0 {
+                other = Some(packet.source(0..16).unwrap().hold().unwrap());
+            }
+            packets.push(packet);
+        }
+        super::volume_fixture::receive_all(&mut fill, &mut dev.volume, &dev.control, &[], 1);
+        settle(&mut dev.volume, &dev.control);
+        assert_eq!(
+            first_difference_from_the_encoded_record(&storage, &dev, &fill, k, &payload),
+            None,
+            "{second:?}"
+        );
+        let lay = |bytes: &[u8]| bytes.iter().all(|&byte| byte == AROUND);
+        let copied = dev.volume.report().write_lists_copied - before.write_lists_copied;
+        assert_eq!(
+            (
+                lay(&packets[0].bytes()[IO_UNIT..IO_UNIT + header]),
+                lay(&packets[count - 1].bytes()[IO_UNIT + body..]),
+                copied
+            ),
+            match second {
+                Second::AtTheFirstLend => (true, false, 0),
+                Second::AheadOfTheSeal => (true, false, 1),
+                Second::AtTheLastLend => (false, true, 0),
+            },
+            "{second:?}: whether the pad and the last unit's rest lie as they came, and the lists the volume copied"
+        );
+        let lease = fill
+            .publish(&mut dev.volume, u64::MAX, TRIES, &mut budget())
+            .unwrap();
+        assert!(dev.read(&lease) == payload, "{second:?}");
+        drop((lease, other, packets));
+        retire_all(&storage, &[k]);
+    }
+}
+
+#[test]
+fn a_packet_that_another_fill_s_command_reads_takes_no_header_into_its_pad() {
+    let storage = wide(2, 8);
+    let buffers = arena_with(16, 4);
+    let mut dev = Device::new(&storage, &buffers);
+    dev.volume.replaced();
+    let crc = Crc32c::detect();
+    let len = 2 * BUFFER as usize + 6000;
+    let (header, first) = (
+        header_bytes(len as u64, CHUNK) as usize,
+        first_chunk_end(len),
+    );
+    let (ours, mut theirs) = (bytes(len, 170), bytes(len, 171));
+    let units = IO_UNIT..IO_UNIT + CHUNK as usize;
+    let mut shared = buffers
+        .acquire(super::device::PoolKind::ReadResponse)
+        .unwrap();
+    shared.bytes_mut().fill(AROUND);
+    shared.bytes_mut()[IO_UNIT + header..units.end].copy_from_slice(&ours[..first]);
+    theirs[first..first + CHUNK as usize].copy_from_slice(&shared.bytes()[units.clone()]);
+    let (k, other_key) = (key(1), key(2));
+    let mut other = reserve(&storage, &other_key, 0, len).unwrap();
+    let mut packets = Vec::new();
+    for (n, range) in cut(len, first).into_iter().enumerate() {
+        let fragment = &theirs[range.clone()];
+        let checksum = crc.checksum(fragment);
+        if n == 1 {
+            let piece = shared.source(units.clone()).unwrap().hold().unwrap();
+            let lent = other.lend(&mut dev.volume, piece, checksum, &mut ample_io());
+            assert!(lent.is_ok() && other.verified(range.start as u64, checksum));
+        } else {
+            let placed = (IO_UNIT, checksum);
+            packets.push(lend_one(&mut dev, &buffers, &mut other, fragment, placed));
+        }
+    }
+    assert_eq!(other.receive(&mut dev.volume, &[], &mut ample_io()), Ok(0));
+    assert!(
+        shared.device_held(),
+        "premise: the other fill's header command, which reads the shared packet, is out"
+    );
+    let mut fill = reserve(&storage, &k, 0, len).unwrap();
+    let piece = (IO_UNIT + header, &ours[..first]);
+    lend_edged(&mut dev, &mut fill, &shared, piece, (header, true));
+    assert!(
+        shared.bytes()[IO_UNIT..IO_UNIT + header] == [AROUND; 256][..header],
+        "the pad lies as it came while the other fill's command reads it"
+    );
+    for range in cut(len, first).into_iter().skip(1) {
+        let laid = (0, AROUND, true);
+        packets.push(lend_framed(
+            &mut dev,
+            &buffers,
+            &mut fill,
+            &ours[range],
+            laid,
+        ));
+    }
+    super::volume_fixture::receive_all(&mut fill, &mut dev.volume, &dev.control, &[], 1);
+    settle(&mut dev.volume, &dev.control);
+    assert_eq!(
+        (
+            first_difference_from_the_encoded_record(&storage, &dev, &fill, k, &ours),
+            first_difference_from_the_encoded_record(&storage, &dev, &other, other_key, &theirs),
+        ),
+        (None, None),
+        "both fills store the encoder's record"
+    );
+    for (fill, payload) in [(fill, ours), (other, theirs)] {
+        let lease = fill
+            .publish(&mut dev.volume, u64::MAX, TRIES, &mut budget())
+            .unwrap();
+        assert!(dev.read(&lease) == payload);
+    }
+    drop((shared, packets));
+    retire_all(&storage, &[k, other_key]);
+}
+
 #[test]
 fn an_ended_fill_s_references_return_at_the_volume_s_next_poll_and_the_drive_s_at_the_terminal() {
     let storage = wide(2, 8);

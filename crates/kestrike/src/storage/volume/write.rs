@@ -620,11 +620,13 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         self.write_segment(set, buffer, 0, true, None, Some(units))
     }
 
+    /// A full run returns `Err(piece)` with `piece` unchanged, even when `pad` is true. When the run has room and `pad` is true, `lend` returns `Err(piece)` if [`NicHold::pad_back`] fails.
     pub(crate) fn lend(
         &mut self,
         set: WriteSet,
         run: usize,
-        piece: NicHold<'a>,
+        mut piece: NicHold<'a>,
+        pad: bool,
     ) -> Result<(), NicHold<'a>> {
         if self.writes.get(set.slot, set.generation).is_none() {
             return Err(piece);
@@ -638,11 +640,18 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             return Err(piece);
         };
         let run = &mut self.lending.pairs[pair].runs[run];
-        if run.len() == run.capacity() {
+        if run.len() == run.capacity() || (pad && !piece.pad_back()) {
             return Err(piece);
         }
         run.push(piece);
         Ok(())
+    }
+
+    /// `front` returns `true` when the first piece of `set`'s first run accepts `header` into its front pad and extends to cover it. A missing pair or empty first run yields `false`.
+    pub(crate) fn front(&mut self, set: WriteSet, header: &[u8]) -> bool {
+        (self.lending.pair(set))
+            .and_then(|pair| self.lending.pairs[pair].runs[0].first_mut())
+            .is_some_and(|piece| piece.put_front(header))
     }
 
     pub(crate) fn unlend(&mut self, set: WriteSet, run: usize, buffer: &mut Buffer<'a>, at: usize) {
