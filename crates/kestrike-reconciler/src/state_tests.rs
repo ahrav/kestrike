@@ -511,7 +511,9 @@ fn a_reload_refuses_by_name_over_a_log_at_watermark_displaced_whose_marks_the_wa
     };
     put("watermark.displaced");
     let displaced = path.join("watermark.displaced");
-    let stood = fs::metadata(&displaced).unwrap().ino();
+    // A descriptor of the laid file, held across the reloads: a file laid in a removed one's place can take
+    // the inode number a look ahead of them read, and cannot take the number of a file that stands open.
+    let held = fs::File::open(&displaced).unwrap();
     let opened = State::open(&path);
     let refusal = opened
         .as_ref()
@@ -530,15 +532,14 @@ fn a_reload_refuses_by_name_over_a_log_at_watermark_displaced_whose_marks_the_wa
         "beside an empty watermark"
     );
     let left = (
-        fs::read(&displaced).ok().map(|held| held == THIRD),
-        fs::metadata(&displaced)
-            .ok()
-            .map(|meta| meta.ino() == stood),
+        fs::read(&displaced).ok().map(|read| read == THIRD),
+        laid(&displaced, &held),
     );
     assert_eq!(
         left,
-        (Some(true), Some(true)),
-        "the displaced name's file behind the open: its bytes and its inode"
+        (Some(true), Some((true, 1))),
+        "the displaced name's file behind the open: its bytes, and whether its name links the file laid \
+         there with its one name"
     );
     drop(log);
 
@@ -549,9 +550,15 @@ fn a_reload_refuses_by_name_over_a_log_at_watermark_displaced_whose_marks_the_wa
                  changed nothing";
     assert!(text.starts_with(named), "{text}");
     drop(log);
-    assert!(
-        fs::read(&displaced).unwrap() == THIRD,
-        "the entry behind the refusals"
+    let left = (
+        fs::read(&displaced).ok().map(|read| read == THIRD),
+        laid(&displaced, &held),
+    );
+    assert_eq!(
+        left,
+        (Some(true), Some((true, 1))),
+        "the entry behind the refusals: its bytes, and whether its name links the file laid there with \
+         its one name"
     );
     fs::remove_file(path.join(WATERMARK)).unwrap();
     put(WATERMARK);
