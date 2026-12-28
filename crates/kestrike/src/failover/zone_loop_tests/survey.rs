@@ -1278,7 +1278,11 @@ fn each_candidate_filter_excludes_its_host_and_names_its_blocker() {
         .collect();
     capped.census = census_of(&others);
     capped.listing.shards.extend((2..=7).map(shard_entry));
-    assert_eq!(blocker(&capped), (no_candidate, Some(Blocker::PerHostCap)));
+    let six = bounds_with(|config| config.standbys_per_host_max = 6);
+    assert_eq!(
+        state_of(&capped.plan_under(&six), 1),
+        (no_candidate, Some(Blocker::PerHostCap))
+    );
 
     let mut roles = Scene::standby_needs(1);
     roles
@@ -2761,7 +2765,10 @@ fn one_tick_reserves_a_host_up_to_its_limits_once_across_shards() {
     scene.census = census_of(&others);
     scene.listing.shards.extend((5..=9).map(shard_entry));
     scene.listing.host_roles_max = 64;
-    let bounds = bounds_with(|config| config.enroll_inflight_max = 64);
+    let bounds = bounds_with(|config| {
+        config.enroll_inflight_max = 64;
+        config.standbys_per_host_max = 6;
+    });
     let plan = scene.plan_under(&bounds);
     assert_eq!(reserves(&plan), [(1, 12)]);
 }
@@ -2975,8 +2982,9 @@ fn census_entries_of_shards_outside_the_directory_count_against_host_limits() {
         .map(|n| (shard_record(n, OWNER, None), 12))
         .collect();
     capped.census = census_of(&others);
+    let six = bounds_with(|config| config.standbys_per_host_max = 6);
     assert_eq!(
-        state_of(&capped.plan(), 1),
+        state_of(&capped.plan_under(&six), 1),
         (ShardState::NoCandidate, Some(Blocker::PerHostCap))
     );
     let mut outside = Scene::standby_needs(1);
@@ -12319,8 +12327,8 @@ fn a_host_past_the_standby_limit_by_its_displaced_designations_reclaims_up_to_th
 }
 
 /// A re-reservation of the host's own census entry at a bumped target adds no entry, so the host's displaced
-/// designations do not count against it. Host 16 holds five entries, shard 1's at a stale target, and two
-/// designations whose census entries name host 12.
+/// designations do not count against it. Host 16 holds one entry fewer than the limit, shard 1's at a stale target,
+/// and two designations whose census entries name host 12.
 #[test]
 fn a_host_past_the_standby_limit_by_its_displaced_designations_re_reserves_its_own_entry() {
     let cap = bounds_with(|_| {}).config().standbys_per_host_max;
@@ -12348,8 +12356,8 @@ fn a_host_past_the_standby_limit_by_its_displaced_designations_re_reserves_its_o
     assert_eq!(reserves(&plan), [(1, 16)], "{:?}", plan.shards);
 }
 
-/// One plan holds a reclaim and a new entry for host 16 in either queue order. With four entries both fit under a
-/// limit of six. With five the reclaim takes the sixth and the new shard, whose best candidate is 16 through its
+/// One plan holds a reclaim and a new entry for host 16 in either queue order. With two entries fewer than the limit
+/// both fit. With one fewer the reclaim takes the last place and the new shard, whose best candidate is 16 through its
 /// live attach, reserves another host.
 #[test]
 fn a_reclaim_and_a_new_entry_of_one_host_share_the_standby_limit_in_either_order() {
