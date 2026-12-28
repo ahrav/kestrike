@@ -29,7 +29,7 @@ use super::dataplane::{
     stations, stop_functions, stop_port,
 };
 use super::dataplane_tests::{COVERS, MOUNTS, UNSHOWN, bound, host, mappings};
-use super::dma::{DmaPolicy, DmaReport};
+use super::dma::{DmaObserved, DmaPolicy, DmaReport, IovaMode};
 use super::ena::{EnaPort, Llq, PortError, PortReading, Unclosed};
 use super::ena_reset_log_tests::dpdk_lines_leave_standard_error;
 use super::env::{EnvConfig, EnvError, Environment, Reservation, Unfinished};
@@ -424,6 +424,8 @@ struct Scripted {
     custody: Custody,
     /// How often the start in hand read the port at the claimed address: the reading at the environment's stage is the first, the bring-up's reading ahead of the attach the second, and the attach's own the third.
     readings: u32,
+    /// How often this process's starts read the host's posture ahead of an arena.
+    observations: u32,
     /// The expired watchdog under [`Plant::ExpiryUnheeded`].
     unheeded: Option<Watchdog>,
 }
@@ -562,6 +564,15 @@ impl Stages<TestPlatform> for Scripted {
         (!self.script.plants(Plant::Coreless)).then_some(CORE)
     }
 
+    fn observed(&mut self) -> DmaObserved {
+        // The physical-address posture is the host's, so it stands on the scripted DMA port from the start's first read of the port on, ahead of the registration's.
+        if self.script.physical.get() {
+            self.fake.physical();
+        }
+        self.observations += 1;
+        DmaObserved::read(&self.fake)
+    }
+
     fn arena(
         &mut self,
         config: &ValidatedBufferConfig,
@@ -659,15 +670,12 @@ impl Stages<TestPlatform> for Scripted {
         if self.script.up(Stage::Registration) {
             return Err(refused(RegistrationStep::Mode));
         }
-        // The physical-address posture is the host's, and the start's own words admit it.
+        // The physical-address posture is the host's: it stands on the scripted DMA port since the start's read ahead of its arena, and the start's own words admit it.
         let physical = self.script.physical.get();
         let admitted = DmaPolicy {
             allow_no_iommu: physical,
         };
         assert_eq!(policy, admitted);
-        if physical {
-            self.fake.physical();
-        }
         let unfinished = Plant::Late(ReleaseStage::EnvironmentFinish);
         if self.script.plants(Plant::RetainedRegistration) || self.script.plants(unfinished) {
             let cleanup = Call::ExtmemUnregister;
@@ -786,7 +794,7 @@ impl Stages<TestPlatform> for Scripted {
             return Err(MempoolError::Native(libc::ENOMEM));
         }
         budget
-            .charge(POOL_CHARGES[0])
+            .charge(PacketMempool::ARENA_CHARGE)
             .map_err(MempoolError::Budget)?;
         all_free(arena, PoolKind::PacketHeader, Stage::HeaderPool);
         // SAFETY: as for the receive pool's mock: the assertion above shows every buffer of the header kind free, and the returned pool borrows the arena.
@@ -811,9 +819,9 @@ impl Stages<TestPlatform> for Scripted {
         if self.script.up(Stage::PayloadPool) {
             return Err(MempoolError::Count);
         }
-        budget
-            .charge(POOL_CHARGES[1])
-            .map_err(MempoolError::Budget)?;
+        // A count of no descriptor has no size by the native pool's own function: the stage refuses it as the native pool does, ahead of its charge and of the check of the fixture's count.
+        let charge = PacketMempool::payload_charge(descriptors).ok_or(MempoolError::Count)?;
+        budget.charge(charge).map_err(MempoolError::Budget)?;
         assert_eq!(descriptors, config().descriptors);
         // SAFETY: the returned pool borrows the arena, so it and every handle made through it end ahead of the arena's release and of its drop.
         let mock = unsafe { mock::payload_pool_over(arena, descriptors) };
@@ -831,7 +839,7 @@ impl Stages<TestPlatform> for Scripted {
             return Err(MempoolError::Kind);
         }
         budget
-            .charge(POOL_CHARGES[2])
+            .charge(PacketMempool::ARENA_CHARGE)
             .map_err(MempoolError::Budget)?;
         let mock = self.receive.take().expect("the view stage made the mock");
         // The mock is used only over the arena it was made over: its pool is the one this view holds. A mock that an earlier view stage cached over another arena is refused here, ahead of any use. The comparison of the two pools' addresses is sound because the mock's leaked state holds the anchor that owns its arena's pool records: they stay allocated at their address for as long as the mock exists, through that arena's release, so no other arena's pool can stand there.
@@ -1346,8 +1354,11 @@ pub(super) fn config() -> DataplaneConfig<'static> {
 /// What the scripted body charges the budget it is lent.
 const BODY_CHARGE: usize = 7;
 
-/// `POOL_CHARGES` lists byte charges in header, payload, and receive pool order.
-const POOL_CHARGES: [usize; 3] = [3, 5, 11];
+/// What the scripted payload pool charges for the fixture's `descriptors` descriptors: the bytes the native payload pool charges, by its own function. The scripted header and receive pools charge the native arena pool's own figure, so a scripted start charges for its three pools what a native one does.
+fn payload_charge(descriptors: u32) -> usize {
+    let charge = PacketMempool::payload_charge(descriptors);
+    charge.expect("a payload pool of at least one descriptor")
+}
 
 /// One process's scripted stages, its caller's stage and its supervisor.
 pub(super) struct Process {
@@ -1392,6 +1403,7 @@ impl Process {
                 armed: 0,
                 custody: Custody::default(),
                 readings: 0,
+                observations: 0,
                 unheeded: None,
             },
             caller: Caller {
@@ -1804,21 +1816,23 @@ fn planted(stage: Stage) -> StartError<Refused> {
 /// A start whose `stage` the script fails, under `plant`: [`refused_start`]
 /// with the error the script plants at that stage.
 fn failed_start(stage: Stage, plant: Option<Plant>) {
-    refused_start(stage, Some(stage), plant, planted(stage));
+    let process = Process::new();
+    refused_start(process, stage, Some(stage), plant, planted(stage));
 }
 
-/// A start that ends at `stage` with `refused`, where the script fails
+/// The one start of `process`, which made none before, that ends at `stage`
+/// with `refused`, where the script fails
 /// `fail` under `plant`: the error names the stage, which is the last
 /// one called; the release then runs to its end over exactly what the start
 /// acquired, in order, so the arena is released, with its one unmap, and
 /// the environment finished; and nothing asks for containment.
 fn refused_start(
+    mut process: Process,
     stage: Stage,
     fail: Option<Stage>,
     plant: Option<Plant>,
     refused: StartError<Refused>,
 ) {
-    let mut process = Process::new();
     let (ended, log) = process.served(fail, plant);
     let error = ended.body.expect_err("the start failed");
     assert_eq!(error, refused);
@@ -1898,7 +1912,7 @@ fn negative_control_a_release_that_keeps_a_pool_fails_the_failed_start_at_the_ar
 fn a_start_whose_recovery_worker_cannot_start_is_refused_at_its_burst_stage_ahead_of_its_body() {
     let unwatched = StartError::Burst(BurstError::Watch);
     let plant = Some(Plant::NoRecoveryWorker);
-    refused_start(Stage::Burst, None, plant, unwatched);
+    refused_start(Process::new(), Stage::Burst, None, plant, unwatched);
 }
 
 /// The bring-up cases' configuration under a policy that admits a host with
@@ -2985,6 +2999,179 @@ fn a_start_without_a_core_or_a_valid_configuration_reaches_no_stage() {
     assert_eq!(ended.release, Ok(super::ReleaseReport::default()));
     assert_eq!(log, []);
     assert!(!process.latched());
+}
+
+/// A start whose DMA policy admits no address mode on the host's observed
+/// posture is refused ahead of every stage, with what it read. The scripted
+/// host stands in the no-IOMMU posture: physical addresses, no guest IOMMU
+/// and VFIO in no-IOMMU mode. The bring-up cases' policy allows no such
+/// host, so the registration's rule admits neither address mode there. The
+/// start returns the refusal that names no stage, with both observations.
+/// It calls no stage, so no environment probes a device; nothing is
+/// mapped; the release has nothing to run; and the process's one
+/// environment stays unspent. With the port back in the IOMMU posture, a
+/// second start in the same process is therefore no second start: it
+/// reaches its body and releases in order.
+///
+/// The case rejects a start that first holds its policy to the posture at
+/// its registration: its log then holds the arena's, the environment's and
+/// the registration's stages ahead of the registration's refusal at its
+/// mode step, and the process is latched. It rejects a refusal that keeps
+/// the start's reservation: the second start then reads
+/// [`StartError::Second`].
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_dma_policy_that_admits_no_address_mode_refuses_the_start_ahead_of_every_stage() {
+    let mut process = Process::new();
+    // The posture stands on the scripted DMA port itself, under the bring-up cases' policy: the script's own cell would hold the start to a policy that admits the posture.
+    process.stages.fake.physical();
+    let (ended, log) = process.served(None, None);
+    let refused = ended.body.expect_err("the policy admits no address mode");
+    assert_eq!(log, [], "no stage ran ahead of the refusal {refused:?}");
+    let memory = process.memory.as_ref().expect("the start ran");
+    assert!(memory.all().is_empty(), "nothing was mapped");
+    assert!(
+        !process.latched(),
+        "the process's one environment is unspent"
+    );
+    let forbidden = StartError::Dma(DmaObserved {
+        guest_iommu: Some(false),
+        vfio_no_iommu: Some(true),
+    });
+    assert_eq!(forbidden.stage(), None);
+    assert_eq!(refused, forbidden);
+    assert_eq!(ended.release, Ok(ReleaseReport::default()));
+    assert_eq!(process.stages.observations, 1, "one read of the posture");
+    // The port back in the IOMMU posture: VA, a guest IOMMU, VFIO out of no-IOMMU mode.
+    process
+        .stages
+        .fake
+        .observe(IovaMode::Va, Some(true), Some(false));
+    let (second, log) = process.served(None, None);
+    second
+        .body
+        .expect("the refusal gave the process's one environment back");
+    let down = DOWN.map(|(stage, _)| stage);
+    assert_eq!(released(second.release), down);
+    let calls = UP.map(Step::Up).into_iter().chain(down.map(Step::Down));
+    let calls: Vec<_> = calls.collect();
+    assert_eq!(log, calls, "the second start runs and releases in order");
+}
+
+/// The control of the case above, on the registration. What the start
+/// reads ahead of its arena admits an address mode: a guest IOMMU, and
+/// VFIO out of no-IOMMU mode. The environment's effective mode is one the
+/// rule refuses there, physical addresses. The start runs its arena, its
+/// environment and its registration, and ends at the registration's own
+/// check of the mode. Its release runs to its end as that of a start
+/// refused at its registration does: the stop of the functions the
+/// environment was allowed, the environment's finish and the arena's
+/// release.
+///
+/// The case rejects a start that takes its read ahead of the arena for the
+/// registration's check of the effective mode: it would register under an
+/// address mode the rule refuses.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_posture_the_start_s_first_read_admits_is_still_held_to_the_registration_s_rule() {
+    let process = Process::new();
+    // A guest IOMMU and VFIO out of no-IOMMU mode, which admit VA, under an environment that chose PA.
+    process
+        .stages
+        .fake
+        .observe(IovaMode::Pa, Some(true), Some(false));
+    // The script fails no stage: the refusal is the registration's own.
+    let mode = StartError::Registration(refused(RegistrationStep::Mode));
+    refused_start(process, Stage::Registration, None, None, mode);
+}
+
+/// The registration reads the host's posture itself: what the start read
+/// ahead of its arena is not what its registration is held to. A start on
+/// the IOMMU posture passes its first read. Inside its arena's stage, so
+/// behind that read, the scripted DMA port changes one reading and keeps
+/// virtual addresses: VFIO turns to no-IOMMU mode in one start, and the
+/// IOMMU class becomes unreadable in the other. Each start ends at the
+/// registration's own check of the mode, behind its arena and its
+/// environment, and releases as a start refused at its registration does.
+///
+/// The case rejects a registration that is handed the start's first
+/// reading in place of its own read: that start registers under a posture
+/// the rule refuses.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_posture_that_changes_behind_the_start_s_first_read_is_refused_at_the_registration() {
+    let changed = [(Some(true), Some(true)), (None, Some(false))];
+    for (guest_iommu, vfio_no_iommu) in changed {
+        let mut process = Process::new();
+        let port = process.stages.fake.clone();
+        process.stages.inside_arena = Some(Box::new(move || {
+            port.observe(IovaMode::Va, guest_iommu, vfio_no_iommu);
+        }));
+        // The script fails no stage: the refusal is the registration's own.
+        let mode = StartError::Registration(refused(RegistrationStep::Mode));
+        refused_start(process, Stage::Registration, None, None, mode);
+    }
+}
+
+/// The start reads the host's posture behind its earlier checks alone. On
+/// a host whose posture the start's policy forbids, an unreadable core
+/// and an invalid arena configuration each end the start with their own
+/// error, and so does a second start in a process whose one environment
+/// an earlier start spent: none of the three reads as the posture's
+/// refusal, none calls a stage, and none reads the posture at all. The
+/// start between them, which the IOMMU posture admits, reads it once.
+///
+/// The case rejects a start that decides on the posture ahead of its
+/// reservation, of its core's read or of its configuration's validation:
+/// on this host each of the three starts would then end with the
+/// posture's refusal. It rejects a start that reads the posture ahead of
+/// one of the three and decides in its place: the count of the reads then
+/// rises at a start that is to make none.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_forbidden_posture_is_read_behind_the_reservation_the_core_and_the_configuration() {
+    let mut process = Process::new();
+    process.stages.fake.physical();
+    let (coreless, log) = process.served(None, Some(Plant::Coreless));
+    assert_eq!(coreless.body, Err(StartError::Core));
+    assert_eq!(log, [], "an unreadable core calls no stage");
+    let read = |process: &Process| process.stages.observations;
+    assert_eq!(read(&process), 0, "an unreadable core reads no posture");
+    let mut invalid = config();
+    invalid.arena.pools = &[];
+    let (unconfigured, log) = process.start(None, None, &invalid, |dataplane, _| {
+        (Returned::Transport(dataplane.transport), ())
+    });
+    let no_pools = StartError::Config(BufferConfigError::NoPools);
+    assert_eq!(unconfigured.body, Err(no_pools));
+    assert_eq!(log, [], "an invalid configuration calls no stage");
+    assert_eq!(read(&process), 0, "an invalid configuration reads none");
+    // A start under the IOMMU posture spends the process's one environment, and the port then stands in the forbidden posture again.
+    process
+        .stages
+        .fake
+        .observe(IovaMode::Va, Some(true), Some(false));
+    let (served, _) = process.served(None, None);
+    served.body.expect("the IOMMU posture is admitted");
+    released(served.release);
+    assert_eq!(read(&process), 1, "the admitted start read it once");
+    process.stages.fake.physical();
+    let (second, log) = process.served(None, None);
+    assert_eq!(second.body, Err(StartError::Second));
+    assert_eq!(log, [], "a second start calls no stage");
+    assert_eq!(read(&process), 1, "a second start reads no posture");
 }
 
 /// Each refused release stage ends the release there with the stage, its
@@ -4239,9 +4426,12 @@ fn the_native_binding_refuses_a_stale_inventory_and_a_second_start_with_nothing_
     });
 }
 
-fn charges(peers: usize) -> [usize; 4] {
+/// What a start over the fixture's dataplane with `peers` peers charges at the bring-up's stages, by the figures the scripted stages charge: the arena with its three pools, the wire, the peers' station table and the burst.
+pub(super) fn charges(peers: usize) -> [usize; 4] {
     let arena = config().arena.validate().unwrap().charge();
-    let ahead = arena + POOL_CHARGES.iter().sum::<usize>();
+    // The pools' figures are the ones the scripted stages charge: the arena pool's for the header and the receive pool, and the payload pool's for the fixture's descriptors.
+    let pools = 2 * PacketMempool::ARENA_CHARGE + payload_charge(config().descriptors);
+    let ahead = arena + pools;
     let wire = Wire::charge(peers).unwrap();
     let table = peers * size_of::<Station>();
     let translations = POOLS[0].count as usize;

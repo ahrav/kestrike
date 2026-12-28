@@ -456,8 +456,8 @@ const STATED: &str = "\
 native/hosted.rs :: const WINDOW: u32 = 16; :: c_words.h :: #define WINDOW 16
 native/hosted.rs :: const WINDOW: u32 = 16; :: c_words.h :: client->window = WINDOW;
 native/hosted.rs :: const WINDOW: u32 = 16; :: c_words.h :: client->fetch_window = WINDOW;
-native/hosted.rs :: const UPLOAD_RETRY_US: u64 = FetchConfig::DEFAULT_RETRY_US; :: c_words.h :: #define UPLOAD_RETRY_US KESTRIKE_FETCH_RETRY_US_DEFAULT
-native/hosted.rs :: const UPLOAD_ATTEMPTS: u32 = 20; :: c_words.h :: #define UPLOAD_ATTEMPTS 20
+native/hosted.rs :: pub(crate) const UPLOAD_RETRY_US: u64 = FetchConfig::DEFAULT_RETRY_US; :: c_words.h :: #define UPLOAD_RETRY_US KESTRIKE_FETCH_RETRY_US_DEFAULT
+native/hosted.rs :: pub(crate) const UPLOAD_ATTEMPTS: u32 = 20; :: c_words.h :: #define UPLOAD_ATTEMPTS 20
 native/hosted.rs :: const BOOTSTRAP_RETRY_US: u64 = 5_000; :: c_words.h :: #define BOOTSTRAP_RETRY_US 5000
 net/session.rs :: pub const CONFIRM_REPEATS: u32 = 2; :: c_words.h :: #define CONFIRM_REPEATS 2
 native/hosted.rs :: const BOOTSTRAP_ATTEMPTS: u32 = CONFIRM_REPEATS + 2; :: c_words.h :: #define BOOTSTRAP_ATTEMPTS (CONFIRM_REPEATS + 2)
@@ -1011,6 +1011,7 @@ mod program {
     /// hosted `stop`'s rule. It ends at 0 only where the words ended at 0,
     /// a whole `ready` record named a run ahead of them and no `end` record
     /// stood, the `end` record behind them is the writer's and that run's,
+    /// its first and second counts equal the `ready` record's,
     /// its verdict is `ok=true`, and the host's free hugepages, which the
     /// case reads from the kernel's own file, are the record's first count;
     /// on a host with no free page of any pool no record passes, and the
@@ -1035,6 +1036,10 @@ mod program {
     /// group can write or on a
     /// file system outside the rule of owner's list. Where the host's count
     /// moved during the case, each failure says so first.
+    /// `stop` exits with status 1 if either `ready` count differs from its
+    /// counterpart in an otherwise passing `end` record.
+    /// Each row testing a later check writes `ready` counts that match the
+    /// first two `end` counts so `stop` reaches that check.
     #[test]
     fn stop_runs_its_words_and_judges_the_end_record_they_leave_by_the_host_s_count() {
         let scene = Scene::made();
@@ -1061,9 +1066,13 @@ mod program {
             let last = format!("backing={backing}\nshortfall={short}\nok={verdict}\n");
             format!("format=c1\nword=serve\n{facts}\n{counts}\n{last}")
         };
-        let counts = format!("first={size}:{first}\nsecond={size}:{}", first - 1);
-        let ready = format!("format=c1\nword=serve\nrun=a\n{counts}\nstart_us=5\n");
-        fs::write(scene.state.join("ready"), &ready).expect("the ready record stands");
+        let noted = |first: u64, second: u64| {
+            let counts = format!("first={size}:{first}\nsecond={size}:{second}");
+            let ready = format!("format=c1\nword=serve\nrun=a\n{counts}\nstart_us=5\n");
+            fs::write(scene.state.join("ready"), &ready).expect("the ready record stands");
+            ready
+        };
+        let ready = noted(first, first - 1);
         let stop = |script: &str| {
             let words = ["stop", "--state", state, "--", "/bin/sh", "-c", script];
             let (status, _, err) = ran(client(), &words.map(str::to_owned));
@@ -1110,13 +1119,20 @@ mod program {
         let unfreed = failed("the end record reads no stop that freed");
         let stage = record("a", "3", near, 1, "false");
         runs.push((stop(&leaves(&stage)), unfreed.clone()));
+        let counts = "the ready and end records of the run disagree on their counts";
+        noted(first + 1, first - 1);
+        runs.push((stop(&leaving), failed(counts)));
         let more = record("a", "none", [first + 1, first - 1, first + 1], 1, "true");
         runs.push((stop(&leaves(&more)), other.clone()));
+        noted(first, first);
+        runs.push((stop(&leaving), failed(counts)));
         // Eleven pages left the pool over a backing of nine: one came back, and then nine.
+        noted(1024, 1013);
         let short = record("a", "none", [1024, 1013, 1014], 9, "false");
         runs.push((stop(&leaves(&short)), unfreed));
         let back = record("a", "none", [1024, 1013, 1022], 9, "true");
         runs.push((stop(&leaves(&back)), passes(1024)));
+        noted(first, first - 1);
         let none = failed("the state directory holds no whole end record");
         let unwritten = [
             whole.trim_end().to_owned(),

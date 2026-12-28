@@ -23,17 +23,17 @@ use super::super::env::Reservation;
 use super::super::hosted_tests::{
     LIVE, QUIET, WRITE_SIGNALS, private_scratch, write_signals_masked,
 };
-use super::super::mempool::mbuf_room;
+use super::super::mempool::{MempoolError, PacketMempool, mbuf_room};
 use super::super::watchdog::Supervisor;
 use super::UNBLOCKED;
-use super::config::{Charged, Config, ConfigError, PrincipalKey, Slot};
-use super::config_tests::{self, config};
+use super::config::{Charged, Config, ConfigError, DROPPED, FIXED_BYTES, PrincipalKey, Slot};
+use super::config_tests::{self, config, whole};
 use super::handle::{Completion, Handle, LeftBehind, PeerRow, Refusal, Shell, Taken, Ticket};
 use super::lock::Tell;
 use super::runtime::{
     Failure, OnLoan, PLANT, Parts, Plant, Polling, Runtime, Silent, Stage, StageRefusal,
-    StartError, StopReport, Told, Wire, native, placed, reserved, returned, serve, source_slots,
-    spawn,
+    StartError, StopReport, Told, Wire, driver_charge, native, placed, reserved, returned,
+    route_places, serve, source_slots, spawn,
 };
 use super::trust::client_inventory;
 use crate::bind::fixture::Live;
@@ -45,9 +45,10 @@ use crate::net::link::rx_drawn_stands;
 use crate::net::ownership::Shard;
 use crate::net::rules::Message;
 use crate::net::{
-    ClientError, DatagramError, Datagrams, EndpointConfigError, EntropyError, FRAGMENT_LEN,
-    FetchCoreError, Kind, Outgoing, PacketLease, PacketPool, Received, SessionObserved,
-    SessionState, SourcesError, Status,
+    ClientError, ClientRequest, DatagramError, Datagrams, EndpointConfig, EndpointConfigError,
+    EntropyError, FRAGMENT_LEN, FetchCore, FetchCoreError, KeyRing, Kind, Outgoing, PacketLease,
+    PacketPool, Received, Releases, SessionObserved, SessionState, Sessions, ShardRoutes,
+    SourceSlot, SourcesError, Status,
 };
 use crate::storage::{CpuSet, EngineBudget, EngineBudgetExceeded, PoolKind, PoolSpec};
 
@@ -1361,6 +1362,12 @@ fn a_refused_configuration_names_its_field_acquires_no_stage_and_its_corrected_v
     for row in config_tests::ROWS {
         let mut refused = config();
         (row.change)(&mut refused);
+        // A row the checks let through fails here by its name, ahead of the table's build: the start's first half asks for its reservation only behind the checks, and the table of a row of the largest count of entries is no allocation a case survives.
+        let unasked =
+            || -> Option<Reservation<'static>> { panic!("{} passed the checks", row.bound) };
+        let first_half = reserved(refused.clone(), unasked).err();
+        let checked = matches!(first_half, Some(StartError::Config(_)));
+        assert!(checked, "{}: {first_half:?}", row.bound);
         match scene.start(refused, None, None).err() {
             Some(StartError::Config(error)) => {
                 assert_eq!(error.field(), row.field, "{}: {error:?}", row.bound);
@@ -1503,29 +1510,340 @@ fn a_client_s_batch_outside_one_through_the_driver_s_bound_is_refused_ahead_of_a
     assert_eq!(runtime.stop().outcome, Outcome::Stopped);
 }
 
-/// A budget that holds the table's entries, their buffers and their fixed bytes, and no byte more is refused at the arena's stage, behind the entries' debit: the arena's backing is the next charge to the same budget. That stage stands ahead of the environment's reservation, so the corrected budget starts in the same process.
+/// A budget that holds the table's entries, their buffers and their fixed bytes, and no byte more is refused at load, ahead of the reservation: the whole of what the start charges is held against the stated limit, and the arena's backing, the arena's stage's first charge to the same budget, is the first part past it. The refusal is the configuration's and names `dataplane.engine_bytes`, with the entries' bytes as the bytes the limit holds; no stage runs, so the corrected budget starts in the same process.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
 )]
 #[test]
-fn a_budget_that_holds_the_buffers_and_not_the_backing_is_refused_at_the_arena_s_stage() {
+fn a_budget_that_holds_the_entries_and_not_the_backing_is_refused_at_load_naming_the_arena_backing()
+{
     let scene = Scripted::new();
     let mut short = config();
-    short.dataplane.engine_bytes =
-        config_tests::entry_bytes(&short) + config_tests::fixed_bytes(&short);
+    let entries = config_tests::entry_bytes(&short) + config_tests::fixed_bytes(&short);
+    short.dataplane.engine_bytes = entries;
     let refused = scene.start(short, None, None).err();
-    let Some(StartError::Stage(refusal)) = refused else {
-        panic!("the arena's stage refuses the start: {refused:?}");
+    let Some(StartError::Config(ConfigError::EngineBytes { exceeded, part })) = refused else {
+        panic!("a budget that holds the entries alone is refused at load: {refused:?}");
     };
-    assert_eq!(refusal.stage, Stage::Dataplane(bringup::Stage::Arena));
-    let Failure::Dataplane(error) = &refusal.cause else {
-        panic!("the bring-up's own error: {:?}", refusal.cause);
-    };
-    assert_eq!(error.stage(), Some(bringup::Stage::Arena));
-    assert!(refusal.times.is_empty(), "no stage completed");
-    assert_eq!(scene.reached.load(Ordering::SeqCst), 1);
+    assert_eq!(part, "arena backing", "the first part past the limit");
+    assert_eq!(
+        (exceeded.limit, exceeded.used),
+        (entries, entries),
+        "the limit holds the entries and no part behind them"
+    );
+    assert_eq!(scene.reached.load(Ordering::SeqCst), 0, "no stage ran");
     let runtime = (scene.start(config(), None, None)).expect("the corrected budget starts");
+    assert_eq!(runtime.stop().outcome, Outcome::Stopped);
+}
+
+/// The budget's own refusal inside a stage's cause, where the cause is one a hosted start's body can give: the memory stage's, the source slots', the driver's build's, and the engine client's for its own state or for its fetch core. `None` for every other cause, a refused thread and an engine's own check among them.
+fn budget_s_refusal(cause: &Failure) -> Option<EngineBudgetExceeded> {
+    match cause {
+        Failure::Budget(exceeded)
+        | Failure::Sources(SourcesError::Budget(exceeded))
+        | Failure::Driver(
+            DriverError::Budget(exceeded)
+            | DriverError::Client(
+                ClientError::Budget(exceeded)
+                | ClientError::Fetch(FetchCoreError::Budget(exceeded)),
+            ),
+        ) => Some(*exceeded),
+        _ => None,
+    }
+}
+
+/// The end record's word for a refusal at the runtime's memory stage is `Memory`, by its written name. With the whole held at load no short budget of a start reaches that stage, so the case hands the program's own naming a refusal of that stage as the body gives it; the program's case of fetch boxes past the receive pool's data capacity reads `Driver` the same way through a start.
+#[test]
+fn a_refusal_at_the_runtime_s_memory_stage_reads_memory_as_the_end_record_s_word() {
+    let exceeded = EngineBudgetExceeded {
+        limit: 1,
+        used: 1,
+        requested: 1,
+    };
+    let release = Ok(ReleaseReport::default());
+    let refused = StartError::stage(Stage::Memory, Failure::Budget(exceeded), release, vec![]);
+    assert_eq!(super::failed_at(&refused), "Memory");
+}
+
+/// A PART WITH NO SIZE IS ITS STAGE'S TO REFUSE, through a start: a payload pool of no descriptor passes the checks under the value's own public sum, which counts the pool at no byte, and the start is then refused at the payload pool's stage for the count, with no stage failed by the script, behind the ordered release of the stages ahead of it. The scripted stage refuses the count where the native pool's own size function gives none, as the native constructor does; that constructor's refusal is held on the constructor itself. A sum that refused the value at load would end this start as the configuration's, and a start that skipped the pool's stage for the count would come up.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_payload_pool_of_no_descriptor_passes_the_checks_and_is_refused_at_its_stage() {
+    let scene = Scripted::new();
+    let mut config = config();
+    config.dataplane.descriptors = 0;
+    config.dataplane.engine_bytes = whole(&config);
+    let refused = scene.start(config, None, None).err();
+    let Some(StartError::Stage(refusal)) = refused else {
+        panic!("the payload pool's stage refuses the start: {refused:?}");
+    };
+    assert_eq!(refusal.stage, Stage::Dataplane(bringup::Stage::PayloadPool));
+    let count = bringup::StartError::PayloadPool(MempoolError::Count);
+    assert_eq!(refusal.cause, Failure::Dataplane(count));
+    // The release of a start that came up, less the two pools this start never built: the payload pool, whose stage refused, and the receive pool behind it.
+    let unbuilt = [ReleaseStage::PayloadPool, ReleaseStage::ReceivePool];
+    let released = RELEASE.into_iter().filter(|stage| !unbuilt.contains(stage));
+    let stages = refusal.release.map(|report| report.stages);
+    assert_eq!(stages, Ok(released.collect()), "the release ran to its end");
+    assert_eq!(scene.reached.load(Ordering::SeqCst), 1);
+}
+
+/// Starts `config` over the scripted stages with its limit at its own public sum, and holds the budget's use where the start returns to that sum. The budget's own count is the reference: each constructor of the start debits it, apart from the sum's composition. A start that a stage refuses because its charge passes the sum, by the budget's own refusal with the sum as its limit, panics with words of its own, which the negative controls expect; every other refusal, a refused thread among them, panics with other words, so a control passes only where the sum was short of what the start charges.
+fn started_at_its_sum(mut config: Config) {
+    let sum = whole(&config);
+    config.dataplane.engine_bytes = sum;
+    let scene = Scripted::new();
+    let runtime = match scene.start(config, None, None) {
+        Ok(runtime) => runtime,
+        Err(refused) => {
+            let exceeded = match &refused {
+                StartError::Stage(refusal) => budget_s_refusal(&refusal.cause),
+                _ => None,
+            };
+            let passed = |exceeded: EngineBudgetExceeded| {
+                exceeded.limit == sum && exceeded.requested > sum - exceeded.used
+            };
+            assert!(
+                exceeded.is_some_and(passed),
+                "a start at the sum comes up: {refused:?}"
+            );
+            panic!("a stage's charge passed the sum: {refused:?}");
+        }
+    };
+    let charged = runtime.charged();
+    assert_eq!(runtime.stop().outcome, Outcome::Stopped);
+    assert_eq!(charged, sum, "the start's budget reads the sum as used");
+}
+
+/// EQUALITY: a start whose `dataplane.engine_bytes` equals the public sum comes up over the scripted stages, and its budget reads that sum as used where the start returns, at the fixture's values and at a second shape that parts three of the fixture's pairs of equal sizing values: other entries and limits, one request slot under a batch of two, a session window of 65 fragments beside a fetch window of four, and twelve read-response buffers beside eight of each packet kind. A part sized by the wrong one of those pairs passes at the fixture and fails at the second shape.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_start_at_the_public_sum_comes_up_with_its_budget_s_use_at_the_sum() {
+    started_at_its_sum(config());
+    let mut other = config();
+    (other.entries, other.metadata_cap, other.body_cap) = (7, 0, 1);
+    (other.clients[0].caps.slots, other.clients[0].caps.window) = (1, 65);
+    let sources = |pool: &&mut PoolSpec| pool.kind == PoolKind::ReadResponse;
+    let pool = other.dataplane.pools.iter_mut().find(sources);
+    pool.expect("a read-response pool").count = 12;
+    started_at_its_sum(other);
+}
+
+/// Starts the fixture at its public sum with `name` left out of that sum, a negative control's plant. The sum is read first with no plant, and the planted sum must be less by `bytes`, the left-out storage's own figure, so a plant that drops nothing, or something else, fails with words no control expects. The plant is taken away where the call returns or unwinds, so the thread's later sums are whole.
+fn started_without(name: &'static str, bytes: usize) {
+    struct Planted;
+    impl Drop for Planted {
+        fn drop(&mut self) {
+            DROPPED.set(None);
+        }
+    }
+    let unplanted = whole(&config());
+    let _planted = Planted;
+    DROPPED.set(Some(name));
+    let planted = whole(&config());
+    assert_eq!(planted, unplanted - bytes, "the sum without {name}");
+    started_at_its_sum(config());
+}
+
+/// Negative control of the equality: a sum that leaves out the entries' fixed bytes, their records and their waiters, states less than the start charges by exactly those bytes, so the start at that sum is refused at the stage whose charge passes it, by the budget's own refusal under that sum.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+#[should_panic(expected = "a stage's charge passed the sum: Stage(")]
+fn negative_control_a_sum_without_the_entries_fixed_bytes_fails_the_start_at_the_sum() {
+    started_without(FIXED_BYTES, config_tests::fixed_bytes(&config()));
+}
+
+/// Negative control of the equality: a sum that leaves out one part of the driver's eight, the client's request table, states less than the start charges by that table's own charge, which the case forms from the engine's validator apart from the sum, so the start at that sum is refused at the stage whose charge passes it, by the budget's own refusal under that sum.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+#[should_panic(expected = "a stage's charge passed the sum: Stage(")]
+fn negative_control_a_sum_without_the_driver_s_request_table_fails_the_start_at_the_sum() {
+    started_without("request table", request_table_s_charge(&config()));
+}
+
+/// The charge of the client's request table under `config`, by the engine's own validator over the configuration's arena and the client's shape, formed apart from the sum.
+fn request_table_s_charge(config: &Config) -> usize {
+    let arena = config.dataplane.config().arena.validate();
+    let client = &config.clients[0];
+    let shape = EndpointConfig {
+        peers: 1,
+        request_slots: client.caps.slots,
+        peer_requests: client.caps.slots,
+        receive_reserve: config.dataplane.reserve,
+        batch: client.batch,
+    };
+    let table = shape.validate::<ClientRequest>(&arena.expect("a valid arena"));
+    table.expect("a valid shape").charge()
+}
+
+/// The parts of what a start charges, in the order the start charges them, as a refusal names them: the case's own list, read from the start's body.
+const PARTS: [&str; 21] = [
+    "entries",
+    "arena backing",
+    "arena pool records",
+    "header pool",
+    "payload pool",
+    "receive pool",
+    "wire",
+    "station table",
+    "burst",
+    "release board",
+    "polling side",
+    "source slots",
+    "shard routes",
+    "driver",
+    "request table",
+    "key ring",
+    "sessions",
+    "client scratch",
+    "wire slots",
+    "fetch core",
+    "upload core",
+];
+
+/// Each part's own bytes under `config`, in the order of [`PARTS`]: the case's own arithmetic for the entries and the source slots, the bring-up cases' figures for the wire, the station table and the burst, and for every other part the size function its own constructor charges by, called here under the case's own name for the part. The figures bind a part's name to its bytes apart from the sum's composition; that each constructor charges its figure is the equality's to hold, as a total.
+fn each_part_s_bytes(config: &Config) -> [usize; 21] {
+    let sized = |size: Option<usize>| size.expect("the fixture's part has a size");
+    let entries = config_tests::entry_bytes(config) + config_tests::fixed_bytes(config);
+    let arena = config.dataplane.config().arena.validate();
+    let arena = arena.expect("a valid arena");
+    let [backing, pool_records] = arena.charges();
+    let payload = sized(PacketMempool::payload_charge(config.dataplane.descriptors));
+    let [_, wire, stations, burst] = bringup_tests::charges(config.dataplane.peers.len());
+    let client = &config.clients[0];
+    let slots = client.caps.slots;
+    let buffers = arena.pool(PoolKind::ReadResponse).count;
+    let sources = buffers.min(1 << 16) as usize * size_of::<SourceSlot<'_>>();
+    let (scratch, wires, upload) = client.charges(slots, 1, slots);
+    [
+        entries,
+        backing,
+        pool_records,
+        PacketMempool::ARENA_CHARGE,
+        payload,
+        PacketMempool::ARENA_CHARGE,
+        wire,
+        stations,
+        burst,
+        Releases::charge(slots),
+        sized(Polling::bytes(config.entries)),
+        sources,
+        ShardRoutes::charge(route_places(config)),
+        driver_charge(config),
+        request_table_s_charge(config),
+        KeyRing::charge(1),
+        Sessions::charge(1, client.caps.window),
+        scratch,
+        sized(wires),
+        sized(FetchCore::charge(&client.fetch, slots)),
+        upload,
+    ]
+}
+
+/// THE FIRST PART PAST THE LIMIT, as one table: a limit one byte under the sum of the parts through a part names that part, for each of the 21 parts in the start's order, with the limit and the bytes needed. The case walks the table from its end: each refusal gives the bytes of the parts ahead of the named part, which are the sum through the part before it, and the step between two refusals is the named part's own bytes. Each part's bytes are held to a figure formed apart from the sum's composition, by `each_part_s_bytes`: a sum that put one part's bytes under another part's name keeps its total and its names and misses a figure here, but for the header pool and the receive pool, which charge the same figure. Five sums of the walk are held as well to the case's own arithmetic through the entries and to the bring-up cases' four figures through the receive pool, the wire, the station table and the burst. That each constructor charges its part's figure, and in this order, is held by the equality as a total and by the stages' own cases.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_limit_one_byte_under_the_sum_through_a_part_names_that_part_in_the_start_s_order() {
+    let config = config();
+    let sum = whole(&config);
+    let entries = config_tests::entry_bytes(&config) + config_tests::fixed_bytes(&config);
+    let [arena, wire, stations, burst] = bringup_tests::charges(config.dataplane.peers.len());
+    let figures = each_part_s_bytes(&config);
+    let mut through = sum;
+    for (part, figure) in PARTS.iter().zip(figures).rev() {
+        // The bring-up cases' first figure is the arena with its three pools.
+        let apart = match *part {
+            "entries" => Some(entries),
+            "receive pool" => Some(entries + arena),
+            "wire" => Some(entries + arena + wire),
+            "station table" => Some(entries + arena + wire + stations),
+            "burst" => Some(entries + arena + wire + stations + burst),
+            _ => None,
+        };
+        if let Some(apart) = apart {
+            assert_eq!(through, apart, "the sum through {part}");
+        }
+        let mut short = config.clone();
+        short.dataplane.engine_bytes = through - 1;
+        let refused = short.validate();
+        let refused = refused.expect_err("a limit under the sum is refused");
+        let ConfigError::EngineBytes {
+            exceeded,
+            part: named,
+        } = refused
+        else {
+            panic!("a limit of {}: {refused:?}", through - 1);
+        };
+        assert_eq!(named, *part, "a limit of {}", through - 1);
+        assert_eq!(
+            (exceeded.limit, exceeded.used + exceeded.requested),
+            (through - 1, sum),
+            "{part}: the limit and the bytes needed"
+        );
+        assert!(exceeded.used < through, "{part} holds a byte");
+        assert_eq!(through - exceeded.used, figure, "{part}'s own bytes");
+        through = exceeded.used;
+    }
+    assert_eq!(through, 0, "no part stands ahead of the first");
+}
+
+/// One byte short of the whole: a start whose `dataplane.engine_bytes` is one byte less than what the start charges is refused at load as the configuration's, naming `dataplane.engine_bytes` with the bytes needed, the limit and the first part past the limit, which is the start's last charge, the upload core's. The refusal stands ahead of the reservation, which is not asked for, and no polling thread reaches a stage, so nothing is mapped. The same process then starts with the whole as its limit, and the start's budget reads the whole as used.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_budget_one_byte_short_of_the_whole_is_refused_at_load_and_the_whole_then_starts() {
+    let whole = whole(&config());
+    let scene = Scripted::new();
+    let mut short = config();
+    short.dataplane.engine_bytes = whole - 1;
+    let refused = scene.start(short.clone(), None, None).err();
+    let Some(StartError::Config(error)) = refused else {
+        panic!("one byte short of the whole is refused at load: {refused:?}");
+    };
+    assert_eq!(error.field(), "dataplane.engine_bytes");
+    let ConfigError::EngineBytes { exceeded, part } = error else {
+        panic!("the refusal is the budget's shortage: {error:?}");
+    };
+    assert_eq!(
+        (exceeded.used + exceeded.requested, exceeded.limit),
+        (whole, whole - 1),
+        "the bytes needed and the limit"
+    );
+    assert_eq!(part, "upload core", "the first part past the limit");
+    let reached = scene.reached.load(Ordering::SeqCst);
+    assert_eq!(reached, 0, "no stage ran, so nothing was mapped");
+    // NO RESERVATION: the start's first half refuses the same value with its reservation not asked for.
+    let unasked = || -> Option<Reservation<'static>> { panic!("a refused start reserved") };
+    let refused = reserved(short, unasked).err();
+    assert!(
+        matches!(refused, Some(StartError::Config(_))),
+        "{refused:?}"
+    );
+    assert!(!scene.latch.load(Ordering::SeqCst), "no reservation stands");
+    let mut exact = config();
+    exact.dataplane.engine_bytes = whole;
+    let runtime = scene.start(exact, None, None);
+    let runtime = runtime.expect("the same process starts with the whole as its limit");
+    assert_eq!(runtime.charged(), whole, "the budget's use at the start");
+    assert_eq!(scene.reached.load(Ordering::SeqCst), 1);
     assert_eq!(runtime.stop().outcome, Outcome::Stopped);
 }
 

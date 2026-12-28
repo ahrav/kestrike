@@ -53,6 +53,9 @@ thread_local! {
     /// Whether the harness saw a capture pass of its tenure under way; [`over_a_pass`] delivers the request from
     /// then on.
     static PASS_WALKS: Cell<bool> = const { Cell::new(false) };
+    /// Whether the tenure of [`beside_a_queued_result`] publishes a checkpoint of its own session ahead of the
+    /// client's upload.
+    static OWN_PUBLICATION: Cell<bool> = const { Cell::new(false) };
     /// When set, the harness holds the capture mutex across the first turn that starts in `Sealed` and records the
     /// seal there and after it.
     static BUSY_SEAL: std::cell::RefCell<Option<super::roll_tests::BusySeal>> =
@@ -1470,10 +1473,6 @@ fn a_request_sealed_for_the_session_owner_is_accepted_whatever_host_the_records_
     }
 }
 
-/// Requests that resume before the withdrawal change nothing: a restart request for a record that names no standby
-/// starts its machine on its first view and resumes `standby`, and a transfer request whose 1 µs deadline passes
-/// before its first view resumes `deadline` with no machine started. Each leaves admission open, keeps `E`, and its
-/// exit reads `resumed`.
 #[test]
 fn a_request_that_fails_before_the_withdrawal_resumes_in_place_with_e_unchanged() {
     use crate::failover::report::{ExitStatus, Resume};
@@ -1487,7 +1486,7 @@ fn a_request_that_fails_before_the_withdrawal_resumes_in_place_with_e_unchanged(
             unnamed,
             restart_request,
             super::roll_tests::deadline(),
-            Resume::Standby,
+            Resume::Store,
         ),
         (
             renamed,
@@ -1514,7 +1513,7 @@ fn a_request_that_fails_before_the_withdrawal_resumes_in_place_with_e_unchanged(
         assert!(left.admission_open, "{reason:?}: admission reopened");
         assert_eq!(
             left.started.is_some(),
-            reason == Resume::Standby,
+            reason != Resume::Deadline,
             "{reason:?}: only a request past its first view starts a machine"
         );
         assert_eq!(
@@ -2606,9 +2605,10 @@ fn a_requested_restart_waits_for_the_pass_and_a_reconciled_read() {
             Some(false),
             "{label}: the machine started over a busy pass"
         );
-        assert!(
+        assert_eq!(
             over.no_slot > 0,
-            "{label}: the planned start found no free slot"
+            !pass,
+            "{label}: a planned start where no publication of the tenure stands"
         );
         assert!(over.left.drained, "{label}: the restart drained");
         assert_eq!(
@@ -3319,6 +3319,8 @@ fn beside_a_queued_result(asked: Asked, opens: Opens, cap_us: u64, refused: bool
     let (prepared, open, outcome) = (Cell::new(false), Cell::new(false), Cell::new(None));
     let (resumed, done_at) = (Cell::new(false), Cell::new(None::<u64>));
     let (carried_at, offered) = (Cell::new(None::<u64>), Cell::new(0_usize));
+    let own = OWN_PUBLICATION.with(Cell::get);
+    let (stands, passes) = (Cell::new(!own), Cell::new(None::<(u64, u64)>));
     let blocked = Faults {
         would_block: 100,
         ..Faults::default()
@@ -3334,6 +3336,7 @@ fn beside_a_queued_result(asked: Asked, opens: Opens, cap_us: u64, refused: bool
             let mut duties = step_duties_on(&stage, stage.store.clone(), policy, STEP_US)
                 .requesting(key(), Deadline::new(cap_us).unwrap());
             let storage = stage.storage;
+            let shared = stage.store.clone();
             let (mut requested, mut held, mut stage_left) = (None::<u64>, 0_u32, false);
             let (mut epochs_before, mut withdrawn_sent) = (None, None::<u64>);
             let (mut invalidations, mut admitted, mut waited) = (0_usize, 0_usize, 0_u32);
@@ -3348,7 +3351,8 @@ fn beside_a_queued_result(asked: Asked, opens: Opens, cap_us: u64, refused: bool
                 |rounds, turn, stop| {
                     let now = turn * round;
                     let mut client = rounds.client.borrow_mut();
-                    if upload.get().is_none() && client.state() == SessionState::Active {
+                    let active = client.state() == SessionState::Active && stands.get();
+                    if upload.get().is_none() && active {
                         let key = crate::storage::warm_sim::object_key(FILLED);
                         upload.set(client.put(key, CacheVersion(0), now, 30_000_000).ok());
                     }
@@ -3393,6 +3397,18 @@ fn beside_a_queued_result(asked: Asked, opens: Opens, cap_us: u64, refused: bool
                         &[Some(super::capture::nanos(now))],
                     );
                     let epochs = [0, 1].map(|peer| owner.session_epoch(PeerId(peer)));
+                    let opened = duties.open() == super::Open::Opened;
+                    if !stands.get() && opened && pass_idle(&duties) {
+                        let session = owner.tenure().get();
+                        let named = record_of(&shared).checkpoint;
+                        let capture = duties.capture.as_mut().unwrap();
+                        match named.is_some_and(|named| named.session == session) {
+                            true => stands.set(true),
+                            false => (capture.publish_due, capture.start_at) = (true, 0),
+                        }
+                    }
+                    let published = duties.capture.as_ref().unwrap().published;
+                    passes.set(passes.get().map(|(at_request, _)| (at_request, published)));
                     if owner.put_results_queued()
                         && requested.is_none()
                         && duties.open() == super::Open::Opened
@@ -3404,6 +3420,7 @@ fn beside_a_queued_result(asked: Asked, opens: Opens, cap_us: u64, refused: bool
                         };
                         duties.deliver(&bytes);
                         requested = Some(now);
+                        passes.set(Some((published, published)));
                         due = Some(now + cap_us);
                         epochs_before = Some((owner.tenure().target(), epochs));
                         STALE_EPOCH.with(|stale| stale.set(refused));
@@ -3543,6 +3560,12 @@ fn beside_a_queued_result(asked: Asked, opens: Opens, cap_us: u64, refused: bool
     if outcome.get() != Some(UploadOutcome::Published) {
         fail(format!("the client's upload ended {:?}", outcome.get()));
     }
+    let ran = passes.get().map(|(at_request, last)| last - at_request);
+    if own && ran != Some(0) {
+        fail(format!(
+            "the passes that published behind the request, over a publication of the tenure: {ran:?}"
+        ));
+    }
     let (ending, owner, standby, attempts) = match (asked, opens) {
         (Asked::Transfer, Opens::InStageOne(_)) => (Exit::Stopped, c, None, before.attempts + 2),
         (Asked::Restart, Opens::InStageOne(_)) => (
@@ -3581,11 +3604,16 @@ fn beside_a_queued_result(asked: Asked, opens: Opens, cap_us: u64, refused: bool
 /// owner and standby unchanged.
 #[test]
 fn a_transfer_holds_stage_one_until_a_queued_put_result_is_sent_and_then_completes() {
-    for asked in [Asked::Transfer, Asked::Restart] {
-        let beside = exit_beside_a_queued_result(asked, Opens::InStageOne(40), 1 << 50, false);
+    for (asked, own) in [Asked::Transfer, Asked::Restart]
+        .into_iter()
+        .flat_map(|asked| [(asked, false), (asked, true)])
+    {
+        let beside = with_cell(&OWN_PUBLICATION, own, || {
+            exit_beside_a_queued_result(asked, Opens::InStageOne(40), 1 << 50, false)
+        });
         assert!(
             beside.failures.is_empty(),
-            "{asked:?}: {:#?}",
+            "{asked:?}, over a publication of the tenure {own}: {:#?}",
             beside.failures
         );
     }
@@ -4683,11 +4711,6 @@ fn a_put_result_lost_before_the_transfer_leaves_the_upload_unknown_and_the_objec
     }
 }
 
-/// ONE-LEDGER at the driver: only a request the ledger accepts starts an exit. A transfer sealed for the tenure's
-/// earlier `E` binds `Stale` and starts no machine, enters no drain stage and records no exit, under a cap that
-/// would let it drain. After a restart request resumed `standby` over a record naming no standby, the same request
-/// delivered again binds `Repeat` and a new operation under an earlier sequence binds `LowSequence`; neither starts
-/// a second machine, and `E` stays.
 #[test]
 fn a_request_the_ledger_refuses_starts_no_exit() {
     use crate::failover::report::{ExitStatus, Resume};
@@ -4765,7 +4788,7 @@ fn a_request_the_ledger_refuses_starts_no_exit() {
         1,
         "only the accepted request started a machine"
     );
-    assert_eq!(left.status, Some(ExitStatus::Resumed(Resume::Standby)));
+    assert_eq!(left.status, Some(ExitStatus::Resumed(Resume::Store)));
     assert_eq!(left.record.attempts, before.attempts + 1);
 }
 
@@ -6011,7 +6034,7 @@ fn a_short_restart_beside_a_running_exit_or_roll_binds_busy_and_leaves_no_mark()
         marks(),
         [
             (1, ExitStatus::Received),
-            (1, ExitStatus::Resumed(Resume::Standby)),
+            (1, ExitStatus::Resumed(Resume::Store)),
             (2, ExitStatus::Received),
             (2, ExitStatus::Resumed(Resume::Deadline))
         ]
@@ -6308,7 +6331,7 @@ fn a_short_transfer_to_the_owner_meets_a_roll_a_resume_and_a_wanted_request_as_t
         marks(),
         [
             (1, ExitStatus::Received),
-            (1, ExitStatus::Resumed(Resume::Standby)),
+            (1, ExitStatus::Resumed(Resume::Store)),
             (2, ExitStatus::Received),
             (2, ExitStatus::Resumed(Resume::Deadline))
         ]

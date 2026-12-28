@@ -24,13 +24,13 @@ use super::stops::Room;
 #[cfg(test)]
 use crate::net::driver_tests::{Plant, planted};
 
-/// How an operation ended. Each number is part of the interface: a caller hands an outcome on as a `u8`, and no number changes or names another ending later. 12 is the stop's and 13 the containment's, which a caller around the driver writes and the driver itself never does.
+/// How an operation ended, as the client observed it: an outcome names the reply or the local event that decided the operation at the client, and states no more of the owner's store than that. Each number is part of the interface: a caller hands an outcome on as a `u8`, and no number changes or names another ending later. 12 is the stop's and 13 the containment's, which a caller around the driver writes and the driver itself never does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum Outcome {
     /// A get whose bytes arrived whole.
     Complete = 1,
-    /// A get for which the owner holds no live object.
+    /// A get whose reply returned no live object: the owner's lookup missed, or the owner withheld the hit. It proves neither absence nor deletion.
     Missing = 2,
     /// A put the owner published.
     Published = 3,
@@ -38,7 +38,7 @@ pub enum Outcome {
     Acknowledged = 4,
     /// A put no send call was offered a frame of.
     NotStarted = 5,
-    /// A get that failed, with no byte; a put the owner settled as not published; an invalidate sent and still pending in the turn that takes a later session's activating READY, whether that READY replaced the invalidate's session or the session had ended before, which may have applied.
+    /// A get that failed, with no byte; a put the owner settled as not published, by a conclusive refusal that reached the client and decided the put ahead of its deadline, where a refusal that comes late or is lost leaves the put `Expired` or `Unknown`; an invalidate sent and still pending in the turn that takes a later session's activating READY, whether that READY replaced the invalidate's session or the session had ended before, which may have applied.
     Failed = 6,
     /// A get the owner refused under pressure.
     Pressure = 7,
@@ -108,7 +108,7 @@ pub struct Limits {
 }
 
 impl Limits {
-    /// Whether `submit` is valid at `now_us`, the time of the caller's call: the whole of [`Refusal::Invalid`], on passed-in time, so a caller on another thread judges a request as the driver does.
+    /// Whether `submit` is valid at `now_us`, the time of the caller's call: the whole of the driver's own [`Refusal::Invalid`], on passed-in time, so a caller on another thread judges a request as the driver does.
     ///
     /// A submit is invalid for a deadline not after `now_us`; a put with a length above its cap or a zero time to live; an invalidate whose `low` exceeds its `high`; and a buffer shorter than the bytes the request names, both caps for a get and both lengths for a put.
     #[must_use = "an unread check refuses nothing"]
@@ -155,7 +155,7 @@ impl Limits {
 pub enum Refusal {
     /// The table holds no free entry.
     Busy = 1,
-    /// [`Limits::admits`] refused the submit.
+    /// [`Limits::admits`] refused the submit, or a caller around the driver refused it by a rule of its own: the completion table of a hosted handle, which takes a put through a lent buffer alone, refuses so a put offered to its [`submit`](super::table::Table::submit).
     Invalid = 2,
     /// Admission is closed: the runtime's stop began. The completion table of a hosted handle refuses so from its close on, while a request the polling side holds may still end as the engine decides it, and the driver's own submit never does.
     Stopped = 3,
@@ -195,15 +195,15 @@ pub struct Terminal {
     pub status: Option<Status>,
     /// The index of the endpoint whose reply decided the operation, where the engine's outcome names one. `None` says the driver observed no deciding reply, never that the owner sent none: it stands where the deadline, a cancel, a stop, an admission refusal, the activating READY of a later session, which ends a sent invalidate `Failed`, or the engine itself decided the operation, by its own wait, a session's end, a route that stopped admitting the session or its refusal of an object above the get's caps, and for an `Unknown` put also where the owner's own PUT ERROR said it could not tell.
     pub endpoint: Option<u32>,
-    /// The object of a `Complete` get; `None` under every other outcome in a terminal the driver or the completion table writes.
+    /// The object of a `Complete` get; `None` under every other outcome in a terminal the driver writes or the completion table builds.
     pub object: Option<Object>,
     /// The operation's buffer. Only [`bytes`](Self::bytes) of it means anything: a put's bytes or an earlier request's bytes may stand in the rest, and a get that named no object left zeros where it had copied fragments.
     buffer: Box<[u8]>,
     pub intended_us: u64,
     pub attempted_us: u64,
-    /// The time of the turn whose engine call admitted the operation, for an invalidate the turn in which the transport took its INVALIDATE; `None` for one the engine never admitted. In a terminal the completion table of a hosted handle writes itself, at a deadline or a stop, `None` says that the admission is not known, never that there was none.
+    /// The time of the turn whose engine call admitted the operation, for an invalidate the turn in which the transport took its INVALIDATE; `None` for one the engine never admitted. In a terminal the completion table of a hosted handle builds itself, at a deadline or a stop, `None` says that the admission is not known, never that there was none.
     pub admitted_us: Option<u64>,
-    /// The time of the turn that wrote this terminal; in one the completion table writes itself, the clock read its take, its turn or its stop passed.
+    /// The time of the turn that wrote this terminal; in one the completion table builds itself, the clock read its take, its turn or its stop passed.
     pub decided_us: u64,
 }
 

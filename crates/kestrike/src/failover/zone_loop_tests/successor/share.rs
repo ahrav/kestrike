@@ -92,3 +92,20 @@ fn at_a_window_of_one_each_silent_shard_takes_its_turn_ahead_of_a_second_turn() 
         .collect();
     assert_eq!(turns[..3], [1, 2, 3], "{turns:?}");
 }
+
+fn stalled_standby_s_start(silent: u32) -> Option<usize> {
+    let mut cell = zone(10, 8);
+    stop_every_wait(&mut cell, silent);
+    starts(&mut cell, 12);
+    let owner = cell.shard(7).owner;
+    cell.lose(owner.get());
+    let seen = starts(&mut cell, 40);
+    let own = seen.iter().find(|&&(_, shard)| shard == 7);
+    own.map(|&(at, _)| at)
+}
+
+#[test]
+fn a_lost_owner_s_stalled_standby_takes_its_start_from_the_share_the_silent_shards_hold() {
+    assert_eq!(stalled_standby_s_start(0), Some(22));
+    assert_eq!(stalled_standby_s_start(4), None);
+}

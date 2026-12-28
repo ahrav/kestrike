@@ -190,10 +190,11 @@ fn program(name: &str) -> PathBuf {
 
 /// `first`, the text of the first program, with its engine's budget at zero
 /// and the budget's start error as the number it prints beside its start's
-/// answer. The budget's debit of the entries is the last check a start
-/// makes ahead of a native step, behind the path's form and every other
-/// check of the record, so the copy's start answers the budget's number
-/// only where the record passed each of those.
+/// answer. The budget's check, which holds the whole of the start's charges
+/// against it, is the last check a start makes ahead of a native step,
+/// behind the path's form and every other check of the record, so the
+/// copy's start answers the budget's number only where the record passed
+/// each of those.
 fn unbudgeted(first: &str) -> String {
     let budget = "config.engine_bytes = 64 * 1024 * 1024;";
     let expected = "answer, KESTRIKE_START_CONFIG_MAPPINGS);";

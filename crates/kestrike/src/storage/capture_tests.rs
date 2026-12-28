@@ -110,7 +110,7 @@ fn batched_visits_emit_the_single_slot_entries() {
     }
     assert!(visits.iter().all(|&visited| visited <= 5));
     assert_eq!(visits.iter().sum::<usize>(), 16);
-    assert_eq!(s.capture_saved(1).unwrap(), Vec::new());
+    assert_eq!(s.capture_saved(1).unwrap(), Vec::new().into());
     finish(&s);
     s.start_capture(16, true, 16).unwrap();
     let single: Vec<_> = (0..16).filter_map(|_| s.capture_next(2).unwrap()).collect();

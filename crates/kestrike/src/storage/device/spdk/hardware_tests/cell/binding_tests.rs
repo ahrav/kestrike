@@ -720,6 +720,7 @@ fn the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file() {
     assert!(named.is_subset(&held), "{named:?}");
     let expected: std::collections::BTreeMap<String, usize> = [
         ("binding_tests.rs".to_owned(), 2),
+        ("clocked_tests.rs".to_owned(), 1),
         ("commands_tests.rs".to_owned(), 1),
         ("commands_tests/replaced.rs".to_owned(), 1),
         ("device_tests.rs".to_owned(), 1),
@@ -729,8 +730,9 @@ fn the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file() {
         ("merge_tests.rs".to_owned(), 1),
         ("owner_tests.rs".to_owned(), 6),
         ("owner_tests/reach.rs".to_owned(), 1),
-        ("phases_tests.rs".to_owned(), 3),
+        ("phases_tests.rs".to_owned(), 4),
         ("replace_tests/act.rs".to_owned(), 1),
+        ("returned_tests.rs".to_owned(), 1),
         ("rules_tests.rs".to_owned(), 2),
         ("shape_tests.rs".to_owned(), 1),
         ("sim.rs".to_owned(), 1),
@@ -1405,7 +1407,10 @@ fn the_kind_nvme_s_attach_budget_stands_in_the_binding_file_and_the_measure_read
             measure,
             "                let budget = binding::attach_budget(&workload.kind);\n                super::shape::dry_checked(&plan.shape, budget, Arena::Cell)\n",
         ),
-        (measure, "                        bench.under(budget),\n"),
+        (
+            measure,
+            "                        bench.under(budget).bounded(),\n",
+        ),
         (
             device,
             "            tick: TICK,\n            budget: self.budget,\n",
@@ -1644,8 +1649,10 @@ const TENURE: &str = "tenure";
 const PEAK: &str = "peak";
 const PATCHES: &str = "patches";
 const BUDGET: &str = "budget";
+const CLOCKED: &str = "clock";
 const RETURNED: &str = "returned";
 const QUIET: &str = "quiet";
+const BOUNDED: &str = "bounded";
 
 /// The start form supplies stand-ins for the soak items the head form re-exports.
 const SOAK_START: &str = concat!(
@@ -1771,8 +1778,8 @@ const FIXTURE_START: &str = concat!(
     "    }\n",
 );
 
-/// Each `(category, head_text, start_text)` entry replaces one or more complete lines of `binding.rs` with `start_text` to produce `binding_start.rs`. Entries follow file order. `adapter` covers `bind` API differences; `attach` covers driver attachment and detachment; `verdict` covers block-write verdicts in checkpoint seals, metadata areas, and their tests; `forward` covers the capped driver's forwards of `single_reach`, `drained`, `lost` and `loss_word` and the `mod` line of their cases' file `binding/forward_tests.rs`; `install` covers the install of a thread's seccomp filter; `fixture` covers the fixture volume built on a given CPU set, whose fixture entry the start commit lacks; `soak` covers the soak items the start commit lacks and the head form's macro; `refusal` covers the macro around the cases that arm the test allocator's refusal; `run` covers the checkpoint-unit write join, run and run staging, which the start commit's volume lacks; `held` covers the hold on the lines SPDK and DPDK log, which the start form declares as a type with no value, and the owner's SIGTERM guard and banner, which the start form takes from `Serving::start`; `tenure` covers the layout a cold open's authority carries to its attach, the settled try of the capture mutex, the wait of an authority's generation and the reading of an authority's warm source, none of which the start commit's crate holds under the head's name; `record` covers the shard record and the session the cell plans with, which the start form takes from the start commit's store and recovery fixtures; `peak` covers the most slot and suffix reads a warm open held outstanding at once, which the start form reads as `None`; `patches` covers the native library's two patch sets, which the start form states as the word `start-form`; `budget` covers the attach budget of the kind `nvme`, which the start form gives as the storage's budget for every kind; `quiet` covers the read of the stop mark ahead of an environment, which the head form takes from `binding/proof.rs` beside the `mod` line of its cases' file `binding/quiet_tests.rs`, and which the start form holds as the standing read.
-const REPLACEMENTS: [(&str, &str, &str); 74] = [
+/// Each `(category, head_text, start_text)` entry replaces one or more complete lines of `binding.rs` with `start_text` to produce `binding_start.rs`. Entries follow file order. `adapter` covers `bind` API differences; `attach` covers driver attachment and detachment; `verdict` covers block-write verdicts in checkpoint seals, metadata areas, and their tests; `forward` covers the capped driver's forwards of `single_reach`, `drained`, `lost` and `loss_word` and the `mod` line of their cases' file `binding/forward_tests.rs`; `install` covers the install of a thread's seccomp filter; `fixture` covers the fixture volume built on a given CPU set, whose fixture entry the start commit lacks; `soak` covers the soak items the start commit lacks and the head form's macro; `refusal` covers the macro around the cases that arm the test allocator's refusal; `run` covers the checkpoint-unit write join, run and run staging, which the start commit's volume lacks; `held` covers the hold on the lines SPDK and DPDK log, which the start form declares as a type with no value, and the owner's SIGTERM guard and banner, which the start form takes from `Serving::start`; `tenure` covers the layout a cold open's authority carries to its attach, the settled try of the capture mutex, the wait of an authority's generation and the reading of an authority's warm source, none of which the start commit's crate holds under the head's name; `record` covers the shard record and the session the cell plans with, which the start form takes from the start commit's store and recovery fixtures; `peak` covers the most slot and suffix reads a warm open held outstanding at once, which the start form reads as `None`; `patches` covers the native library's two patch sets, which the start form states as the word `start-form`; `budget` covers the attach budget of the kind `nvme`, which the start form gives as the storage's budget for every kind; `quiet` covers the read of the stop mark ahead of an environment, which the head form takes from `binding/proof.rs` beside the `mod` line of its cases' file `binding/quiet_tests.rs`, and which the start form holds as the standing read; `bounded` covers the measure command's draw and its limits, the look of a turn at the serving window and the record's member `serving`, which the head form takes from `binding/bounded.rs` and which the start form holds as the fixture's draw and limits and two functions that return `None`.
+const REPLACEMENTS: [(&str, &str, &str); 77] = [
     (
         ADAPTER,
         "//! Cell commands check the recorded EBS volume against the admitted serial through the owner lock, and name an EBS volume in each resolution and bind request.\n",
@@ -2701,6 +2708,20 @@ const REPLACEMENTS: [(&str, &str, &str); 74] = [
     (
         ADAPTER,
         concat!(
+            "    fn start_settled_listing<'k>(\n",
+            "        &'k self,\n",
+            "        program: &str,\n",
+            "        args: &[&str],\n",
+            "    ) -> io::Result<Box<dyn Started + 'k>> {\n",
+            "        self.kernel.start_settled_listing(program, args)\n",
+            "    }\n",
+            "\n",
+        ),
+        "",
+    ),
+    (
+        ADAPTER,
+        concat!(
             "\n",
             "    fn open_device(&self, node: &Path, claim: bool) -> io::Result<File> {\n",
             "        self.kernel.open_device(node, claim)\n",
@@ -2958,6 +2979,158 @@ const REPLACEMENTS: [(&str, &str, &str); 74] = [
         ),
     ),
     (
+        CLOCKED,
+        concat!(
+            "pub(crate) const CLOCK_READ_ATTEMPTS: u32 = 4;\n",
+            "pub(crate) const CLOCK_BRACKET_NS: u64 = 1_000_000;\n",
+            "pub(crate) const CLOCK_WORDS: &str = \"segment or scripted\";\n",
+            "\n",
+            "pub(crate) fn clock_segment(word: Option<&str>) -> Option<bool> {\n",
+            "    match word {\n",
+            "        None | Some(\"segment\") => Some(true),\n",
+            "        Some(\"scripted\") => Some(false),\n",
+            "        Some(_) => None,\n",
+            "    }\n",
+            "}\n",
+            "\n",
+            "pub(crate) fn segment_at(\n",
+            "    segment: &Path,\n",
+            "    marker: &Path,\n",
+            "    stopped: &dyn Fn() -> bool,\n",
+            ") -> Result<crate::storage::SegmentV2, String> {\n",
+            "    let opened = crate::storage::SegmentV2::open_waiting(\n",
+            "        segment,\n",
+            "        marker,\n",
+            "        CLOCK.scale,\n",
+            "        CLOCK_READ_ATTEMPTS,\n",
+            "        CLOCK_BRACKET_NS,\n",
+            "        crate::storage::portable::START_WAIT,\n",
+            "        stopped,\n",
+            "        CLOCK.max_uncertainty_ns,\n",
+            "    );\n",
+            "    opened.map_err(|error| format!(\"the shipped clock provider: {error:?}\"))\n",
+            "}\n",
+            "\n",
+            "pub(crate) fn segment(\n",
+            "    stopped: &dyn Fn() -> bool,\n",
+            ") -> Result<Box<dyn crate::storage::PhysicalClock>, String> {\n",
+            "    use crate::storage::portable::{DEFAULT_MARKER, DEFAULT_SEGMENT};\n",
+            "    let (segment, marker) = (Path::new(DEFAULT_SEGMENT), Path::new(DEFAULT_MARKER));\n",
+            "    Ok(Box::new(segment_at(segment, marker, stopped)?))\n",
+            "}\n",
+            "\n",
+            "pub(crate) fn clock_said(report: &crate::storage::ClockReport) -> Result<(), String> {\n",
+            "    use crate::storage::portable::Absent;\n",
+            "    let absent = [\n",
+            "        Absent::Untrusted,\n",
+            "        Absent::WidthExceeded,\n",
+            "        Absent::EarliestZero,\n",
+            "        Absent::MonotonicUnavailable,\n",
+            "        Absent::LiveDeadlinePassed,\n",
+            "        Absent::Overflow,\n",
+            "    ];\n",
+            "    let counted = absent\n",
+            "        .into_iter()\n",
+            "        .find(|&cause| report.absent.of(cause) != 0);\n",
+            "    match (report.trust, counted) {\n",
+            "        (None, _) => Err(\"unread\".to_owned()),\n",
+            "        (Some(crate::storage::Trust::Untrusted(cause)), _) => Err(format!(\"{cause:?}\")),\n",
+            "        (Some(crate::storage::Trust::Trusted), Some(cause)) => Err(format!(\"absent {cause:?}\")),\n",
+            "        (Some(crate::storage::Trust::Trusted), None) => Ok(()),\n",
+            "    }\n",
+            "}\n",
+            "\n",
+            "pub(crate) fn warm_clock<D: crate::storage::Disk>(\n",
+            "    volume: &crate::storage::Volume<'_, '_, TestPlatform, D>,\n",
+            ") -> Option<String> {\n",
+            "    if let Some(crate::storage::Trust::Untrusted(cause)) = volume.report().clock.trust {\n",
+            "        return Some(format!(\"{cause:?}\"));\n",
+            "    }\n",
+            "    let reason = volume.recovery_report().warm.reason;\n",
+            "    reason.map(|reason| format!(\"warm load {reason:?}\"))\n",
+            "}\n",
+            "\n",
+            "pub(crate) fn label(records: Option<&Records>) -> &'static str {\n",
+            "    use crate::failover::records::LabelState;\n",
+            "    let Some(records) = records else {\n",
+            "        return \"shared\";\n",
+            "    };\n",
+            "    match records.enrolled().and_then(|read| read.value().label) {\n",
+            "        None => \"unlabeled\",\n",
+            "        Some(label) if label.state == LabelState::Committed => \"committed\",\n",
+            "        Some(_) => \"pending\",\n",
+            "    }\n",
+            "}\n",
+            "\n",
+            "pub(crate) fn shape_of(kind: DeviceKind) -> serde_json::Value {\n",
+            "    let granted = crate::storage::AttachShape::expected(kind, super::owner::CHUNK_LEN);\n",
+            "    serde_json::json!({\n",
+            "        \"read_ops\": granted.read_ops,\n",
+            "        \"read_commands\": granted.read_commands,\n",
+            "        \"read_ahead\": granted.read_ahead,\n",
+            "        \"buffer_bytes\": granted.buffer_bytes,\n",
+            "        \"table_depth\": granted.table_depth,\n",
+            "        \"metadata_commands\": granted.metadata_commands,\n",
+            "        \"write_join\": granted.write_join,\n",
+            "    })\n",
+            "}\n",
+            "\n",
+            "pub(crate) fn selected(kind: &str) -> Option<serde_json::Value> {\n",
+            "    DeviceKind::parse(kind).map(shape_of)\n",
+            "}\n",
+            "\n",
+            "pub(crate) fn shape_admitted<D: crate::storage::Disk>(\n",
+            "    storage: &Storage<TestPlatform>,\n",
+            "    arena: &crate::storage::BufferArena<TestPlatform>,\n",
+            "    disk: &D,\n",
+            "    depth: u16,\n",
+            ") -> Option<bool> {\n",
+            "    Some(crate::storage::AttachShape::admit_granted(storage, arena, disk, depth).is_ok())\n",
+        ),
+        concat!(
+            "pub(crate) const CLOCK_WORDS: &str = \"scripted\";\n",
+            "\n",
+            "pub(crate) fn clock_segment(word: Option<&str>) -> Option<bool> {\n",
+            "    match word {\n",
+            "        None | Some(\"scripted\") => Some(false),\n",
+            "        Some(_) => None,\n",
+            "    }\n",
+            "}\n",
+            "\n",
+            "pub(crate) fn segment(\n",
+            "    _stopped: &dyn Fn() -> bool,\n",
+            ") -> Result<Box<dyn crate::storage::PhysicalClock>, String> {\n",
+            "    Err(\"the start form opens no shipped clock provider\".to_owned())\n",
+            "}\n",
+            "\n",
+            "pub(crate) fn clock_said(_report: &crate::storage::ClockReport) -> Result<(), String> {\n",
+            "    Err(\"unread\".to_owned())\n",
+            "}\n",
+            "\n",
+            "pub(crate) fn warm_clock<D: crate::storage::Disk>(\n",
+            "    _volume: &crate::storage::Volume<'_, '_, TestPlatform, D>,\n",
+            ") -> Option<String> {\n",
+            "    None\n",
+            "}\n",
+            "\n",
+            "pub(crate) fn label(_records: Option<&Records>) -> &'static str {\n",
+            "    \"shared\"\n",
+            "}\n",
+            "\n",
+            "pub(crate) fn selected(_kind: &str) -> Option<serde_json::Value> {\n",
+            "    None\n",
+            "}\n",
+            "\n",
+            "pub(crate) fn shape_admitted<D: crate::storage::Disk>(\n",
+            "    _storage: &Storage<TestPlatform>,\n",
+            "    _arena: &crate::storage::BufferArena<TestPlatform>,\n",
+            "    _disk: &D,\n",
+            "    _depth: u16,\n",
+            ") -> Option<bool> {\n",
+            "    None\n",
+        ),
+    ),
+    (
         RETURNED,
         concat!(
             "pub(crate) const WAITS: &str = \"Recovery::Waits\";\n",
@@ -3078,6 +3251,32 @@ const REPLACEMENTS: [(&str, &str, &str); 74] = [
             "    }\n",
             "\n",
             "    pub(crate) fn aside() {}\n",
+            "}\n",
+        ),
+    ),
+    (
+        BOUNDED,
+        concat!(
+            "mod bounded;\n",
+            "pub(crate) use bounded::{bounded_limits, draw_bounded, serving_member, window_ended};\n",
+        ),
+        concat!(
+            "/// The start form's measure command draws the fixture authority, whose clock stays at 0 inside a window of `u64::MAX` microseconds, under the fixture's limits. `window_ended` and `serving_member` return `None`.\n",
+            "pub(crate) use draw as draw_bounded;\n",
+            "\n",
+            "pub(crate) fn bounded_limits() -> ReservationLimits {\n",
+            "    ReservationLimits::new(2, 2, 10, 10)\n",
+            "        .expect(\"two registrants, two commands and deadlines above zero\")\n",
+            "}\n",
+            "\n",
+            "pub(crate) fn window_ended<P: crate::storage::Platform, D: crate::storage::Disk>(\n",
+            "    _volume: &mut crate::storage::Volume<'_, '_, P, D>,\n",
+            ") -> Option<&'static str> {\n",
+            "    None\n",
+            "}\n",
+            "\n",
+            "pub(crate) fn serving_member() -> Option<serde_json::Value> {\n",
+            "    None\n",
             "}\n",
         ),
     ),
@@ -15337,14 +15536,6 @@ impl Kernel for &Settled<'_> {
         SysfsKernel.start(program, args)
     }
 
-    fn start_settled_listing<'k>(
-        &'k self,
-        program: &str,
-        args: &[&str],
-    ) -> io::Result<Box<dyn Started + 'k>> {
-        SysfsKernel.start_settled_listing(program, args)
-    }
-
     fn solicit(&self, netdev: &str, hop: std::net::Ipv4Addr) -> io::Result<()> {
         SysfsKernel.solicit(netdev, hop)
     }
@@ -15377,6 +15568,14 @@ impl Kernel for &Settled<'_> {
     }
 
     super::binding::head_form! {
+        fn start_settled_listing<'k>(
+            &'k self,
+            program: &str,
+            args: &[&str],
+        ) -> io::Result<Box<dyn Started + 'k>> {
+            SysfsKernel.start_settled_listing(program, args)
+        }
+
         fn open_device(&self, node: &std::path::Path, claim: bool) -> io::Result<std::fs::File> {
             SysfsKernel.open_device(node, claim)
         }
@@ -16585,14 +16784,15 @@ fn the_binding_file_names_the_other_kinds_module_in_its_one_mod_line_alone() {
     crate::oracle::guard_tests::sources(&cell, &cell, &mut tree);
     tree.sort();
     assert!(tree.iter().any(|(path, _)| path == "binding_start.rs"));
-    let cases = ("binding/held_log.rs".to_owned(), "#[path".to_owned());
+    let cases = ["binding/bounded.rs", "binding/held_log.rs"];
+    let cases = cases.map(|file| (file.to_owned(), "#[path".to_owned()));
     let expected = match include_str!("binding.rs") == include_str!("binding_start.rs") {
-        true => vec![cases],
-        false => vec![
-            ("binding.rs".to_owned(), "modkinds;".to_owned()),
-            ("binding.rs".to_owned(), "usekinds::".to_owned()),
-            cases,
-        ],
+        true => cases.to_vec(),
+        false => {
+            let named = ["modkinds;", "usekinds::"];
+            let named = named.map(|text| ("binding.rs".to_owned(), text.to_owned()));
+            [named.as_slice(), cases.as_slice()].concat()
+        }
     };
     assert_eq!(kinds_named(&tree), expected);
 
