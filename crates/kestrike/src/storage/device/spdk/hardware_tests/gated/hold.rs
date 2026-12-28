@@ -298,6 +298,25 @@ pub(crate) fn preceded(dir: &Path, base: &Base, ordinal: u64) -> Result<Option<u
 /// `cell-gated.<n>` stands outside it, as it stands outside the cell's.
 const OWNED: [&str; 5] = ["open", "ready", "took", "end", "endings"];
 
+/// `left` is the name of the first record of [`OWNED`] at which an entry stands in `dir` for the start
+/// `ordinal`, or `None` where none stands. It looks each name up and opens no entry, so an entry of any
+/// type counts, whatever it holds.
+///
+/// # Errors
+///
+/// The reason, where the lookup of one of the names fails for another cause than that no entry stands.
+pub(crate) fn left(dir: &Path, ordinal: u64) -> Result<Option<String>, String> {
+    for kind in OWNED {
+        let name = record_name(kind, ordinal);
+        match std::fs::symlink_metadata(dir.join(&name)) {
+            Ok(_) => return Ok(Some(name)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(format!("{name}: {:?}", error.kind())),
+        }
+    }
+    Ok(None)
+}
+
 /// `ran` is whether an owner of the start `ordinal` entered a tenure of `base`'s run and cycle, by the
 /// cell's records in `dir`: the start's tenure record stands, or, with no tenure record, an entry stands at
 /// the name of one of the records of [`OWNED`], which only an owner that entered its tenure writes. The cell's
@@ -308,21 +327,9 @@ const OWNED: [&str; 5] = ["open", "ready", "took", "end", "endings"];
 ///
 /// # Errors
 ///
-/// The reason, where the tenure record does not read or is not the run's and cycle's, and where the lookup
-/// of one of the other names fails for another cause than that no entry stands.
+/// The reason, where the tenure record does not read or is not the run's and cycle's, and as [`left`].
 pub(crate) fn ran(dir: &Path, ordinal: u64, base: &Base) -> Result<bool, String> {
-    if entered(dir, ordinal, base)? {
-        return Ok(true);
-    }
-    for kind in OWNED {
-        let name = record_name(kind, ordinal);
-        match std::fs::symlink_metadata(dir.join(&name)) {
-            Ok(_) => return Ok(true),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(format!("{name}: {:?}", error.kind())),
-        }
-    }
-    Ok(false)
+    Ok(entered(dir, ordinal, base)? || left(dir, ordinal)?.is_some())
 }
 
 /// `standing` returns the header of the writes record in `dir`, or `None` where no entry stands at its name. It
@@ -456,6 +463,16 @@ struct Filed {
     len: u64,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// `SYNCING` is a case's hook at the syncs of a writes record's file. Where a case planted it on this
+    /// thread, it runs ahead of the `sync_data` of [`Filed::sync`], which [`Writes::begin`] reaches for the
+    /// header's line feed and [`Writes::line`] behind each line it appends to a record that `begin` created.
+    /// The header's own `sync_all` and the directory's sync do not pass it. The planted closure must not
+    /// itself reach [`Filed::sync`]: the hook is borrowed while it runs.
+    pub(crate) static SYNCING: RefCell<Option<Box<dyn FnMut()>>> = const { RefCell::new(None) };
+}
+
 impl Journal for Filed {
     /// An append first holds the record's name to this file, alone and at the length its appends left, so a
     /// record that was moved, unlinked, linked again or resized since its last line takes no further line. The
@@ -474,6 +491,12 @@ impl Journal for Filed {
     }
 
     fn sync(&mut self) -> io::Result<()> {
+        #[cfg(test)]
+        SYNCING.with(|planted| {
+            if let Some(stall) = planted.borrow_mut().as_mut() {
+                stall();
+            }
+        });
         self.file.sync_data()
     }
 }
@@ -1736,12 +1759,6 @@ const BLOCK_WRITES: [(&str, BlockWrite); 2] = [
 /// The `read_share` encoder and parser share these record spellings.
 const READ_SHARES: [(&str, ReadShare); 2] = [("lent", ReadShare::Lent), ("kept", ReadShare::Kept)];
 
-/// `evidence` states `facts` whole, as a driver states them at its attach: the identity the attach verified
-/// (the serial, the namespace, the sector's bytes and the capacity in bytes), the namespace the Identify data
-/// describe with both structures in lowercase hexadecimal, the three transfer limits, the block-write
-/// rule, the read share and the kind. Readers can recompute the profile with [`PersistenceProfile::derive`] from the
-/// recorded identity, Identify data, three transfer limits and block-write rule. The line is about 16,700
-/// bytes, below [`LINE_LIMIT`].
 pub(crate) fn evidence(facts: &AttachFacts) -> Value {
     let hex = |bytes: &[u8]| -> String { bytes.iter().map(|byte| format!("{byte:02x}")).collect() };
     let (identity, raw) = (&facts.identity, facts.identify.raw());
@@ -1822,10 +1839,6 @@ pub(crate) fn attested(stated: &Value) -> Option<AttachFacts> {
     (stated.len() == members).then_some(facts)
 }
 
-/// The line a wrapper states behind its driver's attach, the attach numbered `number` of the record: the
-/// facts the driver stated at the attach, whole ([`evidence`]), or null where the driver states none, and the
-/// [`summary`] of the persistence profile the cache derives from them, null where the driver states no facts
-/// or its facts support no profile.
 pub(crate) fn attached(number: u64, facts: Option<&AttachFacts>) -> Value {
     let profile = facts.and_then(|facts| PersistenceProfile::derive(facts).ok());
     json!({

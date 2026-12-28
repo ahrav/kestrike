@@ -2394,11 +2394,11 @@ Prepare the host once, as root unless a step says otherwise:
    reads `/usr/local/lib/pkgconfig`.
 
    The install holds the patch set of one revision, and every archive
-   the host builds links it. The archive build checks three of the
-   patches, two by the symbols of the NVMe archive and of the environment
-   archive and one by the code of the ENA driver's two queue release
-   functions, so it links an install built from a patch set that differs
-   in another patch and reports nothing. Take the patches from a
+   the host builds links it. The archive build checks each
+   patch by the symbols or the code of the install's archives, as the
+   documentation of `crates/spdk-sys` lists, and it links an install built
+   from another text of a patch that passes those checks and reports
+   nothing. Take the patches from a
    clean checkout of the revision the first archive is built at, and
    keep that revision's commit id with the host's records as the
    install's once `make install` has exited 0. A later build of the
@@ -2432,16 +2432,15 @@ Prepare the host once, as root unless a step says otherwise:
    git -C /data/fuzz-src diff --quiet BUILT HEAD -- crates/spdk-sys/native/patches
    ```
 
-   The archive build keeps the flags of `campaign_fuzz` in
-   `scripts/rust-lane.sh`,
-   AddressSanitizer with coverage counters, and adds two for this host.
+   The archive build takes the flags that `campaign_fuzz` in
+   `scripts/rust-lane.sh` gives the worker on an aarch64 host:
+   AddressSanitizer with coverage counters, and two of the architecture.
    `-C target-feature=+lse` compiles atomic operations to the LSE
    instructions of the host's cores. `-Clink-arg=-Wl,-z,start-stop-gc`
    lets GNU `ld` drop libFuzzer's unused entry point; a link that keeps
    it fails on the undefined `rust_fuzzer_test_input`. `RUSTFLAGS`
    replaces the flags a Cargo configuration file sets, so every flag is
-   named here. Compare the flags through `-Cdebug-assertions` with the
-   lane script before each build:
+   named here. Compare the flags with the lane script before each build:
 
    ```sh
    # as fuzz, in /data/fuzz-src

@@ -688,7 +688,8 @@ fn cell_cases() -> Vec<String> {
     );
     cases.extend(
         [
-            "prepare", "start", "owner", "fill", "kill", "reuse", "check",
+            "prepare", "start", "owner", "fill", "kill", "reuse", "check", "loop", "blank",
+            "return",
         ]
         .map(|case| format!("{CELL}binding::kinds::gated_{case}")),
     );
@@ -2666,10 +2667,14 @@ const FAILOVER_LIBRARY: [(&str, &str); 7] = [
     ("tenure_replay_tests.rs", "failover::tenure_replay_tests::"),
 ];
 
-const STORAGE_LIBRARY: [(&str, &str); 37] = [
+const STORAGE_LIBRARY: [(&str, &str); 39] = [
     ("barrier_tests.rs", "storage::barrier_tests::"),
     ("capture_replay_tests.rs", "storage::capture_replay_tests::"),
     ("churn_tests.rs", "storage::churn_tests::"),
+    (
+        "coverage_replay_tests.rs",
+        "storage::coverage_replay_tests::",
+    ),
     ("credit_model.rs", "storage::credit_model::"),
     ("device/arena_tests.rs", "storage::device::arena_tests::"),
     ("device/nic_tests.rs", "storage::device::nic_tests::"),
@@ -2708,6 +2713,7 @@ const STORAGE_LIBRARY: [(&str, &str); 37] = [
         "portable/segment_v2_tests.rs",
         "storage::portable::segment_v2_tests::",
     ),
+    ("prefix_replay_tests.rs", "storage::prefix_replay_tests::"),
     ("publication_model.rs", "storage::publication_model::"),
     ("publication_tests.rs", "storage::publication_tests::"),
     ("readiness.rs", "storage::readiness::authority_model::"),

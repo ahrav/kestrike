@@ -1178,7 +1178,8 @@ pub(crate) fn records_refused(panic: &(dyn std::any::Any + Send)) -> bool {
 /// answer behind its rename, so the file is handed back also where that answer is an error. An outer error
 /// precedes a completed rename and hands no file back.
 pub(crate) fn written(path: &Path, bytes: &[u8]) -> io::Result<(File, io::Result<()>)> {
-    Mappings::write_kept_answered(path, bytes)
+    let mut told = |line: String| super::said::said(format_args!("{line}"));
+    Mappings::write_kept_answered(path, bytes, &mut told)
 }
 
 pub(crate) fn held_state(lock: &OwnerLock) -> PathBuf {
@@ -2068,6 +2069,119 @@ pub(crate) fn attach_budget(kind: &str) -> usize {
     }
 }
 
+pub(crate) const CLOCK: crate::storage::ClockContract = crate::storage::ClockContract {
+    scale: crate::storage::ClockScale::UtcSmeared,
+    max_uncertainty_ns: 10_000_000,
+    rate_error_ppb: 200_000,
+    provenance: 1,
+};
+pub(crate) const CLOCK_READ_ATTEMPTS: u32 = 4;
+pub(crate) const CLOCK_BRACKET_NS: u64 = 1_000_000;
+pub(crate) const CLOCK_WORDS: &str = "segment or scripted";
+
+pub(crate) fn clock_segment(word: Option<&str>) -> Option<bool> {
+    match word {
+        None | Some("segment") => Some(true),
+        Some("scripted") => Some(false),
+        Some(_) => None,
+    }
+}
+
+pub(crate) fn segment_at(
+    segment: &Path,
+    marker: &Path,
+    stopped: &dyn Fn() -> bool,
+) -> Result<crate::storage::SegmentV2, String> {
+    let opened = crate::storage::SegmentV2::open_waiting(
+        segment,
+        marker,
+        CLOCK.scale,
+        CLOCK_READ_ATTEMPTS,
+        CLOCK_BRACKET_NS,
+        crate::storage::portable::START_WAIT,
+        stopped,
+        CLOCK.max_uncertainty_ns,
+    );
+    opened.map_err(|error| format!("the shipped clock provider: {error:?}"))
+}
+
+pub(crate) fn segment(
+    stopped: &dyn Fn() -> bool,
+) -> Result<Box<dyn crate::storage::PhysicalClock>, String> {
+    use crate::storage::portable::{DEFAULT_MARKER, DEFAULT_SEGMENT};
+    let (segment, marker) = (Path::new(DEFAULT_SEGMENT), Path::new(DEFAULT_MARKER));
+    Ok(Box::new(segment_at(segment, marker, stopped)?))
+}
+
+pub(crate) fn clock_said(report: &crate::storage::ClockReport) -> Result<(), String> {
+    use crate::storage::portable::Absent;
+    let absent = [
+        Absent::Untrusted,
+        Absent::WidthExceeded,
+        Absent::EarliestZero,
+        Absent::MonotonicUnavailable,
+        Absent::LiveDeadlinePassed,
+        Absent::Overflow,
+    ];
+    let counted = absent
+        .into_iter()
+        .find(|&cause| report.absent.of(cause) != 0);
+    match (report.trust, counted) {
+        (None, _) => Err("unread".to_owned()),
+        (Some(crate::storage::Trust::Untrusted(cause)), _) => Err(format!("{cause:?}")),
+        (Some(crate::storage::Trust::Trusted), Some(cause)) => Err(format!("absent {cause:?}")),
+        (Some(crate::storage::Trust::Trusted), None) => Ok(()),
+    }
+}
+
+pub(crate) fn warm_clock<D: crate::storage::Disk>(
+    volume: &crate::storage::Volume<'_, '_, TestPlatform, D>,
+) -> Option<String> {
+    if let Some(crate::storage::Trust::Untrusted(cause)) = volume.report().clock.trust {
+        return Some(format!("{cause:?}"));
+    }
+    let reason = volume.recovery_report().warm.reason;
+    reason.map(|reason| format!("warm load {reason:?}"))
+}
+
+pub(crate) fn label(records: Option<&Records>) -> &'static str {
+    use crate::failover::records::LabelState;
+    let Some(records) = records else {
+        return "shared";
+    };
+    match records.enrolled().and_then(|read| read.value().label) {
+        None => "unlabeled",
+        Some(label) if label.state == LabelState::Committed => "committed",
+        Some(_) => "pending",
+    }
+}
+
+pub(crate) fn shape_of(kind: DeviceKind) -> serde_json::Value {
+    let granted = crate::storage::AttachShape::expected(kind, super::owner::CHUNK_LEN);
+    serde_json::json!({
+        "read_ops": granted.read_ops,
+        "read_commands": granted.read_commands,
+        "read_ahead": granted.read_ahead,
+        "buffer_bytes": granted.buffer_bytes,
+        "table_depth": granted.table_depth,
+        "metadata_commands": granted.metadata_commands,
+        "write_join": granted.write_join,
+    })
+}
+
+pub(crate) fn selected(kind: &str) -> Option<serde_json::Value> {
+    DeviceKind::parse(kind).map(shape_of)
+}
+
+pub(crate) fn shape_admitted<D: crate::storage::Disk>(
+    storage: &Storage<TestPlatform>,
+    arena: &crate::storage::BufferArena<TestPlatform>,
+    disk: &D,
+    depth: u16,
+) -> Option<bool> {
+    Some(crate::storage::AttachShape::admit_granted(storage, arena, disk, depth).is_ok())
+}
+
 pub(crate) const WAITS: &str = "Recovery::Waits";
 
 pub(crate) fn ended_code(ended: crate::failover::report::Ended) -> String {
@@ -2210,127 +2324,37 @@ pub(crate) fn session_at(generation: u64, attempts: u32) -> crate::storage::reco
 }
 
 #[cfg(test)]
-type Stepped = Result<(super::replace::Held, super::replace::Held), super::replace::Unsuperseded>;
-
-#[cfg(test)]
-fn shard_stepped(
-    lock: &bind::OwnerLock,
-    step: Option<(&str, super::replace::Admit<'_>)>,
-) -> Stepped {
-    use super::replace::Unsuperseded;
-    let given = (lock, step);
-    let lacking = match given.1 {
-        Some((volume, _)) => format!("this tree's store holds no successor step for {volume}"),
-        None => "this tree's store holds no single-reach record".to_owned(),
-    };
-    let stepped: Cell<Stepped> = Cell::new(Err(Unsuperseded::Refused(lacking)));
+pub(crate) fn shard_held(lock: &bind::OwnerLock) -> Result<super::replace::Held, String> {
+    type Read = Result<super::replace::Held, String>;
+    let given = lock;
+    let lacking = "this tree's store holds no single-reach record".to_owned();
+    let held: Cell<Read> = Cell::new(Err(lacking));
     head_form! {
-        fn stepped_over(
-            lock: &bind::OwnerLock,
-            step: Option<(&str, super::replace::Admit<'_>)>,
-        ) -> Stepped {
-            use super::replace::Held;
-            use crate::failover::attachments::InstanceId;
-            use crate::failover::loss::tests::single_reach::opened;
-            use crate::failover::loss::{CreateError, Provider};
-            use crate::failover::reconcile::{Reconciler, StandbyGate};
-            use crate::failover::records::{LabelState, Layout, MIN_ERA, ShardRecord, VolumeId, VolumeRecord};
-            use crate::failover::sim::layout;
-            use crate::storage::MetadataOutcome;
-            use crate::storage::store::{Key, StoreError};
-            struct Bound(VolumeId);
-            impl Provider for Bound {
-                fn create(&mut self, _: &str, _: Layout) -> Result<VolumeId, CreateError> {
-                    Ok(self.0)
-                }
-            }
-            let refused = Unsuperseded::Refused;
-            let (mut client, (shard, host, _)) = crate::soak::gated_client(lock).map_err(refused)?;
-            let held = |record: &ShardRecord| Held {
+        fn held_over(lock: &bind::OwnerLock) -> Read {
+            use crate::failover::records::{LabelState, ShardRecord};
+            use crate::storage::store::Key;
+            let (mut client, (shard, host, _)) = crate::soak::gated_client(lock)?;
+            let read = client
+                .read::<ShardRecord>(Key::Shard(shard))
+                .map_err(|error| format!("soak store: {error:?}"))?;
+            let record = read.value();
+            let committed = (record.label).filter(|label| label.state == LabelState::Committed);
+            Ok(super::replace::Held {
                 generation: record.generation.get(),
                 owner: record.owner.get(),
                 attempts: record.attempts,
                 active: record.active.as_str().to_owned(),
                 own: record.owner == host,
                 single: record.reach != Reach::Shared,
-                label: (record.label)
-                    .filter(|label| label.state == LabelState::Committed)
-                    .map(|label| label.id.bytes().iter().map(|byte| format!("{byte:02x}")).collect()),
-            };
-            let read = client
-                .read::<ShardRecord>(Key::Shard(shard))
-                .map_err(|error| refused(format!("soak store: {error:?}")))?;
-            let record = *read.value();
-            let before = held(&record);
-            let Some((volume, admit)) = step else {
-                return Ok((before.clone(), before));
-            };
-            let (generation, attempts, code) = admit(&before).map_err(refused)?;
-            let blank = super::owner::label(&MetadataOutcome::BlankDevice);
-            let own = (record.generation.get(), record.attempts);
-            if record.reach == Reach::Shared || blank != code {
-                return Err(refused(format!("the report {code} of generation {generation} is no loss")));
-            }
-            let retained = "the store's step retains the tenure its shard record names (Retained)";
-            if (generation, attempts) != own {
-                return Err(refused(retained.to_owned()));
-            }
-            let evidence = opened(&record);
-            let instance = InstanceId::new("i-0123456789abcdef0");
-            let (Some(instance), Some(named)) = (instance, VolumeId::new(volume)) else {
-                return Err(refused("the successor's volume name".to_owned()));
-            };
-            let gate = StandbyGate::qualified();
-            let mut step = Reconciler::new(client);
-            let failed = |error| {
-                let failed = format!("the store's step: {error:?}; its writes may stand");
-                Unsuperseded::Failed(failed)
-            };
-            let displaced = Key::Volume(record.active);
-            if let Err(StoreError::Absent) = step.read::<VolumeRecord>(displaced) {
-                (step.provision(shard, record.active, layout(), crate::failover::records::Reach::Shared)).map_err(failed)?;
-            }
-            let Some(receipt) = step.claim(&gate, shard, &evidence).map_err(failed)? else {
-                return Err(refused(retained.to_owned()));
-            };
-            let (request, attempt) = (receipt.value().request, receipt.value().attempt);
-            let next = Some(request.generation.get());
-            let mut disk = Bound(named);
-            let created = step.create_attempt(&gate, (request, attempt), 0, &mut disk);
-            created.0.map_err(failed)?;
-            let place = (record.owner, MIN_ERA);
-            (step.record_attach_bound(shard, named, place, instance)).map_err(failed)?;
-            step.supersede(&gate, shard, named).map_err(failed)?;
-            let after = step
-                .read::<ShardRecord>(Key::Shard(shard))
-                .map(|read| held(read.value()))
-                .map_err(|error| Unsuperseded::Failed(format!("soak store: {error:?}")))?;
-            match after.active == volume && Some(after.generation) == next && after.attempts == 0 {
-                true => Ok((before, after)),
-                false => Err(Unsuperseded::Failed(format!(
-                    "the shard record behind the store's step does not name the successor: {after:?}"
-                ))),
-            }
+                label: committed.map(|label| super::tools::hex(&label.id.bytes())),
+            })
         }
-        stepped.set(stepped_over(given.0, given.1));
+        held.set(held_over(given));
     }
-    stepped.into_inner()
+    let _ = given;
+    held.into_inner()
 }
 
 #[cfg(test)]
-pub(crate) fn shard_held(lock: &bind::OwnerLock) -> Result<super::replace::Held, String> {
-    use super::replace::Unsuperseded;
-    match shard_stepped(lock, None) {
-        Ok((held, _)) => Ok(held),
-        Err(Unsuperseded::Refused(why) | Unsuperseded::Failed(why)) => Err(why),
-    }
-}
-
-#[cfg(test)]
-pub(crate) fn superseded(
-    lock: &bind::OwnerLock,
-    volume: &str,
-    admit: super::replace::Admit<'_>,
-) -> Stepped {
-    shard_stepped(lock, Some((volume, admit)))
-}
+pub(crate) const PARKS: &str =
+    "storage::device::spdk::hardware_tests::cell::binding::kinds::gated_owner";

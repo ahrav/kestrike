@@ -169,7 +169,8 @@ impl ModuleWalk {
     ///
     /// # Errors
     ///
-    /// `read` propagates the `Unreadable` fault from [`crate_source`].
+    /// `read` returns the fault of [`crate_source`]: `Unreadable` for a source that cannot be
+    /// read, and the `OSError` of a read buffer that finds no room.
     pub fn read(&self, path: &Path) -> Result<Rc<Read>, Fault> {
         let path = spelled(path);
         if let Some(read) = self.reads.borrow().get(&path) {
@@ -205,7 +206,8 @@ impl ModuleWalk {
     /// `include!` outside its nested inline modules. Each recursive call increments `depth`;
     /// calls with `depth >= 4` append nothing. An included file owns its directory. A scope that
     /// is unbuilt includes nothing, and neither does a call under `#[cfg(any())]` or
-    /// `#[cfg(false)]`. A file that cannot be read adds nothing.
+    /// `#[cfg(false)]`. A file that cannot be read adds nothing; a file whose read buffer finds
+    /// no room is the fault of [`ModuleWalk::read`], since that read says nothing of the file.
     fn included(&self, state: &State, depth: usize, found: &mut Vec<State>) -> Result<(), Fault> {
         let read = &state.read;
         if read.items.unbuilt_scope(&state.scope) || !read.masked().contains("include!") {

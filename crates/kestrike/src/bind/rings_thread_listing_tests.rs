@@ -21,6 +21,11 @@
 //!
 //! Each case runs in a fresh child process that starts about 2,050 threads.
 //! The cases hold [`ONE_CHILD`], so one such child lives at a time.
+//!
+//! One more case stands here beside the helpers that make a real ring. It
+//! reads the record the kernel prints for a ring of its process at two
+//! sizes of its table, for the record's length against a ceiling of its
+//! slots, in a one-case child of its own, which starts none of those threads.
 
 use std::collections::BTreeSet;
 use std::fs::{self, File};
@@ -499,5 +504,123 @@ fn a_process_whose_listings_hold_no_exact_pair_refuses_under_the_threads_label()
     assert_eq!(
         fixture.host.check_unused("nvme1n1").map(drop),
         Err(IdentityError::Unverifiable("rings-threads"))
+    );
+}
+
+/// The slots of the two tables the case of the kernel's record registers
+/// with one ring, one after the other. The kernel refuses a table of more
+/// slots than the caller may hold open files, 1,024 on a host that sets
+/// no limit of its own.
+const TABLES: [usize; 2] = [8, 1000];
+/// Bounds the fresh child of the case of the kernel's record, which
+/// registers two tables with one ring and reads the record of each.
+const RECORD_DEADLINE: Duration = Duration::from_secs(60);
+/// The readings the case of the kernel's record makes of one table's
+/// record while a reading shows no slot's line, and the pause between two
+/// of them.
+const RECORD_READS: usize = 8;
+const RECORD_PAUSE: Duration = Duration::from_millis(1);
+
+/// The kernel renders a ring's record itself, outside the reader's bound,
+/// and the record grows with the ring's table. Its length follows the
+/// table's slots: a slot's line is the slot's number in at least five
+/// places, a colon and a blank, the file's name or, from Linux 6.14, its
+/// path, with four bytes for each blank, tab, line feed and backslash of
+/// it, and a line feed, and the rest of a ring at rest is under a page.
+///
+/// The ring here is a real ring of this process with one file in each
+/// slot of its table, at two sizes of the table. One read with room for
+/// twice the ceiling returns the whole record, and the record holds a
+/// line for each slot. A kernel that printed more for a slot than the
+/// ceiling counts would fail the case. The case holds the record's
+/// length alone: no read shows the buffer the kernel renders it into.
+/// The case runs in a child of its own, where the helpers of a real ring
+/// may run.
+#[test]
+fn the_kernel_s_record_of_a_real_ring_stays_under_a_ceiling_of_its_slots() {
+    exact_child::run(
+        "bind::rings::thread_listing_tests::the_kernel_s_record_of_a_real_ring_stays_under_a_ceiling_of_its_slots",
+        RECORD_DEADLINE,
+        the_kernel_s_record_stays_under_a_ceiling_of_its_slots,
+    );
+}
+
+fn the_kernel_s_record_stays_under_a_ceiling_of_its_slots() {
+    let fixture = Fixture::new(4096);
+    let path = fixture.root.join("registered");
+    let file = File::create(&path).unwrap();
+    // The kernel prints the path it resolved, whatever links the fixture's
+    // own path passes.
+    let path = fs::canonicalize(&path).unwrap();
+    let held = ring();
+    let info = format!("/proc/self/fdinfo/{}", held.as_raw_fd());
+    // SAFETY: `sysconf` takes a name alone.
+    let page = usize::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).unwrap();
+    // The path as the kernel prints it from Linux 6.14: four bytes for a
+    // byte it escapes and one for any other.
+    let escaped = |byte: &u8| b" \t\n\\".contains(byte);
+    let printed: usize = (path.as_os_str().as_encoded_bytes().iter())
+        .map(|byte| if escaped(byte) { 4 } else { 1 })
+        .sum();
+    // A slot's line: blanks, the slot's number, a colon and a blank.
+    let slot = |line: &&[u8]| {
+        let number = line.trim_ascii_start();
+        let digits = number
+            .iter()
+            .take_while(|byte| byte.is_ascii_digit())
+            .count();
+        digits > 0 && number[digits..].starts_with(b": ")
+    };
+    let shown = |text: &[u8]| text.split(|byte| *byte == b'\n').any(|line| slot(&line));
+    let mut lengths = Vec::new();
+    for slots in TABLES {
+        register(&held, &vec![&file; slots]);
+        let line = 5.max(slots.to_string().len()) + 2 + printed + 1;
+        let ceiling = page + slots * line;
+        let mut whole = vec![0u8; 2 * ceiling];
+        // The kernel prints a ring's slots only where it takes the ring's
+        // lock without a wait, so a reading made while another reader of
+        // the ring holds the lock, as a scan of the host's rings does,
+        // shows no slot's line. The two readings are made again, behind a
+        // pause, while either shows none.
+        let mut readings = 0;
+        let (read, record) = loop {
+            let read = io::Read::read(&mut File::open(&info).unwrap(), &mut whole).unwrap();
+            let record = fs::read(&info).unwrap();
+            readings += 1;
+            if readings == RECORD_READS || (shown(&whole[..read]) && shown(&record)) {
+                break (read, record);
+            }
+            thread::sleep(RECORD_PAUSE);
+        };
+        unregister(&held);
+        assert_eq!(
+            &whole[..read],
+            record,
+            "premise: one read returned the record of {slots} slots whole"
+        );
+        let listed: Vec<&[u8]> = record.split(|byte| *byte == b'\n').filter(slot).collect();
+        assert_eq!(
+            listed.len(),
+            slots,
+            "premise: the record holds a line for each slot of the table"
+        );
+        let longest = listed.iter().map(|line| line.len() + 1).max().unwrap();
+        let unslotted = read - listed.iter().map(|line| line.len() + 1).sum::<usize>();
+        println!(
+            "the kernel's record of a ring of {slots} slots: {read} bytes, {unslotted} outside \
+             the slots' lines and at most {longest} a line, under a ceiling of {ceiling}"
+        );
+        assert!(
+            longest <= line && unslotted <= page,
+            "the record of {slots} slots holds a line of {longest} bytes, against {line}, and \
+             {unslotted} bytes outside its slots' lines, against a page of {page}"
+        );
+        assert!(read <= ceiling);
+        lengths.push(read);
+    }
+    assert!(
+        lengths[0] + (TABLES[1] - TABLES[0]) <= lengths[1],
+        "premise: the record grows with the table's slots: {lengths:?}"
     );
 }

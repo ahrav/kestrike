@@ -10,11 +10,11 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use super::batch_tests::{HIT, key, publish, ready};
 use super::budget::{WorkBudget, WorkCounters};
 use super::lookup::{GUARD_STEPS, INTERPOSE, LookupError, Pause};
 use super::lookup_tests::{paused, pinned, replace};
 use super::owner::Storage;
+use super::prepare_tests::{HIT, key, publish, ready};
 use super::test_platform::TestPlatform;
 use super::{AllocationId, Registration};
 use crate::index::{DERIVATIONS, HASH_CHARGE, Key};
@@ -23,7 +23,7 @@ use crate::index::{DERIVATIONS, HASH_CHARGE, Key};
 /// every sample these tests queue.
 const DEADLINE: u64 = 100 * 1_000_000_000;
 /// The published key, alone in its bucket under the spreading seam of
-/// `batch_tests::ready`.
+/// `prepare_tests::ready`.
 const PRESENT: u8 = 0xA1;
 
 /// A fresh storage with [`PRESENT`] published, so no credit, visited bit or

@@ -155,7 +155,7 @@ fn judge_deadline(
         if world.scene.clients[1].outcome(id).is_none() {
             mark(world, UNDECIDED);
         }
-        return fail(world, Obligation::Resources, OUTLIVED);
+        return fail(world, Obligation::Resources, rule!(OUTLIVED));
     }
     let outcome = world.collect_get(1, id);
     let _ = world.scene.clients[1].retire(id);

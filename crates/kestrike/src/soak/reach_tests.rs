@@ -558,7 +558,7 @@ fn a_pending_label_of_another_format_id_ends_label_and_the_store_commits_nothing
 fn a_run_that_ends_unformatted_or_with_its_last_root_in_flight_closes_never_serving() {
     let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
     let mut unformatted = Vec::new();
-    for n in 0..50 {
+    for n in 0..56 {
         let (state, mut lock) = scratch(&format!("reach-ends-unformatted-{n}"));
         let device = media(MEDIA);
         let planted = std::cell::RefCell::new(None);
@@ -2198,8 +2198,8 @@ fn a_read_whose_first_command_meets_the_window_s_end_pauses_the_soak() {
         remove(&state);
     }
     assert!(
-        refused_paused.contains(&2),
-        "reading 2 meets the window's end at the read's first command: {refused_paused:?}"
+        refused_paused.contains(&1),
+        "reading 1 meets the window's end at the read's first command: {refused_paused:?}"
     );
 }
 
@@ -4614,7 +4614,7 @@ fn a_record_window_that_closes_at_the_close_s_first_clock_reading_fails_the_run_
 #[test]
 fn a_record_window_that_closes_behind_the_write_s_terminal_counts_the_write_written_and_fails_the_run_only_ahead_of_the_read_back_s_end()
  {
-    for (reading, failure, closures) in [(6, UNRENEWED, true), (12, None, false)] {
+    for (reading, failure, closures) in [(7, UNRENEWED, true), (18, None, false)] {
         let name = format!("reach-close-behind-write-{reading}");
         let (run, key, (failed, done)) = closed_at_the_close_s_reading(&name, reading);
         assert_eq!(run.failure, failure, "reading {reading}: {run:?}");
@@ -4640,9 +4640,9 @@ fn a_record_window_that_closes_behind_the_write_s_terminal_counts_the_write_writ
     }
 }
 
-/// Stages a fill of one outstanding write on the record basis, arms `STEP_AT` to close the record window at the
-/// close's `reading`th serving-clock reading, and runs the close. It returns the run, the fill's key and the write
-/// ends read ahead of the close.
+/// The close needs a published key for read-back. The helper stages a fill of one outstanding write on the record
+/// basis, arms `STEP_AT` to close the record window at the close's `reading`th serving-clock reading, and runs the
+/// close. It returns the run, the fill's key and the write ends read ahead of the close.
 fn closed_at_the_close_s_reading(name: &str, reading: u32) -> (Run, u8, (u64, u64)) {
     let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
     super::ABORTED.set(None);
@@ -4650,6 +4650,11 @@ fn closed_at_the_close_s_reading(name: &str, reading: u32) -> (Run, u8, (u64, u6
     let device = media(MEDIA);
     let mut open = None;
     let run = run_over(&mut lock, &device, WINDOW, |scene, _| {
+        let published = scene.until(400, |soak| soak.published.iter().any(Option::is_some));
+        assert!(
+            published,
+            "premise: the close's read-back has a key to read"
+        );
         let key = open_write(&mut scene.soak, Some(&mut *scene.records));
         open = Some((key, write_ends(&scene.soak)));
         STEP_AT.set(Some((reading, WINDOW)));

@@ -918,7 +918,8 @@ fn children(caller: &Environ, workflow: &str, copy: &Scratch<'_>) -> Result<Envi
 /// # Errors
 ///
 /// Cargo does not start, exits other than 0 or prints no JSON, and the faults of the read of
-/// what it printed; and the refusals of [`workflow`] and of [`children`].
+/// what it printed, among them the crash of [`metadata`] for a parse that finds no room; and
+/// the refusals of [`workflow`] and of [`children`].
 pub(super) fn listing(run: &Run<'_>, copy: &Scratch<'_>) -> Result<Result<Value, String>, Fault> {
     let argv = ["cargo", "metadata", "--format-version", "1", "--no-deps"].map(OsStr::new);
     let environ = children(run.environ, &workflow(run)?, copy)?;
@@ -940,8 +941,23 @@ pub(super) fn listing(run: &Run<'_>, copy: &Scratch<'_>) -> Result<Result<Value,
     let tree = copy.tree();
     let beside = tree.parent().unwrap_or(&tree);
     let printed = read_once(beside, "metadata.stdout", STREAM_LIMIT)?;
-    let parsed = json::parse(&String::from_utf8_lossy(&printed));
+    let parsed = metadata(&printed)?;
     parsed.map(Ok).map_err(|error| unlisted(&error))
+}
+
+/// `metadata` parses what Cargo printed for its metadata, with each byte sequence that is no
+/// UTF-8 read as U+FFFD. The inner error is the parser's refusal of the text.
+///
+/// # Errors
+///
+/// `metadata` returns the crash `cargo metadata printed an output whose read found no room:
+/// <n> more bytes do not fit in memory` for a parse that the allocator refuses a reservation:
+/// such a read says nothing of the packages, so it is no listing that holds none.
+fn metadata(printed: &[u8]) -> Result<Result<Value, json::Error>, Fault> {
+    json::try_parse(&String::from_utf8_lossy(printed)).map_err(|unfit| {
+        let room = "cargo metadata printed an output whose read found no room: ";
+        Fault::no_room("Crash", format!("{room}{unfit}"))
+    })
 }
 
 /// The targets of one package that Cargo tests, each as its name and its kinds.
@@ -1598,7 +1614,7 @@ pub(super) fn stepped(
         if home {
             // A step of the lane can leave a link or another entry at the home's name, below
             // which the next step would write outside the copy. Under `home`, which the
-            // workspace lane's recipe asks, each step takes the home only
+            // workspace lane's recipe and the Loom lane's ask, each step takes the home only
             // where it reads, with no link followed, as a directory of the caller's alone.
             copy.made("home")?;
         }
