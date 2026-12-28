@@ -1906,9 +1906,17 @@ impl ServeCore {
 
     /// Empties the replies `peer`'s ring queues under session `epoch` for wire request `request` and `key`, an INVALIDATED excepted; a reply queued under another session stays.
     fn clear_replies(&mut self, peer: PeerId, epoch: u64, request: u64, key: &[u8; 32]) {
+        let queued = (self.reply_heads.get(usize::from(peer.0))).map_or(0, |&(_, len)| len);
         let Some(ring) = Self::of_peer(&mut self.replies, peer, self.config.replies) else {
             return;
         };
+        if queued == 0 {
+            debug_assert!(
+                ring.iter().all(Option::is_none),
+                "a ring whose count is zero is empty between polls"
+            );
+            return;
+        }
         for entry in ring {
             if let Some(reply) = entry.filter(|reply| {
                 reply.epoch == epoch

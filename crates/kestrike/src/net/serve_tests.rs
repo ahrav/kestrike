@@ -5102,3 +5102,56 @@ fn a_superseded_get_counts_as_whole_only_with_every_fragment_sent() {
         "slot 1's GET had a fragment unsent"
     );
 }
+
+#[test]
+fn a_superseding_get_empties_the_queued_error_of_the_get_it_ends() {
+    let mut core = core();
+    let first = get(1, 0, 2);
+    started(&mut core, &first, 2);
+    let other_cap = Header {
+        body_len: first.body_len - 1,
+        ..first
+    };
+    assert_eq!(
+        core.get(session(2), &other_cap, 0),
+        GetOutcome::Refused(Status::ConflictingRequest),
+        "premise: the ring queues an ERROR under the live GET's request and key"
+    );
+    let refused = get(3, 0, 9);
+    assert_eq!(
+        core.get(session(2), &refused, 0),
+        GetOutcome::Refused(Status::InvalidRequest),
+        "premise: the ring queues the ERROR of another slot's refusal"
+    );
+    let next = get(1, 1, 2);
+    let GetOutcome::Read { id, .. } = core.take_get(session(2), &next, 0) else {
+        panic!("the later generation is admitted");
+    };
+    core.read_started(id);
+    let manifest = Manifest {
+        allocation: 7,
+        metadata_len: 0,
+        body_len: 100,
+    };
+    assert!(core.chunk(id, manifest, 0..100, payload(100).into(), &[], 0));
+    core.read_done(id, ReadEnd::Complete(manifest), 0);
+    let sent = poll(&mut core, 0);
+    let errors: Vec<_> = (sent.iter())
+        .filter(|frame| frame.header.kind == Kind::Error)
+        .map(|frame| (frame.header.status, frame.header.request))
+        .collect();
+    let fragments: Vec<_> = (sent.iter())
+        .filter(|frame| frame.header.kind == Kind::Data)
+        .map(|frame| frame.header.request)
+        .collect();
+    assert_eq!(
+        (errors, fragments, sent.len()),
+        (
+            vec![(Status::InvalidRequest as u16, refused.request)],
+            vec![next.request],
+            2
+        ),
+        "the ERROR queued under the superseded GET's request stays unsent, and the other slot's ERROR leaves"
+    );
+    assert_eq!(core.report().superseded, 1);
+}
