@@ -371,7 +371,11 @@ fn the_sizing_page_states_the_plan_s_figures() {
         "It holds every other key of an owner's configuration at the values of an owner of one client, \
          so its exit status 0 judges the three values alone.",
     );
-    let serving = plan.serving(Plane(Box::new(fresh_tests::plane())), alone.periods);
+    let serving = plan.serving(
+        Plane(Box::new(fresh_tests::plane())),
+        alone.periods,
+        crate::host::plan::tests::hosted(&std::rc::Rc::default()),
+    );
     let headroom = serving.capture.map(|(_, headroom, _)| headroom.limit());
     assert_eq!(
         headroom,

@@ -109,6 +109,7 @@ use crate::storage::{CaptureError, Counted, Disk, MemberCount, NextStart, Platfo
 /// implementation supplies `NextStart::reading` for the host's next start.
 pub trait Composes {
     fn next_start(&mut self) -> NextStart<'_>;
+    fn owner_charged(&mut self, _bytes: Option<usize>) {}
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -333,6 +334,7 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
             let admitted = match record {
                 // `next_start` is the composition's code: an unwind inside it refuses the restart.
                 Some(record) => crate::storage::contain(|| {
+                    next.owner_charged(owner.start_bytes());
                     let start = NextStart {
                         shaped,
                         counted,

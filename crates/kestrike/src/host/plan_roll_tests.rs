@@ -3,15 +3,25 @@
 use std::collections::BTreeMap;
 use std::sync::atomic::Ordering;
 
-use super::{Plan, Round, Volume, configured, get, journal_at_rest, planned, put, tenure};
+use super::{
+    ALLOWANCE, LAB, Plan, REFUSED, Round, Volume, configured, get, journal_at_rest, media,
+    nvme_facts, planned, planned_on, put, single_reach_served, six_keys, tenure,
+};
+use crate::bind::DeviceKind;
+use crate::failover::fresh::tests as fresh_tests;
+use crate::failover::fresh::tests::volume_record;
 use crate::failover::planned::ExitKind;
+use crate::failover::records::{Reach, VolumeRecord};
+use crate::failover::single_reach::tests::{created, first_generation, single};
 use crate::failover::takeover::tests::{d_host, designate};
 use crate::host::config::Config;
 use crate::host::duties::roll_tests;
+use crate::host::fencer_tests::shared_table;
 use crate::host::recover::Role;
 use crate::host::{Exit, Rerun};
 use crate::net::owner_tests::OWNER;
 use crate::net::{Outcome as Fetched, SessionState, UploadOutcome};
+use crate::storage::{AttachError, StartRefusal};
 
 const KEYS: u64 = 1_000;
 const SLOW_DEVICE_ROUNDS: u64 = 72_000;
@@ -33,6 +43,8 @@ fn object(n: u64, version: u64) -> Vec<u8> {
 enum Cut {
     Never,
     BehindTheResumedPass,
+    Published(usize),
+    At(u64),
 }
 
 struct Left {
@@ -40,23 +52,31 @@ struct Left {
     last_published_version: BTreeMap<u64, u64>,
     checkpoint_changes: u32,
     started: Vec<ExitKind>,
+    first_start_us: Option<u64>,
     resumes: u32,
     cut: Option<Volume>,
 }
 
-fn stream(
-    plan: &Plan,
-    bytes: u64,
-    at: (Role, &Volume),
+fn stream(plan: &Plan, bytes: u64, at: (Role, &Volume), paced: (u64, u64), cut: Cut) -> Left {
+    let run = |script: &mut dyn for<'r, 'm> FnMut(&mut Round<'r, 'm>)| {
+        tenure(plan, bytes, at, (1, true), script).0
+    };
+    stream_of(KEYS, at.1, paced, cut, run)
+}
+
+fn stream_of(
+    keys: u64,
+    volume: &Volume,
     (first_version, device_rounds_from_first_exit): (u64, u64),
     cut: Cut,
+    run: impl FnOnce(&mut dyn for<'r, 'm> FnMut(&mut Round<'r, 'm>)) -> Exit,
 ) -> Left {
     roll_tests::reset();
-    let volume = at.1;
     let mut named = volume.shard().checkpoint;
     let (mut upload, mut sent, mut published) = (None, 0_u64, BTreeMap::new());
     let (mut changes, mut started, mut cut_volume) = (0_u32, Vec::new(), None::<Volume>);
     let mut published_behind_resume = 0_u32;
+    let mut first_start_us = None::<u64>;
     let script = &mut |round: &mut Round<'_, '_>| {
         if cut_volume.is_some() {
             return;
@@ -67,7 +87,17 @@ fn stream(
         }
         if roll_tests::starts() as usize > started.len() {
             started.extend(roll_tests::started_kind());
+            first_start_us.get_or_insert(round.now);
             round.pace.set(device_rounds_from_first_exit);
+        }
+        let ended = match cut {
+            Cut::Published(count) => published.len() >= count,
+            Cut::At(us) => round.now >= us,
+            Cut::Never | Cut::BehindTheResumedPass => false,
+        };
+        if ended {
+            round.stop.store(true, Ordering::Relaxed);
+            return;
         }
         let resumed = roll_tests::resumes() > 0;
         let stream_ended =
@@ -83,7 +113,7 @@ fn stream(
         if !matches!(round.storage.with_suffix(|log| log.is_open()), Ok(true)) {
             return;
         }
-        let (n, version) = (sent % KEYS, first_version + sent / KEYS);
+        let (n, version) = (sent % keys, first_version + sent / keys);
         let named = (key(n), version);
         let client = &mut round.clients[0];
         if client.state() != SessionState::Active {
@@ -97,12 +127,13 @@ fn stream(
             }
         }
     };
-    let (exit, _) = tenure(plan, bytes, at, (1, true), script);
+    let exit = run(script);
     Left {
         exit,
         last_published_version: published,
         checkpoint_changes: changes,
         started,
+        first_start_us,
         resumes: roll_tests::resumes(),
         cut: cut_volume,
     }
@@ -191,4 +222,120 @@ fn a_power_cut_behind_the_resumed_roll_s_publication_restarts_warm_on_every_publ
         .map(|&(n, version)| (Fetched::Complete, object(n, version)))
         .collect();
     assert!(served == expected, "a published object is not served");
+}
+
+const LEAST_US: u64 = 50_000_000;
+
+fn no_standby_named() -> (Plan, u64, Volume) {
+    let config = Config {
+        endpoint: OWNER.endpoint,
+        ..configured()
+    };
+    let plan = planned(&config).expect("the lab configuration plans");
+    let volume = Volume::fresh(&plan, config.volume_bytes);
+    assert_eq!(volume.shard().standby, None);
+    (plan, config.volume_bytes, volume)
+}
+
+#[test]
+fn the_plan_s_owner_rolls_at_its_journals_end_with_no_standby_named_and_takes_changes_behind_it() {
+    let (plan, bytes, volume) = no_standby_named();
+    let first = stream(&plan, bytes, (Role::Fresh, &volume), (0, 1), Cut::Never);
+    assert_eq!(first.exit, Exit::Rerun(Rerun::Planned));
+    let started = first.first_start_us.expect("the roll started");
+    assert!(
+        (LEAST_US..LEAST_US + 2_000_000).contains(&started),
+        "the roll starts a least period behind the open, and within two seconds of it: {started}"
+    );
+    assert_eq!(volume.shard().standby, None);
+    let restart = (Role::Restart, &volume);
+    let second = stream(&plan, bytes, restart, (1_000, 1), Cut::Published(900));
+    assert_eq!(second.exit, Exit::Stopped);
+    assert_eq!(second.last_published_version.len(), 900);
+}
+
+#[test]
+fn a_next_start_whose_budget_is_short_holds_the_plan_s_roll_and_the_duties_name_the_refusal() {
+    let (plan, bytes, volume) = no_standby_named();
+    ALLOWANCE.set(Some(1 << 20));
+    let until = Cut::At(LEAST_US + 5_000_000);
+    let left = stream(&plan, bytes, (Role::Fresh, &volume), (0, 1), until);
+    assert_eq!(left.exit, Exit::Stopped);
+    assert_eq!(
+        (left.started.len(), left.first_start_us),
+        (0, None),
+        "no roll starts through the least period and five seconds behind it"
+    );
+    assert!(
+        left.last_published_version.len() > 900,
+        "premise: the tenure took its journal of changes"
+    );
+    let refused = REFUSED.get().expect("the duties hold the start's refusal");
+    assert!(
+        matches!(refused, StartRefusal::Attach(AttachError::Envelope(_))),
+        "{refused:?}"
+    );
+    assert_eq!(refused.stage(), "attach");
+}
+
+#[test]
+fn the_plan_s_owner_on_a_disk_of_one_host_rolls_at_its_journals_end_and_takes_changes_behind_it() {
+    let config = Config {
+        volume_bytes: 1 << 24,
+        object_bytes: 253_888,
+        ..six_keys()
+    };
+    let plan = planned_on(&config, DeviceKind::Nvme).expect("the configuration plans");
+    let record = VolumeRecord {
+        layout: plan.layout(),
+        ..volume_record()
+    };
+    let shard = first_generation(single(fresh_tests::shard_record(0), Reach::Instance));
+    let volume = Volume {
+        store: created(shard, |shared| fresh_tests::store(shared, record)),
+        media: media(config.volume_bytes),
+        registry: shared_table(Vec::new()),
+    };
+    let served = |role: Role, paced: (u64, u64), cut: Cut| {
+        let device = (DeviceKind::Nvme, nvme_facts(config.volume_bytes));
+        let run = |script: &mut dyn for<'r, 'm> FnMut(&mut Round<'r, 'm>)| {
+            let held = (role, &volume);
+            single_reach_served(device, &plan, config.volume_bytes, held, Some(LAB), script)
+        };
+        stream_of(config.keys_max, &volume, paced, cut, run)
+    };
+    let first = served(Role::Fresh, (0, 1), Cut::Never);
+    assert_eq!(first.exit, Exit::Rerun(Rerun::Planned));
+    let started = first.first_start_us.expect("the roll started");
+    assert!(
+        (LEAST_US..LEAST_US + 2_000_000).contains(&started),
+        "the roll starts a least period behind the open, and within two seconds of it: {started}"
+    );
+    assert_eq!(volume.shard().standby, None);
+    let second = served(Role::Restart, (1_000, 1), Cut::Published(6));
+    assert_eq!(second.exit, Exit::Stopped);
+    assert_eq!(second.last_published_version.len(), 6);
+}
+
+#[test]
+fn the_plan_s_next_start_states_the_owner_s_bytes_the_duties_stated_last_and_its_reach_s_reservation()
+ {
+    use crate::host::duties::Composes;
+    use crate::host::plan::Next;
+    let config = configured();
+    let plan = planned(&config).expect("the lab configuration plans");
+    let mut next = Next::of(&plan, super::hosted(&std::rc::Rc::default()));
+    assert_eq!(next.next_start().owner_bytes, usize::MAX);
+    next.owner_charged(Some(4_096));
+    assert_eq!(next.next_start().owner_bytes, 4_096);
+    next.owner_charged(None);
+    assert_eq!(next.next_start().owner_bytes, usize::MAX);
+    let shared = next.next_start();
+    assert_eq!(
+        (shared.reservation, shared.limits, shared.bounds),
+        (Some(config.limits), config.limits, config.bounds)
+    );
+    let single = planned_on(&six_keys(), DeviceKind::Nvme).expect("the configuration plans");
+    let mut next = Next::of(&single, super::hosted(&std::rc::Rc::default()));
+    assert_eq!(next.next_start().reservation, None);
 }

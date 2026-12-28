@@ -257,12 +257,30 @@ record names none it starts 50 seconds or more behind the tenure's open, and
 only on an owner that holds a composition of its next start that admits: on a
 shard of single reach (`Instance` or `Attached`), which takes no standby, and
 on a shard of shared reach until the zone loop names one, as behind every
-takeover. The owner that the start plan builds holds no composition
-(`Plan::serving`), so over such a record it starts no roll: at the last
+takeover. The owner that the start plan builds composes its own next start:
+the same plan again, over one reading of its host's clock and the budget
+its own start was handed (`Plan::serving`). Ahead of the roll, and again at
+the withdrawal, its duties ask what that start checks and can check with
+no device command: the plan's storage, index and arena, the attach under
+the start's budget with the owner's and the capture policy's bytes charged
+and the warm load of the record's checkpoint and suffixes beside them, the
+record's coverage pages, and the clock's reading. A start that is refused
+holds the roll, which asks again one view period later: at the last
 block each PUT ends failed, and each removal that needs a record is
-refused, until a standby is named or the process stops.
+refused, until the start is admitted, a standby is named or the process
+stops.
+A roll ends the owner's process with the status of a planned end. The lab
+build's supervisor, the one process of the owner's unit, reads that end and
+starts the next incarnation 1 second behind it (`POLICY`, module
+`bind::supervise`), so the unit restarts nothing for a roll and its start
+limit, which is off, counts none.
 The next incarnation holds the delta blocks again
-(`host::plan::tests::a_tenure_at_its_journals_bound_refuses_puts_and_restarts_warm_on_its_objects`).
+(`host::plan::tests::a_tenure_at_its_journals_bound_refuses_puts_and_restarts_warm_on_its_objects`;
+behind a roll with no standby named,
+`host::plan::tests::roll::the_plan_s_owner_rolls_at_its_journals_end_with_no_standby_named_and_takes_changes_behind_it`
+on a volume of shared reach and
+`host::plan::tests::roll::the_plan_s_owner_on_a_disk_of_one_host_rolls_at_its_journals_end_and_takes_changes_behind_it`
+on a disk of one host).
 
 So the delta blocks bound what an owner takes in the long run:
 

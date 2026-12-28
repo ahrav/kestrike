@@ -107,7 +107,7 @@ use kestrike::host::incarnation::{
 use kestrike::host::lab::{LabHanded, lab_clock};
 use kestrike::host::lane::Plane;
 use kestrike::host::link::{Link, Run, Status};
-use kestrike::host::plan::{self, Plan};
+use kestrike::host::plan::{self, Hosted, Plan};
 use kestrike::host::recover::Role;
 use kestrike::host::serve::{Attachment, Endpoint};
 use kestrike::host::time_namespace::Source;
@@ -445,6 +445,12 @@ where
     let mut attached = || false;
     let (mut opens, mut record, mut sink) = (out, err, err);
     let time = Source::host();
+    let hosted = Hosted::read_at_once(
+        lab_clock(),
+        LinuxPlatform,
+        Box::new(BootClock::default()),
+        *dataplane.budget,
+    );
     let composition = Composition {
         announce: Announce {
             link: &link,
@@ -485,7 +491,11 @@ where
         budget: dataplane.budget,
         serving: Serving {
             status_us: status.map(|_| STATUS_US),
-            ..plan.serving(Plane(Box::new(config.listing(volume))), config.periods)
+            ..plan.serving(
+                Plane(Box::new(config.listing(volume))),
+                config.periods,
+                hosted,
+            )
         },
         stop,
         witness_us: &mut witness_us,
@@ -503,6 +513,7 @@ where
     let cycle = Cell::new(None::<CycleEnd>);
     let (parking, parked) = (Cell::new(Parking::Unstopped), Cell::new(0_u64));
     let mut checked = 0_u64;
+    let mut held = None::<&'static str>;
     // The relay runs for as long as the incarnation holds this sender, which it drops at its return and
     // where it unwinds (STATUSES-RELAYED).
     let (publishing, published) = mpsc::channel::<Infallible>();
@@ -553,6 +564,21 @@ where
                     return None;
                 }
                 checked = now;
+                let refused = duties.start_refused();
+                let stage = refused.map(|refusal| refusal.stage());
+                if stage != held {
+                    held = stage;
+                    if let Some(refusal) = refused {
+                        said(
+                            err,
+                            format_args!(
+                                "a planned restart is held: the next start is refused at its stage \
+                                 {}: {refusal:?}",
+                                refusal.stage()
+                            ),
+                        );
+                    }
+                }
                 let end = duties.observed().store.as_ref().and_then(CycleEnd::of)?;
                 cycle.set(Some(end));
                 Some(end.exit())

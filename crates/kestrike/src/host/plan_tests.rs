@@ -16,7 +16,8 @@ use std::thread::Scope;
 use std::time::{Duration, Instant};
 
 use super::{
-    BUDGET, COVERAGE_SHARE, INTERVALS, Plan, Refused, SUFFIX, TICK, coverage_ceiling, recovery_cpus,
+    BUDGET, COVERAGE_SHARE, Hosted, INTERVALS, Plan, Refused, SUFFIX, TICK, coverage_ceiling,
+    recovery_cpus,
 };
 use crate::bind::{DeviceKind, NvmeBinding};
 use crate::failover::attachments::InstanceId;
@@ -1698,6 +1699,17 @@ fn serving_clock(time: &Rc<Cell<u64>>) -> Box<dyn crate::storage::ServingClock> 
     })
 }
 
+pub(in crate::host) fn hosted(time: &Rc<Cell<u64>>) -> Hosted {
+    let platform = TestPlatform::heap(4096);
+    platform.ticks(&[Some(1)]);
+    Hosted::read_at_once(
+        ScriptedClock::trusted(),
+        platform,
+        serving_clock(time),
+        EngineBudget::new(ALLOWANCE.get().unwrap_or(BUDGET)),
+    )
+}
+
 struct Acquired<'a, 'r, 'c, D: Disk> {
     tenure: Tenure<'a, TestPlatform, D>,
     control: SimControl,
@@ -1708,6 +1720,8 @@ struct Acquired<'a, 'r, 'c, D: Disk> {
 thread_local! {
     static KEPT: Cell<Option<u32>> = const { Cell::new(None) };
     static SLOTS: Cell<Option<u32>> = const { Cell::new(None) };
+    static ALLOWANCE: Cell<Option<usize>> = const { Cell::new(None) };
+    static REFUSED: Cell<Option<crate::storage::StartRefusal>> = const { Cell::new(None) };
 }
 
 fn served<D: Disk, S: Store, L: WatermarkLog>(
@@ -1849,10 +1863,12 @@ fn served<D: Disk, S: Store, L: WatermarkLog>(
                 periods,
                 capture,
                 roll,
+                next_start,
                 ..
             } = plan.serving(
                 Plane(Box::new(fresh_tests::plane())),
                 periods.expect("periods the lab's bounds admit"),
+                hosted(&time),
             );
             let gates = (&gate, StandbyGate::qualified());
             let mut duties = Duties::new(gates, lane, records, plane, bounds, periods);
@@ -1869,6 +1885,9 @@ fn served<D: Disk, S: Store, L: WatermarkLog>(
             }
             if let Some((cap, least_us)) = roll {
                 duties.set_rolling(cap, least_us);
+            }
+            if let Some(next) = next_start {
+                duties.set_composing(next);
             }
             duties
         });
@@ -1926,6 +1945,7 @@ fn served<D: Disk, S: Store, L: WatermarkLog>(
                     let duties = duties.as_mut()?;
                     if store_us == 0 {
                         let exit = duties.turn(owner, now);
+                        REFUSED.set(duties.start_refused());
                         if held.is_some_and(|held| !held.load(Ordering::Acquire)) {
                             landed(duties.lane());
                         }
@@ -2052,7 +2072,7 @@ fn single_reach_tenure(
     script: &mut dyn for<'r, 'm> FnMut(&mut Round<'r, 'm>),
 ) -> Exit {
     let device = (DeviceKind::Nvme, nvme_facts(bytes));
-    single_reach_tenure_on(device, plan, bytes, volume, script)
+    single_reach_served(device, plan, bytes, (Role::Fresh, volume), None, script)
 }
 
 fn single_reach_tenure_on(
@@ -2062,8 +2082,26 @@ fn single_reach_tenure_on(
     volume: &Volume,
     script: &mut dyn for<'r, 'm> FnMut(&mut Round<'r, 'm>),
 ) -> Exit {
+    single_reach_served(
+        (kind, facts),
+        plan,
+        bytes,
+        (Role::Fresh, volume),
+        None,
+        script,
+    )
+}
+
+fn single_reach_served(
+    (kind, facts): (DeviceKind, AttachFacts),
+    plan: &Plan,
+    bytes: u64,
+    (role, volume): (Role, &Volume),
+    serving: Option<Stepping>,
+    script: &mut dyn for<'r, 'm> FnMut(&mut Round<'r, 'm>),
+) -> Exit {
     let _assumed = assume_label(kind);
-    let (storage, arena) = initialized(plan, Role::Fresh);
+    let (storage, arena) = initialized(plan, role);
     let sim = SimConfig {
         seed: 7,
         capacity: bytes,
@@ -2079,10 +2117,14 @@ fn single_reach_tenure_on(
     let connect = Admitted(move |_| Ok((disk, own, compared())));
     let time = Rc::new(Cell::new(0_u64));
     let log = fresh_tests::Log::default();
+    let mut local = match role {
+        Role::Fresh => fresh_tests::records(&log),
+        _ => fresh_tests::holding(&log, fresh_tests::local_record()),
+    };
     let recovered = recovered_clocked(
         &volume.store,
-        (Role::Fresh, record),
-        (&inputs(), &mut fresh_tests::records(&log)),
+        (role, record),
+        (&inputs(), &mut local),
         connect,
         (&arena, serving_clock(&time)),
     );
@@ -2098,7 +2140,7 @@ fn single_reach_tenure_on(
         plan,
         &storage,
         acquired,
-        (2, None),
+        (2, serving),
         script,
         |_, _, storage| {
             let client = StoreClient::open(volume.store.clone(), MemLog::default());
@@ -2467,7 +2509,11 @@ fn an_owner_from_the_plan_names_a_checkpoint_at_its_open_and_the_next_a_time_cei
         );
     }
     let plan = planned(&wide).expect("the configuration plans");
-    let serving = plan.serving(Plane(Box::new(fresh_tests::plane())), wide.periods);
+    let serving = plan.serving(
+        Plane(Box::new(fresh_tests::plane())),
+        wide.periods,
+        hosted(&Rc::default()),
+    );
     let (policy, headroom, _) = serving.capture.expect("the plan gives a capture policy");
     let bounds = (
         policy.n_max,
@@ -5957,7 +6003,11 @@ fn an_owner_from_the_plan_whose_pass_outlasts_the_cap_rolls_twice_over_one_pass(
         ..configured()
     };
     let plan = planned(&config).expect("the sizing plans");
-    let serving = plan.serving(Plane(Box::new(fresh_tests::plane())), config.periods);
+    let serving = plan.serving(
+        Plane(Box::new(fresh_tests::plane())),
+        config.periods,
+        hosted(&Rc::default()),
+    );
     let cap_us = serving.roll.map(|(cap, _)| cap.cap_us());
     assert_eq!(cap_us, Some(10_000_000));
     assert_eq!(3 * SLOW * ROUND_US, 10_200_000);

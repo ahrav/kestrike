@@ -103,12 +103,12 @@
 //! retry holds the closed log required while it runs, and from its proof on until a Publish commits and the
 //! open runs again. The tenure's passes are bounded by its slots (`SLOTS`): a start that finds none free is
 //! refused. From the refused start the tenure's roll is due. A roll starts where the duties'
-//! conditions of its start hold, among them a standby that the shard record names and, in that record, a suffix
+//! conditions of its start hold, among them, in the shard record, a suffix
 //! of the tenure, but for two states the roll's start names: a Publish at the bound dropped it, or the log
 //! stayed closed since the open. A roll that starts is the planned restart that ends the tenure, and the roll
 //! cap of 10 seconds bounds each try of it: a roll that has not withdrawn the tenure inside the cap resumes the
-//! tenure in place. Where the record names no standby, no roll starts and the tenure serves on to its journal's
-//! bound. A fresh tenure that has named no checkpoint holds no suffix and stands in neither state, so it does
+//! tenure in place.
+//! A fresh tenure that has named no checkpoint holds no suffix and stands in neither state, so it does
 //! not roll either, whatever the record names.
 //!
 //! The delta region holds a block for each of four changes a key, no fewer than the 256 blocks of the suffix
@@ -166,10 +166,11 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use super::config::Config;
-use super::duties::Periods;
+use super::duties::{Composes, Periods};
 use super::incarnation::Serving;
 use super::lane::Plane;
 use crate::bind::{NvmeBinding, identity_reach};
+use crate::failover::bounds::Bounds;
 use crate::failover::planned::Deadline;
 use crate::failover::records::{
     Layout, MAX_ROOT_UNIT, Reach, ShardRecord, UNIT_ENTRIES, VolumeRecord, prefix_floor, slot_units,
@@ -183,12 +184,14 @@ use crate::net::{
 use crate::storage::checkpoint::{READ_LEN, SuffixBounds, SuffixLimits, WINDOWS};
 use crate::storage::device::MAX_COMMAND;
 use crate::storage::page_coverage::loaded_within;
+use crate::storage::portable::{ProviderShape, StartReading};
 
 use crate::storage::{
     AttachShape, BufferConfig, CaptureConfig, CapturePolicy, Cleanup, ClockContract, ClockScale,
-    CpuSet, EXTENT_PAYLOAD, EngineBudget, FeedContract, HostShare, HugepageSize, IO_UNIT, NodeMask,
-    PlacementConfig, Platform, PoolKind, PoolSpec, RecordConfig, RecoveryLimits, SpdkConfig,
-    Storage, StorageCharges, StorageConfig, TickConfig, ValidatedBufferConfig, ValidatedConfig,
+    CpuSet, EXTENT_PAYLOAD, EngineBudget, FeedContract, HostShare, HugepageSize, IO_UNIT,
+    NextStart, NodeMask, PhysicalClock, PlacementConfig, Platform, PoolKind, PoolSpec,
+    RecordConfig, RecoveryLimits, ReservationLimits, ServingClock, SpdkConfig, Storage,
+    StorageCharges, StorageConfig, TickConfig, ValidatedBufferConfig, ValidatedConfig,
     VolumeConfig, VolumeWatermarks,
 };
 
@@ -308,6 +311,7 @@ pub const fn coverage_ceiling() -> u64 {
 }
 /// The intervals of one key a coverage page keeps.
 pub const INTERVALS: usize = 4;
+const PLACEMENT: PlacementConfig = PlacementConfig { control_home: 0 };
 /// The bounds a tenure's mutation suffix runs under.
 pub const SUFFIX: SuffixBounds = SuffixBounds {
     limits: SuffixLimits {
@@ -551,7 +555,7 @@ fn watermarked(
     mut config: StorageConfig,
     keys: usize,
     puts: u32,
-) -> Result<ValidatedConfig, String> {
+) -> Result<(StorageConfig, ValidatedConfig), String> {
     let refused = |error| format!("storage config: {error:?}");
     let bare = config.validate().map_err(refused)?;
     let largest = bare.largest_geometry().total_units();
@@ -586,7 +590,7 @@ fn watermarked(
              maintenance evicts it once its lease ends"
         ));
     }
-    Ok(validated)
+    Ok((config, validated))
 }
 
 /// `limit` counts visible entries per shard. The return value counts overflow links per chain.
@@ -609,10 +613,19 @@ fn links(limit: usize) -> usize {
 /// replays by its slots, so an index of fewer entries would refuse a load that its own layout admits; with the
 /// two counts equal, no plan a layout fits refuses a load for its index's limit of visible entries.
 fn index(storage: &ValidatedConfig) -> Result<ValidatedIndex, String> {
+    let (limits, fills) = shards(storage);
+    (shard_config(&limits, &fills).validate(storage))
+        .map_err(|error| format!("index config: {error:?}"))
+}
+
+fn shards(storage: &ValidatedConfig) -> ([usize; SHARDS], [usize; SHARDS]) {
     let room = shard_room(storage.volume().slot_count, SHARDS);
-    let (limits, fills) = ([room; SHARDS], [FILLS; SHARDS]);
-    let index = IndexConfig {
-        shards: ShardLimits::Explicit(&limits),
+    ([room; SHARDS], [FILLS; SHARDS])
+}
+
+fn shard_config<'a>(limits: &'a [usize; SHARDS], fills: &'a [usize; SHARDS]) -> IndexConfig<'a> {
+    IndexConfig {
+        shards: ShardLimits::Explicit(limits),
         load: Ratio {
             numerator: 1,
             denominator: 2,
@@ -621,11 +634,10 @@ fn index(storage: &ValidatedConfig) -> Result<ValidatedIndex, String> {
             numerator: 1,
             denominator: 1,
         },
-        depth: links(room),
+        depth: links(limits[0]),
         batch_max: 4,
-        fills: &fills,
-    };
-    (index.validate(storage)).map_err(|error| format!("index config: {error:?}"))
+        fills,
+    }
 }
 
 /// The values one start is built from (BUILT-BEFORE-ACCESS).
@@ -651,6 +663,10 @@ pub struct Plan {
     /// The capture policy's configuration, which the policy's constructor judged on an unspent budget of the
     /// start's size.
     capture: CaptureConfig,
+    /// Validating `configured` produced `storage`.
+    configured: StorageConfig,
+    bounds: Bounds,
+    limits: ReservationLimits,
 }
 
 impl Plan {
@@ -763,7 +779,7 @@ impl Plan {
             reader_limit: 2,
             volume,
         };
-        let storage = watermarked(storage, keys, caps.put.puts).map_err(&sizing)?;
+        let (configured, storage) = watermarked(storage, keys, caps.put.puts).map_err(&sizing)?;
         let index = index(&storage).map_err(&sizing)?;
         let charges = StorageCharges::of(&storage, Some(&index));
         let charges = charges.map_err(|error| sizing(format!("storage: {error:?}")))?;
@@ -815,6 +831,9 @@ impl Plan {
             no_iommu: config.no_iommu,
             owner: caps,
             capture,
+            configured,
+            bounds: config.bounds,
+            limits: config.limits,
         };
         let arena = (planned.arena().validate())
             .map_err(|error| reservations(format!("arena config: {error:?}")))?;
@@ -910,12 +929,13 @@ impl Plan {
     /// The serving values of an incarnation started from this plan, over the caller's attachment listing and its
     /// periods: the suffix bounds the plan's delta region is sized for ([`SUFFIX`]), the capture policy's
     /// configuration that [`Plan::of`] judged through the policy's own constructor, with the capture's headroom,
+    /// the owner's next start from the same plan and `hosted` ([`Next`]),
     /// and the roll cap. The request key and the status period stay unset: each is its caller's to set where it
     /// holds a request intake or a status link.
     ///
     /// The headroom bounds a pass's copy of its cut and its stage's units, apart from the start's budget, at that
     /// budget's size.
-    pub fn serving(&self, plane: Plane, periods: Periods) -> Serving {
+    pub fn serving(&self, plane: Plane, periods: Periods, hosted: Hosted) -> Serving {
         let run_units = self.shape.buffer_bytes / IO_UNIT as u32;
         Serving {
             plane: Some(plane),
@@ -925,7 +945,7 @@ impl Plan {
             roll: Deadline::new(ROLL_US).ok().map(|cap| (cap, ROLL_LEAST_US)),
             requests: None,
             status_us: None,
-            next_start: None,
+            next_start: Some(Box::new(Next::of(self, hosted))),
         }
     }
 
@@ -958,9 +978,8 @@ impl Plan {
     ///
     /// The words of the initialization's failure, with the mappings a rollback retained.
     pub fn storage<P: Platform>(&self, platform: P) -> Result<Storage<P>, String> {
-        let placement = PlacementConfig { control_home: 0 };
         let index = self.index.clone();
-        let initialized = Storage::initialize_indexed(&self.storage, index, &placement, platform);
+        let initialized = Storage::initialize_indexed(&self.storage, index, &PLACEMENT, platform);
         initialized.map_err(|failure| match failure.cleanup {
             Cleanup::Complete => format!("storage: {:?}", failure.error),
             Cleanup::Incomplete(retained) => format!(
@@ -1056,6 +1075,100 @@ fn node_zero() -> NodeMask {
     // Node 0 lies inside every mask, so the insert's answer carries nothing.
     nodes.insert(0);
     nodes
+}
+
+pub struct Hosted {
+    provider: ProviderShape,
+    reading: Box<dyn FnMut() -> StartReading>,
+    serving_clock: Box<dyn ServingClock>,
+    budget: EngineBudget,
+}
+
+impl Hosted {
+    pub fn read_at_once<P: Platform + 'static>(
+        mut clock: Box<dyn PhysicalClock>,
+        platform: P,
+        serving_clock: Box<dyn ServingClock>,
+        budget: EngineBudget,
+    ) -> Self {
+        Self {
+            provider: ProviderShape::of(&*clock),
+            reading: Box::new(move || {
+                let sample = platform.now_ticks();
+                StartReading {
+                    sample,
+                    reading: clock.read(),
+                    waits: false,
+                }
+            }),
+            serving_clock,
+            budget,
+        }
+    }
+}
+
+struct Next {
+    plan: Plan,
+    limits: [usize; SHARDS],
+    fills: [usize; SHARDS],
+    side_list_bytes: usize,
+    owner_bytes: usize,
+    hosted: Hosted,
+}
+
+impl Next {
+    fn of(plan: &Plan, hosted: Hosted) -> Self {
+        let (limits, fills) = shards(&plan.storage);
+        let mut priced = EngineBudget::new(BUDGET);
+        let side_list_bytes = match CapturePolicy::new(plan.capture, 0, &mut priced) {
+            Ok(_) => priced.used(),
+            Err(_) => usize::MAX,
+        };
+        Self {
+            plan: plan.clone(),
+            limits,
+            fills,
+            side_list_bytes,
+            owner_bytes: usize::MAX,
+            hosted,
+        }
+    }
+}
+
+impl Composes for Next {
+    fn next_start(&mut self) -> NextStart<'_> {
+        let reading = (self.hosted.reading)();
+        let plan = &self.plan;
+        NextStart {
+            storage: plan.configured,
+            placement: PLACEMENT,
+            index: Some(shard_config(&self.limits, &self.fills)),
+            buffers: plan.arena(),
+            depth: plan.depth(),
+            tick: TICK,
+            clock: self.hosted.provider,
+            serving_clock: &*self.hosted.serving_clock,
+            arena_budget: EngineBudget::new(BUDGET),
+            budget: self.hosted.budget,
+            owner_bytes: self.owner_bytes,
+            side_list_bytes: self.side_list_bytes,
+            shaped: false,
+            reservation: match plan.reach {
+                Reach::Shared => Some(plan.limits),
+                Reach::Instance | Reach::Attached => None,
+            },
+            limits: plan.limits,
+            queue_depth: u32::from(plan.depth()),
+            bounds: plan.bounds,
+            intervals: INTERVALS,
+            reading,
+            counted: None,
+        }
+    }
+
+    fn owner_charged(&mut self, bytes: Option<usize>) {
+        self.owner_bytes = bytes.unwrap_or(usize::MAX);
+    }
 }
 
 /// The arena's pools: the volume's read and receive-write buffers and its maintenance buffers, one for each of
