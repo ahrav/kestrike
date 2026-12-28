@@ -2394,7 +2394,8 @@ What the read does not see:
   confirmation and the account below and to hold new starts of the owner from that request, whatever the
   refusal, and, for a refusal that this step can make a release for, ask whoever
   can restore or maintain `{bind_state_dir}` for the vouch below and to hold the directory from that request;
-  for a stale record and for a kernel binding the vouch is recorded as `not applicable`:
+  for every refusal that this step can make no release for, the vouch and the directory's hold are recorded
+  as `not applicable`:
   the step has one
   clock, which runs from the print of the refusal, and
   the words are asked beside the reads and not behind them. A custody notice in the lines ends the step at
@@ -2402,9 +2403,10 @@ What the read does not see:
   reads `not taken, custody notice` in the place of each read that was not made. An entrant that
   [RB-hold-device step D2](RB-hold-device.md#step-d2-watch-the-hold-end) routed is held to that step's read
   of the record and its devices at a first read of the lines that counted and holds no custody notice,
-  ahead of every clause on a refusal: the refusal of this invocation, as those lines show it, stands with
-  the read or disagrees with it as that step states, and one that disagrees, or that nobody can identify in
-  the lines, takes the Deviation's clause on such an entrant. Behind a first read that
+  ahead of every clause on a refusal, by one test: where that read of the lines does not positively show a
+  refusal of this invocation that names the cause that step's read shows, the Deviation's clause on such an
+  entrant holds, and a line of this invocation that names no cause falls under it. Behind a
+  first read that
   counted and holds no custody notice, make the timed reads below, and one release only on the word of all of
   them; the reads of
   the processes and the release are made as root on `{bind_host}`, in the host's PID namespace. A read that
@@ -2574,7 +2576,9 @@ What the read does not see:
 - **Timeout:** one clock, the operator's, anchored at the time of the refusal's print, with `{bind_wait}` as
   its unit. At entry: the first read of the lines, the requests for the confirmation and the account,
   whatever the refusal, and the request for the vouch for the directory where the refusal is one that this
-  step can make a release for.
+  step can make a release for; for every refusal that it can make no release for, the vouch and the
+  directory's hold are recorded as `not applicable`, and a vouch that was not asked is no word that did not
+  come.
   At one `{bind_wait}` behind the print, and not before: the second read of the lines and the read of the
   processes, which are made only behind a first read that holds no custody notice. By twice `{bind_wait}`
   behind the print: the first read, the second read and the read of the processes complete, and the
@@ -2590,8 +2594,8 @@ What the read does not see:
 - **Deviation:** each outcome of the reads and of the release has one clause below, and none has two. A clause
   that names no custody notice and no owner process holds only where every read counted, as the Action states.
   For an entrant that RB-hold-device step D2 routed, the clause on that step's read stands ahead of every
-  clause but the first, and a clause that names a refusal holds only where the refusal stands with that
-  read, as the Action states.
+  clause but the first, and a clause behind it that names a refusal holds only for a refusal that names the
+  cause that step's read shows, as the Action's test states.
   - A custody notice in the owner's lines, at either read of them, or an owner process of the shard that the
     second read shows, by a line of `ps` behind its heading or by a line of a lock's holder: the attach kept
     its controller, or is not shown to have given it up. Under the first of the three lines the controller's
@@ -2605,10 +2609,13 @@ What the read does not see:
     notice at the first read no second read is waited for, and the record reads `not taken, custody notice`
     in its place.
   - No custody notice in a first read of the owner's lines that counted, an entrant that RB-hold-device
-    step D2 routed, and in those lines a refusal of this invocation that disagrees with that step's read,
-    or none that anybody can identify as this invocation's: the read confirmed a cause that the owner's
-    lines do not name. Leave the bind and every process as they are, run no release, start no new bind,
-    and escalate to `{escalation_owner}` with both, the read's whole output and the owner's lines.
+    step D2 routed, and those lines do not positively show a refusal of this invocation that names the
+    cause that step's read shows, as where its refusal names another cause or none, or nobody can identify
+    one as this invocation's: the read confirmed a cause that the owner's lines do not name. Leave the bind
+    and every process as they are, run no release, start no new bind, and escalate to `{escalation_owner}`
+    at once with both, the read's whole output and the owner's lines. The reads of the owner's custody and
+    the requests that are still due are made on the step's clock all the same, and custody found there is
+    reported under the first clause.
   - Neither a custody notice nor an owner process in what was read, and a read that shows nothing: a read of
     the lines or of the processes that was not made, was started ahead of its due time, did not complete
     inside its bound of the step's clock, has a bound that cannot be told since the time of the refusal's
@@ -2625,7 +2632,8 @@ What the read does not see:
     as its section states (The soak's inputs, refusals and verdict).
   - No custody notice and no owner process, and a refusal `SpdkAttachError::Stale` or
     `SpdkAttachError::KernelBinding`, the two behind a hold that RB-hold-device routes to this runbook: this
-    step makes no release for either, records its vouch for the directory as `not applicable` and refers
+    step makes no release for either, records the vouch and the directory's hold as `not applicable`, as
+    for every refusal that it makes no release for, and refers
     both to the reads of
     [A hold that RB-hold-device routed here](#a-hold-that-rb-hold-device-routed-here). That section adds no
     release to this step and lifts none of its vetoes: each of the two ends there in reads and an
@@ -2715,8 +2723,9 @@ What the read does not see:
   commands as run, with their output, their exit statuses and their start and end times; the owner's
   operator's confirmation and account, each with its
   time and who gave it, or that none came, and the report that ended the hold on new starts, with its time;
-  the vouch for the directory, with its time and who gave it, or that none came, and the report that ended
-  the hold on the directory, with its time, or `not applicable` for a stale record and for a kernel binding;
+  the vouch for the directory where it was asked, with its time and who gave it, or that none came, and the
+  report that ended the hold on the directory, with its time, and `not applicable` for the vouch and for the
+  directory's hold behind every refusal that this step can make no release for;
   each decision of this step with the clause it rests on; and, where a release was run,
   its command as run with its start time, the time of its return as the operator confirmed it, its output and
   its exit status, and, where it did not return within
@@ -3795,7 +3804,8 @@ and an escalation to `{escalation_owner}`, with the record left as it is, and th
 rebind nothing. Where an owner's attach refused, [step 4](#step-4-route-an-owners-refused-attach) holds for
 that refusal as for every other: its reads of the owner's custody, its confirmation, its account and its
 vetoes stand ahead of whatever the escalation decides, and this section adds no release to that step. A
-stale refusal at the install on a withheld attach, which a lab build of `kestrike-owner` alone makes, is no
+stale refusal at the install on a withheld attach, which no build of this tree reaches from the mappings
+that a bind writes, is no
 refused attach: it hands the driver back with its controller attached, and that invocation's own stop and
 detach alone give the controller up. Keep
 the whole output of the read that RB-hold-device made. Where step 4 referred here a refusal that no read of
@@ -3824,8 +3834,9 @@ attached. Keep three reads, each with its time: the read itself, whole; where th
 `journalctl -b --no-pager -u kestrike-bind.service`; and the listing of the state directory,
 `LC_ALL=C ls -la {bind_state_dir}`, for each entry that is named `cell-unstopped` or
 `cell-unstopped.<pid>.aside` in any ASCII case. The record stays as it is: escalate to
-`{escalation_owner}` with the three, with the owner's refusal where one is in hand and with step 4's reads
-of the owner's custody. No service counts as restored.
+`{escalation_owner}` with the reads that were made, with the owner's lines where they are in hand and with
+step 4's evidence of the owner's custody where that step applied, and note in it what is not in hand and
+why. No service counts as restored.
 
 One road leads on, and it is not this section's: a planned bind behind a reboot, which follows
 `{escalation_owner}`'s word and no judgement of `{oncall}` alone. It enters at
@@ -3874,7 +3885,9 @@ restored. Three states, and what the escalation rules on in each:
 
 A read that shows neither part, a record of another instance and a `host:` line among them, and a read
 that the owner's refusal disagrees with end the same way: the record stays as it is, and the escalation to
-`{escalation_owner}` carries the owner's lines and the read.
+`{escalation_owner}` carries the reads that were made, the owner's lines where they are in hand and
+step 4's evidence of the owner's custody where that step applied, with a note of what is not in hand and
+why.
 
 ## What a miss costs
 
