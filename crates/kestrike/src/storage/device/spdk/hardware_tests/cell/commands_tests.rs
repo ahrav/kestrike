@@ -3593,6 +3593,21 @@ fn the_owner_s_input_check_on_low_cpus() {
         "a ready record of the ordinal and no tenure record"
     );
     std::fs::remove_file(state.join("cell-ready.1")).unwrap();
+    let hold = state.join(record_name("hold", 1));
+    std::fs::write(&hold, b"").unwrap();
+    assert_eq!(
+        owner(&vars),
+        (2, 0),
+        "a hold record of the ordinal and no tenure record"
+    );
+    let var = |name: &str| vars.get(name).map(std::ffi::OsString::from);
+    let kind = |binder: super::binding::Binder, _: Option<&str>| {
+        Ok(Box::new(binder) as Box<dyn super::commands::Owner>)
+    };
+    let fixture = super::commands::owner_with(&var, (euid(), (0, &host)), &kind);
+    assert_eq!(fixture, 2, "the fixture owner's command beside it");
+    assert!(!state.join(record_name("tenure", 1)).exists());
+    std::fs::remove_file(hold).unwrap();
     let lock = OwnerLock::acquire(&state).unwrap();
     drop(entered(&base, 1, lock, None).unwrap());
     assert_eq!(owner(&vars), (2, 0), "an ordinal whose owner has run");
@@ -6338,12 +6353,13 @@ fn an_entry_s_step_runs_under_the_owner_lock_ahead_of_the_tenure_record_of_the_o
     assert_eq!(published(Some(&|| Ok(()))), none);
 }
 
-/// A gated owner writes these records of its start behind that start's tenure record, and no other command
-/// writes them. Where one of them is the one owner record that stands of the last start, an owner of that start
-/// has run: a second owner is refused at its entry and leaves no tenure record, whether the entry is empty,
-/// ends in a cut line or is a link to no entry. With no such entry the owner enters.
+/// A gated owner writes nine of these records of its start behind that start's tenure record, the fixture owner
+/// writes its hold record there, and no other command writes one of the ten. Where one of them is the one owner
+/// record that stands of the last start, an owner of that start has run: a second owner is refused at its entry and
+/// leaves no tenure record, whether the entry is empty, ends in a cut line or is a link to no entry. With no such
+/// entry, and beside its staging name alone, the owner enters.
 #[test]
-fn a_second_owner_is_refused_where_the_start_s_one_owner_record_is_a_gated_owner_s() {
+fn a_second_owner_is_refused_where_one_owner_record_of_the_start_stands() {
     let _quiet = super::binding::spawn_quiet();
     let entry = |laid: Option<(&str, Effect)>| {
         let scratch = Scratch::new();
@@ -6370,12 +6386,15 @@ fn a_second_owner_is_refused_where_the_start_s_one_owner_record_is_a_gated_owner
     // counts the name only where a read of the entry succeeds, takes the link for no entry and admits a
     // second owner.
     let dangling: Effect = |at| std::os::unix::fs::symlink("gone", at).unwrap();
-    for kind in super::exercise_tests::GATED {
+    let staging: Effect = |at| std::fs::write(at.with_extension("1.tmp"), b"").unwrap();
+    for kind in super::exercise_tests::ENTERED {
         assert_eq!(
             [empty, cut, dangling].map(|lay| entry(Some((kind, lay)))),
             [refused(), refused(), refused()],
             "{kind}: an empty entry, one that ends in a cut line and a link to no entry"
         );
+        let staged = entry(Some((kind, staging)));
+        assert_eq!(staged, (Ok(()), true), "{kind}: its staging name");
     }
 }
 

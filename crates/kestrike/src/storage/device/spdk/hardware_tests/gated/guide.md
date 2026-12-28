@@ -431,9 +431,10 @@ beside a tenure record there that does not read or is of another run or cycle. A
 where its tenure record stands, and also where that record is gone and an entry still stands at its ordinal
 under the name of one of these records that only its owner writes, each behind the tenure record:
 `cell-open`, `cell-ready`, `cell-took`, `cell-end`, `cell-endings`, `cell-pending`, `cell-fence`,
-`cell-overwrite`, `cell-readback`, `cell-instant`, `cell-successor`, `cell-returned` or `cell-gated`. Such an
+`cell-overwrite`, `cell-readback`, `cell-instant`, `cell-successor`, `cell-returned`, `cell-gated` or the
+fixture owner's `cell-hold`. Such an
 entry counts by its presence alone, a cut or empty one as well, and its absence shows nothing. The cell's own
-list for its admission of an owner holds the same thirteen. The cell's own readers count each of the thirteen
+list for its admission of an owner holds the same fourteen. The cell's own readers count each of the fourteen
 by its name: its admission of an owner, whose list the check of a return and the owner's judgment of a refused
 open read as well; its search for the tenure ahead of a start, which `fill`, `check` and `reuse` read; and its
 refusal of a record above the last start. That refusal is read by `start` for its history; by each command

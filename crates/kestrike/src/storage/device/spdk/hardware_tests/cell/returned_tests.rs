@@ -1035,7 +1035,7 @@ fn a_start_refused_at_its_bind_is_passed_over_in_each_reading_of_the_starts() {
 
         let entries = ["tenure", "ready", "took", "end"]
             .into_iter()
-            .chain(super::exercise_tests::GATED);
+            .chain(super::exercise_tests::ENTERED);
         for kind in entries {
             let (entered, bare) = rerun(reach, place);
             match kind {

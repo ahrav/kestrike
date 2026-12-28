@@ -7482,11 +7482,12 @@ fn a_first_line_past_the_bound_of_a_line_is_decoded_by_no_reader_of_the_record()
 }
 
 /// The cell's owner writes its open, ready, took and end records of a start only behind that start's tenure
-/// record, and a gated owner nine more: its endings record, its recording disk's four, and its instant,
-/// successor, returned and gated records. No other command writes them. So one of them that stands at an
-/// earlier start with no tenure record is what is left of a tenure whose own
+/// record, a gated owner nine more: its endings record, its recording disk's four, and its instant,
+/// successor, returned and gated records; and the fixture owner one more, its hold record. No other command writes
+/// them. So one of them that stands at an earlier start with no tenure record is what is left of a tenure whose own
 /// record is gone, and the first-tenure rule takes it as an entered tenure: the device may hold that tenure's
-/// writes. For each of the thirteen, standing alone, those of the gated owner as an empty entry: a start and an
+/// writes. For each of the fourteen, standing alone, those of the gated owner as an empty entry and the fixture
+/// owner's as an empty one and as one that ends in a cut line: a start and an
 /// owner that find no writes record begin none behind it; a record whose writer stands behind it is
 /// not replayed; and neither is a record with such a start between its writer and the reading. Each control
 /// is the same history with the entry away, which is admitted and replays: every fact of the reading passes, and the
@@ -7512,6 +7513,8 @@ fn an_owner_s_record_that_stands_with_no_tenure_record_is_an_entered_tenure() {
             ("successor", String::new()),
             ("returned", String::new()),
             ("gated", String::new()),
+            ("hold", String::new()),
+            ("hold", "{\"form\":1,\"run\":\"made".to_owned()),
         ]
     };
     let stored: Vec<u8> = (0..9).flat_map(piece).collect();
@@ -7528,7 +7531,7 @@ fn an_owner_s_record_that_stands_with_no_tenure_record_is_an_entered_tenure() {
         (json!(false), json!(UNREAD)),
     );
     let first = Armed::First(HELD);
-    for at in 0..13 {
+    for at in 0..15 {
         // The start 1 left one record of its owner's and no tenure record; the start 2 finds no writes record.
         let scratch = Scratch::new();
         let dir = scratch.path();
