@@ -62,9 +62,9 @@
 //! The configuration targets the build host's CPU (`-march=native`); the
 //! shims compile with the install's own pkg-config flags.
 //!
-//! The build checks the install for the seven patches of `native/patches`,
-//! using `nm --format=posix` for archive symbols and `objdump --disassemble
-//! --no-show-raw-insn` for archive code:
+//! The build checks the install for seven of the nine patches of
+//! `native/patches`, using `nm --format=posix` for archive symbols and
+//! `objdump --disassemble --no-show-raw-insn` for archive code:
 //!
 //! - `0001-nvme-skip-pci-uevent-listener.patch`: the build rejects
 //!   `libspdk_nvme.a` if its symbol table lists `spdk_pci_event_listen`.
@@ -86,6 +86,12 @@
 //! - `0007-nvme-keep-what-a-controller-holds.patch`: the symbols of
 //!   `libspdk_nvme.a`, with a definition of `spdk_nvme_kept_ctrlr_count`.
 //!
+//! It reads the symbols of `librte_net_ena.a` for the marks of the other
+//! two, `0008-ena-return-failed-statistics-command.patch` on the driver's
+//! statistics reads and `0009-ena-reset-before-freeing-admin-queues.patch`
+//! on its failed probe, and refuses no install for either:
+//! [`ENA_STATISTICS_MARKED`] and [`ENA_PROBE_MARKED`] state what it found.
+//!
 //! The build accepts a mismatch between `INSTALL_PATCHES` and
 //! `COMMIT_PATCHES` when all seven patch checks pass.
 //!
@@ -94,9 +100,27 @@
 //! the flags, as it does `/usr/include`: the build refuses an install whose
 //! flags do not open with its include root, and with that flag forced in,
 //! the C library's headers under the root would enter the digest, which no
-//! record holds. The other is a prefix that holds white space, a backslash,
-//! a `#`, a dollar sign or bytes that are no UTF-8, which the flags or the
-//! compiler's listing of the headers do not name as it stands.
+//! record holds. The other is a prefix outside the closed form in which the
+//! build reads `pkg-config`'s answers, which `native/answer.rs` states as a
+//! table: an answer is at most 65,536 bytes, words of the bytes 0x21 to 0x7E
+//! without the backslash, parted by spaces and ended by its one line feed,
+//! and a variable's answer is one word. The build refuses every other answer
+//! by its query and the row, so an install stands under a path of plain
+//! ASCII that holds no space. pkgconf 1.8.0, the `pkg-config` this was
+//! measured on, prints
+//! a variable's value as the metadata file holds it, and in the flags it
+//! writes a backslash ahead of a
+//! control byte, of 0x7F, of each byte at or above 0x80 and of the
+//! characters `[`, `]`, `&`, `%`, `;`, `{`, `}`, `!`, `*`, `?`, `<`, `>`,
+//! `|` and the backquote. A prefix that holds `'` or `"` gives flags of no
+//! word, which the module link check refuses, and one that holds a `#` or a
+//! dollar sign is one the compiler's listing of the headers does not name as
+//! it stands. The same form binds the path of the tree the install was
+//! built in, which SPDK's libraries name: `install.sh build` builds in a
+//! directory that `mktemp -d` makes under `TMPDIR`, and ends ahead of its
+//! clone where that directory's path, as spelled or as resolved, holds a
+//! byte outside `A-Za-z0-9/._+-`, bytes that lie inside the form; the tree
+//! of a build made by hand is bound by the form alone.
 //! `/usr/local` above is the default the build reads and the prefix three of
 //! the six install records were taken at; an install under another prefix is
 //! selected through `SPDK_PKG_CONFIG_PATH`. The installed
@@ -116,7 +140,8 @@
 //! install or for a record: at the pinned release a prefix of `/dev` or
 //! `/dev/vfio`, which `rte_vfio.h` names in four fixed strings, a prefix of
 //! `/sys` or of a directory on the way to `/sys/module/vfio/parameters`,
-//! which it names in a fifth, and an empty prefix, an install at the root.
+//! which it names in a fifth, and an empty prefix, an install at the root,
+//! whose prefix query answers no word and is refused there.
 //! An install at such a prefix is refused against a record taken at another
 //! prefix, since its fixed path is read at the record's prefix too. Against
 //! a record taken at such a prefix, an install whose header holds that fixed
@@ -203,7 +228,8 @@
 //! sanitizer reports name their frames, which `shim_tests` requires. Under the
 //! sanitized configuration every shim and probe compiles with address
 //! sanitizer and frame pointers, the install's `asan` library gives way to
-//! the Rust sanitizer runtime, the registry probes carry the target and
+//! the Rust sanitizer runtime, the registry probes and the ENA probe tests'
+//! program carry the target and
 //! sanitizer flags, and the crate compiles with `cfg(spdk_sys_asan)`, under
 //! which `shim_tests` runs a child that reads a header from a one-byte
 //! allocation and requires the sanitizer's report to name the shim.
@@ -337,7 +363,7 @@ pub const PINS: &str = env!("SPDK_SYS_PINS");
 /// 1 MiB or without the one line of that form; a record whose `Archive: `
 /// lines are other than the ones the lane that started the build measured
 /// of the linked archives; an install whose printed
-/// prefix is empty or relative, or whose library directory is another than
+/// prefix is relative, or whose library directory is another than
 /// that prefix and `/lib`; a library directory, a linked archive or an
 /// entry in that directory under the archive name of a library the link
 /// takes by a bare name that resolves, through links, outside the `lib` of
@@ -379,6 +405,51 @@ pub const INSTALL_PATCHES: Option<&str> = {
 /// clause of that constant's text withholds the install's value.
 pub const COMMIT_PATCHES: &str = env!("SPDK_SYS_COMMIT_PATCHES");
 
+/// The symbol that a patch of `native/patches` defines in the ENA driver's
+/// object beside the driver's two reads of extended statistics. A driver
+/// built from that patch returns the error of a failed admin command from
+/// both reads and reads no value the command did not write. The mark is a
+/// convention of the patch set, read in the driver's archive: it vouches for
+/// no object that defines the name by other means. A later change of the
+/// patched reads renames the mark, so that an install built from the earlier
+/// text reads as unmarked.
+pub const ENA_STATISTICS_MARK: &str = env!("SPDK_SYS_ENA_STATISTICS_MARK");
+
+/// Whether the ENA driver this build linked defines [`ENA_STATISTICS_MARK`]:
+/// the build read the symbols of the linked `librte_net_ena.a` for it.
+/// `false` for an install built from a patch set that lacks the mark and for
+/// a bindings-only build, which reads no install. The build refuses no install
+/// for it. A driver without the mark that was built from a patch set of this
+/// repository is one of an earlier set: behind a failed admin command its
+/// read of every statistic at once answers with values the device did not
+/// send, and its read by ID counts no metric, since the build refuses an
+/// install without `0004-ena-report-failed-metrics-copy.patch`. That check
+/// reads the `-EINVAL` of the patch's copy and not the read by ID's test of
+/// the copy's result. A later change of the patched reads
+/// renames the mark, in the patch and in the build, so `true` is read
+/// against the patch set that defines the name this build looked for.
+pub const ENA_STATISTICS_MARKED: bool = !env!("SPDK_SYS_ENA_STATISTICS_MARKED").is_empty();
+
+/// The symbol that a patch of `native/patches` defines in the ENA driver's
+/// object beside the reset of the driver's failed probe. A driver built from
+/// that patch resets the device ahead of each free of memory whose address
+/// the device holds on a probe's error paths, and frees none of that memory
+/// behind a reset that did not complete. The mark is a convention of the
+/// patch set, as [`ENA_STATISTICS_MARK`] is, and a later change of the
+/// probe's error paths renames it.
+pub const ENA_PROBE_MARK: &str = env!("SPDK_SYS_ENA_PROBE_MARK");
+
+/// Whether the ENA driver this build linked defines [`ENA_PROBE_MARK`], read
+/// as [`ENA_STATISTICS_MARKED`] is and `false` in the same two cases. The
+/// build refuses no install for it. The driver's probe of an allowed device
+/// runs inside the environment's initialization, ahead of every read of this
+/// constant by a port: over a driver without the mark, a probe that fails
+/// may free memory whose address the device still holds. A start that
+/// attaches its port over such a driver says so in one line and is not
+/// refused; a start that attaches no port, one whose probe failed among
+/// them, notes nothing.
+pub const ENA_PROBE_MARKED: bool = !env!("SPDK_SYS_ENA_PROBE_MARKED").is_empty();
+
 #[cfg(test)]
 extern crate std;
 
@@ -393,8 +464,18 @@ mod layout_table {
 #[cfg(all(test, not(spdk_sys_asan)))]
 mod doorbell_tests;
 
+#[cfg(all(test, spdk_sys_ena_probe_marked))]
+mod ena_probe_tests;
+
 #[cfg(all(test, not(spdk_sys_asan)))]
 mod kept_tests;
+
+#[cfg(test)]
+#[path = "../native/answer.rs"]
+mod answer;
+
+#[cfg(test)]
+mod answer_tests;
 
 #[cfg(test)]
 mod generated_tests;

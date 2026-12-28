@@ -219,7 +219,13 @@
 //!   alone and names it in a reason of the receipt where the campaign's own `campaign` differs.
 //!   Where
 //!   the field or the stratum of a key that adds its parts holds a lone surrogate, which has no
-//!   UTF-8 form, `report` exits 2 with that fault on standard error and writes no receipt.
+//!   UTF-8 form, `report` exits 2 with that fault on standard error and writes no receipt. Where
+//!   the decode of a cell key fails a reservation of memory, `report` writes no receipt and
+//!   refuses as it does where the parse of the campaign's JSON fails one, with an empty sentence:
+//!   for the target's key under a pin above version 6, for a cited cell's key and for a judged
+//!   cell's key. A key that is no JSON fails no reservation; it names no cell. As for every
+//!   refusal of the command, the exit is 2 where the refusal line reaches standard error and 120
+//!   where that write fails.
 //! - `header`: every path checks that a supplied header is an object. Under the records' policy its
 //!   keys must exactly match the frame's conditional header keys, and a value off its type or the
 //!   frame's envelope, or a rate off the qualification's offered rate, is a reason of the receipt
@@ -284,6 +290,10 @@
 //! - `target`, a revision contrast's optional `{receipt: {path, sha256}, cell}`: the
 //!   measurement-frame receipt and the cell key of the binding term the optimization attacks; the
 //!   receipt must hold that cell, whose identity values name the target's class and field. Under a
+//!   policy version above 6, the receipt's entry for that cell must also hold one of the four
+//!   evidence kinds, which a report writes for a cell whose field, class and kind it knows and
+//!   whose field admits that kind, and for no other cell, and the cell key must name the receipt's
+//!   campaign as a nonempty text. Under a
 //!   policy version whose campaign id takes the target, the target must be named before the blocks
 //!   are scheduled, since the id that seeds their orders holds its class, field and posture
 //!   selection. For a campaign judged under the records' policy, a block that the campaign lists in

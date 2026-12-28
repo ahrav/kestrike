@@ -32,7 +32,7 @@
 //!   so an operator finds them by filtering on that tag.
 //! - SETTLE-AFTER-REFUSAL: `settle` is the read `loss::Provider` gives an
 //!   issued token whose layout `holds` refuses, as after a rebuild with
-//!   another replacement layout. It sends one `DescribeVolumes` request,
+//!   a different `VolumeSpec`. `settle` sends one `DescribeVolumes` request,
 //!   filtered to the volumes of the account's region whose `TOKEN_TAG` tag
 //!   holds the token, for a token of ASCII letters, digits and hyphens,
 //!   each of which an EC2 filter value matches literally. A 200 reply that

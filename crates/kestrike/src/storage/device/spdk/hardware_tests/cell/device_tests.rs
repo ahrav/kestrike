@@ -2614,6 +2614,8 @@ fn a_run_over_another_directory_than_the_lock_s_is_cut_ahead_of_its_first_zeroin
         cycle: super::sim::CYCLE,
         bytes: plan.shape.bytes,
         depth: plan.shape.values().table_depth,
+        tick: plan.shape.tick(),
+        bounded: plan.shape.bounded(),
         budget: ENGINE_BUDGET,
         unstopped: false,
         io: None,
@@ -5457,11 +5459,11 @@ fn each_rig_closes_the_volume_in_the_arm_that_latches_a_read_step_failure_ahead_
     let rigs = [
         (
             include_str!("device.rs"),
-            "        let _ = volume.poll_storage(0, out);\n",
+            "        let _ = volume.poll_storage(now_us, out);\n",
         ),
         (
             include_str!("sim.rs"),
-            "        step(\n            volume,\n",
+            "        let control = self.control.as_ref().expect(\"an attached disk\");\n",
         ),
     ];
     for (source, poll) in rigs {
@@ -5497,7 +5499,7 @@ fn the_measure_rig_and_the_fixture_owner_s_rig_attach_under_the_fixture_pair() {
     assert_eq!(start.concat(), forward, "{start:?}");
     let started = body(device, "\n    pub(super) fn start_by(", "\n    }\n");
     let admitted = body(device, "\n    pub(super) fn admitted(", "\n    }\n").concat();
-    let tried = body(device, "\n    fn try_attach<'s>(", "\n    }\n").concat();
+    let tried = body(device, "\n    fn try_attach_under<'s>(", "\n    }\n").concat();
     let under = body(device, "\n    pub(super) fn start_under(", "\n    }\n").concat();
     let driven = body(device, "\n    fn driver(&mut self)", "\n    }\n").concat();
     let gate = body(
@@ -5558,11 +5560,19 @@ fn the_measure_rig_and_the_fixture_owner_s_rig_attach_under_the_fixture_pair() {
         let pairs = named.iter().filter(|token| **token == "pair").count();
         assert_eq!(pairs, 1, "{named:?}");
     }
-    let drawn = body(device, "\npub(crate) fn authorities(", "\n}\n").concat();
+    let drawn = body(device, "\nfn authorities_of(", "\n}\n").concat();
+    let arms =
+        "letdraw=matchbounded{true=>super::binding::draw_bounded,false=>super::binding::draw,};";
+    assert_eq!(drawn.matches(arms).count(), 1, "{drawn}");
     let draw = "letpair=crate::storage::gate_fixture::own();\
-                catch_unwind(AssertUnwindSafe(||super::binding::draw(&mutlock.0,pair)))";
+                catch_unwind(AssertUnwindSafe(||draw(&mutlock.0,pair)))";
     assert_eq!(drawn.matches(draw).count(), 1, "{drawn}");
     assert_eq!(drawn.matches("pair").count(), 2, "{drawn}");
+    let unbounded = body(device, "\npub(crate) fn authorities(", "\n}\n").concat();
+    assert!(
+        unbounded.ends_with("{authorities_of(lock,count,false)"),
+        "{unbounded}"
+    );
 }
 
 #[test]
@@ -5591,6 +5601,8 @@ fn the_bound_rig_plans_under_the_budget_its_bench_holds() {
         cycle: super::sim::CYCLE,
         bytes: plan.shape.bytes,
         depth,
+        tick: plan.shape.tick(),
+        bounded: plan.shape.bounded(),
         budget: ENGINE_BUDGET,
         unstopped: false,
         io: None,
@@ -5633,6 +5645,8 @@ pub(crate) fn rig_under<'a, 'l>(
         cycle: super::sim::CYCLE,
         bytes: plan.shape.bytes,
         depth: plan.shape.values().table_depth,
+        tick: plan.shape.tick(),
+        bounded: plan.shape.bounded(),
         budget: ENGINE_BUDGET,
         unstopped: false,
         io: None,

@@ -47,6 +47,9 @@ fn a_single_reach_device_opens_cold_through_the_soak_s_composition_and_serves_fi
         Some(LabelState::Committed),
         "the open committed the label ahead of Live"
     );
+    let stated = super::super::binding::label(rig.records().map(|records| &*records));
+    assert_eq!(stated, "committed", "the word an open's record states");
+    assert_eq!(super::super::binding::label(None), "shared");
     let acked = drive(&mut rig, scratch.path(), &mut tenure, &all(Op::Fill));
     assert!(
         acked.iter().all(|&outcome| outcome == Outcome::Acked),

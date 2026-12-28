@@ -13,8 +13,8 @@ use super::evict::Commit;
 use super::geometry::EXTENT_PAYLOAD;
 use super::lookup_tests::{key, lookup};
 use super::maintain::{
-    INTERPOSE_BEFORE_HEADROOM_SELECT, INTERPOSE_BEFORE_STAGE, MaintainError, MaintainReport,
-    MaintainStage,
+    DomainReport, INTERPOSE_BEFORE_HEADROOM_SELECT, INTERPOSE_BEFORE_STAGE, MaintainError,
+    MaintainReport, MaintainStage,
 };
 use super::owner::Storage;
 use super::placement::PlacementConfig;
@@ -2401,10 +2401,10 @@ fn within_one_victim(
     victim: u64,
 ) -> bool {
     let domain = storage.domain_report().unwrap();
+    let free = domain.free_units.saturating_sub(domain.escrow_units);
     report.evicted == 0
-        || domain.free_units.saturating_sub(domain.escrow_units) + domain.in_flight_units
-            < domain.low_units + victim
-        || domain.longest_run + domain.in_flight_units < domain.kept_run + victim
+        || free + domain.in_flight_units < domain.low_units + victim
+        || domain.longest_run < domain.kept_run + victim
 }
 
 /// A waiting builder's refused extent sets `kept_run`.
@@ -3915,4 +3915,127 @@ fn a_call_whose_allowance_ends_behind_its_expiry_leaves_headroom_deferred() {
     for n in (1..=15).filter(|n| ![2, 3].contains(n)) {
         drop(lookup(&mut reader, &key(n), RETRIES).unwrap());
     }
+}
+
+#[test]
+fn the_low_unit_mark_counts_whole_charges_up_to_a_thirty_second_of_the_volume() {
+    let base = DomainReport {
+        members: 1_000,
+        charge_units: 63,
+        used_units: 100_000,
+        low_units: 758,
+        min_free_slots: 0,
+        ..ready(6).domain_report().unwrap()
+    };
+    assert_eq!(
+        (base.kept_run, base.escrow_units, base.in_flight_units),
+        (0, 0, 0)
+    );
+    let rows = [
+        ("one free run as long as the mark", base, 758, 756, false),
+        ("one free run a unit under the mark", base, 757, 756, true),
+        ("twelve charges", base, 1_000, 756, false),
+        ("eleven charges", base, 1_000, 693, true),
+        (
+            "members under an eighth on a volume whose victims leave by place",
+            DomainReport {
+                members: 12_699,
+                ordered: true,
+                ..base
+            },
+            1_000,
+            0,
+            true,
+        ),
+        (
+            "free units past a thirty-second on a volume whose victims leave by place",
+            DomainReport {
+                members: 100,
+                used_units: 23_400,
+                ordered: true,
+                ..base
+            },
+            758,
+            0,
+            false,
+        ),
+        (
+            "members of an eighth",
+            DomainReport {
+                members: 12_698,
+                ..base
+            },
+            1_000,
+            0,
+            true,
+        ),
+        (
+            "members under an eighth",
+            DomainReport {
+                members: 12_699,
+                ..base
+            },
+            1_000,
+            0,
+            false,
+        ),
+        (
+            "a volume whose thirty-second is under the mark",
+            DomainReport {
+                members: 100,
+                used_units: 23_400,
+                ..base
+            },
+            758,
+            0,
+            false,
+        ),
+        (
+            "a thirty-second of the volume",
+            DomainReport {
+                used_units: 96_875,
+                ..base
+            },
+            3_125,
+            0,
+            true,
+        ),
+        (
+            "past a thirty-second",
+            DomainReport {
+                used_units: 96_874,
+                ..base
+            },
+            3_126,
+            0,
+            false,
+        ),
+    ];
+    for (row, base, free_units, placeable_units, short) in rows {
+        let read = DomainReport {
+            free_units,
+            placeable_units,
+            ..base
+        };
+        assert_eq!(read.short(), short, "{row}: {read:?}");
+    }
+}
+
+#[test]
+fn the_hand_keeps_at_most_sixty_four_members_at_the_head_under_a_free_slot_floor_of_a_hundred() {
+    let burst = Burst::at_rest(2, 100, false);
+    let mut reader = burst.storage.register().unwrap();
+    let leases = [0, 1].map(|n| lookup(&mut reader, &burst_key(n), RETRIES).unwrap());
+    burst.publish(100);
+    let mut removed = Vec::new();
+    for _ in 0..8 {
+        removed.extend(burst.call(&mut generous()).1);
+    }
+    assert_eq!(
+        removed,
+        (2..38).collect::<Vec<u32>>(),
+        "102 objects were bound and no call read the watermarks as met. The hand keeps the 64 newest, \
+         so it takes the 36 older members that no lease holds"
+    );
+    drop(leases);
 }
