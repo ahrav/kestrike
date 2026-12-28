@@ -506,8 +506,11 @@ A samples file in which a GET ended mismatched is refused with exit 1 and no lin
 mismatched GET is a read that handed its caller a key, a version, a split or bytes other than its
 key's, whether the read then completed or failed. An error GET is a read that did not complete and
 handed off no such byte. A samples file of a writer older than the word mismatched holds error for
-both ends: there an error GET may be a completed read of other bytes, the header does not tell the
-two writers apart, and the judge reads such a file as it did, with those GETs under error.
+both ends: there an error GET may be a completed read of other bytes. One of a writer that gave the
+word to completed reads alone holds error for a read that handed off such a byte and then failed.
+One of the writer after it holds error for a failed read that handed off the key's bytes and more
+of them than its class holds. The header does not tell the writers apart, and the judge reads such
+a file with those GETs under error.
 A samples file is read up to 8 GiB, each of its lines up to 4,096 bytes, an fio output up to 16 MiB
 and a workload or targets file up to 1 MiB; a larger file or line is refused with exit 1. So is a
 file that yields more bytes than the length it reported, whether it grew or its file system reports

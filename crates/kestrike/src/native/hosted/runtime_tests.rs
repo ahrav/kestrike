@@ -1191,9 +1191,9 @@ fn a_start_whose_function_s_config_refuses_its_open_is_refused_with_no_native_st
     });
 }
 
-/// A linked start whose network function's clear is not shown does not return, and keeps the lock of its mappings' directory: on the public start's own path, over a function whose command register reads all zeroes, a start refused at its port's attach makes its one attempt at the clear behind a release that ran to its end, and its polling thread then parks for good with the notice of a function in reach. The caller's `start` waits on that thread and gets no refusal, and no other holder takes the lock. The same start over a function whose clear reads back returns its refusal and gives the lock back. A stop is held the same way: a start that came up and is stopped, whose port's own stop cleared a live register and read the clear back, whose release then holds at the header pool, ahead of the undo, and whose own clear fails at its write, parks its polling thread with the same notice, and the caller's `stop` gets no report while the lock stays held. Each call that is not to return is witnessed so: its result is bound and its return told ahead of the result's drop, and no return is told behind the notice.
+/// A linked start whose network function's clear is not shown does not return, and keeps the lock of its mappings' directory. On the public start's own path, over a function whose command register reads all zeroes, a start refused at its port's attach makes its one attempt at the clear inside its release, ahead of everything the release gives back, and the release is held there with no release step called; its polling thread then parks for good with the notice of a function in reach. The caller's `start` waits on that thread and gets no refusal, and no other holder takes the lock. A start refused at its environment's stage over a live function, which no port of its own holds, parks the same way behind its one attempt, and it alone shows the lock kept behind a release that ran to its end, its arena's. The start refused at its port's attach over a function whose clear reads back returns its refusal and gives the lock back. A stop is held the same way: a start that came up and is stopped, whose port's own stop cleared a live register and read the clear back, whose release then holds at the header pool, ahead of the undo, and whose own clear fails at its write, parks its polling thread with the same notice, and the caller's `stop` gets no report while the lock stays held. Each call that is not to return is witnessed so: its result is bound and its return told ahead of the result's drop, and no return is told behind the notice.
 ///
-/// The case rejects a linked start that returns a refusal a service can pass on unread while its device may still write memory; one that parks behind a clear that read back; one that gives the lock back behind a release that ran to its end though its function is in reach; and a stop that returns a held report behind a clear that was not shown.
+/// The case rejects a linked start that returns a refusal a service can pass on unread while its device may still write memory; one that parks behind a clear that read back; one that gives the lock back behind a release that ran to its end though its function is in reach; one refused at its port's attach that undoes, finishes or unmaps behind a clear that is not shown; and a stop that returns a held report behind a clear that was not shown.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -1221,48 +1221,57 @@ fn a_linked_start_whose_function_s_clear_is_not_shown_does_not_return_and_keeps_
         let lifted = boot_mark::mark(&stopped);
         assert_eq!(lifted, None, "a stopped function's start lifts its mark");
 
-        let unshown = Bound::new("in-reach-unshown");
-        let scene = Arc::new(Scripted {
-            refuses: attach,
-            function: Some(0),
-            ..Scripted::new()
-        });
-        let (told, parked) = mpsc::channel();
-        let (starter, config) = (Arc::clone(&scene), unshown.config());
-        let returns = told.clone();
-        let start = thread::spawn(move || {
-            // The maker runs on the polling thread, where the park's notice is written.
-            let on_polling_thread = move || -> Box<dyn FnMut(u64)> {
-                crate::storage::device::connect::HELD.set(Some(Box::new(move |why: &str| {
-                    let _ = told.send(Some(why.to_owned()));
-                })));
-                Box::new(|_| {})
-            };
-            // A RETURN IS WITNESSED AS A RETURN: the start's result is bound, its return told, and only then dropped.
-            let started = starter.public_with(config, on_polling_thread);
-            let _ = returns.send(None);
-            drop(started);
-        });
-        let notice = parked.recv_timeout(PROMPT);
         let in_reach = Some(HELD_IN_REACH.to_owned());
-        assert_eq!(notice, Ok(in_reach.clone()), "the polling thread parks");
-        let returned = parked.recv_timeout(UNRETURNED);
         let waiting = Err(mpsc::RecvTimeoutError::Timeout);
-        assert_eq!(returned, waiting, "the start returned a refusal");
-        let steps = scene.steps();
-        assert_eq!(
-            (steps.read(), steps.clears()),
-            (released, 1),
-            "one attempt at the clear, behind the release"
-        );
-        assert!(
-            unshown.held(),
-            "the parked thread keeps the lock behind a release that ran to its end"
-        );
-        let kept = boot_mark::mark(&unshown);
-        assert_eq!(kept, boot_mark::laid(), "and the mark of the boot");
-        // The start's thread waits on the parked polling thread for the life of this process.
-        std::mem::forget(start);
+        // Each start that does not return: the stage that refuses it, the command register its function reads from the environment's stage on, and the scripted stages it calls. One refused at its port's attach over a register of all zeroes makes its attempt inside its release, behind its four acquisitions and ahead of everything the release gives back, and is held there with no release step called. One refused at its environment's stage over the fixture's live register, which no port of its own holds, makes its attempt behind its two acquisitions and its arena's release: its release ran to its end.
+        let rows = [
+            ("in-reach-unshown", attach, Some(0), (4, 0)),
+            (
+                "in-reach-unprobed",
+                Some(bringup::Stage::Environment),
+                None,
+                (2, 1),
+            ),
+        ];
+        for (name, refuses, function, called) in rows {
+            let unshown = Bound::new(name);
+            let scene = Arc::new(Scripted {
+                refuses,
+                function,
+                ..Scripted::new()
+            });
+            let (told, parked) = mpsc::channel();
+            let (starter, config) = (Arc::clone(&scene), unshown.config());
+            let returns = told.clone();
+            let start = thread::spawn(move || {
+                // The maker runs on the polling thread, where the park's notice is written.
+                let on_polling_thread = move || -> Box<dyn FnMut(u64)> {
+                    crate::storage::device::connect::HELD.set(Some(Box::new(move |why: &str| {
+                        let _ = told.send(Some(why.to_owned()));
+                    })));
+                    Box::new(|_| {})
+                };
+                // A RETURN IS WITNESSED AS A RETURN: the start's result is bound, its return told, and only then dropped.
+                let started = starter.public_with(config, on_polling_thread);
+                let _ = returns.send(None);
+                drop(started);
+            });
+            let notice = parked.recv_timeout(PROMPT);
+            assert_eq!(notice, Ok(in_reach.clone()), "{name}: the thread parks");
+            let returned = parked.recv_timeout(UNRETURNED);
+            assert_eq!(returned, waiting, "{name}: the start returned a refusal");
+            let steps = scene.steps();
+            assert_eq!(
+                (steps.read(), steps.clears()),
+                (called, 1),
+                "{name}: one attempt at the clear, and the stages called at the park"
+            );
+            assert!(unshown.held(), "{name}: the parked thread keeps the lock");
+            let kept = boot_mark::mark(&unshown);
+            assert_eq!(kept, boot_mark::laid(), "{name}: and the mark of the boot");
+            // The start's thread waits on the parked polling thread for the life of this process.
+            std::mem::forget(start);
+        }
 
         // A start that came up and is stopped: the port's own stop clears a live register and reads the clear back, the release then holds at the header pool, ahead of the undo, and the start's own clear fails at its write. The stop returns no report.
         let stopping = Bound::new("in-reach-stopping");

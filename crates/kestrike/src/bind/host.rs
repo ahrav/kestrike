@@ -747,8 +747,16 @@ impl SysfsKernel {
 }
 
 impl Kernel for SysfsKernel {
+    /// The write opens `path` with `O_NOFOLLOW`, so a symbolic link at the path's last name fails the open
+    /// with `ELOOP`.
     fn write(&self, path: &Path, value: &str) -> io::Result<()> {
-        fs::write(path, value)
+        let mut file = File::options()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(path)?;
+        io::Write::write_all(&mut file, value.as_bytes())
     }
 
     fn start<'k>(&'k self, program: &str, args: &[&str]) -> io::Result<Box<dyn Started + 'k>> {
@@ -885,6 +893,9 @@ impl Kernel for SysfsKernel {
 pub(crate) const CHUNK: usize = 16 * 1024;
 
 const ID_BYTES: u64 = 4096;
+
+/// [`Host::attribute`] counts the final newline toward the size limit.
+const ATTRIBUTE_BYTES: u64 = 64 << 10;
 
 pub(crate) const MOUNT_TABLE_BYTES: u64 = 64 << 20;
 
@@ -1094,12 +1105,10 @@ impl Host {
 
     /// Reads the kernel attribute at `path` and removes one final newline,
     /// the one the kernel appends. Every other byte, edge whitespace
-    /// included, is part of the value. `None` for an unreadable file or
-    /// bytes outside UTF-8.
+    /// included, is part of the value. `None` for an unreadable file, a
+    /// file of more than [`ATTRIBUTE_BYTES`] bytes or bytes outside UTF-8.
     pub(super) fn attribute(path: &Path) -> Option<String> {
-        let mut bytes = Vec::new();
-        Self::stream(path, |chunk| bytes.extend_from_slice(chunk))?;
-        let mut text = String::from_utf8(bytes).ok()?;
+        let mut text = Self::bounded(File::open(path).ok()?, ATTRIBUTE_BYTES)?;
         if text.ends_with('\n') {
             text.pop();
         }

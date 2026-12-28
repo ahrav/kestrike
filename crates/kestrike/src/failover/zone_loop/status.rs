@@ -116,12 +116,14 @@ pub enum ShardState {
     /// The need has no host to enroll; the blocker names the filter or the evidence that left none.
     NoCandidate,
     /// `Closed` applies when either condition holds:
-    /// - [`Attach::of`](crate::failover::standbys::Attach::of) returns `Closed` for the host of the shard's current
-    ///   census slot, or for every candidate host that reached the attach check when the shard has no current slot;
+    /// - [`Closed::reserving`] names a bound, or a pending receipt's flip is owed the row the attach would take, for
+    ///   the host of the shard's current census slot, or for every candidate host that reached the attach check when
+    ///   the shard has no current slot;
     ///   the slot's host, or the lowest-numbered such candidate, names the cause. A stale slot's live incumbent
     ///   that has not failed is the one candidate, so its bound names the cause. Each host classified as `Closed`
     ///   needs a new attach that the active volume blocks, or holds an unpaired live attach that cannot enroll: the
-    ///   recorded pairs reach the pair cap, or its derived key is absent or held by a recorded pair.
+    ///   recorded pairs reach the pair cap, or its derived key is absent or held by a recorded pair. Or its attach
+    ///   leaves the volume's record no row for a mark the takeover fence owes.
     /// - The active volume's record blocks census reservations: it is neither fresh nor active, or its provisioned
     ///   origin changed. Such a shard names no cause.
     Closed,
@@ -418,7 +420,8 @@ pub struct ShardStatus {
     /// a slot for it.
     pub target: Option<Target>,
     /// The bound the shard's active volume stands at for the host the plan judged, when the plan reads the shard
-    /// [`ShardState::Closed`] for that reason (`zone_loop::plan::ShardPlan::closed`).
+    /// [`ShardState::Closed`] for that reason, or `EntryCap` on a `Protected` or an `Enrolling` row that waits for a
+    /// row of the volume's record (`zone_loop::plan::ShardPlan::closed`).
     pub closed: Option<Closed>,
     /// The age of the shard's open exposure clock, `Some(0)` on the tick that opens it, and `None` while the clock is
     /// closed.

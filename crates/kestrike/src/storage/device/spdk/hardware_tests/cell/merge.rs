@@ -1832,12 +1832,12 @@ pub(crate) fn record(
 }
 
 fn usage(why: &str) -> i32 {
-    super::said::written(&format_args!("merge: {why}\n{USAGE}"));
+    super::said::said(format_args!("merge: {why}\n{USAGE}"));
     2
 }
 
 pub(crate) fn told(note: &str) {
-    super::said::written(&format_args!("merge: {note}"));
+    super::said::said(format_args!("merge: {note}"));
 }
 
 pub(crate) fn identity(dir: &Path) -> io::Result<(u64, u64)> {
@@ -2165,6 +2165,7 @@ pub(crate) fn command(
     if let Err(why) = prepared(&given, user, placed, &digest) {
         return usage(&why);
     }
+    let _said = super::said::Deferred::begin();
     let lock = match lock(&given.state) {
         Ok(lock) => lock,
         Err(error) => {
