@@ -36,7 +36,7 @@ use super::crash::{
 use super::instant_tests::heard;
 use super::instants::{Armed, Given, Instant, Record, Watch, line, recorded, refilled, watching};
 use super::owner::{SERVICING, Tenured};
-use super::owner_tests::{Doubled, Paced, Run, SEED, rig, shape, tenured_by};
+use super::owner_tests::{Doubled, Paced, PacedTicks, Run, SEED, rig, shape, tenured_by};
 use crate::bind::authority_tests::{Setup, owner_setup};
 use crate::storage::device::sim::{SimControl, Stage};
 use crate::storage::owner_fixture::TestPlatform;
@@ -194,6 +194,7 @@ fn tenure<T: Send>(
             }
             commands(&kill)
         });
+        let turns = PacedTicks::default();
         let run = Run {
             pattern: counted(&cycle.acts).refilling(refills).unwrap(),
             keys: KEYS,
@@ -202,6 +203,7 @@ fn tenure<T: Send>(
             stops_at_open: false,
             patience_us: if ordinal == 1 { 200_000 } else { 10_000_000 },
             serving_clock: &Paced::open,
+            ticks_ns: &|| turns.read(),
             ..Run::of(ordinal)
         };
         let tenured = tenured_by(rig, doubled, &cycle.setup, run);

@@ -14,8 +14,13 @@
 //!   records already read and the loop's `uncounted` set.
 //!   Each read is its own request, so the observation is advisory: every `Reconciler` step rereads the records its
 //!   write depends on.
-//! - READ-ROTATION: For a nonempty directory, the tick reads each shard once in directory order, starting at index
-//!   `tick.saturating_sub(1) % count` and wrapping at the end. `count` is the shard count.
+//! - READ-ROTATION: For a nonempty directory, the tick reads each shard once in directory order, wrapping at the
+//!   end. It starts at the shard `ZoneLoop::read_from` holds where the directory lists that shard, and at index
+//!   `tick.saturating_sub(1) % count` otherwise. `count` is the shard count. Each call that reads shards sets
+//!   `read_from` to the first shard behind its own start, in its read order, whose records or page 0 its store
+//!   reads left unread, and to `None` where they read each of them. A call therefore read every shard between its
+//!   start and the shard it keeps, and a shard whose reads fail at every call is kept only by a call that started
+//!   at another shard.
 //! - READ-ONLY: [`ZoneLoop::observe`] and `ZoneLoop::omitted`, the restart read of a survey, issue only read
 //!   requests to the store.
 //! - REPORT-AUTHENTICATED: `report::Reader::accept` verifies each host's report bytes under that host's own report
@@ -885,7 +890,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         };
         let (live, lost) = (of(HostEvidence::Live), of(HostEvidence::Lost));
         let listed = directory.shards();
-        let (ahead, from) = listed.split_at(first_read(tick, listed.len()));
+        let kept = |kept| listed.iter().position(|entry| entry.shard == kept);
+        let first =
+            (self.read_from.and_then(kept)).unwrap_or_else(|| first_read(tick, listed.len()));
+        let (ahead, from) = listed.split_at(first);
         let mut read = |entry: &ShardEntry| {
             let held = entries.get(&entry.shard).map_or(&[][..], Vec::as_slice);
             ShardView {
@@ -898,6 +906,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let mut shards: Vec<ShardView> = ahead.iter().map(&mut read).collect();
         shards.append(&mut behind);
         let read = |shard: &ShardView| shard.records.is_ok() && page_error(shard).is_none();
+        let (ahead, from) = shards.split_at(first);
+        let mut unread = (from.iter().skip(1).chain(ahead)).filter(|shard| !read(shard));
+        self.read_from = unread.next().map(|shard| shard.shard);
         let store = census.is_ok() && shards.iter().all(read);
         let answered = |shard: &ShardView| {
             let records = &shard.records;
