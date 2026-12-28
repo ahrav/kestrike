@@ -320,3 +320,26 @@ fn each_act_over_the_record_of_an_erased_disk_ends_as_the_table_says_for_each_co
         }
     }
 }
+
+#[test]
+fn the_unit_binds_again_on_the_former_type_behind_a_boot_on_one_whose_pair_it_refused() {
+    let metal = Type {
+        pair: METAL,
+        ..SAME
+    };
+    let ebs = DeviceRequest::ebs(V1);
+    let mut world = started(false, metal);
+    ends(
+        "another pair",
+        Act::Unit,
+        &typed(&world, Act::Unit, ebs, true),
+        PAIR,
+    );
+    moved(&mut world, SAME);
+    ends(
+        "the former type",
+        Act::Unit,
+        &typed(&world, Act::Unit, ebs, true),
+        BOUND,
+    );
+}
