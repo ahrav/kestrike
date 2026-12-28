@@ -4573,7 +4573,7 @@
             "host::first_end_tests::ends::a_write_of_an_unlisted_writer_that_lands_over_a_filled_unit_returns_none_of_its_bytes",
             "host::first_end_tests::ends::a_late_activation_write_of_the_ended_start_changes_nothing_outside_the_resume_s_read_back",
             "host::first_end_tests::ends::a_resume_over_an_activation_unit_that_holds_foreign_bytes_writes_its_own_record_and_serves",
-            "host::first_end_tests::ends::a_first_start_paused_behind_its_confirm_over_a_working_device_takes_no_tenure_beside_the_resume_s",
+            "host::first_end_tests::ends::a_first_start_paused_behind_its_confirm_ends_for_a_rerun_at_its_close_while_the_resume_serves",
             "host::first_end_tests::ends::a_start_whose_close_is_refused_or_unanswered_takes_no_tenure_and_the_next_start_is_the_ordinary_restart",
             "host::gate::tests::a_table_of_forty_slots_starts_under_the_serving_gate_with_thirty_two_puts_beside_eight_read_backed_slots",
             "host::gate::tests::the_serving_gate_refuses_a_driver_of_kind_nvme_or_hdd_by_its_kind_before_the_attach",

@@ -520,10 +520,11 @@ The code holds a sequence that would finish such a first acquisition by itself (
 runs on a host calls it, so take no wait for it as a step. What is known of it comes from cases over stand-ins: a
 store in memory, a reservation table in memory and a simulated disk. No case read a real table or a real volume, and
 none shows what a volume does with a write that it accepted from an owner that ended.
-In a build that calls it, a start whose read of the attachment listing, of a store record or of page 0 gives no answer
-ends for a rerun, and `hold-no-holder` pages again at each such end, as the case's five starts did behind backoffs of
-1, 2, 4, 8 and 8 status periods, so read repeated pages of one shard as one state; the entry of that end reads
-`entries.phase` `starting` and `entries.ended` `rerun`, where a park's reads `parked` and `refused`.
+In a build that calls it, a start whose resume gets no answer from a read that it makes itself, of the attachment
+listing, of a store record or of page 0, ends for a rerun, and `hold-no-holder` pages again at each such end, as the
+case's five starts did behind backoffs of 1, 2, 4, 8 and 8 status periods, so read repeated pages of one shard as one
+state; the entry of that end reads `entries.phase` `starting` and `entries.ended` `rerun`, where a park's reads
+`parked` and `refused`.
 
 Three things stand between an earlier owner process of a host and the host's next start. One process holds the VFIO
 group of the device's function while it lives, stopped or not, and another process's open of that group is refused

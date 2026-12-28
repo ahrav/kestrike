@@ -5431,6 +5431,8 @@ fn identifies(hold: &HoldId, receipt: &Receipt) -> bool {
     (receipt.request, receipt.cause) == (hold.request, hold.cause) && attempt
 }
 
+/// `seals` returns `true` when `fence` has epoch 0 and a generation at or below `generation`. Every session has an
+/// epoch of at least 2, so `seals` returns `false` for a tenure's fence.
 pub(crate) fn seals(fence: u64, generation: u64) -> bool {
     fence.trailing_zeros() >= 32 && fence >> 32 <= generation
 }

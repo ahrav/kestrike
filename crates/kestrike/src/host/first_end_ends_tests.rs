@@ -692,8 +692,7 @@ fn woken(volume: &Volume, life: &Rc<Life>) -> (Exit, Option<Cause>) {
 }
 
 #[test]
-fn a_first_start_paused_behind_its_confirm_over_a_working_device_takes_no_tenure_beside_the_resume_s()
- {
+fn a_first_start_paused_behind_its_confirm_ends_for_a_rerun_at_its_close_while_the_resume_serves() {
     let (volume, life) = paused_behind_its_confirm();
     let volume = Rc::new(volume);
     let ended = Rc::new(RefCell::new(None));
