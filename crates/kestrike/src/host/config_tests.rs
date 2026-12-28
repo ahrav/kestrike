@@ -314,6 +314,25 @@ fn rows() -> Vec<Row> {
             ConfigError::Format,
             "01",
         ),
+        // Format 1 requires the `format` value to match `1` exactly.
+        row(
+            "a format whose number begins with this format's",
+            with("format", "10"),
+            ConfigError::Format,
+            "10",
+        ),
+        row(
+            "this format's number with a fraction",
+            with("format", "1.1"),
+            ConfigError::Format,
+            "1.1",
+        ),
+        row(
+            "this format's number ahead of a space",
+            with("format", "1 "),
+            ConfigError::Format,
+            "1 ",
+        ),
         row(
             "a foreign format with its own keys",
             "format=2\nshape=round\n".to_owned(),
