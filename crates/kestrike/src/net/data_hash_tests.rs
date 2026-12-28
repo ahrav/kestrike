@@ -369,7 +369,7 @@ fn a_changed_body_bit_changes_the_digest_and_the_checksum_of_digest_with_crc() {
     }
 }
 
-/// `digest_with_crc` returns the references for each body from 1 to 8,192 bytes that ends at the start of an inaccessible page, and for each that starts at the end of one. A load past that edge of the body faults and ends the test process.
+/// An inaccessible page borders the body or copy target at the edge under test. A load or store across that edge faults and terminates the test process.
 #[cfg(not(miri))]
 #[test]
 fn digest_with_crc_loads_no_byte_of_a_page_next_to_the_body() {
@@ -407,6 +407,7 @@ fn digest_with_crc_loads_no_byte_of_a_page_next_to_the_body() {
             let (digest, checksum) = expected[len];
             (digest, folds.then_some(checksum))
         };
+        let mut copy = vec![0u8; FRAGMENT];
         for len in 1..=FRAGMENT {
             let body = &mut readable[span - len..];
             body.copy_from_slice(&source[..len]);
@@ -415,6 +416,12 @@ fn digest_with_crc_loads_no_byte_of_a_page_next_to_the_body() {
                 want(len),
                 "length {len} at the end"
             );
+            assert_eq!(
+                hash.digest_with_crc_into(body, &mut copy[..len]),
+                want(len),
+                "length {len} copied from the end"
+            );
+            assert!(!folds || copy[..len] == source[..len], "length {len}");
         }
         readable[..FRAGMENT].copy_from_slice(&source);
         for len in 1..=FRAGMENT {
@@ -424,6 +431,23 @@ fn digest_with_crc_loads_no_byte_of_a_page_next_to_the_body() {
                 want(len),
                 "length {len} at the start"
             );
+            assert_eq!(
+                hash.digest_with_crc_into(body, &mut copy[..len]),
+                want(len),
+                "length {len} copied from the start"
+            );
+        }
+        for len in 1..=FRAGMENT {
+            for at in [span - len, 0] {
+                let to = &mut readable[at..at + len];
+                to.fill(0);
+                assert_eq!(
+                    hash.digest_with_crc_into(&source[..len], to),
+                    want(len),
+                    "length {len} copied to {at}"
+                );
+                assert!(!folds || *to == source[..len], "length {len} at {at}");
+            }
         }
     }
     // SAFETY: `base..base + total` is the whole mapping, and no reference into it is live.

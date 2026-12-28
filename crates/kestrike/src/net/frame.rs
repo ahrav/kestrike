@@ -1,6 +1,6 @@
 //! The canonical frame: a 192-byte big-endian header, the body at offset 192, and the checks that accept exactly the canonical encodings.
 //!
-//! Header layout, big-endian at fixed offsets: magic `IMGNET01` at 0; version `u16` at 8, holding 4; kind `u8` at 10; flags `u8` at 11, holding 0; header length `u16` at 12, holding 192, and a zero `u16` at 14; principal `u32` at 16 and key epoch `u32` at 20; owner boot nonce at 24 and client boot nonce at 40, 16 bytes each; request ID at 56, packet sequence at 64, verified allocation ID, PUT fill serial or INVALIDATE interval low end at 72 and total logical bytes at 80, `u64` each; metadata length `u32` at 88 and body length `u32` at 92; fragment index or ACK base `u32` at 96 and fragment count `u32` at 100; logical stream offset, PUT BEGIN's cache version, INVALIDATE interval high end or an ACK's receipt mask, `u64` at 104; datagram body length `u32` at 112 and receive-slot grant `u32` at 116; status `u16` at 120 and a zero `u16` at 122; GET's wait, PUT BEGIN's authority duration or PUT PREPARE's time to live, in milliseconds, `u32` at 124; the full key at 128 (32 bytes); header crc32c `u32` at 160 and body crc32c `u32` at 164; peer session epoch `u64` at 168; truncated HMAC tag at 176 (16 bytes).
+//! Header layout, big-endian at fixed offsets: magic `IMGNET01` at 0; version `u16` at 8, holding 5; kind `u8` at 10; flags `u8` at 11, holding 0; header length `u16` at 12, holding 192, and a zero `u16` at 14; principal `u32` at 16 and key epoch `u32` at 20; owner boot nonce at 24 and client boot nonce at 40, 16 bytes each; request ID at 56, packet sequence at 64, verified allocation ID, PUT fill serial or INVALIDATE interval low end at 72 and total logical bytes at 80, `u64` each; metadata length `u32` at 88 and body length `u32` at 92; fragment index or ACK base `u32` at 96 and fragment count `u32` at 100; logical stream offset, PUT BEGIN's cache version, INVALIDATE interval high end or an ACK's receipt mask, `u64` at 104; datagram body length `u32` at 112 and receive-slot grant `u32` at 116; status `u16` at 120 and a zero `u16` at 122; GET's wait, PUT BEGIN's authority duration or PUT PREPARE's time to live, in milliseconds, `u32` at 124; the full key at 128 (32 bytes); header crc32c `u32` at 160 and body crc32c `u32` at 164; peer session epoch `u64` at 168; truncated HMAC tag at 176 (16 bytes).
 //!
 //! Invariants owned by this module:
 //!
@@ -480,7 +480,6 @@ impl std::error::Error for OtherVersion {}
 /// `Foreign::read` interprets foreign-version headers using the local wire layout.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Foreign {
-    pub version: u16,
     pub client_nonce: [u8; 16],
     pub request: u64,
     pub tagged: bool,
@@ -492,7 +491,6 @@ impl Foreign {
         let version = be16(head, VERSION_AT);
         let framed = head[..8] == MAGIC && usize::from(be16(head, HEADER_LEN_AT)) == HEADER_LEN;
         (framed && version != VERSION).then(|| Self {
-            version,
             client_nonce: std::array::from_fn(|at| head[CLIENT_NONCE_AT + at]),
             request: be64(head, REQUEST_AT),
             tagged: head[TAG_AT..] != [0; 16],

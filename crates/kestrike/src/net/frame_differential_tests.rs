@@ -588,10 +588,7 @@ fn the_reference_reads_the_answer_to_a_frame_of_another_version() {
     frame.request = request;
     let frame = frame.bytes();
     let foreign = Foreign::read(&frame, false).expect("a frame of another version");
-    assert_eq!(
-        (foreign.version, foreign.client_nonce, foreign.request),
-        (VERSION - 1, nonce, request)
-    );
+    assert_eq!((foreign.client_nonce, foreign.request), (nonce, request));
     assert!(foreign.tagged, "the golden GET carries a tag");
     assert_eq!(Foreign::read(&frame, true), None, "a truncated datagram");
     assert_eq!(
@@ -618,8 +615,8 @@ fn the_reference_reads_the_answer_to_a_frame_of_another_version() {
         );
         let read = Foreign::read(&theirs, false).expect("an answer of another version");
         assert_eq!(
-            (read.version, read.client_nonce, read.request, read.tagged),
-            (other, nonce, request, false)
+            (read.client_nonce, read.request, read.tagged),
+            (nonce, request, false)
         );
     }
     for at in [10, 11, 14, 39, 64, 175, 176, 191] {
