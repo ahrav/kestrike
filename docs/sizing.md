@@ -293,7 +293,9 @@ delta blocks. Ahead of its records' bytes it starts one where the bytes left
 are the room of 32 blocks and what a pass lets in, and only where the bytes
 end ahead of the last block at the tenure's pace. What a pass lets in is its
 time at the tenure's own pace, the highest of
-its last two view periods and the one that runs. The time of a pass's units
+its last two view periods and the one that runs, which is read over the time
+since the turn before its first block or record byte and over a quarter view
+period at the least. The time of a pass's units
 is the longest of three: the paced interval of 100 microseconds a unit for
 each run but the last; the units' writes and read-backs above the share's
 bulk room, at what the recovery share leaves beside the journal's blocks at

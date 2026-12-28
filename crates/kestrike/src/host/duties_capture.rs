@@ -710,7 +710,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         let spare = matches!(&self.possible, Set::Here(set) if set.spare_slot());
         let margin = self.bounds.margin;
         let capture = self.counts();
-        let (from_us, from_head) = *capture.paced.get_or_insert((now, head));
+        let (mut from_us, from_head) = *capture.paced.get_or_insert((now, head));
         let seen = capture.paid_from.replace(paid).unwrap_or(paid);
         if paid < seen {
             let waited = now.saturating_sub(capture.ended);
@@ -719,11 +719,15 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         }
         capture.came = (capture.came).saturating_add(paid.saturating_sub(seen));
         capture.turns += 1;
+        if head <= from_head && capture.came == 0 {
+            // Resetting the sample origin excludes leading idle time from the running rate estimate.
+            (capture.paced, capture.turns, from_us) = (Some((now, head)), 0, now);
+        }
         let spent_us = now.saturating_sub(from_us);
         let running_window = (
             head.saturating_sub(from_head),
             capture.came,
-            spent_us.max(view_us),
+            spent_us.max(view_us.div_ceil(4)),
         );
         let turn_us = match capture.turn_us {
             0 => spent_us / capture.turns.max(1),

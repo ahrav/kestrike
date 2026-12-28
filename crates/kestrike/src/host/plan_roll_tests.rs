@@ -59,10 +59,29 @@ fn stream(
     paced: (u64, u64),
     held: (Cut, bool),
 ) -> Left {
-    stream_over(plan, bytes, at, paced, held, 1, (None, 0))
+    stream_over(plan, bytes, at, paced, held, 1, OFFER)
 }
 
-/// Consecutive PUTs start at least `put_us` microseconds apart.
+#[derive(Clone, Copy)]
+struct Offer {
+    pass_run: Option<u32>,
+    view_us: u64,
+    /// Consecutive PUTs start at least `put_us` microseconds apart while the journal's head stands more than
+    /// `fast_from` blocks under its bound. The one-time `rest_us` wait begins on the first round with no PUT in
+    /// flight and the head `fast_from` blocks or fewer under the bound.
+    put_us: u64,
+    fast_from: u64,
+    rest_us: u64,
+}
+
+const OFFER: Offer = Offer {
+    pass_run: None,
+    view_us: LAB.view_us,
+    put_us: 0,
+    fast_from: 0,
+    rest_us: 0,
+};
+
 fn stream_over(
     plan: &Plan,
     bytes: u64,
@@ -70,7 +89,7 @@ fn stream_over(
     (first_version, device_rounds_from_first_exit): (u64, u64),
     (cut, by_margin): (Cut, bool),
     device_rounds_to_first_publication: u64,
-    (pass_run, put_us): (Option<u32>, u64),
+    offer: Offer,
 ) -> Left {
     roll_tests::reset();
     let volume = at.1;
@@ -80,7 +99,7 @@ fn stream_over(
     let mut published_behind_resume = 0_u32;
     let (mut refused, mut ahead) = (0_u32, 0_u32);
     let (mut under, mut above) = (None, Vec::new());
-    let mut next_put_us = 0_u64;
+    let (mut next_put_us, mut rested_at_us) = (0_u64, None);
     let script = &mut |round: &mut Round<'_, '_>| {
         if cut_volume.is_some() {
             return;
@@ -114,7 +133,7 @@ fn stream_over(
             }
             return;
         }
-        let Ok(Some((_, short))) = round.storage.with_suffix(|log| log.headroom()) else {
+        let Ok(Some((left, short))) = round.storage.with_suffix(|log| log.headroom()) else {
             return;
         };
         under.get_or_insert(short);
@@ -124,11 +143,16 @@ fn stream_over(
         if client.state() != SessionState::Active {
             return;
         }
-        if upload.is_none() {
+        if upload.is_none() && left + short > offer.fast_from {
             if round.now < next_put_us {
                 return;
             }
-            next_put_us = round.now + put_us;
+            next_put_us = round.now + offer.put_us;
+        } else if upload.is_none() {
+            let rested_at_us = *rested_at_us.get_or_insert(round.now + offer.rest_us);
+            if round.now < rested_at_us {
+                return;
+            }
         }
         if let Some(outcome) = put(client, &mut upload, named, &object(n, version), round.now).0 {
             sent += 1;
@@ -143,7 +167,8 @@ fn stream_over(
     };
     let stepping = Stepping {
         margin_only: by_margin,
-        pass_run,
+        pass_run: offer.pass_run,
+        view_us: offer.view_us,
         ..LAB
     };
     let (exit, _) = tenure_under(plan, bytes, at, (1, Some(stepping)), script);
@@ -206,11 +231,12 @@ fn a_tenure_publishes_while_fills_go_on_and_its_roll_starts_no_capture_pass() {
         if by_margin == (false, false) {
             assert_eq!(
                 second.under_the_bound_at_the_open,
-                Some(MARGIN + 2 * 5),
-                "the blocks the first tenure's cut lies under its bound: the margin, and twice the 5 that a \
-                 pass of the lab's pool lets in, 39 rounds at a block each 8 to 9 rounds; the second tenure \
-                 opens more than the margin under its bound, so it publishes at its open and once more \
-                 ahead of its bound"
+                Some(MARGIN + 2 * 6),
+                "the blocks the first tenure's cut lies under its bound: the margin, and twice the 6 that a \
+                 pass of the lab's pool lets in, 39 rounds at the pace of the fastest sample, which the \
+                 blocks of a quarter view period set where a whole period's block each 8 to 9 rounds gives \
+                 5; the second tenure opens more than the margin under its bound, so it publishes at its \
+                 open and once more ahead of its bound"
             );
         }
         assert!(second.last_published_version.len() > 900);
@@ -393,7 +419,10 @@ fn a_warm_tenure_whose_units_are_paced(unit_ms: u64, warm_tenures: u64) -> (Left
             paced,
             (Cut::Never, false),
             1,
-            (Some(1), 0),
+            Offer {
+                pass_run: Some(1),
+                ..OFFER
+            },
         );
         assert_eq!(left.exit, Exit::Rerun(Rerun::Planned), "tenure {tenure}");
         last = Some(left);
@@ -412,7 +441,11 @@ fn a_cold_tenure_whose_opening_pass_wrote_one_unit_leads_its_bound_by_its_units_
     let unit_ns = UNIT_MS * 1_000_000;
     (plan.capture.paced_unit_ns, plan.capture.fast_unit_ns) = (unit_ns, unit_ns);
     let (fresh, held) = ((Role::Fresh, &volume), (Cut::Never, false));
-    let left = stream_over(&plan, bytes, fresh, (0, 1), held, 1, (Some(1), 0));
+    let paced = Offer {
+        pass_run: Some(1),
+        ..OFFER
+    };
+    let left = stream_over(&plan, bytes, fresh, (0, 1), held, 1, paced);
     assert_eq!(left.exit, Exit::Rerun(Rerun::Planned));
     let lets_in = (UNITS - 1) * UNIT_MS;
     assert!(
@@ -599,7 +632,7 @@ fn a_tenure_whose_measured_pass_lets_in_more_than_the_region_starts_none_ahead_a
             (0, 1),
             held,
             opening_pass_rounds,
-            (None, 0),
+            OFFER,
         );
         assert_eq!(left.exit, Exit::Rerun(Rerun::Planned));
         assert_eq!(left.started, [kind], "{opening_pass_rounds}: the roll");
@@ -635,7 +668,7 @@ fn ten_tenures_in_a_row(put_us: u64) {
             paced,
             held,
             1,
-            (None, put_us),
+            Offer { put_us, ..OFFER },
         );
         assert_eq!(left.exit, Exit::Rerun(Rerun::Planned), "tenure {tenure}");
         assert_eq!(left.started, [ahead], "tenure {tenure}: the roll");
@@ -679,4 +712,53 @@ fn ten_tenures_at_the_stream_s_pace_publish_99_puts_in_100_and_open_the_same_blo
 fn ten_tenures_at_300_puts_a_second_publish_99_puts_in_100_and_open_the_same_blocks_under_their_bounds()
  {
     ten_tenures_in_a_row(1_000_000 / 300);
+}
+
+#[test]
+fn a_pace_that_returns_behind_a_rest_250_blocks_under_the_bound_is_read_in_a_quarter_view_period_and_no_put_is_refused()
+ {
+    const UNIT_MS: u64 = 4;
+    const UNDER: u64 = 250;
+    for view_us in [50_000, 500_000] {
+        let (mut plan, bytes, volume) = standby_named();
+        let unit_ns = UNIT_MS * 1_000_000;
+        (plan.capture.paced_unit_ns, plan.capture.fast_unit_ns) = (unit_ns, unit_ns);
+        let (fresh, held) = ((Role::Fresh, &volume), (Cut::Never, false));
+        let offer = Offer {
+            pass_run: Some(1),
+            view_us,
+            put_us: 10_000,
+            fast_from: UNDER,
+            rest_us: 3 * view_us,
+        };
+        let left = stream_over(&plan, bytes, fresh, (0, 1), held, 1, offer);
+        assert_eq!(left.exit, Exit::Rerun(Rerun::Planned), "{view_us}");
+        assert_eq!(
+            left.started,
+            [ExitKind::Roll { publish: false }],
+            "{view_us}"
+        );
+        assert_eq!(
+            (left.checkpoint_changes, left.resumes),
+            (2, 0),
+            "{view_us}: the opening publication and one ahead of the bound"
+        );
+        let [at_the_roll] = left.above_the_cut_at_each_start[..] else {
+            panic!("{view_us}: one roll starts");
+        };
+        let lets_in = (UNITS - 1) * UNIT_MS;
+        assert!(
+            lets_in < at_the_roll && at_the_roll + MARGIN < UNDER,
+            "{view_us}: the pass for the bound starts {at_the_roll} blocks and the margin ahead of the bound: \
+             behind the rest, and further ahead than the {lets_in} blocks its unit holds let in at a block a \
+             millisecond"
+        );
+        assert_eq!(
+            left.refused_ahead_of_the_exit, 0,
+            "{view_us}: PUTs refused ahead of the roll: 100 PUTs a second bring the head to {UNDER} blocks \
+             under the bound, the stream rests three view periods and returns at a block a millisecond; the \
+             running sample divides its blocks by the time since the turn before the first of them, and by \
+             a quarter view period at the least"
+        );
+    }
 }
