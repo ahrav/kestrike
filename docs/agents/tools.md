@@ -4867,16 +4867,17 @@ who owns the state directories. It starts no owner, and no program of the reposi
 - Compare two records only where `instance_type`, the drives, `workload_sha256` and `shape` agree and
   `instance_type` is not null. The record states no condition of the drives, so the caller holds it alike.
 
-### Series of raw and cache runs
+### The cache's share of the ceiling
 
 ```sh
 bash scripts/tool.sh measure-host share --series FILE [--series FILE]... --record FILE
 ```
 
-`share` reads runs of the raw drives and of the cache in pairs and refuses sides that do not compare with
-each other or with the ceiling. It starts no run. A series file holds one metric (`hit`, `fill` or `mixed`), one load (`saturation`, `half` or `ninety`) and
-one build, and names each record by a file under its own directory with that file's SHA-256. `measure-host share`
-without words prints the words of a refusal and the exit codes.
+`share` reads runs of the raw drives and of the cache in pairs and prints the cache's share of the drives'
+ceiling with its one-sided 95 percent bound. It refuses sides that do not compare, and it starts no run. A series
+file holds one metric (`hit`, `fill` or `mixed`), one load (`saturation`, `half` or `ninety`) and one build, and
+names each record by a file under its own directory with that file's SHA-256. `measure-host share`
+without words prints the rows, the states, the words of a void pair and of a refusal, and the exit codes.
 
 - Two sides of unequal settings refuse the whole call, with both sides' settings printed: a ratio of such sides
   compares nothing. The settings are the instance, the boot, the drives by serial and namespace, the span, the
@@ -4899,6 +4900,31 @@ without words prints the words of a refusal and the exit codes.
   share. The point runs at the shape of the slowest drive's climb, and `climbed` lists each drive's own.
 - `half` and `ninety` hold the workload's rate to that share of the ceiling within 1 percent, and the mix at
   `saturation` to 1.10 of it beside an unpaced raw side.
+- Name the series of two builds in one call to see a change: each row then holds both, the first named ahead.
+  The loads of one build also belong in one call, since a paced row takes its `limit` from the saturation's.
+- `ratio` compares the cache with the raw side of its own pair, and `share` with the ceiling. Read the states:
+  `met` and `missed` each hold at 95 percent, one side at a time, and `bound` is the figure behind `met` alone.
+- Choose the count of pairs ahead of the first run. Pairs added to a series that read `undecided` give no bound at 95
+  percent: run a new and longer series.
+- The pairs are the sample. The bound takes the logarithms of their ratios as independent and normal, and it
+  covers the drives, the boot and the condition of the series alone.
+- A fault of one run voids its pair, and a row under ten whole pairs reads `no verdict`. So does a row behind two
+  pairs in which the cache's own side was at fault, whatever word names the pair: absent beside a raw side, cut,
+  late, failed, idle, or refused by `judge` as `missing`, `judge`, `idle` or `apart`. A cache that fails its slow
+  runs would else be judged by its fast ones. Its other refusals are faults of the call or of the harness.
+- A failed request is one of 1,000 requests, and a miss with its fill is one request. A hit series counts hits
+  alone, so a cache that misses reads lower in the rate and in `delivered`.
+- Over several drives a latency reads `met` against the quickest drive's raw figure and `missed` against the
+  slowest's, since the raw figure of all drives together lies between the two. `ratio` and `bound` are of the
+  quickest.
+- At `saturation` both sides leave out a drive's burst, the series' `burst_s` seconds. For fills they leave out the
+  bytes that the ceiling moves in those seconds, since a slower side takes less of the burst in the same time. A
+  side with under five seconds behind the burst voids its pair as `short`: a fill's load ends with the owner's
+  keys, so read the row's `population` beside it.
+- The raw side runs at the shape of the ceiling's climb for the row's own load, so reads and writes each stand
+  against the drive's best.
+- `limit` is a reading of the run and no proof of a cause. `owner-thread` rests on the owners' `BUSY` lines, or
+  `FILL-BUSY` for fills, over the whole phase with its burst, and `unknown` says that none of the three signs held.
 
 ## The raw drive words
 

@@ -101,10 +101,15 @@ pub(super) struct Side {
     pub(super) first_us: u64,
 }
 
+pub(super) struct Cache {
+    pub(super) side: Side,
+    pub(super) busy: Vec<Doc>,
+}
+
 pub(super) struct Pair {
     pub(super) raw_first: bool,
     pub(super) raw: Option<Side>,
-    pub(super) cache: Option<Side>,
+    pub(super) cache: Option<Cache>,
 }
 
 pub(super) struct Series {
@@ -216,7 +221,37 @@ impl Reader<'_> {
         }))
     }
 
-    fn pair(&self, at: usize) -> Result<Pair, String> {
+    fn cache(&self, path: &str, metric: Metric) -> Result<Option<Cache>, String> {
+        let Some(side) = self.side(path, None)? else {
+            return Ok(None);
+        };
+        let lines = format!("{path}.busy");
+        let (word, phase) = match metric {
+            Metric::Fill => ("FILL-BUSY ", "load"),
+            Metric::Hit | Metric::Mixed => ("BUSY ", "saturation"),
+        };
+        let line = |at: usize| {
+            let place = format!("{lines}.{at}");
+            let object = self.doc.text(&place)?.strip_prefix(word);
+            let object = object.ok_or(format!("{place} is no line {}", word.trim_end()))?;
+            let value = reader::parse(object.as_bytes());
+            let value = value.map_err(|fault| format!("{place}: {fault}"))?;
+            let line = Doc {
+                name: place,
+                sha256: String::new(),
+                value,
+            };
+            match line.text("phase")? == phase {
+                true => Ok(line),
+                false => Err(format!("{} is not of the phase {phase}", line.name)),
+            }
+        };
+        let busy = (0..self.doc.count(&lines)?).map(line);
+        let busy = busy.collect::<Result<_, String>>()?;
+        Ok(Some(Cache { side, busy }))
+    }
+
+    fn pair(&self, at: usize, metric: Metric) -> Result<Pair, String> {
         let path = format!("pairs.{at}");
         self.doc.exactly(&path, &["first", "raw", "cache"])?;
         let raw_first = match self.doc.text(&format!("{path}.first"))? {
@@ -227,7 +262,7 @@ impl Reader<'_> {
         Ok(Pair {
             raw_first,
             raw: self.side(&format!("{path}.raw"), Some("point"))?,
-            cache: self.side(&format!("{path}.cache"), None)?,
+            cache: self.cache(&format!("{path}.cache"), metric)?,
         })
     }
 }
@@ -290,7 +325,7 @@ impl Series {
         let doc = &reader.doc;
         let sweeps = 0..doc.count("ceiling.sweeps")?;
         let sweeps = sweeps.map(|at| reader.record(&format!("ceiling.sweeps.{at}"), Some("sweep")));
-        let pairs = (0..doc.count("pairs")?).map(|at| reader.pair(at));
+        let pairs = (0..doc.count("pairs")?).map(|at| reader.pair(at, metric));
         Ok(Series {
             name: name.to_owned(),
             sha256: doc.sha256.clone(),

@@ -12,6 +12,8 @@ const OFFERED_WITHIN: f64 = 0.01;
 pub(super) struct Ceiling {
     pub(super) settings: Settings,
     pub(super) payload_per_s: f64,
+    pub(super) one_queue_per_s: Option<u64>,
+    pub(super) in_flight: u64,
     pub(super) shapes: String,
 }
 
@@ -97,11 +99,27 @@ impl Series {
             climbs.push((payload, climb, sweep, settings));
         }
         let least = climbs.iter().min_by(|one, other| one.0.total_cmp(&other.0));
-        let (payload, .., least) = least.ok_or(refused("no sweep is named"))?;
+        let (payload, climb, sweep, least) = least.ok_or(refused("no sweep is named"))?;
+        let mut one_queue_per_s = None;
+        let rungs = format!("{climb}.rungs");
+        for at in 0..sweep.count(&rungs).map_err(unread)? {
+            let number = |member: &str| sweep.number(&format!("{rungs}.{at}.{member}"));
+            if number("queues").map_err(unread)? == 1 {
+                let rate = number("payload_bytes_per_s").map_err(unread)?;
+                one_queue_per_s = one_queue_per_s.max(Some(rate));
+            }
+        }
+        let mut in_flight = 0;
+        for (_, climb, sweep, _) in &climbs {
+            let own = sweep.number(&format!("{climb}.least_in_flight"));
+            in_flight = in_flight.max(own.map_err(unread)?);
+        }
         let shapes = climbs.iter().map(|(_, _, _, own)| own.get("rung"));
         let mut ceiling = Ceiling {
             settings: least.clone(),
             payload_per_s: *payload,
+            one_queue_per_s,
+            in_flight,
             shapes: shapes.collect::<Vec<_>>().join(", "),
         };
         let Some(point) = &self.point else {
