@@ -720,10 +720,10 @@ A restart behind a tenure that filled 16,387 blocks reads them again, on an
 EBS volume in 257 reads of 262,144 bytes, two outstanding. No device was read
 for this page. The agent gives a restart 60 seconds.
 
-So an owner whose tenures take their blocks and slots again restarts for no
-load of its own. An owner behind such a write rolls once, and one whose
-every tenure meets such a write restarts about every 5 minutes under a
-steady load,
+An owner whose tenures take their blocks and slots again restarts for no
+load of its own, and one such write costs it one roll. The next sentence
+holds for an owner whose every tenure meets such a write.
+So an owner that rolls under a steady load restarts about every 5 minutes,
 or sooner where its changes fill the delta blocks first: about every 50
 seconds where no standby is named and each tenure fills its blocks.
 No document gives the whole time an owner is dark across a restart:
@@ -898,10 +898,11 @@ set no count of starts a day. A write of that area that ends otherwise ends
 the second use for its tenure, which rolls once: at once where it has passed
 its first region's blocks, and by its slots or its blocks where it has not.
 The tenure behind that roll takes them again. The figures below are of an
-owner whose every tenure ends by its slots, which starts about every 5
-minutes on any shard whose objects change, from one change of a cached object
-a minute on, and they bound what such writes can cost. The two rules
-multiply: `B` page writes of
+owner whose every tenure meets such a write, and they bound what such
+writes can cost. An owner that ends its tenures
+by its slots starts about every 5 minutes on any shard whose objects change
+([How a tenure ends](#how-a-tenure-ends)), from one change of a cached object
+a minute on. The two rules multiply: `B` page writes of
 the pages' size about every 5 minutes.
 
 Runs of five tenures in a row on a simulated store and device, of an owner
@@ -923,8 +924,7 @@ equal counts:
 - 1,024 pages of 2,688 entries, 2,752,512 entries: 132.1 MB and 130,048
   write units a start, 37.7 GB and 37.1 million write units a day.
 
-An owner whose every tenure takes its delta blocks once and spends them
-first starts more often, above 54
+An owner that spends its delta blocks first starts more often, above 54
 blocks a second at 4,096 keys or more: up to 1,728 times a day with no
 standby named, six times these figures.
 
