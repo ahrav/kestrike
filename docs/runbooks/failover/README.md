@@ -764,8 +764,10 @@ and the rest), one entry per owner process and volume. An alarm names the
 series (writer host, shard, volume) whose entry fired. The tool that shows an
 operator a host report: `TBD - BLOCKS EXECUTION` (`{report_viewer}`). On this
 tree no production binary runs an owner process or a host agent, so no host
-report exists yet, and the reconciler's report source answers `Unreachable` for
-every host (`crates/kestrike-reconciler/src/sources.rs`).
+report exists outside a lab build, whose supervisor, where it built its host
+agent, seals one each second into the file `report` of its state directory,
+and the reconciler's report source answers `Unreachable` for every host
+(`crates/kestrike-reconciler/src/sources.rs`).
 
 ### Reading a store record
 
