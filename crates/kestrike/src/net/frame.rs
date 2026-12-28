@@ -11,7 +11,7 @@
 //! - For any other kind byte with an empty covered body, the 180-byte MAC input consists of the domain block, header bytes `[0, 160)` and the body crc `[164, 168)`. Tag computation uses this layout for listed and unlisted kind bytes, including header bytes that [`parse`] has not checked. [`parse`] requires empty bodies for GET, ACK, ERROR, CANCEL, PUT BEGIN, PUT AUTHORITY, PUT PREPARE, PUT READY, PUT ACK, PUT RESULT, PUT ERROR, PUT CANCEL, INVALIDATE, INVALIDATED and PARKED.
 //! - For every other input, the MAC input consists of the domain block, header bytes `[0, 176)` and the covered body, and is at least 192 bytes long. HELLO, CHALLENGE, CONFIRM, READY and the six ownership kinds use this layout. Their covered body is the whole declared body, which [`parse`] requires to be nonempty.
 //! - The kind byte is at MAC input offset 26. MAC inputs of different layouts differ in length or in the kind byte.
-//! - A PUT DATA datagram carries a 16-byte header tag at `[192, 208)`. Its body starts at offset 208.
+//! - A PUT DATA datagram carries a 16-byte header tag at `[192, 208)`. Its body starts at offset 208 plus the pad length returned by [`put_pad`].
 //! - For a 180-byte MAC input, [`parse`] requires the header crc `[160, 164)` to equal the fold over `[0, 160)` and `[164, 176)`. For the 180-byte layout of DATA and PUT DATA, [`parse`] also fixes the values in `[112, 128)`: the datagram body length equals the length the fragment rule gives the frame's index under its total and offset field, and the remaining twelve bytes are zero. Two accepted frames that differ in a header byte before the tag therefore have different MAC inputs.
 //! - Zero is reserved: the client boot nonce is nonzero on every frame, and the owner boot nonce and the peer session epoch are zero exactly on HELLO, which precedes both, so every session epoch an endpoint issues is at least 1.
 //! - The version field holds [`VERSION`]: a frame with any other value, version 2 included, fails with `FrameError::Version` after the magic and header-length checks. [`Kind`] and [`Status`] are closed sets: an unlisted value rejects the frame. The eleven bootstrap and GET kinds are 1 to 11, the nine PUT kinds 12 to 20, the six ownership kinds 21 to 26, INVALIDATE and INVALIDATED 27 and 28, and PARKED 29. The 23 GET statuses are 1 to 23 and the five PUT statuses 24 to 28.
@@ -482,7 +482,7 @@ impl std::error::Error for OtherVersion {}
 pub struct Frame<'b> {
     kind: Kind,
     head: &'b [u8; HEADER_LEN],
-    /// The datagram behind its header: the body, and for PUT DATA the header tag ahead of the body.
+    /// The datagram behind its header: the body, and for PUT DATA the header tag and the pad ahead of the body.
     rest: &'b [u8],
 }
 
@@ -619,7 +619,7 @@ pub(super) fn canonical(head: &[u8; HEADER_LEN], rest: &[u8]) -> Option<Kind> {
     let fixed = u64::from_le_bytes([high, low, 0, 0, 0, HEADER_LEN as u8, 0, 0]);
     let hello = kind == Kind::Hello;
     let datagram = be32(head, DATAGRAM_AT);
-    let body = rest.get(lead_len(kind)..)?;
+    let body = rest.get(lead_len(kind, head)..)?;
     let common = word(0) == u64::from_le_bytes(MAGIC)
         && word(VERSION_AT) & !(0xFF << 16) == fixed
         && usize::try_from(datagram).is_ok_and(|len| len == body.len())
@@ -812,13 +812,13 @@ pub(super) fn checked(crc: Crc32c, bytes: &[u8], truncated: bool) -> Result<Fram
         return Err(FrameError::Reserved);
     }
     let datagram_len = be32(bytes, DATAGRAM_AT);
-    // A datagram holds its header, its kind's lead and exactly the declared body.
+    // A datagram holds its header, its frame's lead and exactly the declared body.
     let body = rest
-        .get(lead_len(kind)..)
+        .get(lead_len(kind, head)..)
         .filter(|body| datagram_len as usize == body.len())
         .ok_or(FrameError::DatagramLen {
             declared: datagram_len,
-            received: rest.len().saturating_sub(lead_len(kind)),
+            received: rest.len().saturating_sub(lead_len(kind, head)),
         })?;
     check_kind(&decode(kind, head), body).map_err(|field| bad(kind, field))?;
     let stored = be32(bytes, HEADER_CRC_AT);
@@ -829,14 +829,27 @@ pub(super) fn checked(crc: Crc32c, bytes: &[u8], truncated: bool) -> Result<Fram
     Ok(Frame { kind, head, rest })
 }
 
-/// Bytes between a frame's header and its body: [`HEADER_TAG_LEN`] for PUT DATA and zero for every other kind.
+/// Bytes between a frame's header and its body: for PUT DATA the [`HEADER_TAG_LEN`] bytes of the header tag and the pad [`put_pad`] gives the header, and zero for every other kind.
 #[inline(always)]
-fn lead_len(kind: Kind) -> usize {
+fn lead_len(kind: Kind, head: &[u8; HEADER_LEN]) -> usize {
     if kind == Kind::PutData {
-        HEADER_TAG_LEN
+        let offset = be64(head, OFFSET_AT);
+        HEADER_TAG_LEN + put_pad(offset, be32(head, COUNT_AT))
     } else {
         0
     }
+}
+
+/// The offset of a PUT DATA datagram's body, behind its header, its header tag and its pad.
+///
+/// # Panics
+///
+/// - If `bytes` ends before the header does.
+pub(super) fn put_body_at(bytes: &[u8]) -> usize {
+    let head = bytes
+        .first_chunk()
+        .expect("a datagram holds a whole header");
+    HEADER_LEN + lead_len(Kind::PutData, head)
 }
 
 #[inline(always)]
@@ -1184,6 +1197,18 @@ pub(super) fn put_placed(offset: u64) -> Option<(u32, u64)> {
 
 const PUT_SHORT_SHIFT: u32 = 48;
 
+/// The pad of a PUT DATA frame whose offset field is `offset`, in an upload of `count` fragments. The fragment at payload offset zero of an upload of two fragments or more carries the bytes its length is short of [`FRAGMENT_LEN`], so that it ends where a whole fragment ends. Every other fragment carries none, and so does a frame whose offset field names no first fragment length.
+#[inline(always)]
+pub(super) fn put_pad(offset: u64, count: u32) -> usize {
+    let short = offset >> PUT_SHORT_SHIFT;
+    let first = offset << (u64::BITS - PUT_SHORT_SHIFT) == 0;
+    if first && count > 1 && short < u64::from(FRAGMENT_LEN) {
+        short as usize
+    } else {
+        0
+    }
+}
+
 /// Whether a PUT DATA frame's index, count, offset and body length are one fragment of a `total`-byte upload under the first fragment the frame names.
 #[inline(always)]
 fn put_fragment(index: u32, count: u32, offset: u64, datagram: u32, total: u64) -> bool {
@@ -1291,8 +1316,8 @@ impl<'b> Frame<'b> {
     /// The datagram's body; its crc is unchecked until [`check_body`](Self::check_body) passes.
     #[inline]
     pub fn raw_body(&self) -> &'b [u8] {
-        // `parse` builds a frame only from a datagram that holds its kind's lead.
-        &self.rest[lead_len(self.kind)..]
+        // `parse` builds a frame only from a datagram that holds its frame's lead.
+        &self.rest[lead_len(self.kind, self.head)..]
     }
 
     /// A PUT DATA frame's header tag, the [`HEADER_TAG_LEN`] bytes between its header and its body; `None` for every other kind.

@@ -43,8 +43,8 @@
     {
       "model": "tla/Lifecycle.tla", "kind": "action", "name": "CSupply",
       "anchors": [
-        {"path": "crates/kestrike/src/net/upload.rs", "quote": "pub fn supply(", "digest": "67fcfa29c9f230d49d8bfe1de22bbbff96812b87f4d6d0dab9223f59f4c946da"},
-        {"path": "crates/kestrike/src/net/upload.rs", "quote": "fn fill(", "digest": "e41b76640f267d817c9bc6fbe872eacfc5afc995ef59b18db53f98c44c6dbdd9"},
+        {"path": "crates/kestrike/src/net/upload.rs", "quote": "pub fn supply(", "digest": "5245001cc373971ef28ea1edc0ff2bada0037cb23ab7e8afb7f68838a99ac0ca"},
+        {"path": "crates/kestrike/src/net/upload.rs", "quote": "fn fill(", "digest": "50540f283acb2c35b86cef22e1f4dfcfc7fb9461df64792547c2eb7a8c2a9ce3"},
         {"path": "crates/kestrike/src/net/upload.rs", "quote": "fn takes_data(&self) -> bool", "digest": "6ca7055f03d1a6a1bcbf77342841cf33c7f774ae372fca505fbec1713a325ff3"}
       ],
       "note": "`supply` admits a fragment only to an upload that `takes_data` (undecided, not cancelled, in `Ready`), the model's guard, and `fill` copies it into a free source slot, the model's `c.src[i] = \"held\"`. The code admits any index from the receipt base below the fragment count that the upload holds no slot for, and applies the grant when DATA is staged (`next_data`), where the model supplies only within the grant. The supply rule the code holds keeps the last free source slot for the upload's lowest fragment at or above its receipt base that it holds no slot for and refuses another with `SupplyRefused::Prefix`; in the model each fragment has its own slot, so no slot is ever the last, and it supplies any fragment within the grant in any order, which over-approximates that order. Aligning the supply abstraction with that rule refreshes this row."
@@ -158,7 +158,7 @@
     {
       "model": "tla/Lifecycle.tla", "kind": "action", "name": "OData",
       "anchors": [
-        {"path": "crates/kestrike/src/net/put.rs", "quote": "pub(super) fn data<C, P: Platform>(", "digest": "52620d330c0286963eb3ae708f1783ce7232b4793f5bde68ed8e5b02d5905845"},
+        {"path": "crates/kestrike/src/net/put.rs", "quote": "pub(super) fn data<C, P: Platform>(", "digest": "4d8a7f6c749401005a5ea6587191a91992fb4046a3d28a9b083c3bc330d00706"},
         {"path": "crates/kestrike/src/net/put.rs", "quote": "fn acknowledge<C, P: Platform>(", "digest": "8056d839b00b23a325c03a8f25828f31e5f43786755cb5f54a69a82308fdefb2"},
         {"path": "crates/kestrike/src/net/put.rs", "quote": "fn takes(&self, session: Admitted, header: &Header) -> bool", "digest": "440e736ea463b9b792c596fc8714073a7484f435ec0481576e8fa22706632f27"},
         {"path": "crates/kestrike/src/net/put.rs", "quote": "pub(super) fn flush_acks<C, P: Platform>(", "digest": "7fe7fd9071731cf1d4fd064de589dbc1315e991f5ecd6c88b4ecd5e485ea25fb"}
@@ -168,7 +168,7 @@
     {
       "model": "tla/Lifecycle.tla", "kind": "action", "name": "OSubmit",
       "anchors": [
-        {"path": "crates/kestrike/src/net/put.rs", "quote": "fn consume<'s, 'a, C, P: Platform, D: Disk>(", "digest": "61437c7bdf89b83dc32c9f03a127f03b8d214505a32f531d6a4e5c1a6c9014b3"},
+        {"path": "crates/kestrike/src/net/put.rs", "quote": "fn consume<'s, 'a, C, P: Platform, D: Disk>(", "digest": "102a50aca32eab017942b3b57545cbd23aa00a760a135bac9f8a4df8a976c159"},
         {"path": "crates/kestrike/src/storage/writable.rs", "quote": "fn receive_piece<D: Disk>(", "digest": "c7cc491d56a4e599ae8806d3e1a982ee2049c1877d8e13d6a3b0d1ac7c34ba42"},
         {"path": "crates/kestrike/src/storage/writable.rs", "quote": "fn flush<'s, 'a, P: Platform, D: Disk>(", "digest": "9e5ece3d12c3c4f7a2511e95ebbb91ac0156f298df3aa3032202fb25a90c8f77"},
         {"path": "crates/kestrike/src/storage/writable.rs", "quote": "fn submit_segment<'s, 'a, P: Platform, D: Disk>(", "digest": "f57821f532fa2818ac2b60545910a8183cddd80642ab3f1662703cd51b653db2"},
@@ -476,7 +476,7 @@
     {
       "model": "tla/Identity.tla", "kind": "action", "name": "Stale",
       "anchors": [
-        {"path": "crates/kestrike/src/net/put.rs", "quote": "pub(super) fn data<C, P: Platform>(", "digest": "52620d330c0286963eb3ae708f1783ce7232b4793f5bde68ed8e5b02d5905845"},
+        {"path": "crates/kestrike/src/net/put.rs", "quote": "pub(super) fn data<C, P: Platform>(", "digest": "4d8a7f6c749401005a5ea6587191a91992fb4046a3d28a9b083c3bc330d00706"},
         {"path": "crates/kestrike/src/net/namespace.rs", "quote": "pub fn lookup(&self, peer: PeerId, wire: RequestId, operation: Operation) -> Route<T>", "digest": "7220a41584024aaba427e8b88fad9eb12a7ed80a80842a01244c89bc76eb395d"}
       ],
       "note": "`PutCore::data` acts only on `Route::Same` with a live request; DATA of an older generation routes `Older` and is dropped. The model counts the drop; the code returns `false` and counts nothing here."

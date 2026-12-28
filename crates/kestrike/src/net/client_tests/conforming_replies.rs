@@ -12,8 +12,8 @@ use super::super::client::PollReport;
 use super::super::geometry::FRAGMENT_LEN;
 use super::super::serve::manifest_header;
 use super::super::upload::SupplyRefused;
-use crate::storage::BufferArena;
 use crate::storage::owner_fixture::{TestPlatform, arena};
+use crate::storage::{BufferArena, PoolKind};
 
 /// A client whose one upload stands in `Prepared` under an active session, with its test owner, the link between them and the send limits of the client's end.
 struct Scene<'m> {
@@ -272,4 +272,51 @@ fn a_ready_that_names_a_short_first_fragment_cuts_the_upload_there() {
     );
     assert_eq!(header.offset, (SHORT as u64) << 48, "the cut and offset 0");
     assert_eq!(frame.raw_body(), &first[..]);
+}
+
+/// Every source buffer holds `0xFF` in each byte before the client takes it. Under a READY that cuts an upload of 16,384 bytes 120 bytes short, the first fragment's datagram is 8,400 bytes: the header, the header tag, 120 zero bytes and the 8,072 bytes supplied. The second fragment's datagram carries its 8,192 bytes right behind the header tag. A client that sent its buffer's first 120 bytes as they stood would send `0xFF` there.
+#[test]
+fn the_first_fragment_of_a_cut_upload_carries_zeros_for_the_bytes_it_is_short() {
+    const SHORT: usize = 120;
+    let (pool, releases, shared) = (receive_pool(), releases(), arena(4));
+    let acquired = || shared.acquire(PoolKind::ReadResponse).ok();
+    let mut buffers: Vec<_> = std::iter::from_fn(acquired).collect();
+    assert!(
+        buffers.len() >= 4,
+        "premise: the client's four source buffers"
+    );
+    for buffer in &mut buffers {
+        buffer.bytes_mut().fill(0xFF);
+    }
+    drop(buffers);
+    let again = shared.acquire(PoolKind::ReadResponse).unwrap();
+    assert!(
+        again.bytes().iter().all(|byte| *byte == 0xFF),
+        "premise: a buffer comes back from the pool as it was left"
+    );
+    drop(again);
+    let mut scene = Scene::prepared(&pool, &releases, &shared, 2 * FRAGMENT_LEN);
+    let ready = scene.reply(Kind::PutReady, |reply| {
+        reply.grant = 2;
+        reply.offset = SHORT as u64;
+        reply.count = 3;
+    });
+    assert_eq!(ready.dropped, 0, "premise: the READY of the cut");
+    let (first, second) = (object(FRAGMENT - SHORT, 7), object(FRAGMENT, 8));
+    assert_eq!(scene.supply(&first), Ok(FRAGMENT - SHORT));
+    assert_eq!(scene.client.supply(scene.id, 1, &second), Ok(FRAGMENT));
+    take_toward(&scene.net, 1);
+    assert_eq!(scene.poll().sent, 2);
+    let sent = take_toward(&scene.net, 1);
+    assert_eq!(
+        (sent[0].len(), sent[1].len()),
+        (208 + SHORT + FRAGMENT - SHORT, 208 + FRAGMENT)
+    );
+    assert_eq!(sent[0][208..208 + SHORT], [0; SHORT], "the pad");
+    assert_eq!(sent[0][208 + SHORT..], first[..]);
+    assert_eq!(sent[1][208..], second[..]);
+    for datagram in &sent {
+        let frame = parse(Crc32c::detect(), datagram, false).expect("a canonical PUT DATA frame");
+        assert!(frame.check_body(Crc32c::detect()).is_ok());
+    }
 }
