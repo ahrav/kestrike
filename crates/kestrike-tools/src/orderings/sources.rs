@@ -43,7 +43,9 @@
 //! directory that cannot be
 //! searched; a `.rs` file that cannot be read, that holds a
 //! lone `\r` or that the token reader refuses; a macro whose tokens hold `mod` or a path
-//! attribute, and the word `macro`; a `mod` keyword outside macro tokens that does not start a
+//! attribute, except the one definition of [`WRAPPER`] and its calls as told below, and the word
+//! `macro`; the name [`WRAPPER`] outside that definition and those calls;
+//! a `mod` keyword outside macro tokens that does not start a
 //! module declaration; a module declaration whose name holds a character outside ASCII; an
 //! attribute whose tokens hold `path` directly before `=`, at any depth of the file's tokens, in
 //! another form than `#[path = "..."] mod name;` with an escape-free cooked literal; an attribute
@@ -63,6 +65,15 @@
 //! named `mod.rs`, `lib.rs` or `main.rs` both directories are the file's own. The parse of a
 //! module file resolves such a target from the one directory that file's bare declarations load
 //! from, extended by the inline modules' names.
+//!
+//! One macro's calls declare modules that the rule reads. [`WRAPPER`] hands `mod name;` to the
+//! `unit_test!` in scope at its call, so some test targets compile the module and the others drop it.
+//! The rule rests on the definition and never on the name: where the crate's sources hold one
+//! definition, in the crate's `mod.rs` and in the form [`wrapper_definitions`] holds, a call that
+//! [`wrapper_call`] reads as an item, under an attribute that blanks the call by the rules of
+//! [`crate::production_text`], is the declaration it holds and has the standing of that declaration
+//! written plain there. In every other tree the definition and the calls are macros whose tokens hold
+//! `mod`.
 //!
 //! Repository paths are texts relative to the checkout's top. A path joins with `/`, drops empty and
 //! `.` components and keeps `..`, and a root of exactly two slashes stays. The confinement check
@@ -126,6 +137,7 @@ use crate::paths::{
 use crate::production_text::blanked;
 use crate::rust_text::{Lexeme, blank, code, lexemes};
 use crate::rust_tokens::{self, Bracket, Entry, Kind as Token, LiteralKind, Tokens};
+use crate::selector::{WRAPPER, wrapper_call, wrapper_definitions};
 use crate::text::{lone_return, newlines};
 
 /// The crate whose module tree holds the model sources and the included production files.
@@ -568,6 +580,8 @@ struct Declaration {
     /// True where every group enclosing the declaration, up to the file's top, is an inline module's
     /// body.
     scoped: bool,
+    /// True where a call of [`WRAPPER`] holds the declaration.
+    wrapped: bool,
 }
 
 /// What a group's direct entries are: a module's items (the file's top, or the body of an inline
@@ -621,6 +635,13 @@ struct Declarations {
     assigned: Assigned,
     /// Whether `fn` stands directly before a name among the direct entries of the top.
     functions: bool,
+    /// The lines of the calls of [`WRAPPER`] whose declarations stand in `items`.
+    calls: Vec<usize>,
+    /// The line and the byte range between the brackets of each definition of [`WRAPPER`] that
+    /// `macros` leaves out.
+    definitions: Vec<(usize, Range<usize>)>,
+    /// The lines of each other place that names [`WRAPPER`], in a reading of the whole source.
+    strays: Vec<usize>,
 }
 
 fn keyword(source: &str, entry: &Entry, word: &str) -> bool {
@@ -899,6 +920,33 @@ fn declaration_at(
         paths,
         malformed: outer || inner,
         scoped,
+        wrapped: false,
+    })
+}
+
+/// The declaration that the call of [`WRAPPER`] at `at` of `items`, the entries of a module's items,
+/// holds, where [`wrapper_call`] reads the call and its attribute makes it test-only by itself.
+fn declaration_in(
+    source: &str,
+    tokens: &Tokens,
+    items: &[(usize, &Entry)],
+    at: usize,
+    prefix: &[String],
+) -> Option<Declaration> {
+    let call = wrapper_call(tokens, source, items, at)?;
+    let (start, end) = (items[at - 2].1.range().start, items[at + 2].1.range().end);
+    let (production, _) = blanked(&source[start..end]);
+    production.trim().is_empty().then(|| Declaration {
+        start,
+        end,
+        prefix: prefix.to_vec(),
+        name: call.name.strip_prefix("r#").unwrap_or(call.name).to_owned(),
+        keyword: call.keyword,
+        body: None,
+        paths: Vec::new(),
+        malformed: false,
+        scoped: true,
+        wrapped: true,
     })
 }
 
@@ -926,13 +974,21 @@ fn kept_tokens(source: &str) -> Result<Rc<Tokens>, rust_tokens::Refusal> {
     })
 }
 
+/// The [`Declarations`] of `source`, or of its text that `production` keeps. With `wraps`, the caller
+/// holds [`WRAPPER`] to be defined once in the crate: a call that [`declaration_in`] reads gives its
+/// declaration and is no macro, and neither is a definition that [`wrapper_definitions`] holds.
 fn declarations(
     source: &str,
     production: Option<&str>,
+    wraps: bool,
 ) -> Result<Declarations, rust_tokens::Refusal> {
     let tokens = kept_tokens(source)?;
     let entries = tokens.entries();
     let (assigned, _) = assigned(source, &tokens);
+    let mut sites: BTreeSet<usize> = wrapper_definitions(&tokens, source)
+        .into_iter()
+        .filter_map(|(name, held)| (wraps && held).then_some(name))
+        .collect();
     let live =
         |entry: &Entry| production.is_none_or(|text| in_production(text, entry.range().start));
     let path_attribute = |items: &[(usize, &Entry)], at: usize| {
@@ -960,6 +1016,24 @@ fn declarations(
                 && items
                     .get(at + 1)
                     .is_some_and(|(_, next)| ident(source, next).is_some());
+            if wraps && let Some(held) = macro_tokens(source, &items, at) {
+                let line = items[at].1.line();
+                if held == at + 3 && sites.contains(&items[at + 2].1.range().start) {
+                    found.definitions.push((line, items[held].1.range()));
+                    hidden.insert(held);
+                    continue;
+                }
+                let declaration = (reach == Reach::Items)
+                    .then(|| declaration_in(source, &tokens, &items, at, &prefix))
+                    .flatten();
+                if let Some(declaration) = declaration {
+                    found.calls.push(line);
+                    found.items.push(declaration);
+                    sites.insert(items[at].1.range().start);
+                    hidden.insert(held);
+                    continue;
+                }
+            }
             if let Some(held) = macro_tokens(source, &items, at) {
                 if let Token::Group { open, close, .. } = items[held].1.kind() {
                     let inside: Vec<usize> = (items[held].0 + 1..entries.len())
@@ -1095,6 +1169,12 @@ fn declarations(
     found.items.sort_by_key(|declaration| declaration.start);
     found.macros.sort_by_key(|(_, tokens, _)| tokens.start);
     found.assigned = assigned;
+    if production.is_none() && source.contains(WRAPPER) {
+        let named = |entry: &&Entry| ident(source, entry) == Some(WRAPPER);
+        let strays = entries.iter().filter(named);
+        let strays = strays.filter(|entry| !sites.contains(&entry.range().start));
+        found.strays = strays.map(Entry::line).collect();
+    }
     Ok(found)
 }
 
@@ -1116,6 +1196,9 @@ struct Modules {
     recorded: BTreeMap<String, String>,
     bare: BTreeSet<String>,
     kin: BTreeMap<String, Vec<Spelling>>,
+    /// Whether the file names [`WRAPPER`] where the reading takes it for neither a call nor the
+    /// definition.
+    strays: bool,
 }
 
 /// Whether the scope rule reads the names of `declaration` and of the inline modules around it:
@@ -1172,6 +1255,7 @@ fn modules(
     child: &str,
     source: &str,
     reading: Reading,
+    wraps: bool,
 ) -> Result<Modules, SourceRefusal> {
     let live = reading == Reading::Live;
     let lookup = reading == Reading::Lookup;
@@ -1181,13 +1265,15 @@ fn modules(
     } else {
         (Cow::Borrowed(source), code(source))
     };
-    let read = declarations(source, live.then_some(&*text)).map_err(SourceRefusal::Tokens)?;
+    let read =
+        declarations(source, live.then_some(&*text), wraps).map_err(SourceRefusal::Tokens)?;
     if live {
         let tokens = kept_tokens(source).map_err(SourceRefusal::Tokens)?;
         lexed_alike(source, &tokens).map_err(|line| SourceRefusal::Apart { line })?;
     }
     let mut found = Modules {
         moved: read.inner.contains(&None),
+        strays: !read.strays.is_empty(),
         ..Modules::default()
     };
     for (line, tokens, marked) in &read.macros {
@@ -1207,6 +1293,7 @@ fn modules(
         .filter(|&start| view.as_bytes()[start] == b'#')
         .collect();
     let mut paired = 0;
+    let mut forms: BTreeMap<String, bool> = BTreeMap::new();
     for declaration in &read.items {
         if lookup && !declaration.scoped {
             continue;
@@ -1240,6 +1327,10 @@ fn modules(
             found.names.insert(name.clone());
         }
         if declaration.malformed {
+            found.undecided.insert(name.clone());
+        }
+        let first = forms.insert(name.clone(), declaration.wrapped);
+        if first.is_some_and(|wrapped| wrapped != declaration.wrapped) {
             found.undecided.insert(name.clone());
         }
         if let Some(body) = declaration.body {
@@ -1335,7 +1426,7 @@ fn refused(module: &str, refusal: &SourceRefusal) -> Loads {
 #[cfg(test)]
 fn loads(root: &Path, module: &str, child: &str, source: &str, live: bool) -> Loads {
     let reading = if live { Reading::Live } else { Reading::Full };
-    modules(root, module, child, source, reading)
+    modules(root, module, child, source, reading, true)
         .map_or_else(|refusal| refused(module, &refusal), |found| found.loads)
 }
 
@@ -1357,7 +1448,7 @@ fn wrapped(
         let Some(text) = text_at(&file)? else {
             return Ok(false);
         };
-        let held = declarations(&text, None)
+        let held = declarations(&text, None, false)
             .map_err(|refusal| no_rust(&file, &SourceRefusal::Tokens(refusal)))?;
         let vetoed = like.map_or(held.functions, |like| {
             let named = |declaration: &Declaration| {
@@ -1399,6 +1490,10 @@ fn wrapped(
 /// without one of the errors below yields `None`. The walk also returns `None` where [`placed`]
 /// returns `Ok(None)`, or where a module name the walk examines contains `/`.
 ///
+/// A call of [`WRAPPER`] counts as the declaration it holds and as no opaque invocation where `mod.rs`
+/// holds the macro's one definition and no later file of the walk defines or otherwise names it. A
+/// name that one scope declares both plain and in such a call yields `None`.
+///
 /// # Errors
 ///
 /// [`Unread::Outside`] when the walk cannot establish that a path or a path attribute's target stays
@@ -1429,6 +1524,7 @@ pub fn module_file(
     let mut path = under(&home, "mod.rs");
     let mut by_path = false;
     let mut at_root = true;
+    let mut wraps = true;
     loop {
         let Some(text) = text_at(&path)? else {
             return Ok(None);
@@ -1437,8 +1533,23 @@ pub fn module_file(
             let held = !at_root || wrapped(text_at, None)?;
             return Ok(held.then_some((path, text)));
         }
-        let declared = modules(root, &path, &home, &text, Reading::Lookup)
-            .map_err(|refusal| no_rust(&path, &refusal))?;
+        let expected: &[bool] = if at_root { &[true] } else { &[] };
+        wraps &= kept_tokens(&text).is_ok_and(|tokens| {
+            let found = wrapper_definitions(&tokens, &text);
+            found
+                .iter()
+                .map(|(_, held)| *held)
+                .eq(expected.iter().copied())
+        });
+        let read = |wraps: bool| {
+            modules(root, &path, &home, &text, Reading::Lookup, wraps)
+                .map_err(|refusal| no_rust(&path, &refusal))
+        };
+        let mut declared = read(wraps)?;
+        if wraps && declared.strays {
+            wraps = false;
+            declared = read(wraps)?;
+        }
         let mut pathed = declared.moved && !by_path;
         let mut prefix: Vec<&str> = Vec::new();
         let (chosen, next, moved_here) = loop {
@@ -2121,6 +2232,9 @@ struct Survey {
     /// The refusal of the first judged path attribute, in component order, whose target
     /// [`placed`] refuses.
     outside: Option<Outside>,
+    /// Whether a source other than the crate's `mod.rs` holds a definition of [`WRAPPER`] in the
+    /// form [`wrapper_definitions`] holds.
+    shadowed: bool,
 }
 
 /// `surveyed` lists the crate's source directory under `tree` once with [`seen`] and reads each
@@ -2146,7 +2260,9 @@ struct Survey {
 /// the crate's source directory; an `include!` that is neither a splice of [`Declarations::splices`]
 /// in a file directly in the source directory nor names, by one escape-free cooked literal of
 /// plain components from its file's directory, a judged source whose [`Held::declares`] is
-/// false; and, for a source under `bin` of the source directory, the line of [`Held::loads`].
+/// false; where the sources hold no one such definition of [`WRAPPER`] in the crate's `mod.rs`, each
+/// line of [`Held::wrapping`]; and, for a source under
+/// `bin` of the source directory, the line of [`Held::loads`].
 ///
 /// # Errors
 ///
@@ -2222,6 +2338,14 @@ fn surveyed(tree: &Path, root: &Path, read: Reader<'_>, workers: usize) -> io::R
         .map(PathBuf::as_path)
         .zip(results.iter().map(|held| &**held))
         .collect();
+    let defining: Vec<&PathBuf> = sources
+        .iter()
+        .zip(&results)
+        .flat_map(|(path, held)| std::iter::repeat_n(path, held.definitions))
+        .collect();
+    let own = directory.join("mod.rs");
+    let wraps = defining == [&own];
+    survey.shadowed = defining.iter().any(|path| **path != own);
     for (path, held) in sources.iter().zip(&results) {
         let relative = path.strip_prefix(tree).unwrap_or(path).to_string_lossy();
         let module = relative.as_ref();
@@ -2231,6 +2355,10 @@ fn surveyed(tree: &Path, root: &Path, read: Reader<'_>, workers: usize) -> io::R
             joined(&parent(module), stem(module))
         };
         let mut first = held.stop;
+        if !wraps {
+            let made = held.wrapping.map(|line| (line, MADE));
+            first = first.into_iter().chain(made).min();
+        }
         for (line, nested, target) in &held.paths {
             let base = if nested.is_empty() {
                 parent(module)
@@ -2350,6 +2478,7 @@ const UNREAD: &str = "a source that cannot be read";
 const RETURN: &str = "a source that holds a carriage return with no line feed behind it";
 const REFUSED: &str = "a source that the token reader refuses";
 const MADE: &str = "a macro whose tokens hold `mod` or a path attribute";
+const NAMED: &str = "the name `test_module` outside the macro's one definition and its calls";
 const INCLUDES: &str = "an `include!` whose file may hold a module";
 const MACRO_ITEM: &str = "a `macro` item";
 const BINARY: &str = "a binary root that declares a module file";
@@ -2366,9 +2495,16 @@ struct Held {
     /// `REFUSED` when `kept_tokens` or `declarations` returns an error: a macro whose tokens hold
     /// `mod` or an attribute that names `path`, the word `macro`, a `mod` keyword outside macro
     /// tokens that starts no module declaration, a module declaration whose name holds a
-    /// character outside ASCII, or an attribute with `path` directly before `=`, at any depth,
+    /// character outside ASCII, the name [`WRAPPER`] at one of [`Declarations::strays`], or an
+    /// attribute with `path` directly before `=`, at any depth,
     /// that is no judged path attribute.
     stop: Option<(usize, &'static str)>,
+    /// The first line of a definition of [`WRAPPER`] that [`wrapper_definitions`] holds or of a call
+    /// that [`declaration_in`] reads. `stop` counts neither: the text alone does not tell whether
+    /// the crate defines the macro once.
+    wrapping: Option<usize>,
+    /// The count of those definitions.
+    definitions: usize,
     /// Each judged path attribute, one that [`pairs`] with a declaration the scope rule reads and
     /// holds no escape: its line, the inline modules around its declaration joined by `/`, and its
     /// target as written.
@@ -2386,12 +2522,14 @@ struct Held {
 
 /// [`Held`] of `text`, a crate source with each `\r\n` as `\n` and no lone `\r`.
 fn held(text: &str) -> Held {
-    let read = kept_tokens(text).and_then(|tokens| Ok((declarations(text, None)?, tokens)));
+    let read = kept_tokens(text).and_then(|tokens| Ok((declarations(text, None, true)?, tokens)));
     let (read, tokens) = match read {
         Ok(read) => read,
         Err(refusal) => {
             return Held {
                 stop: Some((refusal.line(), REFUSED)),
+                wrapping: None,
+                definitions: 0,
                 paths: Vec::new(),
                 includes: Vec::new(),
                 declares: true,
@@ -2428,14 +2566,18 @@ fn held(text: &str) -> Held {
     let entries = tokens.entries();
     let names: BTreeMap<usize, &Declaration> =
         read.items.iter().map(|item| (item.keyword, item)).collect();
+    let defined = read.definitions.iter().map(|(line, _)| line);
     let mut found = Held {
         stop: None,
+        wrapping: read.calls.iter().chain(defined).min().copied(),
+        definitions: read.definitions.len(),
         paths,
         includes: Vec::new(),
         declares: false,
         loads: None,
     };
-    let mut stops: Vec<(usize, &'static str)> = made.chain(unjudged).collect();
+    let strays = read.strays.iter().map(|&line| (line, NAMED));
+    let mut stops: Vec<(usize, &'static str)> = made.chain(unjudged).chain(strays).collect();
     for (at, entry) in entries.iter().enumerate() {
         let start = entry.range().start;
         let beside = |step: usize| {
@@ -2455,6 +2597,10 @@ fn held(text: &str) -> Held {
                     }
                 }
                 None if read.macros.iter().any(|(_, held, _)| held.contains(&start)) => {}
+                None if read
+                    .definitions
+                    .iter()
+                    .any(|(_, held)| held.contains(&start)) => {}
                 None => stops.push((entry.line(), LOOSE)),
             }
         } else if keyword(text, entry, "macro") {
@@ -2605,9 +2751,34 @@ struct Classifier<'r> {
     read_open: bool,
     /// `partial` counts the searches that read the empty standing of a file in `open`.
     partial: usize,
+    /// [`Survey::shadowed`] of the crate's sources.
+    shadowed: bool,
+    /// What [`Classifier::bind`] found.
+    wraps: bool,
 }
 
 impl Classifier<'_> {
+    /// Sets `wraps`: whether each module read takes a call of [`WRAPPER`] for the declaration it
+    /// holds, since no other source defines the macro and the crate's `mod.rs` holds its one
+    /// definition. A `mod.rs` whose tokens the reader refuses is refused by itself and ends every
+    /// exclusion, so the calls draw no refusal of their own beside it.
+    ///
+    /// # Errors
+    ///
+    /// The error of [`Classifier::source`].
+    fn bind(&mut self) -> io::Result<()> {
+        let own = self.roots[0].clone();
+        let once = match self.source(&own)? {
+            Source::Text(text, None) => kept_tokens(&text).map_or(true, |tokens| {
+                matches!(wrapper_definitions(&tokens, &text)[..], [(_, true)])
+            }),
+            Source::Text(..) => true,
+            Source::Absent | Source::Failed(_) => false,
+        };
+        self.wraps = once && !self.shadowed;
+        Ok(())
+    }
+
     fn once(&mut self, message: String) {
         if !self
             .scope
@@ -2655,7 +2826,7 @@ impl Classifier<'_> {
             let reading = if live { Reading::Live } else { Reading::Full };
             let read = match lone {
                 Some(refusal) => Err(refusal.clone()),
-                None => modules(self.root, module, child, text, reading),
+                None => modules(self.root, module, child, text, reading, self.wraps),
             };
             let found = match read {
                 Ok(found) => found.loads,
@@ -3016,6 +3187,8 @@ pub fn scope_files(
         open: BTreeSet::new(),
         read_open: false,
         partial: 0,
+        shadowed: false,
+        wraps: false,
     };
     let workers = thread::available_parallelism().map_or(1, NonZero::get);
     let survey = surveyed(tree, root, &confining, workers)?;
@@ -3023,6 +3196,7 @@ pub fn scope_files(
         return Err(outside.into_error());
     }
     classifier.scope.stop = survey.stop;
+    classifier.shadowed = survey.shadowed;
     for holder in survey.holders {
         if let Source::Text(text, _) = classifier.source(&holder)? {
             for name in declared_names(&text) {
@@ -3046,6 +3220,7 @@ pub fn scope_files(
         };
         let relative = pure(&text_of(relative)?);
         classifier.included.clone_from(&relative);
+        classifier.bind()?;
         let ([bare, attributed], searched) = classifier.declared(&relative, false)?;
         match first(bare, attributed) {
             Some(Standing::Production) => classifier.scope.included.push(relative),

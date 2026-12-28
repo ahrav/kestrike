@@ -42,6 +42,7 @@ mod sections;
 mod summaries;
 
 pub use catalog_form::form_problem;
+pub(crate) use check::{WRAPPER, wrapper_call, wrapper_definitions};
 pub use command::{CATALOG, INVENTORY, REGISTRY, run, serve};
 pub use day::Day;
 pub use documents::judged_through;

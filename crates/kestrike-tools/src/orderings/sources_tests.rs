@@ -10723,3 +10723,156 @@ fn the_help_gives_each_bound_of_the_classification_its_constant() {
     assert!(folded.contains(&chain), "{chain}");
     assert!(folded.contains(&partial), "{partial}");
 }
+
+/// The definition of the wrapping macro that the scope rule holds, in the text of the crate's `mod.rs`.
+const WRAPPER: &str = "#[cfg(test)]\nmacro_rules! test_module {\n    ($visibility:vis mod $name:ident;) => {\n        unit_test! { #[cfg(any())] fn dropped() {} $visibility mod $name; }\n    };\n}\n";
+
+/// `wrapping` returns what [`stopped`] returns for `sub/held.rs` in a crate whose `mod.rs` holds
+/// `defined` and `mod sub;`, whose `sub/mod.rs` is `module` and whose `sub/probe.rs` is `probe`.
+fn wrapping(
+    defined: &str,
+    module: &str,
+    probe: &str,
+) -> (Vec<String>, Vec<String>, Vec<String>, Option<String>) {
+    let (_scratch, root, crate_dir) = scratch_crate("sources-wrapping");
+    let files = [
+        ("mod.rs", &*format!("{defined}mod sub;\n")),
+        ("sub/mod.rs", module),
+        ("sub/probe.rs", probe),
+        ("sub/held.rs", ""),
+    ];
+    written(&crate_dir, &files);
+    stopped(&root, HELD)
+}
+
+const HELD: &str = "crates/kestrike/src/sub/held.rs";
+
+/// A wrapped declaration has the standing of the same declaration written plain: the file is excluded
+/// where a test-only item alone loads it, and another mount of it in production still wins.
+#[test]
+fn a_wrapped_declaration_excludes_its_file_as_the_plain_one_does() {
+    let excluded = (vec![], vec![HELD.to_owned()], vec![], None);
+    let production = (vec![HELD.to_owned()], vec![], vec![], None);
+    let gates = [
+        "#[cfg(test)]",
+        "#[cfg(all(test, target_os = \"linux\", target_pointer_width = \"64\"))]",
+    ];
+    for gate in gates {
+        for visible in ["", "pub ", "pub(crate) ", "pub(in crate::sub) "] {
+            for declared in [
+                format!("{gate}\n{visible}mod held;\n"),
+                format!("{gate}\ntest_module! {{ {visible}mod held; }}\n"),
+            ] {
+                assert_eq!(wrapping(WRAPPER, &declared, ""), excluded, "{declared}");
+                let live = format!("{WRAPPER}#[path = \"sub/held.rs\"]\nmod live;\n");
+                assert_eq!(wrapping(&live, &declared, ""), production, "{declared}");
+            }
+        }
+    }
+}
+
+/// Each row breaks one thing that the scope rule holds a wrap to: the macro's one definition, or the
+/// one form of a call. The survey then names the first macro whose tokens hold `mod`, the plain
+/// test-only `held.rs` counts as production, and the module read refuses the call. A rule that trusts
+/// the macro's name excludes the file in every row but the last.
+#[test]
+fn a_wrap_outside_the_form_the_scope_rule_holds_stops_the_classification() {
+    const CALL: &str = "#[cfg(test)]\ntest_module! { mod probe; }\n";
+    let one_target = WRAPPER.replace("unit_test! {", "$crate::library_unit_test! {");
+    let no_cfg = WRAPPER.replace("#[cfg(test)]\n", "");
+    let wider_cfg = WRAPPER.replace("cfg(test)", "cfg(any(test, feature = \"measure\"))");
+    let twice = format!("{WRAPPER}{WRAPPER}");
+    let definitions = [
+        ("", "", "sub/mod.rs:4"),
+        ("", WRAPPER, "sub/mod.rs:4"),
+        (WRAPPER, WRAPPER, "mod.rs:2"),
+        (&twice, "", "mod.rs:2"),
+        (&one_target, "", "mod.rs:2"),
+        (&no_cfg, "", "mod.rs:1"),
+        (&wider_cfg, "", "mod.rs:2"),
+    ];
+    let calls = [
+        "test_module! { mod probe; }\n",
+        "#[cfg(any(test, feature = \"measure\"))]\ntest_module! { mod probe; }\n",
+        "#[cfg(test)]\nmod inner {\n    #[cfg(unix)]\n    test_module! { mod probe; }\n}\n",
+        "#[cfg(test)]\n#[allow(dead_code)]\ntest_module! { mod probe; }\n",
+        "/// A line.\n#[cfg(test)]\ntest_module! { mod probe; }\n",
+        "#[cfg(test)]\ntest_module! { #[path = \"probe.rs\"] mod probe; }\n",
+        "#[cfg(test)]\ntest_module! { mod probe; mod other; }\n",
+        "#[cfg(test)]\ntest_module! { mod probe {} }\n",
+        "#[cfg(test)]\ntest_module! {mod probe;}\n",
+        "#[cfg(test)]\ntest_module! {\n    mod probe;\n}\n",
+        "#[cfg(test)]\ntest_module!( mod probe; );\n",
+        "#[cfg(test)]\ncrate::test_module! { mod probe; }\n",
+        "fn f() {\n    #[cfg(test)]\n    test_module! { mod probe; }\n}\n",
+        "#[cfg(test)]\nother_module! { mod probe; }\n",
+    ];
+    let line = |call: &str| {
+        let ahead = call.split("module!").next().expect("a call");
+        3 + ahead.matches('\n').count()
+    };
+    let rows = definitions.map(|(root, probe, place)| (root, probe, CALL, place.to_owned()));
+    let calls = calls.map(|call| (WRAPPER, "", call, format!("sub/mod.rs:{}", line(call))));
+    for (root, probe, call, place) in rows.into_iter().chain(calls) {
+        let module = format!("#[cfg(test)]\nmod held;\n{call}");
+        let (production, excluded, refusals, stop) = wrapping(root, &module, probe);
+        let row = format!("{root}{probe}{call}");
+        let place = format!("{}/{place}", super::CRATE);
+        assert_eq!(stop, Some(line_of_stop(&place, super::MADE)), "{row}");
+        assert_eq!((production, excluded), (vec![HELD.to_owned()], vec![]), "{row}");
+        let refused = format!("{}/sub/mod.rs:{}: {MACRO_TOKENS}", super::CRATE, line(call));
+        assert!(refusals.contains(&refused), "{row}: {refusals:?}");
+    }
+}
+
+/// A name of the macro that is neither its definition nor an admitted call may bind it anew.
+#[test]
+fn the_wrapping_macros_name_at_another_place_stops_the_classification() {
+    let other_rules = "macro_rules! test_module { () => {}; }\n";
+    let rows = [
+        ("use super::other as test_module;\n", "", "sub/mod.rs:5"),
+        ("pub(crate) use test_module;\n", "", "sub/mod.rs:5"),
+        ("fn test_module() {}\n", "", "sub/mod.rs:5"),
+        ("const _: () = other!(r#test_module);\n", "", "sub/mod.rs:5"),
+        ("", other_rules, "sub/probe.rs:1"),
+    ];
+    for (named, probe, place) in rows {
+        let call = "#[cfg(test)]\ntest_module! { mod probe; }\n";
+        let module = format!("#[cfg(test)]\nmod held;\n{call}{named}");
+        let stop = line_of_stop(&format!("{}/{place}", super::CRATE), super::NAMED);
+        let expected = (vec![HELD.to_owned()], vec![], vec![], Some(stop));
+        assert_eq!(wrapping(WRAPPER, &module, probe), expected, "{named}{probe}");
+    }
+}
+
+/// The lookup of a Loom model's source passes over an admitted call beside the model's declaration in
+/// `storage/mod.rs`, and follows a wrapped declaration of the model as a plain one. It finds no source
+/// where the call is no declaration, where a file of the walk names the macro at another place, and
+/// where the scope declares the model both plain and wrapped.
+#[test]
+fn a_loom_model_source_is_found_beside_a_wrapped_declaration() {
+    const MODEL: &str = "crates/kestrike/src/storage/fill_model.rs";
+    const PLAIN: &str = "#[cfg(all(test, loom))]\nmod fill_model;\n";
+    const CALL: &str = "#[cfg(all(test, loom))]\ntest_module! { mod fill_model; }\n";
+    let beside = "#[cfg(test)]\ntest_module! { mod probe; }\n";
+    let root = committed(TREE);
+    let undefined = planted(TREE, WRAPPER, "");
+    let no_cfg = planted(TREE, WRAPPER, &WRAPPER.replace("#[cfg(test)]\n", ""));
+    let with = |text: &str| format!("{}{text}", committed(STORAGE));
+    let rows = [
+        (&root, with(beside), true),
+        (&root, planted(STORAGE, PLAIN, CALL), true),
+        (&root, with(CALL), false),
+        (&undefined, with(beside), false),
+        (&no_cfg, with(beside), false),
+        (&root, with(&format!("{beside}{WRAPPER}")), false),
+        (&root, with(&format!("{beside}use super::other as test_module;\n")), false),
+        (&root, with("test_module! { mod probe; }\n"), false),
+        (&root, with("#[cfg(test)]\nother_module! { mod probe; }\n"), false),
+    ];
+    for (at, (tree, storage, stands)) in rows.into_iter().enumerate() {
+        let read = reader(vec![(TREE, text(tree.clone())), (STORAGE, text(storage))]);
+        let expected = stands.then(|| (MODEL.to_owned(), committed(MODEL)));
+        assert_eq!(module_file(FILL_MODEL, &read), expected, "row {at}");
+    }
+}

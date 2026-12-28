@@ -405,10 +405,16 @@ other token it stands inside an item, as in `const X: T = m!();`,
 `type A = m!();`, `impl Tr for m!() {}` and `impl Tr for ::m!() {}`,
 where the path `::m` stands behind the keyword `for`. An invocation inside a
 function body or another block of code is no item of the module, and a
-`macro_rules!` definition is no invocation: the lookup reads no
-definition. An item invocation is cleared where its own tokens hold no
+`macro_rules!` definition is no invocation: the lookup reads the
+definition of `test_module!` and no other. An item invocation is cleared
+where its own tokens hold no
 `mod` at any depth and its path, written out in full, is
-`::core::compile_error`, the one path of the lookup's list; every other
+`::core::compile_error`, the one path of the lookup's list. An admitted
+call of `test_module!`, in the form the scope rule below states, is
+cleared too and is the declaration it holds, where `mod.rs` holds the
+macro's one definition and no later file of the walk names the macro
+but in such calls; a module that one scope declares both plain and in
+such a call has no model source. Every other
 item invocation is opaque, `thread_local!`, `include!` and a macro of
 the file among them. A module counted once is followed only where every
 item invocation of the module the walk stands in is cleared. A module
@@ -553,7 +559,9 @@ check with exit 2;
 a `.rs` file that cannot be read, that holds a carriage return with no
 line feed behind it or that the token reader refuses; a macro, its
 definition or an invocation, whose tokens hold `mod` or a path
-attribute, and the keyword `macro`; a `mod` keyword outside a macro's
+attribute, apart from the one definition of `test_module!` and its
+admitted calls; the name `test_module` outside those; the keyword
+`macro`; a `mod` keyword outside a macro's
 tokens that starts no module declaration, as among an attribute's
 arguments; a module declaration whose name holds a character outside
 ASCII; an attribute whose tokens hold `path` and `=`, at any depth of
@@ -573,7 +581,15 @@ no attribute with `path` before `=`; and, in a file under
 `crates/kestrike/src/bin`, where Cargo builds a file as the root of a
 binary, a module declaration with no body, an attribute with `path`
 before `=` or an `include!`. The stop is coarse: one such construct anywhere
-under `crates/kestrike/src` ends every exclusion until it goes. Inside inline `mod` blocks both load from
+under `crates/kestrike/src` ends every exclusion until it goes.
+`test_module!` hands `mod name;` to the `unit_test!` in scope at its
+call. Its definition counts where `crates/kestrike/src` holds one, at
+the top of `mod.rs`, under `#[cfg(test)]` alone and with the tokens the
+rule holds. Beside it a call is admitted where it is an item under one
+attribute, a `#[cfg(test)]` or `#[cfg(all(test, ..))]`, and is written
+`test_module! { mod name; }` on one line, with at most a visibility
+ahead of `mod`: the rule reads it as that declaration written plain at
+its place. Inside inline `mod` blocks both load from
 the declaring directory extended by the blocks' names. Such a
 declaration can stand in a module file of any directory above the
 included file's own: the module files that load from the file's
@@ -843,7 +859,8 @@ that directory, which `check` refuses with exit 2.
   a path attribute the scope rule cannot read, a module file declaring a
   module whose name or inline module holds a character outside letters,
   numbers and `_`, or U+212A, or a path attribute or a
-  `mod` keyword among a macro's tokens, a live path attribute of a
+  `mod` keyword among the tokens of a macro other than `test_module!` in
+  its one definition and its admitted calls, a live path attribute of a
   package source that the shared include scanner misses or a match of
   that scanner outside live code, an include path holding an escape, an
   include inside the package that is no Rust source the scan reads, the
