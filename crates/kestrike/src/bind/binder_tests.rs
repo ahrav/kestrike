@@ -816,10 +816,25 @@ fn the_owner_lock_serializes_bind_release_and_the_owner() {
     drop(owner);
     bind_volume(&binder, VOLUME, ALLOWLISTED).unwrap();
     let owner = super::fixture::acquired_once_free(&fixture.state_dir()).unwrap();
+    let record = mappings_path(&fixture.state_dir());
+    let stands = || {
+        (
+            fs::read(&record).ok(),
+            kernel_logs(&binder),
+            observed(&fixture, BDF),
+        )
+    };
+    let stood = stands();
     assert!(
         locked(binder.release(&[])),
         "release waits for the application to stop"
     );
+    assert_eq!(
+        stands(),
+        stood,
+        "the refused release keeps the record's bytes, the kernel's logs and the controller's driver"
+    );
+    assert!(stood.0.is_some(), "premise: the bind's record stands");
     drop(owner);
 }
 
@@ -8174,6 +8189,57 @@ fn a_release_by_the_build_that_wrote_the_record_keeps_each_entry_the_guard_s_lis
     let mut expected: Vec<String> = kept.iter().map(|(name, _)| name.clone()).collect();
     expected.sort();
     assert_eq!(names, expected);
+}
+
+#[test]
+fn a_bind_by_this_build_behind_the_move_keeps_each_legacy_entry_byte_for_byte_and_reports_none() {
+    use std::os::unix::fs::PermissionsExt;
+    let fixture = Fixture::new(4096);
+    let dir = fixture.state_dir();
+    let digest = "ab".repeat(32);
+    let whole = b"format=3\ninstance=i-0123456789abcdef0\n".to_vec();
+    let kept: Vec<(String, Vec<u8>)> = vec![
+        ("mappings.tmp.legacy".to_owned(), whole.clone()),
+        (
+            "mappings.tmp.2.legacy".to_owned(),
+            b"format=3\ninstance=cut".to_vec(),
+        ),
+        ("authority.tmp.legacy".to_owned(), Vec::new()),
+        (
+            format!("authority-refused-{digest}.tmp.legacy"),
+            whole.clone(),
+        ),
+        (format!("authority-unconfirmed-{digest}.tmp.legacy"), whole),
+    ];
+    for (name, bytes) in &kept {
+        let path = dir.join(name);
+        fs::write(&path, bytes).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let binder = new_binder(&fixture);
+    let manifest = Fixture::manifest_of(&binder.host);
+    let request = BindRequest {
+        device: Some(DeviceRequest::ebs(VOLUME)),
+        eni: None,
+        posture: ALLOWLISTED,
+        wc: &manifest,
+        others: &[],
+    };
+    let (bound, reported) = binder.bind_kept(&request);
+    let bound = bound.expect("the bind behind the move");
+    assert_eq!(bound.boot, BOOT);
+    let reported: Vec<String> = reported.iter().map(ToString::to_string).collect();
+    assert_eq!(reported, [""; 0], "the bind's sweep names no entry");
+    for (name, bytes) in &kept {
+        assert_eq!(&fs::read(dir.join(name)).unwrap(), bytes, "{name}");
+    }
+    let mut names = entries(&dir);
+    names.retain(|name| name != "bind.lock" && name != "kestrike-bind");
+    let mut expected: Vec<String> = kept.iter().map(|(name, _)| name.clone()).collect();
+    expected.push("mappings".to_owned());
+    expected.sort();
+    assert_eq!(names, expected);
+    assert_eq!(observed(&fixture, BDF).0.as_deref(), Some("vfio-pci"));
 }
 
 #[test]
