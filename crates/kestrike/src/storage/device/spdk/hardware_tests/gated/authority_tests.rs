@@ -557,9 +557,23 @@ fn a_failure_behind_the_write_ends_1_beside_the_record_and_a_later_prepare_ends_
 /// ahead of the publish, it writes an entry through `std::fs`. The command then ends 1 and prints nothing,
 /// the entry holds the planted bytes under the planted inode, the write ends at that rename and no staging
 /// entry stands. Each form of the command is a row: the three-word form, and the single-host form, which
-/// lays `host.key` and `assignment` ahead of the record.
+/// lays `host.key` and `assignment` ahead of the record. In each row the command tells the refusal on its
+/// standard error in the words of an entry that stood at the publish, with the wipe's words the reasons
+/// share: a command that reported the writer's refusal of a taken name as its general write error would end
+/// with the same status, the same empty output and the same directory, and tell other words. The case holds
+/// both forms of the command to the outcome of an entry planted behind the look; the observer runs ahead of
+/// the publish's closure, so which system call publishes is read from the source and not from this case.
+/// The commands run in a child whose standard error the case reads.
 #[test]
 fn an_entry_placed_between_the_look_and_the_publish_stays_byte_for_byte_and_prepare_ends_1() {
+    crate::exact_child::run(
+        "storage::device::spdk::hardware_tests::gated::authority_tests::an_entry_placed_between_the_look_and_the_publish_stays_byte_for_byte_and_prepare_ends_1",
+        std::time::Duration::from_secs(120),
+        each_form_ended_beside_an_entry_placed_at_its_publish,
+    );
+}
+
+fn each_form_ended_beside_an_entry_placed_at_its_publish() {
     const PLANTED: &[u8] = b"an entry of another writer";
     let _live = Live::enter();
     let words = taken();
@@ -585,7 +599,7 @@ fn an_entry_placed_between_the_look_and_the_publish_stays_byte_for_byte_and_prep
             }),
         }));
         let mut out = Vec::new();
-        let status = locked_by(&dir, (&lay, signing), &mut out);
+        let (status, told) = heard(|| locked_by(&dir, (&lay, signing), &mut out));
         let script = SCRIPT.take().expect("the script the case set");
         let stands =
             planted.get() == Some(entry(&path)) && std::fs::read(&path).unwrap() == PLANTED;
@@ -594,7 +608,7 @@ fn an_entry_placed_between_the_look_and_the_publish_stays_byte_for_byte_and_prep
         names.sort();
         let printed = String::from_utf8(out).unwrap();
         (
-            status,
+            (status, told),
             stands,
             names,
             printed,
@@ -604,20 +618,27 @@ fn an_entry_placed_between_the_look_and_the_publish_stays_byte_for_byte_and_prep
     let names = |names: &[&str]| -> Vec<_> { names.iter().map(std::ffi::OsString::from).collect() };
     let rename = Some((RecordStep::Rename, None));
     let single = ["assignment", "authority", "bind.lock", "host.key"];
+    let refused = || {
+        let told = format!(
+            "cell: the state directory's authority record does not read as absent (an entry that stood at \
+             the publish): prepare lays one once in a cycle, behind a wipe, which runs only {QUIET}\n"
+        );
+        (Some(1), told)
+    };
     let expected = [
         (
-            1,
+            refused(),
             true,
             names(&["authority", "bind.lock"]),
             String::new(),
             rename,
         ),
-        (1, true, names(&single), String::new(), rename),
+        (refused(), true, names(&single), String::new(), rename),
     ];
     assert_eq!(
         ended, expected,
-        "for each form of the command: its status, whether the planted bytes stand under the planted inode, \
-         the state directory's names, what it printed, and the last step its write reached"
+        "for each form of the command: its status and what it told, whether the planted bytes stand under \
+         the planted inode, the state directory's names, what it printed, and the last step its write reached"
     );
 }
 
