@@ -4808,11 +4808,11 @@ fn the_mode_prints_its_inputs_in_force_on_standard_error_ahead_of_a_claim_that_r
 /// policy and both readings as the row set them, behind one read. The read finds the device lock held, so it
 /// stands behind the mode's claim. No record is printed, and the device lock is free behind the end.
 ///
-/// The case holds the process's one environment start across the mode, so no initialization can be entered
-/// and no device probed: a mode that went on to its environment would end with that stage's refusal. The mode's
-/// arena has no stand-in. The returned line separates the two orders only where the arena was asked ahead of the
-/// check and its map failed, as on a host with no hugepages; on a host with hugepages the case does not separate
-/// a check placed behind the arena.
+/// The case holds the process's one environment start across the mode, so no initialization can be entered: a
+/// mode that went on to its environment would end with that stage's refusal. The mode's arena has no stand-in.
+/// The returned line separates the two orders only where the arena was asked ahead of the check and its map
+/// failed, as on a host with no hugepages; on a host with hugepages the case does not separate a check placed
+/// behind the arena.
 ///
 /// In the third row the policy admits the posture: no guest IOMMU with VFIO in no-IOMMU mode, under the policy
 /// that allows such a host. The mode goes on past its check, behind one read. It ends at its arena on a host that

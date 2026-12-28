@@ -354,9 +354,9 @@ pub(super) fn admit(config: &SoakConfig, bound: &BoundConfig) -> Result<(), Stri
 /// ahead of what it builds. `observed` reads the two host observations of the registration's rule: whether the
 /// kernel's IOMMU class lists a guest IOMMU unit, and whether VFIO runs in no-IOMMU mode. The check calls it once.
 /// Where the rule admits neither address mode for the two readings under `policy`, the registration would refuse
-/// whichever mode the environment chose, behind an initialization that maps, enables and resets the volume's
-/// controller, so the start ends at the check. A posture that passes can still be refused at the registration:
-/// the rule admits one address mode for it, and the environment chooses the effective one.
+/// whichever mode the environment chose, behind what the start builds and behind the environment's
+/// initialization, so the start ends at the check. A posture that passes can still be refused at the
+/// registration: the rule admits one address mode for it, and the environment chooses the effective one.
 ///
 /// # Errors
 ///
@@ -696,8 +696,8 @@ pub(super) fn storage_indexed<P: Platform>(
 /// The run holds its DMA policy, `bound.allow_no_iommu`, to the host's posture behind its configuration's
 /// admission ([`admit`]) and ahead of its storage ([`posture_admitted`]). Where the registration's rule admits
 /// neither address mode for what the host shows under the policy, the run returns an error that names the policy
-/// and both readings. It has then built no storage and no arena, and the environment, whose initialization maps,
-/// enables and resets the volume's controller, is not initialized.
+/// and both readings. It has then built no storage and no arena, and the environment is not initialized with the
+/// volume's address.
 ///
 /// A storage initialization failure reports any mapping its rollback
 /// retained. Once the storage initialized, an arena-creation or
@@ -808,8 +808,7 @@ pub(super) fn bound_run<W: Write>(
     let core = current_cpu().ok_or("the current CPU")?;
     admit(&config, bound)?;
     // The policy is held to the posture ahead of the storage, the arena and the environment: a run that ends here
-    // has mapped nothing, and the environment's initialization, which probes the volume's controller, was given
-    // no address.
+    // has built no storage and no arena, and the environment is not initialized with the volume's address.
     let policy = DmaPolicy {
         allow_no_iommu: bound.allow_no_iommu,
     };

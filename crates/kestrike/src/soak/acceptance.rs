@@ -8,8 +8,8 @@
 //! The mode holds its DMA policy to the host's posture behind its device claim and ahead of its arena
 //! ([`posture_admitted`]). Where the registration's rule admits neither address mode for what the host shows under
 //! the policy, the mode ends there with an error that names the policy and both readings. It has then built no
-//! arena, and the environment, whose initialization maps, enables and resets the volume's controller, is not
-//! initialized. The registration keeps its own check of the address mode the environment chose.
+//! arena, and the environment is not initialized with the volume's address. The registration keeps its own check
+//! of the address mode the environment chose.
 
 use std::fmt::Display;
 use std::os::fd::AsFd;
@@ -337,8 +337,8 @@ pub(super) fn opened(
     let allowed = [pci_address(&device.entry().bdf).ok_or("the volume's PCI address")?];
     let core = current_cpu().ok_or("the current CPU")?;
     let limits = limits()?;
-    // The policy is held to the posture ahead of the arena and the environment: a start that ends here has mapped
-    // nothing, and the environment's initialization, which probes the volume's controller, was given no address.
+    // The policy is held to the posture ahead of the arena and the environment: a start that ends here has built
+    // no arena, and the environment is not initialized with the volume's address.
     let policy = DmaPolicy { allow_no_iommu };
     posture_admitted(observed, policy)?;
     let arena = inspection_arena(LinuxPlatform, limits)?;

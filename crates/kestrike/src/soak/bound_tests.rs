@@ -5352,11 +5352,11 @@ fn the_shipped_steps_attach_twice_under_shares_of_the_run_s_claim_and_the_device
 /// byte, the store's persisted record counts no further attempt, no attachment of the run's address stands behind
 /// the end, and the device lock is free.
 ///
-/// The case holds the process's one environment start across the run, so no initialization can be entered and
-/// no device probed: a run that went on to its environment would end with that stage's refusal. The run's storage
-/// has no stand-in, so every row's volume has no bytes: the run's admission passes such a volume, and the
-/// storage's configuration refuses it ahead of every mapping. A run that reached its storage ahead of the check
-/// would therefore end on `metadata units: past the volume`, on a host with hugepages and on one with none.
+/// The case holds the process's one environment start across the run, so no initialization can be entered: a
+/// run that went on to its environment would end with that stage's refusal. The run's storage has no stand-in,
+/// so every row's volume has no bytes: the run's admission passes such a volume, and the storage's configuration
+/// refuses it ahead of every mapping. A run that reached its storage ahead of the check would therefore end on
+/// `metadata units: past the volume`, on a host with hugepages and on one with none.
 ///
 /// In the third row the run's admission refuses a zero run, over a posture that no policy admits. The run ends on
 /// the admission's line with no read of the posture: a run that held its policy to the posture ahead of its
