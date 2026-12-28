@@ -2420,6 +2420,11 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             self.admission.lose();
         }
         self.maintain(now_us);
+        #[cfg(test)]
+        assert!(
+            !self.volume.kick_owed(),
+            "a submit of this turn stands behind the turn's last kick"
+        );
         self.end_turn_sources();
         self.armed = false;
     }

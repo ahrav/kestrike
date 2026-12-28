@@ -1383,6 +1383,11 @@ impl<'a, D: Disk> CommandTable<'a, D> {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn kick_owed(&self) -> bool {
+        self.submitted
+    }
+
     /// Delivers finished commands into `out`, within its spare capacity; see the module documentation.
     pub fn poll(&mut self, out: &mut Vec<Terminal<'a>>) -> PollReport {
         if !custody::reaches_driver(self.admission) {

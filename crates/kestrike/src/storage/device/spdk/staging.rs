@@ -46,6 +46,7 @@ pub(crate) struct Staging {
     /// Completions for records that were not accepted, and completions with no
     /// completion entry, which a correct native layer never produces.
     pub(crate) strays: u64,
+    pub(crate) crossed: u64,
     /// Timeout reports and the last `(qpair, command ID)` reported.
     pub(crate) timeouts: u64,
     pub(crate) last_timeout: Option<(usize, u16)>,
@@ -91,6 +92,7 @@ impl Slots {
             ranges: vec![NO_READ; depth as usize].into_boxed_slice(),
             commands,
             strays: 0,
+            crossed: 0,
             timeouts: 0,
             last_timeout: None,
             event: None,

@@ -882,6 +882,11 @@ fn a_completion_inside_the_poll_of_another_pair_than_its_command_s_turns_the_dri
         assert_eq!(ran, 2, "crossed {crossed}: each command's one callback ran");
         let witness = disk.witness();
         let held = (witness.accepted, witness.staged, witness.certified);
+        assert_eq!(
+            (witness.crossed, witness.strays),
+            (u64::from(crossed), 0),
+            "crossed {crossed}: the driver counts the one crossed terminal, and no stray"
+        );
         if crossed {
             assert_eq!(
                 polled_from(mark),

@@ -334,6 +334,7 @@ pub(crate) struct DriverWitness {
     pub(crate) certified: usize,
     /// Callbacks that found a free or already staged record, or carried a null completion.
     pub(crate) strays: u64,
+    pub(crate) crossed: u64,
     /// The registers the latest disable read.
     pub(crate) stop: Option<StopReport>,
     /// Whether the driver still holds its registration's lease.
@@ -2369,6 +2370,7 @@ impl<N: Native> SpdkDisk<'_, N> {
             staged: staging.staged(),
             certified: staging.certified(),
             strays: staging.strays,
+            crossed: staging.crossed,
             stop: self.stop,
             leased,
         }
@@ -2846,8 +2848,10 @@ impl<N: Native> SpdkDisk<'_, N> {
         self.latch_staged_event();
         self.unrung[pair] = false;
         // Each terminal from `pair` moves one command from `out(pair)` to `staged()`, preserving their sum.
-        let own = self.staging().staged() + self.staging().out(pair) as usize == before;
-        if own && certify::certifies(rc, failed) {
+        let crossed =
+            (self.staging().staged() + self.staging().out(pair) as usize).abs_diff(before);
+        self.staging().crossed += crossed as u64;
+        if crossed == 0 && certify::certifies(rc, failed) {
             self.staging().certify();
             u32::try_from(rc).ok()
         } else {

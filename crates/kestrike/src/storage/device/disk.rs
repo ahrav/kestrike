@@ -368,7 +368,7 @@ pub unsafe trait Disk {
     /// Completions reach the caller only through [`pick_completions`](Self::pick_completions) (I2).
     fn service(&mut self) {}
 
-    /// Sends the device each command the driver accepted and has yet to hand it.
+    /// `kick` lets the driver send accepted commands awaiting delivery to the device.
     /// Drivers that send every accepted command to the device during submission can use the default `kick`.
     fn kick(&mut self) {}
 
