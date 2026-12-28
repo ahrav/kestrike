@@ -1298,12 +1298,25 @@ A 5xx reply, such as `InternalServerError` or `ServiceUnavailable`, reaches
 the loop as `Transport` and is sent again: the count holds what the loop
 adds behind such replies to 16 reads a tick.
 
-A tick reads its shards once round the directory's list and, while the
-directory lists the same shards, starts one shard on from the start of the
-tick before it: the first tick of a run
+A tick reads its shards once round the directory's list. It asks every
+listed shard, and each shard whose read fails has its own failed read: a
+store that is slow alone makes the tick run over
+([A tick that runs over](#a-tick-that-runs-over)) and leaves no shard
+unread. Where the tick before it left a shard unread, a tick starts at the
+first such shard behind that tick's own start, in the order of that tick's
+reads, while the directory still lists the shard: the tick before it read
+every shard between the two starts. So a store that answers the reads of
+`k` of `n` listed shards a tick and refuses the reads behind them has
+every shard read within `n / k` ticks, rounded up, 2 ticks for 810 of
+1,000. A shard whose reads fail at every tick is taken as the start only
+from a tick that started at another shard, and the tick that starts at it
+takes its next start from the shards behind it. Behind a tick that read
+each shard behind its start, and in a new run, which keeps no start, a
+tick starts by its number: the first tick of a run
 starts at the list's first shard, the second at its second, and a tick
 whose start passes the list's end starts at the first shard again
 (READ-ROTATION in `crates/kestrike/src/failover/zone_loop/observe.rs`).
+The run keeps the start as the shard's ID, in memory alone.
 The document's rows stay in the directory's order.
 
 What a failed read, one the store refuses with an error code or leaves
