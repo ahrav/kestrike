@@ -108,6 +108,7 @@ pub(crate) mod audit;
 mod auth;
 pub(crate) use auth::SHA256_IV;
 pub(crate) use auth::{Keyed, digest_bytes, keyed, outer_block, padded};
+pub mod body_check;
 #[cfg(test)]
 mod campaign_tests;
 #[cfg(test)]

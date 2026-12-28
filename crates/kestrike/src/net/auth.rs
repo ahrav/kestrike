@@ -29,12 +29,13 @@ pub(super) use crate::entropy::{nonce_from, os_entropy};
 use crate::storage::prefetch::{LINE, hint_read};
 use crate::storage::{Crc32c, EngineBudget, EngineBudgetExceeded};
 
+use super::body_check::Verdict;
 use super::data_hash::DataHash;
 use super::datagram::HEADER_LEN;
 use super::datagram::PeerId;
 use super::frame::{
     AUTHENTICATED_LEN, BODY_CRC_AT, DATA_DIGEST_LEN, DATAGRAM_AT, Direction, Frame, FrameError,
-    Header, KEY_AT, KIND_AT, Kind, MacInput, Suffix, array, data_mac_input, data_session,
+    Header, KEY_AT, KIND_AT, Kind, MacInput, Suffix, array, be32, data_mac_input, data_session,
     digest_direction, mac_input_for,
 };
 use super::linear_probe::{probe, spread, table_len};
@@ -254,6 +255,25 @@ impl PeerKey {
             nonces: derived.nonces,
             hash: DataHash::new(derived.key),
         });
+    }
+
+    fn with_data_hash<R>(
+        &self,
+        endpoint: u32,
+        nonces: ([u8; 16], [u8; 16]),
+        run: impl FnOnce(&DataHash) -> R,
+    ) -> Option<R> {
+        let kept = |data: &DataKey| (data.endpoint, data.nonces) == (endpoint, nonces);
+        if !self.data.borrow().as_ref().is_some_and(kept) {
+            let derived = self.data_key(endpoint, nonces);
+            self.install(Derived {
+                endpoint,
+                nonces,
+                key: derived,
+            });
+        }
+        let data = self.data.borrow();
+        data.as_ref().map(|data| run(&data.hash))
     }
 
     /// Owner `endpoint` and session nonces `nonces` together identify the data key.
@@ -519,17 +539,7 @@ impl KeyRing {
         run: impl FnOnce(&DataHash) -> R,
     ) -> Option<R> {
         let key = self.keyed.get(usize::from(peer.0))?;
-        let kept = |data: &DataKey| (data.endpoint, data.nonces) == (endpoint, nonces);
-        if !key.data.borrow().as_ref().is_some_and(kept) {
-            let derived = key.data_key(endpoint, nonces);
-            key.install(Derived {
-                endpoint,
-                nonces,
-                key: derived,
-            });
-        }
-        let data = key.data.borrow();
-        data.as_ref().map(|data| run(&data.hash))
+        key.with_data_hash(endpoint, nonces, run)
     }
 
     /// When [`digest_direction`] returns `None` for the frame kind, this method returns [`mac_input_for`]'s result. When [`digest_direction`] returns `Some(travels)`, the method returns `None` if `direction != travels`, `peer` is outside the ring, or the combined payload length differs from the header's datagram body length. On success, the method writes the header session's [`data_digest`](Self::data_digest) of `payload` to `digest` and returns an input that holds `encoded[..176]` with `digest` as its covered body.
@@ -840,6 +850,55 @@ impl KeyRing {
         verified(tag, frame, peer, None)
     }
 
+    /// The owner's body-check thread gets a copy of each peer's key for the ring's epoch. Each copy starts with empty memos and derives each session's data key on first use.
+    pub(super) fn body_keys(&self) -> BodyKeys {
+        BodyKeys {
+            epoch: self.epoch,
+            keyed: (self.keyed.iter())
+                .map(|key| PeerKey::new(key.keyed))
+                .collect(),
+            crc: Crc32c::detect(),
+        }
+    }
+
+    pub(super) fn body_keys_charge(peers: usize) -> usize {
+        size_of::<BodyKeys>() + peers * size_of::<PeerKey>()
+    }
+
+    /// `authenticate_checked` rechecks principal and key-epoch admission before using a PUT DATA result from [`BodyKeys::check`] on another thread. It accepts a passing result only when its epoch matches the ring's and its peer, header address, body address, and body length match the call.
+    ///
+    /// # Errors
+    ///
+    /// `authenticate_checked` returns admission errors as [`authenticate`](Self::authenticate) does. After admission, an epoch mismatch yields `KeyEpoch`; otherwise, a failed check or a mismatch in peer, header address, body address, or body length yields `Tag`.
+    #[inline]
+    pub fn authenticate_checked<'f, 'b, P>(
+        &self,
+        frame: &'f Frame<'b>,
+        peer: PeerId,
+        verdict: &Verdict<P>,
+    ) -> Result<Authenticated<'f, 'b>, AuthError> {
+        let checked = verdict.checked();
+        self.admit(frame, peer)?;
+        if checked.key_epoch != self.epoch {
+            return Err(AuthError::KeyEpoch {
+                found: checked.key_epoch,
+            });
+        }
+        let body = frame.raw_body();
+        let named = checked.peer == peer
+            && checked.header == frame.authenticated().as_ptr().addr()
+            && (checked.body, checked.len) == (body.as_ptr().addr(), body.len());
+        if !(checked.passed && named) {
+            return Err(AuthError::Tag);
+        }
+        Ok(Authenticated {
+            frame,
+            peer,
+            folded: true,
+            body_crc: checked.checksum,
+        })
+    }
+
     pub(super) fn tag_group<const N: usize>(
         &self,
         inputs: [(PeerId, &MacInput<'_>); N],
@@ -1003,6 +1062,100 @@ fn find(peers: &[u32], index: &[u16], principal: u32) -> Option<usize> {
 
 fn vacant(word: u16) -> bool {
     word == EMPTY
+}
+
+pub(crate) struct BodyKeys {
+    epoch: u32,
+    keyed: Box<[PeerKey]>,
+    crc: Crc32c,
+}
+
+/// [`BodyKeys::check`] binds a PUT DATA result to the peer, key epoch, header address, body address, and body length. A passing result certifies that the tag verified and the computed body CRC32C matched the header's CRC32C.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct BodyChecked {
+    header: usize,
+    body: usize,
+    len: usize,
+    peer: PeerId,
+    key_epoch: u32,
+    passed: bool,
+    checksum: u32,
+}
+
+impl BodyChecked {
+    pub(super) fn passed(&self) -> bool {
+        self.passed
+    }
+
+    pub(super) fn checksum(&self) -> u32 {
+        self.checksum
+    }
+
+    pub(super) fn key_epoch(&self) -> u32 {
+        self.key_epoch
+    }
+
+    pub(super) fn body(&self) -> (usize, usize) {
+        (self.body, self.len)
+    }
+}
+
+impl BodyKeys {
+    /// `with_data_hash` runs `run` with the same session hash as [`KeyRing::with_data_hash`]. It returns `None` if `key_epoch != self.epoch` or `self.keyed` has no entry for `peer`.
+    #[cfg_attr(not(test), expect(dead_code, reason = "the cases make the only calls"))]
+    pub(crate) fn with_data_hash<R>(
+        &self,
+        (peer, key_epoch): (PeerId, u32),
+        endpoint: u32,
+        nonces: ([u8; 16], [u8; 16]),
+        run: impl FnOnce(&DataHash) -> R,
+    ) -> Option<R> {
+        let key = (self.keyed.get(usize::from(peer.0))).filter(|_| key_epoch == self.epoch)?;
+        key.with_data_hash(endpoint, nonces, run)
+    }
+
+    /// `check` verifies a PUT DATA tag using the authenticated header prefix, body digest, endpoint, and `ClientToOwner` direction. A passing result also requires the computed body CRC32C to match the header's CRC32C.
+    ///
+    /// Every result carries the computed body CRC32C, including failures that occur before tag verification.
+    pub(super) fn check(
+        &self,
+        (peer, key_epoch): (PeerId, u32),
+        endpoint: u32,
+        header: &[u8; HEADER_LEN],
+        body: &[u8],
+    ) -> BodyChecked {
+        let found = |passed: bool, checksum: u32| BodyChecked {
+            header: header.as_ptr().addr(),
+            body: body.as_ptr().addr(),
+            len: body.len(),
+            peer,
+            key_epoch,
+            passed,
+            checksum,
+        };
+        let (authenticated, tag) = header.split_at(AUTHENTICATED_LEN);
+        let authenticated = authenticated.first_chunk::<AUTHENTICATED_LEN>();
+        let held = (self.keyed.get(usize::from(peer.0)))
+            .filter(|_| key_epoch == self.epoch && header[KIND_AT] == Kind::PutData as u8);
+        let (Some(key), Some(nonces), Some(authenticated)) =
+            (held, data_session(header, body.len()), authenticated)
+        else {
+            return found(false, self.crc.checksum(body));
+        };
+        let (mut digest, folded) = if body.len().is_multiple_of(FOLD_STEP) {
+            key.digest_with_crc(endpoint, nonces, body)
+        } else {
+            (key.digest(endpoint, nonces, [body, &[]]), None)
+        };
+        let direction = Direction::ClientToOwner;
+        let input = data_mac_input(authenticated, &digest.bytes, endpoint, direction);
+        let equal = tags_equal(unhinted(key, &input), array(tag, 0));
+        if equal {
+            key.keep(&mut digest);
+        }
+        let checksum = folded.unwrap_or_else(|| self.crc.checksum(body));
+        found(equal && checksum == be32(header, BODY_CRC_AT), checksum)
+    }
 }
 
 /// Checks that `entries` hold exactly one distinct, well-formed key per peer of the distinct `peers`, and on success leaves `scratch[p]` the index of peer `p`'s entry.
