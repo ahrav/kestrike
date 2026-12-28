@@ -1,11 +1,12 @@
 use super::budget::WorkBudget;
 use super::close_out::{CLOSE_PASSES, CLOSE_STEP, CloseOut, CloseRefusal};
 use super::closing::CloseBlockers;
-use super::finalize::{FinalizeCursor, FinalizeError, Phase};
+use super::finalize::{Finalization, FinalizeCursor, FinalizeError, Phase, Progress};
+use super::os::OsCode;
 use super::owner::Storage;
 use super::placement::PlacementConfig;
 use super::publish_tests::{PAGE, index_config, storage_config, storage_from};
-use super::test_platform::{Op, TestPlatform};
+use super::test_platform::{Fail, Op, TestPlatform};
 use super::{IO_UNIT, StorageConfig};
 
 fn config(slots: usize) -> StorageConfig {
@@ -94,4 +95,25 @@ fn a_close_over_a_poisoned_pool_gate_ends_held_with_the_storage_s_bytes_mapped_a
     let mapped: usize = log.mapped().iter().map(|(_, len)| len).sum();
     assert!(mapped > 0);
     assert_eq!(storage.mapped_bytes(), mapped);
+}
+
+#[test]
+fn a_close_whose_first_unmap_the_kernel_refuses_counts_the_retained_extent_alone() {
+    let mut storage = storage(4);
+    let log = storage.platform.log();
+    storage.platform.fail_at(Fail {
+        op: Op::Unmap,
+        ordinal: 1,
+        code: OsCode(16),
+        region: None,
+    });
+    let (_, control) = log.mapped()[1];
+    let kept = Finalization::Closing(Progress {
+        released: 1,
+        retained: 1,
+        remaining: 0,
+    });
+    assert_eq!(storage.close_out(), Err(CloseRefusal::Stopped(kept)));
+    assert_eq!(storage.mapped_bytes(), control);
+    assert_eq!((log.live(), log.live_bytes()), (1, control));
 }
