@@ -101,8 +101,7 @@ pub(crate) enum Fault {
         slot: u32,
     },
     /// A binding names `slot`, which is past the slot table or whose word is
-    /// other than a live resident whose incarnation's low 16 bits are the
-    /// binding's.
+    /// other than a live resident's.
     NotResident {
         slot: u32,
     },
@@ -390,9 +389,7 @@ impl Holdings {
         }
         if let Some(binding) = bindings.iter().find(|binding| {
             let identity = binding.identity;
-            !self.words.get(identity.slot as usize).is_some_and(|&held| {
-                live_resident(held) && word::incarnation(held) as u16 == identity.incarnation_low
-            })
+            !(self.words.get(identity.slot as usize)).is_some_and(|&held| live_resident(held))
         }) {
             return Err(Fault::NotResident {
                 slot: binding.identity.slot,

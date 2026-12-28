@@ -1710,8 +1710,7 @@ fn publish_and_snapshot_allocate_nothing() {
         .unwrap();
     assert!(absent.is_empty());
     assert_eq!(crate::instrument::allocations(), allocations);
-    let blank = Identity::unpack(0);
-    assert_ne!(found, blank);
+    assert_ne!(found, Identity::BLANK);
     assert!(!storage.identity_is_current(AllocationId::new(super::tables::SlotIndex(0), 0)));
 }
 
@@ -1800,9 +1799,10 @@ fn binding_of(storage: &Storage<TestPlatform>, n: usize) -> Option<(u32, u16)> {
         .unwrap()
         .unwrap();
     assert!(found.len() <= 1, "one binding per key");
-    found
-        .first()
-        .map(|identity| (identity.slot, identity.incarnation_low))
+    let slot = found.first()?.slot;
+    // The incarnation is the slot's own: a pair names the slot alone.
+    let (_, incarnation) = storage.slot_state(super::tables::SlotIndex(slot as usize))?;
+    Some((slot, incarnation as u16))
 }
 
 /// For each of the three keys, the binding a reader's snapshot finds.

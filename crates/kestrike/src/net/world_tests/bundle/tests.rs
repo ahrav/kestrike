@@ -679,11 +679,7 @@ fn a_binding_past_the_pool_is_not_the_changed_record() {
     use crate::storage::lenses::{Binding, SlotFact};
     let binding = |slot| Binding {
         shard: 0,
-        identity: crate::index::Identity {
-            tag: 0,
-            incarnation_low: 0,
-            slot,
-        },
+        identity: crate::index::Identity { tag: 0, slot },
     };
     let fact = SlotFact {
         incarnation: 3,

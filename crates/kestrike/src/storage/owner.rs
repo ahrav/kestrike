@@ -1108,9 +1108,8 @@ impl Pool {
     }
 
     /// The allocation `identity` names, with the slot's word as one load
-    /// read it: its slot, below the slot count, at the slot's current
-    /// incarnation, whose low 16 bits must equal the identity's; `None`
-    /// otherwise. The load is `Acquire`, so the count beside the incarnation
+    /// read it: its slot at the slot's current incarnation, or `None` for a
+    /// slot past the slot count. The load is `Acquire`, so the count beside the incarnation
     /// is ordered after every release decrement of an earlier count on the
     /// word. That the index maps the slot's current object is the caller's
     /// premise: a copy under a stable sequence inside the caller's pinned
@@ -1125,8 +1124,7 @@ impl Pool {
         // SAFETY: `slot < O`, checked just above.
         let current = unsafe { self.slot_word(slot) }.load(Ordering::Acquire);
         let incarnation = word::incarnation(current);
-        (incarnation as u16 == identity.incarnation_low)
-            .then_some((AllocationId::new(SlotIndex(slot), incarnation), current))
+        Some((AllocationId::new(SlotIndex(slot), incarnation), current))
     }
 
     /// Cache hints for slot `slot`'s record and policy `next` link; see

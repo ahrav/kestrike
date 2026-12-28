@@ -280,7 +280,7 @@ const TERMS_MARGIN: usize = 32;
 /// Shards of the index.
 const SHARDS: usize = 1;
 /// The most visible entries the shards admit in all at a depth of one overflow link.
-const ONE_LINK: usize = 14_336;
+const ONE_LINK: usize = 896;
 /// The fewest buffers of the packet receive pool, which bound the port's receive ring, and the buffers of it
 /// that the view keeps from data use. [`receive`] gives the pool's count.
 const RECEIVE: (u32, u32) = (1024, 600);
@@ -793,10 +793,11 @@ fn watermarked(
 /// `limit` counts visible entries per shard. The return value counts overflow links per chain.
 ///
 /// The sizing model assumes `B = next_power_of_two(ceil(N / 7))` base buckets for `N` visible entries per shard,
-/// `14 * (1 + D)` pairs per chain of depth `D`, and `N` keys placed independently and uniformly, so that one base
-/// bucket receives `Bin(N, 1 / B)` keys. Under that model `B * P(Bin(N, 1 / B) > 14 * (1 + D))` bounds the
-/// probability that some chain of a full shard receives more keys than it has pairs: `8.8e-7` at depth 1 for
-/// `N = 14336`, `1.8e-6` at depth 1 for `N = 28672`, and `1.1e-14` at depth 2 for `N = 1835008`.
+/// which the load of 7/13 gives a bucket of 13 pairs, `13 * (1 + D)` pairs per chain of depth `D`, and `N` keys
+/// placed independently and uniformly, so that one base bucket receives `Bin(N, 1 / B)` keys. Under that model
+/// `B * P(Bin(N, 1 / B) > 13 * (1 + D))` bounds the probability that some chain of a full shard receives more keys
+/// than it has pairs: `7.6e-7` at depth 1 for `N = 896`, `1.7e-6` at depth 1 for `N = 1792`, and `2.3e-12` at
+/// depth 2 for `N = 1835008`.
 fn links(limit: usize) -> usize {
     if limit.saturating_mul(SHARDS) > ONE_LINK {
         2
@@ -825,8 +826,8 @@ fn shard_config<'a>(limits: &'a [usize; SHARDS], fills: &'a [usize; SHARDS]) -> 
     IndexConfig {
         shards: ShardLimits::Explicit(limits),
         load: Ratio {
-            numerator: 1,
-            denominator: 2,
+            numerator: 7,
+            denominator: 13,
         },
         overflow: Ratio {
             numerator: 1,

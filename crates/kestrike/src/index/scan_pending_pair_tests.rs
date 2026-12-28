@@ -39,7 +39,7 @@ type Scan = (Result<usize, Corrupt>, Vec<Identity>, ScanWork);
 
 /// Scans the chain of `buckets`, one base bucket and the overflow bucket behind it, for `tag`.
 fn scan(buckets: &[Bucket; 2], tag: u16) -> Scan {
-    let mut scratch = [Identity::unpack(0); 2 * PAIRS];
+    let mut scratch = [Identity::BLANK; 2 * PAIRS];
     let mut work = ScanWork::default();
     let copied = scan_chain(buckets, 1, 0, 1, tag, &mut scratch, &mut work);
     let identities = scratch[..copied.unwrap_or(0)].to_vec();
@@ -53,7 +53,7 @@ struct Seen {
     reserved: bool,
     /// The scan while the pair is pending.
     while_pending: Scan,
-    /// The tag `activate_pair` returned, or whether `cancel_pair` freed the pair.
+    /// Whether `activate_pair` found the pair pending, or whether `cancel_pair` freed the pair.
     ended: Ending,
     /// The scan after the pair was activated or cancelled.
     afterwards: Scan,
@@ -61,7 +61,7 @@ struct Seen {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Ending {
-    Activated(Option<u16>),
+    Activated(bool),
     Cancelled(bool),
 }
 
@@ -75,7 +75,7 @@ fn chain(tag: u16, pair: usize, activate: bool) -> Seen {
     let reserved = buckets[1].reserve_pair(pair, tag, pending());
     let while_pending = scan(&buckets, tag);
     let ended = if activate {
-        Ending::Activated(buckets[1].activate_pair(pair))
+        Ending::Activated(buckets[1].activate_pair(pair, tag))
     } else {
         Ending::Cancelled(buckets[1].cancel_pair(pair))
     };
@@ -114,7 +114,7 @@ fn required(tag: u16, activate: bool) -> Seen {
         reserved: true,
         while_pending: alone.clone(),
         ended: if activate {
-            Ending::Activated(Some(tag))
+            Ending::Activated(true)
         } else {
             Ending::Cancelled(true)
         },

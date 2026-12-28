@@ -38,7 +38,7 @@ use super::owner::Storage;
 use super::publish::{PublishError, Tables, counted, place, walk_to_free};
 use super::shards::{Hold, ShardControl};
 use super::writable::FillReserveError;
-use crate::index::{BucketView, Busy, CONTROL_MASK, Identity, KeyRoute, PAIRS, would_exhaust};
+use crate::index::{BucketView, Busy, CONTROL_MASK, KeyRoute, PAIRS, would_exhaust};
 use crate::storage::AllocationId;
 
 /// The place word's flag: the record holds claims.
@@ -197,22 +197,23 @@ fn reserve_error(error: PublishError) -> FillReserveError {
 /// and the fill service pass check this before they refund, so the refund
 /// cannot fail and a reserved control bit fails closed there as it does on
 /// every chain walk.
-/// The pending pair's word must name `owner`'s slot and incarnation.
+/// The pending pair's word must name `owner`'s slot, which `owner` holds
+/// alone from its claim to its return, and carry the bits of `tag` that a
+/// word holds where the caller knows its key's.
 pub(crate) fn check(
     hold: &Hold<'_>,
     control: &ShardControl,
     claimed: Claimed,
     owner: AllocationId,
-) -> Option<Identity> {
+    tag: Option<u16>,
+) -> bool {
     if claimed.pair >= PAIRS || control.reserved.load(Ordering::Relaxed) == 0 {
-        return None;
+        return false;
     }
-    let bucket = hold.buckets.get(claimed.bucket)?;
-    if bucket.control() & !CONTROL_MASK != 0 {
-        return None;
-    }
-    let pending = Identity::unpack(bucket.pending_word(claimed.pair)?);
-    (pending == Identity::new(pending.tag, owner)).then_some(pending)
+    hold.buckets.get(claimed.bucket).is_some_and(|bucket| {
+        bucket.control() & !CONTROL_MASK == 0
+            && bucket.names_pending(claimed.pair, tag, owner.slot().0 as u32)
+    })
 }
 
 /// Refunds the place the place word `word` names, under the shard gate

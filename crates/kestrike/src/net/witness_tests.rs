@@ -126,10 +126,11 @@ fn witnessed(
     (None, rec.rows().to_vec(), tuple)
 }
 
-/// The identity word of the index binding that holds `name`'s record: the
-/// tag, the incarnation's low bits and the slot, in the pair word's order.
+/// The identity of the index binding that holds `name`'s record as one
+/// word: the tag below the slot.
 fn frozen(scene: &Scene<'_, '_>, name: u8) -> Option<u64> {
-    super::adapters::binding(scene, name).map(|binding| binding.identity.pack())
+    super::adapters::binding(scene, name)
+        .map(|binding| u64::from(binding.identity.tag) | u64::from(binding.identity.slot) << 32)
 }
 
 /// A's admission and every fact a recovered acquisition needs, under the

@@ -23,11 +23,7 @@ fn word(state: SlotState, refs: u64) -> u64 {
 fn bound(slot: u32) -> Binding {
     Binding {
         shard: 0,
-        identity: Identity {
-            tag: 0,
-            incarnation_low: 1,
-            slot,
-        },
+        identity: Identity { tag: 0, slot },
     }
 }
 
@@ -108,7 +104,7 @@ fn a_clean_snapshot_and_an_abandoned_resident_pass() {
 /// passing.
 #[test]
 fn each_edited_snapshot_fails_by_its_own_fault() {
-    let cases: [(&str, Edit, Fault); 34] = [
+    let cases: [(&str, Edit, Fault); 33] = [
         (
             "an unreadable snapshot",
             |holdings, _| holdings.unreadable = Some(GATE),
@@ -212,11 +208,6 @@ fn each_edited_snapshot_fails_by_its_own_fault() {
                 holdings.slots.resident = 1;
                 holdings.slots.retired = 2;
             },
-            Fault::NotResident { slot: 0 },
-        ),
-        (
-            "a binding at another incarnation",
-            |_, bindings| bindings[0].identity.incarnation_low = 2,
             Fault::NotResident { slot: 0 },
         ),
         (

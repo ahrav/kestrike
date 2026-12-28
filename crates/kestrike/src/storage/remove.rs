@@ -306,8 +306,7 @@ impl<P: Platform> Storage<P> {
     /// records it; service releases the anchor after
     /// grace. `id` may be stale or unmatched: only equality with the
     /// allocation an occupied pair resolves to establishes that it is
-    /// anchored, so a stale or reused identity is `Absent`, one whose
-    /// incarnation shares the pair's low 16 bits included. Permitted after
+    /// anchored, so a stale or reused identity is `Absent`. Permitted after
     /// close and in a terminal shard. The close service removes under the
     /// hold that found the pair, through [`remove_held`](Self::remove_held);
     /// this form takes the gate itself; eviction and expiry use it, with the
@@ -991,7 +990,7 @@ fn clear(
         ..
     }) = &joint
         && let Some(claimed) = Claimed::of(**place)
-        && place_claim::check(&hold, control, claimed, *owner).is_none()
+        && !place_claim::check(&hold, control, claimed, *owner, None)
     {
         return Err(Refusal::Corrupt.into());
     }

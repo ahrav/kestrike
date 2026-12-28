@@ -18,8 +18,7 @@
 //! matches the key's. For every copied candidate, in order: the slot is
 //! checked against the volume's slot count; the slot's record line is
 //! hinted for writing; the slot's lifetime word is
-//! loaded once, its incarnation's low 16 bits must equal the copied ones,
-//! and that incarnation is the identity the lease names; the word must be
+//! loaded once, and its incarnation is the identity the lease names; the word must be
 //! well formed and its reference count positive. Only then is the record's
 //! fingerprint loaded, with `Acquire`, and compared with the key's. Tags only
 //! filter; a mismatching fingerprint moves on to the next candidate, so a tag
@@ -756,7 +755,7 @@ struct Validated<'s, P: Platform> {
 }
 
 /// The checks before the fingerprint read: a live pool, a slot inside it,
-/// and the slot's word, from one load, carrying the copied low bits, no
+/// and the slot's word, from one load, carrying no
 /// reserved bit and a positive reference count.
 #[inline(always)]
 fn validate<'s, P: Platform>(
@@ -785,11 +784,11 @@ fn validate<'s, P: Platform>(
     // right on it, never the count of the object that held the slot before,
     // and the record writes the anchor's install published are visible. The
     // grace argument keeps a copied incarnation current for the interval.
-    // The copy carries only the incarnation's low 16 bits. That the full value it resolves to names the copied object
-    // rests on grace: a pinned reader's copied mapping keeps the object's
+    // The copy carries the slot and no part of its incarnation. That the value the slot's word gives names the
+    // copied object rests on grace: a pinned reader's copied mapping keeps the object's
     // anchor counted, so service never returns the slot and no claim reuses
-    // it during the interval. The 16-bit fragment, which rejects a stale or
-    // malformed pair, the retain's compare against the whole word, and the
+    // it during the interval. The fingerprint compare, the closing sequence
+    // check, the retain's compare against the whole word and the
     // volume read's check of the header's incarnation are defense in depth
     // behind that guarantee.
     let (id, current) = pool.resolve(candidate)?;

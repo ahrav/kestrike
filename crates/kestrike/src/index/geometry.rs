@@ -18,11 +18,12 @@
 //! For each shard with visible limit `N`, load `a/b`, overflow ratio `r/t`
 //! and depth `D`:
 //!
-//! - base buckets `B = next_power_of_two(max(1, ceil(N * b / (14 * a))))`,
+//! - base buckets `B = next_power_of_two(max(1, ceil(N * b / (13 * a))))`,
 //!   each with one 64-bit chain summary;
-//! - overflow buckets `A = ceil(N * r / (14 * t))`;
-//! - physical pairs `T = 14 * (B + A)`;
-//! - a complete chain examines at most `14 * (1 + D)` pairs, which is also
+//! - overflow buckets `A = ceil(N * r / (13 * t))`, at most `2^32 - 1`, the
+//!   most a bucket's link names;
+//! - physical pairs `T = 13 * (B + A)`;
+//! - a complete chain examines at most `13 * (1 + D)` pairs, which is also
 //!   the candidate scratch capacity in identities.
 //!
 //! The batch width limit `BatchMax` is caller input carried through
@@ -36,7 +37,7 @@
 //! the page size alone.
 //!
 //! A shard whose `N` is zero is disabled: it has no arrays and routing never
-//! selects it. The base load `N / (14 * B)` and the physical load `N / T` are
+//! selects it. The base load `N / (13 * B)` and the physical load `N / T` are
 //! reported separately: they differ by the overflow reserve `A`. Rounding
 //! `B` up to a power of two keeps the base load, and so the physical load,
 //! at most the configured `a / b`.
@@ -44,7 +45,7 @@
 use std::alloc::Layout;
 use std::sync::atomic::AtomicU64;
 
-use super::bucket::{Bucket, Identity, PAIRS};
+use super::bucket::{Bucket, Identity, OverflowLink, PAIRS, PairForm};
 use super::hash::{BucketRun, HASH_STATE_BYTES, Key};
 use crate::storage::{FillImage, ShardImage, ValidatedConfig};
 
@@ -81,7 +82,7 @@ pub struct IndexConfig<'a> {
     /// Overflow reserve `r / t` with `r >= 0` and `t > 0`.
     pub overflow: Ratio,
     /// Overflow links a chain may follow, `D`. Zero confines every key to
-    /// its base bucket; a value whose scratch `14 * (1 + D)` does not fit is
+    /// its base bucket; a value whose scratch `13 * (1 + D)` does not fit is
     /// refused. A chain links at most its shard's `A` overflow buckets, so a
     /// value above `A` adds no capacity there, while the scratch and every
     /// prepaid walk bound still grow with `D`.
@@ -130,7 +131,7 @@ pub enum GeometryError {
         limit: usize,
         room: usize,
     },
-    /// The scratch identity count, `14 * (1 + D)`, does not fit `usize`.
+    /// The scratch identity count, `13 * (1 + D)`, does not fit `usize`.
     ScratchOverflow { depth: usize },
     /// The scratch does not fit `isize::MAX`.
     ScratchLayoutOverflow { depth: usize },
@@ -198,7 +199,7 @@ pub struct ShardGeometry {
     pub base: usize,
     /// Preallocated overflow buckets `A`.
     pub overflow: usize,
-    /// Usable pair capacity `T = 14 * (B + A)`.
+    /// Usable pair capacity `T = 13 * (B + A)`.
     pub physical: usize,
     /// Bytes of the shard's buckets, chain summaries, free stack and fixed
     /// control record, rounded to whole pages.
@@ -224,7 +225,7 @@ impl ShardGeometry {
         self.base.checked_sub(1)
     }
 
-    /// Visible keys per base pair, `N / (14 * B)`; `None` when disabled.
+    /// Visible keys per base pair, `N / (13 * B)`; `None` when disabled.
     pub fn base_load(&self) -> Option<Ratio> {
         self.is_enabled().then(|| Ratio {
             numerator: self.visible,
@@ -241,12 +242,14 @@ impl ShardGeometry {
     }
 }
 
-/// One shard routing may select, with the mask its base bucket is chosen by.
+/// One shard routing may select, with the mask its base bucket is chosen by
+/// and the form of its pair words, which cuts the tag.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EnabledShard {
     pub shard: ShardIndex,
     /// `B[shard] - 1`.
     pub bucket_mask: usize,
+    pub form: PairForm,
 }
 
 /// Fixed per-shard control bytes charged beside the arrays.
@@ -279,7 +282,7 @@ pub struct IndexInventory {
     /// Bytes of the placement records the index image retains: one per
     /// configured shard, enabled or not.
     pub image_bytes: usize,
-    /// Identities one candidate scratch holds: `14 * (1 + D)`.
+    /// Identities one candidate scratch holds: `13 * (1 + D)`.
     pub scratch_identities: usize,
     /// Bytes of one participant's candidate scratch.
     pub scratch_bytes: usize,
@@ -357,6 +360,7 @@ impl IndexConfig<'_> {
         };
         // The slot count is validated storage input.
         let room = shard_room(storage.volume().slot_count, enabled_count);
+        let form = PairForm::of(storage.volume().slot_count);
         let depth = self.depth;
         let scratch_identities = depth
             .checked_add(1)
@@ -398,7 +402,11 @@ impl IndexConfig<'_> {
             }
             let geometry = self.shard_geometry(shard, visible, storage.page_size())?;
             if let Some(bucket_mask) = geometry.bucket_mask() {
-                enabled.push(EnabledShard { shard, bucket_mask });
+                enabled.push(EnabledShard {
+                    shard,
+                    bucket_mask,
+                    form,
+                });
                 shard_bytes = shard_bytes
                     .checked_add(geometry.extent)
                     .ok_or(GeometryError::InventoryOverflow)?;
@@ -495,6 +503,10 @@ impl IndexConfig<'_> {
             .checked_mul(PAIRS)
             .ok_or(overflow_err)?;
         let overflow = scaled.div_ceil(per_pair);
+        // A bucket's link names an overflow bucket in 32 bits.
+        if OverflowLink::encode(overflow.saturating_sub(1)).is_err() {
+            return Err(overflow_err);
+        }
         let buckets = base.checked_add(overflow).ok_or(overflow_err)?;
         let physical = buckets.checked_mul(PAIRS).ok_or(overflow_err)?;
         let layout_err = GeometryError::LayoutOverflow { shard };
@@ -564,7 +576,7 @@ impl ValidatedIndex {
         self.fill_max
     }
 
-    /// Pairs a complete search examines at most: `14 * (1 + D)` along a
+    /// Pairs a complete search examines at most: `13 * (1 + D)` along a
     /// chain. Equal to the scratch capacity in the inventory, and kept apart
     /// from it because the two are different obligations.
     pub fn chain_pairs(&self) -> usize {
@@ -653,7 +665,7 @@ pub(crate) mod tests {
     };
 
     /// Independent arithmetic for one shard: ceilings through [`ceil`],
-    /// powers of two by doubling, the extent by hand from 128-byte buckets,
+    /// powers of two by doubling, the extent by hand from 64-byte buckets,
     /// 8-byte chain summaries, 8-byte stack entries and three 128-byte
     /// control blocks.
     fn expected(
@@ -665,21 +677,21 @@ pub(crate) mod tests {
         if n == 0 {
             return OFF;
         }
-        let base = ceil(n * b, 14 * a).max(1);
+        let base = ceil(n * b, 13 * a).max(1);
         let mut pow = 1;
         while pow < base {
             pow *= 2;
         }
         let base = pow;
-        let overflow = ceil(n * r, 14 * t);
-        let bytes = (base + overflow) * 128 + base * 8 + overflow * 8;
+        let overflow = ceil(n * r, 13 * t);
+        let bytes = (base + overflow) * 64 + base * 8 + overflow * 8;
         let bytes = ceil(bytes, 128) * 128 + 384;
         let extent = ceil(bytes, page) * page;
         ShardGeometry {
             visible: n,
             base,
             overflow,
-            physical: 14 * (base + overflow),
+            physical: 13 * (base + overflow),
             extent,
         }
     }
@@ -702,29 +714,29 @@ pub(crate) mod tests {
                             expected(n, load, overflow, PAGE),
                             "{n} {load:?} {overflow:?}"
                         );
-                        assert_eq!(validated.chain_pairs(), 14 * (1 + depth));
+                        assert_eq!(validated.chain_pairs(), 13 * (1 + depth));
                         assert_eq!(validated.depth(), depth);
                         assert_eq!(validated.shards().len(), 1);
                         let inventory = validated.inventory();
-                        assert_eq!(inventory.scratch_identities, 14 * (1 + depth));
-                        assert_eq!(inventory.scratch_bytes, 8 * 14 * (1 + depth));
-                        // The oracle's literal `14` is the bucket's pair count;
+                        assert_eq!(inventory.scratch_identities, 13 * (1 + depth));
+                        assert_eq!(inventory.scratch_bytes, 8 * 13 * (1 + depth));
+                        // The oracle's literal `13` is the bucket's pair count;
                         // a `PAIRS` change fails here before the oracle does.
-                        assert_eq!(PAIRS, 14);
+                        assert_eq!(PAIRS, 13);
                         assert_eq!(validated.chain_pairs(), PAIRS * (1 + depth));
                         assert_eq!(inventory.scratch_identities, PAIRS * (1 + depth));
                         assert_eq!(shard.physical, PAIRS * (shard.base + shard.overflow));
                         assert_eq!(inventory.participants, READERS);
                         assert_eq!(inventory.hash_state_bytes, 32);
                         assert_eq!(inventory.shard_bytes, shard.extent);
-                        let geometry_bytes = 40 + 8 + if n == 0 { 0 } else { 16 };
+                        let geometry_bytes = 40 + 8 + if n == 0 { 0 } else { 24 };
                         let run_bytes = if n == 0 { 0 } else { size_of::<BucketRun>() };
                         let image_bytes =
                             size_of::<Option<ShardImage>>() + size_of::<Option<FillImage>>();
                         assert_eq!(inventory.geometry_bytes, geometry_bytes);
                         assert_eq!(inventory.run_bytes, run_bytes);
                         assert_eq!(inventory.image_bytes, image_bytes);
-                        let scratch = READERS * 8 * 14 * (1 + depth);
+                        let scratch = READERS * 8 * 13 * (1 + depth);
                         let mapping_bytes = ceil(shard.extent + scratch, PAGE) * PAGE;
                         assert_eq!(inventory.mapping_bytes, mapping_bytes);
                         assert_eq!(
@@ -737,17 +749,18 @@ pub(crate) mod tests {
                                 &[EnabledShard {
                                     shard: ShardIndex(0),
                                     bucket_mask: shard.base - 1,
+                                    form: PairForm::default(),
                                 }]
                             );
                             assert!(shard.base.is_power_of_two());
                             assert_eq!(shard.bucket_mask(), Some(shard.base - 1));
                             // The base load never exceeds the target a/b.
-                            assert!(n * load.1 <= 14 * shard.base * load.0);
+                            assert!(n * load.1 <= 13 * shard.base * load.0);
                             assert_eq!(
                                 shard.base_load(),
                                 Some(Ratio {
                                     numerator: n,
-                                    denominator: 14 * shard.base
+                                    denominator: 13 * shard.base
                                 })
                             );
                             assert_eq!(
@@ -757,7 +770,7 @@ pub(crate) mod tests {
                                     denominator: shard.physical
                                 })
                             );
-                            assert!(shard.extent >= (shard.base + shard.overflow) * 128);
+                            assert!(shard.extent >= (shard.base + shard.overflow) * 64);
                             assert_eq!(shard.extent % PAGE, 0);
                         } else {
                             assert!(validated.enabled().is_empty());
@@ -971,7 +984,7 @@ pub(crate) mod tests {
             ),
             (
                 // One key whose load ratio rounds the base array up to 2^61
-                // buckets: their 14 pairs each do not fit `usize`.
+                // buckets: their 13 pairs each do not fit `usize`.
                 config(ShardLimits::Explicit(&one), (1, usize::MAX), (0, 1), 1),
                 1,
                 GeometryError::Overflow {
@@ -979,15 +992,15 @@ pub(crate) mod tests {
                 },
             ),
             // Arrays that fit `usize` but not `isize`: one key whose load
-            // ratio asks for 2^56 buckets of 128 bytes.
+            // ratio asks for 2^57 buckets of 64 bytes.
             (
-                config(ShardLimits::Explicit(&one), (1, 1 << 59), (0, 1), 1),
+                config(ShardLimits::Explicit(&one), (1, 1 << 60), (0, 1), 1),
                 1,
                 GeometryError::LayoutOverflow {
                     shard: ShardIndex(0),
                 },
             ),
-            // One scratch fits `isize::MAX` (112 * 2^56 bytes), `R = 4` of
+            // One scratch fits `isize::MAX` (104 * 2^56 bytes), `R = 4` of
             // them do not fit `usize`.
             (
                 config(ShardLimits::Explicit(&one), (1, 2), (0, 1), 1 << 56),
@@ -995,7 +1008,7 @@ pub(crate) mod tests {
                 GeometryError::InventoryOverflow,
             ),
             // Four shards of one key each, whose load ratio makes every base
-            // array 2^55 buckets of 128 bytes: each extent fits `isize::MAX`,
+            // array 2^56 buckets of 64 bytes: each extent fits `isize::MAX`,
             // their sum does not fit `usize`.
             (
                 config(ShardLimits::Explicit(&wide), (1, 7 << 56), (0, 1), 1),
@@ -1034,7 +1047,7 @@ pub(crate) mod tests {
         assert_eq!(validated.fill_max(), 7);
         assert_eq!(
             validated.inventory().geometry_bytes,
-            3 * 40 + 3 * 8 + 2 * 16
+            3 * 40 + 3 * 8 + 2 * 24
         );
         let cases: [(&[usize], GeometryError); 4] = [
             (

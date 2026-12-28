@@ -33,8 +33,9 @@ use super::bucket::{
 pub(crate) trait BucketView {
     fn control(&self) -> u64;
     fn next(&self) -> usize;
-    /// The identity pair `pair` holds, as one word load.
-    fn identity(&self, pair: usize) -> Identity;
+    /// The identity pair `pair` holds, from one load of its word and
+    /// `control`, the control word the caller loaded from this bucket.
+    fn identity(&self, pair: usize, control: u64) -> Identity;
 }
 
 impl BucketView for super::bucket::Bucket {
@@ -45,12 +46,12 @@ impl BucketView for super::bucket::Bucket {
 
     #[inline(always)]
     fn next(&self) -> usize {
-        self.next.load(Ordering::SeqCst)
+        self.next.load(Ordering::SeqCst) as usize
     }
 
     #[inline(always)]
-    fn identity(&self, pair: usize) -> Identity {
-        Identity::unpack(self.pairs[pair].word.load(Ordering::SeqCst))
+    fn identity(&self, pair: usize, control: u64) -> Identity {
+        self.identity_at(pair, control, Ordering::SeqCst)
     }
 }
 
@@ -103,7 +104,7 @@ pub(crate) fn scan_chain<B: BucketView>(
         }
         work.comparisons += occupied_pairs(control);
         for pair in lane_pairs(candidate_lanes(control, tag)) {
-            let identity = bucket.identity(pair);
+            let identity = bucket.identity(pair, control);
             if identity.tag == tag {
                 *scratch.get_mut(copied).ok_or(Corrupt)? = identity;
                 copied += 1;
@@ -127,7 +128,7 @@ mod tests {
     use crate::storage::{AllocationId, SlotIndex};
 
     fn blank() -> Identity {
-        Identity::unpack(0)
+        Identity::BLANK
     }
 
     /// A copy past the scratch's end, a start past the buckets and a base
@@ -189,7 +190,7 @@ mod tests {
             AllocationId::new(SlotIndex(9), 1),
         );
         buckets[0].publish_pair(
-            13,
+            12,
             control(&buckets[0]),
             7,
             AllocationId::new(SlotIndex(6), 3),
@@ -202,21 +203,10 @@ mod tests {
         );
         assert_eq!(
             scratch[..2],
-            [
-                Identity {
-                    tag: 7,
-                    incarnation_low: 2,
-                    slot: 4
-                },
-                Identity {
-                    tag: 7,
-                    incarnation_low: 3,
-                    slot: 6
-                },
-            ]
+            [Identity { tag: 7, slot: 4 }, Identity { tag: 7, slot: 6 },]
         );
         assert_eq!(work.comparisons, 4);
-        buckets[0].clear_pair(13, control(&buckets[0]));
+        buckets[0].clear_pair(12, control(&buckets[0]));
         assert_eq!(
             scan_chain(&buckets, 1, 0, 0, 7, &mut scratch, &mut work),
             Ok(1)
@@ -270,7 +260,7 @@ mod tests {
                 let control = bucket.control();
                 for pair in 0..PAIRS {
                     let filter = (control >> (pair as u32 * 4 + 1)) & 0b111;
-                    let identity = bucket.identity(pair);
+                    let identity = bucket.identity(pair, control);
                     if filter == u64::from(tag & 0b111) && identity.tag == tag {
                         scratch[copied] = identity;
                         copied += 1;
@@ -295,9 +285,9 @@ mod tests {
             self.bucket.next()
         }
 
-        fn identity(&self, pair: usize) -> Identity {
+        fn identity(&self, pair: usize, control: u64) -> Identity {
             self.loaded.set(self.loaded.get() | 1 << pair);
-            self.bucket.identity(pair)
+            self.bucket.identity(pair, control)
         }
     }
 

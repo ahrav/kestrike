@@ -146,9 +146,8 @@
 //!   incarnation advances
 //!   by one per object that held the slot, with checked arithmetic, and a
 //!   slot whose counter is exhausted is quarantined, so a full
-//!   `(slot, incarnation)` names at most one object. An index pair copies
-//!   the incarnation's low 16 bits, which match a later occupant after
-//!   `2^16` reuses of the slot; a lookup's copy lives inside one pinned
+//!   `(slot, incarnation)` names at most one object. An index pair names
+//!   the slot alone; a lookup's copy lives inside one pinned
 //!   interval that grace certification outlasts, so the slot stays anchored
 //!   and unreused for the copy's lifetime.
 //! - A reservation claims one slot and an extent of
@@ -359,10 +358,11 @@
 //!   and the displaced object retires as a replaced incumbent. Invalidation
 //!   removes every visible object with the key's fingerprint, whichever key
 //!   it was published under, so it may remove another key's object as well.
-//! - An index pair is one 8-byte word: the key's 16-bit tag, a slot and the
-//!   low 16 bits of its incarnation. It names an [`AllocationId`] only when
-//!   the slot lies below the slot count and its current incarnation carries
-//!   those bits; a lookup candidate that fails either check is refused before
+//! - An index pair is one 4-byte word: a slot and, in the bits no slot of
+//!   the volume reaches, the part of the key's 16-bit tag that the pair's
+//!   lane does not hold. It names an [`AllocationId`] only when
+//!   the slot lies below the slot count, at the incarnation the slot's word
+//!   gives; a lookup candidate that fails the check is refused before
 //!   any fingerprint read and never yields a hit, and a gate holder that
 //!   meets one poisons the gate. A tag match is a candidate only: the
 //!   fingerprint decides, so a tag shared by two keys costs one record read.

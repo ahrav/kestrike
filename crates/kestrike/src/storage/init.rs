@@ -439,7 +439,7 @@ impl<P: Platform> Transaction<P> {
                 .map_err(os(InitPhase::ControlInit, Region::Index))?;
             // A blank scratch entry is the zero word; a reader uses only the
             // entries its own scan wrote.
-            let blank = Identity::unpack(0);
+            let blank = Identity::BLANK;
             // SAFETY: as for the root mapping, for the index mapping and its
             // image.
             unsafe { index.image.init(&index.mapping, blank) };

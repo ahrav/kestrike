@@ -588,11 +588,7 @@ fn a_record_hint_needs_an_admitted_pair_naming_a_slot_of_the_pool() {
             summary.store(summary_bits(tag), Ordering::Relaxed);
         }
         if let Some(slot) = slot {
-            let planted = bucket.plant(Identity {
-                tag,
-                incarnation_low: 1,
-                slot,
-            });
+            let planted = bucket.plant(Identity { tag, slot });
             assert_eq!(planted, Some(0));
         }
         lookahead_read_hints(&storage, &window_with(&storage, forged, at))

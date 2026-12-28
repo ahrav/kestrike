@@ -930,7 +930,7 @@ fn scan(
         let mut pair = run.next % PAIRS;
         loop {
             if is_occupied(control, pair) {
-                return Ok(Some(bucket.identity(pair)));
+                return Ok(Some(bucket.identity(pair, control)));
             }
             run.empty += 1;
             run.next += 1;

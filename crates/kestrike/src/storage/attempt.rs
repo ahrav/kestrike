@@ -501,7 +501,7 @@ impl<P: Platform> Storage<P> {
                 // its tables.
                 let hold = unsafe { image.hold(&index.mapping) };
                 let owner = AllocationId::of_record_tag(row.allocation());
-                if place_claim::check(&hold, control, claimed, owner).is_none() {
+                if !place_claim::check(&hold, control, claimed, owner, None) {
                     return Err(());
                 }
                 place_claim::refund(&hold, control, &mut places[position]);

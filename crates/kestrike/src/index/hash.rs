@@ -192,7 +192,7 @@ impl Prefetch<'static> {
 
 impl Prefetch<'_> {
     /// Hints the lines a search of `run` for `word` begins with: the base
-    /// bucket's chain summary, then both lines of the base bucket. Each
+    /// bucket's chain summary, then the base bucket's one line. Each
     /// hint is a direct call of the one `#[inline]` hint function the
     /// caller's purpose selects.
     #[inline(always)]
@@ -206,15 +206,12 @@ impl Prefetch<'_> {
             .base
             .wrapping_add(run.offset)
             .wrapping_add(bucket * size_of::<Bucket>());
-        let second = first.wrapping_add(size_of::<Bucket>() / 2);
         if self.for_write {
             hint(summary);
             hint(first);
-            hint(second);
         } else {
             hint_read(summary);
             hint_read(first);
-            hint_read(second);
         }
     }
 }
@@ -615,7 +612,7 @@ fn cut(word: u64, index: &ValidatedIndex, prefetch: Prefetch<'_>) -> KeyRoute {
         fingerprint: word,
         // Geometry sizes `B` as a power of two, so the trailing ones of
         // `B - 1` equal log2(B), the hash bits the bucket index consumes.
-        tag: (word >> selected.bucket_mask.trailing_ones()) as u16,
+        tag: (selected.form).tag((word >> selected.bucket_mask.trailing_ones()) as u16),
     }
 }
 

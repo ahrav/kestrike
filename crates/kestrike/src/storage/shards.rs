@@ -23,7 +23,7 @@ use super::os::Platform;
 use super::owner::Storage;
 use super::register::RegistrationIndex;
 use crate::index::{
-    Bucket, BucketRun, Identity, SHARD_CONTROL_ALIGN, SHARD_CONTROL_BYTES, ShardGeometry,
+    Bucket, BucketRun, Identity, PairForm, SHARD_CONTROL_ALIGN, SHARD_CONTROL_BYTES, ShardGeometry,
     ShardIndex, TERMINAL, ValidatedIndex,
 };
 
@@ -75,6 +75,8 @@ pub(crate) struct ShardImage {
     stack: Field<usize>,
     /// Overflow links a chain may follow, `D`.
     depth: usize,
+    /// How the shard's pair words divide their bits.
+    form: PairForm,
     gate: Field<Gate>,
     control: Field<ShardControl>,
 }
@@ -111,6 +113,8 @@ impl IndexImage {
         let mut layout = ControlLayout::new();
         let mut shards = Vec::with_capacity(index.shards().len());
         let mut runs = Vec::with_capacity(index.enabled().len());
+        // Every enabled shard carries the volume's one form.
+        let form = (index.enabled().first()).map_or(PairForm::default(), |shard| shard.form);
         for geometry in index.shards() {
             if !geometry.is_enabled() {
                 shards.push(None);
@@ -124,6 +128,7 @@ impl IndexImage {
                 summaries: layout.field::<AtomicU64>(geometry.base)?,
                 stack: layout.field::<usize>(geometry.overflow)?,
                 depth: index.depth(),
+                form,
                 gate: layout.field::<Gate>(1)?,
                 control: layout.field::<ShardControl>(1)?,
             };
@@ -188,7 +193,9 @@ impl IndexImage {
             // SAFETY: forwarded from the caller for every field of one
             // mapping.
             unsafe {
-                image.buckets.init(mapping, |_| Bucket::empty());
+                image
+                    .buckets
+                    .init(mapping, |_| Bucket::empty_of(image.form));
                 image.summaries.init(mapping, |_| AtomicU64::new(0));
                 // Stack entry `i` holds overflow index `A - 1 - i`, so the
                 // first pop takes overflow bucket zero.
@@ -327,6 +334,11 @@ pub(crate) struct Hold<'m> {
 }
 
 impl ShardImage {
+    /// The control word of a bucket of this shard that holds no pair.
+    pub(crate) fn empty_control(&self) -> u64 {
+        self.form.control()
+    }
+
     /// Every bucket, base first then overflow. Routed readers resolve the
     /// same view from the route's run through
     /// [`IndexImage::reader_tables`]; the close service's sweep, which

@@ -321,7 +321,7 @@ impl<'w> Media<'w> {
         let identity = binding.identity;
         let Some(fact) = facts
             .get(identity.slot as usize)
-            .filter(|fact| fact.resident && fact.incarnation as u16 == identity.incarnation_low)
+            .filter(|fact| fact.resident)
         else {
             return Err(Failure::Violation(Obligation::History, rule!(NOT_RESIDENT)));
         };

@@ -937,8 +937,7 @@ pub(super) fn prepare<P: Platform>(
     // caller refunds it on every refusal except `Corrupt`, a terminal or
     // exhausting sequence's `IndexFull` among them.
     if let Some(claimed) = claimed
-        && !place_claim::check(hold, control, claimed, id)
-            .is_some_and(|pending| pending.tag == route.tag())
+        && !place_claim::check(hold, control, claimed, id, Some(route.tag()))
     {
         return Err(PublishError::Corrupt);
     }
@@ -1070,9 +1069,11 @@ pub(super) fn place(
     }
     .ok_or(PublishError::Corrupt)?;
     let bucket = shard.geometry.base + overflow;
-    // An intact free-stack bucket has zero control and next words.
+    // An intact free-stack bucket holds no pair and no link: its control word
+    // is the shard's form alone, the word its base buckets carry.
     let record = hold.buckets.get(bucket).ok_or(PublishError::Corrupt)?;
-    if record.control() != 0 || record.next() != 0 {
+    let empty = record.control();
+    if empty != shard.empty_control() || record.next() != 0 {
         return Err(PublishError::Corrupt);
     }
     control.free_top.store(top, Ordering::Relaxed);
@@ -1082,11 +1083,10 @@ pub(super) fn place(
         tail: end.tail,
         link,
     };
-    // A popped bucket is empty, so its control word is zero.
     let place = Place {
         bucket: shard.geometry.base + overflow,
         pair: 0,
-        control: 0,
+        control: empty,
         prev: Some(end.tail),
     };
     Ok((place, Some(popped)))
@@ -1107,8 +1107,8 @@ pub(super) fn store(hold: &Hold<'_>, route: &KeyRoute, id: AllocationId, placeme
         Some(_) if placement.incumbent.is_none() => {
             // The reservation reserved the pair under this tag for this
             // identity, so its activation publishes them.
-            let activated = hold.buckets[place.bucket].activate_pair(place.pair);
-            debug_assert_eq!(activated, Some(route.tag()), "a claimed pair is pending");
+            let activated = hold.buckets[place.bucket].activate_pair(place.pair, route.tag());
+            debug_assert!(activated, "a claimed pair is pending");
         }
         Some(claimed) => {
             hold.buckets[place.bucket].publish_pair(place.pair, place.control, route.tag(), id);
@@ -1197,7 +1197,7 @@ pub(super) fn walk<P: Platform>(
         // resolved, the first whose object carries the fingerprint being the
         // place.
         for pair in occupied(control) {
-            let identity = record.identity(pair);
+            let identity = record.identity(pair, control);
             summary |= summary_bits(identity.tag);
             if identity.tag != route.tag() {
                 continue;
@@ -1324,7 +1324,7 @@ pub(super) fn find<P: Platform>(
     for followed in 0..=hold.depth {
         let (record, control) = visit(hold, bucket, budget)?;
         for pair in lane_pairs(candidate_lanes(control, route.tag())) {
-            let identity = record.identity(pair);
+            let identity = record.identity(pair, control);
             if identity.tag != route.tag() {
                 continue;
             }

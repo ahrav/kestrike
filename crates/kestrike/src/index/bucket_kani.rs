@@ -7,9 +7,9 @@
 //! control update changes its own lane alone.
 //!
 //! Bounds: every loop in the proof has a fixed bound, the three control
-//! updates and the fourteen-lane mask the word-parallel compare builds, so
+//! updates and the thirteen-lane mask the word-parallel compare builds, so
 //! Kani's default unwinding finishes. The control word is a symbolic `u64`,
-//! reserved bits included, the tag a symbolic `u16`, and the two pair
+//! its form and reserved bits included, the tag a symbolic `u16`, and the two pair
 //! indices are symbolic below `PAIRS`.
 
 #[cfg(kani)]
@@ -21,10 +21,10 @@ mod verification {
 
     /// The lane of a pending pair.
     const PENDING: u64 = 0b1110;
-    /// The high bit of each of the fourteen lanes.
-    const HIGH_BITS: u64 = 0x0088_8888_8888_8888;
-    /// Bits of the fourteen lanes; the control word's reserved bits lie above them.
-    const LANES_BITS: u32 = 56;
+    /// The high bit of each of the thirteen lanes.
+    const HIGH_BITS: u64 = 0x0008_8888_8888_8888;
+    /// Bits of the thirteen lanes; the control word's form and its reserved bits lie above them.
+    const LANES_BITS: u32 = 52;
 
     /// Lane `pair` of `control`, read by shift and mask.
     fn lane_of(control: u64, pair: usize) -> u64 {
@@ -41,7 +41,7 @@ mod verification {
     /// lane; a pending lane is unoccupied, counts in `held_pairs` and is never the free pair; an occupied lane counts in
     /// `occupied_pairs` and `held_pairs`; `first_free` returns the lowest free lane,
     /// or `None` when no lane is free; and `control_with`, `control_without` and `control_pending` give their pair's
-    /// lane its value and keep every other lane and the reserved bits.
+    /// lane its value and keep every other lane, the form and the reserved bits.
     #[kani::proof]
     fn every_control_word_reads_and_changes_lane_by_lane() {
         let control: u64 = kani::any();

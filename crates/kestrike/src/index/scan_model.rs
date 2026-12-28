@@ -105,6 +105,20 @@ use super::sequence::{Busy, read_stable, still};
 use super::summary::{excludes, summary_bits};
 use crate::storage::{AllocationId, SlotIndex};
 
+/// The word a model pair holds for `identity`: the tag below the slot. The model's pair is one word of its own
+/// layout, since the property is the copy's coherence and no bit of the mapped pair's packing.
+fn word_of(identity: Identity) -> u64 {
+    u64::from(identity.tag) | u64::from(identity.slot) << 32
+}
+
+/// The identity a model pair's word holds.
+fn identity_of(word: u64) -> Identity {
+    Identity {
+        tag: word as u16,
+        slot: (word >> 32) as u32,
+    }
+}
+
 struct ModelBucket {
     control: AtomicU64,
     next: AtomicUsize,
@@ -122,7 +136,7 @@ impl ModelBucket {
 
     /// The pair store of `Bucket::publish_pair`, without the lane store.
     fn store_pair(&self, pair: usize, identity: Identity) {
-        self.pairs[pair].store(identity.pack(), Ordering::Relaxed);
+        self.pairs[pair].store(word_of(identity), Ordering::Relaxed);
     }
 
     /// `Bucket::publish_pair`: the pair word, then the pair's lane stored
@@ -160,7 +174,7 @@ impl ModelBucket {
     /// reserved word's tag selects over the pending one; returns the tag.
     fn activate_pair(&self, pair: usize) -> u16 {
         let control = self.control.load(Ordering::Relaxed);
-        let tag = Identity::unpack(self.pairs[pair].load(Ordering::Relaxed)).tag;
+        let tag = identity_of(self.pairs[pair].load(Ordering::Relaxed)).tag;
         self.control
             .store(control_with(control, pair, tag), Ordering::Relaxed);
         tag
@@ -190,8 +204,8 @@ impl BucketView for ModelBucket {
         self.next.load(Ordering::SeqCst)
     }
 
-    fn identity(&self, pair: usize) -> Identity {
-        Identity::unpack(self.pairs[pair].load(Ordering::SeqCst))
+    fn identity(&self, pair: usize, _control: u64) -> Identity {
+        identity_of(self.pairs[pair].load(Ordering::SeqCst))
     }
 }
 
@@ -491,7 +505,7 @@ fn attempt(shard: &Shard, tag: u16) -> Option<(u64, Vec<Identity>)> {
     if excludes(shard.summaries[start].load(Ordering::SeqCst), tag) {
         return still(&shard.sequence, started).then(|| (started, Vec::new()));
     }
-    let mut scratch = [Identity::unpack(0); PAIRS * (1 + DEPTH)];
+    let mut scratch = [Identity::BLANK; PAIRS * (1 + DEPTH)];
     match scan_chain(
         &shard.buckets,
         BASE,
@@ -663,7 +677,7 @@ fn a_reader_delayed_across_a_commit_returns_no_copy() {
         let shard = Arc::new(Shard::empty());
         Mutation::Recycle.setup(&shard);
         let started = read_stable(&shard.sequence).unwrap();
-        let mut scratch = [Identity::unpack(0); PAIRS * (1 + DEPTH)];
+        let mut scratch = [Identity::BLANK; PAIRS * (1 + DEPTH)];
         let copied = scan_chain(
             &shard.buckets,
             BASE,

@@ -1,5 +1,5 @@
 //! Foundations of the bounded concurrent index: checked geometry, chained
-//! fourteen-pair buckets with their publication stores, keyed full-key hashing,
+//! thirteen-pair buckets with their publication stores, keyed full-key hashing,
 //! the shard sequence protocol and the reader's chain scan. No array lives
 //! here; the storage layer places the arrays, holds the shard gate and
 //! drives the sequence through these primitives.
@@ -15,12 +15,15 @@
 //!   array and scratch layout representable. No numeric limit has a default.
 //!   Load factor and geometry bound the work per key; they do not promise
 //!   collision-free admission.
-//! - A bucket is 128 bytes at alignment 64 with its control word, link and
-//!   fourteen one-word pairs at fixed offsets, asserted at compile time and
+//! - A bucket is 64 bytes at alignment 64, one cache line, with its control
+//!   word, link and thirteen four-byte pairs at fixed offsets, asserted at compile time and
 //!   checkable at run time through [`verify_layout`]. The control word holds
 //!   one four-bit lane per pair, its occupancy bit and the low three bits of
 //!   its tag, so a reader selects the pairs that can carry a tag from the
-//!   control word alone and loads only their words. A lane with its occupancy
+//!   control word alone and loads only their words. A pair's word names a
+//!   slot in its low bits and holds, above them, the tag bits its lane does
+//!   not; the control word states where the two meet for the volume's slot
+//!   count. A lane with its occupancy
 //!   bit clear and every filter bit set holds a pending pair: readers, scans
 //!   and removal walks select occupied lanes only, placement skips the pending
 //!   lane, and it keeps its bucket linked. Every shared field is an initialized
@@ -32,7 +35,7 @@
 //!   words.
 //! - A key's chain starts at its base bucket and follows at most `D`
 //!   overflow links: a scan visits at most `1 + D` buckets, compares at most
-//!   `14 (1 + D)` lanes and copies at most `14 (1 + D)` identities; nothing
+//!   `13 (1 + D)` lanes and copies at most `13 (1 + D)` identities; nothing
 //!   is rehashed, moved or swept.
 //! - Each base bucket has a 64-bit chain summary in a dense array beside
 //!   the buckets, holding two tag-selected bits for every occupied pair of
@@ -47,7 +50,8 @@
 //!   at initialization and derives route, bucket, tag and fingerprint from
 //!   one 32-byte SipHash-1-3 pass for a fixed [`HASH_CHARGE`]: the
 //!   fingerprint is the whole word, the bucket its low bits under `B - 1`,
-//!   the tag the 16 bits above those, and the route a reduction of its low
+//!   the tag the 16 bits above those, its top bits a function of the ones
+//!   below them on a volume of more than `2^19` slots, and the route a reduction of its low
 //!   57 bits, so the high seven bits never enter the route; routing is
 //!   bounded to enabled shards but not unbiased, and no derivation
 //!   allocates. A multi-key pass derives up to eight keys' words together,
@@ -55,7 +59,7 @@
 //!   an object in RAM by its key's fingerprint, and equal fingerprints
 //!   share one bucket, tag and chain.
 //!
-//! The bucket's size, 128 bytes and fourteen pairs, is set by index bytes
+//! The bucket's size, 64 bytes and thirteen pairs, is set by index bytes
 //! per visible key under churn at the configured load.
 
 #[cfg(test)]
@@ -80,7 +84,7 @@ mod summary_rate_tests;
 
 pub use bucket::{
     BucketLayout, BucketLayoutMismatch, CONTROL_MASK, FILTER_MASK, Identity, LANE_BITS,
-    OCCUPANCY_MASK, OverflowLink, PAIRS, UnencodableLink, verify_layout,
+    OCCUPANCY_MASK, OverflowLink, PAIRS, PairForm, UnencodableLink, verify_layout,
 };
 pub use geometry::{
     EnabledShard, GeometryError, IndexConfig, IndexInventory, Ratio, SHARD_CONTROL_ALIGN,

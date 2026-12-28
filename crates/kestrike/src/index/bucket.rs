@@ -1,5 +1,5 @@
-//! The 128-byte index bucket: one atomic control word, one atomic overflow
-//! link and fourteen one-word atomic identity pairs.
+//! The 64-byte index bucket: one atomic control word, one atomic overflow
+//! link and thirteen four-byte atomic slot references.
 //!
 //! The control word holds one four-bit lane per pair: lane `i` is bits
 //! `4 i .. 4 i + 4`, its low bit the pair's occupancy and its upper three
@@ -7,10 +7,12 @@
 //! the occupied pairs that can carry a tag with one word-parallel compare
 //! ([`candidate_lanes`]) before it loads any pair word, so a chain scan
 //! loads about one pair per bucket instead of every occupied pair; the full
-//! tag in the pair word still decides. Bits 56..64 are reserved and zero.
+//! tag still decides. Bits 52..56 hold the bucket's [`PairForm`], written
+//! once at initialization and kept by every later store. Bits 56..64 are
+//! reserved and zero.
 //!
 //! A lane of [`PENDING_LANE`], occupancy clear and every filter bit set,
-//! holds a pending pair: its word names an identity whose publication has
+//! holds a pending pair: its word names a slot whose publication has
 //! not committed. Candidate selection, chain scans and removal walks take
 //! occupied lanes only, so a reader loads pair words for the occupied
 //! lanes its control word shows. [`first_free`] skips a pending lane, so
@@ -29,91 +31,146 @@
 //! the pending pair's three methods, and the reader's loads in the scan and
 //! in [`Bucket::peek_slot`], whose result only forms a hint's address.
 //! Slot records and payload bytes stay outside the bucket: a pair carries
-//! only the identity that names them.
+//! only the slot that names them.
 //!
-//! A pair is one 64-bit word, so every copy of it is whole: bits 0..16 hold
-//! the tag, the 16 hash bits directly above the bucket bits; bits 16..32 the
-//! low 16 bits of the slot's incarnation; bits 32..64 the slot. The tag and
-//! the incarnation bits filter. A lookup accepts a pair only when the slot's
-//! current incarnation and the key's fingerprint match; a volume read then
+//! A pair is one 32-bit word, so every copy of it is whole. It is a slot
+//! index with a part of the tag in the bits no slot of the volume reaches,
+//! as a runtime with compressed references keeps a tag in the spare bits of
+//! a pointer. Its low `19 + e` bits hold the slot, `e` the [`PairForm`]'s
+//! extra slot bits, and the bits above them the tag's bits from bit 3 up;
+//! the tag's low three bits stand in the lane. The tag is the 16 hash bits
+//! directly above the bucket bits on a volume of at most `2^19` slots. On a
+//! larger one its top `e` bits are a function of the `16 - e` below them
+//! ([`PairForm::tag`]), so the word and the lane give the whole tag back on
+//! every volume. The tag only filters. The word carries no part of the
+//! slot's incarnation: the slot's own word gives it, and a lookup accepts a
+//! pair only when that slot's record carries the key's fingerprint, inside
+//! the sequence check that proves the mapping stood; a volume read then
 //! compares the full key with the record header before any payload byte.
 //!
 //! Layout on the assumed 64-bit target: control at offset 0, link at offset
-//! 8, pair `i` at offset `16 + 8 i`, 128 bytes at alignment 64 with no
-//! padding. Pairs 0 to 5 share the first 64-byte line with the control word
-//! and pairs 6 to 13 fill the second; no atomic straddles a line. The
+//! 8, pair `i` at offset `12 + 4 i`, 64 bytes at alignment 64 with no
+//! padding, so a bucket is one cache line. The
 //! contract is [`BucketLayout::EXPECTED`], asserted at compile time and
 //! again by [`verify_layout`] at run time so an allocator of bucket arrays
 //! can check the target it runs on before allocating.
 
 use std::mem::{align_of, offset_of, size_of};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering, fence};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering, fence};
 
 use crate::storage::AllocationId;
 
-/// One identity pair: one atomic word in the layout [`Identity::pack`]
-/// writes. A pair whose occupancy bit in the control word is clear is
-/// unoccupied and its word is unspecified.
+/// One slot reference: one atomic word in the layout [`PairForm`] states. A
+/// pair whose occupancy bit in the control word is clear is unoccupied and
+/// its word is unspecified.
 #[repr(transparent)]
 #[derive(Debug)]
 pub(crate) struct Pair {
-    pub(super) word: AtomicU64,
+    pub(super) word: AtomicU32,
 }
 
-/// A pair's contents: the tag it is filtered by, the low 16 bits of the
-/// incarnation and the slot it names. Plain data, so a snapshot can hold
-/// `14 (1 + D)` of them in fixed scratch; a copied identity names a slot
-/// only once the slot's current incarnation carries its low bits. The fields
-/// sit in the word's order, so on a little-endian target an identity's bytes
-/// equal its pair word.
+/// A pair's contents: the tag it is filtered by and the slot it names.
+/// Plain data, so a snapshot can hold `13 (1 + D)` of them in fixed scratch;
+/// a copied identity names the object its slot holds only while the mapping
+/// it was copied from stands.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Identity {
     pub tag: u16,
-    pub incarnation_low: u16,
     pub slot: u32,
 }
 
-/// Bit offset of the incarnation's low bits in a pair word.
-const INCARNATION_SHIFT: u32 = 16;
-/// Bit offset of the slot in a pair word.
-const SLOT_SHIFT: u32 = 32;
-
 impl Identity {
-    /// The identity naming `id` under `tag`. Configuration validation keeps
-    /// the slot count below `2^31 - 1`, so the slot fits its 32 bits.
+    /// The identity naming `id`'s slot under `tag`. Configuration validation
+    /// keeps the slot count below `2^31 - 1`, so the slot fits its 32 bits.
     #[inline(always)]
     pub(crate) fn new(tag: u16, id: AllocationId) -> Self {
         debug_assert!(u32::try_from(id.slot().0).is_ok());
         Self {
             tag,
-            incarnation_low: id.incarnation() as u16,
             slot: id.slot().0 as u32,
         }
     }
 
-    /// The pair word: tag in bits 0..16, incarnation bits in 16..32, slot
-    /// in 32..64.
-    #[inline(always)]
-    pub const fn pack(self) -> u64 {
-        self.tag as u64
-            | (self.incarnation_low as u64) << INCARNATION_SHIFT
-            | (self.slot as u64) << SLOT_SHIFT
+    /// The value a scratch entry holds before its first copy.
+    pub(crate) const BLANK: Self = Self { tag: 0, slot: 0 };
+}
+
+/// How the pair words of one volume's buckets divide their 32 bits: the slot
+/// bits past [`SLOT_BITS`] that the volume's slot count needs, 0 to 12. The
+/// value 0 divides the words of every volume of at most `2^19` slots.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct PairForm(u32);
+
+/// Slot bits of a pair word under the form 0: beside them the word holds the
+/// tag's 13 bits that no lane holds.
+const SLOT_BITS: u32 = u32::BITS - (u16::BITS - TAG_LANE_BITS);
+
+/// The tag's low bits that stand in the pair's lane.
+const TAG_LANE_BITS: u32 = LANE_BITS - 1;
+
+/// Bit offset of the form in a control word.
+const FORM_SHIFT: u32 = PAIRS as u32 * LANE_BITS;
+
+/// Bits of the control word that hold the bucket's form.
+const FORM_MASK: u64 = 0b1111 << FORM_SHIFT;
+
+/// An odd factor whose product with a tag's stored bits gives the bits past
+/// them: `floor(2^16 / phi)`, so each product bit depends on every stored bit
+/// at or below it.
+const SPREAD: u16 = 0x9E37;
+
+impl PairForm {
+    /// The form of a volume of `slot_count` slots.
+    pub(crate) const fn of(slot_count: usize) -> Self {
+        let bits = usize::BITS - slot_count.saturating_sub(1).leading_zeros();
+        Self(bits.saturating_sub(SLOT_BITS))
     }
 
-    /// The identity a pair word holds; every word decodes.
+    /// The form a control word carries.
     #[inline(always)]
-    pub const fn unpack(word: u64) -> Self {
-        Self {
-            tag: word as u16,
-            incarnation_low: (word >> INCARNATION_SHIFT) as u16,
-            slot: (word >> SLOT_SHIFT) as u32,
-        }
+    const fn carried(control: u64) -> Self {
+        Self(((control & FORM_MASK) >> FORM_SHIFT) as u32)
+    }
+
+    /// The control word of an empty bucket of this form.
+    pub(crate) const fn control(self) -> u64 {
+        (self.0 as u64) << FORM_SHIFT
+    }
+
+    /// The tag of a key whose 16 hash bits above the bucket's are `bits`: the
+    /// `16 - e` low ones, and above them `e` bits of their product with
+    /// [`SPREAD`].
+    #[inline(always)]
+    pub(crate) const fn tag(self, bits: u16) -> u16 {
+        let stored = u16::MAX >> self.0;
+        let low = bits & stored;
+        low | (low.wrapping_mul(SPREAD) & !stored)
+    }
+
+    /// The pair word that names `slot` under `tag`, a tag of this form.
+    #[inline(always)]
+    const fn pack(self, tag: u16, slot: u32) -> u32 {
+        let shift = SLOT_BITS + self.0;
+        slot | ((tag >> TAG_LANE_BITS) as u32) << shift
+    }
+
+    /// The slot a pair word names.
+    #[inline(always)]
+    const fn slot(self, word: u32) -> u32 {
+        word & (u32::MAX >> (u32::BITS - SLOT_BITS - self.0))
+    }
+
+    /// The tag of the pair whose word is `word` and whose lane holds the
+    /// filter bits `filter`.
+    #[inline(always)]
+    const fn unpacked_tag(self, word: u32, filter: u16) -> u16 {
+        self.tag(((word >> (SLOT_BITS + self.0)) as u16) << TAG_LANE_BITS | filter)
     }
 }
 
 /// Pairs per bucket.
-pub const PAIRS: usize = 14;
+pub const PAIRS: usize = 13;
 
 /// Bits of one control lane.
 pub const LANE_BITS: u32 = 4;
@@ -137,9 +194,12 @@ pub const OCCUPANCY_MASK: u64 = lanes(0b0001);
 /// `4 i + 1 .. 4 i + 4` are the low three bits of pair `i`'s tag.
 pub const FILTER_MASK: u64 = lanes(0b1110);
 
-/// Every bit the control word defines. The rest are initialized to zero and
-/// reserved.
-pub const CONTROL_MASK: u64 = OCCUPANCY_MASK | FILTER_MASK;
+/// The bits of every lane.
+const LANES_MASK: u64 = OCCUPANCY_MASK | FILTER_MASK;
+
+/// Every bit the control word defines: the lanes and the bucket's form. The
+/// rest are initialized to zero and reserved.
+pub const CONTROL_MASK: u64 = LANES_MASK | FORM_MASK;
 
 /// The high bit of every lane.
 const LANE_HIGH: u64 = lanes(0b1000);
@@ -153,10 +213,10 @@ const PENDING_LANE: u64 = 0b1110;
 /// Lane-high bits of the lanes of `control` that equal `pattern`, a value
 /// below `2^LANE_BITS`: each lane is xored with the pattern, so a lane is
 /// zero exactly when it matches, and a nonzero lane carries into or holds
-/// its high bit. Reserved bits above the lanes are ignored.
+/// its high bit. The bits above the lanes are ignored.
 #[inline(always)]
 const fn lanes_equal(control: u64, pattern: u64) -> u64 {
-    let lanes = (control & CONTROL_MASK) ^ (pattern * lanes(1));
+    let lanes = (control & LANES_MASK) ^ (pattern * lanes(1));
     let nonzero = ((lanes & LANE_LOW) + LANE_LOW) | lanes;
     !nonzero & LANE_HIGH
 }
@@ -235,7 +295,7 @@ pub(crate) fn held_pairs(control: u64) -> usize {
 /// carrying `tag` holds, so a lane is zero exactly when it matches. A lane
 /// is nonzero when its low three bits are nonzero, which adding `0b0111` to
 /// them carries into the lane's high bit, or when its own high bit is set;
-/// the sum stays inside the lane. Reserved bits above the lanes are ignored.
+/// the sum stays inside the lane. The bits above the lanes are ignored.
 #[inline(always)]
 pub(crate) fn candidate_lanes(control: u64, tag: u16) -> u64 {
     lanes_equal(control, lane(tag))
@@ -276,12 +336,12 @@ pub(crate) fn occupied(control: u64) -> LanePairs {
 #[repr(C, align(64))]
 #[derive(Debug)]
 pub(crate) struct Bucket {
-    /// One four-bit lane per pair, [`CONTROL_MASK`]; the rest are reserved
-    /// and zero.
+    /// One four-bit lane per pair and the bucket's form, [`CONTROL_MASK`];
+    /// the rest are reserved and zero.
     pub(super) control: AtomicU64,
     /// Encoded [`OverflowLink`]: shard-local overflow index plus one, zero
     /// for no link.
-    pub(super) next: AtomicUsize,
+    pub(super) next: AtomicU32,
     pub(super) pairs: [Pair; PAIRS],
 }
 
@@ -289,19 +349,33 @@ impl Pair {
     /// An unoccupied pair, its word zero.
     const fn empty() -> Self {
         Self {
-            word: AtomicU64::new(0),
+            word: AtomicU32::new(0),
         }
     }
 }
 
 impl Bucket {
+    /// Pair `pair`'s identity as `control`, a control word of this bucket,
+    /// and one load of the pair's word at `order` give it. A pending pair's
+    /// lane holds no bit of its tag, so its tag's low three bits read as
+    /// ones.
+    #[inline(always)]
+    pub(super) fn identity_at(&self, pair: usize, control: u64, order: Ordering) -> Identity {
+        let form = PairForm::carried(control);
+        let word = self.pairs[pair].word.load(order);
+        let filter = (control >> (pair as u32 * LANE_BITS + 1)) as u16 & 0b111;
+        Identity {
+            tag: form.unpacked_tag(word, filter),
+            slot: form.slot(word),
+        }
+    }
+
     /// Each occupied pair's identity, in pair order, for a test lens that
     /// reads the bucket passively.
     #[cfg(test)]
     pub(crate) fn identities(&self) -> impl Iterator<Item = Identity> + '_ {
         let control = self.control.load(Ordering::Relaxed);
-        occupied(control)
-            .map(|pair| Identity::unpack(self.pairs[pair].word.load(Ordering::Relaxed)))
+        occupied(control).map(move |pair| self.identity_at(pair, control, Ordering::Relaxed))
     }
 
     /// The slot of the lowest occupied pair that carries `tag`, as one
@@ -314,7 +388,7 @@ impl Bucket {
     pub(crate) fn peek_slot(&self, tag: u16) -> Option<usize> {
         let control = self.control.load(Ordering::Relaxed);
         for pair in lane_pairs(candidate_lanes(control, tag)) {
-            let identity = Identity::unpack(self.pairs[pair].word.load(Ordering::Relaxed));
+            let identity = self.identity_at(pair, control, Ordering::Relaxed);
             if identity.tag == tag {
                 return Some(identity.slot as usize);
             }
@@ -322,11 +396,19 @@ impl Bucket {
         None
     }
 
-    /// An empty bucket: no pair occupied, no link, every field zero.
+    /// An empty bucket of form 0: no pair occupied, no link, every field
+    /// zero.
+    #[cfg(test)]
     pub(crate) fn empty() -> Self {
+        Self::empty_of(PairForm::default())
+    }
+
+    /// An empty bucket of `form`: no pair occupied, no link, and every field
+    /// zero but the form.
+    pub(crate) fn empty_of(form: PairForm) -> Self {
         Self {
-            control: AtomicU64::new(0),
-            next: AtomicUsize::new(OverflowLink::NONE.0),
+            control: AtomicU64::new(form.control()),
+            next: AtomicU32::new(0),
             pairs: [const { Pair::empty() }; PAIRS],
         }
     }
@@ -342,18 +424,24 @@ impl Bucket {
     /// while the bucket is still unreachable to readers.
     #[inline(always)]
     pub(crate) fn publish_pair(&self, pair: usize, control: u64, tag: u16, id: AllocationId) {
-        self.pairs[pair]
-            .word
-            .store(Identity::new(tag, id).pack(), Ordering::Relaxed);
+        self.store_word(pair, control, Identity::new(tag, id));
         self.control
             .store(control_with(control, pair, tag), Ordering::Relaxed);
+    }
+
+    /// Stores the word that names `identity` in pair `pair`, `Relaxed`, in the
+    /// form `control` carries. The lane is the caller's store.
+    #[inline(always)]
+    fn store_word(&self, pair: usize, control: u64, identity: Identity) {
+        let word = PairForm::carried(control).pack(identity.tag, identity.slot);
+        self.pairs[pair].word.store(word, Ordering::Relaxed);
     }
 
     /// Stores the overflow link, `Relaxed`, under the same gate and busy
     /// sequence as [`publish_pair`](Self::publish_pair).
     #[inline(always)]
     pub(crate) fn link(&self, link: OverflowLink) {
-        self.next.store(link.0, Ordering::Relaxed);
+        self.next.store(link.0 as u32, Ordering::Relaxed);
     }
 
     /// The caller holds the gate with the sequence busy or terminal, and
@@ -372,7 +460,7 @@ impl Bucket {
     #[cfg(test)]
     pub(crate) fn corrupt(&self, control: u64, next: usize) {
         self.control.store(control, Ordering::SeqCst);
-        self.next.store(next, Ordering::SeqCst);
+        self.next.store(next as u32, Ordering::SeqCst);
     }
 
     /// The caller writes the bucket alone.
@@ -380,9 +468,7 @@ impl Bucket {
     pub(crate) fn plant(&self, identity: Identity) -> Option<usize> {
         let control = self.control.load(Ordering::Relaxed);
         let free = first_free(control)?;
-        self.pairs[free]
-            .word
-            .store(identity.pack(), Ordering::Relaxed);
+        self.store_word(free, control, identity);
         self.control
             .store(control_with(control, free, identity.tag), Ordering::Relaxed);
         Some(free)
@@ -415,41 +501,49 @@ impl Bucket {
             return false;
         }
         fence(Ordering::Release);
-        self.pairs[pair]
-            .word
-            .store(Identity::new(tag, id).pack(), Ordering::Relaxed);
+        self.store_word(pair, control, Identity::new(tag, id));
         self.control
             .store(control_pending(control, pair), Ordering::Relaxed);
         true
     }
 
-    /// Makes pending pair `pair` occupied under the tag its reserved word
-    /// carries, with one `Relaxed` store of the control word, which the gate
-    /// holder loads itself: a reader's copy of the bucket holds the pair
-    /// either pending, absent from its candidates, or occupied with the word
-    /// reserved before, never between. The caller holds the gate with the
-    /// sequence busy, as for [`publish_pair`](Bucket::publish_pair), and
-    /// stores the chain summary with the returned tag in the same bracket.
-    /// Returns that tag, or `None`, with the pair unchanged, when it was not
-    /// pending.
+    /// Makes pending pair `pair` occupied under `tag`, the tag it was
+    /// reserved under, with one `Relaxed` store of the control word, which
+    /// the gate holder loads itself: a reader's copy of the bucket holds the
+    /// pair either pending, absent from its candidates, or occupied with the
+    /// word reserved before, never between. The caller holds the gate with
+    /// the sequence busy, as for [`publish_pair`](Bucket::publish_pair), and
+    /// stores the chain summary with `tag` in the same bracket. The pending
+    /// lane holds no bit of the tag, so the caller names it, and
+    /// [`names_pending`](Self::names_pending) checks the rest of it against
+    /// the word. Returns whether the pair was pending; one that was not is
+    /// unchanged.
     #[inline(always)]
-    pub(crate) fn activate_pair(&self, pair: usize) -> Option<u16> {
+    pub(crate) fn activate_pair(&self, pair: usize, tag: u16) -> bool {
         let control = self.control.load(Ordering::Relaxed);
         if !is_pending(control, pair) {
-            return None;
+            return false;
         }
-        let tag = Identity::unpack(self.pairs[pair].word.load(Ordering::Relaxed)).tag;
         self.control
             .store(control_with(control, pair, tag), Ordering::Relaxed);
-        Some(tag)
+        true
     }
 
-    /// The word pending pair `pair` was reserved with, read by the gate
-    /// holder, or `None` when the pair is not pending.
+    /// Whether pair `pair` is pending and its word names `slot`, and, where
+    /// the caller gives the tag of its key, carries the bits of it a word
+    /// holds. Read by the gate holder.
     #[inline(always)]
-    pub(crate) fn pending_word(&self, pair: usize) -> Option<u64> {
+    pub(crate) fn names_pending(&self, pair: usize, tag: Option<u16>, slot: u32) -> bool {
         let control = self.control.load(Ordering::Relaxed);
-        is_pending(control, pair).then(|| self.pairs[pair].word.load(Ordering::Relaxed))
+        if !is_pending(control, pair) {
+            return false;
+        }
+        let form = PairForm::carried(control);
+        let word = self.pairs[pair].word.load(Ordering::Relaxed);
+        match tag {
+            Some(tag) => word == form.pack(tag, slot),
+            None => form.slot(word) == slot,
+        }
     }
 
     /// Frees pending pair `pair` with a release fence and one `Relaxed`
@@ -483,8 +577,7 @@ impl Bucket {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OverflowLink(usize);
 
-/// The overflow index is `usize::MAX`, whose encoding would wrap to zero and
-/// read as no link.
+/// The overflow index's encoding does not fit the link's 32-bit word.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UnencodableLink;
 
@@ -496,12 +589,14 @@ impl OverflowLink {
     ///
     /// # Errors
     ///
-    /// `UnencodableLink` if `index + 1` does not fit the word. Geometry
-    /// never produces such an index: it refuses a shard whose physical pair
-    /// count `14 (B + A)` overflows, so `A <= usize::MAX / 14`, and this
-    /// refusal guards the link writer, not validation.
+    /// `UnencodableLink` if `index + 1` does not fit the 32-bit word. A
+    /// shard of more overflow buckets than that reads such a bucket as a
+    /// malformed table when it pops one.
     pub fn encode(index: usize) -> Result<Self, UnencodableLink> {
-        index.checked_add(1).map(Self).ok_or(UnencodableLink)
+        match u32::try_from(index) {
+            Ok(low) if low != u32::MAX => Ok(Self(index + 1)),
+            _ => Err(UnencodableLink),
+        }
     }
 
     /// The word as stored in a bucket.
@@ -536,12 +631,12 @@ pub struct BucketLayout {
 impl BucketLayout {
     /// The contract every bucket array is laid out against.
     pub const EXPECTED: Self = Self {
-        size: 128,
+        size: 64,
         align: 64,
         control: 0,
         next: 8,
-        pairs: 16,
-        pair_size: 8,
+        pairs: 12,
+        pair_size: 4,
     };
 
     /// The layout the compiler gave the bucket type on this target.
@@ -588,12 +683,11 @@ const _: () = {
     assert!(actual.next == expected.next);
     assert!(actual.pairs == expected.pairs);
     assert!(actual.pair_size == expected.pair_size);
-    assert!(size_of::<Pair>() == 8);
+    assert!(size_of::<Pair>() == 4);
     assert!(offset_of!(Pair, word) == 0);
     assert!(expected.pairs + PAIRS * expected.pair_size == expected.size);
     assert!(size_of::<Identity>() == 8);
     assert!(offset_of!(Identity, tag) == 0);
-    assert!(offset_of!(Identity, incarnation_low) == 2);
     assert!(offset_of!(Identity, slot) == 4);
 };
 
@@ -608,8 +702,9 @@ mod tests {
     /// the lowest unoccupied lane.
     #[test]
     fn occupancy_is_counted_and_the_first_free_pair_found_from_the_lanes() {
-        assert_eq!(OCCUPANCY_MASK, 0x0011_1111_1111_1111);
-        assert_eq!(FILTER_MASK, 0x00EE_EEEE_EEEE_EEEE);
+        assert_eq!(OCCUPANCY_MASK, 0x0001_1111_1111_1111);
+        assert_eq!(FILTER_MASK, 0x000E_EEEE_EEEE_EEEE);
+        assert_eq!(FORM_MASK, 0x00F0_0000_0000_0000);
         assert_eq!(CONTROL_MASK, 0x00FF_FFFF_FFFF_FFFF);
         for pattern in 0..=(1u64 << PAIRS) - 1 {
             let mut control = 0;
@@ -647,7 +742,7 @@ mod tests {
     #[test]
     fn candidate_lanes_select_exactly_the_occupied_pairs_whose_filter_matches() {
         for tag in [0u16, 1, 5, 7, 8, 0x1234, 0xFFF8, 0xFFFF] {
-            // Pairs 0..8 occupied with filters 0..8, pairs 8..14 unoccupied
+            // Pairs 0..8 occupied with filters 0..8, pairs 8..13 unoccupied
             // but with stale filter bits equal to the tag's residue.
             let mut control = 0;
             for pair in 0..8 {
@@ -658,20 +753,20 @@ mod tests {
             }
             let pairs: Vec<usize> = lane_pairs(candidate_lanes(control, tag)).collect();
             assert_eq!(pairs, vec![(tag & 0b111) as usize], "tag {tag:#x}");
-            // Reserved bits do not disturb the compare.
+            // The form and the reserved bits do not disturb the compare.
             let pairs: Vec<usize> =
-                lane_pairs(candidate_lanes(control | 0xFF << 56, tag)).collect();
+                lane_pairs(candidate_lanes(control | 0xFFF << 52, tag)).collect();
             assert_eq!(pairs, vec![(tag & 0b111) as usize]);
         }
         // Every occupied pair with the residue is a candidate, in order.
         let mut control = 0;
-        for pair in [1usize, 4, 13] {
+        for pair in [1usize, 4, 12] {
             control = control_with(control, pair, 0x0D);
         }
         control = control_with(control, 6, 0x0C);
         assert_eq!(
             lane_pairs(candidate_lanes(control, 0xAD)).collect::<Vec<_>>(),
-            vec![1, 4, 13]
+            vec![1, 4, 12]
         );
         assert_eq!(
             lane_pairs(candidate_lanes(control, 0x04)).collect::<Vec<_>>(),
@@ -682,44 +777,45 @@ mod tests {
         // Clearing a pair removes it from the candidates.
         assert_eq!(
             lane_pairs(candidate_lanes(control_without(control, 4), 0xAD)).collect::<Vec<_>>(),
-            vec![1, 13]
+            vec![1, 12]
         );
     }
 
-    /// A pair is one 8-byte word; the bucket fits the control word, the
-    /// link and fourteen pairs in 128 bytes at the pinned offsets.
+    /// A pair is one 4-byte word; the bucket fits the control word, the
+    /// link and thirteen pairs in 64 bytes, one cache line, at the pinned
+    /// offsets.
     #[test]
     fn layout_matches_the_contract_and_a_wrong_layout_is_refused() {
-        assert_eq!(std::mem::size_of::<Pair>(), 8);
+        assert_eq!(std::mem::size_of::<Pair>(), 4);
         assert_eq!(std::mem::size_of::<Identity>(), 8);
         assert_eq!(verify_layout(BucketLayout::ACTUAL), Ok(()));
         assert_eq!(BucketLayout::ACTUAL, BucketLayout::EXPECTED);
-        assert_eq!(BucketLayout::EXPECTED.pair(13), 120);
+        assert_eq!(BucketLayout::EXPECTED.pair(12), 60);
         // The compiler's numbers, read back independently through pointers.
         let bucket = Bucket::empty();
         let base = &bucket as *const Bucket as usize;
         assert_eq!(base % 64, 0);
         assert_eq!(&bucket.control as *const AtomicU64 as usize - base, 0);
-        assert_eq!(&bucket.next as *const AtomicUsize as usize - base, 8);
-        assert_eq!(bucket.pairs.len(), 14);
+        assert_eq!(&bucket.next as *const AtomicU32 as usize - base, 8);
+        assert_eq!(bucket.pairs.len(), 13);
         for (index, pair) in bucket.pairs.iter().enumerate() {
-            assert_eq!(pair as *const Pair as usize - base, 16 + 8 * index);
+            assert_eq!(pair as *const Pair as usize - base, 12 + 4 * index);
             assert_eq!(
-                &pair.word as *const AtomicU64 as usize - base,
-                16 + 8 * index
+                &pair.word as *const AtomicU32 as usize - base,
+                12 + 4 * index
             );
         }
-        assert_eq!(std::mem::size_of_val(&bucket), 128);
+        assert_eq!(std::mem::size_of_val(&bucket), 64);
         assert_eq!(bucket.control.load(Ordering::Relaxed) & OCCUPANCY_MASK, 0);
         assert_eq!(
-            OverflowLink::decode(bucket.next.load(Ordering::Relaxed)),
+            OverflowLink::decode(bucket.next.load(Ordering::Relaxed) as usize),
             None
         );
 
         // Every field that could drift is refused on its own.
         let wrong = [
             BucketLayout {
-                size: 64,
+                size: 128,
                 ..BucketLayout::EXPECTED
             },
             BucketLayout {
@@ -748,37 +844,105 @@ mod tests {
         }
     }
 
-    /// The word holds the tag in bits 0..16, the incarnation's low bits in
-    /// 16..32 and the slot in 32..64, and every word decodes to the identity
-    /// it was packed from.
+    /// Under form 0 a word holds the slot in bits 0..19 and the tag's bits
+    /// 3..16 above them, and the lane the tag's low three bits. Under form 2,
+    /// the form of 1,835,072 slots, the slot takes bits 0..21, the word the
+    /// tag's bits 3..14, and the tag's top two bits are those of the product
+    /// of its low fourteen with 0x9E37. The words and the tags are worked by
+    /// hand.
     #[test]
-    fn a_pair_word_packs_tag_incarnation_bits_and_slot_at_fixed_bits() {
+    fn a_pair_word_packs_the_slot_below_the_tag_bits_its_lane_lacks() {
         use crate::storage::SlotIndex;
-        let id = AllocationId::new(SlotIndex(0x1234_5678), 0xABCD_9876);
-        let identity = Identity::new(0xBEEF, id);
-        assert_eq!(
-            identity,
-            Identity {
-                tag: 0xBEEF,
-                incarnation_low: 0x9876,
-                slot: 0x1234_5678,
-            }
-        );
-        assert_eq!(identity.pack(), 0x1234_5678_9876_BEEF);
-        for word in [0, u64::MAX, 0x1234_5678_9876_BEEF, 1 << 63, 1 << 16] {
-            assert_eq!(Identity::unpack(word).pack(), word);
+        assert_eq!(PairForm::of(0), PairForm(0));
+        assert_eq!(PairForm::of(1), PairForm(0));
+        assert_eq!(PairForm::of(1 << 19), PairForm(0));
+        assert_eq!(PairForm::of((1 << 19) + 1), PairForm(1));
+        assert_eq!(PairForm::of(1_835_072), PairForm(2));
+        assert_eq!(PairForm::of(1 << 21), PairForm(2));
+        assert_eq!(PairForm::of((1 << 31) - 2), PairForm(12));
+        // Form 0 keeps every bit of the tag.
+        for bits in [0u16, 1, 0xBEEF, 0x8000, 0xFFFF] {
+            assert_eq!(PairForm(0).tag(bits), bits);
         }
-        let bucket = Bucket::empty();
-        bucket.publish_pair(13, 0, 0xBEEF, id);
-        assert_eq!(
-            bucket.pairs[13].word.load(Ordering::Relaxed),
-            identity.pack()
-        );
-        assert_eq!(
-            bucket.control.load(Ordering::Relaxed),
-            control_with(0, 13, 0xBEEF)
-        );
-        assert_eq!(control_with(0, 13, 0xBEEF), 0b1111 << 52);
+        // 0x3EEF * 0x9E37 = 652,543,833 = 9,957 * 65,536 + 0x0759, whose top
+        // two bits are clear; 1 * 0x9E37 has bit 15 set and bit 14 clear;
+        // 0x3FFF * 0x9E37 = 663,560,649 = 10,125 * 65,536 + 0x21C9, whose top
+        // two bits are clear.
+        assert_eq!(PairForm(2).tag(0xBEEF), 0x3EEF);
+        assert_eq!(PairForm(2).tag(0x0001), 0x8001);
+        assert_eq!(PairForm(2).tag(0xFFFF), 0x3FFF);
+        // The top bits follow the stored ones alone.
+        assert_eq!(PairForm(2).tag(0x7EEF), PairForm(2).tag(0xBEEF));
+
+        let rows = [
+            // (form, tag, slot, word): 0xBEEF >> 3 = 0x17DD, and 0x17DD << 19
+            // = 0xBEE8_0000; 0x3EEF >> 3 = 0x07DD, and 0x07DD << 21 =
+            // 0xFBA0_0000; 0x8001 >> 3 = 0x1000, whose bit 12 a shift by 21
+            // drops.
+            (PairForm(0), 0xBEEFu16, 0x0005_4321u32, 0xBEED_4321u32),
+            (PairForm(0), 0xFFFF, 0x0007_FFFF, 0xFFFF_FFFF),
+            (PairForm(0), 0x0007, 0, 0),
+            (PairForm(2), 0x3EEF, 0x001F_FFFF, 0xFBBF_FFFF),
+            (PairForm(2), 0x8001, 0x0010_0000, 0x0010_0000),
+        ];
+        for (form, tag, slot, word) in rows {
+            let bucket = Bucket::empty_of(form);
+            let empty = bucket.control.load(Ordering::Relaxed);
+            assert_eq!(empty, u64::from(form.0) << 52);
+            let id = AllocationId::new(SlotIndex(slot as usize), 0xABCD_9876);
+            bucket.publish_pair(12, empty, tag, id);
+            assert_eq!(bucket.pairs[12].word.load(Ordering::Relaxed), word);
+            let control = bucket.control.load(Ordering::Relaxed);
+            assert_eq!(control, empty | (1 | u64::from(tag & 7) << 1) << 48);
+            assert_eq!(
+                bucket.identity_at(12, control, Ordering::Relaxed),
+                Identity { tag, slot }
+            );
+        }
+    }
+
+    /// Over seeded forms, tags and slots, a published pair reads back as the
+    /// tag and the slot it was published under, beside a neighbour of the
+    /// greatest slot and tag bits of the form, which shares no bit with it.
+    #[test]
+    fn a_published_pair_reads_back_its_tag_and_slot_under_every_form() {
+        use crate::storage::SlotIndex;
+        use crate::storage::seeded::SplitMix64;
+        let mut rng = SplitMix64::new(11);
+        for _ in 0..4096 {
+            let form = PairForm(rng.below(13) as u32);
+            let most = (1u32 << (SLOT_BITS + form.0)) - 1;
+            let tag = form.tag(rng.next_u64() as u16);
+            let slot = rng.next_u64() as u32 & most;
+            let pair = rng.below(PAIRS as u64 - 1) as usize;
+            let bucket = Bucket::empty_of(form);
+            let control = bucket.control.load(Ordering::Relaxed);
+            let filled = AllocationId::new(SlotIndex(most as usize), 1);
+            let full = form.tag(u16::MAX >> form.0);
+            bucket.publish_pair(pair + 1, control, full, filled);
+            let control = bucket.control.load(Ordering::Relaxed);
+            let id = AllocationId::new(SlotIndex(slot as usize), 7);
+            bucket.publish_pair(pair, control, tag, id);
+            let control = bucket.control.load(Ordering::Relaxed);
+            assert_eq!(PairForm::carried(control), form);
+            assert_eq!(
+                bucket.identity_at(pair, control, Ordering::Relaxed),
+                Identity { tag, slot },
+                "{form:?}"
+            );
+            assert_eq!(
+                bucket.identity_at(pair + 1, control, Ordering::Relaxed),
+                Identity {
+                    tag: full,
+                    slot: most
+                }
+            );
+            // A tag that differs in one stored bit names neither pair.
+            let other = form.tag(tag ^ 1 << rng.below(u64::from(16 - form.0)));
+            if other != full {
+                assert_eq!(bucket.peek_slot(other), None, "{form:?}");
+            }
+        }
     }
 
     fn old_decoding(control: u64, tag: u16) -> (Vec<usize>, Option<usize>, Vec<usize>) {
@@ -798,7 +962,7 @@ mod tests {
     /// selection uses occupied lanes.
     #[test]
     fn existing_lane_values_decode_unchanged_and_a_pending_lane_is_held() {
-        for pair in [0, 5, 13] {
+        for pair in [0, 5, 12] {
             for value in 0..16u64 {
                 let mut control = control_with(0, (pair + 1) % PAIRS, 0x3);
                 control |= value << (pair as u32 * LANE_BITS);
@@ -875,7 +1039,7 @@ mod tests {
         assert!(!bucket.reserve_pair(0, 0x45, id));
         assert_eq!(bucket.control.load(Ordering::Relaxed), control);
         assert_eq!(
-            Identity::unpack(bucket.pairs[0].word.load(Ordering::Relaxed)),
+            bucket.identity_at(0, control, Ordering::Relaxed),
             Identity::new(0x21, AllocationId::new(SlotIndex(1), 1))
         );
         assert!(bucket.reserve_pair(1, 0x45, id));
@@ -886,9 +1050,17 @@ mod tests {
         assert_eq!(occupied(reserved).collect::<Vec<_>>(), vec![0]);
         assert_eq!(candidate_lanes(reserved, 0x45), 0);
         assert!(!bucket.cancel_pair(0));
-        assert_eq!(bucket.activate_pair(2), None);
+        assert!(!bucket.activate_pair(2, 0x45));
         assert_eq!(bucket.control.load(Ordering::Relaxed), reserved);
-        assert_eq!(bucket.activate_pair(1), Some(0x45));
+        // The pending pair names its slot, and its word carries the tag's
+        // bits above the lane's: 0x45 and 0x47 share them, 0x4D does not.
+        assert!(bucket.names_pending(1, None, 9));
+        assert!(bucket.names_pending(1, Some(0x45), 9));
+        assert!(bucket.names_pending(1, Some(0x47), 9));
+        assert!(!bucket.names_pending(1, Some(0x4D), 9));
+        assert!(!bucket.names_pending(1, None, 8));
+        assert!(!bucket.names_pending(0, None, 1) && !bucket.names_pending(2, None, 0));
+        assert!(bucket.activate_pair(1, 0x45));
         let active = bucket.control.load(Ordering::Relaxed);
         assert_eq!(active, control_with(control, 1, 0x45));
         assert_eq!(
@@ -896,10 +1068,11 @@ mod tests {
             vec![1]
         );
         assert_eq!(
-            Identity::unpack(bucket.pairs[1].word.load(Ordering::Relaxed)),
+            bucket.identity_at(1, active, Ordering::Relaxed),
             Identity::new(0x45, id)
         );
-        assert_eq!(bucket.activate_pair(1), None);
+        assert!(!bucket.names_pending(1, None, 9));
+        assert!(!bucket.activate_pair(1, 0x45));
         assert!(!bucket.cancel_pair(1));
         assert_eq!(bucket.control.load(Ordering::Relaxed), active);
         // A second reservation, cancelled: the lane frees once.
@@ -909,7 +1082,7 @@ mod tests {
         assert_eq!(cancelled, active);
         assert_eq!(first_free(cancelled), Some(2));
         assert!(!bucket.cancel_pair(2));
-        assert_eq!(bucket.activate_pair(2), None);
+        assert!(!bucket.activate_pair(2, 0x45));
     }
 
     #[test]
@@ -924,7 +1097,7 @@ mod tests {
         publish(0, 0x21, slot(1));
         assert!(bucket.reserve_pair(1, 0x45, slot(2)));
         publish(2, 0x13, slot(3));
-        assert_eq!(bucket.activate_pair(1), Some(0x45));
+        assert!(bucket.activate_pair(1, 0x45));
         assert!(bucket.reserve_pair(3, 0x45, slot(4)));
         publish(4, 0x37, slot(5));
         assert!(bucket.cancel_pair(3));
@@ -938,8 +1111,8 @@ mod tests {
     /// lane filter equals the tag's low three bits, and among them the pair
     /// word's full tag decides. A pending pair and a cleared pair hold a
     /// word that carries the tag under an unoccupied lane, so the answer
-    /// stays with the occupied pairs. The slot is bits 32..64 of the pair
-    /// word, whatever the incarnation bits beside it hold.
+    /// stays with the occupied pairs. The slot is the word's low 19 bits,
+    /// whatever the slot's incarnation.
     #[test]
     fn peek_slot_names_the_lowest_occupied_pair_that_carries_the_tag() {
         use crate::storage::SlotIndex;
@@ -964,17 +1137,17 @@ mod tests {
         assert_eq!(bucket.peek_slot(TAG), None);
         assert!(bucket.reserve_pair(1, TAG, slot(11)));
         assert_eq!(bucket.peek_slot(TAG), None);
-        publish(3, TAG, slot(0x7FFF_0003));
+        publish(3, TAG, slot(0x0007_0003));
         publish(5, TAG, slot(15));
-        assert_eq!(bucket.peek_slot(TAG), Some(0x7FFF_0003));
+        assert_eq!(bucket.peek_slot(TAG), Some(0x0007_0003));
         assert_eq!(bucket.peek_slot(OTHER), Some(10));
         bucket.clear(3);
         assert_eq!(
-            Identity::unpack(bucket.pairs[3].word.load(Ordering::Relaxed)),
-            Identity::new(TAG, slot(0x7FFF_0003))
+            bucket.pairs[3].word.load(Ordering::Relaxed),
+            0x0007_0003 | u32::from(TAG >> 3) << 19
         );
         assert_eq!(bucket.peek_slot(TAG), Some(15));
-        assert_eq!(bucket.activate_pair(1), Some(TAG));
+        assert!(bucket.activate_pair(1, TAG));
         assert_eq!(bucket.peek_slot(TAG), Some(11));
     }
 
@@ -982,11 +1155,19 @@ mod tests {
     fn links_encode_index_plus_one_and_refuse_the_unencodable_index() {
         assert_eq!(OverflowLink::NONE.raw(), 0);
         assert_eq!(OverflowLink::decode(0), None);
-        for index in [0, 1, 7, usize::MAX - 1] {
+        for index in [0, 1, 7, u32::MAX as usize - 1] {
             let link = OverflowLink::encode(index).unwrap();
             assert_eq!(link.raw(), index + 1);
             assert_eq!(OverflowLink::decode(link.raw()), Some(index));
         }
+        assert_eq!(
+            OverflowLink::encode(u32::MAX as usize),
+            Err(UnencodableLink)
+        );
         assert_eq!(OverflowLink::encode(usize::MAX), Err(UnencodableLink));
+        // A bucket stores the link in its 32-bit word.
+        let bucket = Bucket::empty();
+        bucket.link(OverflowLink::encode(u32::MAX as usize - 1).unwrap());
+        assert_eq!(bucket.next.load(Ordering::Relaxed), u32::MAX);
     }
 }

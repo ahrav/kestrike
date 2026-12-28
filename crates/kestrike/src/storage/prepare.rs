@@ -26,10 +26,10 @@
 //! its summary's line hinted. Then position `i + STAGE`'s summary, hinted
 //! `DEPTH - STAGE` lookups earlier, is read. When it excludes the key's tag,
 //! the key's search ends at the summary and so does its lookahead; when it
-//! admits the tag, both lines of its base bucket are hinted,
-//! so those misses overlap the `STAGE`
-//! lookups before it. The two bucket lines hold the control word, link and
-//! all fourteen pairs. Last, the lookahead reads position `i + PEEK`'s base
+//! admits the tag, the line of its base bucket is hinted,
+//! so that miss overlaps the `STAGE`
+//! lookups before it. The bucket's line holds the control word, link and
+//! all thirteen pairs. Last, the lookahead reads position `i + PEEK`'s base
 //! bucket, hinted `STAGE - PEEK` lookups earlier, for the pair that carries
 //! the key's tag, and issues read hints for the three lines a hit loads for
 //! the slot that pair names: the slot's record, record generation and
@@ -517,10 +517,8 @@ fn peek(pool: &Pool, next: &Entry<'_>) {
     }
 }
 
-/// The hint requests both lines of `next`'s base bucket for reading.
+/// The hint requests the line of `next`'s base bucket for reading.
 #[inline(always)]
 fn hint_search(next: &Entry<'_>) {
-    let first = std::ptr::from_ref(next.start).cast::<u8>();
-    hint_read(first);
-    hint_read(first.wrapping_add(size_of::<Bucket>() / 2));
+    hint_read(std::ptr::from_ref(next.start).cast::<u8>());
 }
