@@ -33,8 +33,8 @@ fn host(meminfo: &str) -> (Fixture, PathBuf) {
     (fixture, locks)
 }
 
-fn unbound(_: u32) -> io::Result<()> {
-    Ok(())
+fn unbound(_: u32) -> io::Result<Option<io::Error>> {
+    Ok(None)
 }
 
 fn seated(
@@ -724,7 +724,7 @@ fn a_start_that_no_free_processor_meets_or_that_is_permitted_one_is_refused_with
     let bound = RefCell::new(Vec::new());
     let bind = |processor: u32| {
         bound.borrow_mut().push(processor);
-        Ok(())
+        Ok(None)
     };
     let seating = Seating {
         permitted: &[1, 0, 1],
@@ -806,7 +806,7 @@ fn the_bind_runs_under_the_table_s_lock_ahead_of_the_entry_and_a_refused_bind_le
         let lock = File::options().write(true).open(locks.join(TABLE_LOCK))?;
         let held = matches!(lock.try_lock(), Err(TryLockError::WouldBlock));
         seen.borrow_mut().push((processor, held, names(&locks)));
-        Ok(())
+        Ok(None)
     };
     let seating = Seating {
         permitted: &[4, 9],
@@ -840,6 +840,41 @@ fn the_bind_runs_under_the_table_s_lock_ahead_of_the_entry_and_a_refused_bind_le
     );
     assert_eq!(kind(refused), ("bind", ErrorKind::PermissionDenied));
     assert_eq!(names(&locks), ["budgets.0", TABLE_LOCK]);
+}
+
+#[test]
+fn a_bind_whose_memory_policy_the_kernel_refused_seats_the_owner_and_its_seat_says_the_refusal_once()
+ {
+    let (fixture, locks) = host("MemTotal: 8 kB\n");
+    let host = &fixture.host;
+    let seating = Seating {
+        permitted: &[0, 1],
+        standing: AWAY,
+        controller: None,
+        arena: ARENA,
+        bind: &|_| Ok(Some(io::Error::from_raw_os_error(libc::EPERM))),
+    };
+    let a = OwnerBudgets::enter(host, &locks, Path::new(A), 1, &seating);
+    let a = a.expect("a start whose memory policy the kernel refused");
+    assert_eq!(a.seat().processor(), 1);
+    assert_eq!(
+        a.seat().said()[1..],
+        [
+            "the owner's thread keeps the memory policy it had: the kernel refused MPOL_LOCAL (Operation \
+             not permitted (os error 1)); the start goes on, and where kernel.numa_balancing is on the \
+             kernel walks this owner's memory on its threads"
+        ],
+        "a start that says nothing of a refused memory policy, or says it twice"
+    );
+    assert_eq!(names(&locks), ["budgets.0", TABLE_LOCK]);
+    let b = seated(host, &locks, B, &[0, 1], None).expect("the last free processor");
+    assert_eq!(b.seat().processor(), 0);
+    assert_eq!(
+        b.seat().said().len(),
+        1,
+        "a memory policy the kernel took adds a line: {:?}",
+        b.seat().said()
+    );
 }
 
 #[test]

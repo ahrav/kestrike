@@ -238,6 +238,18 @@ higher than each of the four allows on the host:
 - the volume attachments of the instance type;
 - its memory, at what the list above gives one role.
 
+An owner sets one thing for its own threads and writes nothing to the host.
+Where its polling thread takes its CPU, the thread sets its memory policy to
+`MPOL_LOCAL` (`CpuSet::seat_current` in
+`crates/kestrike/src/storage/volume/cpus.rs`), and each thread it starts
+afterwards, its recovery helpers among them, inherits that policy. The
+kernel's automatic NUMA balancing walks a process's memory on that process's
+threads, and under this policy the walk skips every mapping that has no
+policy of its own; the hugepages an owner binds to its node keep that
+binding. So `kernel.numa_balancing` may stay as the image has it, and no
+`sysctl` is written for an owner. A start whose kernel refuses the policy
+says so in one line on standard error and serves under the policy it had.
+
 This page sizes a host's network interfaces and no bandwidth: no document
 states a figure for the network traffic of a role.
 
