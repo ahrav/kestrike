@@ -10227,3 +10227,84 @@ fn a_turn_that_starts_with_more_open_runs_than_its_write_allowance_submits_one_a
         }
     }
 }
+
+/// Three hits of one published object, one behind another, each retired at its outcome and left twenty turns to settle, under the link's return schedule `release`. Each entry holds a hit's outcome and whether its bytes are the object's; the census and the read buffers in custody are read behind the third.
+fn three_hits_one_behind_another(
+    release: super::link::TxRelease,
+) -> (Vec<(Option<Outcome>, bool)>, u32, u32, u32) {
+    let object = payload(1_000, 33);
+    let storage = storage(8);
+    let buffers = arena(8);
+    let receive = pool();
+    let client_pool = pool();
+    let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
+    let (client_end, owner_end, net) = network(64, 8384, 33, [Faults::default(); 2]);
+    net.borrow_mut().set_tx_release(release);
+    let (mut owner, control) = start(
+        &storage,
+        &buffers,
+        &receive,
+        &[(key(1), 10, &object)],
+        vec![owner_end],
+    );
+    let mut client = client(0, &client_pool, &releases, client_end);
+    let nets = [net];
+    let mut turn = open(&mut client, &mut owner, &control, &nets, 0);
+    let mut ends = Vec::new();
+    for _ in 0..3 {
+        let id = client
+            .get(key(1), 64, 1 << 20, turn * 100, 30_000_000)
+            .unwrap();
+        let mut bytes = Vec::new();
+        turn = drive(
+            &mut [&mut client],
+            &mut owner,
+            &control,
+            &nets,
+            turn,
+            2_000,
+            |clients| {
+                collect(clients[0], id, &mut bytes);
+                clients[0].outcome(id).is_some()
+            },
+        );
+        collect(&mut client, id, &mut bytes);
+        ends.push((client.outcome(id), bytes == object));
+        assert!(client.retire(id));
+        turn = drive(
+            &mut [&mut client],
+            &mut owner,
+            &control,
+            &nets,
+            turn,
+            20,
+            |_| false,
+        );
+    }
+    let census = owner.census();
+    (ends, census.active, census.draining, read_custody(&buffers))
+}
+
+/// The control of the case below: with each return at its datagram's delivery the three hits end `Complete`.
+#[test]
+fn three_hits_one_behind_another_complete_with_returns_at_delivery() {
+    let (ends, active, draining, custody) =
+        three_hits_one_behind_another(super::link::TxRelease::AtDelivery);
+    assert_eq!(
+        ends,
+        [(Some(Outcome::Complete), true); 3],
+        "{active} active and {draining} draining records, {custody} of 8 read buffers in custody"
+    );
+}
+
+/// While the link withholds every return, the peer holds no live request at each GET and the arena of eight buffers has room for each read, so each hit ends `Complete`. The wrong form keeps an ended GET in the peer's share of two while the link holds its fragment and refuses the third GET `RequestPressure`.
+#[test]
+fn a_get_behind_ended_hits_completes_while_the_link_holds_their_fragments() {
+    let (ends, active, draining, custody) =
+        three_hits_one_behind_another(super::link::TxRelease::Withheld);
+    assert_eq!(
+        ends,
+        [(Some(Outcome::Complete), true); 3],
+        "each hit ends Complete with its bytes: {active} active and {draining} draining records, {custody} of 8 read buffers in custody"
+    );
+}
