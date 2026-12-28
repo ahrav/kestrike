@@ -13597,6 +13597,16 @@
           ]
         },
         {
+          "id": "aarch64-polyval-crc",
+          "kind": "isa",
+          "tests": [
+            "net::data_hash_tests::the_joined_kernel_runs_and_matches_the_references"
+          ],
+          "witnesses": [
+            "^isa: polyval-crc ran [1-9][0-9]* times; aarch64 neon=true aes=true sha3=true crc=true$"
+          ]
+        },
+        {
           "id": "aarch64-hmac-quad",
           "kind": "isa",
           "tests": [
