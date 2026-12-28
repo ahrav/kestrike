@@ -1430,6 +1430,28 @@ fn a_failed_network_step_keeps_the_record_for_a_retry() {
 
 /// Release waits through settling intervals for the ENI's device to return under its MAC before restoring its network state.
 #[test]
+fn a_release_over_a_record_of_format_5_restores_each_recorded_device_and_removes_the_record() {
+    let fixture = Fixture::new(4096);
+    let binder = new_binder(&fixture);
+    let written = bind_eni(&binder, Some(VOLUME), &FakeMetadata::new()).unwrap();
+    let record = mappings_path(&fixture.state_dir());
+    let text = fs::read_to_string(&record).unwrap();
+    let rest = text
+        .strip_prefix("format=4\n")
+        .expect("the writer's format line");
+    let marked = format!("format=5\n{rest}nvme.mark=4711\neni.mark=4712\n");
+    fs::write(&record, marked).unwrap();
+    let read = Mappings::read(&record).unwrap();
+    assert_eq!((&read.nvme, &read.eni), (&written.nvme, &written.eni));
+    assert!(read.marks.nvme.is_some() && read.marks.eni.is_some());
+    assert_eq!(observed(&fixture, BDF).0.as_deref(), Some("vfio-pci"));
+    binder.release(&[]).unwrap();
+    assert_eq!(observed(&fixture, BDF).0.as_deref(), Some("nvme"));
+    assert_eq!(observed(&fixture, ENI_BDF).0.as_deref(), Some("ena"));
+    assert!(!record.exists());
+}
+
+#[test]
 fn release_waits_for_the_eni_device_to_return() {
     let fixture = Fixture::new(4096);
     let binder = new_binder(&fixture);

@@ -802,7 +802,11 @@ fn a_rollout_onto_a_sealed_writer_and_its_rollback_are_admitted_beside_readers_o
 fn a_start_and_a_rollback_across_the_mappings_step_from_3_to_4_are_refused_in_both_directions() {
     let family = Family::Mappings;
     let current = FormatSet::current();
-    assert_eq!(current.versions(family), Versions::one(4));
+    let reader = Versions {
+        reads: (4, 5),
+        writes: (4, 4),
+    };
+    assert_eq!(current.versions(family), reader);
     let earlier = with_row(current, family, Versions::one(3));
     let (ok, no) = (Decision::Accepted, Decision::Refused(Reason::Incompatible));
     let (onto, back): (Make, Make) = (|release| start(A, release), super::baseline::rollback_of);
@@ -1745,6 +1749,7 @@ fn each_row_of_the_format_table_holds_its_codec_s_version() {
             Family::Link => wide(crate::host::link::READS),
             Family::Report => wide(report::READS),
             Family::VolumeRecord => (range.0, records::LIMITS_VERSION.into()),
+            Family::Mappings => crate::bind::MAPPINGS_READS,
             _ => range,
         };
         let range = match family {
