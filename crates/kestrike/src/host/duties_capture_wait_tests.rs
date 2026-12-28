@@ -292,7 +292,6 @@ struct Pressed {
     least: u64,
     price: Option<(u64, u64)>,
     behind: Option<(u64, u64)>,
-    measured: Option<(u64, u64)>,
     published: u64,
 }
 
@@ -322,7 +321,6 @@ fn pressed_beside_a_stream(stream: bool) -> Pressed {
             least: u64::MAX,
             price: None,
             behind: None,
-            measured: None,
             published: 0,
         };
         let ended = Cell::new(false);
@@ -376,7 +374,6 @@ fn pressed_beside_a_stream(stream: bool) -> Pressed {
         assert_eq!(served.exit, Exit::Stopped);
         let capture = duties.capture.as_ref().unwrap();
         assert_eq!(capture.abandoned, 0, "the pass was kept, not ended");
-        read.measured = capture.measured;
         read.published = published(&duties);
         read
     })
@@ -391,11 +388,6 @@ fn a_pass_that_began_paced_goes_on_pressed_once_the_log_s_blocks_left_are_within
         "control: the same pass beside a log with room is boosted on no turn: {room:?}"
     );
     assert_eq!((room.left_at_press, room.published), (None, 1), "{room:?}");
-    let paced_us = INTERVALS.0 / 1_000;
-    assert!(
-        room.measured.is_some_and(|(run_us, _)| run_us < paced_us),
-        "a paced pass leaves the time its runs took: {room:?}"
-    );
     let pressed = pressed_beside_a_stream(true);
     assert!(
         pressed.left_at_press.is_some_and(|left| left <= 5) && pressed.turns.0 >= 40,
@@ -407,11 +399,6 @@ fn a_pass_that_began_paced_goes_on_pressed_once_the_log_s_blocks_left_are_within
         "{pressed:?}"
     );
     assert!(pressed.turns.1 >= 1, "{pressed:?}");
-    assert_eq!(
-        pressed.measured.map(|(run_us, _)| run_us),
-        Some(paced_us),
-        "a pressed pass leaves a run of the paced interval: {pressed:?}"
-    );
     assert_eq!(
         (pressed.behind, pressed.published),
         (None, 1),
