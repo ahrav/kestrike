@@ -39,13 +39,13 @@ pub(super) fn climbed<E>(
         if depth < DEPTH_MAX {
             most = rung(2 * depth, queues)?;
             if rises(rate, most) {
-                (depth, rate, repeats) = (2 * depth, most, 0);
+                (depth, rate) = (2 * depth, most);
                 continue;
             }
         }
-        let trials = if both_halves(2 * queues) { 1 } else { 2 };
-        for trial in 1..=trials {
-            let more = queues << trial;
+        let (mut more, mut last) = (queues, rate);
+        loop {
+            more *= 2;
             if more > queues_max {
                 return Ok(Bound::Unsettled(match depth < DEPTH_MAX {
                     true => "processors",
@@ -53,14 +53,17 @@ pub(super) fn climbed<E>(
                 }));
             }
             let wider = rung(depth, more)?;
-            if rises(rate, wider) {
-                (queues, rate, repeats) = (more, wider, 0);
+            if rises(rate.min(last), wider) {
+                (queues, rate) = (more, wider);
                 continue 'climb;
             }
-            most = most.max(wider);
+            (most, last) = (most.max(wider), wider);
+            if both_halves(more) || (more == 4 * queues && !both_halves(queues_max)) {
+                break;
+            }
         }
         let held = rung(depth, queues)?;
-        if rises(held, most) {
+        if rises(held, most) || rises(rate, held) {
             if repeats == REPEATS_MAX {
                 return Ok(Bound::Unsettled("repeats"));
             }
@@ -74,14 +77,12 @@ pub(super) fn climbed<E>(
         if rises(traded, held) {
             return Ok(Bound::Unsettled("depth"));
         }
-        (depth, queues, rate, repeats) = (DEPTH_MAX / 2, 2 * queues, traded, 0);
+        (depth, queues, rate) = (DEPTH_MAX / 2, 2 * queues, traded);
     }
 }
 
-pub(super) fn least_in_flight(rungs: &[(u64, u64)], rate: u64) -> Option<u64> {
-    let holds =
-        |(_, each): &&(u64, u64)| u128::from(*each) * 100 >= u128::from(rate) * PLATEAU_PERCENT;
-    rungs.iter().filter(holds).map(|(flight, _)| *flight).min()
+pub(super) fn holds(ceiling: u64, rate: u64) -> bool {
+    u128::from(rate) * 100 >= u128::from(ceiling) * PLATEAU_PERCENT
 }
 
 /// `settled` tests the steady state of the SNIA Solid State Storage Performance Test Specification
@@ -118,7 +119,7 @@ pub(super) struct Settling {
 }
 
 pub(super) fn overwritten<E>(
-    (least, most): (Duration, Duration),
+    (runs_least, most): (usize, Duration),
     mut run: impl FnMut() -> Result<Overwrite, E>,
 ) -> Result<Settling, E> {
     let mut runs = Vec::new();
@@ -132,7 +133,7 @@ pub(super) fn overwritten<E>(
         let rates: Vec<_> = drives
             .map(|at| last.each_ref().map(|run| run.rates[at]))
             .collect();
-        let settled = took >= least && rates.iter().all(settled);
+        let settled = runs.len() >= runs_least && took <= most && rates.iter().all(settled);
         if settled || took >= most {
             return Ok(Settling {
                 settled,

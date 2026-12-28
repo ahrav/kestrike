@@ -20,10 +20,11 @@ fn a_workload_s_split_is_the_standing_job_file_s_and_its_payload_the_objects_own
         split.blocks,
         blocks.map(|(key, value)| (key, value.to_owned()))
     );
-    assert_eq!(
-        split.payload(8192 + 8192 + 16384 + 241_664),
-        8192 + 8076 + 15743 + 241_011
-    );
+    let drawn = 8192 + 8192 + 16384 + 241_664;
+    assert_eq!(split.payload(&[drawn]), 8192 + 8076 + 15743 + 241_011);
+    // Objects of 8,192 and 8,076 bytes have equal weights and share the 8 KiB requests.
+    assert_eq!(split.payload(&[16_384, 0, 0]), 8192 + 8076);
+    assert_eq!(split.payload(&[0, 16_384, 241_664]), 15743 + 241_011);
 }
 
 #[test]
