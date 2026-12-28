@@ -117,11 +117,11 @@ fn the_shipped_provider_s_arguments_and_contract_are_the_soak_s() {
     let cell = include_str!("../cell/binding.rs");
     let opens = "SegmentV2::open_waiting(\n        segment,\n        marker,\n        CLOCK.scale,\n        \
                  CLOCK_READ_ATTEMPTS,\n        CLOCK_BRACKET_NS,\n        crate::storage::portable::START_WAIT,\n        \
-                 || false,\n        CLOCK.max_uncertainty_ns,\n    )";
+                 stopped,\n        CLOCK.max_uncertainty_ns,\n    )";
     assert_eq!(cell.matches("SegmentV2::open_waiting(").count(), 1);
     assert!(cell.contains(opens), "the cell's open");
     let own = include_str!("clock.rs");
-    let through = "super::super::cell::binding::segment_at(segment, marker)?";
+    let through = "super::super::cell::binding::segment_at(segment, marker, &|| false)?";
     assert_eq!(own.matches("SegmentV2::open_waiting(").count(), 0);
     assert_eq!(
         own.matches(through).count(),
