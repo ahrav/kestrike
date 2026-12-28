@@ -914,6 +914,16 @@ impl<P: Platform> Storage<P> {
             .map_or(0, |pool| pool.suffix_stamp.load(Ordering::Relaxed))
     }
 
+    /// Whether the tenure's suffix log has room for the records of `puts` PUTs
+    /// ([`SuffixLog::admits_puts`](super::recovery::suffix::SuffixLog::admits_puts)), read under one counted try of
+    /// the capture mutex; `None` where the try finds the mutex held or poisoned and during finalization, when the
+    /// room is unknown. A later change of the log can take the room behind this read, so a caller that admits by it
+    /// still takes the log's own refusal at its record.
+    pub(crate) fn suffix_admits(&self, puts: u32) -> Option<bool> {
+        self.with_suffix_counted(|log| log.admits_puts(u64::from(puts)))
+            .ok()
+    }
+
     pub(crate) fn members(&self) -> usize {
         self.live_pool()
             .map_or(0, |pool| pool.eligible.load(Ordering::Relaxed))

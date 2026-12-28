@@ -93,8 +93,13 @@ impl SuffixLimits {
     }
 }
 
+/// The blocks past its first that the widest record spans under either block write, computed once for the process:
+/// the search visits every fill of an open block.
 pub fn widest_span() -> u64 {
-    Packer::widest(BlockWrite::Atomic).max(Packer::widest(BlockWrite::Sealed)) as u64
+    static SPAN: std::sync::LazyLock<u64> = std::sync::LazyLock::new(|| {
+        Packer::widest(BlockWrite::Atomic).max(Packer::widest(BlockWrite::Sealed)) as u64
+    });
+    *SPAN
 }
 
 /// A tenure's suffix blocks not yet durable, of the queue bound, and the age in nanoseconds of the oldest one's first
@@ -514,6 +519,25 @@ impl SuffixLog {
 
     pub fn left((blocks, bytes): (u64, u64)) -> u64 {
         blocks.min(bytes.div_ceil(room() as u64))
+    }
+
+    /// The records of the widest body that [`record`](Self::record) admits from the head of an open log ahead of a
+    /// `Capacity` or a `Reserved` refusal. A record is admitted while its last block lies below the reserved end,
+    /// itself at most the capacity, and it moves the head by at most [`widest_span`] blocks, so `k` records fit
+    /// while `k` spans lie below the blocks left. The bytes left under `payload_cap()` count as blocks of payload, as
+    /// in [`left`](Self::left): a record of the widest body pays at most its span's blocks of payload.
+    pub fn widest_left(&self) -> u64 {
+        let blocks = self.reserved.saturating_sub(self.head);
+        Self::left((blocks, self.payload_left())).saturating_sub(1) / widest_span()
+    }
+
+    /// Whether an open log has room, ahead of its capacity and its reserved end, for the records of `puts` PUTs that
+    /// hold a place: a record of the widest body for each ([`widest_left`](Self::widest_left)), which holds a
+    /// publication's record of any shape and, in the blocks it leaves of that span, the removals that an eviction
+    /// for the PUT's units appends. The answer is of those ends alone: a log whose admission is closed reads `true`,
+    /// and refuses or leaves unrecorded each publication at the publication itself.
+    pub fn admits_puts(&self, puts: u64) -> bool {
+        self.open.is_none() || self.widest_left() >= puts
     }
 
     pub fn paid(&self) -> u64 {

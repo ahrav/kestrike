@@ -515,11 +515,13 @@ fn a_roll_that_comes_due_over_a_running_pass_waits_for_it_and_takes_its_publicat
     let [at_the_roll] = left.above_the_cut_at_each_start[..] else {
         panic!("one roll starts");
     };
+    // A PUT is granted while the log has room for a record of the widest body, five blocks, so the head can stand
+    // five blocks short of the margin when the roll starts.
     assert!(
-        reach - MARGIN <= at_the_roll && at_the_roll <= reach,
+        reach - MARGIN - 5 <= at_the_roll && at_the_roll <= reach,
         "the head above the record's cut at the roll's start, {at_the_roll}: the pass starts where its cut \
          lies half the region, {reach} blocks, under the bound, and the roll starts the margin ahead of the \
-         bound or above"
+         bound or above, less the five blocks that take no PUT"
     );
 }
 

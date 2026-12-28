@@ -703,7 +703,7 @@ In this engine, an upload that has offered a frame can spend its retries and rep
 | Wire status | Examples of causes with that status |
 | --- | --- |
 | 3 `Contended` | A busy gate, a spent work budget, a volume starting up, a superseded attempt, an invalidate covering the version, a coverage page that saturates behind the put's BEGIN, or a coverage page saturated in the owner's memory alone, with no write of it acknowledged |
-| 5 `ObjectPressure` | A suffix log that refuses publication, a full key chain, or a terminal shard |
+| 5 `ObjectPressure` | A suffix log that refuses publication; a suffix log whose room for the put's record, beside a record of each other put the owner holds, did not come within the wait of 60 ms, where the put ends ahead of its grant and the client has sent none of its bytes (a put of several extents ends so at its PREPARE, with no wait); a full key chain; or a terminal shard |
 | 9 `StoragePressure` | No free fill record on the key's index shard at the BEGIN; at the reservation no free object slot, or retired objects not yet returned that hold the volume's allowance of units; no free run for the payload, or a charge that would pass the clean reserve, within the wait of 60 ms; a full count of puts that wait for a free run; or a fragment whose write finds no buffer, no command slot or no budget; nothing is published, and a later put can pass |
 | 27 `AttemptExhausted` | An index shard whose fill serials are spent, or a BEGIN of a key whose coverage page the owner knows saturated |
 

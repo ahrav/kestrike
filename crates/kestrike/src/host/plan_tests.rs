@@ -1342,6 +1342,8 @@ thread_local! {
     /// The test sets the stage units for the tenure's first pass. The tenure records the pass's [`SlotRun`] here
     /// and stops at the pass's proof.
     static WHOLE_SLOT: Cell<Option<(u32, SlotRun)>> = const { Cell::new(None) };
+    /// The PUT report of the owner of the thread's last tenure, as its last turn left it.
+    static PUTS: Cell<Option<crate::net::PutReport>> = const { Cell::new(None) };
 }
 
 fn slot_run<'a, S: Store, L: WatermarkLog, D: Disk, T: crate::net::Datagrams<'a>>(
@@ -1920,6 +1922,7 @@ fn served<D: Disk, S: Store, L: WatermarkLog>(
                     now
                 },
                 |owner, now| {
+                    PUTS.set(Some(owner.put_report()));
                     let duties = duties.as_mut()?;
                     if store_us == 0 {
                         let exit = duties.turn(owner, now);
@@ -2688,14 +2691,24 @@ fn at_its_journals_bound(keys_max: u64, by_margin: bool) {
         true => tenure_by_margin(&plan, config.volume_bytes, fresh, 1, script),
         false => tenure(&plan, config.volume_bytes, fresh, (1, true), script),
     };
-    assert_eq!(published, 16_387);
+    // A PUT is granted while the log has room for a record of the widest body, five blocks, so the last five of
+    // the tenure's 16,387 blocks take no PUT.
+    assert_eq!(published, 16_382);
+    // The two PUTs the bound refused waited for that room and ended with no grant: the wrong form takes each whole
+    // and refuses its publication.
+    let puts = PUTS.take().expect("the tenure's owner reported its PUTs");
+    assert_eq!(
+        (puts.failed_publish, puts.refused_journal),
+        (0, 2),
+        "{puts:?}"
+    );
     let cut = cut.expect("the power was cut at the bound");
     // The record the restart loads names the whole region for replay: its cut stands at the region's first block.
     let stored = cut.shard();
     let spans: Vec<_> = (stored.ancestry.as_slice().iter())
         .map(|suffix| (suffix.start, suffix.certified, suffix.end))
         .collect();
-    assert_eq!(spans, vec![(0, 16_387, 16_387)]);
+    assert_eq!(spans, vec![(0, 16_382, 16_387)]);
     let behind = 16_387 - stored.cut;
     match by_margin {
         true => assert_eq!(behind, 16_387),
@@ -2746,7 +2759,7 @@ fn at_its_journals_bound(keys_max: u64, by_margin: bool) {
     let last = |key: u64| {
         (
             Fetched::Complete,
-            object(key, if key < 3 { 2_048 } else { 2_047 }),
+            object(key, if key < 6 { 2_047 } else { 2_046 }),
         )
     };
     assert_eq!(served, (0..KEYS).map(last).collect::<Vec<_>>());
@@ -3257,9 +3270,10 @@ fn a_full_owner_publishes_a_fill_for_each_journal_block_at_a_pause_of_five_and_o
     for pause in [5, 6] {
         assert_eq!(
             fills_a_tenure(pause, 2),
-            [16_387; 2],
+            [16_382; 2],
             "a pause of {pause} rounds between a publication and the next PUT: the owner is full inside the \
-             first tenure, and each later fill's REMOVE and INSERT share one of the 16,387 blocks"
+             first tenure, each later fill's REMOVE and INSERT share one of the 16,387 blocks, and the last \
+             five blocks take no PUT"
         );
     }
 }
@@ -3630,16 +3644,26 @@ fn two_clients_puts_below_the_journals_bound_are_each_published_at_the_lab_s_vie
     assert!(published >= 90, "{published} published");
 }
 
+/// The stream of two clients at the reserved end: the duties step at the view period alone, so the head reaches the
+/// reserved end between two steps. The wrong form grants each PREPARE at once, and ten PUTs or more are received
+/// whole, written and then refused their record.
 #[test]
-fn duties_that_step_at_the_period_alone_refuse_two_clients_puts_below_the_journals_bound() {
+fn duties_that_step_at_the_period_alone_hold_two_clients_puts_for_the_step_and_fail_none_behind_its_bytes()
+ {
     let stepping = Stepping {
         period_only: true,
         ..LAB
     };
     let (published, refused, _) = loaded(&six_keys(), 2, stepping);
+    let puts = PUTS.take().expect("the tenure's owner reported its PUTs");
+    assert_eq!(
+        (puts.failed_publish, refused),
+        (0, puts.refused_journal),
+        "{published} published, and each refused PUT ended at its wait's end: {puts:?}"
+    );
     assert!(
-        refused >= 10,
-        "{refused} refused beside {published} published"
+        puts.journal_waits >= 1 && refused <= 2 && published >= 180,
+        "{published} published: {puts:?}"
     );
 }
 
@@ -3807,15 +3831,17 @@ fn under_a_store_of_ten_milliseconds_a_view_due_as_the_head_nears_its_end_refuse
         ..LAB
     };
     let (published, refused, ahead) = loaded(&lab().0, 1, stepping);
+    let puts = PUTS.take().expect("the tenure's owner reported its PUTs");
     assert_eq!(
-        ahead,
-        Some(529),
-        "{refused} refused: the load starts at the open, and the first view period ends as the head stands within \
-         the margin of the reserved end, so the view holds the lane ahead of the step"
+        (refused, ahead),
+        (0, None),
+        "the load starts at the open, and the first view period ends as the head stands within the margin of the \
+         reserved end, so the view holds the lane ahead of the step; the PUT that asks at the reserved end waits for \
+         that step inside its run wait: {puts:?}"
     );
     assert!(
-        refused >= 1 && refused * 20 <= published,
-        "{refused} refused beside {published} published"
+        puts.journal_waits >= 1 && puts.failed_publish == 0 && published >= 800,
+        "{published} published: {puts:?}"
     );
 }
 
@@ -4103,8 +4129,9 @@ fn two_clients_half_a_put_apart_publish_each_put_ahead_of_the_journals_bound() {
     assert_eq!(exit, Exit::Stopped);
     assert_eq!(
         (published, refused),
-        (4099, 0),
-        "the PUTs published and the PUTs refused for object pressure ahead of the tenure's bound"
+        (4095, 4),
+        "the PUTs published, and the PUTs that found the tenure's last five blocks short of a widest record's room \
+         and ended ahead of their bytes"
     );
 }
 

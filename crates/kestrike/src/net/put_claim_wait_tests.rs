@@ -570,3 +570,131 @@ fn a_waiting_claim_that_meets_the_clean_reserve_waits_on_and_its_span_s_end_coun
         drop(pins);
     });
 }
+
+/// Opens the owner's suffix log by the storage's own call, under the owner's shard and session, with its reserved
+/// end `end` blocks from its start and limits under which no flush comes due inside a scene, so each record stands
+/// in the open block and the head stays at the start.
+fn open_log(scene: &Scene<'_, '_>, end: u64) {
+    use crate::failover::records::Suffix;
+    use crate::storage::checkpoint::SuffixLimits;
+    let tenure = scene.owner.tenure();
+    let identity = (crate::storage::Crc32c::detect(), tenure.shard());
+    let own = Suffix {
+        session: tenure.get(),
+        start: 0,
+        certified: 0,
+        end,
+    };
+    let limits = SuffixLimits {
+        flush_ns: 1 << 40,
+        queue_blocks: 8,
+        oldest_ns: 1 << 41,
+        uncertified: 16,
+    };
+    let layout = crate::failover::sim::layout();
+    let opened = (scene.storage).with_suffix(|log| log.open(identity, (limits, &layout), own, 0));
+    assert_eq!(
+        opened,
+        Ok(true),
+        "premise: the log opens under the owner's tenure"
+    );
+}
+
+/// The wrong form grants the PREPARE at once: the client then sends its bytes, the fill writes them, and the
+/// publication's record is refused at the reserved end, so the PUT ends `ObjectPressure` behind its bytes.
+#[test]
+fn a_prepare_short_of_journal_room_waits_for_it_ahead_of_its_grant_and_ends_object_pressure_at_its_span()
+ {
+    const SPAN_US: u64 = 63_000;
+    let config = OwnerConfig {
+        put: PutConfig {
+            run_wait_us: SPAN_US,
+            ..OWNER.put
+        },
+        ..OWNER
+    };
+    for extended in [true, false] {
+        run_wait_scene(fragmentable_storage(), config, |mut scene| {
+            let case = format!("extended {extended}");
+            // The widest record's last block lies five blocks past the head at the most, so a reserved end five
+            // blocks ahead holds no record for certain, and one sixteen blocks ahead holds three.
+            open_log(&scene, 5);
+            assert_eq!(scene.storage.suffix_admits(1), Some(false), "{case}");
+            let object = super::owner_tests::payload(100, 23);
+            let at = request(1, 1);
+            let serial = scene.begin(1, at, 10);
+            let (before, rest) = (scene.owner.put_report(), held(&scene));
+            let written = scene.owner.volume_report().writes_submitted;
+            let header = scene.frame(
+                1,
+                Kind::PutPrepare,
+                at,
+                10,
+                super::put_tests::prepare(serial, 100, 60_000),
+            );
+            let began = scene.turn * 100;
+            scene.inject(1, &header);
+            scene.polls(3);
+            let report = scene.owner.put_report();
+            assert_eq!(
+                (answers(&mut scene, 1), report.run_waiters, held(&scene)),
+                (vec![], 1, rest),
+                "{case}: the PREPARE waits with no claim and no grant: {report:?}"
+            );
+            if extended {
+                (scene.storage.with_suffix(|log| log.extend(16)))
+                    .expect("the capture mutex is free");
+                assert_eq!(
+                    (
+                        scene.storage.suffix_admits(3),
+                        scene.storage.suffix_admits(4)
+                    ),
+                    (Some(true), Some(false)),
+                    "{case}"
+                );
+                scene.polls(2);
+                let report = scene.owner.put_report();
+                assert_eq!(
+                    (answers(&mut scene, 1), report.run_waiters),
+                    (vec![(Kind::PutReady, None)], 0),
+                    "{case}: the claim follows the room: {report:?}"
+                );
+                let (data, body) = scene.fragment_from(1, at, serial, 10, &object, 0);
+                scene.inject_edited(1, &data, &body, |_| {});
+                scene.turns(10);
+                let report = scene.owner.put_report();
+                assert_eq!(
+                    (
+                        report.published - before.published,
+                        report.failed_publish,
+                        report.refused_journal
+                    ),
+                    (1, 0, 0),
+                    "{case}: the granted PUT publishes: {report:?}"
+                );
+                return;
+            }
+            while scene.turn * 100 < began + SPAN_US + 1_000 {
+                scene.polls(1);
+            }
+            let report = scene.owner.put_report();
+            assert_eq!(
+                answers(&mut scene, 1),
+                [(Kind::PutError, Some(Status::ObjectPressure))],
+                "{case}: the wait ends at the run wait's span with the journal's status: {report:?}"
+            );
+            assert_eq!(
+                (
+                    report.refused_journal,
+                    report.failed_publish,
+                    report.run_waiters,
+                    scene.live(),
+                    held(&scene),
+                    scene.owner.volume_report().writes_submitted - written
+                ),
+                (1, 0, 0, 0, rest, 0),
+                "{case}: no byte of the PUT was asked for or written: {report:?}"
+            );
+        });
+    }
+}

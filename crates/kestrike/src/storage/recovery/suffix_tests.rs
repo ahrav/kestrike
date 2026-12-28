@@ -2286,3 +2286,101 @@ fn a_settled_floor_releases_the_bytes_below_each_cut_it_reaches_and_no_others() 
         "the second cut's 40,000"
     );
 }
+
+/// Appends `record(n)` for each `n` below `count`, writing the sealed blocks each time the queue refuses, and returns
+/// the appends the log took ahead of its first other refusal.
+fn appended(log: &mut SuffixLog, count: u64, record: impl Fn(u64) -> Record) -> u64 {
+    let mut taken = 0;
+    while taken < count {
+        match log.append(1, &record(taken)) {
+            Ok(_) => taken += 1,
+            Err(SuffixRefusal::Queue) => {
+                while let Some((lsn, _)) = take(log) {
+                    log.written(lsn);
+                }
+            }
+            Err(_) => break,
+        }
+    }
+    taken
+}
+
+/// Appends `count` one-extent INSERTs of 96 bytes and returns the appends the log took. A block takes 41 of them,
+/// 3,936 of its 3,980 bytes, and each full block is sealed by its age and written, so each record lies whole in one
+/// block and pays its 96 bytes.
+fn inserted(log: &mut SuffixLog, count: u64) -> u64 {
+    let written = |log: &mut SuffixLog| {
+        while let Some((lsn, _)) = take(log) {
+            log.written(lsn);
+        }
+    };
+    for taken in 0..count {
+        if log.append(1, &insert(taken as usize, 8 * taken)).is_err() {
+            return taken;
+        }
+        if (taken + 1).is_multiple_of(41) {
+            written(log);
+            log.flush_due(2);
+            written(log);
+        }
+    }
+    count
+}
+
+/// The count rejects a log that measures to the capacity past its reserved end, one that reads the blocks alone and
+/// one that counts a span for each record with no block held back: the log's own appends give the expected values.
+#[test]
+fn the_log_admits_each_widest_record_it_counts_as_left_below_its_reserved_end_and_its_record_bytes()
+{
+    let limits = SuffixLimits {
+        flush_ns: 1,
+        queue_blocks: 8,
+        oldest_ns: 1 << 40,
+        uncertified: 1 << 40,
+    };
+    assert_eq!((widest_span(), room()), (5, 3_980));
+    // A record's last block lies five blocks past the head at the most and below the reserved end, so five blocks
+    // hold no record for certain, six hold one and eleven two. The capacity of 1,027 blocks lies past each end.
+    for (reserved, counted) in [(1, 0), (5, 0), (6, 1), (10, 1), (11, 2), (64, 12)] {
+        let log = opened((limits, 1_027), (0, reserved), 0);
+        assert_eq!(log.widest_left(), counted, "{reserved} blocks reserved");
+    }
+    // From each fill of the open block, ahead of each reserved end, the log takes every record it counted.
+    for reserved in 1..=24 {
+        for small in [0, 1, 20, 40, 41] {
+            let mut log = opened((limits, 1_027), (0, reserved), 0);
+            let filled = appended(&mut log, small, |n| insert(n as usize, 8 * n));
+            assert_eq!(filled, small, "41 INSERTs fit one block");
+            let counted = log.widest_left();
+            let taken = appended(&mut log, u64::MAX, |_| widest());
+            assert!(
+                taken >= counted,
+                "{counted} counted and {taken} taken behind {small} INSERTs under {reserved} blocks"
+            );
+            assert_eq!(
+                log.widest_left(),
+                0,
+                "a refused record leaves no counted one"
+            );
+        }
+    }
+    // By the bytes: 40,000 INSERTs of 96 bytes leave 247,460 of 4,087,460, 63 blocks of payload begun, so the count
+    // is 62 / 5 = 12. A widest record pays its 17,049 body bytes and 16 for each of its five or six parts, so the
+    // log takes 14: 14 * 17,145 is 240,030, and 15 * 17,129 is 256,935.
+    let mut log = opened((limits, 16_387), (0, 16_387), 0);
+    assert_eq!(inserted(&mut log, 40_000), 40_000);
+    assert_eq!((log.payload_left(), log.widest_left()), (247_460, 12));
+    assert_eq!(appended(&mut log, u64::MAX, |_| widest()), 14);
+    assert_eq!(log.append(1, &widest()), Err(SuffixRefusal::Capacity));
+    assert_eq!(log.widest_left(), 0);
+    // The answer for PUTs is the count's for an open log: eleven blocks hold the records of two PUTs and not of
+    // three. A log whose admission is closed gives no answer of its ends, and refuses at the record itself.
+    let mut log = opened((limits, 1_027), (0, 11), 0);
+    assert_eq!((log.admits_puts(2), log.admits_puts(3)), (true, false));
+    log.close();
+    assert!(log.admits_puts(3), "a closed log");
+    assert_eq!(log.append(1, &widest()), Err(SuffixRefusal::Closed));
+    let mut unopened = SuffixLog::default();
+    unopened.require();
+    assert!(unopened.admits_puts(1), "a required log that never opened");
+}
