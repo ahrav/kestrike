@@ -100,9 +100,9 @@ fn earlier(
     binder.bind_earlier(request).0
 }
 
-fn named(boot: &str) -> OtherRecord {
-    let boot = boot.to_owned();
-    OtherRecord::Named { boot }
+fn named(boot: &str, at: &str) -> OtherRecord {
+    let (boot, at) = (boot.to_owned(), at.to_owned());
+    OtherRecord::Named { boot, at }
 }
 
 fn volume<'r>(device: DeviceRequest<'r>, wc: &'r WcManifest) -> BindRequest<'r> {
@@ -397,7 +397,7 @@ fn a_bind_over_an_earlier_record_refuses_a_controller_that_another_owner_s_recor
     let refused = earlier(&binder, &beside);
     assert!(
         matches!(&refused, Err(BindError::OtherOwner { bdf, state_dir, record })
-            if bdf == BDF && *state_dir == other && *record == named(BOOT)),
+            if bdf == BDF && *state_dir == other && *record == named(BOOT, BDF)),
         "{refused:?}"
     );
     assert_eq!(

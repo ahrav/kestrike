@@ -228,7 +228,7 @@ pub enum OtherRecord {
     /// The record belongs to the running boot and names a caller device's PCI address.
     Running,
     /// The record belongs to earlier boot `boot` and names the caller controller's serial or the caller ENI's ID.
-    Named { boot: String },
+    Named { boot: String, at: String },
     /// The record belongs to earlier boot `boot` and names the PCI address of a release's device that is bound
     /// to a driver other than `vfio-pci` or unbound.
     Unheld { boot: String },
@@ -2111,16 +2111,20 @@ impl<K: Kernel> Binder<K> {
                 .chain(mappings.eni.iter().map(|e| (&e.eni.bdf, &e.eni.id)));
             for (bdf, name) in recorded {
                 let boot = || mappings.boot.clone();
-                let at = |device: &&Consulted<'_>| device.bdf == bdf.as_str();
+                let at = || bdf.clone();
+                let there = |device: &&Consulted<'_>| device.bdf == bdf.as_str();
                 let named = |device: &&Consulted<'_>| device.name == name.as_str();
                 let held = match earlier {
                     true => (devices.iter().find(named))
-                        .map(|device| (device, OtherRecord::Named { boot: boot() }))
+                        .map(|device| {
+                            let (boot, at) = (boot(), at());
+                            (device, OtherRecord::Named { boot, at })
+                        })
                         .or_else(|| {
-                            (devices.iter().find(|device| !device.held && at(device)))
+                            (devices.iter().find(|device| !device.held && there(device)))
                                 .map(|device| (device, OtherRecord::Unheld { boot: boot() }))
                         }),
-                    false => devices.iter().find(at).map(|device| match current {
+                    false => devices.iter().find(there).map(|device| match current {
                         Ok(()) => (device, OtherRecord::Running),
                         Err(_) => (device, OtherRecord::Other),
                     }),

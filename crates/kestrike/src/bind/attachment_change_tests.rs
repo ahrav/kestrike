@@ -1136,9 +1136,9 @@ fn blocked(record: &OtherRecord, bdf: &str) -> Option<String> {
     Some(format!("{bdf} {record:?}"))
 }
 
-fn earlier() -> OtherRecord {
-    let boot = BOOT.to_owned();
-    OtherRecord::Named { boot }
+fn earlier(at: &str) -> OtherRecord {
+    let (boot, at) = (BOOT.to_owned(), at.to_owned());
+    OtherRecord::Named { boot, at }
 }
 
 #[test]
@@ -1193,7 +1193,7 @@ fn a_bind_refuses_a_volume_that_another_owner_s_record_of_an_earlier_boot_names_
     let before = world.records();
     let outcome = world.call(Op::Bind(Owner::A), true);
     assert!(outcome.refused("OtherOwner"), "{outcome:?}");
-    assert_eq!(outcome.named, blocked(&earlier(), Z));
+    assert_eq!(outcome.named, blocked(&earlier(X), Z));
     assert!(world.records() == before, "each record's bytes");
     assert_eq!(world.driver(Z).as_deref(), Some("nvme"));
     fs::remove_file(mappings_path(&world.dir(Owner::B))).unwrap();
