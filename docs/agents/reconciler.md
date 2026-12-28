@@ -2481,16 +2481,24 @@ or the tick lists other entries on the displaced volume than that barrier's
 tick did, or a survey between the two listed other entries or none, or
 stood `detach_settle_us` or more behind the survey ahead of it, or that
 barrier's own write lies `detach_settle_us` less three times `tick_us` or
-more behind the tick's survey (`ZoneLoop::bar_stands`,
+more behind the clock's reading at the decision (`ZoneLoop::bar_stands`,
 `ZoneLoop::bar_left`). While the same entries stand listed on each
 survey, the version stands and the write lies inside that span, the loop
 writes neither record again: a flip parked ahead of that barrier has lost
 its condition, and a flip made behind it needs two clean listings of its
-own. The span counts from the write and no sighting renews it. A listing
+own. The span counts from the write and no sighting renews it. The loop
+judges the span by its clock at the decision to reuse the barrier, for a
+listing of the survey and for a fresh one alike, and a clock that reads no
+value or reads past the tick's end reuses no barrier. A listing
 that changed and came back between two surveys reads as the same entries,
-and a flip's first clean listing can fall into that gap; the barrier that
-the next sighting behind the span writes falls between that listing and
-one `detach_settle_us` behind it. The barrier of a fence step
+and a flip's first clean listing can fall into that gap. While the loop
+surveys once a tick, the barrier that the next sighting behind the span
+writes falls between that listing and one `detach_settle_us` behind it:
+two writes over one standing sighting lie at most the span and one tick
+apart, which leaves two ticks for a late survey. A loop whose surveys fall
+further apart than that writes on its next sighting, which can lie behind
+the second listing, and an instance that the loop lists on no survey takes
+no barrier from it. The barrier of a fence step
 whose listing shows instances that the witness binds and none beside them,
 and the one owed behind a detach's return, are written on each such step.
 Where no entry of the displaced record accounts
