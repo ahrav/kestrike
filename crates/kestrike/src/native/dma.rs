@@ -264,10 +264,6 @@ impl DmaMode {
     }
 }
 
-/// A start calls [`guest_iommu`](Self::guest_iommu) and
-/// [`vfio_no_iommu`](Self::vfio_no_iommu) ahead of its environment as well
-/// ([`DmaObserved::read`]), so an implementation of those two needs no
-/// initialized environment and acquires nothing.
 pub(crate) trait PosturePort {
     /// Whether the kernel's IOMMU class lists a guest IOMMU unit; `None`
     /// when the class cannot be read or a mount covers it.
