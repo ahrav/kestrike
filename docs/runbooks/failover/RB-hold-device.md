@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 77 |
+| Revision | 78 |
 | Status | DRAFT |
 | Outcome | The volume stays active and retained, nothing is provisioned on host or impairment evidence, a provider case is open for an impaired volume, and the hold ends by the event the code names, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation. |
 | Applies to / excludes | A restart held at a device step (DEVICE-FAILURE-HOLD), a refusal of the restart's lineage arm, a full registrant table, and an active volume EC2 reports impaired, alone or beside other impaired volumes of its zone: an impaired volume is retained and gets no replacement receipt (`loss::decide`). Also an owner's start that the mark of the boot refuses, which ends with status 10 ([a start that the mark of the boot refuses](#a-start-that-the-mark-of-the-boot-refuses)). Excludes a volume EC2 reports lost: the device route's row `volume-lost`, and [RB-correlated-hold](RB-correlated-hold.md) where another volume of the zone reads impaired or lost beside it, which holds the lost volume's replacement. |
@@ -123,7 +123,9 @@ the device acceptance record, so no hold stands on that record's refusal.
   route below); `ready` the controller's
   ready wait; `host-id` the host ID set, whose Set Features can pass the driver's limit
   ([a host ID step past the driver limit](#a-host-id-step-past-the-driver-limit)); `first-report` and `second-report` a Report that did not complete;
-  `not-holding` and `not-sole` a Report that was no observation; `preempt` the self Preempt-and-Abort;
+  `not-holding` and `not-sole` a Report that was no observation; `preempt` the self Preempt-and-Abort, and
+  where a step's command passed its deadline the owner's open line and its last line read `deadline=passed`
+  behind the step's code, as in `restart::Check::Preempt failed=Failed(None) deadline=passed`;
   `unobserved` a Report that counts more than `owner.registrant_max` registrants while the recorded pairs and the
   registrations under ended keys, with the own pair, account for every listed one, so the Report is no observation
   (`Check::Unobserved`): the table counts one above the bound with this host's own pair holding
@@ -297,14 +299,21 @@ next reruns.
 
 What was measured, on one `io2` volume on 2026-12-28 and on no other kind: the wait of that Set Features
 doubles behind each disable of the volume's controller that found 16 or more writes open, and 8 open writes
-showed no doubling in ten rounds. An owner's own stop makes such a disable, since it disables its controller
-at once with its writes open (`CommandTable::quiesce`): a clean stop, a withdrawal
-and a serving window that ended. A killed owner, a crash and a panic make none at their own end, and the start behind a kill
-with 188 writes open waited 106 to 127 ms in 17 of 17 rounds. The next start's connect makes one where the dead
-owner's commands are still open at the volume by then. In rounds of a small program on two `io2` volumes of one
+showed no doubling in ten rounds. A served owner's own stop first takes the terminals of its open commands,
+for at most 500 ms from its volume's first close, and then disables a controller that holds no command
+(`Volume::close_for_terminals`, STOP-TAKES-TERMINALS of `host/serve.rs`): a clean stop, a withdrawal that named no
+successor and a serving window that ended. In the stops' device case, which stops a volume as a served
+owner's stop does and serves no client, on one `io2` volume of 16,000 operations a second, twenty stops each
+with 8, 32, 46 and 172 commands open took every terminal, and the attach behind each showed no wait that
+grew. Two stops still disable the controller with commands open: the stop of a volume that ends no
+command inside the 500 ms, and the stop of a deposed owner whose withdrawal named a successor, which does
+not wait. A killed owner, a crash and a panic make no disable at their own end, and the start behind a kill
+with 188 writes open waited 106 to 127 ms in 17 of 17 rounds. A kill whose writes are still open at the next
+start's connect still makes such a disable: that connect disables the controller with the dead owner's
+commands open. In rounds of a small program on two `io2` volumes of one
 host such a connect took its usual time, and the first read behind it then waited above 1 s in 43 kills, up to
 279 s: on one volume 3, 9, 23, 48, 96 and 197 s in six rounds one behind another. No owner was started in that
-state. The wait read 103 ms behind the first such stop
+state. The wait read 103 ms behind the first stop that disabled the controller with 16 or more writes open
 and passed 30 s behind the tenth. Four readings say what follows a refusal. The owner's starts were refused
 for some five minutes and then came through with no act: in six runs, the supervisor starting again behind
 each refusal, the start passed 179 to 288 s behind the first refusal, and no bound is known. A detach and an
