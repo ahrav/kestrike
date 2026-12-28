@@ -5,7 +5,7 @@
     "crates/kestrike/src/failover/assignment.rs": "d69eaab789db1ebb71e6955d46d57991b538ef1006b8c432afa031bf3b72b64f",
     "crates/kestrike/src/failover/record.rs": "a00f796b3f67735881b13f7ec40155c81cb1ec5178bbd6914c660ddeabbb9fd6",
     "crates/kestrike/src/failover/admission.rs": "f9026c98a6607177b776365baefa57c124be4b015f3dbe490219d161ff1d7278",
-    "crates/kestrike/src/bind/authority.rs": "975493c6573e886ddab4f733b33e2031f09f74ca61f51f24f851c84fd1288715",
+    "crates/kestrike/src/bind/authority.rs": "91fc73b7e7fcd9c8a76b4285ec29a704a3a505caaef282611a8839191db1612c",
 
     "crates/kestrike/src/storage/device/reservation.rs": "7533407683c23a81af1a65ebdbe0ae5455d70a65db96682f6d1b5b4cb10c141e",
     "crates/kestrike/src/storage/device/spdk/reservation_tests.rs": "abe5f8461c039a20e18b99257d4599dbc8c82114fde92cdfd34181c908aa0bf4",
@@ -36,7 +36,7 @@
     "crates/kestrike/src/storage/device/nic_tests.rs": "bd53aec3b269e9383dbddfc0c45e35cbe5aba51f525da85b7b8510826f58a3ee",
     "crates/kestrike/src/net/upload_tests.rs": "e32e3dfb0be9eb755fdb436c7ee1eb51108e969724ad4881a29af6da5b89a90a",
     "crates/kestrike/src/storage/device/spdk/staging.rs": "9823f7fe5be02a239b004c7dabb0715df82e0f3408de1ac5da501974411890ad",
-    "crates/kestrike/src/storage/device/spdk/disk.rs": "cd2d0ad5b652d7da52bd6db207d989d5b5db5c90b7cc2de00dfd4681aa84c327",
+    "crates/kestrike/src/storage/device/spdk/disk.rs": "9b369b0c766e36b1b0b0ed1f2732f78aab07f542feeaf1df4ee94cc923a108cf",
     "crates/kestrike/src/storage/device/spdk/native.rs": "c96b7cec996952e159da74de167694b539699c1d2e0904120ccb1a616e1852d6",
     "crates/kestrike/src/storage/device/spdk/stop_tests.rs": "653109c91e1ae71197a804702a94cbc37c1b60641721795c1a1dd9a9fc762eb3",
     "crates/kestrike/src/storage/extent/plan.rs": "27f59651fe19a30b9e76a2f8d6d530f3132581c301267ed62f3a03e490209c97",
