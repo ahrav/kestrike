@@ -8,10 +8,19 @@
 /// all of the last suffix. Two store writes come behind the load: `raiseEnd` raises the last suffix's certified end to
 /// the end that the load established, and `openSuffix` records the tenure's own suffix. The host may be lost ahead of
 /// each of them; `recover` is the load with both writes and no stop between. Replay checks each block before any record
-/// applies: a block of another LSN on the unit, a damaged block or a missing one is a hole. Tombstones of whole
-/// records exclude whatever the holes; inserts apply only up to their suffix's first hole; a record split across two
+/// applies: a block of another LSN on the unit, a damaged block or a missing one is a hole. One journal command is
+/// outstanding at a time and carries at most `RUN` blocks from the durable end, so a block lands only below the durable
+/// end plus `RUN`, and a host loss leaves any subset of a command's blocks on the medium. Each block names its
+/// command by the command's first LSN. A suffix's first hole is damage where it lies below the certified end or a
+/// valid block of a later command stands behind it, a command that started once the hole's block was durable; every
+/// other first hole is the tail, a valid block of the hole's own command behind it included. A tenure whose ring
+/// turns leaves the block of the lap before, of its own
+/// session and `J` LSNs below, on the unit of a block that did not land: it is a block of another LSN, so the unit
+/// is a hole and that block classes nothing. Tombstones of whole records exclude ahead of their suffix's first hole
+/// and, where that hole is damage, behind it; behind a tail the load cuts them with the inserts. Inserts apply only
+/// up to their suffix's first hole; a record split across two
 /// blocks is whole only when the load reads both and both are valid; two live owners of a unit are both withheld. A
-/// load is refused where a suffix has a hole below its certified end or a valid block behind its first hole. A unit
+/// load is refused where the first hole of a suffix is damage. A unit
 /// holds one block at a time, so a tenure uses only LSNs below the floor of required history plus `J`, and refuses an append at the
 /// reserved end. An evicted entry's payload unit stays held until its tombstone's block is durable, and a fill writes
 /// its payload at issue. A planned exit (`drainStep`) stops fills, publishes the drain's checkpoint at the head,
@@ -35,12 +44,15 @@ module suffix {
   pure val UNITS = Set(1, 2)
   pure val J = 4
   pure val RESERVE = 3
+  /// The most blocks one journal command carries. One command is outstanding at a time and starts at the durable end.
+  pure val RUN = 2
 
   /// An INSERT of `key` on `unit` with incarnation `id`, a REMOVE of incarnation `old` on `oldUnit`, or a REPLACE
   /// whose REMOVE half is `old` on `oldUnit` and INSERT half is `(key, unit, id)`. `split` marks a record whose last
   /// part lies in the next block.
   type Mutation = { kind: str, key: int, unit: int, id: int, old: int, oldUnit: int, split: bool }
-  type Block = { lsn: int, session: int, recs: List[Mutation], damaged: bool }
+  /// `command` is the first LSN of the journal command that carries the block, -1 until a command does.
+  type Block = { lsn: int, session: int, recs: List[Mutation], damaged: bool, command: int }
   /// One tenure's suffix as the store records it: its session, first LSN, certified end and reserved end.
   type Suffix = { session: int, start: int, certified: int, end: int }
   /// What a load takes from one suffix: the ids it puts into its inserted set and those it puts into its excluded set.
@@ -59,10 +71,11 @@ module suffix {
   /// The tenure's first LSN. `start` is the start of the tenure's suffix in the stored record, and it follows the
   /// cut of a publication that landed while the tenure's ring turned.
   var origin: int
-  /// "once": the tenure writes each unit of the region once. "turns": its shard is one that only its own host
-  /// reaches and each of its writes ended in a completion the device posted, so a block takes the unit of the
+  /// "once": the tenure writes each unit of the region once. "turns": each of its writes ended in a completion
+  /// that the device posted, so a block takes the unit of the
   /// block `J` below it once a landed publication's cut lies above that block. "ended": a write of the tenure
-  /// ended without a posted completion.
+  /// ended without a posted completion. The rule reads no reach of the shard: a second host that takes the shard
+  /// over is `lose` and `load`, with a block of the displaced owner's outstanding command late.
   var ring: str
   /// Attempts whose write ended without a posted completion; each may still land.
   var stray: Set[Block]
@@ -114,6 +127,11 @@ module suffix {
   var tombAt: int -> (int, int)
   var insAt: int -> int
   var damagedLsns: Set[int]
+  /// Ghost: the ids issued ahead of the tenure's load that the load did not install, and those of them that no later
+  /// load may install: the ids of `missed` at each store write that closed the record's last suffix at its certified
+  /// end or left it out of the record, and every id issued ahead of a cold open.
+  var missed: Set[int]
+  var gone: Set[int]
   /// Ghost: the planned exit published its checkpoint after fills stopped. A resume, a host loss and a recovery end
   /// the exit and clear it.
   var drainPublished: bool
@@ -132,7 +150,7 @@ module suffix {
   var turn: int
   var ev: str
 
-  pure val none = { lsn: -1, session: 0, recs: [], damaged: false }
+  pure val none = { lsn: -1, session: 0, recs: [], damaged: false, command: -1 }
   pure val noRec = { kind: "", key: 0, unit: 0, id: 0, old: 0, oldUnit: 0, split: false }
 
   action init = all {
@@ -142,6 +160,7 @@ module suffix {
     phase' = "serving", recovered' = Set(),
     damage' = false, conflict' = false, excludedIds' = Set(), supersededIds' = Set(), droppedIds' = Set(),
     removedIds' = Set(), tombAt' = Map(), insAt' = Map(), damagedLsns' = Set(), drainPublished' = false,
+    missed' = Set(), gone' = Set(),
     dropFloor' = 0, prior' = (Set(), Set(), [], 0, 0), turn' = 0,
     origin' = 0, ring' = "once", stray' = Set(), hidden' = Set(),
     askedCut' = -1, askedBase' = Set(), askedRaises' = false, askedLanded' = false,
@@ -170,16 +189,21 @@ module suffix {
   }
   /// The store's record and the planned exit's ghost, which a publish, a resume, a host loss and a recovery write.
   action sameRecord = all { sameStore, drainPublished' = drainPublished }
-  action sameGhost = all { removedIds' = removedIds, tombAt' = tombAt, insAt' = insAt, damagedLsns' = damagedLsns }
+  action sameLate = all { missed' = missed, gone' = gone }
+  action sameGhost = all {
+    removedIds' = removedIds, tombAt' = tombAt, insAt' = insAt, damagedLsns' = damagedLsns, sameLate,
+  }
   /// The tombstones that the ghost keeps once the record hides the chain's last suffix from `end` on: those a load can
   /// still read, and those a fault damaged, whose entries a load may have brought back.
   def openTombs(end: int): int -> (int, int) =
     tombAt.keys().filter(id => tombAt.get(id)._2 < end or tombDamaged(id)).mapBy(id => tombAt.get(id))
   /// Leaves the live set as it is. Where `closes`, a store write hides the blocks of the chain's last suffix at or
-  /// above its certified end from every later load, and the ghost forgets the undamaged tombstones there.
+  /// above its certified end from every later load: the ghost forgets the undamaged tombstones there, and no entry
+  /// that the tenure's load did not install returns behind it.
   action closing(closes: bool): bool = all {
     live' = live, ever' = ever, nextId' = nextId, held' = held, payload' = payload, removedIds' = removedIds,
-    insAt' = insAt, damagedLsns' = damagedLsns,
+    insAt' = insAt, damagedLsns' = damagedLsns, missed' = missed,
+    gone' = if (closes) gone.union(missed) else gone,
     tombAt' = if (closes and chain.length() > 0) openTombs(last(chain).certified) else tombAt,
   }
   action sameLive = all { live' = live, ever' = ever, nextId' = nextId, held' = held, payload' = payload, sameGhost }
@@ -205,10 +229,16 @@ module suffix {
   def firstInvalid(sfx: Suffix): int = lsns(sfx).fold(readEnd(sfx), (h, l) => if (l < h and not(valid(sfx, l))) l else h)
   def recordsOf(sfx: Suffix, ls: Set[int]): Set[Mutation] =
     ls.filter(l => whole(sfx, l)).fold(Set(), (acc, l) => acc.union(blockAt(l).recs.foldl(Set(), (t, r) => t.union(Set(r)))))
-  /// A load reports damage: a suffix has a hole below its certified end, or a valid block behind its first hole, which
-  /// a writer with one block outstanding wrote only once the hole's block had landed.
-  val damaged = suffixes.foldl(false, (d, sfx) => d or firstInvalid(sfx) < sfx.certified
-    or lsns(sfx).exists(l => firstInvalid(sfx) < l and valid(sfx, l)))
+  /// The first hole of `sfx` is damage: it lies below the certified end, or a valid block of a later command stands
+  /// behind it. A command starts at the durable end, so such a block shows that the hole's block was durable. Every
+  /// other first hole is the tail: a valid block of the hole's own command behind it shows a command that a host
+  /// loss tore.
+  def damagedAt(sfx: Suffix): bool = {
+    val hole = firstInvalid(sfx)
+    hole < sfx.certified or lsns(sfx).exists(l => l > hole and valid(sfx, l) and blockAt(l).command > hole)
+  }
+  /// A load reports damage: the first hole of a suffix is damage.
+  val damaged = suffixes.foldl(false, (d, sfx) => d or damagedAt(sfx))
   action refuse(act: str): bool = all { tick(act), sameLog, sameMedia, sameRecord, sameLive, phase' = phase }
 
   val owned = live.map(r => r.unit).union(held)
@@ -255,7 +285,7 @@ module suffix {
       else all {
         stage(t, "evict"), live' = live.exclude(Set(r)), ever' = ever, nextId' = nextId, payload' = payload,
         held' = held.union(Set(r.unit)), removedIds' = removedIds.union(Set(r.id)), tombAt' = tombAt, insAt' = insAt,
-        damagedLsns' = damagedLsns,
+        damagedLsns' = damagedLsns, sameLate,
       },
     }
   }
@@ -268,6 +298,7 @@ module suffix {
         stage(n, "replace"), live' = live.exclude(Set(r)).union(Set(n)), ever' = ever.union(Set(n)),
         nextId' = nextId + 1, held' = held.union(Set(r.unit)), payload' = payload.set(u, n.id),
         removedIds' = removedIds.union(Set(r.id)), tombAt' = tombAt, insAt' = insAt, damagedLsns' = damagedLsns,
+        sameLate,
       },
     }
   }
@@ -277,34 +308,41 @@ module suffix {
     all {
       appending, open.length() == 1, tick("seal"), phase' = phase, sameRecord,
       live' = live, ever' = ever, nextId' = nextId, held' = held, payload' = payload, removedIds' = removedIds,
-      damagedLsns' = damagedLsns,
+      damagedLsns' = damagedLsns, sameLate,
       tombAt' = if (open[0].kind == "ins") tombAt else tombAt.put(open[0].old, (lsnHead, lsnHead + blocks - 1)),
       insAt' = if (open[0].kind != "rem") insAt.put(open[0].id, lsnHead) else insAt, sameRing,
       lsnHead' = lsnHead + blocks, open' = [], reserved' = reserved, capacity' = capacity, start' = start,
       region' = region, replaced' = replaced, durable' = durable, certified' = certified, durableLive' = durableLive,
       before' = before, liveAt' = liveAt.put(lsnHead + blocks - 1, live),
-      pending' = pending.union(Set({ lsn: lsnHead, session: session, recs: open, damaged: false }))
-        .union(if (blocks == 2) Set({ lsn: lsnHead + 1, session: session, recs: [], damaged: false }) else Set()),
+      pending' = pending.union(Set({ lsn: lsnHead, session: session, recs: open, damaged: false, command: -1 }))
+        .union(if (blocks == 2) Set({ lsn: lsnHead + 1, session: session, recs: [], damaged: false, command: -1 })
+          else Set()),
     }
   }
   /// The LSN of the block that a landing of `b` replaces: the unit's block, or `replaced` as it stands where the unit
   /// holds `b` already, from an earlier attempt of the same write.
   def displaced(b: Block): int =
     if (region.get(b.lsn % J).lsn == b.lsn) replaced else region.get(b.lsn % J).lsn
-  /// A pending attempt lands on its unit, one of an earlier tenure only where no later block took the unit; `complete`
+  /// `b` is a block of the one outstanding command, which starts at the durable end and carries at most `RUN` blocks.
+  def outstanding(b: Block): bool = b.lsn < durable + RUN
+  /// `b` as the outstanding command writes it: the command starts at the durable end, and an attempt that a command
+  /// carried keeps that command's name.
+  def sent(b: Block): Block = if (b.command >= 0) b else { ...b, command: durable }
+  /// A pending attempt of the outstanding command lands on its unit, one of an earlier tenure only where no later
+  /// block took the unit; `complete`
   /// is the landing of the lowest pending block that the tenure learns of, so the durable prefix passes it and its
   /// tombstones release their units.
   action land(b: Block): bool = all {
-    pending.contains(b), region.get(b.lsn % J).lsn < b.lsn, tick("land"), phase' = phase, sameLog, sameRecord, sameLive,
-    sameRing,
-    region' = region.set(b.lsn % J, b), replaced' = region.get(b.lsn % J).lsn, pending' = pending.exclude(Set(b)),
+    pending.contains(b), outstanding(b), region.get(b.lsn % J).lsn < b.lsn, tick("land"), phase' = phase, sameLog, sameRecord,
+    sameLive, sameRing,
+    region' = region.set(b.lsn % J, sent(b)), replaced' = region.get(b.lsn % J).lsn, pending' = pending.exclude(Set(b)),
     durable' = durable, certified' = certified, liveAt' = liveAt, durableLive' = durableLive, before' = before,
   }
   action complete(b: Block): bool = all {
     tenureOpen, pending.contains(b), b.lsn == durable, tick("complete"), phase' = phase, sameLog, sameRecord,
     sameAsked, sameReach, stray' = stray,
-    hidden' = hidden.exclude(Set(b)),
-    region' = region.set(b.lsn % J, b), replaced' = displaced(b), pending' = pending.exclude(Set(b)),
+    hidden' = hidden.filter(h => h.lsn != b.lsn),
+    region' = region.set(b.lsn % J, sent(b)), replaced' = displaced(b), pending' = pending.exclude(Set(b)),
     durable' = durable + 1, certified' = certified, liveAt' = liveAt, before' = before,
     durableLive' = if (liveAt.keys().contains(b.lsn)) liveAt.get(b.lsn) else durableLive,
     live' = live, ever' = ever, nextId' = nextId, payload' = payload, sameGhost,
@@ -326,7 +364,7 @@ module suffix {
   /// the tenure ended without a posted completion.
   def allowed(raised: int): int = if (ring == "ended" and raised > origin + J) origin + J else raised
   def settled(bound: int): int = if (bound > capacity) bound else capacity
-  /// The tenure's shard is one that only its own host reaches, so its ring turns.
+  /// The tenure's ring turns: its second use of a unit rests on the posted completion of each of its own writes.
   action turnOn: bool = all {
     tenureOpen, ring == "once", tick("turnOn"), phase' = phase, sameLog, sameBlocks, sameRecord, sameLive,
     sameAttempts, sameAsked, origin' = origin, ring' = "turns",
@@ -343,7 +381,7 @@ module suffix {
       lsnHead' = lsnHead, open' = open, start' = start,
       reserved' = if (reserved > once) once else reserved,
       capacity' = if (capacity > once) once else capacity,
-      stray' = stray.union(Set(b)), hidden' = hidden.exclude(Set(b)),
+      stray' = stray.union(Set(sent(b))), hidden' = hidden.filter(h => h.lsn != b.lsn),
       origin' = origin, ring' = "ended",
     }
   }
@@ -354,12 +392,13 @@ module suffix {
     durable' = durable, certified' = certified, liveAt' = liveAt, durableLive' = durableLive, before' = before,
     stray' = stray.exclude(Set(b)), hidden' = hidden,
   }
-  /// The device holds a second attempt of a pending block's write, which the tenure never sees. The posted
-  /// completion of that write ends it (COMPLETED-LANDS-NO-LATER).
+  /// The device holds a second attempt of the write of a block of the outstanding command, which the tenure never
+  /// sees. The posted completion of that write ends it (COMPLETED-LANDS-NO-LATER).
   action hide(b: Block): bool = all {
-    tenureOpen, pending.contains(b), not(hidden.contains(b)), tick("hide"), phase' = phase, sameLog, sameBlocks,
+    tenureOpen, pending.contains(b), outstanding(b), hidden.forall(h => h.lsn != b.lsn), tick("hide"), phase' = phase, sameLog,
+    sameBlocks,
     sameRecord, sameLive, sameAsked, sameReach,
-    stray' = stray, hidden' = hidden.union(Set(b)),
+    stray' = stray, hidden' = hidden.union(Set(sent(b))),
   }
   action landHidden(b: Block): bool = all {
     hidden.contains(b), tick("landHidden"), phase' = phase, sameLog, sameRecord, sameLive, sameAsked, sameReach,
@@ -455,11 +494,11 @@ module suffix {
     drainPublished' = drainPublished,
   }
   /// A block on the medium is damaged, and the ghost records its LSN. The block may lie above the certified end of a
-  /// suffix that a load still reads: the load takes it for the unflushed tail, or refuses where a valid block stands
-  /// behind it.
+  /// suffix that a load still reads: the load takes it for the unflushed tail, or refuses where a valid block of a
+  /// later command stands behind it.
   action corrupt(u: int): bool = all {
     region.get(u).lsn >= 0, not(region.get(u).damaged), tick("corrupt"),
-    phase' = phase, sameLog, sameRecord, sameRing,
+    phase' = phase, sameLog, sameRecord, sameRing, sameLate,
     live' = live, ever' = ever, nextId' = nextId, held' = held, payload' = payload, removedIds' = removedIds,
     tombAt' = tombAt, insAt' = insAt, damagedLsns' = damagedLsns.union(Set(region.get(u).lsn)),
     region' = region.set(u, { ...region.get(u), damaged: true }), pending' = pending, replaced' = replaced,
@@ -516,8 +555,9 @@ module suffix {
     live' = Set(), ever' = ever, nextId' = nextId, held' = Set(), payload' = payload, sameGhost,
   }
   /// The successor's fence ends every pending attempt but those of `late`; its load replays the checkpoint, then what
-  /// it reads of every suffix from the cut: tombstones of whole blocks exclude, inserts apply up to each suffix's first
-  /// hole. A load that reports damage is refused: `recovered` holds what its replay computes, it installs nothing, hands
+  /// it reads of every suffix from the cut: inserts apply up to each suffix's first hole, and tombstones of whole blocks
+  /// exclude ahead of that hole and, where the hole is damage, behind it. Behind a tail the load cuts them.
+  /// A load that reports damage is refused: `recovered` holds what its replay computes, it installs nothing, hands
   /// on no end and writes nothing, and the run ends there, since a later load of the same record finds the same damage.
   /// Where `writes`, the step holds the two store writes as well: the last suffix's
   /// certified end rises to the blocks the load read whole, and the tenure's own suffix starts at the
@@ -528,12 +568,18 @@ module suffix {
     val cold = not(named)
     def firstHole(sfx: Suffix): int = lsns(sfx).fold(sfx.end, (h, l) => if (l < h and not(whole(sfx, l))) l else h)
     val levels = 1.to(suffixes.length()).map(k => (k, suffixes[k - 1]))
-    val excluded: Set[(int, int)] = levels.fold(Set(), (acc, ks) =>
+    // FRONTIER names the tombstone of every whole record. The load keeps those of the blocks ahead of their suffix's
+    // first hole and, where that hole is damage, of every block: it cuts the tombstones behind a tail.
+    val frontier: Set[(int, int)] = levels.fold(Set(), (acc, ks) =>
       acc.union(recordsOf(ks._2, lsns(ks._2)).filter(r => r.kind != "ins").map(r => (ks._1, r.old))))
+    def counted(sfx: Suffix): Set[int] = lsns(sfx).filter(l => l < firstInvalid(sfx) or damagedAt(sfx))
+    val excluded = frontier.intersect(levels.fold(Set(), (acc, ks) =>
+      acc.union(recordsOf(ks._2, counted(ks._2)).map(r => (ks._1, r.old)))))
     val inserted = levels.fold(Set(), (acc, ks) => acc.union(
       recordsOf(ks._2, lsns(ks._2).filter(l => l < firstHole(ks._2))).filter(r => r.kind != "rem").map(r => (ks._1, r))))
-    val dropped = levels.fold(Set(), (acc, ks) => acc.union(
-      recordsOf(ks._2, lsns(ks._2).filter(l => l >= firstHole(ks._2))).filter(r => r.kind != "rem").map(r => r.id)))
+    // The inserts behind a damage hole are named as dropped; behind a tail the load names none.
+    val dropped = levels.fold(Set(), (acc, ks) => acc.union(recordsOf(ks._2,
+      lsns(ks._2).filter(l => l >= firstHole(ks._2) and damagedAt(ks._2))).filter(r => r.kind != "rem").map(r => r.id)))
     def took(k: int): Took = { ins: inserted.filter(p => p._1 == k).map(p => p._2.id),
       rem: excluded.filter(p => p._1 == k).map(p => p._2) }
     val eligible = base.map(r => (0, r)).union(inserted).filter(p => not(excluded.exists(x => x._2 == p._2.id)))
@@ -549,11 +595,12 @@ module suffix {
     val refused = damaged
     val opens = cold or (writes and not(refused))
     val installed = if (refused) Set() else loaded.map(p => p._2)
+    val unloaded = 1.to(nextId - 1).filter(id => not(installed.exists(r => r.id == id)))
     all {
       Set("lost", "transferred", "dropped").contains(phase),
       tick(if (cold) "coldOpen" else if (phase == "transferred") "handoffRecover" else act),
       phase' = if (opens) "serving" else if (refused) "refused" else "loaded",
-      pending' = late, region' = region, replaced' = replaced, durable' = reserved, certified' = reserved,
+      pending' = late.map(b => sent(b)), region' = region, replaced' = replaced, durable' = reserved, certified' = reserved,
       liveAt' = Map(), durableLive' = installed, before' = if (cold) Set() else durableLive,
       chain' = if (opens and end > 0) raised(suffixes, end) else suffixes,
       owed' = if (opens or refused) 0 else end,
@@ -567,6 +614,8 @@ module suffix {
       drainPublished' = false,
       live' = installed, ever' = ever, nextId' = nextId, held' = Set(), payload' = payload,
       removedIds' = removedIds, insAt' = insAt, damagedLsns' = damagedLsns,
+      missed' = unloaded,
+      gone' = if (cold or (opens and reserved < capacityNext)) gone.union(unloaded) else gone,
       tombAt' = if (opens and reserved < capacityNext and not(bare))
         openTombs(if (end > 0) end else last(suffixes).certified) else tombAt,
       lsnHead' = reserved, open' = [], capacity' = capacityNext, start' = reserved,
@@ -577,8 +626,9 @@ module suffix {
   }
   /// The load and both writes, with no stop between them and every pending attempt ended.
   action recover: bool = replay(Set(), true, "recover")
-  /// The load alone, behind a fence that leaves the attempts of `late` pending.
-  action load(late: Set[Block]): bool = replay(late, false, "load")
+  /// The load alone, behind a fence that leaves the attempts of `late` pending: blocks of the command that was
+  /// outstanding when the host was lost.
+  action load(late: Set[Block]): bool = all { late.forall(b => outstanding(b)), replay(late, false, "load") }
   /// The first store write raises the certified end of the chain's last suffix to the end that the load established.
   action raiseEnd: bool = all {
     phase == "loaded", owed > 0, tick("raiseEnd"), phase' = phase, sameLog, sameMedia, sameLive,
@@ -626,7 +676,7 @@ module suffix {
     fallBack,
   }
 
-  /// The free scheduler of a tenure whose ring may turn: the reach that turns it, a write that ends without a posted
+  /// The free scheduler of a tenure whose ring may turn: the step that turns it, a write that ends without a posted
   /// completion and its attempt's late landing, a hidden attempt, and a Publish that the store leaves unanswered,
   /// lands or not, and the tenure's later sight of the record.
   action ringStep = any {
@@ -674,11 +724,47 @@ module suffix {
   /// whole tombstone or superseded by a later level's owner of its unit.
   val ReplayReflectsCut = recovering implies (recovered.forall(r => ever.contains(r))
     and base.forall(r => recovered.contains(r) or excludedIds.contains(r.id) or supersededIds.contains(r.id)))
-  /// FRONTIER: no recovered entry has a whole tombstone on the medium that no closed end hides.
-  val NoResurrection = recovering implies recovered.forall(r => not(tombstoned(r.id)))
+  /// The newest tombstone of `id` that no closed end hides lies in the record's last suffix behind a block that is
+  /// not valid, `faulted` one that a fault damaged, and the last load reported no damage: it took that hole for the
+  /// tail and cut the tombstone with it.
+  def cutBehind(id: int, faulted: bool): bool = not(damage) and chain.length() > 0 and tombAt.keys().contains(id) and {
+    val sfx = last(chain)
+    val at = tombAt.get(id)._1
+    sfx.start <= at and at < sfx.end and (if (sfx.start > cut) sfx.start else cut).to(at - 1).exists(l =>
+      not(valid(sfx, l)) and (not(faulted) or damagedLsns.contains(l)))
+  }
+  /// FRONTIER: no recovered entry has a whole tombstone on the medium that no closed end hides, unless the tombstone
+  /// stands behind the first hole of the record's last suffix and the load took that hole for the tail.
+  val NoResurrection = recovering implies recovered.forall(r => not(tombstoned(r.id)) or cutBehind(r.id, false))
   /// A recovered entry's unit holds its own payload, unless a block of one of its own tombstones was damaged, the
-  /// fault that resurrected it; its checked bytes then fail the hit's identity check.
-  val RecoveredIntact = recovering implies recovered.forall(r => payload.get(r.unit) == r.id or tombDamaged(r.id))
+  /// fault that resurrected it, or a fault damaged a block ahead of its tombstone that the load took for the tail,
+  /// which cut a tombstone whose unit its completion had released; its checked bytes then fail the hit's identity
+  /// check.
+  val RecoveredIntact = recovering implies recovered.forall(r => payload.get(r.unit) == r.id or tombDamaged(r.id)
+    or cutBehind(r.id, true))
+  /// An entry that a load did not install returns at no later load once a store write has closed the suffix it stood
+  /// in: the record of a later tenure's suffix behind it, or a publication that leaves it out of the record
+  /// (CLOSED-TAIL). Until that write the entry may return, as it would had its block landed ahead of the load, and
+  /// the tenure appends no record: it acknowledges no fill and no removal, and gives out no place.
+  val NoLateReturn = (recovering implies live.forall(r => not(gone.contains(r.id))))
+    and (phase == "refused" or missed.subseteq(gone) or (lsnHead == origin and open.length() == 0))
+  /// A load reports damage only at a block that a fault damaged: a host loss that tears the outstanding command
+  /// leaves a tail, on a unit of a region that has turned too.
+  val DamageFromFault = (recovering and damage) implies suffixes.foldl(true, (ok, sfx) => ok
+    and (not(damagedAt(sfx)) or damagedLsns.contains(firstInvalid(sfx))))
+  /// A load reports a lost block of the record's last suffix where the block lies below the certified end or a valid
+  /// block of a later command stands behind it.
+  val LostBlockReported = (recovering and not(damage) and chain.length() > 0) implies {
+    val sfx = last(chain)
+    (if (sfx.start > cut) sfx.start else cut).to(sfx.end - 1).forall(l => not(damagedLsns.contains(l)) or valid(sfx, l)
+      or not(l < sfx.certified or (l + 1).to(sfx.end - 1).exists(a => valid(sfx, a) and blockAt(a).command > l)))
+  }
+  /// Every block of the running tenure on the medium lies below its durable end plus `RUN`, and fewer than `RUN`
+  /// blocks from the first LSN of its command.
+  val LandingsWithinRun = 0.to(J - 1).forall(u => region.get(u).session != session or {
+    val b = region.get(u)
+    b.lsn < durable + RUN and b.command <= b.lsn and b.lsn < b.command + RUN
+  })
   /// A block of `r`'s suffix, from the replay's start through the one before its insert, is not intact on the
   /// medium: the ghost's account of the hole that drops `r`.
   def behindHole(r: Mutation): bool = insAt.keys().contains(r.id) and {
@@ -732,7 +818,8 @@ module suffix {
   val safety = OneOwner and ReplayReflectsCut and NoResurrection and RecoveredIntact and Retained and NoConflict
     and HistoryNotReused and InTenureCapacity and RefusalChangesNothing and UncertifiedBounded and HandoffCutIsExact
     and TransferAtCertifiedHead and TransferFollowsPublish and DroppedNeverReturns and UnnamedHoldsNothing
-    and ColdOpenIsEmpty and ClosedEndExact and AttemptsApart
+    and ColdOpenIsEmpty and ClosedEndExact and AttemptsApart and NoLateReturn and DamageFromFault and LostBlockReported
+    and LandingsWithinRun
 
   val witnessRecovered = ev == "recover" and recovered.size() >= 1
   val witnessDamage = ev == "recover" and damage
@@ -824,7 +911,8 @@ module suffixClosed {
     S::cut' = S::cut, S::base' = S::base, S::named' = S::named,
     S::passCut' = S::passCut, S::passBase' = S::passBase, S::liveAt' = S::liveAt,
     S::before' = S::before, S::removedIds' = S::removedIds, S::tombAt' = S::tombAt, S::insAt' = S::insAt,
-    S::damagedLsns' = S::damagedLsns, S::drainPublished' = S::drainPublished, S::dropFloor' = S::dropFloor,
+    S::damagedLsns' = S::damagedLsns, S::missed' = S::missed, S::gone' = S::gone,
+    S::drainPublished' = S::drainPublished, S::dropFloor' = S::dropFloor,
     S::phase' = S::phase, S::recovered' = S::recovered, S::damage' = S::damage, S::conflict' = S::conflict,
     S::excludedIds' = S::excludedIds, S::supersededIds' = S::supersededIds, S::droppedIds' = S::droppedIds,
   }
