@@ -211,9 +211,11 @@ pub(super) fn tabled<'a, 'l, N: Native>(
 }
 
 /// Finishes the environment behind the case's last proven stop, under `watchdog`, and fails the case unless
-/// its side ended clean. The holder's and the issuer's case hand in the watchdog their one stop returned armed,
-/// whose deadline covers the environment's finish as the stop states: the finish then runs under the teardown's
-/// own watchdog, which parks where it expires, and under no second one armed behind it. The finish's result is
+/// its side ended clean. The holder's, the issuer's and the own key's case hand in the watchdog their one stop
+/// returned armed, and the restart's form the one its last stop returned, which is its stop's own wherever its
+/// end holds a stop. A stop's deadline covers the environment's finish as the stop states: the finish then runs
+/// under the teardown's own watchdog, which parks where it expires, and under no second one armed behind it.
+/// The finish's result is
 /// kept, with the abort guard, across the watchdog's drop, which joins the watchdog's supervisor: where the
 /// watchdog expired, that drop waits for the supervisor's containment, which for a stop's watchdog is a park,
 /// so an expired finish ends the case parked, and the refusal unwinds under the guard only behind a

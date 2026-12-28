@@ -73,7 +73,7 @@ fn setup_drained(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
 /// displacement found.
 fn judge_charges(world: &mut Mixed<'_, '_, '_>, charged: u64) -> u64 {
     if charged < world.history.kept {
-        return fail(world, Obligation::Custody, DROPPED);
+        return fail(world, Obligation::Custody, rule!(DROPPED));
     }
     mark(world, KEPT)
 }
@@ -104,7 +104,7 @@ fn effect_dropped(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
 /// the peer issued drained before the displacement.
 fn judge_uncharged(world: &mut Mixed<'_, '_, '_>, charged: u64) -> u64 {
     if charged != 0 {
-        return fail(world, Obligation::Resources, LEFT_SHARE);
+        return fail(world, Obligation::Resources, rule!(LEFT_SHARE));
     }
     mark(world, UNCHARGED)
 }

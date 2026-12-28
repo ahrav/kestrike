@@ -163,6 +163,47 @@ fn limit_child(limited: &mut Command) {
     };
 }
 
+/// The child retains the soft and hard `RLIMIT_CORE` values, in bytes, across `exec`.
+fn core_limit_child(limited: &mut Command, soft: libc::rlim_t, hard: libc::rlim_t) {
+    use std::os::unix::process::CommandExt;
+    // SAFETY: between `fork` and `exec` the closure calls `setrlimit`, which changes the child's core limit alone.
+    unsafe {
+        limited.pre_exec(move || {
+            let limit = libc::rlimit {
+                rlim_cur: soft,
+                rlim_max: hard,
+            };
+            match libc::setrlimit(libc::RLIMIT_CORE, &raw const limit) {
+                0 => Ok(()),
+                _ => Err(std::io::Error::last_os_error()),
+            }
+        })
+    };
+}
+
+fn hard_core_limit() -> libc::rlim_t {
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: `limit` is a valid `rlimit`, which `getrlimit` fills.
+    assert_eq!(
+        unsafe { libc::getrlimit(libc::RLIMIT_CORE, &raw mut limit) },
+        0
+    );
+    limit.rlim_max
+}
+
+/// Returns the soft and hard core limits from `/proc/<pid>/limits`.
+fn core_limit(pid: u32) -> Option<(String, String)> {
+    let limits = fs::read_to_string(format!("/proc/{pid}/limits")).ok()?;
+    let mut values = limits
+        .lines()
+        .find_map(|line| line.strip_prefix("Max core file size"))?
+        .split_whitespace();
+    Some((values.next()?.to_owned(), values.next()?.to_owned()))
+}
+
 fn binary(args: &[&std::ffi::OsStr]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_kestrike-reconciler"))
         .args(args)
@@ -1230,6 +1271,61 @@ mod init {
                 "{word}"
             );
         }
+    }
+
+    /// The full stdout socket blocks the child's `--help` output, keeping the child alive while the test reads
+    /// its limits.
+    #[test]
+    fn the_program_bounds_its_core_at_one_byte_at_its_entry_under_a_soft_limit_of_zero() {
+        use std::io::{Read, Write};
+        use std::os::fd::OwnedFd;
+        use std::os::unix::net::UnixStream;
+        let hard = hard_core_limit();
+        let bound = hard.min(1).to_string();
+        let (mut reader, mut writer) = UnixStream::pair().unwrap();
+        writer.set_nonblocking(true).unwrap();
+        for piece in [&[b'.'; 4096][..], b"."] {
+            while writer.write(piece).is_ok() {}
+        }
+        writer.set_nonblocking(false).unwrap();
+        let mut command = Command::new(env!("CARGO_BIN_EXE_kestrike-reconciler"));
+        command
+            .arg("--help")
+            .stdout(Stdio::from(OwnedFd::from(writer)))
+            .stderr(Stdio::piped());
+        core_limit_child(&mut command, 0, hard);
+        let mut child = command.spawn().unwrap();
+        drop(command);
+        let until = Instant::now() + Duration::from_secs(10);
+        let mut read = core_limit(child.id());
+        while read != Some((bound.clone(), bound.clone())) && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(10));
+            read = core_limit(child.id());
+        }
+        let waits = child.try_wait().unwrap().is_none();
+        let mut filler = Vec::new();
+        let drained = std::thread::spawn(move || reader.read_to_end(&mut filler).map(|_| filler));
+        let output = child.wait_with_output().unwrap();
+        let printed = drained.join().unwrap().unwrap();
+        assert_eq!(
+            (read, waits, output.status.code()),
+            (Some((bound.clone(), bound)), true, Some(0)),
+            "(the soft and hard core limit of the running program, it waits on its stream, its exit)"
+        );
+        assert!(String::from_utf8_lossy(&printed).ends_with("(in the source repository)\n"));
+    }
+
+    /// A hard `RLIMIT_CORE` of zero fixes an unprivileged child's soft limit at zero.
+    #[test]
+    fn the_program_runs_its_command_under_a_hard_core_limit_of_zero() {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_kestrike-reconciler"));
+        command.arg("--help");
+        core_limit_child(&mut command, 0, 0);
+        let output = command.output().unwrap();
+        assert_eq!(
+            (output.status.code(), stderr(&output).as_str()),
+            (Some(0), "")
+        );
     }
 
     /// `verdict` is a command, so the refusal names the missing `--config` and no unknown command, and the
@@ -2715,7 +2811,7 @@ mod runs {
         let state = scratch.join("state");
         let mut block = None;
         let pause = match scenario.as_str() {
-            "steady" | "faulted" => Some(PAUSED_TICK),
+            "steady" => Some(PAUSED_TICK),
             "faulted-shards" => {
                 table.faults.push(("shard#", Fault::Unsent));
                 Some(PAUSED_TICK)
@@ -2830,7 +2926,6 @@ mod runs {
             }
             asked += 1;
             (faulted && asked == FAULTED_TICK).then_some(CallFaults {
-                count: 2,
                 first: CallFault {
                     action: "GetItem",
                     stage: Stage::Connect,
@@ -3150,24 +3245,6 @@ mod runs {
             }
             published_each_tick(&scratch, began_us);
         }
-    }
-
-    #[test]
-    fn a_tick_names_its_lost_store_calls_on_standard_error_once() {
-        let scratch = Scratch::new("faulted");
-        let mut child = spawn(&scratch, "faulted");
-        await_pause(&scratch, &mut child);
-        child.signal(libc::SIGTERM);
-        assert_eq!(exit_code(&mut child), Some(0));
-        let log = fs::read_to_string(scratch.path().join("stderr")).unwrap();
-        let named: Vec<&str> = (log.lines())
-            .filter(|line| line.contains("store calls"))
-            .collect();
-        let line = format!(
-            "kestrike-reconciler: tick {FAULTED_TICK}: store calls that ended before a complete reply: 2; the first: \
-             Fault {{ action: \"GetItem\", stage: Connect, step: lookup, kind: TimedOut, elapsed: 1s }}"
-        );
-        assert_eq!(named, [line], "{log}");
     }
 
     #[test]

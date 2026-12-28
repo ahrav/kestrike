@@ -993,6 +993,7 @@ fn each_reclaim_step_refuses_a_single_reach_shard_with_no_store_request() {
             let release = recorded(&recorder).release_attach(
                 &gate,
                 &shard_held(&store),
+                shard_held(&store).standby,
                 &witness,
                 &listings,
                 SETTLE,

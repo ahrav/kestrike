@@ -229,7 +229,7 @@ fn fallback(best: Option<(u32, Violation)>, first: OpId) -> Violation {
         Violation {
             obligation: Obligation::History,
             op: first,
-            rule: "no legal order of the key's operations",
+            rule: rule!("no legal order of the key's operations"),
         },
         |(_, failure)| failure,
     )
@@ -292,7 +292,7 @@ fn explore(
                     Some(later) => Err(Violation {
                         obligation: Obligation::History,
                         op: later,
-                        rule: "a clock sample regressed behind an earlier one",
+                        rule: rule!("a clock sample regressed behind an earlier one"),
                     }),
                     None => states.by_index[state].step(ops[i], at, constraints[i].published_later),
                 };
