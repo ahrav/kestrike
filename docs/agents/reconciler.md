@@ -2191,6 +2191,10 @@ CPUs less one for the roles' helpers, its volume attachments and its memory
 The device commands and the bytes a second that the instance type passes to
 its volumes bound the value as well, over what one owner asks of its
 volume, which the same section states.
+A directory that states more than 10 needs `standbys_per_host_max` in the
+service's configuration file raised to the same value. The loop gives a host
+that replaced another no shard to own, so at the default of 10 standbys the
+rest of that host's roles stay empty.
 
 A whole file follows, this guide's one example of it: a zone's first
 file, of two hosts and two shards. Each entry of `hosts`, `shards`,
