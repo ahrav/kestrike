@@ -2743,6 +2743,11 @@ impl Live {
 
     fn on_tmpfs(name: &str) -> Self {
         let base = crate::bind::fixture::tmpfs_or_temp_dir();
+        assert!(
+            crate::bind::fixture::on_writable_tmpfs(&base),
+            "premise not given: /dev/shm is no tmpfs that this user may write, so the case cannot show a trusted \
+             body here"
+        );
         Self::under(crate::scratch::own_dir(&base, name, 0o700))
     }
 
