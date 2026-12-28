@@ -1362,3 +1362,83 @@ fn a_judgment_under_the_ordinary_cfg_reads_each_outcome_record_once_and_binds_it
     assert_eq!(line(&report, &["credited"]), "false");
     assert_eq!(bound, None);
 }
+
+/// A judged document whose parse finds no room is a crash of the read, which names the
+/// reservation, and no judge that wrote another document. `written` is the one reader of what
+/// the selection judge wrote. The document holds a summary whose `ok` names are 16,384 texts.
+/// Under the thread's limit the reader is refused the one reservation that takes the array
+/// past 4,096 values, room for one more value, and with the limit lifted the same document is
+/// the judgment. The control is a document that is no JSON ahead of its wide array, which is
+/// the fault of a judge that wrote no judged document under the limit, on no refused request,
+/// and without it. A reader on the parser that takes no refusal ends the test executable at
+/// the refused reservation, through the allocation error handler. The crash carries the mark
+/// of a refused reservation (`Fault::found_no_room`) and the control's fault carries none; a
+/// reader that builds its crash with no mark fails.
+#[test]
+fn a_judged_document_whose_parse_finds_no_room_is_a_crash_of_the_read_and_no_other_document() {
+    use crate::heap::{limited, refusals};
+    use crate::verify_receipts::test_support::{ROOM, WIDE, no_room, wide};
+
+    let document = |first: &str| {
+        format!(
+            r#"{{"report": {{"credited": true}}, "summaries": {{"lib": {{"ok": {}}}}}}}"#,
+            wide(first, r#""a""#)
+        )
+    };
+    let read = |written: &str| {
+        let judged = super::written(written.as_bytes());
+        let counted = |judged: super::Judged| {
+            let summaries = judged.summaries.expect("the document holds summaries");
+            names(&Value::Object(summaries), &["lib", "ok"]).len()
+        };
+        judged
+            .map(counted)
+            .map_err(|fault| (fault.to_string(), fault.found_no_room()))
+    };
+
+    let valid = document(r#""a""#);
+    let fault = format!(
+        "Crash: the selection judge wrote a document whose read found no room: {}",
+        no_room(&valid)
+    );
+    let under = refusals(|| limited(ROOM, || read(&valid)));
+    assert_eq!(under, (Err((fault, true)), 1));
+    assert_eq!(read(&valid), Ok(WIDE));
+
+    let no_json = document("nope");
+    let blamed = "ValueError: the selection judge wrote no judged document".to_owned();
+    let blamed = Err((blamed, false));
+    let under = refusals(|| limited(ROOM, || read(&no_json)));
+    assert_eq!(under, (blamed.clone(), 0));
+    assert_eq!(read(&no_json), blamed);
+}
+
+/// An embedded record whose parse finds no room is the fault of that read, and no record the
+/// lane lacks. The enveloped lane's `qualified.json` holds an array of 16,384 numbers. Under
+/// the thread's limit the reader is refused the one reservation that takes the array past
+/// 4,096 values, room for one more value, and the receipt ends with the crash that names the
+/// file and that reservation. With the limit lifted the same record stands in the receipt. A
+/// receipt that takes every crash of the parse as a record it refuses is built under the
+/// limit with a null `qualified`.
+#[test]
+fn an_embedded_record_whose_parse_finds_no_room_is_the_fault_of_the_read_and_no_null_record() {
+    use crate::heap::{limited, refusals};
+    use crate::verify_receipts::test_support::{ROOM, WIDE, no_room, wide};
+
+    let record = format!(r#"{{"samples": {}}}"#, wide("0", "0"));
+    let planted = Planted::new(&[("qualified.json", &record)]);
+    let embedded = || {
+        let receipt = planted.receipt("asan");
+        receipt.map(|receipt| match at(&receipt, &["qualified"]) {
+            Value::Null => None,
+            record => crate::python::len(at(record, &["samples"])),
+        })
+    };
+    let fault = format!(
+        "Crash: unreadable {}: {}",
+        planted.evidence().join("qualified.json").display(),
+        no_room(&record)
+    );
+    assert_eq!(refusals(|| limited(ROOM, embedded)), (Err(fault), 1));
+    assert_eq!(embedded(), Ok(Some(WIDE)));
+}

@@ -225,6 +225,20 @@ impl AttachShape {
         }
     }
 
+    pub(crate) const fn queue_pairs(kind: DeviceKind) -> u32 {
+        match kind {
+            DeviceKind::Nvme => 2,
+            DeviceKind::Ebs | DeviceKind::Hdd => 1,
+        }
+    }
+
+    pub(crate) const fn queue_entries(kind: DeviceKind) -> Option<u32> {
+        match kind {
+            DeviceKind::Nvme => Some(1024),
+            DeviceKind::Ebs | DeviceKind::Hdd => None,
+        }
+    }
+
     pub(crate) const fn expected(kind: DeviceKind, chunk: u32) -> Self {
         match Self::select(Self::expected_grant(kind), chunk) {
             Ok(shape) => shape,
@@ -309,6 +323,23 @@ mod tests {
     use crate::bind::{DeviceKind, identities};
 
     const CHUNK: u32 = 8192;
+
+    #[test]
+    fn the_row_of_nvme_asks_two_queue_pairs_of_1024_entries_and_every_other_row_one_of_the_layer_s()
+    {
+        let rows = [
+            (DeviceKind::Nvme, 2, Some(1024)),
+            (DeviceKind::Ebs, 1, None),
+            (DeviceKind::Hdd, 1, None),
+        ];
+        for (kind, pairs, entries) in rows {
+            let row = (
+                AttachShape::queue_pairs(kind),
+                AttachShape::queue_entries(kind),
+            );
+            assert_eq!(row, (pairs, entries), "{kind}");
+        }
+    }
 
     #[test]
     fn each_kind_s_expected_grant_is_the_largest_command_of_the_identify_fixture_of_each_of_its_rows()

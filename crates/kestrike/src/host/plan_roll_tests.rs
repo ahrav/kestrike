@@ -324,7 +324,7 @@ fn the_plan_s_next_start_states_the_owner_s_bytes_the_duties_stated_last_and_its
     use crate::host::plan::Next;
     let config = configured();
     let plan = planned(&config).expect("the lab configuration plans");
-    let mut next = Next::of(&plan, super::hosted(&std::rc::Rc::default()));
+    let mut next = Next::of(&plan, super::hosted(&plan, &std::rc::Rc::default()));
     assert_eq!(next.next_start().owner_bytes, usize::MAX);
     next.owner_charged(Some(4_096));
     assert_eq!(next.next_start().owner_bytes, 4_096);
@@ -336,6 +336,6 @@ fn the_plan_s_next_start_states_the_owner_s_bytes_the_duties_stated_last_and_its
         (Some(config.limits), config.limits, config.bounds)
     );
     let single = planned_on(&six_keys(), DeviceKind::Nvme).expect("the configuration plans");
-    let mut next = Next::of(&single, super::hosted(&std::rc::Rc::default()));
+    let mut next = Next::of(&single, super::hosted(&single, &std::rc::Rc::default()));
     assert_eq!(next.next_start().reservation, None);
 }
