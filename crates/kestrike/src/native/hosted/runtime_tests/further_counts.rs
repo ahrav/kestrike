@@ -344,9 +344,9 @@ fn a_look_writes_the_port_s_two_with_the_seven_or_where_they_changed_and_else_wr
 /// One row of the table of recoveries that do not leave the link up: the link the recovery leaves, its script, the watch it runs under, and whether that watch refused it.
 type Row = (Link, Recovery, fn() -> RecoveryWatch, bool);
 
-/// A recovery that does not leave the link up raises the count of recoveries begun alone, the snapshot reads the link it left, and each later finished turn then fails its poll. Over the mock port the port announces a reset behind the first turn, and the second turn's service runs a recovery that ends with the link down, by a restart that fails between two proven stops; with the link lost, by the same failed restart where the stop behind it is not proven; with the link lost, by a first stop that is not proven; or with the link lost and no device touched, under a watchdog that could not arm. In each the first turn's snapshot reads the link up beside the two at zero, and the second turn's reads one recovery begun, none that left the link up and the link as that recovery left it, `Down` in the first row and `Lost` in the three others, through the loan's second word and the look's one write; it reads no failed poll: the poll ran ahead of the recovery. Each later turn's poll fails at its receive on a transport that is closed: the count of failed polls rises by one a turn, and the last failure reads `Some(None)`. The port's two and the link stay as the recovery left them.
+/// A recovery that does not leave the link up raises the count of recoveries begun alone, the snapshot reads the link it left, and each later finished turn then fails its poll. Over the mock port a call ahead of the first turn leaves the run's one note, so the first turn's look reads the port, and no snapshot of the run leaves another. The port announces a reset behind the first turn, and the second turn's service runs a recovery that ends with the link down, by a restart that fails between two proven stops; with the link lost, by the same failed restart where the stop behind it is not proven; with the link lost, by a first stop that is not proven; or with the link lost and no device touched, under a watchdog that could not arm. In each the first turn's snapshot reads the six counts and the instant of their read beside the link up and the two at zero, and the second turn's reads all seven absent beside one recovery begun, none that left the link up and the link as that recovery left it, `Down` in the first row and `Lost` in the three others, through the loan's second word and the look's one write, which the recovery's turn makes with no note to pick up; it reads no failed poll: the poll ran ahead of the recovery. Each later turn's poll fails at its receive on a transport that is closed: the count of failed polls rises by one a turn, and the last failure reads `Some(None)`. The port's two and the link stay as the recovery left them, the seven stay absent, and the run reads the port once.
 ///
-/// The case rejects a count of recoveries begun that leaves out a recovery its watchdog refused, and one that counts each begun recovery as one that left the link up. It rejects a snapshot that reads `Lost` as `Down`, one that reads the link from the port's two, which are the same in all four rows, one that reads it from the restart's failure, which the first two rows share, and a link written a turn behind the recovery that left it, whose second turn reads up beside the one recovery begun.
+/// The case rejects a count of recoveries begun that leaves out a recovery its watchdog refused, and one that counts each begun recovery as one that left the link up. It rejects a snapshot that reads `Lost` as `Down`, one that reads the link from the port's two, which are the same in all four rows, one that reads it from the restart's failure, which the first two rows share, and a link written a turn behind the recovery that left it, whose second turn reads up beside the one recovery begun. It rejects a look that writes the failed link and leaves a read's numbers standing where the port's first recovery fails, whose second turn reads the six counts beside that link, and one that ends the numbers there and writes the link a turn later.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -373,22 +373,29 @@ fn a_recovery_that_leaves_the_link_down_or_lost_counts_as_begun_alone_and_each_l
         (Link::Lost, |_| {}, mock::unarmed_watch, true),
     ];
     for (at, (left, recovery, watch, refused)) in ports.into_iter().enumerate() {
+        let asks = |handle: &Handle| {
+            clock(READ_US);
+            let _ = handle.counters();
+        };
         let step = |script: &Counted, handle: &Handle, turn: u32| {
             let expected = match turn {
                 1 => (Some(0), None, Some(0), Some(0)),
                 2 => (Some(0), None, Some(1), Some(0)),
                 later => (Some(u64::from(later) - 2), Some(None), Some(1), Some(0)),
             };
-            let counters = handle.counters();
+            let counters = handle.counters_unnoted();
             assert_eq!(four(&counters), expected, "port {at}, turn {turn}");
             let link = if turn == 1 { Link::Up } else { left };
             assert_eq!(counters.link, link, "port {at}, turn {turn}: the link");
+            let read = read_at((turn == 1).then_some(READ_US));
+            assert_eq!(seven(&counters), read, "port {at}, turn {turn}: the seven");
+            assert_eq!(script.reads.get(), 1, "port {at}, turn {turn}: one read");
             if turn == 1 {
                 script.reset.set(true);
             }
             turn < 5
         };
-        let (link, report) = over_watched_mock_port(SIX, recovery, watch(), |_| {}, step);
+        let (link, report) = over_watched_mock_port(SIX, recovery, watch(), asks, step);
         assert_eq!(
             (link, report.resets, report.episode.refused),
             (left, 1, refused),
