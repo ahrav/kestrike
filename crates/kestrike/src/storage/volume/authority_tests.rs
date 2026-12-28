@@ -85,6 +85,11 @@ fn completing_fill_outside_the_window_refuses_publication_as_closed() {
     assert_eq!(dev.volume.report().writes_done, 0);
     assert_eq!(dev.volume.report().writes_failed, 1);
     assert_eq!(
+        dev.volume.report().write_errors,
+        0,
+        "the device wrote the command, and the volume ended it failed"
+    );
+    assert_eq!(
         fill.publish(
             &mut dev.volume,
             100,

@@ -89,10 +89,11 @@ filled for this page.
 
 Set `object_bytes` to the largest body that arrives and no higher. The owner
 keeps one free run, of the longest object that stood at its load or that a
-PUT found no run for, and makes it by evicting the residents of one
-window around its longest free run, or, where middle and large objects fill
-all but a thirty-second of the volume, by the policy's order. On a simulated
-device, on a volume whose units bind, objects of one unit under an
+PUT found no run for, and makes it by evicting the residents of one window,
+first beside its longest free run. A volume that joins its writes takes its
+victims in the order of place, and while all but a thirty-second of it is
+full those victims make the run. On a
+simulated device, on a volume whose units bind, objects of one unit under an
 `object_bytes` of 253,888 held 90 percent of the units or more at every
 publication behind the fill.
 
@@ -136,7 +137,9 @@ writes of the evicted objects come on top.
   two journal blocks hold the REMOVE records of 110 objects. Where the
   largest object is 253,888 bytes the allowance reaches that value from
   887,168 payload units on. The low-unit mark holds the allowance free, so
-  the counts of the table where the units bind are lower by it.
+  the counts of the table where the units bind are lower by it. At that
+  value the mark is 7,184 units, of which 6,931 are the allowance, so its
+  larger part is held for removed objects and not for a free run.
 - **A volume as large as a drive plans.** The warm load's guard holds one
   bit for each object slot and each unit of 4 KiB, and the start's
   allowance counts it in the recovery's input bytes and in the slot's
@@ -193,13 +196,13 @@ start the records of 1,027 blocks a suffix and no coverage, and its
 allowance stood at 1,073,741,824 bytes for every sizing the absent
 `engine_bytes` admits.
 On a volume of 64 GiB with objects of 1,024 bytes the allowance is
-1,073,741,824 bytes at 4,096 keys and at 99,000, 1,408,914,241 at 1,000,000
-and 1,713,256,909 at 1,817,612, the most keys the absent `engine_bytes`
+1,073,741,824 bytes at 4,096 keys and at 99,000, 1,408,914,299 at 1,000,000
+and 1,713,256,966 at 1,817,612, the most keys the absent `engine_bytes`
 admits there.
 An owner of 99,000 keys or fewer asks what it asked under the earlier
 charge.
-28 owners of 1,000,000 keys ask 9,384,827,676 bytes more for their starts
-than under that charge, and 219 such owners 73,402,759,323.
+28 owners of 1,000,000 keys ask 9,384,829,300 bytes more for their starts
+than under that charge, and 219 such owners 73,402,772,025.
 
 The line `budgets` of the command prints both with their sum, and an owner's
 start ends with status 1 on a host whose available memory is below that sum.
@@ -221,8 +224,7 @@ entries takes longer in proportion. A unit's write and its read-back take
 unit writes. A pass on an EBS volume and on a rotating disk writes one unit
 of 41 entries each 122,071 nanoseconds, under a share of 64 MiB a second.
 Above 3,358,679 entries its paced writes alone pass the roll cap of 10
-seconds: above this a requested exit does not end inside its cap, so its
-fills stop for the cap and the tenure resumes. Above 20,152,197 entries the
+seconds. Above 20,152,197 entries the
 paced writes alone pass the capture ceiling of 60 seconds, and passes run
 back to back where each lets in more than a quarter of the region's blocks,
 above 68 blocks a second; an owner of fewer changes starts a pass once for
@@ -245,6 +247,57 @@ second where each fill takes a block of its own. From that rate on, every
 pass that starts in the second half of the room is still open at the room's
 end. The figure is arithmetic over the plan's values, and no run on a drive or on a simulated device stands behind
 it.
+
+A requested exit takes the time of the passes it meets, and its cap of 10
+seconds counts from the request's receipt (`Duties::roll_start` and
+`publication_stands` in `crates/kestrike/src/host/duties_roll.rs`):
+
+- **No pass.** Asked while no pass runs, over a checkpoint of the tenure
+  whose cut lies at most half the delta region under the log's head, the
+  exit runs no pass and ends behind one certify of the store.
+- **The pass under way.** A restart asked inside a pass starts behind that
+  pass and keeps its fills open until then. Where the pass has more than
+  the cap left, the request ends `resumed-deadline` with no fill stopped.
+- **A pass of its own.** Where the log's head stands more than half the
+  region above the cut, the exit stops fills and runs a pass. A pass that
+  has not published at the cap resumes the tenure in place and runs on.
+
+So a request ends inside its cap where the units that the pass under way
+has left, and the units of one pass more behind a cut outside that reach,
+are written inside 10 seconds, beside the walk of the pool's slots. Above
+the first count of its device kind a pass's paced writes alone take longer,
+so a request received at such a pass's start ends `resumed-deadline`. An
+operator reads that status in the owner's `entries.exit.status` and sends
+the request again: the second request takes the pass that the first left
+running, or its checkpoint, and a wave halts `resumed-twice` where the
+second resumes too
+([RB-wave step 6](runbooks/failover/RB-wave.md#step-6-resume);
+[RB-handoff step 2](runbooks/failover/RB-handoff.md#step-2-request-the-handoff)
+gives the time a request needs).
+
+Runs of a restart request on a simulated NVMe device, on an owner of single
+reach whose serve turn takes 2 microseconds, one run each. At 8,000,000
+keys a request at rest ended in 12 microseconds and one inside a lone pass
+in that pass's rest, 7.54 s at the most that ran. Under a journal that
+takes a block each 250 microseconds, which holds the log at its capacity,
+five requests a second apart ended in 3.34 to 7.34 s: four waited for the
+pass under way and ran a pass of their own, 4.18 s. At 20,000,000 keys a
+request at rest ended in 12 microseconds and one with 8.1 s of a lone pass
+left in 8.1 s. One with 18.1 s left ended `resumed-deadline` at 10 s with
+its fills open. Under the same journal a request waited 4.7 s for the pass
+under way, stopped fills for 5.3 s inside its own pass and ended
+`resumed-deadline`; the request sent again at that resume ended planned
+4.8 s later with no further pass, 14.8 s from the first. So under the
+NVMe device's first count each request that ran ended inside its cap, and
+above it a request ends where no pass is owed or the pass's rest fits;
+where it does not, the shard goes on and the operator sends the request
+again, which ended it in the row that ran. The start behind each exit
+opened warm, and so did the start behind a kill of the owner at a resume
+and inside an exit's own pass: it read the checkpoint that the record named
+and at most the delta region's blocks. No device ran these rows, the
+journal's blocks were appended with no fill behind them in all but one run,
+and the plan's cases run a serve turn of 100 microseconds, which adds 2.4 s
+of walk to a pass at 8,000,000 keys.
 
 Every host that owns or stands by for a volume states the same
 `engine_bytes`: a standby whose file omits the key refuses a sizing past
@@ -294,8 +347,8 @@ each takes:
   bound a role's charges at 2,415,919,104 bytes together, and the hugepages
   stand beside that sum. Near the most keys of the first table a warm
   start's charges pass the start budget: at 1,834,944 keys of 1,024 bytes
-  on 1 GiB the start's allowance is 1,713,057,089 bytes and the three
-  budgets hold 3,055,234,369 bytes. A larger owner's three budgets are larger, and so
+  on 1 GiB the start's allowance is 1,713,057,147 bytes and the three
+  budgets hold 3,055,234,427 bytes. A larger owner's three budgets are larger, and so
   is the start budget of an owner whose entries, beside a full delta region
   and the coverage's share, lift a warm start's charges
   past that size ([A larger owner](#a-larger-owner)). An owner's coverage stands beside both: at most
@@ -541,9 +594,9 @@ writes join in commands of up to 262,144 bytes. It holds 8 gets and 32 puts,
 device at once, under the 39 write slots and the metadata slot. Its arena holds 64 read buffers and 96 write buffers of 262,144 bytes,
 16 maintenance buffers and 1,112 receive buffers: 67,108,864 bytes, 32 pages
 of 2 MiB. With one client, 1,024 keys and an `object_bytes` of 253,888 on a
-volume of 1 GiB, an owner on `hdd` charges 82,465,068 bytes inside its
+volume of 1 GiB, an owner on `hdd` charges 82,465,388 bytes inside its
 start's allowance for the arena, a cold attach, the endpoint, the native
-stages and the capture's side list, where one on `ebs` charges 58,759,796;
+stages and the capture's side list, where one on `ebs` charges 58,759,892;
 the charge grows with `keys_max`.
 
 Each of the 32 puts on `hdd` has a waiting place for a free run of units and
@@ -875,6 +928,17 @@ So the delta blocks bound what an owner takes in the long run:
   3,081 and 6,099 blocks with no change refused and no roll
   (`host::plan::tests::ring`). No device ran for these figures, and a pass
   beside fills at a drive's pace is not in them.
+
+A PUT is granted, and its client sends its bytes, while the journal has room
+ahead of its reserved end for a record of the widest body, 5 blocks, for each
+PUT that holds a grant and for itself, and one block more. The last 5 blocks
+ahead of each end of a tenure's journal therefore record removals alone.
+A PUT that finds that room short waits for it up to 60 ms and then ends
+failed with none of its bytes sent; where one step of the store can record
+the room, the wait makes that step due. A step of 64 blocks holds 12 grants
+at once and a step of 256 blocks 51, so an owner whose plan has more PUTs
+than its step holds grants keeps the others waiting for a publication ahead
+of them.
 
 A restart behind a tenure that filled 16,387 blocks reads them again, on an
 EBS volume in 257 reads of 262,144 bytes, two outstanding. No device was read
@@ -1370,7 +1434,7 @@ each shard, on 23 hosts or more at a `host_roles_max` of 10. 4 volumes of
   hosts in all, or 26 to keep a standby for each shard with one host lost.
   Where they have three colors, 23 hosts and 24 are enough. A host of 10
   roles takes 11 network
-  interfaces, 11 CPUs, 10 volume attachments, 30,554,341,890 bytes of memory
+  interfaces, 11 CPUs, 10 volume attachments, 30,554,342,460 bytes of memory
   and 210 hugepages of 2 MiB, beside what the native environment takes. The
   coverage of 10 owners adds at most 7,633,631,200 bytes where each shard's
   pages stand at the create's ceiling.

@@ -203,6 +203,7 @@ mod verification {
                 instance: None,
                 entries_refused: None,
                 other_version_frames: None,
+                other_version_statuses: None,
             },
             entries: Vec::new(),
         }
@@ -778,6 +779,11 @@ mod verification {
             ended_exit: None,
             witness: None,
             absent_pairs: None,
+            missed: None,
+            evicted: None,
+            reports_late: None,
+            read_errors: None,
+            write_errors: None,
         }
     }
 

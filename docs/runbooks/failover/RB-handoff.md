@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 107 |
+| Revision | 109 |
 | Status | DRAFT |
 | Outcome | Each shard of the plan moved to its recorded standby on the same volume and serves warm there, or it resumed in place on its owner before the withdrawal, or, after a withdrawal whose transfer write did not move the record, its owner restarted once on its own tenure and serves there, or a confirmed non-enqueue (`Closed` or `Full`) stopped the procedure at step 2 with no action admitted for that submission, or the gate refused the handoff at step 2 and the procedure stopped there: the gate admitted no action for it and this procedure wrote nothing, a read of the shard record issued after the refusal names the owner at step 1's `(g, E)` or a tenure that another writer recorded since step 1's read, from which a handoff starts again at step 1, and the escalation stays open where the reason reads `receipts`; a drained host takes no new role, and a drain in which a designation gave it a standby role is not complete: it stays open at step 5's escalation. |
 | Applies to / excludes | A planned transfer of one shard to the standby its record names, and a drain of one host (every shard it owns, one handoff at a time). Excludes a deploy wave's restarts in place ([RB-wave](RB-wave.md)) and the replacement of a host ([RB-host-replacement](RB-host-replacement.md)). |
@@ -27,7 +27,10 @@
   the drain it leaves by a resume in place or by the withdrawal (RESUME-BEFORE-WITHDRAWAL in
   `failover/planned/machine.rs`): a passed deadline resumes `deadline`; a record naming another tenure, too little
   attempt room or a failed store request resumes `store`; a record without the required standby resumes
-  `standby`; a refused Publish or certify and a failed cut check resume `cut`. A resume consumes no attempt.
+  `standby`; a transfer whose target's pair in the active volume's record states limits that
+  cannot hold the owner's set resumes `target`, and one whose target's pair states none goes on with no comparison
+  (`Planned::refusal`); a refused Publish or certify and a failed cut
+  check resume `cut`. A resume consumes no attempt.
 - The withdrawal and the transfer write are one turn. The transfer write is an exact-version compare-and-swap that
   names the standby owner at `E + 1`, clears the standby and keeps the generation, the volume and the spare; it
   takes no replacement parameter and records no standby (`flip::transferred`, `Client::transfer`). From
@@ -152,8 +155,8 @@
   once both run a build that writes link version 11. The gate reads the build of neither (`Gate::handoff` in
   `failover/rollout/gate.rs`), and the read of the two builds is `TBD - BLOCKS EXECUTION`.
   What this runbook states of a report of schema 10 and of a build that writes link version 11 holds for a
-  report of schema 11 and a build that writes link version 12, which carry the same ended exit and end labels:
-  the gate reads the two schemas by the same rules.
+  report of schema 11 or 12 and a build that writes link version 12 or 13, which carry the same ended exit and end labels:
+  the gate reads these schemas by the same rules.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the records.
@@ -559,7 +562,10 @@
   `planned` only for a requested same-host restart or a roll (`Planned::withdrawn` in
   `failover/planned/machine.rs`). The entry's `entries.exit.operation` then names another request than step 2's: a
   same-host restart, which the deploy gate sends for a wave's action.
-  `resumed-*`: read the reason. The gate keeps the action and admits its one retry by itself, with no further
+  `resumed-*`: read the reason. `resumed-target` reads that the target's recorded limits cannot hold
+  the owner's set: the owner compared them ahead of the stop of fills or at an acknowledgment ahead of the
+  withdrawal, consumed no attempt and serves on. The gate's one retry toward the same target resumes again and halts
+  `resumed-twice`. The gate keeps the action and admits its one retry by itself, with no further
   command, once `{wave_retry_us}` has passed since it read the resume and while the record still names the owner,
   the tenure and the target (`Gate::retry` in `failover/rollout/gate.rs`); until then it reads `Held` with
   `resumed`, or `moved` when the record changed. Where the gate holds the handoff's target as the shard's owner, as the passage on a refusal behind the record states above, the tick that first reads the resume in place reads a takeover of the shard and halts or notes as it does for a first `restarting-transfer-refused`, and the handoff keeps its slot (`Gate::grade_all`). From then on the gate checks the retry on each tick on which it
