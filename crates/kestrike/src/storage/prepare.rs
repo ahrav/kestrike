@@ -328,7 +328,7 @@ impl<'s, P: Platform> Preparation<'s, P> {
     /// Hints the search lines of the first [`HEAD`] derived positions
     /// without reading their summaries: these positions are looked up
     /// before the staging that follows the caller's work could fetch their
-    /// bucket lines.
+    /// buckets' lines.
     pub(crate) fn hint_head(&self) {
         for first in self.ring[..HEAD].iter().flatten() {
             hint_search(first);

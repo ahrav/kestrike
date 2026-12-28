@@ -331,7 +331,7 @@ impl<P: Platform> Storage<P> {
         // completed; the claim's record exchange, the revalidation's shard-gate
         // exchange and the bind's gate exchange then wait once for every line
         // the claim, the place claim and the bind store through, the window's
-        // records and tables and the bucket's summary and both bucket lines,
+        // records and tables and the bucket's summary and its one line,
         // in parallel.
         if let Some(fingerprint) = fingerprint {
             live.prefetch_claim(fingerprint);

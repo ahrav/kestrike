@@ -482,12 +482,12 @@ impl<P: Platform> Storage<P> {
     /// a key missing and joins its fill in the largest fill table, or `None`
     /// without an index, for a drained owner or where no fill table holds a
     /// record, which join nothing:
-    /// `F + 14 + 15 (1 + D)`, with `F` the records of that table and `D` the
+    /// `F + 14 + 14 (1 + D)`, with `F` the records of that table and `D` the
     /// index's depth. It is the least proved miss and the least join over the
     /// table, each step at the charge its call makes:
     ///
     /// - the miss's guard bundle and hash pass, one attempt's scan bound of
-    ///   `1 + D` visits and `14 (1 + D) + 2` comparisons, and the two
+    ///   `1 + D` visits and `13 (1 + D) + 2` comparisons, and the two
     ///   comparisons of the bracket that confirms absence;
     /// - the join's one gate try, one visit for each record of the table, one
     ///   comparison for the key's own upload and one update of the fill's

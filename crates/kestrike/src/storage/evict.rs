@@ -521,7 +521,7 @@ impl<P: Platform> Storage<P> {
         Ok(past)
     }
 
-    /// Hints the chain summary and both lines of the base bucket
+    /// Hints the chain summary and the one line of the base bucket
     /// `fingerprint` routes to, for a caller that will store to the bucket
     /// (`for_write`) or only read it, as [`IndexOwner::prefetch`] does. Only
     /// addresses are formed.

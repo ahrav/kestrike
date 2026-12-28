@@ -124,7 +124,7 @@
 //! - The hash pass, [`HASH_CHARGE`](crate::index::HASH_CHARGE), once,
 //!   before the first attempt.
 //! - Per attempt, the whole scan bound before the first sequence load:
-//!   `1 + D` visits and `14 (1 + D) + 2` comparisons, the two being the
+//!   `1 + D` visits and `13 (1 + D) + 2` comparisons, the two being the
 //!   sequence validations that bracket the scan. The bound is preflighted
 //!   whole; a short allowance is left as it was and the attempt is refused
 //!   before any bucket load, so a copy torn or moved at the scan's closing
@@ -389,7 +389,7 @@ impl<'s, P: Platform> Registration<'s, P> {
     /// [`KeyHasher::route_unpaid`](crate::index::KeyHasher::route_unpaid);
     /// the hash charge and every other step land where the unrouted call
     /// puts them. The caller that supplies the route hints the search's
-    /// summary line, then its bucket lines for a tag the summary
+    /// summary line, then its bucket's line for a tag the summary
     /// admits; this call's validation hints each candidate's record line.
     #[inline(always)]
     pub(super) fn lookup_routed(
