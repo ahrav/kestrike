@@ -5222,7 +5222,9 @@ binary Cargo built for the test executable.
 bash scripts/tool.sh activation-records check --record FILE [--commit REV] [--operator FILE] [--partial]
 ```
 
-The tool says whether a step record of `docs/runbooks/failover/RB-activation.md` can be handed over. The
+The tool checks a step record of `docs/runbooks/failover/RB-activation.md` against the runbook at a
+commit, and a pass prints which of three the record is: `handed over`, `two-person` or, with `--partial`
+alone, `partial: closed A; in part B; open C`. The
 marked step is the one step whose Effect item holds `TWO-PERSON-REQUIRED`: the runbook's two-person
 decision, which no agent runs and no agent signs. The record itself lives outside the repository. The
 repository holds the checker and fixtures with made names.
@@ -5245,7 +5247,9 @@ them, which ends a step at a visible heading of level one to three. The cases of
 holds a fixture runbook at a commit: beside the three cases that the rule of `AGENTS.md` on the
 step-record checker names, the inputs that leave a record or a runbook unread, a replace ref, a partial
 clone that lacks the runbook's object, and the checkout's own runbook, on which the reader finds one
-marked step and the tool refuses every signer where no operator file is given. Beside the built binary
+marked step and the tool refuses every signer where no operator file is given and, with one, prints
+`two-person` for a record that two persons sign whom the file lists for the step's two role slots.
+Beside the built binary
 the cases start Git, which makes the scratch repositories and a partial clone of one over `file://`,
 `/usr/bin/mkfifo` and `env --ignore-signal=CHLD`, and they open `/dev/full` as a stream the tool cannot
 write to. The tool runs on Linux, and its modules and cases are compiled on Linux
