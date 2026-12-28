@@ -166,6 +166,10 @@ fn a_late_fragment_of_a_cancelled_get_draws_its_cancel_and_the_next_get_of_the_w
                 2,
                 "the late DATA frame drew one CANCEL"
             );
+            for _ in 0..crate::net::owner_tests::RECEIPT_TURNS {
+                scene.round();
+            }
+            let owner = scene.owner.as_ref().expect("an owner stands");
             assert_eq!(
                 owner.serve_report().completed,
                 1,

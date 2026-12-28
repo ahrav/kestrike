@@ -3575,9 +3575,9 @@ fn a_refused_reply_survives_an_emptied_entry_passed_behind_it() {
     core.check_indexes();
 }
 
-/// An empty object sends START and, after its manifest ACK, COMPLETE with no DATA; a final ACK that arrives before the read's end makes COMPLETE follow that end.
+/// The server sends an empty object's manifest in one DATA frame with index 0 and count 0. It resends the frame at `CONFIG.retry_us` and on a duplicate GET. A matching manifest ACK completes the request. For the 100-byte object, the server sends DATA after the read ends, and the final ACK completes the request.
 #[test]
-fn an_empty_object_and_a_late_read_end_complete_in_order() {
+fn an_empty_object_leaves_as_one_data_frame_and_its_ack_completes_the_request() {
     let mut core = core();
     let request = get(1, 0, 2);
     let id = started(&mut core, &request, 2);
@@ -3587,9 +3587,54 @@ fn an_empty_object_and_a_late_read_end_complete_in_order() {
         body_len: 0,
     };
     core.read_done(id, ReadEnd::Complete(empty), 0);
-    assert_eq!(kinds(&poll(&mut core, 0)), [(Kind::Start, 0)]);
-    core.ack(session(2), &ack(&request, &empty, 0, 2), 0);
-    assert_eq!(kinds(&poll(&mut core, 0)), [(Kind::Complete, 0)]);
+    let frame = |sent: &[Sent]| -> Vec<(Kind, u64, u64, u32, u32, u64, usize)> {
+        sent.iter()
+            .map(|sent| {
+                let h = sent.header;
+                let len = sent.bytes.len();
+                (
+                    h.kind,
+                    h.allocation,
+                    h.total,
+                    h.index,
+                    h.count,
+                    h.offset,
+                    len,
+                )
+            })
+            .collect()
+    };
+    let one = [(Kind::Data, 7, 0, 0, 0, 0, 0)];
+    assert_eq!(frame(&poll(&mut core, 0)), one);
+    assert!(poll(&mut core, 0).is_empty(), "the frame leaves once");
+    core.tick(CONFIG.retry_us - 1);
+    assert!(poll(&mut core, CONFIG.retry_us - 1).is_empty());
+    core.tick(CONFIG.retry_us);
+    assert_eq!(frame(&poll(&mut core, CONFIG.retry_us)), one, "the retry");
+    assert_eq!(core.report().retries, 1);
+    assert!(matches!(
+        core.get(session(2), &request, CONFIG.retry_us + 100),
+        GetOutcome::Duplicate
+    ));
+    assert_eq!(
+        frame(&poll(&mut core, CONFIG.retry_us + 100)),
+        one,
+        "the duplicate GET"
+    );
+    assert_eq!(core.report().completed, 0);
+    let done = ack(&request, &empty, 0, 2);
+    core.ack(session(2), &done, CONFIG.retry_us + 200);
+    assert!(core.is_ended(id), "the ACK that names the manifest");
+    assert_eq!(core.report().completed, 1);
+    core.ack(session(2), &done, CONFIG.retry_us + 300);
+    assert!(matches!(
+        core.get(session(2), &request, CONFIG.retry_us + 300),
+        GetOutcome::Replayed
+    ));
+    assert!(
+        poll(&mut core, CONFIG.retry_us + 300).is_empty(),
+        "a completed request answers a second ACK and GET with silence"
+    );
     let later = get(2, 0, 2);
     let id = started(&mut core, &later, 2);
     let manifest = Manifest {

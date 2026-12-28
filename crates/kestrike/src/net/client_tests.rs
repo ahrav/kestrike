@@ -3120,7 +3120,7 @@ fn a_data_frame_sealed_over_a_wrong_body_crc_is_no_admitted_frame_of_its_get() {
             queued.push(frame.to_vec());
             false
         });
-        if queued.len() >= 1 {
+        if !queued.is_empty() {
             break;
         }
     }

@@ -30,8 +30,7 @@ const SESSION: Admitted = Admitted {
     },
 };
 
-/// Admits a GET for `key`, sends it, and binds a START naming a four-fragment body under `allocation`.
-fn started(client: &mut Fetcher<'_>, key: [u8; 32], allocation: u64) -> (RequestId, Header) {
+fn asked(client: &mut Fetcher<'_>, key: [u8; 32], allocation: u64) -> (RequestId, Header) {
     let id = client
         .fetch(SESSION, key, 0, 1 << 20, 0, 1_000_000)
         .unwrap();
@@ -41,8 +40,8 @@ fn started(client: &mut Fetcher<'_>, key: [u8; 32], allocation: u64) -> (Request
         true
     });
     let total = u64::from(WINDOW) * FRAGMENT as u64;
-    let start = Header {
-        kind: Kind::Start,
+    let hit = Header {
+        kind: Kind::Data,
         allocation,
         total,
         body_len: total as u32,
@@ -52,8 +51,7 @@ fn started(client: &mut Fetcher<'_>, key: [u8; 32], allocation: u64) -> (Request
         remaining_ms: 0,
         ..get.expect("the GET")
     };
-    client.start(SESSION, &start, 0);
-    (id, start)
+    (id, hit)
 }
 
 /// The payload of fragment `index` of the request tagged `tag`: every byte is `tag | index`. The tags here have a clear low nibble and the indices are below 16, so the high nibble names the request and the low one the fragment.
@@ -61,12 +59,11 @@ fn payload(tag: u8, index: u32) -> Vec<u8> {
     vec![tag | index as u8; FRAGMENT]
 }
 
-/// Delivers DATA fragment `index` of `start`'s manifest, carrying [`payload`]`(tag, index)`, in a box of `pool`.
 fn deliver<'p>(
     client: &mut Fetcher<'p>,
     pool: &'p PacketPool,
     crc: Crc32c,
-    start: &Header,
+    hit: &Header,
     tag: u8,
     index: u32,
 ) {
@@ -75,7 +72,7 @@ fn deliver<'p>(
         kind: Kind::Data,
         index,
         offset: u64::from(index) * FRAGMENT as u64,
-        ..*start
+        ..*hit
     };
     header.principal = 1;
     header.key_epoch = 1;
@@ -108,9 +105,9 @@ fn close_then_reuse(taken: u32) {
     let releases = Releases::new(1, &mut EngineBudget::new(1 << 20)).unwrap();
     let mut client = client(&releases, 1, WINDOW, BOXES);
 
-    let (old, start) = started(&mut client, [7; 32], 9);
+    let (old, hit) = asked(&mut client, [7; 32], 9);
     for index in 0..WINDOW {
-        deliver(&mut client, &pool, crc, &start, OLD, index);
+        deliver(&mut client, &pool, crc, &hit, OLD, index);
     }
     let mut issued: Vec<FragmentLease<'_>> = (0..taken)
         .map(|_| client.take(old).expect("a fragment of the first request"))
@@ -155,15 +152,15 @@ fn close_then_reuse(taken: u32) {
     issued.truncate(1);
 
     // Retirement frees the wire slot for the peer's next request.
-    let (new, start) = started(&mut client, [8; 32], 10);
+    let (new, hit) = asked(&mut client, [8; 32], 10);
     assert_eq!(
         new.slot(),
         old.slot(),
         "the one slot serves the next request"
     );
     assert_ne!(new, old);
-    deliver(&mut client, &pool, crc, &start, NEW, 0);
-    deliver(&mut client, &pool, crc, &start, NEW, 2);
+    deliver(&mut client, &pool, crc, &hit, NEW, 0);
+    deliver(&mut client, &pool, crc, &hit, NEW, 2);
     assert_eq!(
         client.core.held.iter().flatten().count(),
         2,
@@ -177,7 +174,7 @@ fn close_then_reuse(taken: u32) {
         client.take(new).is_none(),
         "fragment 1 never arrived: nothing of the first request stands in for it"
     );
-    deliver(&mut client, &pool, crc, &start, NEW, 1);
+    deliver(&mut client, &pool, crc, &hit, NEW, 1);
     for index in 1..3 {
         let lease = client.take(new).expect("the second request's own fragment");
         assert_eq!(lease.index(), index);

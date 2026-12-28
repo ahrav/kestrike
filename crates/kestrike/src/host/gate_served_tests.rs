@@ -210,16 +210,23 @@ fn served(object: &[u8], tick: TickConfig) -> (Vec<u8>, Vec<Turn>) {
     });
     let mut turns = Vec::new();
     let stop = AtomicBool::new(false);
+    let left = Cell::new(None::<u64>);
     let served = serve(
         &gate,
         owner,
         &stop,
         || {
-            let fetched =
-                (transfer.borrow_mut()).step(&mut outside.client.borrow_mut(), outside.now());
-            if let Some(outcome) = fetched {
-                assert_eq!(outcome, Fetched::Complete);
-                stop.store(true, Ordering::Release);
+            match left.get() {
+                None => {
+                    let fetched = (transfer.borrow_mut())
+                        .step(&mut outside.client.borrow_mut(), outside.now());
+                    if let Some(outcome) = fetched {
+                        assert_eq!(outcome, Fetched::Complete);
+                        left.set(Some(crate::net::owner_tests::RECEIPT_TURNS));
+                    }
+                }
+                Some(0) => stop.store(true, Ordering::Release),
+                Some(rounds) => left.set(Some(rounds - 1)),
             }
             outside.round()
         },

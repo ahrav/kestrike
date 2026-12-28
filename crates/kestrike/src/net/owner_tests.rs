@@ -17,7 +17,7 @@ use super::adapters::fills_written;
 use super::auth::{KeyEntry, KeyError};
 use super::client::{Client, ClientConfig, ClientMemory, SessionState};
 use super::datagram::{DatagramError, Datagrams, Outgoing, PeerId, Received};
-use super::fetch::{Decider, FetchConfig, Outcome, Releases};
+use super::fetch::{Decider, FetchConfig, GAP_WAIT_US, Outcome, Releases};
 use super::frame::{MAX_WINDOW, Status};
 use super::link::{Faults, LinkEnd, Net, network, rx_drawn_stands};
 use super::owner::{
@@ -639,6 +639,9 @@ pub(crate) fn keyed_client<'m>(
     )
     .unwrap()
 }
+
+/// `RECEIPT_TURNS` allows the gap wait plus two 100 µs turns for the owner to receive the final ACK after the client reports `Outcome::Complete`.
+pub(crate) const RECEIPT_TURNS: u64 = GAP_WAIT_US / 100 + 2;
 
 /// Turns every link, every client, the device and the owner as one controller round per turn from turn `start` until `done` holds or `turns` pass, 100 µs per turn; returns the turn reached.
 pub(super) fn drive<'m>(
@@ -2910,13 +2913,19 @@ fn a_complete_poll_releases_the_wire_slot_after_the_last_device_return() {
     nets[0].borrow_mut().advance(turn + 1);
     let received = client.poll((turn + 1) * 100);
     assert_eq!(received.received, 1, "the single DATA frame");
-    assert_eq!(received.sent, 1, "the final ACK");
+    assert_eq!(received.sent, 0, "the final ACK waits in the kept record");
     let mut bytes = Vec::new();
     collect(&mut client, first, &mut bytes);
     assert_eq!(bytes, object);
     assert_eq!(client.outcome(first), Some(Outcome::Complete));
     assert_eq!(nets[0].borrow().withheld(), 1);
     assert_eq!(owner.census().active, 1);
+    let turn = turn + GAP_WAIT_US / 100;
+    assert_eq!(
+        client.poll((turn + 1) * 100).sent,
+        1,
+        "the final ACK, one gap wait behind the outcome"
+    );
 
     // The device return and the final ACK become visible to the same poll.
     nets[0].borrow_mut().return_tx(0);
@@ -8622,10 +8631,16 @@ fn a_complete_frees_the_wire_binding_while_the_nic_keeps_custody() {
     owner.poll(turn * 100);
     nets[0].borrow_mut().advance(turn + 1);
     let received = client.poll((turn + 1) * 100);
-    assert_eq!((received.received, received.sent), (1, 1));
+    assert_eq!((received.received, received.sent), (1, 0));
     let mut bytes = Vec::new();
     collect(&mut client, first, &mut bytes);
     assert_eq!(bytes, object);
+    let turn = turn + GAP_WAIT_US / 100;
+    assert_eq!(
+        client.poll((turn + 1) * 100).sent,
+        1,
+        "the final ACK, one gap wait behind the outcome"
+    );
     nets[0].borrow_mut().advance(turn + 2);
     owner.poll((turn + 2) * 100);
     assert_eq!(owner.census().draining, 1);

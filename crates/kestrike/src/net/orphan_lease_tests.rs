@@ -10,7 +10,7 @@
 //! count: the initial grant of each live request plus one for each lease it holds from a closed request.
 
 use super::fetch::{FragmentLease, Outcome, Releases};
-use super::fetch_tests::{Fetcher, SESSION, client, deliver, start_for};
+use super::fetch_tests::{Fetcher, SESSION, client, deliver, hit_for};
 use super::frame::{Header, Kind};
 use super::packet::{PacketPool, test_pool};
 use super::requests::RequestId;
@@ -42,9 +42,8 @@ const STEPS: [(&str, u32); 9] = [
     ("B's last lease dropped", 0),
 ];
 
-/// Starts a GET on `client`, answers it with a START of four fragments and the four DATA frames, each in a lease
-/// of `pool`, and takes the four fragments as the application does. Returns the request, its START and the four
-/// leases in fragment order, or the premise that failed.
+/// The helper starts a GET on `client` and delivers four DATA frames in separate `pool` leases. The manifest declares `count` fragments.
+/// The helper takes all four fragments and returns the request, the DATA header for fragment 0, and the leases in fragment order. On failure, the helper returns the failed premise.
 fn handed_out<'p>(
     client: &mut Fetcher<'p>,
     pool: &'p PacketPool<'_>,
@@ -61,10 +60,9 @@ fn handed_out<'p>(
         true
     });
     let total = u64::from(count) * FRAGMENT as u64;
-    let start = start_for(&get.ok_or("the core sends the GET")?, total);
-    client.start(SESSION, &start, 0);
+    let hit = hit_for(&get.ok_or("the core sends the GET")?, total);
     for index in 0..FRAGMENTS {
-        deliver(client, pool, crc, SESSION, &start, index);
+        deliver(client, pool, crc, SESSION, &hit, index);
     }
     let leases: Vec<_> = (0..FRAGMENTS).map_while(|_| client.take(id)).collect();
     if leases.len() != FRAGMENTS as usize {
@@ -73,7 +71,7 @@ fn handed_out<'p>(
             leases.len()
         ));
     }
-    Ok((id, start, leases))
+    Ok((id, hit, leases))
 }
 
 /// Runs the steps and returns `reserved()` after each step of `STEPS`, or the premise that failed. Every

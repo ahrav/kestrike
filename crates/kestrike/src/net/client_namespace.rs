@@ -118,7 +118,7 @@ impl<'p, R: ClientRecord> ClientNamespace<'p, R> {
         self.cores |= 1 << operation as u8;
     }
 
-    /// Admission prefers the lowest free unmarked wire slot of `peer` below `cap` and falls back to the lowest free marked slot. `build` receives the selected wire ID.
+    /// Admission ranks free wire slots of `peer` below `cap`: first the unmarked slot whose kept receipt has the earliest final ACK time, then the lowest unmarked slot, then the lowest marked slot.
     ///
     /// # Errors
     ///
@@ -147,6 +147,10 @@ impl<'p, R: ClientRecord> ClientNamespace<'p, R> {
             .map_err(|(pressure, _)| IdentityPressure::Requests(pressure))?;
         self.releases.issue(generation, id);
         self.wires.hold(peer, slot, id.slot());
+        // Admission makes final ACKs due for `peer`'s kept receipts on held wire slots.
+        if self.wires.waits > 0 && self.wires.hasten(peer) {
+            self.releases.mark_left(self.table.slots());
+        }
         Ok(id)
     }
 
@@ -436,10 +440,15 @@ impl Wires {
         }
     }
 
-    /// The lowest unmarked wire slot of `peer` below `cap` that no live request holds, else the lowest marked one; `None` for a peer outside the table.
+    /// `free` ranks free wire slots of `peer` below `cap`: first the unmarked slot whose kept receipt has the earliest final ACK time, then the lowest unmarked slot, then the lowest marked slot. It returns `None` if no slot qualifies or `peer` is outside the table.
     fn free(&self, peer: PeerId, cap: u32) -> Option<u16> {
         let row = usize::from(peer.0) * self.words;
         let limit = self.width.min(cap);
+        if self.waits > 0
+            && let Some(slot) = self.waiting(peer, limit)
+        {
+            return Some(slot);
+        }
         let (mut first, mut marked) = (0, None);
         while first < limit {
             let at = row + first as usize / 64;
@@ -463,6 +472,39 @@ impl Wires {
             first += 64;
         }
         marked
+    }
+
+    /// `waiting` returns the free unmarked wire slot of `peer` below `limit` whose kept receipt has the earliest final ACK time.
+    fn waiting(&self, peer: PeerId, limit: u32) -> Option<u16> {
+        let first = usize::from(peer.0) * self.width as usize;
+        let row = usize::from(peer.0) * self.words;
+        let times = self.ack_at.get(first..first + limit as usize)?;
+        let mut earliest: Option<(u64, u16)> = None;
+        for (slot, due_us) in times.iter().enumerate() {
+            let taken = self.busy[row + slot / 64] | self.refused[row + slot / 64];
+            if *due_us != u64::MAX
+                && taken & 1 << (slot % 64) == 0
+                && earliest.is_none_or(|(least, _)| *due_us < least)
+            {
+                earliest = Some((*due_us, slot as u16));
+            }
+        }
+        earliest.map(|(_, slot)| slot)
+    }
+
+    /// `hasten` makes due the final ACK of each kept receipt of `peer` whose wire slot a live request holds, and returns whether one became due.
+    fn hasten(&mut self, peer: PeerId) -> bool {
+        let first = usize::from(peer.0) * self.width as usize;
+        let row = usize::from(peer.0) * self.words;
+        let mut raised = false;
+        for slot in 0..self.width as usize {
+            let (word, bit) = (row + slot / 64, 1 << (slot % 64));
+            if self.ack_at[first + slot] != u64::MAX && self.busy[word] & bit != 0 {
+                self.unwait(first + slot);
+                raised |= self.raise(Operation::Get, word, bit);
+            }
+        }
+        raised
     }
 
     #[inline]

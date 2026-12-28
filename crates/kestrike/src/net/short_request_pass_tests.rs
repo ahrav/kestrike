@@ -639,9 +639,12 @@ fn a_miss_and_an_empty_object_go_ahead_of_a_longer_read() {
     reading(&mut core, (0, 1), (20 * 8_192, 20));
     assert_eq!(sent(&mut core, AT).len(), 15);
     let empty = reading(&mut core, (1, 1), (0, 0));
-    assert_eq!(sent(&mut core, AT), [(1, Kind::Start, 0)]);
+    assert_eq!(sent(&mut core, AT), [(1, Kind::Data, 0)]);
     receipt(&mut core, &empty, (0, 0));
-    assert_eq!(sent(&mut core, AT), [(1, Kind::Complete, 0)]);
+    assert!(
+        sent(&mut core, AT).is_empty(),
+        "the receipt ends the empty object's request"
+    );
     let miss = Admitted {
         peer: PeerId(1),
         ..session(20)
