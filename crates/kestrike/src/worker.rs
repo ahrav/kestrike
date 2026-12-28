@@ -36,6 +36,36 @@
 
 ::core::include!("mod.rs");
 
+macro_rules! library_unit_test {
+    ($($test:tt)*) => { $($test)* };
+}
+pub(crate) use library_unit_test;
+
+macro_rules! net_unit_test {
+    ($($test:tt)*) => { $($test)* };
+}
+pub(crate) use net_unit_test;
+
+macro_rules! failover_unit_test {
+    ($($test:tt)*) => { $($test)* };
+}
+pub(crate) use failover_unit_test;
+
+macro_rules! storage_unit_test {
+    ($($test:tt)*) => { $($test)* };
+}
+pub(crate) use storage_unit_test;
+
+macro_rules! cell_unit_test {
+    ($($test:tt)*) => { $($test)* };
+}
+pub(crate) use cell_unit_test;
+
+macro_rules! command_unit_test {
+    ($($test:tt)*) => { $($test)* };
+}
+pub(crate) use command_unit_test;
+
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 fn main() {
     crate::storage::INLINE_RECOVERY.with(|inline| inline.set(true));

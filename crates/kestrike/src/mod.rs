@@ -24,6 +24,13 @@
      when set, replace the flags of .cargo/config.toml, which Cargo reads from the working directory's ancestors."
 );
 
+#[cfg(test)]
+macro_rules! test_module {
+    ($visibility:vis mod $name:ident;) => {
+        unit_test! { #[cfg(any())] fn dropped() {} $visibility mod $name; }
+    };
+}
+
 // A root that brings in the `#[test]` attribute of `unit-test-attribute`
 // receives each test function of the tree through the `unit_test!` in scope
 // where the function stands. This one covers every module that defines none

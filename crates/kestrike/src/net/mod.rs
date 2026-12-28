@@ -98,7 +98,7 @@ mod activation_tests;
 #[cfg(test)]
 mod adapters;
 #[cfg(test)]
-mod adapters_tests;
+test_module! { mod adapters_tests; }
 #[cfg(test)]
 pub(crate) use adapters::fills_written_in;
 #[cfg(test)]

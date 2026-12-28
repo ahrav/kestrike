@@ -591,7 +591,7 @@ mod acquire;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod admission;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
-mod admit_claim_tests;
+test_module! { mod admit_claim_tests; }
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod allocation;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
