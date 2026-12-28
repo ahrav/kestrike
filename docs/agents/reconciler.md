@@ -786,6 +786,77 @@ tick's `status.json` gives a least count of its reads where
 the census, one for each row that reads `Initial` and three for each
 other row.
 
+A step of the loop acts only within `tick_us` of its survey's time. A step
+that the run hands to `ZoneLoop::actuate` `tick_us` or more behind that time
+returns `Discard::Overrun` ahead of its first effect (TICK-ORDER in
+`crates/kestrike/src/failover/zone_loop/actuate.rs`), and a step that began
+in time sends no provider request once the clock reads that bound
+(CALL-IN-TICK in the same file). So a zone repairs what a survey and the
+step behind it finish inside one tick period, and a zone whose survey alone
+takes `tick_us` plans a step on every tick and makes none.
+
+The time of a survey follows from the zone's count of listed shards, the
+store's call time `c` and the two listings:
+
+`survey = instances + volumes + (1 + 3 x ceil(shards / 16)) x c`
+
+The store's part is one call for the census and three for each group of 16
+listed shards. The added reads of the list above add their calls on the
+ticks that make them: one call for a group whose spares take its volume
+records past 16, one for the volumes that only a receipt of the group
+names, one for the group's reads of page 0, and one for each 16 records of
+the lookups, the count of unnamed volumes, the restart read and the disk
+pass. A lost read adds its second send's call.
+
+The survey has to end under `tick_us` with room for the step's own
+requests: a step reads each record again that it writes on, one read a
+call, and it begins no provider request at `tick_us` behind the survey's
+time or later. The room holds a lost read's second send as well: a call
+of second sends can run to a read's deadline of 1 s
+([Store reads](#store-reads)), so a survey that would end inside the last
+second under `tick_us` ends past it where the store stays silent on that
+send. At the default `tick_us` of 10 s, with listings that take no
+time and a survey of three reads a shard, a zone fits a tick up to these
+counts. The directory admits 4,096 shards (`MAX_SLOTS` in
+`crates/kestrike/src/failover/standbys.rs`):
+
+| Call time `c` | Largest zone whose survey ends under `tick_us` | Its calls | Its survey |
+| --- | --- | --- | --- |
+| 5 ms | 4,096 shards | 769 | 3.85 s |
+| 7 ms | 4,096 shards | 769 | 5.38 s |
+| 10 ms | 4,096 shards | 769 | 7.69 s |
+| 20 ms | 2,656 shards | 499 | 9.98 s |
+
+The listings take their time out of the same period: where each takes 1 s,
+20 ms a call leaves 8 s, 399 calls and 2,112 shards. The step takes its
+time out of it too. In the loop's double at 20 ms a call and listings that
+take no time, a zone of 2,624 shards, whose survey ends 140 ms under the
+period, has the shards of one lost host taken over within 112 ticks, and
+one of 2,640 shards, whose survey ends 80 ms under it, has none taken over
+in 360 ticks: its steps begin and find no time for their requests. The zone of 1,000
+shards at 7 ms a call surveys in 1.33 s, 190 calls, and leaves 8.67 s of
+the period to its listings and its step. The figures assume a call that
+takes `c` whatever the count of its reads; the tree holds no measurement of
+a deployed store.
+
+Past that size nothing in the loop stops and nothing is repaired. Each
+tick surveys and plans, and its step is discarded; a lost owner's shards
+are not taken over, no standby is replaced and no end is written. The
+shards' rows keep the states and blockers their records give, so a lost
+owner's row reads `Protected` or `Enrolling` with no blocker. `status.json`
+reads `overran` true on every tick and the journal holds the overrun line
+of each. `shard-unserved` pages once a shard has stood unserved for its
+bound and names no cause. The service of this tree surveys and actuates
+nothing, so on it a long survey changes what a status shows and no repair.
+
+The zone's own call time is the overrun line's store time divided by its
+count of calls, `<s>` by `<c>` of the line
+`tick <n> took <d> us, longer than tick_us (<t> us)` below, and `<i>` and
+`<v>` of the same line are the two listings' times. A zone whose ticks end
+inside `tick_us` prints no such line: `ended_us - observed_us` of its
+`status.json` is the tick's whole time, the listings included, and that
+time divided by the calls of its survey bounds the call time from above.
+
 The run prints four lines on standard error about a tick's timing. Each
 stands apart from the `status_schema=<n>` line, which a run prints once, on
 standard output, ahead of its first status line.
