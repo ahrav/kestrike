@@ -403,7 +403,7 @@
   {"case": "a_committed_return_reads_every_owner_entry_before_the_hold_clears",
    "document": "docs/runbooks/failover/RB-zone-return.md",
    "region": [{"row": "Revision"}],
-   "equals": "54"},
+   "equals": "55"},
   {"case": "a_committed_return_reads_every_owner_entry_before_the_hold_clears", "document": "docs/runbooks/failover/RB-zone-hold.md", "region": [{"row": "Status"}], "equals": "DRAFT"},
   {"case": "a_committed_return_reads_every_owner_entry_before_the_hold_clears", "document": "docs/runbooks/failover/RB-zone-return.md", "region": [{"row": "Status"}], "equals": "DRAFT"},
   {"case": "a_committed_return_reads_every_owner_entry_before_the_hold_clears",
@@ -929,5 +929,18 @@
    "document": "crates/kestrike/src/failover/zone_loop/config.rs",
    "region": [],
    "count": {"pub const REPLACEMENTS_INFLIGHT_MAX: u32 = 1;": 1}},
-  {"case": "a_committed_return_counts_the_named_standby_s_hold_beside_a_printed_host", "document": "docs/runbooks/failover/RB-zone-return.md", "region": [{"row": "Verification"}], "in": ["and so does a row whose `blocker` reads `StandbySilent` beside a device-failure hold on the shard's active volume that the precondition reads in the last report of the named standby, of the row's `host` or, where the row prints none, of a host step 2's Action reads for it"], "out": ["reads in the last report of the row's `host` or"]}
+  {"case": "a_committed_return_counts_the_named_standby_s_hold_beside_a_printed_host", "document": "docs/runbooks/failover/RB-zone-return.md", "region": [{"row": "Verification"}], "in": ["and so does a row whose `blocker` reads `StandbySilent` beside a device-failure hold on the shard's active volume that the precondition reads in the last report of the named standby, of the row's `host` or, where the row prints none, of a host step 2's Action reads for it"], "out": ["reads in the last report of the row's `host` or"]},
+  {"case": "a_committed_zone_return_says_that_the_start_of_a_stopped_owner_of_shared_reach_can_end_in_an_unheld_park",
+   "document": "docs/runbooks/failover/RB-zone-return.md",
+   "region": [{"step": "3", "field": "Deviation"}],
+   "in": ["The start itself can bring that park to a shard of shared reach whose owner's instance had stopped: on the kernel's driver a stopped holder's registration was gone at that host's next start, and on the cache's own driver a stop and a start of the instance are unread ([the row REGISTRATION-END](../../storage-assumptions.md#the-assumptions)), so the owner's restart can read nobody holding, refuse `unheld` and park (`admit` in `failover/restart.rs`, `restart_exit` in `host/recover.rs`); a report of the host that carries the shard's entry then reads `entries.recovery.outcome` `refused` and `entries.recovery.check` `unheld`, and the way on is [RB-blocker's section on that restart](RB-blocker.md#a-restart-that-finds-nobody-holding), which ends at the escalation of its step U2."],
+   "order": ["open [RB-blocker](RB-blocker.md) for the shard. The start itself can bring that park", "which ends at the escalation of its step U2. The return is then stopped", "A stop that RB-blocker ends at an escalation stays stopped until `{escalation_owner}` decides."]},
+  {"case": "a_committed_zone_return_says_that_the_start_of_a_stopped_owner_of_shared_reach_can_end_in_an_unheld_park",
+   "document": "docs/storage-assumptions.md",
+   "region": [],
+   "count": {"A stopped host's row was gone at that host's next start, behind a plain stop and behind a forced one.": 1,
+             "Unread on the cache's own driver are a stop and a start of the instance, a reboot that stops the owner's unit on its way down, and an empty table of any other origin than the detach of the last attachment.": 1}},
+  {"case": "a_committed_zone_return_says_that_the_start_of_a_stopped_owner_of_shared_reach_can_end_in_an_unheld_park", "document": "crates/kestrike/src/failover/restart.rs", "region": [{"after": "    fn admit<"}, {"before": "\n    }\n"}], "in": ["if crate::storage::unheld_among_recorded(report, &census, own, &self.bounds) {\n            return Err(Check::Unheld);"], "count": {"return Err(Check::Unheld);": 1}},
+  {"case": "a_committed_zone_return_says_that_the_start_of_a_stopped_owner_of_shared_reach_can_end_in_an_unheld_park", "document": "crates/kestrike/src/host/recover.rs", "region": [{"after": "fn restart_exit("}, {"before": "\n}\n"}], "count": {"check @ Check::Unheld => parked(check),": 1}},
+  {"case": "a_committed_zone_return_says_that_the_start_of_a_stopped_owner_of_shared_reach_can_end_in_an_unheld_park", "document": "crates/kestrike/src/host/recover.rs", "region": [{"after": "fn resumes() -> bool {"}, {"before": "\n}\n"}], "count": {"#[cfg(not(test))]\n    false": 1}}
 ]}
