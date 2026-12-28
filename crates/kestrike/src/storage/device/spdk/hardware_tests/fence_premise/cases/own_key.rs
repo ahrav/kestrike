@@ -13,7 +13,7 @@ use super::super::own_key::fencing;
 use super::super::pace::Wall;
 use super::super::stamp::Form;
 use super::{
-    DEPTH, STOP, finish, open, recorded_pair, say_refused, start_alone, start_behind, writing,
+    STOP, depth, finish, open, recorded_pair, say_refused, start_alone, start_behind, writing,
 };
 use crate::bind::Host;
 use crate::storage::ReservationLimits;
@@ -34,7 +34,7 @@ pub(in super::super) fn own_key() {
     let pace = Wall(Instant::now());
     let names = (Form::OwnKey, "own-key");
     let mut side = open(names, (own, limits), &pace, &[("own", own)]);
-    let arena = arena_on(TestPlatform::linux(), 16, DEPTH);
+    let arena = arena_on(TestPlatform::linux(), 16, depth());
     let written = writing((&lock, &env, &arena), (own, limits));
     let (registration, table, writes) = written.unwrap_or_else(|unready| {
         // No trial on a failed bring-up: the record ends behind its header, and `RESULT` counts nothing.

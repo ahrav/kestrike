@@ -12,11 +12,15 @@
 //!   that the same buffer configuration initializes, while every buffer of that arena is free.
 //! - READ-ONLY: each constructor reads its inputs through shared borrows, and `Pooled::of` reads each pool's
 //!   counters once.
+//! - COUNTS-AT-OR-UNDER: an attach takes its table depth and its read share as a [`Counts`]. [`Counts::of`] gives
+//!   the storage's own read share, and [`Counts::under`] gives a shape's only where each count is at or under
+//!   the storage's, and refuses the shape by the first count that passes it, so no attach holds its volume to more read operations, read commands or commands ahead than
+//!   its storage was built for. [`Composed::counted`] puts the counts in the place of the storage's.
 
 use super::super::config::ValidatedConfig;
 use super::super::device::{
-    AttachFacts, BufferArena, DeviceGeometry, Disk, PoolKind, ReservationLimits,
-    ValidatedBufferConfig,
+    AttachFacts, AttachShape, BufferArena, DeviceGeometry, Disk, PoolKind, ReservationLimits,
+    ShapeMember, ShapeRefusal, ValidatedBufferConfig,
 };
 use super::super::layout::ObjectGeometry;
 use super::super::os::Platform;
@@ -27,6 +31,77 @@ use super::super::recovery::LoadLimits;
 use super::config::VolumeGeometry;
 use super::helpers::RecoveryLimits;
 use crate::index::ValidatedIndex;
+
+/// The counts an attach holds its volume to: the command table's depth and the read share (COUNTS-AT-OR-UNDER).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Counts {
+    depth: u16,
+    read_ops: u32,
+    read_commands: u32,
+    read_ahead: u8,
+}
+
+impl Counts {
+    /// The storage's own read share over a table of `depth` slots.
+    pub(crate) fn of<P: Platform>(storage: &Storage<P>, depth: u16) -> Self {
+        Self {
+            depth,
+            read_ops: storage.read_ops,
+            read_commands: storage.read_commands,
+            read_ahead: storage.read_ahead,
+        }
+    }
+
+    /// The depth and the read share of `shape`. A serving start takes them from the shape its gate returned,
+    /// which is the storage's own shape or the lower one of a driver that keeps fewer commands than the start
+    /// asked.
+    ///
+    /// # Errors
+    ///
+    /// [`ShapeRefusal::Departs`] for the first of the read operations, the read commands and the commands ahead
+    /// that passes the storage's, with the storage's value as the one held.
+    pub(crate) fn under<P: Platform>(
+        storage: &Storage<P>,
+        shape: &AttachShape,
+    ) -> Result<Self, ShapeRefusal> {
+        let counts = [
+            (ShapeMember::ReadOps, storage.read_ops, shape.read_ops),
+            (
+                ShapeMember::ReadCommands,
+                storage.read_commands,
+                shape.read_commands,
+            ),
+            (
+                ShapeMember::ReadAhead,
+                u32::from(storage.read_ahead),
+                u32::from(shape.read_ahead),
+            ),
+        ];
+        if let Some(&(member, held, shape)) = counts.iter().find(|(_, held, shape)| shape > held) {
+            return Err(ShapeRefusal::Departs {
+                member,
+                held,
+                shape,
+            });
+        }
+        Ok(Self::planned(shape))
+    }
+
+    /// The depth and the read share of `shape`, for a start that holds no storage yet: the caller compared the
+    /// start's configuration with the shape `shape` was lowered from.
+    pub(super) fn planned(shape: &AttachShape) -> Self {
+        Self {
+            depth: shape.table_depth,
+            read_ops: shape.read_ops,
+            read_commands: shape.read_commands,
+            read_ahead: shape.read_ahead,
+        }
+    }
+
+    pub(crate) fn depth(&self) -> u16 {
+        self.depth
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Composed<'v> {
@@ -96,6 +171,16 @@ impl<'v> Composed<'v> {
             fill_records: super::super::init::fill_records(index)?,
             index,
         })
+    }
+
+    /// These values with the read share of `counts` in the place of the storage's.
+    pub(crate) fn counted(self, counts: &Counts) -> Self {
+        Self {
+            read_ops: counts.read_ops,
+            read_commands: counts.read_commands,
+            read_ahead: counts.read_ahead,
+            ..self
+        }
     }
 
     /// `load_limits` returns the limits a warm read checks a checkpoint's entries against, with `entries` as the

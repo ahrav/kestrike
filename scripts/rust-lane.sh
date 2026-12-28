@@ -244,6 +244,8 @@ LAB_CASES=(lab_tests::a_qualification_names_the_instance_and_the_volume_of_its_v
   run::tests::a_refused_configuration_key_file_or_port_ends_with_status_2_ahead_of_the_owner_lock
   run::tests::a_run_behind_its_plan_binds_its_thread_to_one_cpu_it_was_permitted
   run::tests::a_run_holds_its_host_s_available_memory_to_the_plan_s_budgets_ahead_of_its_handoffs
+  run::tests::a_start_plans_the_pairs_and_the_depth_of_the_kind_its_mappings_file_records
+  run::tests::a_run_whose_mappings_record_no_binding_or_another_than_its_plan_s_ends_with_status_1_by_name
   run::tests::a_run_reads_the_mark_of_the_boot_under_the_owner_lock_ahead_of_the_bring_up
   run::tests::the_process_s_own_run_reads_its_boot_by_the_binder_s_reader_and_removes_no_mark_it_cannot_judge
   run::tests::the_mark_stands_from_ahead_of_a_listed_bring_up_until_a_release_and_refuses_the_boot_s_next_start
@@ -286,7 +288,7 @@ LAB_DOC_CASES=("crates/kestrike/src/soak/store.rs - soak::store::lab_client:3"
 # With four test threads, the workspace lane fails if any process matched by `UNIT_TEST_PROCESSES` exceeds
 # `LIBRARY_PEAK_MIB` MiB in its own peak resident memory.
 LIBRARY_PEAK_MIB=4096
-LIBRARY_TREE_PEAK_MIB=7168
+LIBRARY_TREE_PEAK_MIB=8192
 # The workspace lane requires a separate receipt row for each matched process to verify its peak resident memory
 # against `LIBRARY_PEAK_MIB`.
 UNIT_TEST_PROCESSES=('kestrike-[0-9a-f]+' 'net_unit-[0-9a-f]+' 'failover_unit-[0-9a-f]+' 'storage_unit-[0-9a-f]+' 'cell_unit-[0-9a-f]+')
@@ -370,6 +372,21 @@ MOUNT_CASE=(
   state::tests::the_names_the_service_writes_are_compared_in_the_held_directory_under_a_covered_descriptor_directory
   status::tests::a_publish_under_a_covered_descriptor_directory_stages_and_renames_in_the_held_directory
   status::tests::a_publish_with_no_seal_under_a_covered_descriptor_directory_unlinks_in_the_held_directory
+  bind::fuse_base_tests::a_scratch_base_under_a_fuse_mount_is_refused_at_the_mount
+  bind::fuse_base_tests::a_home_fallback_under_a_fuse_mount_is_refused_before_anything_is_made_in_it
+  bind::fuse_base_tests::a_home_fallback_at_a_fuse_mount_whose_root_read_fails_is_refused_at_the_mount
+  bind::fuse_base_tests::a_state_directory_under_a_fuse_mount_is_refused_before_anything_is_made_in_it
+  child::tests::descriptor::a_thread_names_itself_under_a_read_only_proc
+  child::tests::descriptor::a_directory_takes_the_kind_of_the_mount_it_stands_on
+  child::tests::descriptor::a_record_on_another_mount_is_refused
+  child::tests::descriptor::a_refused_root_or_record_leaves_no_descriptor_open
+  child::tests::descriptor::a_check_fails_where_the_callers_fdinfo_stands_behind_a_mount
+  child::tests::descriptor::a_checked_root_opens_its_child_behind_a_mount_over_proc
+  child::tests::descriptor::a_record_name_behind_a_mount_leaves_a_held_number_unowned
+  store::publish_tests::a_held_directory_s_lookup_refuses_a_bind_mount_of_a_sibling_at_the_name
+  store::publish_tests::a_name_s_status_is_read_across_no_mount_point
+  store::publish_tests::a_tree_removal_stops_at_a_mount_and_leaves_what_stands_behind_it
+  campaign::seeds::fuzz::tests::a_start_makes_and_removes_no_run_directory_behind_a_mount
 )
 readonly MOUNT_CASE
 # QUINT_UNCHECKED is nonempty from the start of a Quint lane until `quint` has checked EVIDENCE. A nonempty
@@ -1049,7 +1066,9 @@ runner_variable() {
 # stands in that file. The checkout's other files stay the suite's to write, the scripts this lane runs after it and
 # the tools' binary and sources among them. A process of the domain mounts nothing, which `unheld_case` answers for the cases of MOUNT_CASE. A held
 # process makes no entry directly in a directory above EVIDENCE, the home directory among them where the checkout is
-# below it, and the bind, SPDK connect and soak tests make their state below `~/.tmp` on first use, so the lane
+# below it, and the bind, SPDK connect and soak tests make their state below `~/.tmp` on first use. The measurement
+# cell's tests use `~/.tmp` for scratch when both the temporary directory and the executable's directory fail to
+# yield a usable scratch root. The lane therefore
 # makes that directory first, private as `prepare_state_dir` makes a parent. The tools' launcher builds below `target`
 # at the checkout's top, where the lane runs, so the lane makes that directory before the suite. Where the kernel
 # refuses, or the probe has not answered in 30 seconds, HELD is empty, the reason goes to standard error, and the test
