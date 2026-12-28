@@ -1570,7 +1570,7 @@ fn the_usage_text_says_the_owner_runs_from_the_test_build() {
         "the control arm of a check of a return or of a successor finds its accepted open under such a session",
         "below 160 on a bound volume",
         "or standard output refuses RESULT or CLOCK",
-        "A record that stop reads and refuses ends stop with 1 behind the unit's end and the release, a refused release included: stop reads the names of the start, open, end, tenure, took, ready, endings, pending, fence, overwrite and readback records, each tenure record, the open record of each ready, pending, fence, overwrite and readback record, and the last start's start, open and end records",
+        "A record that stop reads and refuses ends stop with 1 behind the unit's end and the release, a refused release included: stop reads the names of the start, open, end, tenure, took, ready, endings, pending, fence, overwrite, readback, instant, successor, returned and gated records, each tenure record, the open record of each ready, pending, fence, overwrite and readback record, and the last start's start, open and end records",
         "start refuses a state directory that does not exist with exit 2 and creates none",
         "2 if a unit of the cycle is still active or the state directory's lifecycle lock is held",
         "start exits 1 too where the units' listing, the start record, the bind, the custody check, the launch or the wait for the open record fails, where an identity record that start wrote stays behind a failed sync of the state directory, where the entry at the identity's name is unread behind start's link, and where the claim's mark cell-identity.tmp held start's line under a second link (an earlier claim that ended unresolved or stopped before the mark's removal), stood as no regular file or unread, or had an unproven removal behind a claimed verdict or by the admission; a refusal of the identity record comes first, exit 2. Where the state directory's sync for a standing identity record of start's line fails, the state directory is refused, exit 2, and so it is for a mark under a second link that holds another line and for an identity's name that holds another entry than the one start linked, behind that link or behind a failed sync. While cell-identity.tmp holds start's line under a second link, each later start of that run, cycle, size and device that reaches the mark exits 1 the same way, until the operator on the rig at rest removes the entry of the mark's device and inode number at cell-identity or at cell-identity.<pid>.aside and then the mark. A sync of the state directory goes between the two removals: without it a loss of power can bring the entry back with no mark beside it. A cell-identity of another device or inode number stays, and where a mappings record of this boot stands the operator removes the mark alone: a start that finds a bound volume and no identity record exits 2.",
@@ -1578,7 +1578,7 @@ fn the_usage_text_says_the_owner_runs_from_the_test_build() {
         "/var/run as spelled and as resolved",
         "An input file (the workload, the manifest, the peer's two files, the boundary record) whose path lies in the state directory or passes through an entry of it is refused with exit 2 by each command that reads it",
         "Behind a failed launch or wait, start releases the device only where its unit never started or is shown ended; else it releases nothing, names the unit and exits 1, and stop ends the unit and releases",
-        "fill and check exit 2 where a record of the cycle that they read is refused: an open, end, tenure, took, ready, endings, pending, fence, overwrite or readback record above the last start; the last start's start, open, tenure or ready record, an open record of the last start with no tenure record, and a warm or cold open with no ready record; and, where the last open names no owner file, a record of an earlier start",
+        "fill and check exit 2 where a record of the cycle that they read is refused: an open, end, tenure, took, ready, endings, pending, fence, overwrite, readback, instant, successor, returned or gated record above the last start; the last start's start, open, tenure or ready record, an open record of the last start with no tenure record, and a warm or cold open with no ready record; and, where the last open names no owner file, a record of an earlier start",
         "check exits 2 too behind a warm or cold open with no pattern record, which it reads ahead of the end record",
         "start exits 1 where the test executable's path is unreadable or not UTF-8.",
         "start's wait for the open record fails where the owner's confirmed ready record holds another digest than the SHA-256 of the workload file as start read it; start then prints no OPEN line and exits 1.",
@@ -2698,8 +2698,18 @@ fn a_start_with_no_tenure_record_keeps_the_clean_stop_and_one_with_a_tenure_reco
 }
 
 /// The kinds of the records that a gated owner alone writes behind its start's tenure record, beside the cell's
-/// own four: the endings record and the recording disk's.
-pub(super) const GATED: [&str; 5] = ["endings", "pending", "fence", "overwrite", "readback"];
+/// own four: the endings record, the recording disk's four, and its instant, successor, returned and gated records.
+pub(super) const GATED: [&str; 9] = [
+    "endings",
+    "pending",
+    "fence",
+    "overwrite",
+    "readback",
+    "instant",
+    "successor",
+    "returned",
+    "gated",
+];
 
 /// A gated owner writes the records of [`GATED`] behind its start's tenure record, and no other
 /// command writes them, so an entry at such a name counts by the name, empty or ending in a cut line. Beside its
