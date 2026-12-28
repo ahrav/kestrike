@@ -20,6 +20,7 @@ use crate::storage::{Storage, WorkBudget};
 pub(super) const VARIABLE: &str = "TURN";
 const RULE: &str = "cell or plan";
 const UNPLANNED: &str = "the host plans no owner over a volume of the workload's kind";
+const SEALED: &str = "cell beside the classes candidate, baseline and noise, whose runs give a sealed row its values, and a sealed row is read under the cell's turn";
 /// The record's `full.marks` of a run under the planned turn.
 pub(super) const MARKS: &str = "the host plan's watermarks for the tenure's keys, its PUTs and its request slots, as the record states them under turn: one free slot and the spare slots of a phase of fills stay free";
 /// A fill refused at the end of its wait for a free run counts under this cause.
@@ -31,13 +32,16 @@ pub(super) const PUTS: &str = "puts";
 ///
 /// # Errors
 ///
-/// `named` refuses any other word, and `plan` when the host's plan has no row for `kind`.
+/// `named` refuses any other word, `plan` beside a `class` other than `characterization`, and `plan` when the host's plan has no row for `kind`.
 pub(super) fn named(
     var: &dyn Fn(&str) -> Option<OsString>,
-    kind: &str,
+    (kind, class): (&str, &str),
 ) -> Result<Option<OwnerTurn>, String> {
     match Reader(var).set(VARIABLE)?.as_deref() {
         None | Some("cell") => Ok(None),
+        Some("plan") if class != "characterization" => {
+            Err(Reader::refused(VARIABLE, "plan", SEALED))
+        }
         Some("plan") => (binding::owner_turn(kind).map(Some))
             .ok_or_else(|| Reader::refused(VARIABLE, "plan", UNPLANNED)),
         Some(other) => Err(Reader::refused(VARIABLE, other, RULE)),

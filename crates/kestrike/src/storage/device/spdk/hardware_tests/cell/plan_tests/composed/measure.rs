@@ -96,8 +96,9 @@ ends otherwise or a cut ends the loop, and gives one row that spans every attemp
 waiting for its next attempt gives no row, and a fill of load that ends in error cuts the run.
 Optional: KESTRIKE_CELL_TURN, the owner's turn of each phase's loop: cell, which is also what an unset variable
 reads, or plan. Under cell the turn is the one the other paragraphs of this text state. Under plan it is the
-turn of the owner that the host plans over a volume of the workload's kind with no rate stated, and the input
-check refuses plan for a kind that the host plans no owner over:
+turn of the owner that the host plans over a volume of the workload's kind with no rate stated. The input
+check refuses plan beside a class other than characterization, whose runs give a sealed row its values, and
+for a kind that the host plans no owner over:
 - each tenure's storage holds the plan's watermarks for the plan's PUTs, its request slots and the tenure's
   keys less the spare slots of a phase of fills, in the place of the member's: the plan keeps free each slot
   those keys do not take, the spare slots and one more. The input check and the check behind the tape hold the
@@ -328,7 +329,7 @@ pub(super) fn checked(var: Var<'_>) -> Result<Checked, String> {
     composed.spared(fills, plan.shape.concurrency)?;
     composed.held(&plan)?;
     composed.planned(&plan)?;
-    let turn = turn::named(var, &composed.workload.kind)?;
+    let turn = turn::named(var, (&composed.workload.kind, &inputs.class))?;
     let spare = composed.member.spare_slots;
     let turn = (turn.map(|turn| turn::marked(&plan, turn, spare))).transpose()?;
     let tools = match Tools::pinned(&inputs.tools) {
