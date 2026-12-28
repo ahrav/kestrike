@@ -4917,7 +4917,8 @@ impl<'c> Fleet<'c> {
     /// status its successor built, behind the successor's `Starting` status where its `begin` published one.
     ///
     /// Beside the statuses the fleet makes, the agent receives each status the incarnations of the host's
-    /// processes published to their volumes' cells since its last turn ([`Fleet::announced`]): a `Starting`
+    /// processes published to their volumes' cells since its last turn ([`Fleet::announced`]), but one that still
+    /// waits in its cell where the fleet made a status of the volume this turn under a newer run: a `Starting`
     /// status the link side took inside its incarnation's `begin`, the held status of a restart held behind its
     /// bump, and the held final status of a bring-up that ended short of `Live`. A turn can so hold several
     /// statuses of one volume, in the order the volume published them: the incarnation's ahead of the first
@@ -5110,7 +5111,7 @@ impl<'c> Fleet<'c> {
             statuses.retain(|built| built.volume != status.volume);
             statuses.push(status);
         }
-        let announced = self.announced(member);
+        let announced = self.announced(member, &statuses);
         let stopped = statuses.len();
         let since = self.round - self.host_start;
         let restarts =

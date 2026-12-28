@@ -1382,6 +1382,45 @@ fn a_final_status_a_run_published_itself_reaches_the_agent_behind_a_start_that_p
     );
 }
 
+/// A final status that an incarnation published itself gives way to a status the agent's turn builds for the
+/// volume under the process's newer run, on a seeded fleet. An incarnation of H0's process for s1 publishes its
+/// held final status to the volume's cell through its own link and the process ends there
+/// ([`Fleet::note_waited`]), and the host holds the shard behind it. The agent's turn builds the hold's status:
+/// the process's next child takes its start for it and announces nothing, so the start leaves the final status
+/// in the cell, and the status the turn builds under that child's run is the later publication of the volume,
+/// which a cell keeps alone. The agent's turn reads that status and none of the ended run's, and the take
+/// emptied the cell. A turn that handed on each status a cell holds would read the ended run's status ahead of
+/// it.
+#[test]
+fn a_final_status_a_run_published_itself_gives_way_to_a_status_built_under_a_newer_run() {
+    let legal = Config::supervised_kill(1);
+    let mut fleet = hosted(&legal);
+    let placement = fleet.cells[KILLED].placement;
+    let (_, first, _, wire) = fleet.start(0, KILLED);
+    let last = Status {
+        ended: Some(Ended::Held),
+        ..Status::idle(placement.shard, placement.volume, first, Phase::Held)
+    };
+    assert!(wire.link.status.publish(last), "the cell takes the status");
+    drop(wire);
+    let target = crate::failover::retire::Target::of(&fleet.record_now(KILLED));
+    fleet.note_waited(0, KILLED, &Exit::Held { recovery: target });
+    let held = held_at_an_unknown_bump(&fleet);
+    fleet.held(KILLED, 0, held);
+    let of = taken(&mut fleet, 0, placement.volume);
+    let next = fleet.run_or_start(0, KILLED);
+    assert!(next.1 > first.1, "{next:?} follows {first:?}");
+    assert_eq!(
+        of,
+        [(next, Phase::Held)],
+        "the status built under the newer run is the volume's later publication"
+    );
+    assert!(
+        !fleet.wire(0, KILLED).link.status.waiting(),
+        "the take emptied the cell"
+    );
+}
+
 /// A handed-over final status whose take the cell refused stays the hand-over's, on a seeded fleet. H0's
 /// supervisor for s1 hands a final status over, and the agent's turn finds the volume's cell held, as the
 /// publishing side holds it for the instant of a publication: the turn's take returns nothing, and the turn
@@ -1409,7 +1448,7 @@ fn a_handed_over_final_status_whose_take_the_cell_refused_reaches_the_agent_as_t
         assert_eq!(*held, Some(last), "the refused take left the status");
     }
     assert!(
-        fleet.announced(0).is_empty(),
+        fleet.announced(0, &[]).is_empty(),
         "the status that stands in the cell is no incarnation's announcement"
     );
     assert_eq!(taken(&mut fleet, 0, volume), [(first, Phase::Serving)]);

@@ -41,11 +41,12 @@
 //! that announces nothing, a wait's, leaves it there: the agent's turn takes it, but in a turn where the fleet
 //! builds a status of the volume under the newer run, which is that later publication. Such a child leaves a
 //! status that its predecessor published itself there as well: the agent's turn receives it as that
-//! incarnation's ([`Fleet::announced`]), ahead of each status the fleet makes for the volume under its run or a
-//! newer one. The planted early start publishes the final status behind the successor's, in place of the status
-//! the fleet built for the successor in that turn. An agent that received the successor's `Starting` status
-//! ahead of it drops it as a predecessor's late one, by the incarnation order of `host::agent`; where the
-//! successor published none, the agent reads the predecessor's.
+//! incarnation's ([`Fleet::announced`]), ahead of each status the fleet makes for the volume under its run, but
+//! in a turn where the fleet builds a status of the volume under a newer run, which is the later publication
+//! and stands alone. The planted early start publishes the final status behind the successor's, in place of the
+//! status the fleet built for the successor in that turn. An agent that received the successor's `Starting`
+//! status ahead of it drops it as a predecessor's late one, by the incarnation order of `host::agent`; where
+//! the successor published none, the agent reads the predecessor's.
 //!
 //! That cell is the one the volume's process on the host publishes to through its link ([`Wire`]) where an
 //! incarnation runs `begin` or settles a bring-up, and the one its supervisor's hand-overs publish to: `begin`
@@ -53,10 +54,11 @@
 //! final status, at its end or at `settle`'s try. A view period of a wait and a nominated takeover's period
 //! publish to a status cell of the period, and the fleet builds the wait's status from what that cell held
 //! ([`Fleet::statuses`]). The link side takes a `Starting` status inside the wait of
-//! the `begin` that published it, and the agent's next turn receives it with whatever the cell holds then,
-//! each volume's statuses in the order the volume published them and ahead of each status the fleet makes for
-//! the volume that turn under their run or a newer one ([`Fleet::announced`], [`Fleet::statuses`]). If the
-//! volume's next start finds an untaken status, the successor's `Starting` status replaces it.
+//! the `begin` that published it, and the agent's next turn receives it with the status the cell holds then,
+//! where the turn builds none of the volume under a newer run, each volume's statuses in the order the volume
+//! published them and ahead of each status the fleet makes for the volume that turn under their run or a newer
+//! one ([`Fleet::announced`], [`Fleet::statuses`]). If the volume's next start finds an untaken status, the
+//! successor's `Starting` status replaces it.
 //!
 //! A cell's log ([`Supervised`]) keeps what its supervisors and incarnations did, in order, and
 //! [`starting_order`] judges it.
@@ -785,14 +787,28 @@ impl Fleet<'_> {
     /// ([`Wire::take`]) and then the one its cell holds, in the order the volume published them. The agent's
     /// turn calls this behind [`Fleet::handed_over`], which took each final status a supervisor handed over,
     /// so a status a cell holds here is an incarnation's.
-    pub(super) fn announced(&self, member: usize) -> Vec<Status> {
+    ///
+    /// `built` holds the statuses the turn made ahead of this call. The fleet makes them outside the volume's
+    /// cell, where the product's process publishes its statuses to the cell, and a cell keeps the later of two
+    /// publications the agent has not taken. Where `built` holds a status of a cell's volume under a greater
+    /// incarnation, that status is the later publication and the take drops the one the cell holds, as one
+    /// waits there behind a start that announced nothing ([`Fleet::start_child`]). A status the link side took
+    /// ahead of the turn had left the cell, and the agent receives it. The take is of one status a cell: the
+    /// product's cell holds a second slot, for a final status that follows its incarnation's statuses, and the
+    /// agent's caller takes twice a turn, which the fleet does not model.
+    pub(super) fn announced(&self, member: usize, built: &[Status]) -> Vec<Status> {
         let supervisors = self.supervisors.borrow();
         let own = supervisors.iter().filter(|((of, _), _)| *of == member);
         let mut taken = Vec::new();
         for (_, supervisor) in own {
             taken.append(&mut supervisor.wire.taken.borrow_mut());
             if !supervisor.handed {
-                taken.extend(supervisor.wire.link.status.take());
+                let waiting = supervisor.wire.link.status.take();
+                taken.extend(waiting.filter(|waiting| {
+                    !built.iter().any(|later| {
+                        later.volume == waiting.volume && later.incarnation > waiting.incarnation
+                    })
+                }));
             }
         }
         taken
