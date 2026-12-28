@@ -3398,7 +3398,7 @@ impl Store for LostPublish {
     }
 }
 
-fn bytes_behind_a_publish_the_store_left_unanswered(commit: bool) -> (u64, usize, (u32, u32)) {
+fn bytes_behind_a_publish_the_store_left_unanswered(commit: bool) -> (u64, usize, (u32, u32), u64) {
     const ROOM: u64 = 4_087_460 / 73;
     let config = Config {
         endpoint: OWNER.endpoint,
@@ -3414,6 +3414,7 @@ fn bytes_behind_a_publish_the_store_left_unanswered(commit: bool) -> (u64, usize
     };
     let (mut taken, mut rounds, mut open) = (0_u64, 0_u64, false);
     let (mut lost, mut resumed) = (None::<(usize, u64)>, None::<(u64, usize)>);
+    let (mut lost_at, mut waited) = (0_u64, 0_u64);
     let script = &mut |round: &mut Round<'_, '_>| {
         rounds += 1;
         if !open {
@@ -3426,6 +3427,7 @@ fn bytes_behind_a_publish_the_store_left_unanswered(commit: bool) -> (u64, usize
         }
         if lost.is_none() && !armed.get() {
             lost = Some((commits(), taken));
+            lost_at = rounds;
         }
         let before = taken;
         for _ in 0..8 {
@@ -3440,6 +3442,7 @@ fn bytes_behind_a_publish_the_store_left_unanswered(commit: bool) -> (u64, usize
             && before >= ROOM
         {
             resumed = Some((before, commits() - at));
+            waited = rounds - lost_at;
         }
         if taken >= ROOM + 1_000 || rounds > CEILING_ROUNDS {
             round.stop.store(true, Ordering::Relaxed);
@@ -3465,18 +3468,25 @@ fn bytes_behind_a_publish_the_store_left_unanswered(commit: bool) -> (u64, usize
     );
     let (stood, behind) = resumed.expect("the log takes a record again");
     let named = volume.shard().checkpoint.expect("a checkpoint");
-    (stood, behind, (named.slot, named.capture))
+    (stood, behind, (named.slot, named.capture), waited)
 }
 
 #[test]
 fn the_bytes_behind_a_publish_the_store_left_unanswered_stand_until_a_settled_record_names_its_cut()
 {
-    let (stood, behind, named) = bytes_behind_a_publish_the_store_left_unanswered(true);
+    let (stood, behind, named, waited) = bytes_behind_a_publish_the_store_left_unanswered(true);
     assert!(
         stood == 55_992 && behind >= 1 && named == (1, 2),
         "the Publish landed: {stood} REMOVEs stand until a commit behind it, {behind} commits, {named:?}"
     );
-    let (stood, behind, named) = bytes_behind_a_publish_the_store_left_unanswered(false);
+    let view_rounds = LAB.view_us / ROUND_US;
+    assert!(
+        waited < view_rounds / 2,
+        "the Publish landed: {waited} rounds from the lost answer to the first record taken again; the view, \
+         the Confirm and the step follow at once, where a view by its period of {view_rounds} rounds and a \
+         step by its period each add up to a period"
+    );
+    let (stood, behind, named, _) = bytes_behind_a_publish_the_store_left_unanswered(false);
     assert!(
         stood == 55_992 && behind >= 2 && named == (2, 3),
         "the Publish did not land: {stood} REMOVEs stand until the next Publish, {behind} commits, {named:?}"
