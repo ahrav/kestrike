@@ -516,12 +516,11 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                     AttachShape::admit_derived(&held, granted, kind, next.depth, &next.grant)
                         .map_err(StartRefusal::Shape)?;
                 let counts = Counts::planned(&kept.shape);
-                let depth = counts.depth();
-                let tick = match depth < next.depth {
-                    true => next.tick.within(depth),
+                let tick = match counts.depth() < next.depth {
+                    true => next.tick.held_to(counts.depth()),
                     false => next.tick,
                 };
-                (composed.counted(&counts), depth, tick)
+                (composed.counted(&counts), counts.depth(), tick)
             }
             false => (composed, next.depth, next.tick),
         };

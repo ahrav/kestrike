@@ -379,7 +379,7 @@ fn attached_over<D: Disk>(
             let kept = AttachShape::admit_derived(&held, granted, kind, next.depth, &next.grant);
             let kept = kept.map_err(StartRefusal::Shape)?;
             let tick = match kept.shape.table_depth < next.depth {
-                true => next.tick.within(kept.shape.table_depth),
+                true => next.tick.held_to(kept.shape.table_depth),
                 false => next.tick,
             };
             let counts = Counts::under(storage, &kept.shape).map_err(StartRefusal::Shape)?;

@@ -172,7 +172,7 @@ pub struct TickConfig {
 }
 
 impl TickConfig {
-    pub(crate) fn within(self, depth: u16) -> Self {
+    pub(crate) fn held_to(self, depth: u16) -> Self {
         let depth = u32::from(depth);
         Self {
             submit_burst: self.submit_burst.min(depth),
